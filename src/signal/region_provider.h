@@ -14,6 +14,7 @@ namespace livekit {
 struct HttpResponse {
     int status_code = 0;
     std::string body;
+    bool transfer_encoding_chunked = false;
 };
 
 class HttpClient {

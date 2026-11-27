@@ -3,6 +3,7 @@
 #include "src/agent/agent_coordinator.h"
 #include "src/agent/openai_compatible_transport.h"
 #include "src/media/audio_vad.h"
+#include "src/rtc/audio_resampler.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -410,20 +411,8 @@ std::vector<int16_t> MeetingTranslatorService::resampleTo16kMono(
 	if (sampleRate == kTargetSampleRate) {
 		return mono;
 	}
-	const double ratio = static_cast<double>(sampleRate) / static_cast<double>(kTargetSampleRate);
-	const size_t outFrames = std::max<size_t>(
-		1, static_cast<size_t>(std::floor(static_cast<double>(framesPerChannel) / ratio)));
-	std::vector<int16_t> out(outFrames);
-	for (size_t i = 0; i < outFrames; ++i) {
-		const double srcPos = static_cast<double>(i) * ratio;
-		const size_t idx0 = std::min<size_t>(static_cast<size_t>(srcPos), mono.size() - 1);
-		const size_t idx1 = std::min<size_t>(idx0 + 1, mono.size() - 1);
-		const double frac = srcPos - static_cast<double>(idx0);
-		const double val = static_cast<double>(mono[idx0]) * (1.0 - frac) +
-			static_cast<double>(mono[idx1]) * frac;
-		out[i] = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(val)), -32768, 32767));
-	}
-	return out;
+	return livekit::AudioResampler::resampleBuffer(
+		mono.data(), mono.size(), sampleRate, kTargetSampleRate, 1);
 }
 
 void MeetingTranslatorService::handleAudioFrame(

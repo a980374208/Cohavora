@@ -31,6 +31,32 @@ class SignalResponse;
 
 namespace livekit {
 
+inline constexpr int kLiveKitSignalProtocolVersion = 17;
+
+struct IceServer {
+    std::vector<std::string> urls;
+    std::string username;
+    std::string password;
+};
+
+enum class IceTransportType {
+    All = 0,
+    Relay = 1,
+    NoHost = 2,
+};
+
+enum class ContinualGatheringPolicy {
+    GatherOnce = 0,
+    GatherContinually = 1,
+};
+
+struct RtcConfig {
+    IceTransportType ice_transport_type = IceTransportType::All;
+    ContinualGatheringPolicy continual_gathering_policy = ContinualGatheringPolicy::GatherContinually;
+    std::vector<IceServer> ice_servers;
+    bool force_relay = false;
+};
+
 struct SignalEvent {
     enum Type {
         Message,
@@ -58,6 +84,7 @@ struct SignalOptions {
     // Plaintext signaling is an explicit application policy (for example --debug).
     // The native SDK fails closed unless its owner opts in for this session.
     bool allow_insecure_transport = false;
+    std::optional<RtcConfig> rtc_config;
     std::chrono::milliseconds connect_timeout = std::chrono::seconds(5);
     std::chrono::milliseconds reconnect_timeout = std::chrono::seconds(5);
     OperationTimeouts timeouts;
@@ -81,10 +108,10 @@ struct RestartResult {
 class SignalClient : public std::enable_shared_from_this<SignalClient> {
 public:
     static asio::awaitable<ConnectResult> Connect(
-                        const std::string& url_str,
-                        const std::string& token,
-                        const SignalOptions& options,
-                        const std::optional<std::vector<uint8_t>>& publisher_offer_sdp, // serialized SessionDescription
+                        std::string url_str,
+                        std::string token,
+                        SignalOptions options,
+                        std::optional<std::vector<uint8_t>> publisher_offer_sdp, // serialized SessionDescription
                         SignalEventHandler event_handler);
 
     SignalClient(const std::string& url_str,
@@ -102,6 +129,10 @@ public:
 
     // Call by engine once fully connected
     void SetReconnected();
+
+    // Update JWT / reconnect base URL cleanly (e.g. token refresh or RoomMoved).
+    void UpdateToken(const std::string& token);
+    bool SetOverrideUrl(const std::string& url_str);
 
     // Set signaling events ready and dispatch buffered events
     void SetEventReady();
@@ -142,7 +173,7 @@ public:
     // Accessors
     std::shared_ptr<proto::JoinResponse> join_response() const { return join_response_; }
     SignalOptions options() const { return options_; }
-    std::string url() const { return url_; }
+    std::string url() const;
     std::string token() const;
     uint32_t next_request_id() { return request_id_.fetch_add(1); }
     bool is_single_pc_mode_active() const { return single_pc_mode_active_; }
@@ -186,6 +217,7 @@ private:
     std::shared_ptr<SignalStream> stream_;
     mutable std::shared_mutex stream_mutex_; // Protects stream_ swaps
 
+    mutable std::mutex url_mutex_;
     std::string url_;
     SignalOptions options_;
     bool single_pc_mode_active_ = false;

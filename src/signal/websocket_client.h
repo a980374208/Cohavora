@@ -5,6 +5,7 @@
 #include <asio.hpp>
 #include <asio/ssl.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <functional>
 #include <memory>
@@ -29,6 +30,25 @@ bool IsWebSocketHttpStatus(const std::error_code& error, unsigned int status_cod
 
 // Allocation-free admission of a peer-declared length before conversion to size_t.
 std::error_code CheckWebSocketFrameLength(uint64_t payload_length) noexcept;
+
+// Loads OS trust store certificates into ssl_ctx at most once per OpenSSL SSL_CTX*.
+void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx);
+
+struct HttpProxyEndpoint {
+    std::string host;
+    std::string port;
+    std::string credentials;
+};
+
+// Resolves HTTP(S)_PROXY environment variables while honoring NO_PROXY / no_proxy.
+std::optional<std::string> GetHttpProxyEnv(bool is_secure, std::string_view target_host);
+std::optional<HttpProxyEndpoint> ParseHttpProxyEndpoint(std::string value);
+std::string FormatHttpProxyAuthorizationHeader(std::string_view credentials);
+
+// Decodes an HTTP/1.1 Transfer-Encoding: chunked wire payload into decoded_out.
+bool DecodeHttpChunkedBody(std::string_view wire_body,
+                           std::string& decoded_out,
+                           size_t max_decoded_bytes = 64ULL * 1024 * 1024);
 
 class WebSocketClient : public std::enable_shared_from_this<WebSocketClient> {
 public:

@@ -18,10 +18,8 @@ class HttpGetOperation : public std::enable_shared_from_this<HttpGetOperation> {
 public:
     HttpGetOperation(asio::any_io_executor executor, asio::ssl::context& ssl,
                      bool secure, std::chrono::steady_clock::time_point deadline)
-        : resolver_(executor), timer_(executor, deadline),
-          resolved_(executor, std::chrono::steady_clock::time_point::max()), socket_(executor) {
-        if (secure) tls_ = std::make_unique<asio::ssl::stream<asio::ip::tcp::socket>>(executor, ssl);
-    }
+        : ssl_(ssl), secure_(secure), resolver_(executor), timer_(executor, deadline),
+          resolved_(executor, std::chrono::steady_clock::time_point::max()), socket_(executor) {}
 
     asio::awaitable<HttpResponse> Run(Url url, std::string token) {
         timer_.async_wait([weak = weak_from_this()](const std::error_code& error) {
@@ -33,9 +31,20 @@ public:
         });
         try {
             CheckDeadline();
+            std::string connect_host = url.host;
+            std::string connect_port = url.port;
+            std::optional<HttpProxyEndpoint> proxy;
+            if (auto proxy_env = GetHttpProxyEnv(secure_, url.host)) {
+                proxy = ParseHttpProxyEndpoint(*proxy_env);
+                if (!proxy) {
+                    throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+                }
+                connect_host = proxy->host;
+                connect_port = proxy->port;
+            }
             // Asio's background getaddrinfo may outlive resolver.cancel(). Wait
             // on a separately cancellable notification, never on that worker.
-            resolver_.async_resolve(url.host, url.port,
+            resolver_.async_resolve(connect_host, connect_port,
                 [weak = weak_from_this()](std::error_code error, asio::ip::tcp::resolver::results_type addresses) {
                     if (auto self = weak.lock(); self && !self->finished_ && !self->expired_) {
                         self->resolve_error_ = error;
@@ -51,8 +60,33 @@ public:
             if (resolve_error_) throw std::system_error(resolve_error_);
             co_await asio::async_connect(Socket(), addresses_, asio::use_awaitable);
             CheckDeadline();
+            if (proxy) {
+                const std::string target_host =
+                    (url.host.find(':') != std::string::npos && url.host.front() != '[')
+                        ? ("[" + url.host + "]")
+                        : url.host;
+                const std::string authority = target_host + ":" + url.port;
+                std::string connect_req = "CONNECT " + authority + " HTTP/1.1\r\n"
+                                          "Host: " + authority + "\r\n";
+                connect_req += FormatHttpProxyAuthorizationHeader(proxy->credentials);
+                connect_req += "\r\n";
+                co_await asio::async_write(socket_, asio::buffer(connect_req), asio::use_awaitable);
+                CheckDeadline();
+
+                asio::streambuf connect_buf(HttpClient::kMaxHeaderBytes);
+                co_await asio::async_read_until(socket_, connect_buf, "\r\n\r\n", asio::use_awaitable);
+                CheckDeadline();
+
+                std::istream connect_stream(&connect_buf);
+                std::string http_version;
+                unsigned int status_code = 0;
+                if (!(connect_stream >> http_version >> status_code) || status_code != 200) {
+                    throw std::system_error(std::make_error_code(std::errc::connection_refused));
+                }
+            }
             HttpResponse response;
-            if (tls_) {
+            if (secure_) {
+                tls_ = std::make_unique<asio::ssl::stream<asio::ip::tcp::socket>>(std::move(socket_), ssl_);
                 SSL_set_tlsext_host_name(tls_->native_handle(), url.host.c_str());
                 tls_->set_verify_mode(asio::ssl::verify_peer);
                 tls_->set_verify_callback(asio::ssl::host_name_verification(url.host));
@@ -131,7 +165,16 @@ private:
             std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
                 return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
             });
-            if (name == "transfer-encoding") transfer_encoded = true;
+            if (name == "transfer-encoding") {
+                transfer_encoded = true;
+                auto value = header.substr(colon + 1);
+                std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+                    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+                });
+                if (value.find("chunked") != std::string::npos) {
+                    response.transfer_encoding_chunked = true;
+                }
+            }
             if (name != "content-length") continue;
             const auto first = header.find_first_not_of(" \t", colon + 1);
             const auto last = header.find_last_not_of(" \t\r");
@@ -180,6 +223,8 @@ private:
         co_return response;
     }
 
+    asio::ssl::context& ssl_;
+    bool secure_ = false;
     asio::ip::tcp::resolver resolver_;
     asio::steady_timer timer_;
     asio::steady_timer resolved_;
@@ -204,6 +249,9 @@ asio::awaitable<HttpResponse> HttpClient::Get(asio::ssl::context& ssl_ctx,
     if (!admitted) throw std::system_error(admission_error);
     if (timeout <= std::chrono::milliseconds::zero()) {
         throw std::system_error(std::make_error_code(std::errc::timed_out));
+    }
+    if (admitted->secure) {
+        EnsureSystemCertificatesLoaded(ssl_ctx);
     }
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     auto strand = asio::make_strand(co_await asio::this_coro::executor);
@@ -241,7 +289,15 @@ asio::awaitable<std::vector<std::string>> RegionUrlProvider::FetchRegionUrls(asi
     if (res.status_code != 200) {
         co_return std::vector<std::string>{};
     }
-    
+
+    if (res.transfer_encoding_chunked) {
+        std::string decoded_body;
+        if (!DecodeHttpChunkedBody(res.body, decoded_body, HttpClient::kMaxBodyBytes)) {
+            co_return std::vector<std::string>{};
+        }
+        res.body = std::move(decoded_body);
+    }
+
     std::vector<std::string> urls;
     try {
         auto j = nlohmann::json::parse(res.body);

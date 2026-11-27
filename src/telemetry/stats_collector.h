@@ -66,6 +66,26 @@ bool RequestRtcStats(
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
     std::shared_ptr<RtcStatsState> state);
 
+bool RequestRtcSenderStats(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender,
+    std::shared_ptr<RtcStatsState> state);
+
+bool RequestRtcReceiverStats(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver,
+    std::shared_ptr<RtcStatsState> state);
+
+std::optional<StatsReport> CollectRtcSenderStatsSync(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    const std::string& track_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
+
+std::optional<StatsReport> CollectRtcReceiverStatsSync(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    const std::string& track_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
+
 // Non-blocking bridge for Room::GetStats(). The timeout only completes the
 // awaiting coroutine; WebRTC may still deliver and release its callback later.
 asio::awaitable<std::optional<StatsReport>> CollectRtcStats(

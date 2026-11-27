@@ -5,7 +5,9 @@
 #endif
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <string>
 #include <memory>
 #include <vector>
@@ -20,6 +22,7 @@
 #include "video_source.h"
 #include "webrtc_manager.h"
 #include "video_frame_admission.h"
+#include "telemetry/stats.h"
 
 namespace livekit {
 
@@ -51,6 +54,7 @@ struct AudioPublishPolicy {
     int max_bitrate_bps = 0;
     bool dtx = true;
     bool red = true;
+    std::string stream;
 };
 
 struct ResolvedAudioPublishPlan {
@@ -117,6 +121,13 @@ enum class BackupCodecPolicy {
     Regression = 2,
 };
 
+enum class DegradationPreference {
+    Disabled = 0,
+    MaintainFramerate = 1,
+    MaintainResolution = 2,
+    Balanced = 3,
+};
+
 struct SimulcastCodecSpec {
     std::string codec = "vp8";
     std::string cid;
@@ -131,6 +142,8 @@ struct VideoPublishOptions {
     std::string video_codec = "vp8"; // "vp8", "h264", "vp9", "av1"
     std::string scalability_mode = ""; // e.g. "L3T3_KEY"
     std::vector<VideoLayerSetting> layers;
+    std::optional<DegradationPreference> degradation_preference;
+    std::string stream;
 
     // GAP-03: Backup Codec & Multi-Codec Simulcast
     std::optional<std::string> backup_codec; // e.g. "vp8", "h264"
@@ -190,12 +203,14 @@ private:
         }
     }
     struct AudioSinkRegistry;
+    struct VideoSinkRegistry;
     struct I420VideoSinkRegistry;
 
 public:
     using AudioFrameSink = std::function<void(const AudioFrame&)>;
     using VideoFrameSink = std::function<void(const VideoFrame&, const VideoCaptureOptions&)>;
     using I420VideoFrameSink = std::function<void(std::shared_ptr<const render::OwnedI420Frame>)>;
+    using StatsProvider = std::function<std::optional<StatsReport>(std::chrono::milliseconds timeout)>;
 
 private:
     struct I420VideoSinkEntry {
@@ -270,6 +285,40 @@ public:
             : registry_(std::move(registry)), id_(id) {}
 
         std::weak_ptr<AudioSinkRegistry> registry_;
+        uint64_t id_ = 0;
+    };
+
+    // Move-only token. Destroying or resetting it unregisters the video sink without
+    // depending on the Track object's lifetime.
+    class VideoFrameSubscription {
+    public:
+        VideoFrameSubscription() = default;
+        ~VideoFrameSubscription() { reset(); }
+
+        VideoFrameSubscription(const VideoFrameSubscription&) = delete;
+        VideoFrameSubscription& operator=(const VideoFrameSubscription&) = delete;
+
+        VideoFrameSubscription(VideoFrameSubscription&& other) noexcept
+            : registry_(std::move(other.registry_)), id_(std::exchange(other.id_, 0)) {}
+
+        VideoFrameSubscription& operator=(VideoFrameSubscription&& other) noexcept {
+            if (this != &other) {
+                reset();
+                registry_ = std::move(other.registry_);
+                id_ = std::exchange(other.id_, 0);
+            }
+            return *this;
+        }
+
+        void reset() noexcept;
+        bool active() const noexcept { return id_ != 0 && !registry_.expired(); }
+
+    private:
+        friend class Track;
+        VideoFrameSubscription(std::weak_ptr<VideoSinkRegistry> registry, uint64_t id)
+            : registry_(std::move(registry)), id_(id) {}
+
+        std::weak_ptr<VideoSinkRegistry> registry_;
         uint64_t id_ = 0;
     };
 
@@ -351,6 +400,50 @@ public:
 
     void set_sid(const std::string& sid) { sid_ = sid; }
 
+    std::optional<StatsReport> getStats(
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(2000)) const {
+        StatsProvider provider;
+        {
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            provider = stats_provider_;
+        }
+        if (!provider) {
+            return std::nullopt;
+        }
+        return provider(timeout);
+    }
+
+    std::future<std::optional<StatsReport>> getStatsAsync(
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(2000)) const {
+        StatsProvider provider;
+        {
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            provider = stats_provider_;
+        }
+        if (!provider) {
+            std::promise<std::optional<StatsReport>> p;
+            p.set_value(std::nullopt);
+            return p.get_future();
+        }
+        return std::async(std::launch::async, [provider = std::move(provider), timeout]() {
+            return provider(timeout);
+        });
+    }
+
+    void set_stats_provider(StatsProvider provider) {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        stats_provider_ = std::move(provider);
+    }
+
+    void clear_stats_provider() {
+        StatsProvider retired;
+        {
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            retired = std::move(stats_provider_);
+            stats_provider_ = {};
+        }
+    }
+
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track() const { return rtc_track_; }
     void set_rtc_track(webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track) {
         rtc_track_ = rtc_track;
@@ -382,6 +475,15 @@ public:
     void addVideoSink(VideoFrameSink sink) {
         std::lock_guard<std::mutex> lock(sink_mutex_);
         if (sink) video_sinks_.push_back(sink);
+    }
+
+    VideoFrameSubscription subscribeVideoFrames(VideoFrameSink sink) {
+        if (!sink) return {};
+        auto registry = video_sink_registry_;
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        const uint64_t id = registry->next_id++;
+        registry->sinks.emplace(id, std::move(sink));
+        return VideoFrameSubscription(registry, id);
     }
 
     I420VideoFrameSubscription subscribeI420VideoFrames(
@@ -463,7 +565,17 @@ public:
             std::lock_guard<std::mutex> lock(sink_mutex_);
             sinks = video_sinks_;
         }
+        std::vector<VideoFrameSink> managed_sinks;
+        if (auto registry = video_sink_registry_) {
+            std::lock_guard<std::mutex> lock(registry->mutex);
+            managed_sinks.reserve(registry->sinks.size());
+            for (const auto& [id, sink] : registry->sinks) {
+                (void)id;
+                managed_sinks.push_back(sink);
+            }
+        }
         for (const auto& s : sinks) s(frame, options);
+        for (const auto& s : managed_sinks) s(frame, options);
     }
 
     void notifyI420VideoFrame(std::shared_ptr<const render::OwnedI420Frame> frame) {
@@ -492,6 +604,12 @@ private:
         std::unordered_map<uint64_t, AudioFrameSink> sinks;
     };
 
+    struct VideoSinkRegistry {
+        std::mutex mutex;
+        uint64_t next_id = 1;
+        std::unordered_map<uint64_t, VideoFrameSink> sinks;
+    };
+
     struct I420VideoSinkRegistry {
         std::mutex mutex;
         uint64_t next_id = 1;
@@ -513,11 +631,23 @@ private:
     std::vector<AudioFrameSink> audio_sinks_;
     std::vector<VideoFrameSink> video_sinks_;
     std::shared_ptr<AudioSinkRegistry> audio_sink_registry_ = std::make_shared<AudioSinkRegistry>();
+    std::shared_ptr<VideoSinkRegistry> video_sink_registry_ = std::make_shared<VideoSinkRegistry>();
     std::shared_ptr<I420VideoSinkRegistry> i420_video_sink_registry_ = std::make_shared<I420VideoSinkRegistry>();
     std::weak_ptr<render::RemoteVideoFrameEndpoint> remote_video_endpoint_;
+    mutable std::mutex stats_mutex_;
+    StatsProvider stats_provider_;
 };
 
 inline void Track::AudioFrameSubscription::reset() noexcept {
+    const uint64_t id = std::exchange(id_, 0);
+    if (auto registry = registry_.lock()) {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        registry->sinks.erase(id);
+    }
+    registry_.reset();
+}
+
+inline void Track::VideoFrameSubscription::reset() noexcept {
     const uint64_t id = std::exchange(id_, 0);
     if (auto registry = registry_.lock()) {
         std::lock_guard<std::mutex> lock(registry->mutex);
@@ -616,9 +746,32 @@ public:
         std::lock_guard<std::mutex> lock(state_mutex_);
         return track_;
     }
+    using TrackAttachedObserver = std::function<void(const std::shared_ptr<Track>&)>;
+    void addTrackAttachedObserver(TrackAttachedObserver observer) {
+        if (!observer) return;
+        std::shared_ptr<Track> current;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            track_attached_observers_.push_back(observer);
+            current = track_;
+        }
+        if (current) {
+            observer(current);
+        }
+    }
     void set_track(std::shared_ptr<Track> track) {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        track_ = std::move(track);
+        std::vector<TrackAttachedObserver> observers;
+        std::shared_ptr<Track> attached = std::move(track);
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            track_ = attached;
+            if (attached) {
+                observers = track_attached_observers_;
+            }
+        }
+        for (const auto& observer : observers) {
+            if (observer) observer(attached);
+        }
     }
     void set_source_dimensions(uint32_t width, uint32_t height) {
         // Legacy dimension-only refresh carries no layer declaration.
@@ -711,6 +864,7 @@ private:
     uint32_t source_width_ = 0;
     uint32_t source_height_ = 0;
     std::vector<PublishedVideoLayer> published_video_layers_;
+    std::vector<TrackAttachedObserver> track_attached_observers_;
 };
 
 } // namespace livekit

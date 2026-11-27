@@ -18,6 +18,7 @@
 #include <cmath>
 #include <limits>
 #include <set>
+#include <sstream>
 
 namespace livekit {
 
@@ -372,6 +373,8 @@ PublisherRtpTotals SummarizePublisherRtp(const StatsReport& report) {
     return totals;
 }
 
+} // namespace
+
 std::string LocalPublishTelemetryKey(std::string_view rtc_track_id) {
     return rtc_track_id.empty()
         ? std::string{}
@@ -391,6 +394,8 @@ telemetry::LocalVideoPipelineSample SampleLocalVideoPipeline(
     sample.rtc_dropped_frames = frames.rtc_dropped_frames;
     return sample;
 }
+
+namespace {
 
 std::shared_ptr<telemetry::LocalVideoActivityProbe> MakeLocalVideoActivityProbe(
     const std::shared_ptr<telemetry::SessionTelemetry>& telemetry_owner,
@@ -422,6 +427,21 @@ std::shared_ptr<telemetry::LocalAudioActivityProbe> MakeLocalAudioActivityProbe(
     return probe;
 }
 
+webrtc::DegradationPreference ToWebRtcDegradationPreference(
+    DegradationPreference pref) {
+    switch (pref) {
+    case DegradationPreference::Disabled:
+        return webrtc::DegradationPreference::DISABLED;
+    case DegradationPreference::MaintainFramerate:
+        return webrtc::DegradationPreference::MAINTAIN_FRAMERATE;
+    case DegradationPreference::MaintainResolution:
+        return webrtc::DegradationPreference::MAINTAIN_RESOLUTION;
+    case DegradationPreference::Balanced:
+    default:
+        return webrtc::DegradationPreference::BALANCED;
+    }
+}
+
 } // namespace
 
 void Room::AddTrackToPublisher(std::shared_ptr<Track> track) {
@@ -434,6 +454,19 @@ void Room::AddTrackToPublisher(std::shared_ptr<Track> track) {
         std::lock_guard lock(room_mutex_);
         pub_pc = publisher_pc_;
         stream_id = "livekit_stream_" + (local_participant_ ? local_participant_->identity() : "local");
+    }
+    if (track->kind() == TrackKind::Video) {
+        if (auto video_track = std::dynamic_pointer_cast<LocalVideoTrack>(track)) {
+            if (!video_track->publish_options().stream.empty()) {
+                stream_id = video_track->publish_options().stream;
+            }
+        }
+    } else if (track->kind() == TrackKind::Audio) {
+        if (auto audio_track = std::dynamic_pointer_cast<LocalAudioTrack>(track)) {
+            if (!audio_track->requested_publish_policy().stream.empty()) {
+                stream_id = audio_track->requested_publish_policy().stream;
+            }
+        }
     }
 
     if (!pub_pc) return;
@@ -522,17 +555,35 @@ void Room::AddTrackToPublisher(std::shared_ptr<Track> track) {
 void Room::ApplySimulcastParameters(webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender, const VideoPublishOptions& opts) {
     if (!sender) return;
     webrtc::RtpParameters parameters = sender->GetParameters();
+    bool updated = false;
+    if (opts.degradation_preference.has_value()) {
+        parameters.degradation_preference =
+            ToWebRtcDegradationPreference(*opts.degradation_preference);
+        updated = true;
+    }
     if (parameters.encodings.empty()) {
-        diagnostic::Event fallback;
-        fallback.kind = diagnostic::EventKind::MediaFallback;
-        fallback.media_kind = diagnostic::MediaKind::Video;
-        fallback.media_fallback_reason =
-            diagnostic::MediaFallbackReason::NoEncodings;
-        diagnostic::EmitBusinessEvent(fallback);
+        if (updated) {
+            auto status = sender->SetParameters(parameters);
+            if (!status.ok()) {
+                diagnostic::Event fallback;
+                fallback.kind = diagnostic::EventKind::MediaFallback;
+                fallback.media_kind = diagnostic::MediaKind::Video;
+                fallback.media_fallback_reason =
+                    diagnostic::MediaFallbackReason::SenderParametersFailed;
+                diagnostic::EmitBusinessEvent(fallback);
+            }
+        }
+        if (!opts.layers.empty()) {
+            diagnostic::Event fallback;
+            fallback.kind = diagnostic::EventKind::MediaFallback;
+            fallback.media_kind = diagnostic::MediaKind::Video;
+            fallback.media_fallback_reason =
+                diagnostic::MediaFallbackReason::NoEncodings;
+            diagnostic::EmitBusinessEvent(fallback);
+        }
         return;
     }
 
-    bool updated = false;
     for (const auto& layer : opts.layers) {
         for (auto& enc : parameters.encodings) {
             if (enc.rid == layer.rid || (parameters.encodings.size() == 1 && layer.rid == "f")) {
@@ -692,11 +743,17 @@ Room::AddTrackToPublisherAsync(
     if (auto video = std::dynamic_pointer_cast<LocalVideoTrack>(track)) {
         publish_options = video_publish_options.has_value()
             ? *video_publish_options : video->publish_options();
+        if (!publish_options.stream.empty()) {
+            stream_id = publish_options.stream;
+        }
     }
     AudioPublishPolicy resolved_audio_policy;
     if (auto audio = std::dynamic_pointer_cast<LocalAudioTrack>(track)) {
         resolved_audio_policy = audio_publish_policy.has_value()
             ? *audio_publish_policy : audio->requested_publish_policy();
+        if (!resolved_audio_policy.stream.empty()) {
+            stream_id = resolved_audio_policy.stream;
+        }
     }
 
     auto completion = std::make_shared<AwaitableState<PublishedSenderBundle>>(executor_);
@@ -755,6 +812,9 @@ Room::AddTrackToPublisherAsync(
 
             PublishedSenderBundle bundle;
             bundle.screen_share = task.screen_share;
+            if (task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
+                bundle.degradation_preference = task.publish_options.degradation_preference;
+            }
             webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;
             webrtc::scoped_refptr<webrtc::RtpTransceiverInterface> transceiver;
             std::string error;
@@ -1540,7 +1600,8 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
     if (std::none_of(
             bundle.scalability_modes.begin(),
             bundle.scalability_modes.end(),
-            [](const std::string& mode) { return !mode.empty(); })) {
+            [](const std::string& mode) { return !mode.empty(); }) &&
+        !bundle.degradation_preference.has_value()) {
         co_return;
     }
 
@@ -1597,7 +1658,7 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
 
         for (size_t index = 0; index < task.bundle.senders.size(); ++index) {
             const auto& mode = task.bundle.scalability_modes[index];
-            if (mode.empty()) continue;
+            if (mode.empty() && !task.bundle.degradation_preference.has_value()) continue;
             const auto& sender = task.bundle.senders[index];
             if (!sender || !sender->track()) {
                 FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
@@ -1609,8 +1670,14 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
                 return;
             }
             auto parameters = sender->GetParameters();
-            for (auto& encoding : parameters.encodings) {
-                encoding.scalability_mode = mode;
+            if (!mode.empty()) {
+                for (auto& encoding : parameters.encodings) {
+                    encoding.scalability_mode = mode;
+                }
+            }
+            if (task.bundle.degradation_preference.has_value()) {
+                parameters.degradation_preference =
+                    ToWebRtcDegradationPreference(*task.bundle.degradation_preference);
             }
             const auto status = sender->SetParameters(parameters);
             if (!status.ok()) {
@@ -2700,6 +2767,11 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             media_publication_policies_[track.get()] = publish_e2ee
                 ? publish_e2ee->AcquireMediaPublishPolicy() : nullptr;
         }
+        if (const auto rtc_track_for_stats = track->rtc_track();
+            rtc_track_for_stats && !rtc_track_for_stats->id().empty()) {
+            track->set_stats_provider(
+                MakeTrackStatsProvider(rtc_track_for_stats->id(), generation, /*is_publisher=*/true));
+        }
         if (telemetry_owner && local_publication_epoch != 0) {
             const auto rtc_track = track->rtc_track();
             const auto rtc_track_id = rtc_track ? rtc_track->id() : std::string{};
@@ -3087,6 +3159,13 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                 media_publication_policies_[items[i].track.get()] = planning_e2ee
                     ? planning_e2ee->AcquireMediaPublishPolicy() : nullptr;
                 publications.push_back(pub);
+            }
+        }
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (const auto rtc_track_for_stats = items[i].track->rtc_track();
+                rtc_track_for_stats && !rtc_track_for_stats->id().empty()) {
+                items[i].track->set_stats_provider(
+                    MakeTrackStatsProvider(rtc_track_for_stats->id(), generation, /*is_publisher=*/true));
             }
         }
 
@@ -3630,6 +3709,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
         if (auto video = std::dynamic_pointer_cast<LocalVideoTrack>(track)) {
             video->set_publish_telemetry_probe({});
         }
+        track->clear_stats_provider();
         track->set_sid("");
         Log("TRACK", "LOCAL_UNPUBLISHED",
             "Publisher SDP Answer confirmed local track unpublication");
@@ -3680,6 +3760,206 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
         EmitDiagnostic(unpublish_event);
         throw;
     }
+}
+
+namespace {
+
+std::vector<std::string> SplitSdpLines(const std::string& sdp, std::string& newline_out) {
+    newline_out = (sdp.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos < sdp.size()) {
+        size_t eol = sdp.find('\n', pos);
+        if (eol == std::string::npos) {
+            std::string line = sdp.substr(pos);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(std::move(line));
+            break;
+        }
+        std::string line = sdp.substr(pos, eol - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(std::move(line));
+        pos = eol + 1;
+    }
+    return lines;
+}
+
+std::string JoinSdpLines(const std::vector<std::string>& lines, const std::string& nl) {
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        out += lines[i];
+        out += nl;
+    }
+    return out;
+}
+
+std::string LowerAscii(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return value;
+}
+
+std::optional<std::pair<std::string, std::string>> ParseRtpmapPtAndCodec(const std::string& line) {
+    if (!line.starts_with("a=rtpmap:")) return std::nullopt;
+    const size_t sp = line.find(' ', 9);
+    if (sp == std::string::npos) return std::nullopt;
+    std::string pt = line.substr(9, sp - 9);
+    size_t slash = line.find('/', sp + 1);
+    std::string codec = slash == std::string::npos
+        ? line.substr(sp + 1)
+        : line.substr(sp + 1, slash - (sp + 1));
+    return std::make_pair(std::move(pt), LowerAscii(std::move(codec)));
+}
+
+void UpsertFmtpParamInLines(std::vector<std::string>& section_lines,
+                            const std::string& pt,
+                            const std::string& key,
+                            const std::string& value,
+                            const std::string& default_fmtp_prefix) {
+    const std::string fmtp_prefix = "a=fmtp:" + pt + " ";
+    const std::string needle = key + "=";
+    for (auto& line : section_lines) {
+        if (!line.starts_with(fmtp_prefix)) continue;
+        std::string params = line.substr(fmtp_prefix.size());
+        const size_t found = params.find(needle);
+        if (found == std::string::npos) {
+            if (!params.empty() && params.back() != ';') params.push_back(';');
+            params += needle + value;
+            line = fmtp_prefix + params;
+        } else if (key == "stereo") {
+            const size_t val_start = found + needle.size();
+            const size_t val_end = params.find(';', val_start);
+            params.replace(val_start,
+                           val_end == std::string::npos ? params.size() - val_start : val_end - val_start,
+                           value);
+            line = fmtp_prefix + params;
+        }
+        return;
+    }
+    const std::string rtpmap_prefix = "a=rtpmap:" + pt + " ";
+    for (size_t i = 0; i < section_lines.size(); ++i) {
+        if (section_lines[i].starts_with(rtpmap_prefix)) {
+            std::string new_line = fmtp_prefix;
+            if (!default_fmtp_prefix.empty()) {
+                new_line += default_fmtp_prefix + ";";
+            }
+            new_line += needle + value;
+            section_lines.insert(section_lines.begin() + static_cast<ptrdiff_t>(i + 1), std::move(new_line));
+            return;
+        }
+    }
+}
+
+template <typename Fn>
+std::string TransformSdpBySections(const std::string& sdp, Fn&& fn) {
+    std::string nl;
+    auto lines = SplitSdpLines(sdp, nl);
+    if (lines.empty()) return sdp;
+
+    std::vector<std::string> output;
+    std::vector<std::string> current_section;
+    bool in_media_section = false;
+    auto flush_section = [&]() {
+        if (!current_section.empty()) {
+            if (in_media_section) {
+                fn(current_section);
+            }
+            output.insert(output.end(), current_section.begin(), current_section.end());
+            current_section.clear();
+        }
+    };
+
+    for (auto& line : lines) {
+        if (line.starts_with("m=")) {
+            flush_section();
+            in_media_section = true;
+        }
+        current_section.push_back(std::move(line));
+    }
+    flush_section();
+    return JoinSdpLines(output, nl);
+}
+
+} // namespace
+
+std::string MungeSinglePcStereoOpusSdp(const std::string& sdp) {
+    return TransformSdpBySections(sdp, [](std::vector<std::string>& section) {
+        if (section.empty() || !section.front().starts_with("m=audio ")) return;
+        std::vector<std::string> opus_pts;
+        for (const auto& line : section) {
+            if (auto parsed = ParseRtpmapPtAndCodec(line)) {
+                if (parsed->second == "opus") {
+                    opus_pts.push_back(parsed->first);
+                }
+            }
+        }
+        for (const auto& pt : opus_pts) {
+            UpsertFmtpParamInLines(section, pt, "stereo", "1", "minptime=10;useinbandfec=1");
+        }
+    });
+}
+
+std::string MungeVp9Av1StartBitrateSdp(const std::string& sdp, int bitrate_kbps) {
+    const std::string bitrate_str = std::to_string(bitrate_kbps);
+    return TransformSdpBySections(sdp, [&bitrate_str](std::vector<std::string>& section) {
+        if (section.empty() || !section.front().starts_with("m=video ")) return;
+        bool inactive_or_recvonly = false;
+        std::vector<std::string> target_pts;
+        for (const auto& line : section) {
+            if (line == "a=inactive" || line == "a=recvonly") {
+                inactive_or_recvonly = true;
+            } else if (auto parsed = ParseRtpmapPtAndCodec(line)) {
+                if (parsed->second == "vp9" || parsed->second == "av1") {
+                    target_pts.push_back(parsed->first);
+                }
+            }
+        }
+        if (inactive_or_recvonly) return;
+        for (const auto& pt : target_pts) {
+            UpsertFmtpParamInLines(section, pt, "x-google-start-bitrate", bitrate_str, "");
+        }
+    });
+}
+
+std::string MungeRecvOnlyInactiveSectionsSdp(
+    const std::string& sdp,
+    const std::set<std::string>& recvonly_mids) {
+    if (recvonly_mids.empty()) return sdp;
+    return TransformSdpBySections(sdp, [&recvonly_mids](std::vector<std::string>& section) {
+        std::string mid;
+        for (const auto& line : section) {
+            if (line.starts_with("a=mid:")) {
+                mid = line.substr(6);
+                break;
+            }
+        }
+        if (mid.empty() || recvonly_mids.find(mid) == recvonly_mids.end()) return;
+        for (auto& line : section) {
+            if (line == "a=inactive") {
+                line = "a=recvonly";
+            }
+        }
+    });
+}
+
+std::string MungePublisherOfferSdp(
+    const std::string& sdp,
+    bool single_pc,
+    const std::set<std::string>& recvonly_mids) {
+    std::string munged = sdp;
+    if (single_pc) {
+        munged = MungeSinglePcStereoOpusSdp(munged);
+        munged = MungeRecvOnlyInactiveSectionsSdp(munged, recvonly_mids);
+    }
+    munged = MungeVp9Av1StartBitrateSdp(munged);
+
+    webrtc::SdpParseError err;
+    auto validated = webrtc::CreateSessionDescription(webrtc::SdpType::kOffer, munged, &err);
+    if (!validated) {
+        return sdp;
+    }
+    return munged;
 }
 
 void Room::OnNegotiationFailed(uint64_t generation) {
@@ -3840,9 +4120,26 @@ void Room::ExecuteNegotiatePublisher(uint64_t generation) {
                 return;
             }
 
-            self->TracePublisherSdpFormats(sdp, false, generation, trace);
-            WebRTCManager::Instance().SetLocalDescription(pub_pc, "offer", sdp, self->executor_,
-                [self, client, pub_pc, sdp, generation, trace](const std::string& set_local_err) {
+            std::set<std::string> recvonly_mids;
+            bool single_pc = false;
+            {
+                std::lock_guard lock(self->room_mutex_);
+                single_pc = self->signal_client_ && self->signal_client_->is_single_pc_mode_active();
+            }
+            if (single_pc && pub_pc && WebRTCManager::Instance().signaling_thread()) {
+                WebRTCManager::Instance().signaling_thread()->BlockingCall([&pub_pc, &recvonly_mids]() {
+                    for (const auto& t : pub_pc->GetTransceivers()) {
+                        if (t && t->mid() &&
+                            t->direction() == webrtc::RtpTransceiverDirection::kRecvOnly) {
+                            recvonly_mids.insert(*t->mid());
+                        }
+                    }
+                });
+            }
+            const std::string munged_sdp = MungePublisherOfferSdp(sdp, single_pc, recvonly_mids);
+            self->TracePublisherSdpFormats(munged_sdp, false, generation, trace);
+            WebRTCManager::Instance().SetLocalDescription(pub_pc, "offer", munged_sdp, self->executor_,
+                [self, client, pub_pc, sdp = munged_sdp, generation, trace](const std::string& set_local_err) {
                     {
                         std::lock_guard lock(self->room_mutex_);
                         if (!self->IsSignalGenerationCurrentLocked(generation)) {

@@ -4395,6 +4395,9 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 			QString message;
 			switch (reason) {
 			case livekit::RoomDisconnectReason::NetworkError:
+			case livekit::RoomDisconnectReason::SignalClose:
+			case livekit::RoomDisconnectReason::ConnectionTimeout:
+			case livekit::RoomDisconnectReason::MediaFailure:
 				title = QCoreApplication::translate("MeetingUI", "Connection Lost");
 				message = QCoreApplication::translate(
 					"MeetingUI",
@@ -4423,6 +4426,13 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 			case livekit::RoomDisconnectReason::Unknown:
 			case livekit::RoomDisconnectReason::DuplicateIdentity:
 			case livekit::RoomDisconnectReason::UserLeave:
+			case livekit::RoomDisconnectReason::StateMismatch:
+			case livekit::RoomDisconnectReason::JoinFailure:
+			case livekit::RoomDisconnectReason::Migration:
+			case livekit::RoomDisconnectReason::UserUnavailable:
+			case livekit::RoomDisconnectReason::UserRejected:
+			case livekit::RoomDisconnectReason::SipTrunkFailure:
+			case livekit::RoomDisconnectReason::AgentError:
 				title = QCoreApplication::translate("MeetingUI", "Disconnected from Meeting");
 				message = QCoreApplication::translate(
 					"MeetingUI",

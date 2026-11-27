@@ -129,6 +129,18 @@ static std::vector<uint8_t> GzipCompress(const std::vector<uint8_t>& data) {
     return out;
 }
 
+static const char* GetLivekitOsName() {
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return "unknown";
+#endif
+}
+
 static std::string CreateJoinRequestParam(const SignalOptions& options,
                                           bool reconnect,
                                           const std::string& participant_sid,
@@ -151,15 +163,13 @@ static std::string CreateJoinRequestParam(const SignalOptions& options,
     if (options.sdk_options.sdk_version) {
         client_info->set_version(*options.sdk_options.sdk_version);
     }
-    client_info->set_protocol(14); 
-    client_info->set_client_protocol(1); 
-    client_info->add_capabilities(livekit::proto::ClientInfo::CAP_PACKET_TRAILER); 
-    
+    client_info->set_protocol(kLiveKitSignalProtocolVersion);
+    client_info->set_client_protocol(1);
+
+    client_info->set_os(GetLivekitOsName());
 #ifdef _WIN32
-    client_info->set_os("windows");
     client_info->set_os_version("10.0");
 #else
-    client_info->set_os("unknown");
     client_info->set_os_version("unknown");
 #endif
     client_info->set_device_model("PC");
@@ -229,14 +239,19 @@ static std::string GetLivekitUrl(const std::string& base_url,
         std::stringstream ss;
         if (!query.empty()) ss << "&";
         ss << "sdk=cpp"
-           << "&os=windows"
+           << "&os=" << GetLivekitOsName()
+#ifdef _WIN32
            << "&os_version=10.0"
+#endif
            << "&device_model=PC"
-           << "&protocol=14"
+           << "&protocol=" << kLiveKitSignalProtocolVersion
            << "&client_protocol=1"
            << "&auto_subscribe=" << (options.auto_subscribe ? "1" : "0")
-           << "&adaptive_stream=" << (options.adaptive_stream ? "1" : "0")
-           << "&capabilities=CapPacketTrailer";
+           << "&adaptive_stream=" << (options.adaptive_stream ? "1" : "0");
+        if (options.auto_subscribe_data_track.has_value()) {
+            ss << "&auto_subscribe_data_track="
+               << (*options.auto_subscribe_data_track ? "1" : "0");
+        }
         if (options.sdk_options.sdk_version) {
             ss << "&version=" << *options.sdk_options.sdk_version;
         }
@@ -253,10 +268,10 @@ static std::string GetLivekitUrl(const std::string& base_url,
 }
 
 asio::awaitable<ConnectResult> SignalClient::Connect(
-                    const std::string& url_str,
-                    const std::string& token,
-                    const SignalOptions& options,
-                    const std::optional<std::vector<uint8_t>>& publisher_offer_sdp,
+                    std::string url_str,
+                    std::string token,
+                    SignalOptions options,
+                    std::optional<std::vector<uint8_t>> publisher_offer_sdp,
                     SignalEventHandler event_handler) {
     auto executor = co_await asio::this_coro::executor;
     std::error_code admission_error;
@@ -275,7 +290,7 @@ asio::awaitable<ConnectResult> SignalClient::Connect(
     client->secure_transport_required_ = initial_url->secure;
     
     client->ssl_ctx_ = std::make_unique<asio::ssl::context>(asio::ssl::context::tls_client);
-    client->ssl_ctx_->set_default_verify_paths();
+    EnsureSystemCertificatesLoaded(*client->ssl_ctx_);
     client->ssl_ctx_->set_verify_mode(asio::ssl::verify_peer);
     
     try {
@@ -578,9 +593,34 @@ bool SignalClient::is_connected() const {
     return stream_ && stream_->IsConnected();
 }
 
+std::string SignalClient::url() const {
+    std::lock_guard<std::mutex> lock(url_mutex_);
+    return url_;
+}
+
 std::string SignalClient::token() const {
     std::lock_guard<std::mutex> lock(token_mutex_);
     return token_;
+}
+
+void SignalClient::UpdateToken(const std::string& token) {
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    token_ = token;
+}
+
+bool SignalClient::SetOverrideUrl(const std::string& url_str) {
+    const CredentialUrlPolicy policy{
+        options_.allow_insecure_transport, secure_transport_required_};
+    std::error_code admission_error;
+    auto admitted = AdmitCredentialUrl(
+        url_str, CredentialUrlKind::LiveKitBase, policy, admission_error);
+    if (!admitted) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(url_mutex_);
+    url_ = FormatCredentialUrl(*admitted);
+    secure_transport_required_ = secure_transport_required_ || admitted->secure;
+    return true;
 }
 
 void SignalClient::StartHeartbeat() {
@@ -621,23 +661,24 @@ void SignalClient::StopHeartbeat() {
 void SignalClient::HandleIncomingMessage(std::shared_ptr<proto::SignalResponse> msg) {
     if (closed_.load(std::memory_order_acquire)) return;
     last_received_time_.store(std::chrono::steady_clock::now(), std::memory_order_release);
-    
+
     if (msg->has_refresh_token()) {
-        std::lock_guard<std::mutex> lock(token_mutex_);
-        token_ = msg->refresh_token();
+        UpdateToken(msg->refresh_token());
     } else if (msg->has_pong_resp()) {
         int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         int64_t rtt = now_ms - msg->pong_resp().last_ping_timestamp();
         last_rtt_.store(rtt, std::memory_order_release);
+    } else if (msg->has_pong()) {
+        return;
     }
 
     if (!event_ready_.load(std::memory_order_acquire)) {
-        if (!msg->has_refresh_token() && !msg->has_pong_resp()) {
+        if (!msg->has_pong_resp() && !msg->has_pong()) {
             std::lock_guard<std::mutex> lock(event_buffer_mutex_);
             buffered_events_.push_back(msg);
-            return;
         }
+        return;
     }
 
     SignalEvent event;
@@ -676,8 +717,9 @@ void SignalClient::HandleHeartbeatFailure(const std::error_code& error) {
 asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::ConnectInternal(
     const std::optional<std::vector<uint8_t>>& publisher_offer_sdp) {
     std::optional<std::error_code> primary_error;
+    const std::string base_url = url();
     try {
-        co_return co_await ConnectAtUrlInternal(url_, publisher_offer_sdp);
+        co_return co_await ConnectAtUrlInternal(base_url, publisher_offer_sdp);
     } catch (const std::system_error& error) {
         primary_error = error.code();
     }
@@ -698,8 +740,9 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::ConnectAtUrl
         PolicyForDerivedCredentialUrl(policy, *admitted_base);
     const std::string canonical_base_url = FormatCredentialUrl(*admitted_base);
     const bool use_v1 = options_.single_peer_connection;
+    const std::string tok = token();
     const std::string v1_or_v0_url = GetLivekitUrl(
-        canonical_base_url, token_, options_, derived_policy,
+        canonical_base_url, tok, options_, derived_policy,
         use_v1, false, "", publisher_offer_sdp);
 
     std::optional<std::error_code> first_error;
@@ -723,7 +766,7 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::ConnectAtUrl
             break;
         }
         try {
-            co_await ValidateInternal(v1_or_v0_url, token_);
+            co_await ValidateInternal(v1_or_v0_url, tok);
         } catch (const std::system_error& validate_error) {
             if (validate_error.code() == std::make_error_code(std::errc::permission_denied) ||
                 validate_error.code() == std::make_error_code(std::errc::invalid_argument)) {
@@ -762,7 +805,10 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::ConnectAtUrl
                 redirect_url, publisher_offer_sdp, false);
             co_return redirected;
         }
-        url_ = canonical_base_url;
+        {
+            std::lock_guard<std::mutex> lock(url_mutex_);
+            url_ = canonical_base_url;
+        }
         secure_transport_required_ = secure_transport_required_ || admitted_base->secure;
         single_pc_mode_active_ = use_v1;
         co_return response;
@@ -772,12 +818,12 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::ConnectAtUrl
     // protocol downgrade. Authentication, overload, timeout and transport
     // failures must remain visible and must never be hidden by a v0 retry.
     if (!use_v1 || !IsWebSocketHttpStatus(*first_error, 404)) {
-        co_await ValidateInternal(v1_or_v0_url, token_);
+        co_await ValidateInternal(v1_or_v0_url, tok);
         throw std::system_error(*first_error);
     }
 
     const std::string v0_url = GetLivekitUrl(
-        canonical_base_url, token_, options_, derived_policy,
+        canonical_base_url, tok, options_, derived_policy,
         false, false, "", std::nullopt);
     std::optional<std::error_code> v0_error;
     response.reset();
@@ -807,12 +853,15 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::ConnectAtUrl
                 redirect_url, publisher_offer_sdp, false);
             co_return redirected;
         }
-        url_ = canonical_base_url;
+        {
+            std::lock_guard<std::mutex> lock(url_mutex_);
+            url_ = canonical_base_url;
+        }
         secure_transport_required_ = secure_transport_required_ || admitted_base->secure;
         single_pc_mode_active_ = false;
         co_return response;
     }
-    co_await ValidateInternal(v0_url, token_);
+    co_await ValidateInternal(v0_url, tok);
     throw std::system_error(*v0_error);
 }
 
@@ -826,7 +875,7 @@ asio::awaitable<std::shared_ptr<proto::ReconnectResponse>> SignalClient::Reconne
     const CredentialUrlPolicy policy{
         options_.allow_insecure_transport, secure_transport_required_};
     std::string reconnect_url = GetLivekitUrl(
-        url_, tok, options_, policy,
+        url(), tok, options_, policy,
         single_pc_mode_active_, true, sid, std::nullopt);
     
     auto connect_budget = std::min(
@@ -871,11 +920,13 @@ asio::awaitable<std::shared_ptr<proto::ReconnectResponse>> SignalClient::Reconne
             }
             timer->cancel();
         } else {
-            if (!event_ready_.load(std::memory_order_acquire)) {
-                if (!msg->has_refresh_token() && !msg->has_pong_resp()) {
-                    std::lock_guard<std::mutex> lock(event_buffer_mutex_);
-                    buffered_events_.push_back(msg);
-                }
+            if (msg->has_refresh_token()) {
+                UpdateToken(msg->refresh_token());
+            }
+            if (!event_ready_.load(std::memory_order_acquire) &&
+                !msg->has_pong_resp() && !msg->has_pong()) {
+                std::lock_guard<std::mutex> lock(event_buffer_mutex_);
+                buffered_events_.push_back(msg);
             }
         }
     });
@@ -935,7 +986,7 @@ asio::awaitable<std::shared_ptr<proto::ReconnectResponse>> SignalClient::Reconne
 
 asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::TryConnectInternal(const std::string& connect_url) {
     auto connect_res = co_await SignalStream::Connect(
-        *ssl_ctx_, connect_url, token_, options_.connect_timeout,
+        *ssl_ctx_, connect_url, token(), options_.connect_timeout,
         CredentialUrlPolicy{
             options_.allow_insecure_transport, secure_transport_required_});
     if (connect_res.error) {
@@ -957,11 +1008,13 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::TryConnectIn
             }
             timer->cancel();
         } else {
-            if (!event_ready_.load(std::memory_order_acquire)) {
-                if (!msg->has_refresh_token() && !msg->has_pong_resp()) {
-                    std::lock_guard<std::mutex> lock(event_buffer_mutex_);
-                    buffered_events_.push_back(msg);
-                }
+            if (msg->has_refresh_token()) {
+                UpdateToken(msg->refresh_token());
+            }
+            if (!event_ready_.load(std::memory_order_acquire) &&
+                !msg->has_pong_resp() && !msg->has_pong()) {
+                std::lock_guard<std::mutex> lock(event_buffer_mutex_);
+                buffered_events_.push_back(msg);
             }
         }
     });
@@ -1019,7 +1072,7 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::FallbackRegi
     const std::optional<std::vector<uint8_t>>& publisher_offer_sdp) {
     
     std::vector<std::string> fallback_urls = co_await RegionUrlProvider::FetchRegionUrls(
-        *ssl_ctx_, url_, token_,
+        *ssl_ctx_, url(), token(),
         CredentialUrlPolicy{
             options_.allow_insecure_transport, secure_transport_required_});
     if (fallback_urls.empty()) {
@@ -1048,6 +1101,9 @@ asio::awaitable<void> SignalClient::ValidateInternal(const std::string& url_str,
     Url url = ConvertCredentialUrl(*admitted, CredentialUrlKind::Http);
     std::string val_path = url.path;
     if (!val_path.empty() && val_path.back() == '/') val_path.pop_back();
+    if (val_path.ends_with("/v1")) {
+        val_path.resize(val_path.size() - 3);
+    }
     val_path += "/validate";
     
     url.path = std::move(val_path);

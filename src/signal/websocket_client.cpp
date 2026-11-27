@@ -11,7 +11,9 @@
 #include <charconv>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <string_view>
+#include <openssl/err.h>
 #include <openssl/sha.h>
 
 #ifdef _WIN32
@@ -796,28 +798,107 @@ static std::string GenerateWebSocketKey() {
     return Base64Encode(key, 16);
 }
 
-static std::optional<std::string> GetProxyFromEnv(bool is_secure) {
+namespace {
+
+std::string_view TrimAsciiWs(std::string_view value) {
+    while (!value.empty() &&
+           (value.front() == ' ' || value.front() == '\t' ||
+            value.front() == '\r' || value.front() == '\n')) {
+        value.remove_prefix(1);
+    }
+    while (!value.empty() &&
+           (value.back() == ' ' || value.back() == '\t' ||
+            value.back() == '\r' || value.back() == '\n')) {
+        value.remove_suffix(1);
+    }
+    return value;
+}
+
+std::string_view StripBracketsIfIpv6(std::string_view host) {
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        return host.substr(1, host.size() - 2);
+    }
+    return host;
+}
+
+bool MatchesNoProxyList(std::string_view target_host, std::string_view no_proxy_csv) {
+    const std::string host_lower = LowerAsciiCopy(StripBracketsIfIpv6(TrimAsciiWs(target_host)));
+    if (host_lower.empty()) return false;
+
+    size_t pos = 0;
+    while (pos <= no_proxy_csv.size()) {
+        const size_t comma = no_proxy_csv.find(',', pos);
+        std::string_view token = (comma == std::string_view::npos)
+            ? no_proxy_csv.substr(pos)
+            : no_proxy_csv.substr(pos, comma - pos);
+        token = TrimAsciiWs(token);
+        if (!token.empty()) {
+            if (token == "*") {
+                return true;
+            }
+            // Strip optional :port suffix when token is not a bare IPv6 literal.
+            const size_t colon = token.rfind(':');
+            if (colon != std::string_view::npos && token.find(':') == colon) {
+                token = token.substr(0, colon);
+            }
+            const std::string pattern = LowerAsciiCopy(StripBracketsIfIpv6(token));
+            if (!pattern.empty()) {
+                if (pattern.front() == '.') {
+                    // ".example.com" matches "foo.example.com" and "example.com".
+                    if (host_lower == pattern.substr(1) ||
+                        (host_lower.size() > pattern.size() &&
+                         host_lower.compare(host_lower.size() - pattern.size(),
+                                            pattern.size(), pattern) == 0)) {
+                        return true;
+                    }
+                } else {
+                    if (host_lower == pattern ||
+                        (host_lower.size() > pattern.size() + 1 &&
+                         host_lower[host_lower.size() - pattern.size() - 1] == '.' &&
+                         host_lower.compare(host_lower.size() - pattern.size(),
+                                            pattern.size(), pattern) == 0)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return false;
+}
+
+bool IsBypassedByNoProxy(std::string_view target_host) {
+    if (const char* env = std::getenv("NO_PROXY")) {
+        if (*env != '\0' && MatchesNoProxyList(target_host, env)) return true;
+    }
+    if (const char* env = std::getenv("no_proxy")) {
+        if (*env != '\0' && MatchesNoProxyList(target_host, env)) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+std::optional<std::string> GetHttpProxyEnv(bool is_secure, std::string_view target_host) {
+    if (!target_host.empty() && IsBypassedByNoProxy(target_host)) {
+        return std::nullopt;
+    }
     const char* proxy = nullptr;
     if (is_secure) {
         proxy = std::getenv("HTTPS_PROXY");
-        if (!proxy) proxy = std::getenv("https_proxy");
+        if (!proxy || *proxy == '\0') proxy = std::getenv("https_proxy");
     } else {
         proxy = std::getenv("HTTP_PROXY");
-        if (!proxy) proxy = std::getenv("http_proxy");
+        if (!proxy || *proxy == '\0') proxy = std::getenv("http_proxy");
     }
-    if (proxy && strlen(proxy) > 0) {
+    if (proxy && std::strlen(proxy) > 0) {
         return std::string(proxy);
     }
     return std::nullopt;
 }
 
-struct ProxyEndpoint {
-    std::string host;
-    std::string port;
-    std::string credentials;
-};
-
-static std::optional<ProxyEndpoint> ParseProxyEndpoint(std::string value) {
+std::optional<HttpProxyEndpoint> ParseHttpProxyEndpoint(std::string value) {
     if (value.find("://") == std::string::npos) value = "http://" + value;
     const size_t scheme_end = value.find("://");
     const size_t authority_start = scheme_end + 3;
@@ -840,14 +921,79 @@ static std::optional<ProxyEndpoint> ParseProxyEndpoint(std::string value) {
         CredentialUrlPolicy{true, false},
         error);
     if (!parsed) return std::nullopt;
-    return ProxyEndpoint{parsed->host, parsed->port, std::move(credentials)};
+    return HttpProxyEndpoint{parsed->host, parsed->port, std::move(credentials)};
 }
 
-static void LoadSystemCertificates(asio::ssl::context& ssl_ctx) {
+std::string FormatHttpProxyAuthorizationHeader(std::string_view credentials) {
+    if (credentials.empty()) return {};
+    return "Proxy-Authorization: Basic " +
+           Base64Encode(reinterpret_cast<const unsigned char*>(credentials.data()),
+                        credentials.size()) +
+           "\r\n";
+}
+
+bool DecodeHttpChunkedBody(std::string_view wire_body,
+                           std::string& decoded_out,
+                           size_t max_decoded_bytes) {
+    decoded_out.clear();
+    size_t pos = 0;
+    while (pos < wire_body.size()) {
+        const size_t line_end = wire_body.find("\r\n", pos);
+        if (line_end == std::string_view::npos) {
+            decoded_out.clear();
+            return false;
+        }
+        std::string_view size_part = wire_body.substr(pos, line_end - pos);
+        const size_t semi = size_part.find(';');
+        if (semi != std::string_view::npos) {
+            size_part = size_part.substr(0, semi);
+        }
+        size_part = TrimAsciiWs(size_part);
+        if (size_part.empty()) {
+            decoded_out.clear();
+            return false;
+        }
+        uint64_t chunk_size = 0;
+        const auto parsed = std::from_chars(size_part.data(), size_part.data() + size_part.size(), chunk_size, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != size_part.data() + size_part.size()) {
+            decoded_out.clear();
+            return false;
+        }
+        pos = line_end + 2;
+        if (chunk_size == 0) {
+            return true;
+        }
+        if (chunk_size > wire_body.size() - pos ||
+            chunk_size > max_decoded_bytes - decoded_out.size()) {
+            decoded_out.clear();
+            return false;
+        }
+        decoded_out.append(wire_body.substr(pos, static_cast<size_t>(chunk_size)));
+        pos += static_cast<size_t>(chunk_size);
+        if (pos + 2 > wire_body.size() || wire_body[pos] != '\r' || wire_body[pos + 1] != '\n') {
+            decoded_out.clear();
+            return false;
+        }
+        pos += 2;
+    }
+    decoded_out.clear();
+    return false;
+}
+
+void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx) {
+    static std::mutex init_mutex;
+    static const int ex_index = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+    SSL_CTX* native = ssl_ctx.native_handle();
+    if (!native || ex_index < 0) return;
+
+    std::lock_guard<std::mutex> lock(init_mutex);
+    if (SSL_CTX_get_ex_data(native, ex_index) != nullptr) {
+        return;
+    }
 #ifdef _WIN32
     HCERTSTORE hStore = CertOpenSystemStoreA(0, "ROOT");
     if (hStore) {
-        X509_STORE* store = SSL_CTX_get_cert_store(ssl_ctx.native_handle());
+        X509_STORE* store = SSL_CTX_get_cert_store(native);
         PCCERT_CONTEXT pContext = NULL;
         while ((pContext = CertFindCertificateInStore(hStore, X509_ASN_ENCODING, 0, CERT_FIND_ANY, NULL, pContext)) != NULL) {
             const unsigned char* d2i_ptr = pContext->pbCertEncoded;
@@ -858,15 +1004,18 @@ static void LoadSystemCertificates(asio::ssl::context& ssl_ctx) {
             }
         }
         CertCloseStore(hStore, 0);
+        // Ignore X509_R_CERT_ALREADY_IN_HASH_TABLE queued by duplicate Windows ROOT certs.
+        ERR_clear_error();
     }
 #else
     ssl_ctx.set_default_verify_paths();
 #endif
+    SSL_CTX_set_ex_data(native, ex_index, reinterpret_cast<void*>(1));
 }
 
 WebSocketClient::WebSocketClient(asio::io_context& io_ctx, asio::ssl::context& ssl_ctx)
     : io_ctx_(io_ctx), ssl_ctx_(ssl_ctx), strand_(asio::make_strand(io_ctx)) {
-    LoadSystemCertificates(ssl_ctx_);
+    EnsureSystemCertificatesLoaded(ssl_ctx_);
 }
 
 WebSocketClient::~WebSocketClient() {
@@ -937,25 +1086,18 @@ asio::awaitable<std::error_code> WebSocketClient::ConnectOnOwner(
     });
 
     try {
-        auto proxy_env = GetProxyFromEnv(is_ssl_);
+        auto proxy_env = GetHttpProxyEnv(is_ssl_, url.host);
         if (proxy_env) {
-            auto proxy = ParseProxyEndpoint(*proxy_env);
+            auto proxy = ParseHttpProxyEndpoint(*proxy_env);
             if (!proxy) {
                 throw std::system_error(std::make_error_code(std::errc::invalid_argument));
             }
-            std::string auth_hdr;
-            if (!proxy->credentials.empty()) {
-                auth_hdr = "Proxy-Authorization: Basic " +
-                    Base64Encode(
-                        reinterpret_cast<const unsigned char*>(proxy->credentials.data()),
-                        proxy->credentials.size()) +
-                    "\r\n";
-            }
-            
+            const std::string auth_hdr = FormatHttpProxyAuthorizationHeader(proxy->credentials);
+
             co_await AsyncConnectSocket(proxy->host, proxy->port);
             std::optional<std::string> auth_opt;
             if (!auth_hdr.empty()) auth_opt = auth_hdr;
-            co_await AsyncHttpProxyConnect(url.host, url.port, url.host, url.port, auth_opt);
+            co_await AsyncHttpProxyConnect(proxy->host, proxy->port, url.host, url.port, auth_opt);
         } else {
             co_await AsyncConnectSocket(url.host, url.port);
         }
@@ -1353,23 +1495,25 @@ asio::awaitable<void> WebSocketClient::AsyncConnectSocket(std::string host, std:
         auto results = co_await resolver.async_resolve(host, port, asio::use_awaitable);
         co_await asio::async_connect(*socket_raw, results, asio::use_awaitable);
     }
-    
-    if (is_ssl_) {
-        auto socket_ptr = std::move(std::get<SocketPtr>(stream_));
-        stream_ = std::monostate{};
-        auto ssl_stream = std::make_unique<asio::ssl::stream<asio::ip::tcp::socket>>(std::move(*socket_ptr), ssl_ctx_);
-        stream_ = std::move(ssl_stream);
-    }
 }
 
 asio::awaitable<void> WebSocketClient::AsyncHttpProxyConnect(std::string proxy_host, std::string proxy_port, std::string target_host, std::string target_port, std::optional<std::string> auth_header) {
-    std::string req = "CONNECT " + target_host + ":" + target_port + " HTTP/1.1\r\n"
-                      "Host: " + target_host + ":" + target_port + "\r\n";
+    (void)proxy_host;
+    (void)proxy_port;
+    const std::string formatted_host =
+        (target_host.find(':') != std::string::npos && target_host.front() != '[')
+            ? ("[" + target_host + "]")
+            : target_host;
+    std::string req = "CONNECT " + formatted_host + ":" + target_port + " HTTP/1.1\r\n"
+                      "Host: " + formatted_host + ":" + target_port + "\r\n";
     if (auth_header) {
         req += *auth_header;
     }
     req += "\r\n";
 
+    if (!std::holds_alternative<SocketPtr>(stream_)) {
+        throw std::system_error(std::make_error_code(std::errc::not_connected));
+    }
     auto& socket = std::get<SocketPtr>(stream_);
     co_await asio::async_write(*socket, asio::buffer(req), asio::use_awaitable);
 
@@ -1378,15 +1522,19 @@ asio::awaitable<void> WebSocketClient::AsyncHttpProxyConnect(std::string proxy_h
 
     std::istream response_stream(&response_buf);
     std::string http_version;
-    response_stream >> http_version;
-    unsigned int status_code;
-    response_stream >> status_code;
-    if (status_code != 200) {
+    unsigned int status_code = 0;
+    if (!(response_stream >> http_version >> status_code) || status_code != 200) {
         throw std::system_error(std::make_error_code(std::errc::connection_refused));
     }
 }
 
 asio::awaitable<void> WebSocketClient::AsyncSslHandshake(std::string host) {
+    if (std::holds_alternative<SocketPtr>(stream_)) {
+        // Defer TLS wrapping until after optional HTTP CONNECT tunnel establishment.
+        auto socket_ptr = std::move(std::get<SocketPtr>(stream_));
+        stream_ = std::monostate{};
+        stream_ = std::make_unique<asio::ssl::stream<asio::ip::tcp::socket>>(std::move(*socket_ptr), ssl_ctx_);
+    }
     auto& ssl_stream = std::get<SslStreamPtr>(stream_);
     SSL_set_tlsext_host_name(ssl_stream->native_handle(), host.c_str());
     

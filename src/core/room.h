@@ -68,6 +68,7 @@ struct PublishedSenderBundle {
     std::vector<webrtc::scoped_refptr<webrtc::RtpSenderInterface>> senders;
     std::vector<std::string> scalability_modes;
     std::vector<std::string> track_ids;
+    std::optional<DegradationPreference> degradation_preference;
     bool screen_share = false;
 
     bool empty() const { return senders.empty(); }
@@ -134,6 +135,16 @@ enum class RoomDisconnectReason {
     ParticipantRemoved,
     RoomDeleted,
     RoomClosed,
+    StateMismatch,
+    JoinFailure,
+    Migration,
+    SignalClose,
+    UserUnavailable,
+    UserRejected,
+    SipTrunkFailure,
+    ConnectionTimeout,
+    MediaFailure,
+    AgentError,
 };
 
 const char* ToString(RoomDisconnectReason reason);
@@ -182,16 +193,33 @@ public:
                                        const std::string& old_metadata,
                                        const std::string& new_metadata) {}
     virtual void OnRoomUpdated(const RoomInfo& room) {}
+    virtual void OnRoomMoved(const RoomInfo& room, const std::string& token) {
+        (void)room;
+        (void)token;
+    }
+    virtual void OnTokenRefreshed(const std::string& token) {
+        (void)token;
+    }
 
     virtual void OnParticipantConnected(std::shared_ptr<RemoteParticipant> participant) {}
     virtual void OnParticipantDisconnected(std::shared_ptr<RemoteParticipant> participant) {}
     virtual void OnParticipantAttributesChanged(const std::map<std::string, std::string>& changed_attributes, std::shared_ptr<Participant> participant) {}
     virtual void OnParticipantPermissionsChanged(const ParticipantPermission& old_permission, const ParticipantPermission& new_permission, std::shared_ptr<Participant> participant) {}
     virtual void OnParticipantMetadataChanged(std::shared_ptr<Participant> participant, const std::string& old_metadata, const std::string& new_metadata) {}
+    virtual void OnParticipantNameChanged(std::shared_ptr<Participant> participant,
+                                          const std::string& old_name,
+                                          const std::string& new_name) {
+        (void)participant;
+        (void)old_name;
+        (void)new_name;
+    }
 
     virtual void OnTrackPublished(std::shared_ptr<RemoteParticipant> participant, std::shared_ptr<TrackPublication> publication) {}
     virtual void OnTrackUnpublished(std::shared_ptr<RemoteParticipant> participant, std::shared_ptr<TrackPublication> publication) {}
     virtual void OnLocalTrackUnpublished(std::shared_ptr<TrackPublication> publication) {}
+    virtual void OnLocalTrackSubscribed(std::shared_ptr<TrackPublication> publication) {
+        (void)publication;
+    }
     virtual void OnTrackSubscribed(std::shared_ptr<Track> track, std::shared_ptr<TrackPublication> publication, std::shared_ptr<RemoteParticipant> participant) {}
     virtual void OnTrackUnsubscribed(std::shared_ptr<Track> track, std::shared_ptr<TrackPublication> publication, std::shared_ptr<RemoteParticipant> participant) {}
     virtual void OnTrackMuted(std::shared_ptr<Participant> participant, std::shared_ptr<TrackPublication> publication, bool muted) {}
@@ -267,8 +295,8 @@ public:
     Room(asio::any_io_executor executor, std::shared_ptr<void> executor_lifetime = {});
     ~Room();
 
-    asio::awaitable<bool> Connect(const std::string& url, const std::string& token, const SignalOptions& opts);
-    asio::awaitable<void> ConnectAsync(const std::string& url, const std::string& token, const SignalOptions& opts);
+    asio::awaitable<bool> Connect(std::string url, std::string token, SignalOptions opts);
+    asio::awaitable<void> ConnectAsync(std::string url, std::string token, SignalOptions opts);
     void Disconnect();
     asio::awaitable<void> DisconnectAsync();
     // Permanent shutdown, called only by a shutdown worker while I/O is running.
@@ -359,6 +387,11 @@ public:
     asio::awaitable<RoomStatsReport> GetStats(
         std::function<void()> late_completion = {});
     RoomStatsReport GetStatsSync();
+    static webrtc::PeerConnectionInterface::RTCConfiguration BuildRtcConfiguration(
+        const std::optional<RtcConfig>& user_cfg,
+        const proto::ClientConfiguration* server_client_cfg,
+        const google::protobuf::RepeatedPtrField<proto::ICEServer>* server_ice_servers,
+        bool disable_ice_tcp);
     // Object-lifetime diagnostics; sampled on the WebRTC signaling thread.
     PublisherMediaObjectCounts GetPublisherMediaObjectCounts() const;
 
@@ -641,6 +674,9 @@ private:
                                           bool reliable,
                                           uint64_t expected_generation,
                                           const OutgoingStreamContext* stream_context = nullptr);
+    void ResetReliableDataStateLocked();
+    void RetransmitReliablePacketsFrom(uint32_t last_message_seq, uint64_t expected_generation);
+    void CancelPendingRpcsForParticipant(const std::string& identity);
     void NegotiatePublisher(uint64_t generation);
     asio::awaitable<std::shared_ptr<TrackPublication>> PublishLocalTrackAsync(
         std::shared_ptr<Track> track, const proto::SignalRequest& request, uint64_t generation);
@@ -1087,6 +1123,19 @@ private:
     uint64_t reliable_buffered_low_threshold_ = 16384;
     uint64_t lossy_buffered_low_threshold_ = 16384;
 
+    struct ReliableTxEntry {
+        uint32_t seq = 0;
+        std::vector<uint8_t> serialized_bytes;
+    };
+    static constexpr size_t kMaxReliableTxQueuePackets = 256;
+    static constexpr size_t kMaxReliableTxQueueBytes = 4 * 1024 * 1024;
+    uint32_t next_reliable_tx_seq_ = 1;
+    std::deque<ReliableTxEntry> reliable_tx_queue_;
+    size_t reliable_tx_queue_bytes_ = 0;
+    std::unordered_map<std::string, uint32_t> reliable_rx_states_;
+    bool pending_reliable_retransmit_ = false;
+    uint32_t pending_reliable_retransmit_from_seq_ = 0;
+
     // === RPC Pending 跟踪数据结构 ===
     struct PendingRpcCall {
         std::string destination;
@@ -1295,6 +1344,13 @@ private:
         std::chrono::milliseconds attempt_timeout);
     void RecordPublishedTracks();
     std::vector<std::shared_ptr<RoomListener>> GetListenersSnapshot() const;
+    Track::StatsProvider MakeTrackStatsProvider(
+        std::string rtc_track_id,
+        uint64_t generation,
+        bool is_publisher);
+
+    std::optional<RtcConfig> session_rtc_config_;
+    std::string session_signal_url_;
 
 private:
     // Protected by room_mutex_ together with the native generation check.

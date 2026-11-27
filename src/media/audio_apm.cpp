@@ -142,6 +142,10 @@ AudioFrame AudioApmProcessor::ProcessCaptureFrame(const AudioFrame& capture_fram
 
     webrtc::StreamConfig stream_cfg(rate, channels);
 
+    if (stream_delay_ms_ > 0) {
+        apm_->set_stream_delay_ms(stream_delay_ms_);
+    }
+
     std::vector<int16_t> processed_pcm = capture_frame.data();
     int ret = apm_->ProcessStream(processed_pcm.data(), stream_cfg, stream_cfg, processed_pcm.data());
     if (ret != webrtc::AudioProcessing::kNoError) {
@@ -190,6 +194,9 @@ void AudioApmProcessor::Reset() {
         apm_cfg.gain_controller1.compression_gain_db = config_.compression_gain_db;
         apm_cfg.high_pass_filter.enabled = config_.enable_hpf;
         apm_->ApplyConfig(apm_cfg);
+        if (stream_delay_ms_ > 0) {
+            apm_->set_stream_delay_ms(stream_delay_ms_);
+        }
     }
     render_buffer_.clear();
     capture_buffer_.clear();
@@ -197,6 +204,24 @@ void AudioApmProcessor::Reset() {
         std::lock_guard<std::mutex> slock(stats_mutex_);
         last_render_frame_time_ = {};
     }
+}
+
+void AudioApmProcessor::SetStreamDelayMs(int delay_ms) {
+    const int clamped = (std::max)(0, delay_ms);
+    std::lock_guard<std::mutex> lock(mutex_);
+    stream_delay_ms_ = clamped;
+    if (apm_) {
+        apm_->set_stream_delay_ms(stream_delay_ms_);
+    }
+}
+
+int AudioApmProcessor::StreamDelayMs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (apm_ && stream_delay_ms_ > 0) {
+        const int reported = apm_->stream_delay_ms();
+        return reported > 0 ? reported : stream_delay_ms_;
+    }
+    return apm_ ? apm_->stream_delay_ms() : stream_delay_ms_;
 }
 
 bool AudioApmProcessor::HasActiveRenderReference(int64_t max_age_ms) const {

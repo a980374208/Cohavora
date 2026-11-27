@@ -557,6 +557,186 @@ bool RequestRtcStats(
     return true;
 }
 
+bool RequestRtcSenderStats(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender,
+    std::shared_ptr<RtcStatsState> state) {
+    auto* signaling = WebRTCManager::Instance().signaling_thread();
+    if (!peer_connection || !sender || !state || !signaling || signaling->IsQuitting()) {
+        return false;
+    }
+
+    struct SenderStatsParams {
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
+        webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;
+        std::shared_ptr<RtcStatsState> state;
+    };
+    auto* params = new SenderStatsParams{
+        std::move(peer_connection), std::move(sender), std::move(state)};
+    auto task = [params] {
+        std::unique_ptr<SenderStatsParams> owned(params);
+        {
+            std::lock_guard lock(owned->state->mutex);
+            if (owned->state->done) return;
+        }
+        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        owned->peer->GetStats(std::move(owned->sender), std::move(callback));
+    };
+    static_assert(std::is_trivially_copyable_v<decltype(task)>);
+    static_assert(sizeof(task) <= 2 * sizeof(void*));
+    signaling->PostTask(task);
+    return true;
+}
+
+bool RequestRtcReceiverStats(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver,
+    std::shared_ptr<RtcStatsState> state) {
+    auto* signaling = WebRTCManager::Instance().signaling_thread();
+    if (!peer_connection || !receiver || !state || !signaling || signaling->IsQuitting()) {
+        return false;
+    }
+
+    struct ReceiverStatsParams {
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
+        webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver;
+        std::shared_ptr<RtcStatsState> state;
+    };
+    auto* params = new ReceiverStatsParams{
+        std::move(peer_connection), std::move(receiver), std::move(state)};
+    auto task = [params] {
+        std::unique_ptr<ReceiverStatsParams> owned(params);
+        {
+            std::lock_guard lock(owned->state->mutex);
+            if (owned->state->done) return;
+        }
+        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        owned->peer->GetStats(std::move(owned->receiver), std::move(callback));
+    };
+    static_assert(std::is_trivially_copyable_v<decltype(task)>);
+    static_assert(sizeof(task) <= 2 * sizeof(void*));
+    signaling->PostTask(task);
+    return true;
+}
+
+std::optional<StatsReport> CollectRtcSenderStatsSync(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    const std::string& track_id,
+    std::chrono::milliseconds timeout) {
+    auto* signaling = WebRTCManager::Instance().signaling_thread();
+    if (!peer_connection || track_id.empty() || !signaling ||
+        signaling->IsQuitting() || signaling->IsCurrent()) {
+        return std::nullopt;
+    }
+
+    auto state = std::make_shared<RtcStatsState>();
+    struct LookupParams {
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
+        std::string track_id;
+        std::shared_ptr<RtcStatsState> state;
+    };
+    auto* params = new LookupParams{std::move(peer_connection), track_id, state};
+    auto task = [params] {
+        std::unique_ptr<LookupParams> owned(params);
+        {
+            std::lock_guard lock(owned->state->mutex);
+            if (owned->state->done) return;
+        }
+        webrtc::scoped_refptr<webrtc::RtpSenderInterface> matched;
+        for (const auto& sender : owned->peer->GetSenders()) {
+            if (sender && sender->track() && sender->track()->id() == owned->track_id) {
+                matched = sender;
+                break;
+            }
+        }
+        if (!matched) {
+            {
+                std::lock_guard lock(owned->state->mutex);
+                owned->state->done = true;
+                owned->state->status = RtcStatsCollectionStatus::Rejected;
+            }
+            owned->state->cv.notify_all();
+            return;
+        }
+        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        owned->peer->GetStats(std::move(matched), std::move(callback));
+    };
+    static_assert(std::is_trivially_copyable_v<decltype(task)>);
+    static_assert(sizeof(task) <= 2 * sizeof(void*));
+    signaling->PostTask(task);
+
+    std::unique_lock<std::mutex> lock(state->mutex);
+    if (!state->cv.wait_for(lock, timeout, [&state]() { return state->done; })) {
+        state->done = true;
+        state->timed_out = true;
+        state->status = RtcStatsCollectionStatus::Timeout;
+        return std::nullopt;
+    }
+    if (state->status == RtcStatsCollectionStatus::Success) {
+        return state->report;
+    }
+    return std::nullopt;
+}
+
+std::optional<StatsReport> CollectRtcReceiverStatsSync(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    const std::string& track_id,
+    std::chrono::milliseconds timeout) {
+    auto* signaling = WebRTCManager::Instance().signaling_thread();
+    if (!peer_connection || track_id.empty() || !signaling ||
+        signaling->IsQuitting() || signaling->IsCurrent()) {
+        return std::nullopt;
+    }
+
+    auto state = std::make_shared<RtcStatsState>();
+    struct LookupParams {
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
+        std::string track_id;
+        std::shared_ptr<RtcStatsState> state;
+    };
+    auto* params = new LookupParams{std::move(peer_connection), track_id, state};
+    auto task = [params] {
+        std::unique_ptr<LookupParams> owned(params);
+        {
+            std::lock_guard lock(owned->state->mutex);
+            if (owned->state->done) return;
+        }
+        webrtc::scoped_refptr<webrtc::RtpReceiverInterface> matched;
+        for (const auto& receiver : owned->peer->GetReceivers()) {
+            if (receiver && receiver->track() && receiver->track()->id() == owned->track_id) {
+                matched = receiver;
+                break;
+            }
+        }
+        if (!matched) {
+            {
+                std::lock_guard lock(owned->state->mutex);
+                owned->state->done = true;
+                owned->state->status = RtcStatsCollectionStatus::Rejected;
+            }
+            owned->state->cv.notify_all();
+            return;
+        }
+        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        owned->peer->GetStats(std::move(matched), std::move(callback));
+    };
+    static_assert(std::is_trivially_copyable_v<decltype(task)>);
+    static_assert(sizeof(task) <= 2 * sizeof(void*));
+    signaling->PostTask(task);
+
+    std::unique_lock<std::mutex> lock(state->mutex);
+    if (!state->cv.wait_for(lock, timeout, [&state]() { return state->done; })) {
+        state->done = true;
+        state->timed_out = true;
+        state->status = RtcStatsCollectionStatus::Timeout;
+        return std::nullopt;
+    }
+    if (state->status == RtcStatsCollectionStatus::Success) {
+        return state->report;
+    }
+    return std::nullopt;
+}
+
 asio::awaitable<RtcStatsCollectionResult> CollectRtcStatsDetailed(
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
     asio::any_io_executor executor,

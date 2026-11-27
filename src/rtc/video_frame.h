@@ -7,6 +7,7 @@
 #include <string>
 #include <optional>
 #ifndef LK_RENDER_MODULE_BUILD
+#include <mutex>
 #include "api/scoped_refptr.h"
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame_buffer.h"
@@ -79,15 +80,24 @@ public:
 
     std::vector<VideoPlaneInfo> planeInfos() const;
 
+#ifndef LK_RENDER_MODULE_BUILD
+    VideoFrame convert(VideoBufferType dst, bool flip_y = false) const;
+#endif
+
 private:
     int width_{0};
     int height_{0};
     VideoBufferType type_{VideoBufferType::RGBA};
     std::size_t size_{0};
 #ifndef LK_RENDER_MODULE_BUILD
+    struct NativeMapCache {
+        std::mutex mutex;
+        webrtc::scoped_refptr<webrtc::NV12Buffer> nv12_buffer;
+        webrtc::scoped_refptr<webrtc::I420BufferInterface> mapped_i420;
+    };
     webrtc::scoped_refptr<webrtc::VideoFrameBuffer> native_buffer_;
-    mutable webrtc::scoped_refptr<webrtc::NV12Buffer> nv12_buffer_;
-    mutable webrtc::scoped_refptr<webrtc::I420BufferInterface> mapped_i420_;
+    webrtc::scoped_refptr<webrtc::NV12Buffer> nv12_buffer_;
+    mutable std::shared_ptr<NativeMapCache> native_cache_;
     bool immutable_nv12_ = false;
 #endif
     std::shared_ptr<std::vector<std::uint8_t>> shared_data_;

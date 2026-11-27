@@ -192,7 +192,6 @@ public:
     MediaEncryptionStatus ReadMediaStatus(uint64_t generation) const;
     bool HasActiveMediaBindings() const;
     void PrepareMediaSession(const std::vector<uint8_t>& sif_trailer);
-    using StateChangedHandler = std::function<void(const std::string& participant_identity, EncryptionState state)>;
 
     explicit E2eeManager(const E2eeOptions& options);
 
@@ -224,10 +223,6 @@ public:
         }
     }
 
-    void SetStateChangedHandler(StateChangedHandler handler) {
-        state_changed_handler_ = std::move(handler);
-    }
-
 private:
     E2eeOptions options_;
     std::shared_ptr<void> media_owner_ = std::make_shared<int>(0);
@@ -237,7 +232,6 @@ private:
     std::shared_ptr<DataPacketCryptor> data_packet_cryptor_;
     mutable std::mutex mutex_;
     std::map<std::pair<std::string, std::string>, std::shared_ptr<FrameCryptor>> cryptors_;
-    StateChangedHandler state_changed_handler_;
     MediaStateChangedHandler media_state_changed_handler_;
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     std::shared_ptr<BoundedMediaFrameTrace> media_frame_trace_;

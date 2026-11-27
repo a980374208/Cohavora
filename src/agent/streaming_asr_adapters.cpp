@@ -1,5 +1,6 @@
 #include "src/agent/streaming_asr_adapters.h"
 
+#include "src/rtc/audio_resampler.h"
 #include "src/signal/websocket_client.h"
 #include "src/telemetry/log_redaction.h"
 #include "src/telemetry/safe_spawn.h"
@@ -874,6 +875,7 @@ struct BaseWsStreamingAsrSession::Impl : public std::enable_shared_from_this<Imp
 	StreamingAsrCallbacks callbacks;
 
 	std::mutex pcmMutex;
+	std::unique_ptr<livekit::AudioResampler> resampler;
 	std::vector<int16_t> pendingPcm;
 
 	std::deque<std::vector<uint8_t>> preReadyQueue;
@@ -1177,7 +1179,19 @@ void BaseWsStreamingAsrSession::pushPcm16(
 	}
 
 	const int targetRate = requiredSampleRate();
-	const auto resampled = resamplePcm16Mono(samples, sampleCount, inputSampleRate, targetRate);
+	std::vector<int16_t> resampled;
+	if (inputSampleRate == targetRate) {
+		resampled.assign(samples, samples + sampleCount);
+	} else {
+		std::lock_guard<std::mutex> lock(_impl->pcmMutex);
+		if (!_impl->resampler ||
+			_impl->resampler->inputSampleRate() != inputSampleRate ||
+			_impl->resampler->outputSampleRate() != targetRate) {
+			_impl->resampler = std::make_unique<livekit::AudioResampler>(
+				inputSampleRate, targetRate, 1);
+		}
+		resampled = _impl->resampler->resample(samples, sampleCount);
+	}
 	if (resampled.empty()) {
 		return;
 	}
@@ -1233,6 +1247,13 @@ void BaseWsStreamingAsrSession::finish() {
 	std::vector<uint8_t> tailBytes;
 	{
 		std::lock_guard<std::mutex> lock(_impl->pcmMutex);
+		if (_impl->resampler) {
+			const auto flushed = _impl->resampler->flush();
+			if (!flushed.empty()) {
+				_impl->pendingPcm.insert(
+					_impl->pendingPcm.end(), flushed.begin(), flushed.end());
+			}
+		}
 		if (!_impl->pendingPcm.empty()) {
 			tailBytes.resize(_impl->pendingPcm.size() * sizeof(int16_t));
 			std::memcpy(tailBytes.data(), _impl->pendingPcm.data(), tailBytes.size());

@@ -1714,6 +1714,7 @@ void Room::DetachRemotePublicationMedia(RemoteTrackPublication* publication,
         // set_rtc_track(nullptr) performs no RTC set_enabled call.
         if (track) {
             detached_rtc_track = track->rtc_track();
+            track->clear_stats_provider();
             track->set_rtc_track(nullptr);
         }
         // Matches retain_binding's Room -> remote_media_mutex_ lock order.
@@ -2551,6 +2552,10 @@ void Room::AttachRemoteTrackToParticipant(
                 target.OnTrackSubscribed(r_track, pub, participant);
             }
         }, true);
+    }
+    if (r_track && !rtc_track_id.empty()) {
+        r_track->set_stats_provider(
+            MakeTrackStatsProvider(rtc_track_id, generation, /*is_publisher=*/false));
     }
 }
 
