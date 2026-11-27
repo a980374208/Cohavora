@@ -42,6 +42,11 @@ struct FloatingMemberSlot {
 class FloatingMemberListWindow final : public QWidget, public QAbstractNativeEventFilter {
     Q_OBJECT
 public:
+    enum class DisplayMode {
+        ThumbnailStrip = 0,
+        SingleSpeaker = 1,
+    };
+
     explicit FloatingMemberListWindow(bool gpu, bool persistPreferences = true);
     ~FloatingMemberListWindow() override;
 
@@ -51,6 +56,8 @@ public:
     bool usesDx11() const;
     bool isCollapsed() const { return _collapsed; }
     bool isAlwaysOnTop() const { return _onTop; }
+    bool isShareSessionMode() const { return _shareSessionMode; }
+    DisplayMode displayMode() const { return _displayMode; }
     bool restoredGeometry() const { return _restoredGeometry; }
 
     void setSlots(std::vector<FloatingMemberSlot> memberSlots, const QString& emptyHint = {});
@@ -58,6 +65,9 @@ public:
     void setPage(uint32_t page, uint32_t pageCount);
     void setCollapsed(bool collapsed);
     void setAlwaysOnTop(bool enabled);
+    void setShareSessionMode(bool active);
+    void setDisplayMode(DisplayMode mode);
+    void setExcludeFromCapture(bool exclude);
 
     void updateGpuFrame(const std::string& renderKey, livekit::render::VideoRenderFrame::Ptr frame);
     void updateTilePresentation(const std::string& renderKey, bool hasVideo);
@@ -71,6 +81,8 @@ public:
 
 signals:
     void dockRequested();
+    void hideRequested();
+    void displayModeChanged(DisplayMode mode);
     void viewportChanged();
     void rendererUnavailable();
     void pageRequested(uint32_t page);
@@ -114,6 +126,7 @@ private:
     QLabel* _iconLabel = nullptr;
     QLabel* _titleLabel = nullptr;
     QToolButton* _onTopButton = nullptr;
+    QToolButton* _modeToggleButton = nullptr;
     QToolButton* _collapseButton = nullptr;
     QToolButton* _dockButton = nullptr;
     FloatingListViewport* _viewport = nullptr;
@@ -137,6 +150,10 @@ private:
     bool _restoredGeometry = false;
     bool _screenConnected = false;
     bool _nativeFilter = false;
+    bool _shareSessionMode = false;
+    DisplayMode _displayMode = DisplayMode::ThumbnailStrip;
+    bool _excludeFromCapture = false;
+    QRect _shareStripGeometry;
 };
 
 } // namespace MeetingUI

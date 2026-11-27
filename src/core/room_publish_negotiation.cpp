@@ -3592,6 +3592,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
     std::shared_ptr<LocalUnpublishOverrides> instrumentation_hooks;
     std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
     std::string local_publish_telemetry_key;
+    bool sender_removed = false;
     {
         std::lock_guard lock(room_mutex_);
         if (connection_state_ != ConnectionState::Connected ||
@@ -3610,14 +3611,21 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
                                  "unpublish_validate",
                                  "track SID is not an active local publication");
         }
-        if (pending_local_unpublishes_.contains(track_sid)) {
-            throw OperationError(OperationKind::UnpublishTrack,
-                                 OperationErrorCode::InvalidState,
-                                 "unpublish_validate",
-                                 "an unpublish operation for this track is already in progress");
+        const auto [it, inserted] = pending_local_unpublishes_.try_emplace(
+            track_sid, PendingLocalUnpublish{generation, publication});
+        if (!inserted) {
+            auto& pending = it->second;
+            if (pending.generation != generation || pending.publication != publication ||
+                !pending.negotiation_retry_available) {
+                throw OperationError(OperationKind::UnpublishTrack,
+                                     OperationErrorCode::InvalidState,
+                                     "unpublish_validate",
+                                     "an unpublish operation for this track is already in progress");
+            }
+            // Claim the failed negotiation. The original request already removed the sender.
+            pending.negotiation_retry_available = false;
+            sender_removed = pending.sender_removed;
         }
-        pending_local_unpublishes_.emplace(track_sid,
-                                            PendingLocalUnpublish{generation, publication, false});
         instrumentation_hooks = local_unpublish_overrides_;
         telemetry_owner = session_telemetry_.lock();
         if (const auto rtc_track = track->rtc_track()) {
@@ -3639,15 +3647,14 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
         ? diagnostic::MediaKind::Video : diagnostic::MediaKind::Audio;
     EmitDiagnostic(unpublish_event);
 
-    bool sender_removed = false;
     try {
-        if (instrumentation_hooks) {
-            co_await instrumentation_hooks->remove_sender(track, generation);
-        } else {
-            co_await RemoveLocalTrackFromPublisherAsync(track, generation);
-        }
-        sender_removed = true;
-        {
+        if (!sender_removed) {
+            if (instrumentation_hooks) {
+                co_await instrumentation_hooks->remove_sender(track, generation);
+            } else {
+                co_await RemoveLocalTrackFromPublisherAsync(track, generation);
+            }
+            sender_removed = true;
             std::lock_guard lock(room_mutex_);
             const auto it = pending_local_unpublishes_.find(track_sid);
             if (it == pending_local_unpublishes_.end() ||
@@ -3726,9 +3733,12 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
         {
             std::lock_guard lock(room_mutex_);
             const auto it = pending_local_unpublishes_.find(track_sid);
-            if (it != pending_local_unpublishes_.end()) {
+            if (it != pending_local_unpublishes_.end() && it->second.generation == generation &&
+                it->second.publication == publication) {
                 state_uncertain = sender_removed || it->second.sender_removed;
-                if (!state_uncertain) {
+                if (state_uncertain) {
+                    it->second.negotiation_retry_available = it->second.sender_removed;
+                } else {
                     pending_local_unpublishes_.erase(it);
                 }
             }

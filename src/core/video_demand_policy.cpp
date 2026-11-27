@@ -654,8 +654,9 @@ VideoDemandPlan VideoDemandPolicy::BuildPlan(TimePoint now) {
     const bool main_stage_visible = viewport_.window_visible && !viewport_.minimized &&
         stage.width != 0 && stage.height != 0 &&
         viewport_.stage_content != StageContent::Whiteboard;
-    const auto* floating = viewport_.speaker_layout == SpeakerLayout::Floating &&
-            viewport_.floating_strip && viewport_.floating_strip->surface_id
+    const auto* floating = viewport_.floating_strip && viewport_.floating_strip->surface_id &&
+            (viewport_.floating_strip->share_override ||
+             viewport_.speaker_layout == SpeakerLayout::Floating)
         ? &*viewport_.floating_strip : nullptr;
     const bool floating_strip_visible = floating && floating->visible &&
         !floating->minimized && !floating->collapsed &&
@@ -667,17 +668,20 @@ VideoDemandPlan VideoDemandPolicy::BuildPlan(TimePoint now) {
         viewport_.detached_share->surface_id &&
         viewport_.detached_share->local && !viewport_.detached_share->track &&
         viewport_.local_screen_share_present;
+    const bool floating_share_mode = floating && floating->share_override;
     const bool explicit_floating_speaker =
-        viewport_.mode == VideoLayoutMode::Speaker &&
-        floating != nullptr;
+        floating != nullptr &&
+        (floating_share_mode || viewport_.mode == VideoLayoutMode::Speaker);
     const bool local_surface_available = main_stage_visible ||
         (floating != nullptr && floating_strip_visible &&
-         (viewport_.mode == VideoLayoutMode::Speaker ||
+         (floating_share_mode ||
+          viewport_.mode == VideoLayoutMode::Speaker ||
           viewport_.mode == VideoLayoutMode::Auto));
     result.show_local_participant = local_surface_available &&
         viewport_.local_participant_present;
+    const bool exclude_local_share = floating && floating->exclude_local_screen_share;
     result.show_local_screen_share = local_surface_available &&
-        viewport_.local_screen_share_present;
+        viewport_.local_screen_share_present && !exclude_local_share;
     const auto* detached = viewport_.detached_share && viewport_.detached_share->surface_id
         ? &*viewport_.detached_share : nullptr;
     const bool detached_visible = detached && detached->visible && !detached->minimized &&
@@ -767,6 +771,7 @@ VideoDemandPlan VideoDemandPolicy::BuildPlan(TimePoint now) {
         viewport_.selected_share, TrackSource::ScreenShareVideo));
     const bool auto_share = on_main(current_auto_share_) && IsAutoShare(*current_auto_share_);
     const bool would_focus_speaker = viewport_.mode == VideoLayoutMode::Speaker ||
+        (floating != nullptr && floating->share_override) ||
         (viewport_.mode != VideoLayoutMode::PictureInPicture &&
          (pinned || selected_share || (viewport_.mode == VideoLayoutMode::Auto && auto_share)));
     const bool floating_speaker_mode = would_focus_speaker && floating != nullptr;
@@ -909,8 +914,9 @@ void VideoDemandPolicy::BuildFocused(
     TimePoint now) {
     plan.mode = mode;
     const auto* floating = mode == VideoLayoutMode::Speaker &&
-            viewport_.speaker_layout == SpeakerLayout::Floating &&
-            viewport_.floating_strip && viewport_.floating_strip->surface_id
+            viewport_.floating_strip && viewport_.floating_strip->surface_id &&
+            (viewport_.floating_strip->share_override ||
+             viewport_.speaker_layout == SpeakerLayout::Floating)
         ? &*viewport_.floating_strip : nullptr;
     const bool floating_layout = floating != nullptr;
     plan.floating_strip_active = floating_layout;
@@ -918,10 +924,13 @@ void VideoDemandPolicy::BuildFocused(
         !floating->minimized && !floating->collapsed &&
         floating->rect.width > 0 && floating->rect.height > 0;
 
-    const auto focus = plan.pinned_local
+    const bool single_speaker = floating && floating->single_speaker_only && !main_stage_visible;
+    auto resolved_local_focus = plan.pinned_local;
+    if (single_speaker && resolved_local_focus == LocalVideoTarget::ScreenShare &&
+        !plan.show_local_screen_share) resolved_local_focus.reset();
+    const auto focus = resolved_local_focus
         ? FocusChoice{std::nullopt, FocusOrigin::Pinned}
-        : ChooseFocus(videos, allow_auto_share, now);
-    std::optional<LocalVideoTarget> resolved_local_focus = plan.pinned_local;
+        : ChooseFocus(videos, allow_auto_share && !single_speaker, now);
     if (!focus.key && !resolved_local_focus) {
         if (plan.show_local_participant) resolved_local_focus = LocalVideoTarget::Camera;
         else if (plan.show_local_screen_share) resolved_local_focus = LocalVideoTarget::ScreenShare;
@@ -969,6 +978,22 @@ void VideoDemandPolicy::BuildFocused(
         return;
     }
 
+    if (single_speaker) {
+        plan.page = 0;
+        plan.page_count = 1;
+        plan.page_size = floating_strip_visible ? 1 : 0;
+        plan.show_local_participant = plan.show_local_participant && floating_strip_visible &&
+            resolved_local_focus == LocalVideoTarget::Camera;
+        plan.show_local_screen_share = plan.show_local_screen_share && floating_strip_visible &&
+            resolved_local_focus == LocalVideoTarget::ScreenShare;
+        if (main != videos.end() && floating_strip_visible) {
+            AddSeat(plan, *main, VideoSeatRole::Sidebar, {}, focus.origin);
+        }
+        plan.reason = ReasonForFocus(focus.origin,
+            main != videos.end() ? main->source : TrackSource::Camera);
+        return;
+    }
+
     const bool filter = viewport_.speaking_only;
     std::vector<SeatCandidate> other;
     if (!main_stage_visible && main != videos.end()) {
@@ -991,6 +1016,7 @@ void VideoDemandPolicy::BuildFocused(
         (local_speaking || (!main_stage_visible &&
             resolved_local_focus == LocalVideoTarget::Camera && plan.pinned_local));
     const bool screen_other = plan.show_local_screen_share && !screen_main &&
+        !(floating && floating->exclude_local_screen_share) &&
         (local_speaking || (!main_stage_visible &&
             resolved_local_focus == LocalVideoTarget::ScreenShare && plan.pinned_local));
     const uint32_t local_count = static_cast<uint32_t>(camera_other) +
@@ -1018,6 +1044,9 @@ void VideoDemandPolicy::BuildFocused(
                     FloatingStripStageWithPaging(*floating, true));
                 side_limit = paged != 0 ? std::min(side_limit, paged)
                                         : std::min<uint32_t>(1u, budget_cap);
+            }
+            if (floating->single_speaker_only) {
+                side_limit = std::min<uint32_t>(side_limit, 1u);
             }
         }
     } else {

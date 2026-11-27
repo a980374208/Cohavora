@@ -19,6 +19,8 @@ namespace OpenMeeting {
 [[nodiscard]] QString localizedVideoEncoderLabel(const QString &encoderPref);
 [[nodiscard]] QString localizedVideoCodecLabel(const QString &codec);
 [[nodiscard]] QString localizedScreenShareResolutionLabel(const QString &resPreset);
+[[nodiscard]] QString localizedScreenSharePresentationModeLabel(const QString &mode);
+[[nodiscard]] QString localizedScreenShareFloatingVideoModeLabel(const QString &mode);
 
 // Formats a user-facing UI label alongside its canonical tool parameter value
 // (e.g. "Dark (dark)" or "深色 (dark)") when the two differ.

@@ -3713,6 +3713,42 @@ void MeetingCoordinator::setScreenShareQuality(livekit::ScreenShareQuality quali
     });
 }
 
+void MeetingCoordinator::setScreenSharePaused(bool paused) {
+    if (!_sessionRuntime || _state != MeetingState::InMeeting) return;
+    auto session = _sessionRuntime;
+    const auto run = _screenShareSnapshot.run_id;
+    if (!run) return;
+    session->post([session, paused, run] {
+        if (!session->acceptsDataOnStrand()) return;
+        if (auto share = session->screenShareOnStrand()) {
+            share->SetPaused(paused, run);
+            // Revalidate the host surface and retire its native input lease on this strand.
+            if (paused) {
+                if (auto control = session->remoteControlOnStrand())
+                    control->tick(livekit::remote_control::NowMs());
+            }
+        }
+    });
+}
+
+void MeetingCoordinator::switchScreenShare(uint64_t expectedRun, livekit::DesktopSource source,
+                                             livekit::ScreenShareQuality quality,
+                                             livekit::ScreenShareAudioOptions audio) {
+    if (!quality.valid()) return;
+    if (!canStartScreenShare()) return;
+    auto session = _sessionRuntime;
+    livekit::VideoPublishOptions options;
+    options.source = livekit::TrackSource::ScreenShareVideo;
+    options.video_codec = OpenMeeting::normalizeVideoCodecPreference(
+        _mediaPrefs.screenShareVideoCodec).toStdString();
+    session->post([session, expectedRun, quality, source = std::move(source), options = std::move(options), audio = std::move(audio)] {
+        if (!session->acceptsDataOnStrand()) return;
+        if (auto share = session->screenShareOnStrand()) {
+            share->SwitchSource(expectedRun, source, options, quality, audio);
+        }
+    });
+}
+
 void MeetingCoordinator::stopScreenShare() {
     stopRemoteControl();
     ++_screenSourceRequest;

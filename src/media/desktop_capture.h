@@ -38,6 +38,7 @@ public:
     // Called by the session owner, never from a capture callback. Joins all
     // delivery before returning; no Qt/UI calls are made by the worker.
     virtual void Stop() = 0;
+    virtual bool HasExternalCaptureBorder() const { return false; }
     // Thread-safe mailbox. Backends and scaling are changed on the worker only.
     // A rejected request leaves the active capture untouched. The callback runs
     // after a frame with the requested profile has been delivered.

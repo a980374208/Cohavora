@@ -196,6 +196,17 @@ RemoteControlUi::~RemoteControlUi() {
 #endif
     delete consent_.data(); delete entry_;
 }
+void RemoteControlUi::setDialogParentProvider(std::function<QWidget*()> provider) {
+    dialogParentProvider_ = std::move(provider);
+}
+
+QWidget* RemoteControlUi::dialogParent() const {
+    if (dialogParentProvider_) {
+        return dialogParentProvider_();
+    }
+    return stage_ ? stage_->window() : nullptr;
+}
+
 void RemoteControlUi::positionEntry() {
     if (!stage_) return;
     entry_->adjustSize(); entry_->move(std::max(8,stage_->width()-entry_->width()-12),12);
@@ -446,7 +457,7 @@ void RemoteControlUi::apply(rc::Projection p) {
             // Tile-menu mode hides entry_, so its tooltip alone cannot explain
             // why a request was rejected. Only show notices for local intent.
             auto* notice = new QMessageBox(QMessageBox::Information,tr("远程控制"),
-                entry_->toolTip(),QMessageBox::Ok,stage_->window());
+                entry_->toolTip(),QMessageBox::Ok,dialogParent());
             notice->setObjectName(QStringLiteral("remoteControlUnavailable"));
             notice->setAttribute(Qt::WA_DeleteOnClose);
             AppTheme::setTone(*notice,AppTheme::Tone::Dark);
@@ -459,7 +470,7 @@ void RemoteControlUi::apply(rc::Projection p) {
     if (coordinator_) for (const auto& participant : coordinator_->participants())
         if (participant.identity == name && !participant.name.isEmpty()) { name = participant.name; break; }
     if (p.state == rc::State::AwaitingConsent && !consent_) {
-        auto* dialog = new QDialog(stage_->window(),Qt::Dialog | Qt::WindowStaysOnTopHint); consent_ = dialog;
+        auto* dialog = new QDialog(dialogParent(),Qt::Dialog | Qt::WindowStaysOnTopHint); consent_ = dialog;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setObjectName(QStringLiteral("remoteControlConsent"));
         dialog->setProperty("requestId",QString::fromStdString(p.request));

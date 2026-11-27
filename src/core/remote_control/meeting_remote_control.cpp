@@ -26,7 +26,7 @@ void MeetingCoordinator::configureRemoteControlRuntimeOnUiThread() {
             const auto share = owner->screenShareOnStrand();
             if (!share) return {};
             const auto s = share->snapshot();
-            if (s.state != livekit::ScreenShareState::Active || !s.annotation_binding || s.track_sid.empty()) return {};
+            if (s.state != livekit::ScreenShareState::Active || s.paused || !s.annotation_binding || s.track_sid.empty()) return {};
             // This is also checked immediately before consent and input, not
             // only by the screen-share session's periodic geometry check.
             if (!livekit::ValidateScreenBinding(*s.annotation_binding)) return {};

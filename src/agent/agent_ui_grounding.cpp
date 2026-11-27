@@ -90,6 +90,18 @@ constexpr std::array<ChoiceEntry, 6> kScreenShareResChoices{{
 	{"native", "Native (up to 4K)", false},
 }};
 
+constexpr std::array<ChoiceEntry, 3> kScreenSharePresentationModeChoices{{
+	{"smart", "Smart (Minimize on Shared Monitor)", false},
+	{"floating", "Always Minimize & Float Controls", false},
+	{"keep", "Keep Main Window", false},
+}};
+
+constexpr std::array<ChoiceEntry, 3> kScreenShareFloatingVideoModeChoices{{
+	{"thumbnail", "Thumbnail Strip", false},
+	{"speaker", "Active Speaker Only", false},
+	{"hidden", "Hidden", false},
+}};
+
 QString entryLabel(const ChoiceEntry &entry) {
 	return entry.fixedLiteral
 		? QString::fromUtf8(entry.labelSource)
@@ -204,6 +216,14 @@ QString localizedScreenShareResolutionLabel(const QString &resPreset) {
 	return lookupChoiceLabel(kScreenShareResChoices, resPreset);
 }
 
+QString localizedScreenSharePresentationModeLabel(const QString &mode) {
+	return lookupChoiceLabel(kScreenSharePresentationModeChoices, mode);
+}
+
+QString localizedScreenShareFloatingVideoModeLabel(const QString &mode) {
+	return lookupChoiceLabel(kScreenShareFloatingVideoModeChoices, mode);
+}
+
 QString formatPreferenceDisplayWithParam(
 		const QString &displayLabel,
 		const QString &rawParam) {
@@ -289,6 +309,38 @@ QJsonObject buildClientPreferencesUiDetails(const QJsonObject &rawPrefsPayload) 
 	insertToggle(QStringLiteral("stayInMeetingWhenLocked"),
 		makeUiPath({kSettings, kGeneral, uiTr("Stay in the meeting when the screen is locked")}),
 		QStringLiteral("stay_in_meeting_when_locked"));
+	if (rawPrefsPayload.contains(QStringLiteral("screenSharePresentationMode"))) {
+		const QString raw = rawPrefsPayload.value(QStringLiteral("screenSharePresentationMode")).toString();
+		details.insert(QStringLiteral("screenSharePresentationMode"), makeDetailEntry(
+			makeUiPath({kSettings, kGeneral, uiTr("Screen Sharing Display"), uiTr("Display Mode")}),
+			localizedScreenSharePresentationModeLabel(raw),
+			QStringLiteral("screen_share_presentation_mode"),
+			buildChoiceOptionsArray(kScreenSharePresentationModeChoices)));
+	}
+	insertToggle(QStringLiteral("screenShareExcludeSelfWindows"),
+		makeUiPath({kSettings, kGeneral, uiTr("Screen Sharing Display"),
+			uiTr("Hide floating toolbars and panels from shared view")}),
+		QStringLiteral("screen_share_exclude_self_windows"));
+	insertToggle(QStringLiteral("screenShareShowRegionBorder"),
+		makeUiPath({kSettings, kGeneral, uiTr("Screen Sharing Display"),
+			uiTr("Show colored border around shared screen or window")}),
+		QStringLiteral("screen_share_show_region_border"));
+	insertToggle(QStringLiteral("screenShareAutoCollapseToolbar"),
+		makeUiPath({kSettings, kGeneral, uiTr("Screen Sharing Display"),
+			uiTr("Auto-collapse floating toolbar when idle")}),
+		QStringLiteral("screen_share_auto_collapse_toolbar"));
+	insertToggle(QStringLiteral("screenShareShowFloatingVideo"),
+		makeUiPath({kSettings, kGeneral, uiTr("Screen Sharing Display"),
+			uiTr("Show floating video window while main window is minimized")}),
+		QStringLiteral("screen_share_show_floating_video"));
+	if (rawPrefsPayload.contains(QStringLiteral("screenShareFloatingVideoMode"))) {
+		const QString raw = rawPrefsPayload.value(QStringLiteral("screenShareFloatingVideoMode")).toString();
+		details.insert(QStringLiteral("screenShareFloatingVideoMode"), makeDetailEntry(
+			makeUiPath({kSettings, kGeneral, uiTr("Screen Sharing Display"), uiTr("Floating Video View")}),
+			localizedScreenShareFloatingVideoModeLabel(raw),
+			QStringLiteral("screen_share_floating_video_mode"),
+			buildChoiceOptionsArray(kScreenShareFloatingVideoModeChoices)));
+	}
 
 	if (rawPrefsPayload.contains(QStringLiteral("videoEncoderPreference"))) {
 		const QString raw = rawPrefsPayload.value(QStringLiteral("videoEncoderPreference")).toString();
@@ -592,15 +644,26 @@ QString buildClientUiNavigationGuidePrompt() {
 		uiTr("Stay in the meeting when the screen is locked"),
 		uiTr("Quit when the main window is closed"),
 	});
+	const QString screenShareDisplayChecks = bracketedList({
+		uiTr("Hide floating toolbars and panels from shared view"),
+		uiTr("Show colored border around shared screen or window"),
+		uiTr("Auto-collapse floating toolbar when idle"),
+		uiTr("Show floating video window while main window is minimized"),
+	});
 	lines.push_back(
 		QStringLiteral("  * [%1 > %2]: [%3] ([%4]: %5; [%6]: %7); [%8] (%9); ")
 			.arg(kSettings, kGeneral, uiTr("Appearance & Language"),
 				uiTr("Theme"), joinChoiceLabels(kThemeChoices),
 				uiTr("Language"), joinChoiceLabels(kLanguageChoices),
 				uiTr("Default Join Preferences"), joinDefaultChecks)
-		+ QStringLiteral("[%1] ([%2]: %3; %4).")
+		+ QStringLiteral("[%1] ([%2]: %3; %4); ")
 			.arg(uiTr("Meeting Display & Window"), uiTr("Participant names in meetings"),
-				joinChoiceLabels(kNameDisplayChoices), displayWindowChecks));
+				joinChoiceLabels(kNameDisplayChoices), displayWindowChecks)
+		+ QStringLiteral("[%1] ([%2]: %3; [%4]: %5; %6).")
+			.arg(uiTr("Screen Sharing Display"), uiTr("Display Mode"),
+				joinChoiceLabels(kScreenSharePresentationModeChoices),
+				uiTr("Floating Video View"), joinChoiceLabels(kScreenShareFloatingVideoModeChoices),
+				screenShareDisplayChecks));
 
 	const QString codecChoices = joinChoiceLabels(kVideoCodecChoices);
 	const QString videoPart1 = QStringLiteral(

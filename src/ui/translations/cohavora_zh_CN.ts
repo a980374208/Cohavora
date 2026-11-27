@@ -7966,6 +7966,52 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message><source>Cohavora encountered an unexpected error and needs to close.</source><translation>Cohavora 遇到意外错误，需要关闭。</translation></message>
     <message><source>Audio playback test failed unexpectedly.</source><translation>扬声器播放测试意外失败。</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>无法启动扬声器测试线程。</translation></message>
+    <message><source>Screen Sharing Display</source><translation>屏幕共享显示</translation></message>
+    <message><source>Display Mode</source><translation>显示模式</translation></message>
+    <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>智能模式仅在共享主窗口所在屏幕时最小化主窗口；双屏共享时保留主窗口可见。</translation></message>
+    <message><source>Smart (Minimize on Shared Monitor)</source><translation>智能（共享主窗口所在屏时最小化）</translation></message>
+    <message><source>Always Minimize &amp; Float Controls</source><translation>总是最小化并启用浮动控制栏</translation></message>
+    <message><source>Keep Main Window</source><translation>保持主窗口显示</translation></message>
+    <message><source>Hide floating toolbars and panels from shared view</source><translation>在共享画面中隐藏悬浮工具条与面板</translation></message>
+    <message><source>Keeps Cohavora toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.</source><translation>使远端参会者看不到 Cohavora 工具条、悬浮视频条和面板，同时保留屏幕批注可见。</translation></message>
+    <message><source>Show colored border around shared screen or window</source><translation>在共享屏幕或窗口周围显示状态边框</translation></message>
+    <message><source>Highlights the shared region with a green border while active and an orange border when paused.</source><translation>共享进行中显示绿色边框，暂停共享时切换为橙色边框。</translation></message>
+    <message><source>Auto-collapse floating toolbar when idle</source><translation>空闲时自动收起顶部悬浮工具条</translation></message>
+    <message><source>Show floating video window while main window is minimized</source><translation>主窗口最小化时显示悬浮视频窗口</translation></message>
+    <message><source>Floating Video View</source><translation>悬浮视频视图</translation></message>
+    <message><source>Thumbnail Strip</source><translation>成员视频缩略图</translation></message>
+    <message><source>Active Speaker Only</source><translation>仅当前演讲者</translation></message>
+    <message><source>Hidden</source><translation>不显示</translation></message>
+    <message><source>Not supported by the current display backend or OS version.</source><translation>当前显示后端或系统版本不支持该项。</translation></message>
+    <message><source>Screen border overlays are not supported by the current display backend.</source><translation>当前显示后端不支持共享区域边框覆盖。</translation></message>
+    <message><source>Top-edge toolbar docking is not supported by the current display backend.</source><translation>当前显示后端不支持顶部边缘工具条自动停靠。</translation></message>
+    <message><source>The current display backend uses lightweight floating mode; capture exclusion, screen border overlay, or top-edge auto-docking is unavailable.</source><translation>当前显示后端处于轻量悬浮模式，暂不支持共享画面自排除、共享边框叠加或顶部自动停靠。</translation></message>
+    <message><source>Select microphone or speaker</source><translation>选择麦克风或扬声器</translation></message>
+    <message><source>Select camera</source><translation>选择摄像头</translation></message>
+    <message><source>End Share</source><translation>结束共享</translation></message>
+    <message><source>Switching...</source><translation>正在切换…</translation></message>
+    <message><source>Sharing Paused</source><translation>已暂停共享</translation></message>
+    <message><source>You are sharing</source><translation>正在共享屏幕</translation></message>
+    <message><source>End-to-end encrypted</source><translation>端到端加密</translation></message>
+    <message><source>Resume</source><translation>恢复共享</translation></message>
+    <message><source>Pause</source><translation>暂停共享</translation></message>
+    <message><source>New Share</source><translation>新的共享</translation></message>
+    <message><source>More</source><translation>更多</translation></message>
+    <message><source>Pinned</source><translation>已固定</translation></message>
+    <message><source>Pin</source><translation>固定</translation></message>
+    <message><source>System Audio Settings...</source><translation>共享声音设置…</translation></message>
+    <message><source>System Audio</source><translation>电脑声音</translation></message>
+    <message><source>Share Computer Sound...</source><translation>同时共享电脑声音…</translation></message>
+    <message><source>Screen Share Quality...</source><translation>共享清晰度…</translation></message>
+    <message><source>Select Speaker...</source><translation>选择扬声器…</translation></message>
+    <message><source>Stop Remote Control</source><translation>停止远程控制</translation></message>
+    <message><source>Floating Video Window</source><translation>悬浮视频窗口</translation></message>
+    <message><source>Restore Main Window</source><translation>还原主窗口</translation></message>
+    <message><source>Screen Share Display Settings...</source><translation>共享显示设置…</translation></message>
+    <message><source>Hide</source><translation>隐藏</translation></message>
+    <message><source>Sharing paused: %1</source><translation>已暂停共享：%1</translation></message>
+    <message><source>Pause screen sharing</source><translation>暂停屏幕共享</translation></message>
+    <message><source>Resume screen sharing</source><translation>恢复屏幕共享</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>
@@ -9794,6 +9840,18 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message>
         <source>No other video participants</source>
         <translation>暂无其他参会画面</translation>
+    </message>
+    <message>
+        <source>Switch to thumbnail strip</source>
+        <translation>切换为成员缩略图</translation>
+    </message>
+    <message>
+        <source>Show active speaker only</source>
+        <translation>仅显示当前演讲者</translation>
+    </message>
+    <message>
+        <source>Hide floating video window</source>
+        <translation>隐藏悬浮视频窗口</translation>
     </message>
 </context>
 <context><name>MeetingUI::VideoTileWidget</name><message><source>More actions</source><translation>更多操作</translation></message></context>

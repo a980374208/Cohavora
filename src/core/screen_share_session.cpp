@@ -64,12 +64,14 @@ struct ScreenShareSession::Run {
     std::shared_ptr<render::VideoRenderRouter> preview;
     std::string source_title;
     DesktopSourceKind source_kind = DesktopSourceKind::Window;
+    intptr_t source_id = 0;
     std::optional<ScreenBinding> annotation_binding;
     // Retain source identity checks even while annotations are invalidated by
     // a temporary desktop geometry change. Capture stays on the same source.
     std::optional<ScreenBinding> source_binding;
     std::mutex delivery;
     bool accepting = true; // delivery mutex; Stop is a frame barrier
+    std::atomic<bool> paused{false};
     std::atomic<bool> first_frame{false};
     std::atomic<bool> ended{false};
     std::optional<DesktopCapturePhase> capture_phase; // delivery mutex
@@ -77,6 +79,7 @@ struct ScreenShareSession::Run {
     bool stopping = false; // strand
     bool published = false;
     bool driving = false;
+    bool system_border_active = false;
     ScreenShareQuality requested;
     ScreenShareQuality applied_request;
     std::optional<ScreenShareFrameProfile> target_quality;
@@ -209,6 +212,7 @@ void ScreenShareSession::SetState(ScreenShareState state, ScreenShareError error
     snapshot_ = {};
     snapshot_.state = state;
     snapshot_.error = error;
+    snapshot_.switching_source = static_cast<bool>(pending_switch_);
     if (run_) {
         snapshot_.run_id = run_->id;
         snapshot_.audio_epoch = run_->audio_epoch;
@@ -219,7 +223,11 @@ void ScreenShareSession::SetState(ScreenShareState state, ScreenShareError error
         snapshot_.quality_status = run_->quality_status;
         snapshot_.source_title = run_->source_title;
         snapshot_.source_kind = run_->source_kind;
+        snapshot_.source_id = run_->source_id;
+        snapshot_.paused = run_->paused.load(std::memory_order_acquire);
+        snapshot_.system_border_active = run_->system_border_active;
         snapshot_.annotation_binding = run_->annotation_binding;
+        if (run_->source_binding) snapshot_.source_display_name = run_->source_binding->root_display_name;
         snapshot_.track_sid = run_->track ? run_->track->sid() : std::string();
         snapshot_.audio_state = run_->audio_state;
         snapshot_.audio_error = run_->audio_error;
@@ -282,6 +290,7 @@ void ScreenShareSession::Start(DesktopSource source, VideoPublishOptions options
     run->requested = quality;
     run->source_title = source.title;
     run->source_kind = source.kind;
+    run->source_id = source.id;
     run->audio_options = std::move(audio);
     if (source.kind == DesktopSourceKind::Screen && backend_.resolve_screen_binding) {
         try {
@@ -538,14 +547,31 @@ asio::awaitable<void> ScreenShareSession::ApplyQuality(std::shared_ptr<ScreenSha
     self->SetState(ScreenShareState::Active);
 }
 
-void ScreenShareSession::Stop() {
-    if (closed_ || !run_) return;
+void ScreenShareSession::SetPaused(bool paused, uint64_t expected_run) {
+    if (closed_ || !run_ || run_->stopping ||
+        snapshot_.state != ScreenShareState::Active ||
+        (expected_run && run_->id != expected_run)) {
+        return;
+    }
+    if (run_->paused.load(std::memory_order_acquire) == paused) return;
+    run_->paused.store(paused, std::memory_order_release);
+    SetState(snapshot_.state, snapshot_.error);
+}
+
+void ScreenShareSession::SwitchSource(uint64_t expected_run, DesktopSource source, VideoPublishOptions options,
+                                      ScreenShareQuality quality, ScreenShareAudioOptions audio) {
+    if (closed_ || !run_ || run_->id != expected_run || run_->stopping ||
+        snapshot_.state != ScreenShareState::Active || !quality.valid()) return;
+    pending_switch_ = PendingSwitch{
+        std::move(source), std::move(options), quality, std::move(audio)};
+    BeginStop();
+}
+
+void ScreenShareSession::BeginStop() {
     auto run = run_;
     run->stopping = true;
     StopFrames(run);
     run->timer.cancel();
-    // Reserve the parent driver before starting an audio retry: co_spawn can
-    // complete inline on this strand and otherwise finish run_ reentrantly.
     const bool start_driver = !run->driving;
     if (start_driver) run->driving = true;
     SetState(ScreenShareState::Stopping);
@@ -556,8 +582,21 @@ void ScreenShareSession::Stop() {
     }
 }
 
+void ScreenShareSession::Stop() {
+    if (closed_) return;
+    const bool hadPendingSwitch = pending_switch_.has_value();
+    pending_switch_.reset();
+    if (!run_) return;
+    if (run_->stopping && snapshot_.state != ScreenShareState::StopFailed) {
+        if (hadPendingSwitch) SetState(snapshot_.state, snapshot_.error);
+        return;
+    }
+    BeginStop();
+}
+
 void ScreenShareSession::Shutdown() {
     closed_ = true;
+    pending_switch_.reset();
     observer_ = {};
     if (run_) {
         run_->stopping = true;
@@ -570,6 +609,7 @@ void ScreenShareSession::Shutdown() {
 
 ScreenShareCaptureResources ScreenShareSession::TakeCapturesForShutdown() {
     closed_ = true;
+    pending_switch_.reset();
     observer_ = {};
     ScreenShareCaptureResources capture;
     if (run_) {
@@ -635,8 +675,9 @@ asio::awaitable<void> ScreenShareSession::DriveAudio(std::shared_ptr<ScreenShare
                     if (auto run = weak.lock()) {
                         std::lock_guard lock(run->audio_delivery);
                         if (!run->audio_accepting || run->audio_epoch != audio_epoch) return;
-                        run->audio_source->captureFrame(frame);
                         run->audio_first_frame = true;
+                        if (!run->paused.load(std::memory_order_acquire))
+                            run->audio_source->captureFrame(frame);
                     }
                 }, [weak, audio_epoch](SystemAudioCaptureStatus status) {
                     if (auto run = weak.lock()) {
@@ -769,6 +810,10 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                 if (auto run = weak.lock()) {
                     std::lock_guard lock(run->delivery);
                     if (!run->accepting || run->capture_phase == DesktopCapturePhase::AwaitingPermission) return;
+                    if (run->first_frame.load(std::memory_order_acquire) &&
+                        run->paused.load(std::memory_order_acquire)) {
+                        return;
+                    }
                     run->source->captureFrame(frame);
                     if (frame.hasNativeBuffer()) {
                         run->preview->SubmitLazyPreview("screen", run->id, [captured = frame]([[maybe_unused]] auto target) {
@@ -903,8 +948,12 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                             } catch (...) {}
                         }
                     }
-                    if (!self->closed_ && !run->stopping && !run->ended.load())
+                    if (!self->closed_ && !run->stopping && !run->ended.load()) {
+                        if (run->capture) {
+                            run->system_border_active = run->capture->HasExternalCaptureBorder();
+                        }
                         self->SetState(ScreenShareState::Active);
+                    }
                     if (!self->closed_ && !run->stopping && !run->ended.load() && run->audio_options.enabled)
                         self->StartAudio(run->audio_options, run->id, run->audio_epoch);
                 } else if (run->stopping) {
@@ -963,6 +1012,13 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                     }
                     nextGeometryCheck = std::chrono::steady_clock::now() +
                         self->backend_.geometry_check_interval;
+                }
+                if (run->capture) {
+                    const bool systemBorder = run->capture->HasExternalCaptureBorder();
+                    if (systemBorder != run->system_border_active) {
+                        run->system_border_active = systemBorder;
+                        self->SetState(ScreenShareState::Active);
+                    }
                 }
                 run->timer.expires_after(20ms);
                 std::error_code error;
@@ -1023,6 +1079,14 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
         co_return;
     }
     self->run_.reset();
+    if (self->pending_switch_ && !self->closed_ && failure == ScreenShareError::None &&
+        self->transport_ready_ && self->backend_.connected()) {
+        auto next = std::move(*self->pending_switch_);
+        self->pending_switch_.reset();
+        self->Start(std::move(next.source), std::move(next.options), next.quality, std::move(next.audio));
+        co_return;
+    }
+    self->pending_switch_.reset();
     self->SetState(failure == ScreenShareError::None ? ScreenShareState::Idle : ScreenShareState::Failed, failure);
 }
 } // namespace livekit

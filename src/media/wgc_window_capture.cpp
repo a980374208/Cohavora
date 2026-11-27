@@ -224,6 +224,7 @@ private:
         if (!pool_factory) winrt::throw_hresult(E_NOINTERFACE);
         pool_ = pool_factory.CreateFreeThreaded(winrt_device_,
             directx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
+        // This client does not request Borderless consent. WGC owns the capture indicator.
         session_ = pool_.CreateCaptureSession(item_);
         session_.StartCapture();
     }

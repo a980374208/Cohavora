@@ -3,12 +3,30 @@ cohavora_group_qt_generated_sources()
 set(LIVEKIT_PROJECT_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(CMAKE_AUTOMOC ON)
 
+add_library(cohavora_share_overlay_platform STATIC
+    ../platform/share_overlay_support.h)
+if(WIN32)
+    target_sources(cohavora_share_overlay_platform PRIVATE
+        ../platform/win/share_overlay_support.cpp)
+    target_link_libraries(cohavora_share_overlay_platform PRIVATE user32 gdi32 dwmapi)
+else()
+    target_sources(cohavora_share_overlay_platform PRIVATE
+        ../platform/linux/share_overlay_support.cpp)
+endif()
+target_include_directories(cohavora_share_overlay_platform PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
+target_link_libraries(cohavora_share_overlay_platform PUBLIC Qt5::Gui)
+set_target_properties(cohavora_share_overlay_platform PROPERTIES AUTOMOC OFF FOLDER "platform")
+if(MSVC)
+    target_compile_options(cohavora_share_overlay_platform PRIVATE /utf-8)
+endif()
+
 if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
     qt5_add_resources(cohavora_ui_theme_resources app_theme.qrc)
     add_library(cohavora_ui_theme OBJECT
         app_theme.cpp app_theme.h linux_system_theme.cpp linux_system_theme.h
         ${cohavora_ui_theme_resources})
     target_include_directories(cohavora_ui_theme PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
+    target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform)
     target_link_libraries(cohavora_ui_theme PRIVATE Qt5::Core Qt5::Gui Qt5::Widgets Qt5::DBus)
     qt5_import_plugins(cohavora_ui_theme
         EXCLUDE_BY_TYPE egldeviceintegrations
@@ -36,6 +54,7 @@ add_library(cohavora_ui_theme OBJECT
     app_theme.h
     ${cohavora_ui_theme_resources})
 target_include_directories(cohavora_ui_theme PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
+target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform)
 target_link_libraries(cohavora_ui_theme PRIVATE
     Qt5::Core
     Qt5::Gui

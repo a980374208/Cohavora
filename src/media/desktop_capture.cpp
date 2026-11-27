@@ -224,6 +224,9 @@ class DesktopCapture final : public IDesktopCapture, private webrtc::DesktopCapt
 public:
     explicit DesktopCapture(DesktopCaptureProbeOptions probe) : probe_(std::move(probe)) {}
     ~DesktopCapture() override { Stop(); }
+    bool HasExternalCaptureBorder() const override {
+        return external_border_active_.load(std::memory_order_acquire);
+    }
     bool SetQuality(ScreenShareQuality quality, uint64_t revision, QualityCallback applied) override {
         if (!quality.valid()) return false;
         {
@@ -248,6 +251,7 @@ public:
         ended_ = std::move(ended);
         backend_seen_ = false;
         backend_id_ = 0;
+        external_border_active_.store(false, std::memory_order_release);
         stopped_ = false;
         last_frame_ns_.store(NowNs(), std::memory_order_relaxed);
         converter_ = std::thread([this] { ConvertLoop(); });
@@ -262,7 +266,8 @@ public:
                         : IsOwnedWgcSupported(source.kind));
                 auto capturer = window && wgc_supported &&
                     !probe_.use_legacy_wgc_window
-                    ? CreateOwnedWgcWindowGpuCapturer([this](auto phase) { Notify(phase); })
+                    ? CreateOwnedWgcWindowGpuCapturer(
+                        [this](auto phase) { Notify(phase); })
                     : (window ? MakeCapturer(source.kind, wgc_supported) : nullptr);
                 if (!window) {
                     capturer = std::make_unique<ScreenCaptureFallback>(
@@ -284,7 +289,8 @@ public:
                             {[this, wgc_supported]() -> std::unique_ptr<webrtc::DesktopCapturer> {
                                 return wgc_supported
                                     ? InjectCaptureFailure(CreateOwnedWgcScreenGpuCapturer(
-                                        [this](auto phase) { Notify(phase); }), probe_.simulate_wgc_failure_after_frames) : nullptr;
+                                        [this](auto phase) { Notify(phase); }),
+                                        probe_.simulate_wgc_failure_after_frames) : nullptr;
                             }, true},
                             {[] { return MakeCapturer(DesktopSourceKind::Screen); }, true}
                         });
@@ -428,6 +434,8 @@ private:
         observed_backend.store(raw_capturer_id, std::memory_order_relaxed);
         observed_frames.fetch_add(1, std::memory_order_relaxed);
         if (!backend_seen_ || raw_capturer_id != backend_id_) {
+            external_border_active_.store(raw_capturer_id == webrtc::DesktopCapturerId::kWgcCapturerWin,
+                std::memory_order_release);
             backend_seen_ = true;
             backend_id_ = raw_capturer_id;
             Notify(DesktopCaptureProbePhase::BackendFrame, backend_id_);
@@ -561,6 +569,7 @@ private:
         }
     }
     std::atomic<bool> stopped_{true};
+    std::atomic<bool> external_border_active_{false};
     std::thread worker_, converter_;
     std::mutex conversion_mutex_;
     std::condition_variable conversion_wake_;
