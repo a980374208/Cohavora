@@ -319,13 +319,16 @@ Room::DataPacketSendResult Room::PublishDataPacket(
         if (after_encrypt) after_encrypt();
     }
 
-    const auto byte_size = final_pkt.ByteSizeLong();
-    if (byte_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        return DataPacketSendResult::SerializationFailed;
-    }
-    std::vector<uint8_t> bytes(byte_size);
-    if (!final_pkt.SerializeToArray(bytes.data(), static_cast<int>(bytes.size()))) {
-        return DataPacketSendResult::SerializationFailed;
+    std::vector<uint8_t> bytes;
+    if (!reliable) {
+        const auto byte_size = final_pkt.ByteSizeLong();
+        if (byte_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            return DataPacketSendResult::SerializationFailed;
+        }
+        bytes.resize(byte_size);
+        if (!final_pkt.SerializeToArray(bytes.data(), static_cast<int>(bytes.size()))) {
+            return DataPacketSendResult::SerializationFailed;
+        }
     }
 
     if (protected_packet) {
@@ -347,6 +350,53 @@ Room::DataPacketSendResult Room::PublishDataPacket(
     }
     if (dc->state() != webrtc::DataChannelInterface::kOpen) {
         return DataPacketSendResult::ChannelUnavailable;
+    }
+    if (reliable) {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(expected_generation) ||
+            connection_state_ != ConnectionState::Connected)
+            return DataPacketSendResult::SessionInvalid;
+        if (protected_packet) {
+            if (e2ee_manager_ != encryption_owner ||
+                (encryption_owner && encryption_owner->data_packet_state().policy_revision !=
+                                         encryption_state.policy_revision))
+                return DataPacketSendResult::EncryptionContextChanged;
+            if (local_participant_ != sender_owner ||
+                (stream_context && stream_context->sender.lock() != sender_owner))
+                return DataPacketSendResult::SenderContextChanged;
+        }
+        if (reliable_dc_ != dc)
+            return DataPacketSendResult::ChannelUnavailable;
+
+        if (final_pkt.sequence() == 0) {
+            uint32_t seq = next_reliable_tx_seq_++;
+            if (seq == 0) {
+                seq = 1;
+                next_reliable_tx_seq_ = 2;
+            }
+            if (next_reliable_tx_seq_ == 0) {
+                next_reliable_tx_seq_ = 1;
+            }
+            final_pkt.set_sequence(seq);
+        }
+        const auto byte_size = final_pkt.ByteSizeLong();
+        if (byte_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            return DataPacketSendResult::SerializationFailed;
+        }
+        bytes.resize(byte_size);
+        if (!final_pkt.SerializeToArray(bytes.data(), static_cast<int>(bytes.size()))) {
+            return DataPacketSendResult::SerializationFailed;
+        }
+        reliable_tx_queue_bytes_ += bytes.size();
+        reliable_tx_queue_.push_back(ReliableTxEntry{final_pkt.sequence(), bytes});
+        while (!reliable_tx_queue_.empty() &&
+               (reliable_tx_queue_.size() > kMaxReliableTxQueuePackets ||
+                reliable_tx_queue_bytes_ > kMaxReliableTxQueueBytes)) {
+            const size_t evicted_size = reliable_tx_queue_.front().serialized_bytes.size();
+            reliable_tx_queue_bytes_ = reliable_tx_queue_bytes_ >= evicted_size
+                ? (reliable_tx_queue_bytes_ - evicted_size) : 0;
+            reliable_tx_queue_.pop_front();
+        }
     }
     webrtc::DataBuffer buffer(
         webrtc::CopyOnWriteBuffer(bytes.data(), bytes.size()),
@@ -521,18 +571,47 @@ std::shared_ptr<ByteStreamWriter> Room::CreateByteStreamWriter(
 
 bool Room::PublishRpcPacket(const RpcPacket& packet, uint64_t generation,
     const OutgoingStreamContext& context) {
-    if (packet.wire_format == RpcWireFormat::StreamV2 &&
-        packet.type == RpcPacketType::Response && !packet.has_error) {
-        try {
-            TextStreamWriter writer(
-                [this, generation, context](const proto::DataPacket& data, bool reliable) {
-                    return PublishDataPacket(data, reliable, generation, &context) == DataPacketSendResult::Accepted;
-                }, "lk.rpc_response", {{"lk.rpc_request_id", packet.request_id}},
-                "", packet.payload.size(), "", {packet.destination_identity}, packet.caller_identity);
-            writer.Write(packet.payload);
-            writer.Close();
-            return true;
-        } catch (...) { return false; }
+    if (packet.wire_format == RpcWireFormat::StreamV2) {
+        if (packet.type == RpcPacketType::Request) {
+            try {
+                const uint64_t timeout_ms = static_cast<uint64_t>(
+                    (std::max)(1000.0, packet.timeout_sec * 1000.0));
+                std::map<std::string, std::string> attrs{
+                    {"lk.rpc_request_id", packet.request_id},
+                    {"lk.rpc_request_method", packet.method},
+                    {"lk.rpc_request_response_timeout_ms", std::to_string(timeout_ms)},
+                    {"lk.rpc_request_version", "2"}
+                };
+                TextStreamWriter writer(
+                    [this, generation, context](const proto::DataPacket& data, bool reliable) {
+                        return PublishDataPacket(data, reliable, generation, &context) == DataPacketSendResult::Accepted;
+                    },
+                    "lk.rpc_request",
+                    std::move(attrs),
+                    "",
+                    packet.payload.size(),
+                    "",
+                    {packet.destination_identity},
+                    packet.caller_identity);
+                writer.Write(packet.payload);
+                writer.Close();
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
+        if (packet.type == RpcPacketType::Response && !packet.has_error) {
+            try {
+                TextStreamWriter writer(
+                    [this, generation, context](const proto::DataPacket& data, bool reliable) {
+                        return PublishDataPacket(data, reliable, generation, &context) == DataPacketSendResult::Accepted;
+                    }, "lk.rpc_response", {{"lk.rpc_request_id", packet.request_id}},
+                    "", packet.payload.size(), "", {packet.destination_identity}, packet.caller_identity);
+                writer.Write(packet.payload);
+                writer.Close();
+                return true;
+            } catch (...) { return false; }
+        }
     }
     proto::DataPacket wire;
     wire.add_destination_identities(packet.destination_identity);
@@ -555,18 +634,119 @@ bool Room::PublishRpcPacket(const RpcPacket& packet, uint64_t generation,
             error->set_code(RpcPacket::ToWireError(packet.has_error ? packet.error_code :
                 static_cast<int>(RpcErrorCode::RESPONSE_PAYLOAD_TOO_LARGE)));
             error->set_message(packet.has_error ? packet.error_message.substr(0, 256) : "RPC response payload too large");
+            if (packet.has_error && !packet.error_data.empty()) {
+                error->set_data(packet.error_data.substr(0, RpcPacket::kMaxPayloadBytes));
+            }
         } else response->set_payload(packet.payload);
     }
     return PublishDataPacket(wire, true, generation, &context) == DataPacketSendResult::Accepted;
 }
 
+void Room::ResetReliableDataStateLocked() {
+    next_reliable_tx_seq_ = 1;
+    reliable_tx_queue_.clear();
+    reliable_tx_queue_bytes_ = 0;
+    reliable_rx_states_.clear();
+    pending_reliable_retransmit_ = false;
+    pending_reliable_retransmit_from_seq_ = 0;
+}
+
+void Room::RetransmitReliablePacketsFrom(uint32_t last_message_seq, uint64_t expected_generation) {
+    webrtc::scoped_refptr<webrtc::DataChannelInterface> dc;
+    std::vector<ReliableTxEntry> to_send;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(expected_generation) || !reliable_dc_) {
+            return;
+        }
+        // Evict frames already acknowledged by the SFU's last_message_seq.
+        while (!reliable_tx_queue_.empty() &&
+               reliable_tx_queue_.front().seq <= last_message_seq) {
+            const size_t sz = reliable_tx_queue_.front().serialized_bytes.size();
+            reliable_tx_queue_bytes_ = reliable_tx_queue_bytes_ >= sz
+                ? (reliable_tx_queue_bytes_ - sz) : 0;
+            reliable_tx_queue_.pop_front();
+        }
+        if (reliable_tx_queue_.empty()) {
+            pending_reliable_retransmit_ = false;
+            pending_reliable_retransmit_from_seq_ = 0;
+            return;
+        }
+        dc = reliable_dc_;
+        pending_reliable_retransmit_ = true;
+        pending_reliable_retransmit_from_seq_ = last_message_seq;
+        for (const auto& entry : reliable_tx_queue_) {
+            to_send.push_back(entry);
+        }
+    }
+    if (!dc || dc->state() != webrtc::DataChannelInterface::kOpen) {
+        return;
+    }
+    uint32_t highest_sent = last_message_seq;
+    for (const auto& entry : to_send) {
+        webrtc::DataBuffer buffer(
+            webrtc::CopyOnWriteBuffer(entry.serialized_bytes.data(),
+                                      entry.serialized_bytes.size()),
+            /*binary=*/true);
+        if (!dc->Send(buffer)) {
+            std::lock_guard lock(room_mutex_);
+            if (IsNativeGenerationCurrentLocked(expected_generation) && reliable_dc_ == dc) {
+                pending_reliable_retransmit_ = true;
+                pending_reliable_retransmit_from_seq_ = highest_sent;
+            }
+            return;
+        }
+        highest_sent = entry.seq;
+    }
+    std::lock_guard lock(room_mutex_);
+    if (IsNativeGenerationCurrentLocked(expected_generation) &&
+        reliable_dc_ == dc &&
+        pending_reliable_retransmit_from_seq_ <= highest_sent) {
+        pending_reliable_retransmit_ = false;
+        pending_reliable_retransmit_from_seq_ = highest_sent;
+    }
+}
+
+void Room::CancelPendingRpcsForParticipant(const std::string& identity) {
+    if (identity.empty()) return;
+    std::vector<std::function<void(const RpcPacket&)>> cancelled_completions;
+    {
+        std::lock_guard<std::mutex> lock(pending_rpc_mutex_);
+        for (auto it = pending_rpc_calls_.begin(); it != pending_rpc_calls_.end();) {
+            auto& call = it->second;
+            if (call && call->destination == identity && !call->finished) {
+                call->finished = true;
+                if (call->completion_cb) {
+                    cancelled_completions.push_back(std::move(call->completion_cb));
+                }
+                it = pending_rpc_calls_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (!cancelled_completions.empty()) {
+        RpcPacket failure;
+        failure.has_error = true;
+        failure.error_code = static_cast<int>(RpcErrorCode::RECIPIENT_DISCONNECTED);
+        failure.error_message = "RPC recipient disconnected";
+        for (auto& complete : cancelled_completions) {
+            complete(failure);
+        }
+    }
+}
+
 asio::awaitable<std::string> Room::SendRpcRequest(const RpcPacket& packet) {
     auto operation_admission = AdmitOperation(OperationKind::SendData, "SendRpcRequest");
     auto self = shared_from_this();
-    if (packet.wire_format == RpcWireFormat::StreamV2 || packet.request_id.empty() || packet.destination_identity.empty() || packet.method.empty() ||
+    if (packet.request_id.empty() || packet.destination_identity.empty() || packet.method.empty() ||
         !std::isfinite(packet.timeout_sec) || packet.timeout_sec <= 0 || packet.timeout_sec > 300)
         throw RpcError(RpcErrorCode::REJECTED, "Invalid RPC request parameters");
-    if (packet.payload.size() > RpcPacket::kMaxPayloadBytes)
+    if (packet.wire_format != RpcWireFormat::StreamV2 &&
+        packet.payload.size() > RpcPacket::kMaxPayloadBytes)
+        throw RpcError(RpcErrorCode::REQUEST_PAYLOAD_TOO_LARGE, "RPC request payload too large");
+    if (packet.wire_format == RpcWireFormat::StreamV2 &&
+        packet.payload.size() > 16u * 1024u * 1024u)
         throw RpcError(RpcErrorCode::REQUEST_PAYLOAD_TOO_LARGE, "RPC request payload too large");
     auto pending = std::make_shared<PendingRpcCall>();
     pending->destination = packet.destination_identity; pending->wire_format = packet.wire_format;
@@ -662,7 +842,10 @@ asio::awaitable<std::string> Room::SendRpcRequest(const RpcPacket& packet) {
     }
 
     if (response_packet.has_error) {
-        throw RpcError(static_cast<RpcErrorCode>(response_packet.error_code), response_packet.error_message);
+        throw RpcError(
+            static_cast<RpcErrorCode>(response_packet.error_code),
+            response_packet.error_message,
+            response_packet.error_data);
     }
 
     co_return response_packet.payload;
@@ -705,7 +888,12 @@ void Room::OnIncomingRpcPacket(const RpcPacket& packet, uint64_t generation,
             auto it = pending_rpc_calls_.find(packet.request_id);
             if (it != pending_rpc_calls_.end()) {
                 pending = it->second;
-                if (pending->destination != packet.caller_identity || pending->wire_format != packet.wire_format ||
+                const bool format_matches =
+                    pending->wire_format == packet.wire_format ||
+                    (pending->wire_format == RpcWireFormat::StreamV2 &&
+                     packet.wire_format == RpcWireFormat::ProtobufV1 &&
+                     (packet.type == RpcPacketType::Ack || packet.has_error));
+                if (pending->destination != packet.caller_identity || !format_matches ||
                     pending->generation != generation || pending->context.manager != encryption_owner ||
                     pending->context.policy_revision != encryption_revision) return;
                 if (packet.type == RpcPacketType::Ack) {
@@ -780,6 +968,7 @@ void Room::OnIncomingRpcPacket(const RpcPacket& packet, uint64_t generation,
                 resp.has_error = true;
                 resp.error_code = static_cast<int>(e.code());
                 resp.error_message = e.message();
+                resp.error_data = e.data();
             } catch (const std::exception& e) {
                 resp.has_error = true;
                 resp.error_code = static_cast<int>(RpcErrorCode::APPLICATION_ERROR);
@@ -1075,6 +1264,17 @@ void Room::OnIncomingDataPacketAt(
             if (hooks && hooks->after_decrypt_before_commit)
                 hooks->after_decrypt_before_commit();
         }
+        if (data_pkt.sequence() > 0 &&
+            data_pkt.kind() != proto::DataPacket::LOSSY &&
+            !real_sender_sid.empty()) {
+            std::lock_guard lock(room_mutex_);
+            if (!can_commit()) return;
+            const auto rx_it = reliable_rx_states_.find(real_sender_sid);
+            if (rx_it != reliable_rx_states_.end() && data_pkt.sequence() <= rx_it->second) {
+                return;
+            }
+            reliable_rx_states_[real_sender_sid] = data_pkt.sequence();
+        }
         if (data_pkt.has_rpc_request() || data_pkt.has_rpc_ack() || data_pkt.has_rpc_response()) {
             RpcPacket rpc;
             rpc.caller_identity = sender_identity;
@@ -1096,6 +1296,7 @@ void Room::OnIncomingDataPacketAt(
                 rpc.has_error = response.has_error() || !response.compressed_payload().empty() || rpc.payload.size() > RpcPacket::kMaxPayloadBytes;
                 rpc.error_code = response.has_error() ? RpcPacket::FromWireError(response.error().code()) : static_cast<int>(RpcErrorCode::RESPONSE_PAYLOAD_TOO_LARGE);
                 rpc.error_message = response.has_error() ? response.error().message() : "Unsupported RPC response payload";
+                rpc.error_data = response.has_error() ? response.error().data() : std::string{};
             }
             if (rpc.request_id.empty()) return;
             OnIncomingRpcPacket(rpc, generation, receive_policy, packet_sender, receive_policy_revision);
@@ -1116,27 +1317,55 @@ void Room::OnIncomingDataPacketAt(
             std::optional<RpcPacket> stream_rpc;
             OutgoingStreamContext rpc_ack_context;
             if (reserved_rpc) {
-                // This client originates v1 requests, so v2 responses are unsolicited.
-                if (!header.has_text_header() || header.topic() != "lk.rpc_request") return;
+                if (!header.has_text_header()) return;
                 const auto& attrs = header.attributes();
-                auto id = attrs.find("lk.rpc_request_id");
-                auto method = attrs.find("lk.rpc_request_method");
-                auto timeout = attrs.find("lk.rpc_request_response_timeout_ms");
-                auto version = attrs.find("lk.rpc_request_version");
-                if (id == attrs.end() || id->second.empty() || method == attrs.end() ||
-                    method->second.empty() || timeout == attrs.end() || version == attrs.end() ||
-                    version->second != "2") return;
-                RpcPacket rpc;
-                rpc.wire_format = RpcWireFormat::StreamV2; rpc.version = 2;
-                rpc.request_id = id->second; rpc.method = method->second;
-                rpc.caller_identity = sender_identity;
-                try {
-                    size_t consumed = 0;
-                    const auto ms = std::stoull(timeout->second, &consumed);
-                    if (consumed != timeout->second.size() || ms > 300000) return;
-                    rpc.timeout_sec = ms / 1000.0;
-                } catch (...) { return; }
-                stream_rpc = std::move(rpc);
+                if (header.topic() == "lk.rpc_request") {
+                    auto id = attrs.find("lk.rpc_request_id");
+                    auto method = attrs.find("lk.rpc_request_method");
+                    auto timeout = attrs.find("lk.rpc_request_response_timeout_ms");
+                    auto version = attrs.find("lk.rpc_request_version");
+                    if (id == attrs.end() || id->second.empty() || method == attrs.end() ||
+                        method->second.empty() || timeout == attrs.end() || version == attrs.end() ||
+                        version->second != "2") return;
+                    RpcPacket rpc;
+                    rpc.wire_format = RpcWireFormat::StreamV2; rpc.version = 2;
+                    rpc.request_id = id->second; rpc.method = method->second;
+                    rpc.caller_identity = sender_identity;
+                    try {
+                        size_t consumed = 0;
+                        const auto ms = std::stoull(timeout->second, &consumed);
+                        if (consumed != timeout->second.size() || ms > 300000) return;
+                        rpc.timeout_sec = ms / 1000.0;
+                    } catch (...) { return; }
+                    stream_rpc = std::move(rpc);
+                } else {
+                    auto id = attrs.find("lk.rpc_request_id");
+                    if (id == attrs.end() || id->second.empty() || sender_identity.empty()) return;
+                    bool expected_pending = false;
+                    {
+                        std::lock_guard room_lock(room_mutex_);
+                        if (!can_commit()) return;
+                        std::lock_guard<std::mutex> rpc_lock(pending_rpc_mutex_);
+                        auto it = pending_rpc_calls_.find(id->second);
+                        if (it != pending_rpc_calls_.end() && it->second) {
+                            const auto& pending = it->second;
+                            expected_pending = !pending->finished &&
+                                pending->wire_format == RpcWireFormat::StreamV2 &&
+                                pending->destination == sender_identity &&
+                                pending->generation == generation &&
+                                pending->context.manager == receive_policy &&
+                                pending->context.policy_revision == receive_policy_revision;
+                        }
+                    }
+                    if (!expected_pending) return;
+                    RpcPacket rpc;
+                    rpc.type = RpcPacketType::Response;
+                    rpc.wire_format = RpcWireFormat::StreamV2;
+                    rpc.version = 2;
+                    rpc.request_id = id->second;
+                    rpc.caller_identity = sender_identity;
+                    stream_rpc = std::move(rpc);
+                }
             }
 
 

@@ -29,6 +29,7 @@ Participant::Participant(const Participant& other) {
     name_ = other.name_;
     metadata_ = other.metadata_;
     kind_ = other.kind_;
+    client_protocol_ = other.client_protocol_;
     speaking_ = other.speaking_;
     audio_level_ = other.audio_level_;
     connection_quality_ = other.connection_quality_;
@@ -46,6 +47,7 @@ Participant& Participant::operator=(const Participant& other) {
     std::string name;
     std::string metadata;
     ParticipantKind kind = ParticipantKind::Standard;
+    int32_t client_protocol = 0;
     bool speaking = false;
     float audio_level = 0.0f;
     ConnectionQuality connection_quality = ConnectionQuality::Unknown;
@@ -60,6 +62,7 @@ Participant& Participant::operator=(const Participant& other) {
         name = other.name_;
         metadata = other.metadata_;
         kind = other.kind_;
+        client_protocol = other.client_protocol_;
         speaking = other.speaking_;
         audio_level = other.audio_level_;
         connection_quality = other.connection_quality_;
@@ -75,6 +78,7 @@ Participant& Participant::operator=(const Participant& other) {
         name_ = std::move(name);
         metadata_ = std::move(metadata);
         kind_ = kind;
+        client_protocol_ = client_protocol;
         speaking_ = speaking;
         audio_level_ = audio_level;
         connection_quality_ = connection_quality;
@@ -91,6 +95,7 @@ std::string Participant::identity() const { std::lock_guard<std::mutex> lock(sta
 std::string Participant::name() const { std::lock_guard<std::mutex> lock(state_mutex_); return name_; }
 std::string Participant::metadata() const { std::lock_guard<std::mutex> lock(state_mutex_); return metadata_; }
 ParticipantKind Participant::kind() const { std::lock_guard<std::mutex> lock(state_mutex_); return kind_; }
+int32_t Participant::client_protocol() const { std::lock_guard<std::mutex> lock(state_mutex_); return client_protocol_; }
 bool Participant::is_speaking() const { std::lock_guard<std::mutex> lock(state_mutex_); return speaking_; }
 float Participant::audio_level() const { std::lock_guard<std::mutex> lock(state_mutex_); return audio_level_; }
 ConnectionQuality Participant::connection_quality() const { std::lock_guard<std::mutex> lock(state_mutex_); return connection_quality_; }
@@ -99,6 +104,7 @@ float Participant::connection_quality_score() const { std::lock_guard<std::mutex
 void Participant::set_name(const std::string& name) { std::lock_guard<std::mutex> lock(state_mutex_); name_ = name; }
 void Participant::set_metadata(const std::string& metadata) { std::lock_guard<std::mutex> lock(state_mutex_); metadata_ = metadata; }
 void Participant::set_kind(ParticipantKind kind) { std::lock_guard<std::mutex> lock(state_mutex_); kind_ = kind; }
+void Participant::set_client_protocol(int32_t protocol) { std::lock_guard<std::mutex> lock(state_mutex_); client_protocol_ = protocol; }
 void Participant::set_sid(const std::string& sid) { std::lock_guard<std::mutex> lock(state_mutex_); sid_ = sid; }
 void Participant::set_speaking(bool speaking) { std::lock_guard<std::mutex> lock(state_mutex_); speaking_ = speaking; }
 void Participant::set_audio_level(float level) { std::lock_guard<std::mutex> lock(state_mutex_); audio_level_ = level; }
@@ -119,11 +125,62 @@ void Participant::set_attribute(const std::string& key, const std::string& val) 
 ParticipantPermission Participant::permission() const { std::lock_guard<std::mutex> lock(state_mutex_); return permission_; }
 void Participant::set_permission(const ParticipantPermission& perm) { std::lock_guard<std::mutex> lock(state_mutex_); permission_ = perm; }
 std::map<std::string, std::shared_ptr<TrackPublication>> Participant::tracks() const { std::lock_guard<std::mutex> lock(state_mutex_); return tracks_; }
+Participant::TrackPublicationSubscription Participant::subscribeTrackPublications(
+    TrackPublicationCallback callback) {
+    if (!callback) return {};
+    auto reg = track_pub_registry_;
+    std::lock_guard<std::mutex> lock(reg->mutex);
+    const uint64_t id = reg->next_id++;
+    reg->callbacks.emplace(id, std::move(callback));
+    return TrackPublicationSubscription(reg, id);
+}
+
+void Participant::NotifyTrackPublicationReady(
+    const std::shared_ptr<TrackPublication>& pub,
+    const std::shared_ptr<Track>& track) {
+    if (!pub || !track) return;
+    std::vector<TrackPublicationCallback> cbs;
+    if (auto reg = track_pub_registry_) {
+        std::lock_guard<std::mutex> lock(reg->mutex);
+        cbs.reserve(reg->callbacks.size());
+        for (const auto& [id, cb] : reg->callbacks) {
+            (void)id;
+            if (cb) cbs.push_back(cb);
+        }
+    }
+    for (const auto& cb : cbs) {
+        cb(pub, track);
+    }
+}
+
 void Participant::add_publication(std::shared_ptr<TrackPublication> pub) {
     if (!pub) return;
     const auto publication_sid = pub->sid();
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    tracks_[publication_sid] = std::move(pub);
+    std::shared_ptr<TrackPublication> stored = pub;
+    std::weak_ptr<TrackPublicationRegistry> weak_reg = track_pub_registry_;
+    std::weak_ptr<TrackPublication> weak_pub = stored;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        tracks_[publication_sid] = stored;
+    }
+    stored->addTrackAttachedObserver(
+        [weak_reg, weak_pub](const std::shared_ptr<Track>& attached) {
+            auto reg = weak_reg.lock();
+            auto locked_pub = weak_pub.lock();
+            if (!reg || !locked_pub || !attached) return;
+            std::vector<TrackPublicationCallback> cbs;
+            {
+                std::lock_guard<std::mutex> lock(reg->mutex);
+                cbs.reserve(reg->callbacks.size());
+                for (const auto& [id, cb] : reg->callbacks) {
+                    (void)id;
+                    if (cb) cbs.push_back(cb);
+                }
+            }
+            for (const auto& cb : cbs) {
+                cb(locked_pub, attached);
+            }
+        });
 }
 std::shared_ptr<TrackPublication> Participant::get_publication(const std::string& sid) {
     return static_cast<const Participant&>(*this).get_publication(sid);
@@ -208,7 +265,6 @@ static proto::SignalRequest BuildAddTrackRequest(const std::shared_ptr<Track>& t
     add_track->set_name(track->name());
     add_track->set_muted(track->muted());
     std::string stream_id = "livekit_stream_" + (identity.empty() ? "local" : identity);
-    add_track->set_stream(stream_id);
     
     if (track->kind() == TrackKind::Audio) {
         add_track->set_type(proto::TrackType::AUDIO);
@@ -221,6 +277,10 @@ static proto::SignalRequest BuildAddTrackRequest(const std::shared_ptr<Track>& t
         const auto policy = audio_policy
             ? *audio_policy
             : audio ? audio->requested_publish_policy() : AudioPublishPolicy{};
+        if (!policy.stream.empty()) {
+            stream_id = policy.stream;
+        }
+        add_track->set_stream(stream_id);
         add_track->set_disable_dtx(!policy.dtx);
         add_track->set_disable_red(!policy.red);
         if (!policy.dtx) {
@@ -233,6 +293,13 @@ static proto::SignalRequest BuildAddTrackRequest(const std::shared_ptr<Track>& t
         } else {
             add_track->set_source(proto::TrackSource::CAMERA);
         }
+        const auto vid_for_stream = std::dynamic_pointer_cast<LocalVideoTrack>(track);
+        if (video_options && !video_options->stream.empty()) {
+            stream_id = video_options->stream;
+        } else if (vid_for_stream && !vid_for_stream->publish_options().stream.empty()) {
+            stream_id = vid_for_stream->publish_options().stream;
+        }
+        add_track->set_stream(stream_id);
         int w = 1280;
         int h = 720;
         auto vid_track = std::dynamic_pointer_cast<LocalVideoTrack>(track);
@@ -643,9 +710,25 @@ LocalParticipant::PublishDataTrack(const std::string& name) {
     return PublishDataTrack(options);
 }
 
+void LocalParticipant::SendMetadataUpdateSignal(
+    const std::string& metadata,
+    const std::string& name,
+    const std::map<std::string, std::string>& attributes) {
+    if (!send_handler_) return;
+    proto::SignalRequest req;
+    auto* update_meta = req.mutable_update_metadata();
+    update_meta->set_metadata(metadata);
+    update_meta->set_name(name);
+    auto* pb_attrs = update_meta->mutable_attributes();
+    for (const auto& kv : attributes) {
+        (*pb_attrs)[kv.first] = kv.second;
+    }
+    send_handler_(req);
+}
+
 void LocalParticipant::SetAttributes(const std::map<std::string, std::string>& attributes) {
     std::string metadata;
-    std::string identity;
+    std::string name;
     std::map<std::string, std::string> merged_attributes;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
@@ -655,25 +738,79 @@ void LocalParticipant::SetAttributes(const std::map<std::string, std::string>& a
         }
         for (const auto& kv : attributes) attributes_[kv.first] = kv.second;
         metadata = metadata_;
-        identity = identity_;
+        name = name_;
         merged_attributes = attributes_;
     }
 
-    if (send_handler_) {
-        proto::SignalRequest req;
-        auto* update_meta = req.mutable_update_metadata();
-        update_meta->set_metadata(metadata);
-        update_meta->set_name(identity);
-        auto* pb_attrs = update_meta->mutable_attributes();
-        for (const auto& kv : merged_attributes) {
-            (*pb_attrs)[kv.first] = kv.second;
-        }
-        send_handler_(req);
-    }
+    SendMetadataUpdateSignal(metadata, name, merged_attributes);
 }
 
 void LocalParticipant::SetAttribute(const std::string& key, const std::string& value) {
     SetAttributes({{key, value}});
+}
+
+void LocalParticipant::SetMetadata(const std::string& metadata) {
+    std::string name;
+    std::map<std::string, std::string> attrs;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (!permission_.can_update_metadata) {
+            EmitParticipantIssue(diagnostic::ParticipantIssueReason::UpdateMetadataDenied);
+            return;
+        }
+        metadata_ = metadata;
+        name = name_;
+        attrs = attributes_;
+    }
+
+    SendMetadataUpdateSignal(metadata, name, attrs);
+}
+
+void LocalParticipant::SetName(const std::string& name) {
+    std::string metadata;
+    std::map<std::string, std::string> attrs;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (!permission_.can_update_metadata) {
+            EmitParticipantIssue(diagnostic::ParticipantIssueReason::UpdateMetadataDenied);
+            return;
+        }
+        name_ = name;
+        metadata = metadata_;
+        attrs = attributes_;
+    }
+
+    SendMetadataUpdateSignal(metadata, name, attrs);
+}
+
+void LocalParticipant::setTrackSubscriptionPermissions(
+    bool allow_all_participants,
+    const std::vector<ParticipantTrackPermission>& participant_permissions) {
+    proto::SignalRequest req;
+    auto* sp = req.mutable_subscription_permission();
+    sp->set_all_participants(allow_all_participants);
+    for (const auto& perm : participant_permissions) {
+        if (perm.participant_identity.empty() && perm.participant_sid.empty()) {
+            throw std::invalid_argument(
+                "ParticipantTrackPermission requires participant_identity or participant_sid");
+        }
+        auto* tp = sp->add_track_permissions();
+        if (!perm.participant_sid.empty()) {
+            tp->set_participant_sid(perm.participant_sid);
+        }
+        if (!perm.participant_identity.empty()) {
+            tp->set_participant_identity(perm.participant_identity);
+        }
+        tp->set_all_tracks(perm.allow_all);
+        for (const auto& track_sid : perm.allowed_track_sids) {
+            if (!track_sid.empty()) {
+                tp->add_track_sids(track_sid);
+            }
+        }
+    }
+    if (send_handler_) {
+        send_handler_(req);
+    }
 }
 
 ChatMessage LocalParticipant::SendChatMessage(const std::string& text, const std::vector<std::string>& destination_identities) {
@@ -741,6 +878,10 @@ asio::awaitable<std::string> LocalParticipant::performRpc(const std::string& des
     packet.caller_identity = identity();
     packet.destination_identity = destination_identity;
     packet.timeout_sec = response_timeout_sec;
+    if (payload.size() > RpcPacket::kMaxPayloadBytes) {
+        packet.wire_format = RpcWireFormat::StreamV2;
+        packet.version = 2;
+    }
 
     co_return co_await send_rpc_handler_(packet);
 }

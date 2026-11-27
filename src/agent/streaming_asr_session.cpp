@@ -1,6 +1,7 @@
 #include "src/agent/streaming_asr_session.h"
 
 #include "src/agent/streaming_asr_adapters.h"
+#include "src/rtc/audio_resampler.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,26 +13,8 @@ std::vector<int16_t> resamplePcm16Mono(
 		size_t sampleCount,
 		int inputSampleRate,
 		int targetSampleRate) {
-	if (!samples || sampleCount == 0 || inputSampleRate <= 0 || targetSampleRate <= 0) {
-		return {};
-	}
-	if (inputSampleRate == targetSampleRate) {
-		return std::vector<int16_t>(samples, samples + sampleCount);
-	}
-	const double ratio = static_cast<double>(inputSampleRate) / static_cast<double>(targetSampleRate);
-	const size_t outFrames = std::max<size_t>(
-		1, static_cast<size_t>(std::llround(static_cast<double>(sampleCount) / ratio)));
-	std::vector<int16_t> out(outFrames);
-	for (size_t i = 0; i < outFrames; ++i) {
-		const double srcPos = static_cast<double>(i) * ratio;
-		const size_t idx0 = std::min<size_t>(static_cast<size_t>(srcPos), sampleCount - 1);
-		const size_t idx1 = std::min<size_t>(idx0 + 1, sampleCount - 1);
-		const double frac = srcPos - static_cast<double>(idx0);
-		const double val = static_cast<double>(samples[idx0]) * (1.0 - frac) +
-			static_cast<double>(samples[idx1]) * frac;
-		out[i] = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(val)), -32768, 32767));
-	}
-	return out;
+	return livekit::AudioResampler::resampleBuffer(
+		samples, sampleCount, inputSampleRate, targetSampleRate, 1);
 }
 
 StreamingAsrIoRuntime &StreamingAsrIoRuntime::instance() {

@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -26,6 +27,8 @@
 #endif
 
 namespace livekit {
+
+class LocalVideoTrack;
 
 class SubscriptionTelemetryOperation final {
 public:
@@ -317,5 +320,20 @@ inline void SetRemoteMediaExpected(
             RemoteAudioTelemetryKey(participant_sid, track_sid), expected, reason);
     }
 }
+
+// SDP munging helpers for Single-PC offers (validated with CreateSessionDescription).
+std::string MungeSinglePcStereoOpusSdp(const std::string& sdp);
+std::string MungeVp9Av1StartBitrateSdp(const std::string& sdp, int bitrate_kbps = 1200);
+std::string MungeRecvOnlyInactiveSectionsSdp(
+    const std::string& sdp,
+    const std::set<std::string>& recvonly_mids);
+std::string MungePublisherOfferSdp(
+    const std::string& sdp,
+    bool single_pc,
+    const std::set<std::string>& recvonly_mids);
+
+std::string LocalPublishTelemetryKey(std::string_view rtc_track_id);
+telemetry::LocalVideoPipelineSample SampleLocalVideoPipeline(
+    const std::shared_ptr<LocalVideoTrack>& track);
 
 } // namespace livekit

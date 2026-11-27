@@ -2,6 +2,7 @@
 #include "meeting_encryption.h"
 #include "api/crypto/frame_crypto_transformer.h"
 #include <algorithm>
+#include <limits>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <iostream>
@@ -327,14 +328,18 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
         key = key_provider_->GetSharedKey(key_index_);
     }
 
-    if (key.empty()) {
-        state_ = EncryptionState::MISSING_KEY;
+    if (key.size() < 32 ||
+        unencrypted_payload.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+        state_ = key.size() < 32 ? EncryptionState::MISSING_KEY : EncryptionState::ENCRYPTION_FAILED;
         return false;
     }
 
     // Generate 12-byte IV for AES-GCM
     uint8_t iv[12];
-    RAND_bytes(iv, sizeof(iv));
+    if (RAND_bytes(iv, sizeof(iv)) != 1) {
+        state_ = EncryptionState::ENCRYPTION_FAILED;
+        return false;
+    }
 
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
     if (!ctx) {
@@ -409,13 +414,17 @@ bool FrameCryptor::DecryptFrame(const std::vector<uint8_t>& encrypted_payload, s
         key = key_provider_->GetSharedKey(key_index_);
     }
 
-    if (key.empty()) {
+    if (key.size() < 32) {
         state_ = EncryptionState::MISSING_KEY;
         return false;
     }
 
     const uint8_t* iv = encrypted_payload.data();
     size_t ciphertext_len = encrypted_payload.size() - 12 - 16;
+    if (ciphertext_len > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+        state_ = EncryptionState::DECRYPTION_FAILED;
+        return false;
+    }
     const uint8_t* ciphertext = encrypted_payload.data() + 12;
     const uint8_t* tag = encrypted_payload.data() + 12 + ciphertext_len;
 

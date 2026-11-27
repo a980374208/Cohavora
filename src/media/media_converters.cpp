@@ -1,4 +1,5 @@
 #include "media_converters.h"
+#include "../rtc/audio_resampler.h"
 #include "libyuv/planar_functions.h"
 #include <cguid.h>
 #include <algorithm>
@@ -150,30 +151,19 @@ void MediaConverters::ProcessWasapiAudioBuffer(
         }
     }
 
-    // Step 3: Resample to target_rate (Linear interpolation for low latency and high quality)
-    uint32_t out_frames = static_cast<uint32_t>(static_cast<uint64_t>(in_frames) * target_rate / in_rate);
-    if (out_frames == 0) out_frames = 1;
-
-    out_pcm.resize(out_frames * target_channels);
-
-    double ratio = static_cast<double>(in_frames - 1) / (out_frames > 1 ? (out_frames - 1) : 1);
-    for (uint32_t i = 0; i < out_frames; ++i) {
-        double src_idx = i * ratio;
-        uint32_t idx0 = static_cast<uint32_t>(src_idx);
-        uint32_t idx1 = std::min(idx0 + 1, in_frames - 1);
-        float frac = static_cast<float>(src_idx - idx0);
-
-        for (int ch = 0; ch < target_channels; ++ch) {
-            float s0 = mixed_channels[idx0 * target_channels + ch];
-            float s1 = mixed_channels[idx1 * target_channels + ch];
-            float interp = s0 + frac * (s1 - s0);
-
-            float val = interp * 32767.0f;
-            if (val > 32767.0f) val = 32767.0f;
-            else if (val < -32768.0f) val = -32768.0f;
-            out_pcm[i * target_channels + ch] = static_cast<int16_t>(std::lrintf(val));
-        }
+    // Step 3: Resample to target_rate using windowed-Sinc AudioResampler and convert to Int16
+    if (target_rate <= 0 || target_channels <= 0 || in_rate == 0) {
+        out_pcm.clear();
+        return;
     }
+    const std::vector<float> resampled_float = AudioResampler::resampleFloatBuffer(
+        mixed_channels.data(),
+        in_frames,
+        static_cast<int>(in_rate),
+        target_rate,
+        target_channels);
+    out_pcm.resize(resampled_float.size());
+    ConvertFloatToPcm16(resampled_float.data(), out_pcm.data(), resampled_float.size());
 }
 
 void MediaConverters::ConvertYUY2ToRGBA(const uint8_t* yuy2, uint8_t* rgba, int width, int height, bool flip_v) {

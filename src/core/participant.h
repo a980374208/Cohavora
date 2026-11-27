@@ -53,6 +53,13 @@ struct ParticipantPermission {
     bool hidden = false;
 };
 
+struct ParticipantTrackPermission {
+    std::string participant_identity;
+    std::string participant_sid;
+    bool allow_all = false;
+    std::vector<std::string> allowed_track_sids;
+};
+
 struct ParticipantStateSnapshot {
     std::string sid;
     std::string identity;
@@ -98,6 +105,7 @@ public:
     std::string name() const;
     std::string metadata() const;
     ParticipantKind kind() const;
+    int32_t client_protocol() const;
     bool is_speaking() const;
     float audio_level() const;
     ConnectionQuality connection_quality() const;
@@ -106,6 +114,7 @@ public:
     void set_name(const std::string& name);
     void set_metadata(const std::string& metadata);
     void set_kind(ParticipantKind kind);
+    void set_client_protocol(int32_t protocol);
     void set_sid(const std::string& sid);
     void set_speaking(bool speaking);
     void set_audio_level(float level);
@@ -129,13 +138,72 @@ public:
     void remove_publication(const std::string& sid);
     ParticipantStateSnapshot SnapshotState() const;
 
+    using TrackPublicationCallback = std::function<void(
+        const std::shared_ptr<TrackPublication>&,
+        const std::shared_ptr<Track>&)>;
+
+private:
+    struct TrackPublicationRegistry {
+        std::mutex mutex;
+        uint64_t next_id = 1;
+        std::unordered_map<uint64_t, TrackPublicationCallback> callbacks;
+    };
+
+public:
+    class TrackPublicationSubscription {
+    public:
+        TrackPublicationSubscription() = default;
+        ~TrackPublicationSubscription() { reset(); }
+
+        TrackPublicationSubscription(const TrackPublicationSubscription&) = delete;
+        TrackPublicationSubscription& operator=(const TrackPublicationSubscription&) = delete;
+
+        TrackPublicationSubscription(TrackPublicationSubscription&& other) noexcept
+            : registry_(std::move(other.registry_)), id_(std::exchange(other.id_, 0)) {}
+
+        TrackPublicationSubscription& operator=(TrackPublicationSubscription&& other) noexcept {
+            if (this != &other) {
+                reset();
+                registry_ = std::move(other.registry_);
+                id_ = std::exchange(other.id_, 0);
+            }
+            return *this;
+        }
+
+        void reset() noexcept {
+            const uint64_t id = std::exchange(id_, 0);
+            if (auto reg = registry_.lock()) {
+                std::lock_guard<std::mutex> lock(reg->mutex);
+                reg->callbacks.erase(id);
+            }
+            registry_.reset();
+        }
+
+        bool active() const noexcept { return id_ != 0 && !registry_.expired(); }
+
+    private:
+        friend class Participant;
+        TrackPublicationSubscription(std::weak_ptr<TrackPublicationRegistry> registry, uint64_t id)
+            : registry_(std::move(registry)), id_(id) {}
+
+        std::weak_ptr<TrackPublicationRegistry> registry_;
+        uint64_t id_ = 0;
+    };
+
+    TrackPublicationSubscription subscribeTrackPublications(TrackPublicationCallback callback);
+
 protected:
+    void NotifyTrackPublicationReady(
+        const std::shared_ptr<TrackPublication>& pub,
+        const std::shared_ptr<Track>& track);
+
     mutable std::mutex state_mutex_;
     std::string sid_;
     std::string identity_;
     std::string name_;
     std::string metadata_;
     ParticipantKind kind_{ParticipantKind::Standard};
+    int32_t client_protocol_{0};
     bool speaking_{false};
     float audio_level_{0.0f};
     ConnectionQuality connection_quality_{ConnectionQuality::Unknown};
@@ -143,6 +211,7 @@ protected:
     std::map<std::string, std::shared_ptr<TrackPublication>> tracks_;
     std::map<std::string, std::string> attributes_;
     ParticipantPermission permission_;
+    std::shared_ptr<TrackPublicationRegistry> track_pub_registry_ = std::make_shared<TrackPublicationRegistry>();
 };
 
 class LocalParticipant : public Participant {
@@ -245,9 +314,16 @@ public:
     // 编辑已有 Chat 消息 (对齐 client-sdk-cpp / Rust SDK)
     ChatMessage EditChatMessage(const std::string& edit_text, const std::string& original_message_id);
 
-    // === 新增：设置与动态更新 Participant Attributes ===
+    // === 新增：设置与动态更新 Participant Attributes / Metadata / Name ===
     void SetAttributes(const std::map<std::string, std::string>& attributes);
     void SetAttribute(const std::string& key, const std::string& value);
+    void SetMetadata(const std::string& metadata);
+    void SetName(const std::string& name);
+
+    // === 订阅权限下发 (setTrackSubscriptionPermissions) ===
+    void setTrackSubscriptionPermissions(
+        bool allow_all_participants,
+        const std::vector<ParticipantTrackPermission>& participant_permissions = {});
 
     // === 新增：LiveKit RPC 远程过程调用 ===
     void registerRpcMethod(const std::string& method_name, RpcHandler handler);
@@ -260,6 +336,10 @@ public:
                                             double response_timeout_sec = 15.0);
 
 private:
+    void SendMetadataUpdateSignal(const std::string& metadata,
+                                  const std::string& name,
+                                  const std::map<std::string, std::string>& attributes);
+
     SendSignalHandler send_handler_;
     PublishTrackHandler publish_track_handler_;
     AsyncPublishTrackHandler async_publish_track_handler_;

@@ -209,12 +209,19 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
         }
     } else if (!frame_buffer &&
                (frame.type() == VideoBufferType::I420 ||
-                frame.type() == VideoBufferType::I420A)) {
+                frame.type() == VideoBufferType::I420A ||
+                frame.type() == VideoBufferType::I422 ||
+                frame.type() == VideoBufferType::I444 ||
+                frame.type() == VideoBufferType::I010)) {
+        const auto planes = frame.planeInfos();
+        if (planes.size() < 3) {
+            return;
+        }
         webrtc::scoped_refptr<webrtc::I420Buffer> i420_buffer =
             webrtc::I420Buffer::Create(width, height);
-        const auto planes = frame.planeInfos();
-        if (planes.size() >= 3) {
-            libyuv::I420Copy(
+        int conv_rc = 0;
+        if (frame.type() == VideoBufferType::I420 || frame.type() == VideoBufferType::I420A) {
+            conv_rc = libyuv::I420Copy(
                 reinterpret_cast<const uint8_t*>(planes[0].data_ptr),
                 static_cast<int>(planes[0].stride),
                 reinterpret_cast<const uint8_t*>(planes[1].data_ptr),
@@ -225,6 +232,45 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
                 i420_buffer->MutableDataU(), i420_buffer->StrideU(),
                 i420_buffer->MutableDataV(), i420_buffer->StrideV(),
                 width, height);
+        } else if (frame.type() == VideoBufferType::I422) {
+            conv_rc = libyuv::I422ToI420(
+                reinterpret_cast<const uint8_t*>(planes[0].data_ptr),
+                static_cast<int>(planes[0].stride),
+                reinterpret_cast<const uint8_t*>(planes[1].data_ptr),
+                static_cast<int>(planes[1].stride),
+                reinterpret_cast<const uint8_t*>(planes[2].data_ptr),
+                static_cast<int>(planes[2].stride),
+                i420_buffer->MutableDataY(), i420_buffer->StrideY(),
+                i420_buffer->MutableDataU(), i420_buffer->StrideU(),
+                i420_buffer->MutableDataV(), i420_buffer->StrideV(),
+                width, height);
+        } else if (frame.type() == VideoBufferType::I444) {
+            conv_rc = libyuv::I444ToI420(
+                reinterpret_cast<const uint8_t*>(planes[0].data_ptr),
+                static_cast<int>(planes[0].stride),
+                reinterpret_cast<const uint8_t*>(planes[1].data_ptr),
+                static_cast<int>(planes[1].stride),
+                reinterpret_cast<const uint8_t*>(planes[2].data_ptr),
+                static_cast<int>(planes[2].stride),
+                i420_buffer->MutableDataY(), i420_buffer->StrideY(),
+                i420_buffer->MutableDataU(), i420_buffer->StrideU(),
+                i420_buffer->MutableDataV(), i420_buffer->StrideV(),
+                width, height);
+        } else {
+            conv_rc = libyuv::I010ToI420(
+                reinterpret_cast<const uint16_t*>(planes[0].data_ptr),
+                static_cast<int>(planes[0].stride / 2),
+                reinterpret_cast<const uint16_t*>(planes[1].data_ptr),
+                static_cast<int>(planes[1].stride / 2),
+                reinterpret_cast<const uint16_t*>(planes[2].data_ptr),
+                static_cast<int>(planes[2].stride / 2),
+                i420_buffer->MutableDataY(), i420_buffer->StrideY(),
+                i420_buffer->MutableDataU(), i420_buffer->StrideU(),
+                i420_buffer->MutableDataV(), i420_buffer->StrideV(),
+                width, height);
+        }
+        if (conv_rc != 0) {
+            return;
         }
 
         if (target_w != width || target_h != height) {
@@ -235,8 +281,11 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
         }
         frame_buffer = std::move(i420_buffer);
     } else if (!frame_buffer) {
-        auto nv12_buffer = webrtc::NV12Buffer::Create(width, height);
         const uint8_t* src = frame.data();
+        if (!src) {
+            return;
+        }
+        auto nv12_buffer = webrtc::NV12Buffer::Create(width, height);
         if (frame.type() == VideoBufferType::BGRA) {
             libyuv::ARGBToNV12(
                 src, width * 4,
@@ -249,13 +298,15 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
                 nv12_buffer->MutableDataY(), nv12_buffer->StrideY(),
                 nv12_buffer->MutableDataUV(), nv12_buffer->StrideUV(),
                 width, height);
-        } else {
+        } else if (frame.type() == VideoBufferType::ARGB ||
+                   frame.type() == VideoBufferType::ABGR ||
+                   frame.type() == VideoBufferType::RGB24) {
             std::vector<uint8_t> temp_argb(static_cast<std::size_t>(width) * height * 4);
             if (frame.type() == VideoBufferType::ARGB) {
                 libyuv::BGRAToARGB(src, width * 4, temp_argb.data(), width * 4, width, height);
             } else if (frame.type() == VideoBufferType::ABGR) {
                 libyuv::RGBAToARGB(src, width * 4, temp_argb.data(), width * 4, width, height);
-            } else if (frame.type() == VideoBufferType::RGB24) {
+            } else {
                 libyuv::RAWToARGB(src, width * 3, temp_argb.data(), width * 4, width, height);
             }
             libyuv::ARGBToNV12(
@@ -263,6 +314,8 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
                 nv12_buffer->MutableDataY(), nv12_buffer->StrideY(),
                 nv12_buffer->MutableDataUV(), nv12_buffer->StrideUV(),
                 width, height);
+        } else {
+            return;
         }
 
         if (target_w != width || target_h != height) {

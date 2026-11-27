@@ -139,6 +139,7 @@ cohavora_compat_option(COHAVORA_BUILD_MEETING_APP LIVEKIT_BUILD_MEETING_APP
 option(COHAVORA_LINUX_PRODUCT_UI "Build the shared product UI on Linux" OFF)
 option(COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED "Enable Linux shared audio after SDK multi-track isolation validation" OFF)
 option(COHAVORA_LINUX_HW_ENCODERS "Enable reviewed Linux hardware encoder backends" OFF)
+option(COHAVORA_ENABLE_LIBSOXR "Use optional libsoxr backend for AudioResampler when installed" OFF)
 if(COHAVORA_LINUX_HW_ENCODERS AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "COHAVORA_LINUX_HW_ENCODERS requires a Linux target")
 endif()
@@ -282,6 +283,8 @@ set(LIVEKIT_SOURCES
     src/rtc/retained_vp8_decoder.h
     src/rtc/audio_frame.cpp
     src/rtc/video_frame.cpp
+    src/rtc/audio_resampler.cpp
+    src/rtc/audio_filter_plugin.cpp
     src/rtc/audio_source.cpp
     src/rtc/video_source.cpp
     src/rtc/audio_stream.cpp
@@ -333,7 +336,11 @@ set(LIVEKIT_SOURCES
 )
 
 if(WIN32)
-    list(APPEND LIVEKIT_SOURCES src/render/native_screen_preview_win.cpp)
+    list(APPEND LIVEKIT_SOURCES
+        src/rtc/audio_filter_plugin_win.cpp
+        src/render/native_screen_preview_win.cpp)
+else()
+    list(APPEND LIVEKIT_SOURCES src/rtc/audio_filter_plugin_posix.cpp)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -403,6 +410,9 @@ set(LIVEKIT_HEADERS
     src/rtc/webrtc_manager.h
     src/rtc/audio_frame.h
     src/rtc/video_frame.h
+    src/rtc/audio_resampler.h
+    src/rtc/audio_filter_plugin.h
+    src/rtc/audio_filter_plugin_internal.h
     src/rtc/audio_source.h
     src/rtc/video_source.h
     src/rtc/audio_stream.h
@@ -774,6 +784,21 @@ endif()
 
 target_link_libraries(cohavora_core PRIVATE
     cohavora_webrtc_sdk)
+if(COHAVORA_ENABLE_LIBSOXR)
+    find_path(SOXR_INCLUDE_DIR NAMES soxr.h)
+    find_library(SOXR_LIBRARY NAMES soxr)
+    if(SOXR_INCLUDE_DIR AND SOXR_LIBRARY)
+        target_include_directories(cohavora_core PRIVATE "${SOXR_INCLUDE_DIR}")
+        target_link_libraries(cohavora_core PRIVATE "${SOXR_LIBRARY}")
+        target_compile_definitions(cohavora_core PRIVATE COHAVORA_HAS_LIBSOXR=1)
+        message(STATUS "[AudioResampler] Optional libsoxr enabled: ${SOXR_LIBRARY}")
+    else()
+        message(WARNING "COHAVORA_ENABLE_LIBSOXR=ON but libsoxr was not found; falling back to WebRTC SincResampler")
+    endif()
+endif()
+if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(cohavora_core PRIVATE ${CMAKE_DL_LIBS})
+endif()
 target_link_libraries(cohavora_core PUBLIC
     asio::asio
     OpenSSL::SSL

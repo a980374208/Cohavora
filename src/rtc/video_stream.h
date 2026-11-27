@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include "video_frame.h"
 #include "video_source.h"
+#include "participant.h"
 #include "track.h"
 
 namespace livekit {
@@ -26,6 +27,14 @@ public:
 
     static std::shared_ptr<VideoStream> fromTrack(const std::shared_ptr<Track>& track);
     static std::shared_ptr<VideoStream> fromTrack(const std::shared_ptr<Track>& track, const Options& options);
+    static std::shared_ptr<VideoStream> fromParticipant(
+        Participant& participant,
+        TrackSource track_source,
+        const Options& options = {});
+    static std::shared_ptr<VideoStream> fromParticipant(
+        const std::shared_ptr<Participant>& participant,
+        TrackSource track_source,
+        const Options& options = {});
 
     explicit VideoStream(const Options& options);
     virtual ~VideoStream();
@@ -39,6 +48,11 @@ public:
 
 private:
     Options options_;
+    std::mutex binding_mutex_;
+    std::weak_ptr<Track> bound_track_;
+    Track::VideoFrameSubscription video_subscription_;
+    Participant::TrackPublicationSubscription participant_subscription_;
+
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<VideoFrameEvent> queue_;

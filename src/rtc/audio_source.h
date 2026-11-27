@@ -4,17 +4,21 @@
 #include <vector>
 #include <functional>
 #include <mutex>
+#include <condition_variable>
+#include <deque>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <chrono>
 #include "audio_frame.h"
+#include "audio_resampler.h"
 
 namespace livekit {
 
 class AudioSource {
 public:
     AudioSource(int sample_rate, int num_channels, int queue_size_ms = 0);
-    virtual ~AudioSource() = default;
+    virtual ~AudioSource();
 
     AudioSource(const AudioSource&) = delete;
     AudioSource& operator=(const AudioSource&) = delete;
@@ -26,7 +30,7 @@ public:
     double queuedDuration() const noexcept;
     void clearQueue();
 
-    void captureFrame(const AudioFrame& frame, int timeout_ms = 20);
+    void captureFrame(const AudioFrame& frame, int timeout_ms = 0);
 
     using FrameSink = std::function<void(const AudioFrame&)>;
     class Subscription {
@@ -60,7 +64,16 @@ private:
     mutable std::mutex sink_mutex_;
     std::vector<FrameSink> sinks_;
     std::vector<std::weak_ptr<Subscription::State>> subscriptions_;
-    double queued_duration_sec_{0.0};
+
+    std::condition_variable queue_cv_;
+    std::deque<int16_t> pcm_queue_;
+    std::size_t chunk_samples_{0};
+    int chunk_frames_{0};
+    std::size_t max_queue_samples_{0};
+    uint64_t clear_epoch_{0};
+    bool closed_{false};
+    std::unique_ptr<AudioResampler> resampler_;
+    std::thread pacing_thread_;
 };
 
 } // namespace livekit

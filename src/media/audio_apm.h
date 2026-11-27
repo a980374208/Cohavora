@@ -53,6 +53,12 @@ public:
     // 重置 APM 引擎状态 (清空滤波器与内部延迟，用于设备切换、重连与断开)
     void Reset();
 
+    // 设置并查询回声消除参考流延迟 (ms)
+    void SetStreamDelayMs(int delay_ms);
+    void setStreamDelayMs(int delay_ms) { SetStreamDelayMs(delay_ms); }
+    int StreamDelayMs() const;
+    int streamDelayMs() const { return StreamDelayMs(); }
+
     // 诊断状态：是否在最近时间窗口内收到过有效的下行渲染参考流
     bool HasActiveRenderReference(int64_t max_age_ms = 1000) const;
 
@@ -63,6 +69,7 @@ public:
 private:
     webrtc::scoped_refptr<webrtc::AudioProcessing> apm_;
     ApmConfig config_;
+    int stream_delay_ms_{0};
     mutable std::mutex mutex_;
 
     // 内部 10ms 帧划分与声道解分流缓冲区

@@ -3,6 +3,7 @@
 #include "stats_collector.h"
 #include "local_audio_track.h"
 #include "local_video_track.h"
+#include "../rtc/audio_filter_plugin.h"
 #include "render/remote_video_frame_pipeline.h"
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
@@ -425,6 +426,16 @@ const char* ToString(RoomDisconnectReason reason) {
     case RoomDisconnectReason::ParticipantRemoved: return "PARTICIPANT_REMOVED";
     case RoomDisconnectReason::RoomDeleted: return "ROOM_DELETED";
     case RoomDisconnectReason::RoomClosed: return "ROOM_CLOSED";
+    case RoomDisconnectReason::StateMismatch: return "STATE_MISMATCH";
+    case RoomDisconnectReason::JoinFailure: return "JOIN_FAILURE";
+    case RoomDisconnectReason::Migration: return "MIGRATION";
+    case RoomDisconnectReason::SignalClose: return "SIGNAL_CLOSE";
+    case RoomDisconnectReason::UserUnavailable: return "USER_UNAVAILABLE";
+    case RoomDisconnectReason::UserRejected: return "USER_REJECTED";
+    case RoomDisconnectReason::SipTrunkFailure: return "SIP_TRUNK_FAILURE";
+    case RoomDisconnectReason::ConnectionTimeout: return "CONNECTION_TIMEOUT";
+    case RoomDisconnectReason::MediaFailure: return "MEDIA_FAILURE";
+    case RoomDisconnectReason::AgentError: return "AGENT_ERROR";
     case RoomDisconnectReason::Unknown: return "UNKNOWN";
     }
     return "UNKNOWN";
@@ -434,16 +445,36 @@ RoomDisconnectReason Room::ToRoomDisconnectReason(proto::DisconnectReason reason
     switch (reason) {
     case proto::CLIENT_INITIATED:
         return RoomDisconnectReason::UserLeave;
-    case proto::SERVER_SHUTDOWN:
-        return RoomDisconnectReason::ServerShutdown;
     case proto::DUPLICATE_IDENTITY:
         return RoomDisconnectReason::DuplicateIdentity;
+    case proto::SERVER_SHUTDOWN:
+        return RoomDisconnectReason::ServerShutdown;
     case proto::PARTICIPANT_REMOVED:
         return RoomDisconnectReason::ParticipantRemoved;
     case proto::ROOM_DELETED:
         return RoomDisconnectReason::RoomDeleted;
     case proto::ROOM_CLOSED:
         return RoomDisconnectReason::RoomClosed;
+    case proto::STATE_MISMATCH:
+        return RoomDisconnectReason::StateMismatch;
+    case proto::JOIN_FAILURE:
+        return RoomDisconnectReason::JoinFailure;
+    case proto::MIGRATION:
+        return RoomDisconnectReason::Migration;
+    case proto::SIGNAL_CLOSE:
+        return RoomDisconnectReason::SignalClose;
+    case proto::USER_UNAVAILABLE:
+        return RoomDisconnectReason::UserUnavailable;
+    case proto::USER_REJECTED:
+        return RoomDisconnectReason::UserRejected;
+    case proto::SIP_TRUNK_FAILURE:
+        return RoomDisconnectReason::SipTrunkFailure;
+    case proto::CONNECTION_TIMEOUT:
+        return RoomDisconnectReason::ConnectionTimeout;
+    case proto::MEDIA_FAILURE:
+        return RoomDisconnectReason::MediaFailure;
+    case proto::AGENT_ERROR:
+        return RoomDisconnectReason::AgentError;
     default:
         return RoomDisconnectReason::Unknown;
     }
@@ -1160,9 +1191,9 @@ Room::ResolveTranscriptionTargetLocked(
     return {nullptr, nullptr};
 }
 
-asio::awaitable<bool> Room::Connect(const std::string& url, const std::string& token, const SignalOptions& opts) {
+asio::awaitable<bool> Room::Connect(std::string url, std::string token, SignalOptions opts) {
     try {
-        co_await ConnectAsync(url, token, opts);
+        co_await ConnectAsync(std::move(url), std::move(token), std::move(opts));
         co_return true;
     } catch (const std::exception&) {
         Log("ERROR", "CONNECT_FAILED", secure_log::ExceptionSummary("room_connect"));
@@ -1170,7 +1201,7 @@ asio::awaitable<bool> Room::Connect(const std::string& url, const std::string& t
     }
 }
 
-asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::string& token, const SignalOptions& opts) {
+asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, SignalOptions opts) {
     auto operation_admission = AdmitOperation(OperationKind::Connect, "ConnectAsync");
     auto self = shared_from_this();
     std::chrono::steady_clock::time_point connect_accepted_at;
@@ -1215,10 +1246,13 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
             reconnect_disabled_ = false;
             server_disconnect_finalizing_ = false;
             ResetSubscriptionSessionLocked(attempt_options.auto_subscribe);
+            ResetReliableDataStateLocked();
         }
         generation = session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
         connect_accepted_at = std::chrono::steady_clock::now();
         operation_timeouts_ = attempt_options.timeouts;
+        session_rtc_config_ = attempt_options.rtc_config;
+        session_signal_url_ = attempt_url;
         require_media_connection_ = attempt_options.create_webrtc_pc;
         instrumentation_hooks = connect_attempt_instrumentation_;
         telemetry_owner = session_telemetry_.lock();
@@ -1238,9 +1272,157 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
     connect_event.stage = diagnostic::Stage::ConnectingRoom;
     EmitDiagnostic(connect_event);
 
+    struct ConnectNativeAttempt {
+        std::shared_ptr<void> encryption_policy;
+        std::shared_ptr<E2eeManager> e2ee_owner;
+        std::shared_ptr<webrtc::PeerConnectionObserver> publisher_observer;
+        std::shared_ptr<webrtc::PeerConnectionObserver> subscriber_observer;
+        std::vector<std::shared_ptr<webrtc::DataChannelObserver>> dc_observers;
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> publisher;
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> subscriber;
+        webrtc::scoped_refptr<webrtc::DataChannelInterface> reliable;
+        webrtc::scoped_refptr<webrtc::DataChannelInterface> lossy;
+        webrtc::scoped_refptr<webrtc::DataChannelInterface> data_track;
+        ~ConnectNativeAttempt() {
+            if (reliable) { reliable->UnregisterObserver(); reliable->Close(); }
+            if (lossy) { lossy->UnregisterObserver(); lossy->Close(); }
+            if (data_track) { data_track->UnregisterObserver(); data_track->Close(); }
+            if (publisher) publisher->Close();
+            if (subscriber && subscriber != publisher) subscriber->Close();
+        }
+    };
+
+    auto create_publisher_bundle = [&](ConnectNativeAttempt& attempt,
+                                       const webrtc::PeerConnectionInterface::RTCConfiguration& config,
+                                       bool single_pc_mode,
+                                       bool video_enabled) {
+        attempt.publisher_observer = CreatePeerConnectionObserver(0, generation);
+        attempt.subscriber_observer = CreatePeerConnectionObserver(1, generation);
+        webrtc::PeerConnectionDependencies pub_deps(attempt.publisher_observer.get());
+        auto pub_res = WebRTCManager::Instance().factory()->CreatePeerConnectionOrError(
+            config, std::move(pub_deps));
+        if (!pub_res.ok()) {
+            throw OperationError(OperationKind::Connect,
+                                 OperationErrorCode::PeerConnectionCreateFailed,
+                                 "create_publisher_pc",
+                                 pub_res.error().message());
+        }
+        attempt.publisher = pub_res.MoveValue();
+        InitializePeerConnectionCapabilities(attempt.publisher.get(), single_pc_mode, video_enabled);
+
+        webrtc::DataChannelInit rel_init;
+        rel_init.ordered = true;
+        attempt.reliable = attempt.publisher->CreateDataChannel("_reliable", &rel_init);
+        if (attempt.reliable) {
+            auto obs = CreateDataChannelObserver(
+                RoomDataChannelRole::Reliable, generation, attempt.reliable.get());
+            attempt.reliable->RegisterObserver(obs.get());
+            attempt.dc_observers.push_back(obs);
+        }
+
+        webrtc::DataChannelInit lossy_init;
+        lossy_init.ordered = false;
+        lossy_init.maxRetransmits = 0;
+        attempt.lossy = attempt.publisher->CreateDataChannel("_lossy", &lossy_init);
+        if (attempt.lossy) {
+            auto obs = CreateDataChannelObserver(
+                RoomDataChannelRole::Lossy, generation, attempt.lossy.get());
+            attempt.lossy->RegisterObserver(obs.get());
+            attempt.dc_observers.push_back(obs);
+        }
+
+        webrtc::DataChannelInit dt_init;
+        dt_init.ordered = false;
+        dt_init.maxRetransmits = 0;
+        attempt.data_track = attempt.publisher->CreateDataChannel("_data_track", &dt_init);
+        if (attempt.data_track) {
+            auto obs = CreateDataChannelObserver(
+                RoomDataChannelRole::DataTrack, generation, attempt.data_track.get());
+            attempt.data_track->RegisterObserver(obs.get());
+            attempt.dc_observers.push_back(obs);
+        }
+    };
+
+    auto build_base_rtc_config = [&](const std::shared_ptr<E2eeManager>& e2ee_owner) {
+        bool disable_ice_tcp = false;
+        std::optional<RtcConfig> user_cfg;
+        {
+            std::lock_guard lock(room_mutex_);
+            disable_ice_tcp = disable_ice_tcp_for_inspection_;
+            user_cfg = session_rtc_config_;
+        }
+        auto cfg = BuildRtcConfiguration(user_cfg, nullptr, nullptr, disable_ice_tcp);
+#if defined(COHAVORA_E2EE_MEDIA_GUARD)
+        {
+            std::lock_guard lock(room_mutex_);
+            if ((e2ee_owner && e2ee_owner->enabled()) ||
+                (connect_attempt_instrumentation_ &&
+                 connect_attempt_instrumentation_->require_native_media_guard_without_cryptors)) {
+                auto crypto = webrtc::CryptoOptions::NoGcm();
+                crypto.sframe.require_frame_encryption = true;
+                cfg.crypto_options = crypto;
+            }
+        }
+#else
+        (void)e2ee_owner;
+#endif
+        return cfg;
+    };
+
+    std::unique_ptr<ConnectNativeAttempt> early_native;
+    std::optional<std::string> early_offer_sdp;
+    std::optional<std::vector<uint8_t>> early_offer_bytes;
+    bool used_early_offer = false;
+
     try {
+        if (attempt_options.single_peer_connection && attempt_options.create_webrtc_pc &&
+            WebRTCManager::Instance().Initialize()) {
+            try {
+                auto candidate = std::make_unique<ConnectNativeAttempt>();
+                {
+                    std::lock_guard lock(room_mutex_);
+                    candidate->e2ee_owner = e2ee_manager_;
+                    if (e2ee_manager_) {
+                        candidate->encryption_policy = e2ee_manager_->AcquireMediaPublishPolicy();
+                    }
+                }
+                auto base_config = build_base_rtc_config(candidate->e2ee_owner);
+                create_publisher_bundle(*candidate, base_config, /*single_pc_mode=*/true, /*video_enabled=*/true);
+
+                auto offer_state = std::make_shared<AwaitableState<std::pair<std::string, std::string>>>(executor_);
+                WebRTCManager::Instance().CreateOffer(
+                    candidate->publisher, executor_,
+                    [offer_state](const std::string& sdp, const std::string& err) {
+                        CompleteAwaitable(offer_state, std::make_pair(sdp, err));
+                    });
+                const auto early_offer_budget = std::min(
+                    attempt_options.timeouts.negotiation,
+                    std::chrono::milliseconds(std::chrono::seconds(2)));
+                auto offer_res = co_await WaitAwaitable<std::pair<std::string, std::string>>(
+                    offer_state, early_offer_budget,
+                    OperationKind::Negotiate, OperationErrorCode::NegotiationFailed, "zero_rtt_create_offer");
+                if (offer_res.second.empty() && !offer_res.first.empty()) {
+                    const std::string munged_early = MungePublisherOfferSdp(offer_res.first, true, {});
+                    proto::SessionDescription offer_proto;
+                    offer_proto.set_type("offer");
+                    offer_proto.set_sdp(munged_early);
+                    std::vector<uint8_t> serialized(offer_proto.ByteSizeLong());
+                    if (offer_proto.SerializeToArray(serialized.data(), static_cast<int>(serialized.size()))) {
+                        early_offer_sdp = munged_early;
+                        early_offer_bytes = std::move(serialized);
+                        early_native = std::move(candidate);
+                    }
+                }
+            } catch (...) {
+                // Early 0-RTT offer is an optimization; fall back cleanly to normal connect if unsupported.
+                early_native.reset();
+                early_offer_sdp.reset();
+                early_offer_bytes.reset();
+            }
+        }
+
         auto conn_res = co_await SignalClient::Connect(
-            attempt_url, attempt_token, attempt_options, std::nullopt,
+            attempt_url, attempt_token, attempt_options, early_offer_bytes,
             [self, generation](const SignalEvent& event) {
             self->HandleSignalEvent(event, generation);
         });
@@ -1358,6 +1540,7 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
         local_participant_->set_name(join_res->participant().name());
         local_participant_->set_metadata(join_res->participant().metadata());
         local_participant_->set_kind(ParticipantKindFromProto(join_res->participant().kind()));
+        local_participant_->set_client_protocol(join_res->participant().client_protocol());
         local_participant_->set_attributes(std::map<std::string, std::string>(
             join_res->participant().attributes().begin(),
             join_res->participant().attributes().end()));
@@ -1405,145 +1588,97 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
         if (attempt_options.create_webrtc_pc) {
             // Pin configuration while native creation runs outside room_mutex_.
             auto native_policy_admission = AcquireMediaPublishPolicy();
-            // Creation can synchronously invoke WebRTC callbacks. Keep it outside
-            // room_mutex_, and retain local ownership until the protected commit.
-            struct NativeAttempt {
-                std::shared_ptr<void> encryption_policy;
-                std::shared_ptr<webrtc::PeerConnectionObserver> publisher_observer;
-                std::shared_ptr<webrtc::PeerConnectionObserver> subscriber_observer;
-                std::vector<std::shared_ptr<webrtc::DataChannelObserver>> dc_observers;
-                webrtc::scoped_refptr<webrtc::PeerConnectionInterface> publisher;
-                webrtc::scoped_refptr<webrtc::PeerConnectionInterface> subscriber;
-                webrtc::scoped_refptr<webrtc::DataChannelInterface> reliable;
-                webrtc::scoped_refptr<webrtc::DataChannelInterface> lossy;
-                webrtc::scoped_refptr<webrtc::DataChannelInterface> data_track;
-                ~NativeAttempt() {
-                    if (reliable) { reliable->UnregisterObserver(); reliable->Close(); }
-                    if (lossy) { lossy->UnregisterObserver(); lossy->Close(); }
-                    if (data_track) { data_track->UnregisterObserver(); data_track->Close(); }
-                    if (publisher) publisher->Close();
-                    if (subscriber && subscriber != publisher) subscriber->Close();
-                }
-            } native;
+            ConnectNativeAttempt native;
+            std::shared_ptr<E2eeManager> current_e2ee;
             {
                 std::lock_guard lock(room_mutex_);
+                current_e2ee = e2ee_manager_;
                 if (e2ee_manager_) native.encryption_policy = e2ee_manager_->AcquireMediaPublishPolicy();
+                native.e2ee_owner = current_e2ee;
             }
             if (WebRTCManager::Instance().Initialize()) {
-                webrtc::PeerConnectionInterface::RTCConfiguration config;
-                config.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
-                config.bundle_policy = webrtc::PeerConnectionInterface::kBundlePolicyMaxBundle;
-                config.continual_gathering_policy = webrtc::PeerConnectionInterface::GATHER_CONTINUALLY;
+                bool disable_ice_tcp = false;
+                std::optional<RtcConfig> user_cfg;
                 {
                     std::lock_guard lock(room_mutex_);
-                    config.tcp_candidate_policy = disable_ice_tcp_for_inspection_
-                        ? webrtc::PeerConnectionInterface::kTcpCandidatePolicyDisabled
-                        : webrtc::PeerConnectionInterface::kTcpCandidatePolicyEnabled;
+                    disable_ice_tcp = disable_ice_tcp_for_inspection_;
+                    user_cfg = session_rtc_config_;
                 }
+                const auto* server_client_cfg = join_res->has_client_configuration()
+                    ? &join_res->client_configuration()
+                    : nullptr;
+                auto config = BuildRtcConfiguration(
+                    user_cfg, server_client_cfg, &join_res->ice_servers(), disable_ice_tcp);
 #if defined(COHAVORA_E2EE_MEDIA_GUARD)
                 {
                     std::lock_guard lock(room_mutex_);
-                    if ((e2ee_manager_ && e2ee_manager_->enabled()) ||
-                        (connect_attempt_instrumentation_ && connect_attempt_instrumentation_->require_native_media_guard_without_cryptors)) {
+                    if ((current_e2ee && current_e2ee->enabled()) ||
+                        (connect_attempt_instrumentation_ &&
+                         connect_attempt_instrumentation_->require_native_media_guard_without_cryptors)) {
                         auto crypto = webrtc::CryptoOptions::NoGcm();
                         crypto.sframe.require_frame_encryption = true;
                         config.crypto_options = crypto;
                     }
                 }
 #endif
-                if (join_res->has_client_configuration() &&
-                    join_res->client_configuration().force_relay() == proto::ClientConfigSetting::ENABLED) {
-                    config.type = webrtc::PeerConnectionInterface::kRelay;
-                }
-                for (int i = 0; i < join_res->ice_servers_size(); ++i) {
-                    const auto& ice_srv = join_res->ice_servers(i);
-                    webrtc::PeerConnectionInterface::IceServer server;
-                    for (int j = 0; j < ice_srv.urls_size(); ++j) {
-                        server.urls.push_back(ice_srv.urls(j));
-                    }
-                    server.username = ice_srv.username();
-                    server.password = ice_srv.credential();
-                    config.servers.push_back(server);
-                }
 
-                native.publisher_observer = CreatePeerConnectionObserver(0, generation);
-                native.subscriber_observer = CreatePeerConnectionObserver(1, generation);
+                // An explicit audio-only allow-list cannot answer a video
+                // capability section. The data transport must still join
+                // so publish admission can reject video without side effects.
+                const bool video_enabled = join_res->enabled_publish_codecs().empty() ||
+                    std::any_of(join_res->enabled_publish_codecs().begin(),
+                                join_res->enabled_publish_codecs().end(), [](const auto& codec) {
+                        std::string mime = codec.mime();
+                        std::transform(mime.begin(), mime.end(), mime.begin(),
+                            [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                        return mime.rfind("video/", 0) == 0;
+                    });
 
-                webrtc::PeerConnectionDependencies pub_deps(native.publisher_observer.get());
-                auto pub_res = WebRTCManager::Instance().factory()->CreatePeerConnectionOrError(config, std::move(pub_deps));
-                if (pub_res.ok()) {
-                    native.publisher = pub_res.MoveValue();
-                    // An explicit audio-only allow-list cannot answer a video
-                    // capability section. The data transport must still join
-                    // so publish admission can reject video without side effects.
-                    const bool video_enabled = join_res->enabled_publish_codecs().empty() ||
-                        std::any_of(join_res->enabled_publish_codecs().begin(),
-                                    join_res->enabled_publish_codecs().end(), [](const auto& codec) {
-                            std::string mime = codec.mime();
-                            std::transform(mime.begin(), mime.end(), mime.begin(),
-                                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                            return mime.rfind("video/", 0) == 0;
-                        });
-                    InitializePeerConnectionCapabilities(
-                        native.publisher.get(), attempt_signal->is_single_pc_mode_active(), video_enabled);
-
-                    webrtc::DataChannelInit rel_init;
-                    rel_init.ordered = true;
-                    native.reliable = native.publisher->CreateDataChannel("_reliable", &rel_init);
-                    if (native.reliable) {
-                        auto obs = CreateDataChannelObserver(
-                            RoomDataChannelRole::Reliable, generation, native.reliable.get());
-                        native.reliable->RegisterObserver(obs.get());
-                        native.dc_observers.push_back(obs);
-                    }
-
-                    webrtc::DataChannelInit lossy_init;
-                    lossy_init.ordered = false;
-                    lossy_init.maxRetransmits = 0;
-                    native.lossy = native.publisher->CreateDataChannel("_lossy", &lossy_init);
-                    if (native.lossy) {
-                        auto obs = CreateDataChannelObserver(
-                            RoomDataChannelRole::Lossy, generation, native.lossy.get());
-                        native.lossy->RegisterObserver(obs.get());
-                        native.dc_observers.push_back(obs);
-                    }
-
-                    webrtc::DataChannelInit dt_init;
-                    dt_init.ordered = false;
-                    dt_init.maxRetransmits = 0;
-                    native.data_track = native.publisher->CreateDataChannel("_data_track", &dt_init);
-                    if (native.data_track) {
-                        auto obs = CreateDataChannelObserver(
-                            RoomDataChannelRole::DataTrack, generation, native.data_track.get());
-                        native.data_track->RegisterObserver(obs.get());
-                        native.dc_observers.push_back(obs);
-                    }
-                } else {
-                    throw OperationError(OperationKind::Connect,
-                                         OperationErrorCode::PeerConnectionCreateFailed,
-                                         "create_publisher_pc",
-                                         pub_res.error().message());
-                }
-
-                if (attempt_signal->is_single_pc_mode_active()) {
-                    native.subscriber = native.publisher;
-                    Log("WEBRTC", "SINGLE_PC", "Single PC mode enabled; subscriber_pc_ shares publisher_pc_");
-                } else {
-                    webrtc::PeerConnectionDependencies sub_deps(native.subscriber_observer.get());
-                    auto sub_res = WebRTCManager::Instance().factory()->CreatePeerConnectionOrError(config, std::move(sub_deps));
-                    if (sub_res.ok()) {
-                        native.subscriber = sub_res.MoveValue();
-                        Log("WEBRTC", "SUB_PC_CREATED", "Subscriber PeerConnection created");
+                if (early_native && early_native->publisher && early_offer_sdp &&
+                    attempt_signal->is_single_pc_mode_active() && video_enabled &&
+                    early_native->e2ee_owner == current_e2ee) {
+                    auto cfg_err = early_native->publisher->SetConfiguration(config);
+                    if (cfg_err.ok()) {
+                        native.publisher_observer = std::move(early_native->publisher_observer);
+                        native.subscriber_observer = std::move(early_native->subscriber_observer);
+                        native.dc_observers = std::move(early_native->dc_observers);
+                        native.publisher = std::move(early_native->publisher);
+                        native.subscriber = native.publisher;
+                        native.reliable = std::move(early_native->reliable);
+                        native.lossy = std::move(early_native->lossy);
+                        native.data_track = std::move(early_native->data_track);
+                        early_native.reset();
+                        used_early_offer = true;
+                        Log("WEBRTC", "SINGLE_PC_0RTT", "Reusing pre-created Single PC from 0-RTT publisher_offer");
                     } else {
-                        Log("ERROR", "SUB_PC_FAIL",
-                            secure_log::OpaqueSummary("create_subscriber_pc"));
-                        throw OperationError(OperationKind::Connect,
-                                             OperationErrorCode::PeerConnectionCreateFailed,
-                                             "create_subscriber_pc",
-                                             sub_res.error().message());
+                        early_native.reset();
                     }
+                } else {
+                    early_native.reset();
                 }
 
+                if (!used_early_offer) {
+                    create_publisher_bundle(native, config, attempt_signal->is_single_pc_mode_active(), video_enabled);
+
+                    if (attempt_signal->is_single_pc_mode_active()) {
+                        native.subscriber = native.publisher;
+                        Log("WEBRTC", "SINGLE_PC", "Single PC mode enabled; subscriber_pc_ shares publisher_pc_");
+                    } else {
+                        webrtc::PeerConnectionDependencies sub_deps(native.subscriber_observer.get());
+                        auto sub_res = WebRTCManager::Instance().factory()->CreatePeerConnectionOrError(config, std::move(sub_deps));
+                        if (sub_res.ok()) {
+                            native.subscriber = sub_res.MoveValue();
+                            Log("WEBRTC", "SUB_PC_CREATED", "Subscriber PeerConnection created");
+                        } else {
+                            Log("ERROR", "SUB_PC_FAIL",
+                                secure_log::OpaqueSummary("create_subscriber_pc"));
+                            throw OperationError(OperationKind::Connect,
+                                                 OperationErrorCode::PeerConnectionCreateFailed,
+                                                 "create_subscriber_pc",
+                                                 sub_res.error().message());
+                        }
+                    }
+                }
             } else {
                 throw OperationError(OperationKind::Connect,
                                      OperationErrorCode::PeerConnectionCreateFailed,
@@ -1576,6 +1711,7 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
         }
 
         UpdateParticipants(join_res->other_participants(), generation);
+        AudioFilterPluginRegistry::Instance().updateTokenAll(attempt_url, attempt_token);
         {
             std::lock_guard lock(room_mutex_);
             if (IsNativeGenerationCurrentLocked(generation)) {
@@ -1584,28 +1720,90 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
         }
 
     if (attempt_signal) {
-        attempt_signal->SetEventReady();
-        proto::SignalRequest perm_req;
-        auto* perm = perm_req.mutable_subscription_permission();
-        perm->set_all_participants(true);
-        attempt_signal->Send(perm_req);
-        Log("SIGNAL", "SUB_PERM", "Sent SubscriptionPermission to LiveKit (all_participants=true)");
+        if (used_early_offer && attempt_options.create_webrtc_pc && early_offer_sdp) {
+            webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
+            std::shared_ptr<diagnostic::SdpNegotiationTrace> trace;
+            auto completion = std::make_shared<AwaitableState<void>>(executor_);
+            {
+                std::lock_guard lock(room_mutex_);
+                if (!IsSignalGenerationCurrentLocked(generation) || !publisher_pc_) {
+                    throw OperationError(OperationKind::Negotiate,
+                                         OperationErrorCode::Cancelled,
+                                         "zero_rtt_negotiate",
+                                         "session changed before 0-RTT local offer commit");
+                }
+                pub_pc = publisher_pc_;
+                negotiation_waiters_.push_back(completion);
+                negotiation_state_ = NegotiationState::InProgress;
+                trace = SdpTraceLocked(diagnostic::SdpRole::Publisher, generation, true, false);
+            }
+            TracePublisherSdpFormats(*early_offer_sdp, false, generation, trace);
+            auto set_local_state = std::make_shared<AwaitableState<std::string>>(executor_);
+            WebRTCManager::Instance().SetLocalDescription(
+                pub_pc, "offer", *early_offer_sdp, executor_,
+                [set_local_state](const std::string& err) {
+                    CompleteAwaitable(set_local_state, err);
+                });
+            std::string set_local_err;
+            try {
+                set_local_err = co_await WaitAwaitable<std::string>(
+                    set_local_state, attempt_options.timeouts.negotiation,
+                    OperationKind::Negotiate, OperationErrorCode::NegotiationFailed, "zero_rtt_set_local");
+            } catch (...) {
+                CompleteNegotiation("0-RTT SetLocalDescription failed", generation);
+                throw;
+            }
+            if (!set_local_err.empty()) {
+                CompleteNegotiation(set_local_err, generation);
+                throw OperationError(OperationKind::Negotiate,
+                                     OperationErrorCode::NegotiationFailed,
+                                     "zero_rtt_set_local",
+                                     set_local_err,
+                                     true);
+            }
 
-        // JoinResponse determines which transport must be established eagerly.
-        // subscriber-primary is lazy unless the server explicitly requests
-        // fast_publish, the caller requests eager_publish_data_channel, or the
-        // grant is data-publish-only (e.g. an Agent transcription publisher).
-        const bool data_publish_only =
-            join_res->participant().has_permission() &&
-            join_res->participant().permission().can_publish_data() &&
-            !join_res->participant().permission().can_subscribe();
-        if (attempt_options.create_webrtc_pc &&
-            (attempt_signal->is_single_pc_mode_active() ||
-             !join_res->subscriber_primary() ||
-             join_res->fast_publish() ||
-             attempt_options.eager_publish_data_channel ||
-             data_publish_only)) {
-            co_await NegotiatePublisherAsync(attempt_options.timeouts.negotiation, generation);
+            attempt_signal->SetEventReady();
+            proto::SignalRequest perm_req;
+            auto* perm = perm_req.mutable_subscription_permission();
+            perm->set_all_participants(true);
+            attempt_signal->Send(perm_req);
+            Log("SIGNAL", "SUB_PERM", "Sent SubscriptionPermission to LiveKit (all_participants=true)");
+
+            try {
+                co_await WaitAwaitable<void>(
+                    completion, attempt_options.timeouts.negotiation,
+                    OperationKind::Negotiate, OperationErrorCode::NegotiationFailed, "publisher_negotiation");
+            } catch (...) {
+                std::lock_guard lock(room_mutex_);
+                negotiation_waiters_.erase(
+                    std::remove(negotiation_waiters_.begin(), negotiation_waiters_.end(), completion),
+                    negotiation_waiters_.end());
+                throw;
+            }
+        } else {
+            attempt_signal->SetEventReady();
+            proto::SignalRequest perm_req;
+            auto* perm = perm_req.mutable_subscription_permission();
+            perm->set_all_participants(true);
+            attempt_signal->Send(perm_req);
+            Log("SIGNAL", "SUB_PERM", "Sent SubscriptionPermission to LiveKit (all_participants=true)");
+
+            // JoinResponse determines which transport must be established eagerly.
+            // subscriber-primary is lazy unless the server explicitly requests
+            // fast_publish, the caller requests eager_publish_data_channel, or the
+            // grant is data-publish-only (e.g. an Agent transcription publisher).
+            const bool data_publish_only =
+                join_res->participant().has_permission() &&
+                join_res->participant().permission().can_publish_data() &&
+                !join_res->participant().permission().can_subscribe();
+            if (attempt_options.create_webrtc_pc &&
+                (attempt_signal->is_single_pc_mode_active() ||
+                 !join_res->subscriber_primary() ||
+                 join_res->fast_publish() ||
+                 attempt_options.eager_publish_data_channel ||
+                 data_publish_only)) {
+                co_await NegotiatePublisherAsync(attempt_options.timeouts.negotiation, generation);
+            }
         }
     }
 
@@ -1708,6 +1906,8 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
                 signal = std::move(signal_client_);
                 join_response_.reset();
                 enabled_publish_codecs_.clear();
+        session_rtc_config_.reset();
+        session_signal_url_.clear();
                 RetireAllMembershipsLocked(retired_events);
                 local_participant_.reset();
                 pending_local_unpublishes_.clear();
@@ -1744,7 +1944,10 @@ asio::awaitable<void> Room::ConnectAsync(const std::string& url, const std::stri
                 suppress_next_connected_event_ = false;
                 connection_state_ = ConnectionState::Disconnected;
                 pending = TakePendingOperationsLocked();
-                if (!restart_connect) ClearSubscriptionSessionLocked();
+                if (!restart_connect) {
+                    ClearSubscriptionSessionLocked();
+                    ResetReliableDataStateLocked();
+                }
             }
         }
         retired_events.clear();
@@ -1820,6 +2023,8 @@ void Room::Disconnect() {
         signal = std::move(signal_client_);
         join_response_.reset();
         enabled_publish_codecs_.clear();
+        session_rtc_config_.reset();
+        session_signal_url_.clear();
         publisher = std::move(publisher_pc_);
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
@@ -1852,6 +2057,7 @@ void Room::Disconnect() {
         pending_track_queue_.clear();
         deferred_room_messages_.clear();
         ClearSubscriptionSessionLocked();
+        ResetReliableDataStateLocked();
         pending = TakePendingOperationsLocked();
         telemetry_owner = session_telemetry_.lock();
     }
@@ -1960,6 +2166,8 @@ asio::awaitable<void> Room::DisconnectAsync() {
         signal = std::move(signal_client_);
         join_response_.reset();
         enabled_publish_codecs_.clear();
+        session_rtc_config_.reset();
+        session_signal_url_.clear();
         publisher = std::move(publisher_pc_);
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
@@ -1992,6 +2200,7 @@ asio::awaitable<void> Room::DisconnectAsync() {
         pending_track_queue_.clear();
         deferred_room_messages_.clear();
         ClearSubscriptionSessionLocked();
+        ResetReliableDataStateLocked();
         pending = TakePendingOperationsLocked();
         telemetry_owner = session_telemetry_.lock();
     }
@@ -2156,6 +2365,8 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         signal = std::move(signal_client_);
         join_response_.reset();
         enabled_publish_codecs_.clear();
+        session_rtc_config_.reset();
+        session_signal_url_.clear();
         publisher = std::move(publisher_pc_);
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
@@ -2188,6 +2399,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         pending_track_queue_.clear();
         deferred_room_messages_.clear();
         ClearSubscriptionSessionLocked();
+        ResetReliableDataStateLocked();
         suppress_next_connected_event_ = false;
         pending = TakePendingOperationsLocked();
     }
@@ -2351,11 +2563,17 @@ void Room::OnDataChannelStateChanged(
 
     std::vector<std::shared_ptr<AwaitableState<void>>> success;
     std::vector<std::shared_ptr<AwaitableState<void>>> failure;
+    bool flush_retransmit = false;
+    uint32_t retransmit_from_seq = 0;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsNativeGenerationCurrentLocked(generation) ||
             reliable_dc_.get() != channel) {
             return;
+        }
+        if (state == webrtc::DataChannelInterface::kOpen && pending_reliable_retransmit_) {
+            flush_retransmit = true;
+            retransmit_from_seq = pending_reliable_retransmit_from_seq_;
         }
         for (const auto& waiter : pending_reliable_dc_waits_) {
             if (waiter.generation != generation) continue;
@@ -2375,6 +2593,9 @@ void Room::OnDataChannelStateChanged(
             "reliable_data_channel_state",
             "reliable data channel closed before becoming ready",
             true)));
+    }
+    if (flush_retransmit) {
+        RetransmitReliablePacketsFrom(retransmit_from_seq, generation);
     }
 }
 
@@ -2747,7 +2968,7 @@ void Room::HandleSignalMessage(
     const bool internal_control = msg->has_answer() || msg->has_offer() ||
         msg->has_trickle() || msg->has_track_published() ||
         msg->has_media_sections_requirement() || msg->has_reconnect() ||
-        msg->has_leave() || msg->has_refresh_token() ||
+        msg->has_leave() ||
         msg->has_pong() || msg->has_pong_resp() ||
         msg->has_publish_data_track_response() ||
         msg->has_unpublish_data_track_response() ||
@@ -2859,24 +3080,67 @@ void Room::HandleSignalMessage(
         if (reason == RoomDisconnectReason::DuplicateIdentity ||
             server_requests_disconnect) {
             BeginServerDisconnect(reason, detail, event_generation);
-        } else if (leave.action() == proto::LeaveRequest_Action_RECONNECT) {
-            bool start_reconnect = false;
-            {
-                std::lock_guard lock(room_mutex_);
-                if (IsSignalGenerationCurrentLocked(event_generation) &&
-                    !reconnect_disabled_ &&
-                    (connection_state_ == ConnectionState::Connected ||
-                     connection_state_ == ConnectionState::Reconnecting)) {
-                    full_reconnect_requested_ = true;
-                    start_reconnect = connection_state_ == ConnectionState::Connected;
+        } else {
+            if (leave.has_regions() && leave.regions().regions_size() > 0) {
+                std::vector<proto::RegionInfo> sorted_regions(
+                    leave.regions().regions().begin(),
+                    leave.regions().regions().end());
+                std::stable_sort(sorted_regions.begin(), sorted_regions.end(),
+                    [](const proto::RegionInfo& a, const proto::RegionInfo& b) {
+                        return a.distance() < b.distance();
+                    });
+                std::shared_ptr<SignalClient> signal;
+                {
+                    std::lock_guard lock(room_mutex_);
+                    if (IsSignalGenerationCurrentLocked(event_generation)) {
+                        signal = signal_client_;
+                    }
+                }
+                if (signal) {
+                    for (const auto& reg : sorted_regions) {
+                        if (!reg.url().empty() && signal->SetOverrideUrl(reg.url())) {
+                            break;
+                        }
+                    }
                 }
             }
-            if (start_reconnect) {
-                asio::post(executor_, [self = shared_from_this(), event_generation] {
-                    self->HandleSignalEvent(
-                        SignalEvent{SignalEvent::Close, nullptr, "server requested full reconnect"},
-                        event_generation);
-                });
+
+            if (leave.action() == proto::LeaveRequest_Action_RECONNECT) {
+                bool start_reconnect = false;
+                {
+                    std::lock_guard lock(room_mutex_);
+                    if (IsSignalGenerationCurrentLocked(event_generation) &&
+                        !reconnect_disabled_ &&
+                        (connection_state_ == ConnectionState::Connected ||
+                         connection_state_ == ConnectionState::Reconnecting)) {
+                        full_reconnect_requested_ = true;
+                        start_reconnect = connection_state_ == ConnectionState::Connected;
+                    }
+                }
+                if (start_reconnect) {
+                    asio::post(executor_, [self = shared_from_this(), event_generation] {
+                        self->HandleSignalEvent(
+                            SignalEvent{SignalEvent::Close, nullptr, "server requested full reconnect"},
+                            event_generation);
+                    });
+                }
+            } else if (leave.action() == proto::LeaveRequest_Action_RESUME) {
+                bool start_resume = false;
+                {
+                    std::lock_guard lock(room_mutex_);
+                    if (IsSignalGenerationCurrentLocked(event_generation) &&
+                        !reconnect_disabled_ &&
+                        connection_state_ == ConnectionState::Connected) {
+                        start_resume = true;
+                    }
+                }
+                if (start_resume) {
+                    asio::post(executor_, [self = shared_from_this(), event_generation] {
+                        self->HandleSignalEvent(
+                            SignalEvent{SignalEvent::Close, nullptr, "server requested signal resume"},
+                            event_generation);
+                    });
+                }
             }
         }
         return;
@@ -3084,6 +3348,180 @@ void Room::HandleSignalMessage(
         const auto& msr = msg->media_sections_requirement();
         Log("SIGNAL", "MEDIA_SEC_REQ", "MediaSectionsRequirement received: audio=" + std::to_string(msr.num_audios()) + ", video=" + std::to_string(msr.num_videos()));
         HandleMediaSectionsRequirement(msr, event_generation);
+    } else if (msg->has_refresh_token()) {
+        const std::string& token = msg->refresh_token();
+        std::shared_ptr<SignalClient> signal;
+        std::string signal_url;
+        std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+        {
+            std::lock_guard lock(room_mutex_);
+            if (!IsSignalGenerationCurrentLocked(event_generation)) return;
+            event_generation = session_generation_.load(std::memory_order_acquire);
+            signal = signal_client_;
+            signal_url = signal ? signal->url() : session_signal_url_;
+            listeners_snapshot = listeners_;
+        }
+        if (signal && !token.empty()) {
+            signal->UpdateToken(token);
+        }
+        if (!token.empty()) {
+            AudioFilterPluginRegistry::Instance().updateTokenAll(signal_url, token);
+        }
+        for (const auto& listener : listeners_snapshot) {
+            DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                target.OnTokenRefreshed(token);
+            }, true);
+        }
+    } else if (msg->has_track_subscribed()) {
+        const std::string& track_sid = msg->track_subscribed().track_sid();
+        std::shared_ptr<TrackPublication> pub;
+        std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+        {
+            std::lock_guard lock(room_mutex_);
+            if (!IsSignalGenerationCurrentLocked(event_generation)) return;
+            event_generation = session_generation_.load(std::memory_order_acquire);
+            if (local_participant_) {
+                pub = local_participant_->get_publication(track_sid);
+            }
+            listeners_snapshot = listeners_;
+        }
+        if (pub) {
+            for (const auto& listener : listeners_snapshot) {
+                DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                    target.OnLocalTrackSubscribed(pub);
+                }, true);
+            }
+        }
+    } else if (msg->has_track_unpublished()) {
+        const std::string& track_sid = msg->track_unpublished().track_sid();
+        std::shared_ptr<TrackPublication> pub;
+        std::shared_ptr<Track> track;
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
+        std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+        std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
+        std::string telemetry_key;
+        {
+            std::lock_guard lock(room_mutex_);
+            if (!IsSignalGenerationCurrentLocked(event_generation)) return;
+            event_generation = session_generation_.load(std::memory_order_acquire);
+            if (local_participant_) {
+                pub = local_participant_->get_publication(track_sid);
+                if (pub) {
+                    track = pub->track();
+                    local_participant_->remove_publication(track_sid);
+                }
+            }
+            published_track_records_.erase(
+                std::remove_if(published_track_records_.begin(),
+                               published_track_records_.end(),
+                               [&track_sid, &track](const PublishedTrackRecord& record) {
+                                   return record.previous_sid == track_sid || (track && record.track == track);
+                               }),
+                published_track_records_.end());
+            pending_local_unpublishes_.erase(track_sid);
+            if (track) {
+                media_publication_policies_.erase(track.get());
+                published_sender_track_ids_.erase(track.get());
+                if (track->rtc_track()) {
+                    telemetry_key = LocalPublishTelemetryKey(track->rtc_track()->id());
+                }
+            }
+            pub_pc = publisher_pc_;
+            telemetry_owner = session_telemetry_.lock();
+            listeners_snapshot = listeners_;
+        }
+        if (pub) {
+            if (pub_pc && track) {
+                livekit::safe_co_spawn(executor_, [self = shared_from_this(), track, event_generation]() -> asio::awaitable<void> {
+                    try {
+                        co_await self->RemoveLocalTrackFromPublisherAsync(track, event_generation);
+                    } catch (...) {}
+                });
+            }
+            for (const auto& listener : listeners_snapshot) {
+                DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                    target.OnLocalTrackUnpublished(pub);
+                }, true);
+            }
+            pub->set_track(nullptr);
+            if (telemetry_owner && !telemetry_key.empty()) {
+                const auto video = std::dynamic_pointer_cast<LocalVideoTrack>(track);
+                telemetry_owner->EndLocalPublication(
+                    telemetry_key,
+                    std::chrono::steady_clock::now(),
+                    video ? std::optional{SampleLocalVideoPipeline(video)} : std::nullopt);
+            }
+            if (auto video = std::dynamic_pointer_cast<LocalVideoTrack>(track)) {
+                video->set_publish_telemetry_probe({});
+            }
+            if (track) track->set_sid("");
+        }
+    } else if (msg->has_room_moved()) {
+        const auto& rm = msg->room_moved();
+        std::shared_ptr<SignalClient> signal;
+        RoomInfo updated_room;
+        std::string old_metadata;
+        bool room_changed = false;
+        bool metadata_changed = false;
+        google::protobuf::RepeatedPtrField<proto::ParticipantInfo> combined_participants;
+        std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+        {
+            std::lock_guard lock(room_mutex_);
+            if (!IsSignalGenerationCurrentLocked(event_generation)) return;
+            event_generation = session_generation_.load(std::memory_order_acquire);
+            signal = signal_client_;
+            old_metadata = room_info_.metadata;
+            if (rm.has_room()) {
+                updated_room = RoomInfoFromProto(rm.room());
+                room_changed = (updated_room.sid != room_info_.sid ||
+                                updated_room.name != room_info_.name ||
+                                updated_room.metadata != room_info_.metadata ||
+                                updated_room.num_participants != room_info_.num_participants);
+                metadata_changed = (old_metadata != updated_room.metadata);
+                room_info_ = updated_room;
+                subscription_room_sid_ = rm.room().sid();
+            } else {
+                updated_room = room_info_;
+            }
+            if (rm.has_participant()) {
+                if (local_participant_ && !rm.participant().sid().empty()) {
+                    local_participant_->set_sid(rm.participant().sid());
+                }
+                *combined_participants.Add() = rm.participant();
+            }
+            std::set<std::string> moved_remote_sids;
+            for (const auto& p : rm.other_participants()) {
+                if (!p.sid().empty()) {
+                    moved_remote_sids.insert(p.sid());
+                }
+                *combined_participants.Add() = p;
+            }
+            for (const auto& [existing_sid, _] : remote_participants_) {
+                if (moved_remote_sids.find(existing_sid) == moved_remote_sids.end()) {
+                    auto* departed = combined_participants.Add();
+                    departed->set_sid(existing_sid);
+                    departed->set_state(proto::ParticipantInfo::DISCONNECTED);
+                }
+            }
+            listeners_snapshot = listeners_;
+        }
+        if (signal && !rm.token().empty()) {
+            signal->UpdateToken(rm.token());
+        }
+        if (!combined_participants.empty()) {
+            UpdateParticipants(combined_participants, event_generation);
+        }
+        for (const auto& listener : listeners_snapshot) {
+            DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                target.OnRoomMoved(updated_room, rm.token());
+                if (metadata_changed) {
+                    target.OnRoomMetadataChanged(updated_room, old_metadata, updated_room.metadata);
+                }
+                if (room_changed) {
+                    target.OnRoomUpdated(updated_room);
+                }
+            }, true);
+        }
     }
 }
 
@@ -3121,6 +3559,13 @@ void Room::UpdateParticipants(
         std::string new_metadata;
     };
     std::vector<MetadataChange> changed_metadata_events;
+
+    struct NameChange {
+        std::shared_ptr<Participant> participant;
+        std::string old_name;
+        std::string new_name;
+    };
+    std::vector<NameChange> changed_name_events;
 
     struct MuteChange {
         std::shared_ptr<Participant> participant;
@@ -3234,6 +3679,7 @@ void Room::UpdateParticipants(
                 ScheduleIncomingStreamCleanupLocked(event_generation);
             }
             RetireParticipantLocked(remote);
+            reliable_rx_states_.erase(remote->sid());
             remote_participant_joined_at_ms_.erase(it->first);
             remote_participants_.erase(it);
             if (emit_events) {
@@ -3255,8 +3701,10 @@ void Room::UpdateParticipants(
 
             if (local_participant_ && p_info.sid() == local_participant_->sid()) {
                 local_participant_->set_kind(ParticipantKindFromProto(p_info.kind()));
-                if (!p_info.name().empty()) {
+                const std::string old_name = local_participant_->name();
+                if (!p_info.name().empty() && old_name != p_info.name()) {
                     local_participant_->set_name(p_info.name());
+                    changed_name_events.push_back({local_participant_, old_name, p_info.name()});
                 }
                 std::string old_meta = local_participant_->metadata();
                 if (old_meta != p_info.metadata()) {
@@ -3327,6 +3775,7 @@ void Room::UpdateParticipants(
                     remote->set_name(p_info.name());
                     remote->set_metadata(p_info.metadata());
                     remote->set_kind(ParticipantKindFromProto(p_info.kind()));
+                    remote->set_client_protocol(p_info.client_protocol());
                     remote->set_attributes(new_attrs);
                     remote->set_permission(new_perm);
                     remote_participants_[p_info.sid()] = remote;
@@ -3334,8 +3783,11 @@ void Room::UpdateParticipants(
                 } else {
                     remote = it->second;
                     remote->set_kind(ParticipantKindFromProto(p_info.kind()));
-                    if (!p_info.name().empty()) {
+                    remote->set_client_protocol(p_info.client_protocol());
+                    const std::string old_name = remote->name();
+                    if (!p_info.name().empty() && old_name != p_info.name()) {
                         remote->set_name(p_info.name());
+                        changed_name_events.push_back({remote, old_name, p_info.name()});
                     }
                     std::string old_meta = remote->metadata();
                     if (old_meta != p_info.metadata()) {
@@ -3670,6 +4122,14 @@ void Room::UpdateParticipants(
         }
     }
 
+    for (const auto& evt : changed_name_events) {
+        for (const auto& listener : listeners_snapshot) {
+            DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                target.OnParticipantNameChanged(evt.participant, evt.old_name, evt.new_name);
+            }, true);
+        }
+    }
+
     for (const auto& [p, dt] : newly_published_data_tracks) {
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
@@ -3701,6 +4161,7 @@ void Room::UpdateParticipants(
     }
 
     for (const auto& p : disconnected) {
+        CancelPendingRpcsForParticipant(p->identity());
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnParticipantDisconnected(p);
@@ -3838,6 +4299,7 @@ void Room::PostMediaEncryptionState(std::weak_ptr<E2eeManager> manager,
         for (const auto& listener : listeners) {
             self->DeliverListener(context, listener, [&](RoomListener& target) {
                 target.OnMediaEncryptionStateChanged(event);
+                target.OnE2eeStateChanged(event.participant_identity, event.track_sid, event.state);
             });
         }
     });
@@ -3880,28 +4342,6 @@ void Room::EnableE2ee(const E2eeOptions& options) {
     e2ee_manager_->SetMediaStateChangedHandler([weak = weak_from_this(), manager](
         std::shared_ptr<const E2eeManager::MediaObservation> binding, EncryptionState state) {
         if (auto self = weak.lock()) self->PostMediaEncryptionState(manager, std::move(binding), state);
-    });
-    e2ee_manager_->SetStateChangedHandler([weak = weak_from_this(), manager](
-        const std::string& identity, EncryptionState state) {
-        if (auto self = weak.lock()) {
-            std::vector<std::shared_ptr<RoomListener>> snapshot;
-            ListenerDeliveryContext context{};
-            {
-                std::lock_guard lock(self->room_mutex_);
-                context.e2ee_owner = manager.lock();
-                if (!context.e2ee_owner || context.e2ee_owner != self->e2ee_manager_) return;
-                // E2EE configuration is Room-global and can be enabled before
-                // Connect. Bind each emitted event (not the configuration) to
-                // the admitted session; replacement invalidates later delivery.
-                context.generation = self->session_generation_.load(std::memory_order_acquire);
-                snapshot = self->listeners_;
-            }
-            for (const auto& listener : snapshot) {
-                self->DeliverListener(context, listener, [&](RoomListener& target) {
-                    target.OnE2eeStateChanged(identity, "", state);
-                });
-            }
-        }
     });
 }
 
@@ -4643,6 +5083,8 @@ proto::SyncState Room::BuildSyncState(SubscriptionSyncSnapshot* snapshot) const 
     bool single_pc = false;
     bool auto_subscribe = true;
     std::map<std::string, std::vector<std::string>> subscription_exceptions;
+    std::vector<std::string> disabled_track_sids;
+    std::vector<std::pair<std::string, uint32_t>> rx_states;
     {
         std::lock_guard lock(room_mutex_);
         if (snapshot) {
@@ -4658,14 +5100,21 @@ proto::SyncState Room::BuildSyncState(SubscriptionSyncSnapshot* snapshot) const 
         local = local_participant_;
         for (const auto& [key, intent] : subscription_intents_) {
             if (snapshot) snapshot->revisions[key] = intent.revision;
-            if (intent.subscribed == auto_subscribe) continue;
             const auto participant = remote_participants_.find(key.participant_sid);
-            if (participant == remote_participants_.end() || !participant->second ||
-                participant->second->identity() != key.participant_identity ||
-                !participant->second->get_publication(key.track_sid)) {
-                continue;
+            const bool live_pub = participant != remote_participants_.end() && participant->second &&
+                participant->second->identity() == key.participant_identity &&
+                participant->second->get_publication(key.track_sid);
+            if (!live_pub) continue;
+            if (intent.subscribed && !intent.enabled) {
+                disabled_track_sids.push_back(key.track_sid);
             }
+            if (intent.subscribed == auto_subscribe) continue;
             subscription_exceptions[key.participant_sid].push_back(key.track_sid);
+        }
+        for (const auto& [publisher_sid, last_seq] : reliable_rx_states_) {
+            if (!publisher_sid.empty() && last_seq > 0) {
+                rx_states.emplace_back(publisher_sid, last_seq);
+            }
         }
     }
 
@@ -4678,6 +5127,14 @@ proto::SyncState Room::BuildSyncState(SubscriptionSyncSnapshot* snapshot) const 
             subscription->add_track_sids(track_sid);
             participant_tracks->add_track_sids(track_sid);
         }
+    }
+    for (const auto& track_sid : disabled_track_sids) {
+        state.add_track_sids_disabled(track_sid);
+    }
+    for (const auto& [publisher_sid, last_seq] : rx_states) {
+        auto* rx_state = state.add_datachannel_receive_states();
+        rx_state->set_publisher_sid(publisher_sid);
+        rx_state->set_last_seq(last_seq);
     }
 
     if (local) {
@@ -5142,6 +5599,8 @@ asio::awaitable<void> Room::AttemptReconnect(
                     reconnected_delivery.listeners = listeners_;
                 }
                 DeliverLifecycleListenerEvent(std::move(reconnected_delivery));
+                RetransmitReliablePacketsFrom(
+                    restart_res.reconnect_response->last_message_seq(), reconnect_generation);
                 reconnect_attempt.Finish(telemetry::OperationOutcome::Success);
                 reconnect_episode.Finish(telemetry::OperationOutcome::Success);
                 co_return;
@@ -5248,6 +5707,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                     old_track_sinks = std::move(remote_track_sinks_);
                     processed_remote_track_ids_.clear();
                     pending_track_queue_.clear();
+                    ResetReliableDataStateLocked();
                     connection_state_ = ConnectionState::Disconnected;
                     suppress_next_connected_event_ = true;
                     reconnect_generation =
@@ -5525,6 +5985,7 @@ asio::awaitable<void> Room::AttemptReconnect(
         processed_remote_track_ids_.clear();
         pending_track_queue_.clear();
         ClearSubscriptionSessionLocked();
+        ResetReliableDataStateLocked();
         connection_state_ = ConnectionState::Disconnected;
         reconnect_active_ = false;
         suppress_next_connected_event_ = false;
@@ -5854,37 +6315,27 @@ asio::awaitable<void> Room::RestartIceConnections(
         co_return;
     }
 
-    webrtc::PeerConnectionInterface::RTCConfiguration new_config;
-    new_config.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
-    new_config.bundle_policy = webrtc::PeerConnectionInterface::kBundlePolicyMaxBundle;
-    new_config.continual_gathering_policy = webrtc::PeerConnectionInterface::GATHER_CONTINUALLY;
-    if (reconnect_response->has_client_configuration() &&
-        reconnect_response->client_configuration().force_relay() == proto::ClientConfigSetting::ENABLED) {
-        new_config.type = webrtc::PeerConnectionInterface::kRelay;
-    }
-    for (int i = 0; i < reconnect_response->ice_servers_size(); ++i) {
-        const auto& ice_srv = reconnect_response->ice_servers(i);
-        webrtc::PeerConnectionInterface::IceServer server;
-        for (int j = 0; j < ice_srv.urls_size(); ++j) {
-            server.urls.push_back(ice_srv.urls(j));
-        }
-        server.username = ice_srv.username();
-        server.password = ice_srv.credential();
-        new_config.servers.push_back(server);
-    }
+    const proto::ClientConfiguration* server_client_cfg =
+        reconnect_response->has_client_configuration()
+            ? &reconnect_response->client_configuration()
+            : nullptr;
 
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> sub_pc;
     uint64_t generation = 0;
+    std::optional<RtcConfig> user_cfg;
+    bool disable_ice_tcp = false;
     {
         std::lock_guard lock(room_mutex_);
         pub_pc = publisher_pc_;
         sub_pc = subscriber_pc_;
         generation = session_generation_.load(std::memory_order_acquire);
-        new_config.tcp_candidate_policy = disable_ice_tcp_for_inspection_
-            ? webrtc::PeerConnectionInterface::kTcpCandidatePolicyDisabled
-            : webrtc::PeerConnectionInterface::kTcpCandidatePolicyEnabled;
+        user_cfg = session_rtc_config_;
+        disable_ice_tcp = disable_ice_tcp_for_inspection_;
     }
+
+    auto new_config = BuildRtcConfiguration(
+        user_cfg, server_client_cfg, &reconnect_response->ice_servers(), disable_ice_tcp);
 
     if (!pub_pc) {
         throw OperationError(OperationKind::Reconnect,
@@ -5977,6 +6428,103 @@ void CountStatsResult(RoomStatsReport& room_report,
 }
 
 } // namespace
+
+webrtc::PeerConnectionInterface::RTCConfiguration Room::BuildRtcConfiguration(
+    const std::optional<RtcConfig>& user_cfg,
+    const proto::ClientConfiguration* server_client_cfg,
+    const google::protobuf::RepeatedPtrField<proto::ICEServer>* server_ice_servers,
+    bool disable_ice_tcp) {
+    webrtc::PeerConnectionInterface::RTCConfiguration cfg;
+    cfg.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
+    cfg.bundle_policy = webrtc::PeerConnectionInterface::kBundlePolicyMaxBundle;
+    cfg.continual_gathering_policy = webrtc::PeerConnectionInterface::GATHER_CONTINUALLY;
+    cfg.type = webrtc::PeerConnectionInterface::kAll;
+    cfg.tcp_candidate_policy = disable_ice_tcp
+        ? webrtc::PeerConnectionInterface::kTcpCandidatePolicyDisabled
+        : webrtc::PeerConnectionInterface::kTcpCandidatePolicyEnabled;
+
+    if (user_cfg) {
+        switch (user_cfg->ice_transport_type) {
+        case IceTransportType::Relay:
+            cfg.type = webrtc::PeerConnectionInterface::kRelay;
+            break;
+        case IceTransportType::NoHost:
+            cfg.type = webrtc::PeerConnectionInterface::kNoHost;
+            break;
+        case IceTransportType::All:
+        default:
+            cfg.type = webrtc::PeerConnectionInterface::kAll;
+            break;
+        }
+        if (user_cfg->force_relay) {
+            cfg.type = webrtc::PeerConnectionInterface::kRelay;
+        }
+        cfg.continual_gathering_policy =
+            user_cfg->continual_gathering_policy == ContinualGatheringPolicy::GatherOnce
+                ? webrtc::PeerConnectionInterface::GATHER_ONCE
+                : webrtc::PeerConnectionInterface::GATHER_CONTINUALLY;
+        for (const auto& ice_srv : user_cfg->ice_servers) {
+            if (ice_srv.urls.empty()) continue;
+            webrtc::PeerConnectionInterface::IceServer server;
+            server.urls = ice_srv.urls;
+            server.username = ice_srv.username;
+            server.password = ice_srv.password;
+            cfg.servers.push_back(std::move(server));
+        }
+    }
+
+    if (server_client_cfg &&
+        server_client_cfg->force_relay() == proto::ClientConfigSetting::ENABLED) {
+        cfg.type = webrtc::PeerConnectionInterface::kRelay;
+    }
+    if (server_ice_servers) {
+        for (const auto& ice_srv : *server_ice_servers) {
+            webrtc::PeerConnectionInterface::IceServer server;
+            for (int j = 0; j < ice_srv.urls_size(); ++j) {
+                server.urls.push_back(ice_srv.urls(j));
+            }
+            server.username = ice_srv.username();
+            server.password = ice_srv.credential();
+            cfg.servers.push_back(std::move(server));
+        }
+    }
+    return cfg;
+}
+
+Track::StatsProvider Room::MakeTrackStatsProvider(
+    std::string rtc_track_id,
+    uint64_t generation,
+    bool is_publisher) {
+    if (rtc_track_id.empty()) {
+        return {};
+    }
+    return [weak_room = weak_from_this(),
+            rtc_track_id = std::move(rtc_track_id),
+            generation,
+            is_publisher](std::chrono::milliseconds timeout) -> std::optional<StatsReport> {
+        auto room = weak_room.lock();
+        if (!room || room->retired()) {
+            return std::nullopt;
+        }
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
+        {
+            std::lock_guard lock(room->room_mutex_);
+            if (generation != 0 && !room->IsNativeGenerationCurrentLocked(generation)) {
+                return std::nullopt;
+            }
+            if (room->connection_state_ == ConnectionState::Disconnected) {
+                return std::nullopt;
+            }
+            pc = is_publisher ? room->publisher_pc_ : room->subscriber_pc_;
+        }
+        if (!pc) {
+            return std::nullopt;
+        }
+        return is_publisher
+            ? CollectRtcSenderStatsSync(std::move(pc), rtc_track_id, timeout)
+            : CollectRtcReceiverStatsSync(std::move(pc), rtc_track_id, timeout);
+    };
+}
 
 RoomStatsReport Room::GetStatsSync() {
     RoomStatsReport room_report;
