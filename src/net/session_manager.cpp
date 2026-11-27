@@ -103,6 +103,51 @@ ParticipantNameDisplayMode participantNameDisplayFromId(const QString &id) {
     return ParticipantNameDisplayMode::Auto;
 }
 
+QString screenSharePresentationModeId(ScreenSharePresentationMode mode) {
+    switch (mode) {
+    case ScreenSharePresentationMode::AlwaysFloating: return QStringLiteral("floating");
+    case ScreenSharePresentationMode::KeepMainWindow: return QStringLiteral("keep");
+    default: return QStringLiteral("smart");
+    }
+}
+
+ScreenSharePresentationMode screenSharePresentationModeFromId(const QString &id) {
+    const auto normalized = id.trimmed().toLower();
+    if (normalized == QStringLiteral("floating") || normalized == QStringLiteral("always_floating")) {
+        return ScreenSharePresentationMode::AlwaysFloating;
+    }
+    if (normalized == QStringLiteral("keep") || normalized == QStringLiteral("keep_main_window")) {
+        return ScreenSharePresentationMode::KeepMainWindow;
+    }
+    if (normalized == QStringLiteral("smart") || normalized == QStringLiteral("smart_multi_monitor")) {
+        return ScreenSharePresentationMode::SmartMultiMonitor;
+    }
+#ifdef Q_OS_LINUX
+    return ScreenSharePresentationMode::KeepMainWindow;
+#else
+    return ScreenSharePresentationMode::SmartMultiMonitor;
+#endif
+}
+
+QString screenShareFloatingVideoModeId(ScreenShareFloatingVideoMode mode) {
+    switch (mode) {
+    case ScreenShareFloatingVideoMode::ActiveSpeaker: return QStringLiteral("speaker");
+    case ScreenShareFloatingVideoMode::Hidden: return QStringLiteral("hidden");
+    default: return QStringLiteral("thumbnail");
+    }
+}
+
+ScreenShareFloatingVideoMode screenShareFloatingVideoModeFromId(const QString &id) {
+    const auto normalized = id.trimmed().toLower();
+    if (normalized == QStringLiteral("speaker") || normalized == QStringLiteral("active_speaker")) {
+        return ScreenShareFloatingVideoMode::ActiveSpeaker;
+    }
+    if (normalized == QStringLiteral("hidden")) {
+        return ScreenShareFloatingVideoMode::Hidden;
+    }
+    return ScreenShareFloatingVideoMode::ThumbnailStrip;
+}
+
 bool clearLegacyCredentials(QSettings &legacy) {
 #if defined(__linux__)
     // Secret Service imports only cleanup references into its own sidecar.
@@ -1027,6 +1072,18 @@ void SessionManager::loadFromSettings() {
         _settings->value("general/stayInMeetingWhenLocked", true).toBool();
     _mediaPrefs.enableContinuousStatsSampling =
         _settings->value("general/enableContinuousStatsSampling", false).toBool();
+    _mediaPrefs.screenSharePresentationMode = screenSharePresentationModeFromId(
+        _settings->value("screenShare/presentationMode").toString());
+    _mediaPrefs.screenShareExcludeSelfWindows =
+        _settings->value("screenShare/excludeSelfWindows", true).toBool();
+    _mediaPrefs.screenShareShowRegionBorder =
+        _settings->value("screenShare/showRegionBorder", true).toBool();
+    _mediaPrefs.screenShareAutoCollapseToolbar =
+        _settings->value("screenShare/autoCollapseToolbar", true).toBool();
+    _mediaPrefs.screenShareShowFloatingVideo =
+        _settings->value("screenShare/showFloatingVideo", true).toBool();
+    _mediaPrefs.screenShareFloatingVideoMode = screenShareFloatingVideoModeFromId(
+        _settings->value("screenShare/floatingVideoMode").toString());
     _mediaPrefs.pushToTalkWhenMuted =
         _settings->value("media/pushToTalkWhenMuted", false).toBool();
     _mediaPrefs.echoCancellation =
@@ -1141,6 +1198,14 @@ void SessionManager::saveToSettings() {
         participantNameDisplayId(_mediaPrefs.participantNameDisplay));
     _settings->setValue("general/stayInMeetingWhenLocked", _mediaPrefs.stayInMeetingWhenLocked);
     _settings->setValue("general/enableContinuousStatsSampling", _mediaPrefs.enableContinuousStatsSampling);
+    _settings->setValue("screenShare/presentationMode",
+        screenSharePresentationModeId(_mediaPrefs.screenSharePresentationMode));
+    _settings->setValue("screenShare/excludeSelfWindows", _mediaPrefs.screenShareExcludeSelfWindows);
+    _settings->setValue("screenShare/showRegionBorder", _mediaPrefs.screenShareShowRegionBorder);
+    _settings->setValue("screenShare/autoCollapseToolbar", _mediaPrefs.screenShareAutoCollapseToolbar);
+    _settings->setValue("screenShare/showFloatingVideo", _mediaPrefs.screenShareShowFloatingVideo);
+    _settings->setValue("screenShare/floatingVideoMode",
+        screenShareFloatingVideoModeId(_mediaPrefs.screenShareFloatingVideoMode));
     _settings->setValue("media/pushToTalkWhenMuted", _mediaPrefs.pushToTalkWhenMuted);
     _settings->setValue("media/echoCancellation", _mediaPrefs.echoCancellation);
     _settings->setValue("media/noiseSuppression", _mediaPrefs.noiseSuppression);

@@ -49,6 +49,11 @@ struct ScreenShareSnapshot {
     uint64_t run_id = 0;
     uint64_t audio_epoch = 0;
     std::string audio_output_id;
+    bool paused = false;
+    intptr_t source_id = 0; // memory-only for local border tracking; never log
+    std::wstring source_display_name; // Bound Windows display, retained across geometry changes.
+    bool system_border_active = false;
+    bool switching_source = false;
 
     bool quality_downgraded() const {
         return applied_quality && target_quality &&
@@ -117,6 +122,11 @@ public:
                ScreenShareQuality quality = {},
                ScreenShareAudioOptions audio = {});
     void SetQuality(ScreenShareQuality quality);
+    void SetPaused(bool paused, uint64_t expected_run = 0);
+    void SwitchSource(uint64_t expected_run, DesktopSource source,
+                      VideoPublishOptions options = VideoPublishOptions(),
+                      ScreenShareQuality quality = {},
+                      ScreenShareAudioOptions audio = {});
     // Explicitly starts/retries audio within an active video share. The former
     // audio driver, publication and native cleanup must have fully completed.
     void StartAudio(ScreenShareAudioOptions audio, uint64_t expected_run = 0,
@@ -151,6 +161,7 @@ private:
     static asio::awaitable<void> DriveAudio(std::shared_ptr<ScreenShareSession> self,
                                            std::shared_ptr<Run> run, uint64_t audio_epoch);
     void SetState(ScreenShareState state, ScreenShareError error = ScreenShareError::None);
+    void BeginStop();
     void StopFrames(const std::shared_ptr<Run>& run);
     void StopAudioFrames(const std::shared_ptr<Run>& run);
     void StartAudioDriver(const std::shared_ptr<Run>& run);
@@ -159,6 +170,13 @@ private:
     Observer observer_;
     ScreenShareSnapshot snapshot_;
     std::shared_ptr<Run> run_;
+    struct PendingSwitch {
+        DesktopSource source;
+        VideoPublishOptions options;
+        ScreenShareQuality quality;
+        ScreenShareAudioOptions audio;
+    };
+    std::optional<PendingSwitch> pending_switch_;
     uint64_t next_run_ = 0;
     bool closed_ = false;
     bool transport_ready_ = true;

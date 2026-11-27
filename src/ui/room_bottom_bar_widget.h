@@ -67,6 +67,7 @@ public:
 	rpl::producer<QString> videoDeviceChanged() const { return _videoDeviceStream.events(); }
 	rpl::producer<livekit::SimulateScenarioType> simulateScenarioRequested() const { return _simulateScenarioStream.events(); }
 
+	void setDeviceMenuCaptureExclusion(bool exclude);
 	void showAudioDeviceMenu(const QPoint &globalPos);
 	void showSpeakerDeviceMenu(const QPoint &globalPos);
 	void showVideoDeviceMenu(const QPoint &globalPos);
@@ -96,6 +97,7 @@ private:
 	AudioDeviceDiscovery *_microphoneDiscovery = nullptr;
 	AudioDeviceDiscovery *_speakerDiscovery = nullptr;
 	QPointer<QMenu> _deviceMenu;
+	bool _excludeDeviceMenus = false;
 	void cancelDeviceAction(DeviceKind kind);
 	void requestDeviceEnable(DeviceKind kind);
 	QMenu *createDeviceMenu(const char *name);

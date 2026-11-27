@@ -2,6 +2,7 @@
 #include "src/ui/detail/meeting_room_helpers.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/share_popup_privacy.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QTimer>
@@ -741,10 +742,20 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 	}
 }
 
+void RoomBottomBarWidget::setDeviceMenuCaptureExclusion(bool exclude) {
+    if (_excludeDeviceMenus == exclude) return;
+    _excludeDeviceMenus = exclude;
+    if (_deviceMenu) _deviceMenu->close();
+}
+
 QMenu *RoomBottomBarWidget::createDeviceMenu(const char *name) {
     if (_deviceMenu) _deviceMenu->close();
     auto *menu = new QMenu(this);
     menu->setObjectName(QString::fromLatin1(name));
+    if (!prepareSharePopup(*menu, _excludeDeviceMenus)) {
+        menu->deleteLater();
+        return nullptr;
+    }
     _deviceMenu = menu;
     AppTheme::styleMenu(
         *menu,
@@ -766,6 +777,7 @@ void RoomBottomBarWidget::showSpeakerDeviceMenu(const QPoint &globalPos) {
 void RoomBottomBarWidget::showAudioEndpointMenu(const QPoint &globalPos, bool speaker) {
     if (_inRecovery) return;
     auto *menu = createDeviceMenu(speaker ? "meetingSpeakerDeviceMenu" : "meetingMicrophoneDeviceMenu");
+    if (!menu) return;
     const auto populate = [this, speaker](QMenu &target, const AudioDeviceDiscovery::Result *result) {
         target.clear();
         target.addAction(QCoreApplication::translate("MeetingUI", speaker ?
@@ -812,6 +824,7 @@ void RoomBottomBarWidget::showAudioEndpointMenu(const QPoint &globalPos, bool sp
 void RoomBottomBarWidget::showVideoDeviceMenu(const QPoint &globalPos) {
     if (_inRecovery) return;
     auto *menu = createDeviceMenu("meetingCameraDeviceMenu");
+    if (!menu) return;
     const auto populate = [this](QMenu &target, const CameraDeviceDiscovery::Result *result) {
         target.clear();
         target.addAction(QCoreApplication::translate("MeetingUI", "📷 Select Camera"))->setEnabled(false);

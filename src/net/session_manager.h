@@ -62,6 +62,18 @@ enum class LiveCaptionDisplayMode {
     OriginalOnly = 2,
 };
 
+enum class ScreenSharePresentationMode {
+    SmartMultiMonitor = 0,
+    AlwaysFloating = 1,
+    KeepMainWindow = 2,
+};
+
+enum class ScreenShareFloatingVideoMode {
+    ThumbnailStrip = 0,
+    ActiveSpeaker = 1,
+    Hidden = 2,
+};
+
 QString normalizeVideoCodecPreference(const QString &codec);
 QString normalizeVideoEncoderPreference(const QString &encoder);
 
@@ -89,6 +101,16 @@ struct MediaPreferences {
     ParticipantNameDisplayMode participantNameDisplay = ParticipantNameDisplayMode::Auto;
     bool stayInMeetingWhenLocked = true;
     bool enableContinuousStatsSampling = false;
+#ifdef Q_OS_LINUX
+    ScreenSharePresentationMode screenSharePresentationMode = ScreenSharePresentationMode::KeepMainWindow;
+#else
+    ScreenSharePresentationMode screenSharePresentationMode = ScreenSharePresentationMode::SmartMultiMonitor;
+#endif
+    bool screenShareExcludeSelfWindows = true;
+    bool screenShareShowRegionBorder = true;
+    bool screenShareAutoCollapseToolbar = true;
+    bool screenShareShowFloatingVideo = true;
+    ScreenShareFloatingVideoMode screenShareFloatingVideoMode = ScreenShareFloatingVideoMode::ThumbnailStrip;
     bool pushToTalkWhenMuted = false;
     bool echoCancellation = true;
     bool noiseSuppression = true;

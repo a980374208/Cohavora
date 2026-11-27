@@ -73,6 +73,58 @@ std::optional<ParticipantNameDisplayMode> parseParticipantNameDisplay(const QStr
 	return std::nullopt;
 }
 
+QString screenSharePresentationModeToString(ScreenSharePresentationMode mode) {
+	switch (mode) {
+	case ScreenSharePresentationMode::AlwaysFloating:
+		return QStringLiteral("floating");
+	case ScreenSharePresentationMode::KeepMainWindow:
+		return QStringLiteral("keep");
+	case ScreenSharePresentationMode::SmartMultiMonitor:
+	default:
+		return QStringLiteral("smart");
+	}
+}
+
+std::optional<ScreenSharePresentationMode> parseScreenSharePresentationMode(const QString &raw) {
+	const QString norm = raw.trimmed().toLower();
+	if (norm == QStringLiteral("smart") || norm == QStringLiteral("smart_multi_monitor") || norm == QStringLiteral("auto")) {
+		return ScreenSharePresentationMode::SmartMultiMonitor;
+	}
+	if (norm == QStringLiteral("floating") || norm == QStringLiteral("always_floating") || norm == QStringLiteral("always")) {
+		return ScreenSharePresentationMode::AlwaysFloating;
+	}
+	if (norm == QStringLiteral("keep") || norm == QStringLiteral("keep_main_window")) {
+		return ScreenSharePresentationMode::KeepMainWindow;
+	}
+	return std::nullopt;
+}
+
+QString screenShareFloatingVideoModeToString(ScreenShareFloatingVideoMode mode) {
+	switch (mode) {
+	case ScreenShareFloatingVideoMode::ActiveSpeaker:
+		return QStringLiteral("speaker");
+	case ScreenShareFloatingVideoMode::Hidden:
+		return QStringLiteral("hidden");
+	case ScreenShareFloatingVideoMode::ThumbnailStrip:
+	default:
+		return QStringLiteral("thumbnail");
+	}
+}
+
+std::optional<ScreenShareFloatingVideoMode> parseScreenShareFloatingVideoMode(const QString &raw) {
+	const QString norm = raw.trimmed().toLower();
+	if (norm == QStringLiteral("thumbnail") || norm == QStringLiteral("thumbnail_strip") || norm == QStringLiteral("strip")) {
+		return ScreenShareFloatingVideoMode::ThumbnailStrip;
+	}
+	if (norm == QStringLiteral("speaker") || norm == QStringLiteral("active_speaker")) {
+		return ScreenShareFloatingVideoMode::ActiveSpeaker;
+	}
+	if (norm == QStringLiteral("hidden") || norm == QStringLiteral("off") || norm == QStringLiteral("none")) {
+		return ScreenShareFloatingVideoMode::Hidden;
+	}
+	return std::nullopt;
+}
+
 QString boolDisplayLabel(bool enabled) {
 	return localizedBooleanSettingLabel(enabled);
 }
@@ -162,6 +214,18 @@ QJsonObject serializeClientPreferences(
 		participantNameDisplayToString(prefs.participantNameDisplay));
 	payload.insert(QStringLiteral("stayInMeetingWhenLocked"), prefs.stayInMeetingWhenLocked);
 	payload.insert(QStringLiteral("quitOnMainWindowClose"), prefs.quitOnMainWindowClose);
+	payload.insert(QStringLiteral("screenSharePresentationMode"),
+		screenSharePresentationModeToString(prefs.screenSharePresentationMode));
+	payload.insert(QStringLiteral("screenShareExcludeSelfWindows"),
+		prefs.screenShareExcludeSelfWindows);
+	payload.insert(QStringLiteral("screenShareShowRegionBorder"),
+		prefs.screenShareShowRegionBorder);
+	payload.insert(QStringLiteral("screenShareAutoCollapseToolbar"),
+		prefs.screenShareAutoCollapseToolbar);
+	payload.insert(QStringLiteral("screenShareShowFloatingVideo"),
+		prefs.screenShareShowFloatingVideo);
+	payload.insert(QStringLiteral("screenShareFloatingVideoMode"),
+		screenShareFloatingVideoModeToString(prefs.screenShareFloatingVideoMode));
 	payload.insert(QStringLiteral("quickMeetingsE2ee"), sec.quickMeetingsE2ee);
 	payload.insert(QStringLiteral("screenShareE2ee"), sec.screenShareE2ee);
 	payload.insert(QStringLiteral("meetingDetailsE2ee"), sec.meetingDetailsE2ee);
@@ -454,6 +518,24 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 		props.insert(QStringLiteral("quit_on_main_window_close"), makeProp(
 			QStringLiteral("boolean"),
 			QStringLiteral("Quit application when closing the main window (false minimizes to tray).")));
+		props.insert(QStringLiteral("screen_share_presentation_mode"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Screen share local display mode: 'smart' (minimize on shared monitor), 'floating' (always minimize & float controls), or 'keep' (keep main window).")));
+		props.insert(QStringLiteral("screen_share_exclude_self_windows"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Hide floating Cohavora toolbars and panels from the shared screen/window capture where supported.")));
+		props.insert(QStringLiteral("screen_share_show_region_border"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Show colored border around the shared screen or window.")));
+		props.insert(QStringLiteral("screen_share_auto_collapse_toolbar"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Auto-collapse the floating screen-share toolbar when idle.")));
+		props.insert(QStringLiteral("screen_share_show_floating_video"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Show the floating video window while the main meeting window is minimized during screen share.")));
+		props.insert(QStringLiteral("screen_share_floating_video_mode"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Floating video view during screen share: 'thumbnail' (strip), 'speaker' (active speaker only), or 'hidden'.")));
 		props.insert(QStringLiteral("quick_meetings_e2ee"), makeProp(
 			QStringLiteral("boolean"),
 			QStringLiteral("Enable end-to-end encryption by default for quick meetings.")));
@@ -559,6 +641,18 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			if (!addBool(QStringLiteral("quit_on_main_window_close"),
 					QCoreApplication::translate("MeetingUI", "Quit when the main window is closed"),
 					curMedia ? std::optional<bool>(curMedia->quitOnMainWindowClose) : std::nullopt)) return false;
+			if (!addBool(QStringLiteral("screen_share_exclude_self_windows"),
+					QCoreApplication::translate("MeetingUI", "Hide floating toolbars and panels from shared view"),
+					curMedia ? std::optional<bool>(curMedia->screenShareExcludeSelfWindows) : std::nullopt)) return false;
+			if (!addBool(QStringLiteral("screen_share_show_region_border"),
+					QCoreApplication::translate("MeetingUI", "Show colored border around shared screen or window"),
+					curMedia ? std::optional<bool>(curMedia->screenShareShowRegionBorder) : std::nullopt)) return false;
+			if (!addBool(QStringLiteral("screen_share_auto_collapse_toolbar"),
+					QCoreApplication::translate("MeetingUI", "Auto-collapse floating toolbar when idle"),
+					curMedia ? std::optional<bool>(curMedia->screenShareAutoCollapseToolbar) : std::nullopt)) return false;
+			if (!addBool(QStringLiteral("screen_share_show_floating_video"),
+					QCoreApplication::translate("MeetingUI", "Show floating video window while main window is minimized"),
+					curMedia ? std::optional<bool>(curMedia->screenShareShowFloatingVideo) : std::nullopt)) return false;
 			if (!addBool(QStringLiteral("quick_meetings_e2ee"),
 					QCoreApplication::translate("MeetingUI", "Encrypt quick meetings"),
 					curSec ? std::optional<bool>(curSec->quickMeetingsE2ee) : std::nullopt)) return false;
@@ -716,6 +810,34 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 						formatPreferenceDisplayWithParam(localizedParticipantNameDisplayLabel(norm), norm)));
 			}
 
+			if (args.contains(QStringLiteral("screen_share_presentation_mode"))) {
+				const QString raw = args.value(QStringLiteral("screen_share_presentation_mode")).toString();
+				const auto modeOpt = parseScreenSharePresentationMode(raw);
+				if (!modeOpt.has_value()) {
+					outError = QStringLiteral("Invalid screen_share_presentation_mode '%1'. Use smart, floating, or keep.").arg(raw);
+					return false;
+				}
+				const QString norm = screenSharePresentationModeToString(*modeOpt);
+				out.normalizedArgs.insert(QStringLiteral("screen_share_presentation_mode"), norm);
+				lines.push_back(QStringLiteral("%1 -> %2")
+					.arg(QCoreApplication::translate("MeetingUI", "Display Mode"),
+						formatPreferenceDisplayWithParam(localizedScreenSharePresentationModeLabel(norm), norm)));
+			}
+
+			if (args.contains(QStringLiteral("screen_share_floating_video_mode"))) {
+				const QString raw = args.value(QStringLiteral("screen_share_floating_video_mode")).toString();
+				const auto modeOpt = parseScreenShareFloatingVideoMode(raw);
+				if (!modeOpt.has_value()) {
+					outError = QStringLiteral("Invalid screen_share_floating_video_mode '%1'. Use thumbnail, speaker, or hidden.").arg(raw);
+					return false;
+				}
+				const QString norm = screenShareFloatingVideoModeToString(*modeOpt);
+				out.normalizedArgs.insert(QStringLiteral("screen_share_floating_video_mode"), norm);
+				lines.push_back(QStringLiteral("%1 -> %2")
+					.arg(QCoreApplication::translate("MeetingUI", "Floating Video View"),
+						formatPreferenceDisplayWithParam(localizedScreenShareFloatingVideoModeLabel(norm), norm)));
+			}
+
 			if (args.contains(QStringLiteral("theme"))) {
 				const QString raw = args.value(QStringLiteral("theme")).toString();
 				const auto themeOpt = parseThemeInput(raw);
@@ -843,6 +965,10 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			applyBool(QStringLiteral("show_active_speaker"), prefs.showActiveSpeaker);
 			applyBool(QStringLiteral("stay_in_meeting_when_locked"), prefs.stayInMeetingWhenLocked);
 			applyBool(QStringLiteral("quit_on_main_window_close"), prefs.quitOnMainWindowClose);
+			applyBool(QStringLiteral("screen_share_exclude_self_windows"), prefs.screenShareExcludeSelfWindows);
+			applyBool(QStringLiteral("screen_share_show_region_border"), prefs.screenShareShowRegionBorder);
+			applyBool(QStringLiteral("screen_share_auto_collapse_toolbar"), prefs.screenShareAutoCollapseToolbar);
+			applyBool(QStringLiteral("screen_share_show_floating_video"), prefs.screenShareShowFloatingVideo);
 
 			if (args.contains(QStringLiteral("mirror_mode"))) {
 				if (const auto m = parseMirrorMode(args.value(QStringLiteral("mirror_mode")).toString())) {
@@ -893,6 +1019,18 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			if (args.contains(QStringLiteral("participant_name_display"))) {
 				if (const auto d = parseParticipantNameDisplay(args.value(QStringLiteral("participant_name_display")).toString())) {
 					prefs.participantNameDisplay = *d;
+					mediaChanged = true;
+				}
+			}
+			if (args.contains(QStringLiteral("screen_share_presentation_mode"))) {
+				if (const auto m = parseScreenSharePresentationMode(args.value(QStringLiteral("screen_share_presentation_mode")).toString())) {
+					prefs.screenSharePresentationMode = *m;
+					mediaChanged = true;
+				}
+			}
+			if (args.contains(QStringLiteral("screen_share_floating_video_mode"))) {
+				if (const auto v = parseScreenShareFloatingVideoMode(args.value(QStringLiteral("screen_share_floating_video_mode")).toString())) {
+					prefs.screenShareFloatingVideoMode = *v;
 					mediaChanged = true;
 				}
 			}

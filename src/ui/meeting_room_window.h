@@ -76,6 +76,7 @@ class MeetingLayoutPopup;
 class MeetingVideoPager;
 class SharedScreenWindow;
 class FloatingMemberListWindow;
+class ScreenSharePresentationController;
 
 class WhiteboardPanel;
 class AnnotationOverlayWindow;
@@ -127,6 +128,7 @@ public:
 	void prepareMediaAndJoin(std::function<void()> admission);
 	void requestScreenShare();
 	void requestDefaultScreenShare();
+	void setScreenShareFloatingPresentationEnabled(bool enabled);
 	static void closeStandaloneNotices();
 	static void showStandaloneNotice(const QString &objectName, QMessageBox::Icon icon,
 		const QString &title, const QString &message);
@@ -297,6 +299,12 @@ private:
 	void applyScreenShareSnapshot(livekit::ScreenShareSnapshot snapshot);
     void updateRemoteControlStatus(const QString& status);
     void syncScreenShareControls();
+    void setupSharePresentationController();
+    void syncShareToolbarMediaState();
+    QWidget *shareOverlayDialogParent() const;
+    void dockSidebarFromFloatingPanel(int sidebarId);
+    void showScreenSharePicker(bool switchExistingSource);
+    void openScreenShareQualityDialog();
 	void handleScreenShareSources(const std::vector<livekit::DesktopSource> &sources);
     void openScreenShareAudioPicker(uint64_t run, uint64_t audioEpoch);
 	void applyRemoteParticipantJoined(const QString &identity, const QString &name,
@@ -438,12 +446,19 @@ private:
     bool _screenShareBannerNeeded = false;
     QString _remoteControlStatus;
     QPushButton *_remoteControlStopButton = nullptr;
+	QPushButton *_screenPauseButton = nullptr;
 	QPushButton *_annotationButton = nullptr;
 	QPushButton *_screenQualityButton = nullptr;
     QPushButton *_screenAudioButton = nullptr;
     livekit::ScreenShareAudioError _lastScreenAudioError = livekit::ScreenShareAudioError::None;
 	std::unique_ptr<AnnotationOverlayWindow> _annotationOverlay;
 	std::optional<livekit::ScreenBinding> _annotationBinding;
+	std::unique_ptr<ScreenSharePresentationController> _sharePresentationController;
+	bool _sharePresentationEnabled = true;
+	uint64_t _pendingSwitchRun = 0;
+	QPointer<QDialog> _screenSharePickerDialog;
+	QPointer<QDialog> _screenShareAudioPickerDialog;
+	QPointer<QDialog> _screenShareQualityDialog;
 	bool _annotationOffscreenForDiagnostics = false;
 	bool _defaultScreenSharePending = false;
 	QLabel *_inviteHintBanner = nullptr;
@@ -474,6 +489,7 @@ private:
 	ActiveSidebar _activeSidebar = ActiveSidebar::None;
 	bool _copilotExpanded = false;
 
+	void updateChatUnread(bool messageReceived = false);
 	void switchSidebar(ActiveSidebar target);
 	void openCopilotSettingsDialog();
 	void setupMeetingTranslationServices();

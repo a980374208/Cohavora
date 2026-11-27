@@ -27,6 +27,7 @@ public:
     QWidget *toolbar() const { return toolbar_; }
 
     void setDesktopMode(bool desktopMode);
+    void setTopBarOffset(int yOffset);
     void setInteractionEnabled(bool enabled);
     void closeOverlay();
 
@@ -59,6 +60,7 @@ private:
     QPushButton *close_ = nullptr;
     QLabel *status_ = nullptr;
     QPointer<QScreen> screen_;
+    int topBarOffset_ = 12;
     bool desktopMode_ = false;
     bool desktopModePending_ = false;
     bool interactionEnabled_ = true;

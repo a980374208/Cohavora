@@ -97,6 +97,9 @@ struct FloatingStripViewport {
     bool visible = false;
     bool minimized = false;
     bool collapsed = false;
+    bool share_override = false;
+    bool single_speaker_only = false;
+    bool exclude_local_screen_share = false;
 
     bool operator==(const FloatingStripViewport&) const = default;
 };

@@ -204,7 +204,14 @@ void AnnotationOverlayWindow::positionToolbar(QScreen *screen) {
     const auto preferred = toolbar_->layout()->sizeHint();
     const int width = std::min(preferred.width(), std::max(320, target.width() - 24));
     toolbar_->resize(width, preferred.height());
-    toolbar_->move(target.left() + (target.width() - width) / 2, target.top() + 12);
+    toolbar_->move(target.left() + (target.width() - width) / 2, target.top() + topBarOffset_);
+}
+
+void AnnotationOverlayWindow::setTopBarOffset(int yOffset) {
+    const int normalized = std::max(12, yOffset);
+    if (topBarOffset_ == normalized) return;
+    topBarOffset_ = normalized;
+    positionToolbar(resolveScreen());
 }
 
 void AnnotationOverlayWindow::setDesktopMode(bool desktopMode) {

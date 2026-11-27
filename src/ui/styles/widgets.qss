@@ -1922,6 +1922,13 @@ QLabel[uiStyle="meeting-room-window-captionbanner"][uiStyle="meeting-room-window
     font-weight: 500;
 }
 
+[uiStyle="meeting-room-window-screensharebanner"][paused="true"],
+[uiStyle="meeting-room-window-screensharebanner"][paused="true"] QLabel {
+    background: rgba(245, 158, 11, 0.18);
+    color: @text@;
+    border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+}
+
 QPushButton[uiStyle="meeting-stage-action"],
 QToolButton[uiStyle="meeting-stage-action"],
 [uiStyle="meeting-room-window-screensharebanner"] QPushButton {
@@ -3706,4 +3713,163 @@ QWidget#mainCenterColumn[uiStyle="main-home-window"] {
 [uiStyle="schedule-card-widget"] QPushButton#scheduleStateRetryBtn:hover {
     background: @hover@;
     border-color: @accent@;
+}
+
+/* Screen sharing floating control toolbar */
+[uiStyle="screen-share-toolbar"] QFrame#screenShareToolbarCapsule {
+    background: @window@;
+    border: 1px solid @border@;
+    border-radius: 12px;
+}
+
+[uiStyle="screen-share-toolbar"] QFrame#screenShareToolbarCapsule[collapsed="true"] {
+    border-top-left-radius: 0px;
+    border-top-right-radius: 0px;
+    border-bottom-left-radius: 12px;
+    border-bottom-right-radius: 12px;
+    border-top: none;
+}
+
+[uiStyle="screen-share-toolbar"] QFrame#screenShareStatusPill {
+    background: rgba(34, 197, 94, 0.16);
+    border: 1px solid rgba(34, 197, 94, 0.45);
+    border-radius: 8px;
+}
+
+[uiStyle="screen-share-toolbar"] QFrame#screenShareStatusPill[paused="true"] {
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(245, 158, 11, 0.55);
+}
+
+[uiStyle="screen-share-toolbar"] QLabel#screenShareStatusDot {
+    background: #22C55E;
+    border-radius: 4px;
+}
+
+[uiStyle="screen-share-toolbar"] QLabel#screenShareStatusDot[paused="true"] {
+    background: #F59E0B;
+}
+
+[uiStyle="screen-share-toolbar"] QLabel#screenShareStatusLabel,
+[uiStyle="screen-share-toolbar"] QLabel#screenShareElapsedLabel {
+    color: @text@;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+[uiStyle="screen-share-toolbar"] QToolButton {
+    background: transparent;
+    color: @text@;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 6px;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+[uiStyle="screen-share-toolbar"] QToolButton:hover {
+    background: @hover@;
+}
+
+[uiStyle="screen-share-toolbar"] QToolButton:pressed {
+    background: @pressed@;
+}
+
+[uiStyle="screen-share-toolbar"] QToolButton:checked {
+    background: @accent-soft@;
+    color: @accent@;
+}
+
+[uiStyle="screen-share-toolbar"] QToolButton[dangerState="true"] {
+    background: rgba(239, 68, 68, 0.16);
+    color: @danger@;
+}
+
+[uiStyle="screen-share-toolbar"] QToolButton[dangerState="true"]:hover {
+    background: rgba(239, 68, 68, 0.28);
+}
+
+[uiStyle="screen-share-toolbar"] QToolButton#screenShareDeviceChevron {
+    padding: 4px 2px;
+    border-radius: 6px;
+}
+
+[uiStyle="screen-share-toolbar"] QPushButton#screenShareStopButton {
+    background: @danger@;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+[uiStyle="screen-share-toolbar"] QPushButton#screenShareStopButton:hover {
+    background: #DC2626;
+}
+
+[uiStyle="screen-share-toolbar"] QPushButton#screenShareStopButton:pressed {
+    background: #B91C1C;
+}
+
+/* Floating tool panel host (Participants / Chat / Copilot) */
+[uiStyle="floating-tool-panel"] QFrame#floatingToolPanelSurface {
+    background: @window@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+}
+
+[uiStyle="floating-tool-panel"] QWidget#floatingToolPanelHeader {
+    background: @surface@;
+    border-bottom: 1px solid @border@;
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+}
+
+[uiStyle="floating-tool-panel"] QLabel#floatingToolPanelTitle {
+    color: @text@;
+    background: transparent;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+[uiStyle="floating-tool-panel"] QToolButton {
+    background: transparent;
+    color: @text-secondary@;
+    border: none;
+    border-radius: 6px;
+    padding: 3px;
+}
+
+[uiStyle="floating-tool-panel"] QToolButton:hover {
+    background: @hover@;
+    color: @text@;
+}
+
+/* Floating live caption pill */
+[uiStyle="floating-live-caption"] QFrame#floatingLiveCaptionSurface {
+    background: rgba(18, 22, 29, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+}
+
+[uiStyle="floating-live-caption"] QLabel#floatingLiveCaptionLabel {
+    color: #F8FAFC;
+    background: transparent;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+[uiStyle="floating-live-caption"] QToolButton#floatingLiveCaptionClose {
+    background: transparent;
+    color: rgba(248, 250, 252, 0.72);
+    border: none;
+    border-radius: 6px;
+    padding: 2px;
+}
+
+[uiStyle="floating-live-caption"] QToolButton#floatingLiveCaptionClose:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #FFFFFF;
 }

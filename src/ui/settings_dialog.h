@@ -145,6 +145,7 @@ private:
 	void syncJoinPreferenceControls(QCheckBox *source);
 	void updateMirrorControls();
 	void updateHighDefinitionControls();
+	void updateScreenSharePresentationControls();
 	void commitPreferences();
 	void emitCameraSelection();
 	void requestPreviewIfVisible();
@@ -182,6 +183,13 @@ private:
 	QCheckBox *_showLiveCaptions = nullptr;
 	QCheckBox *_stayWhenLocked = nullptr;
 	QCheckBox *_continuousStatsSampling = nullptr;
+	QComboBox *_screenSharePresentationMode = nullptr;
+	QCheckBox *_screenShareExcludeSelfWindows = nullptr;
+	QCheckBox *_screenShareShowRegionBorder = nullptr;
+	QCheckBox *_screenShareAutoCollapseToolbar = nullptr;
+	QCheckBox *_screenShareShowFloatingVideo = nullptr;
+	QComboBox *_screenShareFloatingVideoMode = nullptr;
+	QLabel *_screenShareCapabilityHint = nullptr;
 
 	QFrame *_previewHost = nullptr;
 	QLabel *_previewMessage = nullptr;

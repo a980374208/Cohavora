@@ -1242,6 +1242,7 @@ private:
         uint64_t generation = 0;
         std::shared_ptr<TrackPublication> publication;
         bool sender_removed = false;
+        bool negotiation_retry_available = false;
     };
     std::unordered_map<std::string, PendingLocalUnpublish> pending_local_unpublishes_;
     std::vector<std::shared_ptr<proto::SignalResponse>> deferred_room_messages_;

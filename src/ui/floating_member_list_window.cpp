@@ -3,6 +3,7 @@
 #include "app_icons.h"
 #include "app_theme.h"
 #include "meeting_layout_controls.h"
+#include "src/platform/share_overlay_support.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QSettings>
@@ -290,6 +291,17 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
     connect(_onTopButton, &QToolButton::toggled, this, &FloatingMemberListWindow::setAlwaysOnTop);
     bar->addWidget(_onTopButton);
 
+    _modeToggleButton = makeHeaderButton("floatingMemberListMode");
+    _modeToggleButton->setVisible(false);
+    connect(_modeToggleButton, &QToolButton::clicked, this, [this] {
+        const auto next = _displayMode == DisplayMode::SingleSpeaker
+            ? DisplayMode::ThumbnailStrip
+            : DisplayMode::SingleSpeaker;
+        setDisplayMode(next);
+        emit displayModeChanged(_displayMode);
+    });
+    bar->addWidget(_modeToggleButton);
+
     _collapseButton = makeHeaderButton("floatingMemberListCollapse");
     connect(_collapseButton, &QToolButton::clicked, this, [this] {
         setCollapsed(!_collapsed);
@@ -297,7 +309,13 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
     bar->addWidget(_collapseButton);
 
     _dockButton = makeHeaderButton("floatingMemberListDock");
-    connect(_dockButton, &QToolButton::clicked, this, &FloatingMemberListWindow::dockRequested);
+    connect(_dockButton, &QToolButton::clicked, this, [this] {
+        if (_shareSessionMode) {
+            emit hideRequested();
+        } else {
+            emit dockRequested();
+        }
+    });
     bar->addWidget(_dockButton);
 
     _viewport = new FloatingListViewport(this);
@@ -502,6 +520,68 @@ void FloatingMemberListWindow::setCollapsed(bool collapsed) {
     emit viewportChanged();
 }
 
+void FloatingMemberListWindow::setShareSessionMode(bool active) {
+    if (_shareSessionMode == active) return;
+    _shareSessionMode = active;
+    if (_modeToggleButton) {
+        _modeToggleButton->setVisible(active);
+    }
+    if (active) {
+        if (!_shareStripGeometry.isValid() && width() >= kMinWindowWidth && height() >= kMinExpandedHeight) {
+            _shareStripGeometry = geometry();
+        }
+        if (_displayMode == DisplayMode::SingleSpeaker && !_collapsed) {
+            resize(std::clamp(width(), kMinWindowWidth, 280), std::max(kMinExpandedHeight, 180));
+            ensureOnScreen();
+        }
+    } else {
+        _displayMode = DisplayMode::ThumbnailStrip;
+        if (!_collapsed && (_shareStripGeometry.isValid() || _normalGeometry.isValid())) {
+            const QRect restore = _normalGeometry.isValid() ? _normalGeometry : _shareStripGeometry;
+            resize(std::clamp(restore.width(), kMinWindowWidth, kMaxWindowWidth),
+                std::max(kMinExpandedHeight, restore.height()));
+            ensureOnScreen();
+        }
+        _shareStripGeometry = {};
+    }
+    updateChromeText();
+    refreshTheme();
+    updateContentGeometry();
+    emit viewportChanged();
+}
+
+void FloatingMemberListWindow::setDisplayMode(DisplayMode mode) {
+    if (_displayMode == mode) return;
+    if (_displayMode == DisplayMode::ThumbnailStrip && _shareSessionMode && !_collapsed && isVisible()) {
+        _shareStripGeometry = geometry();
+    }
+    _displayMode = mode;
+    if (_shareSessionMode && !_collapsed) {
+        if (mode == DisplayMode::SingleSpeaker) {
+            resize(std::clamp(width(), kMinWindowWidth, 280), std::max(kMinExpandedHeight, 180));
+        } else {
+            const QSize restoreSize = _shareStripGeometry.isValid()
+                ? _shareStripGeometry.size()
+                : QSize(kDefaultWindowWidth, std::clamp(_expandedHeight, 320, kDefaultWindowHeight));
+            resize(std::clamp(restoreSize.width(), kMinWindowWidth, kMaxWindowWidth),
+                std::max(kMinExpandedHeight, restoreSize.height()));
+        }
+        ensureOnScreen();
+    }
+    updateChromeText();
+    refreshTheme();
+    updateContentGeometry();
+    emit viewportChanged();
+}
+
+void FloatingMemberListWindow::setExcludeFromCapture(bool exclude) {
+    if (_excludeFromCapture == exclude) return;
+    _excludeFromCapture = exclude;
+    if (internalWinId() != 0 || isVisible()) {
+        MeetingUI::Platform::SetWindowExcludeFromCapture(winId(), _excludeFromCapture);
+    }
+}
+
 void FloatingMemberListWindow::setAlwaysOnTop(bool enabled) {
     _onTop = enabled;
     if (_onTopButton && _onTopButton->isChecked() != enabled) {
@@ -662,16 +742,19 @@ void FloatingMemberListWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     updateContentGeometry();
     updateChromeText();
-    if (isVisible() && !isMinimized() && !_collapsed) {
+    if (isVisible() && !isMinimized() && !_collapsed &&
+        !(_shareSessionMode && _displayMode == DisplayMode::SingleSpeaker)) {
         _expandedHeight = height();
-        _normalGeometry = geometry();
+        if (!_shareSessionMode) {
+            _normalGeometry = geometry();
+        }
     }
     emit viewportChanged();
 }
 
 void FloatingMemberListWindow::moveEvent(QMoveEvent* event) {
     QWidget::moveEvent(event);
-    if (isVisible() && !isMinimized()) {
+    if (isVisible() && !isMinimized() && !_shareSessionMode) {
         _normalGeometry = QRect(pos(), QSize(width(), _expandedHeight));
     }
 }
@@ -680,6 +763,7 @@ void FloatingMemberListWindow::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     setupNativeWindow();
     applyTopMostFlag();
+    MeetingUI::Platform::SetWindowExcludeFromCapture(winId(), _excludeFromCapture);
     if (!_screenConnected && windowHandle()) {
         _screenConnected = true;
         connect(windowHandle(), &QWindow::screenChanged, this, [this] {
@@ -709,7 +793,11 @@ void FloatingMemberListWindow::changeEvent(QEvent* event) {
 
 void FloatingMemberListWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
-    emit dockRequested();
+    if (_shareSessionMode) {
+        emit hideRequested();
+    } else {
+        emit dockRequested();
+    }
 }
 
 void FloatingMemberListWindow::paintEvent(QPaintEvent*) {
@@ -739,6 +827,13 @@ void FloatingMemberListWindow::updateChromeText() {
         _onTopButton->setToolTip(tip);
         _onTopButton->setAccessibleName(tip);
     }
+    if (_modeToggleButton) {
+        const QString tip = _displayMode == DisplayMode::SingleSpeaker
+            ? roomText("Switch to thumbnail strip")
+            : roomText("Show active speaker only");
+        _modeToggleButton->setToolTip(tip);
+        _modeToggleButton->setAccessibleName(tip);
+    }
     if (_collapseButton) {
         const QString tip = _collapsed
             ? roomText("Expand member list")
@@ -747,7 +842,9 @@ void FloatingMemberListWindow::updateChromeText() {
         _collapseButton->setAccessibleName(tip);
     }
     if (_dockButton) {
-        const QString tip = roomText("Dock to meeting window");
+        const QString tip = _shareSessionMode
+            ? roomText("Hide floating video window")
+            : roomText("Dock to meeting window");
         _dockButton->setToolTip(tip);
         _dockButton->setAccessibleName(tip);
     }
@@ -813,6 +910,12 @@ void FloatingMemberListWindow::refreshTheme() {
     if (_onTopButton) {
         _onTopButton->setIcon(makePinIcon(_onTop));
     }
+    if (_modeToggleButton) {
+        _modeToggleButton->setIcon(AppTheme::icon(
+            _displayMode == DisplayMode::SingleSpeaker
+                ? AppTheme::Icon::LayoutRight
+                : AppTheme::Icon::LayoutFloating));
+    }
     if (_collapseButton) {
         _collapseButton->setIcon(AppTheme::icon(
             _collapsed ? AppTheme::Icon::ChevronDown : AppTheme::Icon::Collapse));
@@ -826,7 +929,7 @@ void FloatingMemberListWindow::refreshTheme() {
 }
 
 void FloatingMemberListWindow::savePreferences() {
-    if (!_persistPreferences) return;
+    if (!_persistPreferences || _shareSessionMode) return;
     QSettings settings;
     if (_normalGeometry.isValid()) {
         settings.setValue(QStringLiteral("floatingMemberList/geometry"), _normalGeometry);

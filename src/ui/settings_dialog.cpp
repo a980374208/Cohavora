@@ -5,6 +5,7 @@
 #include "src/ui/app_translation.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/settings_dialog.h"
+#include "src/platform/share_overlay_support.h"
 #include "src/ui/copilot_settings_page.h"
 #include "src/ui/detail/settings_ui_helpers.h"
 #ifdef Q_OS_LINUX
@@ -1019,6 +1020,98 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	meetingBody->addLayout(makeTitleWithHintRow(_continuousStatsSampling, continuousStatsHintIcon));
 	layout->addWidget(meetingCard);
 
+	QVBoxLayout *shareBody = nullptr;
+	auto *shareCard = makeSettingsCard(
+		QCoreApplication::translate("MeetingUI", "Screen Sharing Display"),
+		content, &shareBody);
+
+	auto *shareModeLabel = makeSectionTitle(
+		QCoreApplication::translate("MeetingUI", "Display Mode"), shareCard);
+	const auto shareModeHintText = QCoreApplication::translate("MeetingUI",
+		"Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.");
+	auto *shareModeHint = makeHintIcon(shareModeLabel->text(), shareModeHintText, shareCard);
+	shareModeHint->setObjectName(QStringLiteral("settingsScreenShareModeHintIcon"));
+	shareBody->addLayout(makeTitleWithHintRow(shareModeLabel, shareModeHint));
+
+	_screenSharePresentationMode = createAccessibleComboBox(shareCard);
+	_screenSharePresentationMode->setObjectName(QStringLiteral("settingsScreenSharePresentationMode"));
+	_screenSharePresentationMode->setAccessibleName(shareModeLabel->text());
+	_screenSharePresentationMode->setAccessibleDescription(shareModeHintText);
+	_screenSharePresentationMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Smart (Minimize on Shared Monitor)"),
+		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::SmartMultiMonitor));
+	_screenSharePresentationMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Always Minimize & Float Controls"),
+		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::AlwaysFloating));
+	_screenSharePresentationMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Keep Main Window"),
+		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::KeepMainWindow));
+	AppTheme::styleChoiceControls(*_screenSharePresentationMode, AppTheme::Tone::Light);
+	shareModeLabel->setBuddy(_screenSharePresentationMode);
+	shareBody->addWidget(_screenSharePresentationMode);
+
+	_screenShareExcludeSelfWindows = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Hide floating toolbars and panels from shared view"),
+		shareCard);
+	_screenShareExcludeSelfWindows->setObjectName(QStringLiteral("settingsScreenShareExcludeSelfWindows"));
+	const auto excludeHintText = QCoreApplication::translate("MeetingUI",
+		"Keeps Cohavora toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
+	auto *excludeHint = makeHintIcon(_screenShareExcludeSelfWindows->text(), excludeHintText, shareCard);
+	excludeHint->setObjectName(QStringLiteral("settingsScreenShareExcludeHintIcon"));
+	_screenShareExcludeSelfWindows->setAccessibleDescription(excludeHintText);
+	shareBody->addLayout(makeTitleWithHintRow(_screenShareExcludeSelfWindows, excludeHint));
+
+	_screenShareShowRegionBorder = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Show colored border around shared screen or window"),
+		shareCard);
+	_screenShareShowRegionBorder->setObjectName(QStringLiteral("settingsScreenShareShowRegionBorder"));
+	const auto borderHintText = QCoreApplication::translate("MeetingUI",
+		"Highlights the shared region with a green border while active and an orange border when paused.");
+	auto *borderHint = makeHintIcon(_screenShareShowRegionBorder->text(), borderHintText, shareCard);
+	borderHint->setObjectName(QStringLiteral("settingsScreenShareBorderHintIcon"));
+	_screenShareShowRegionBorder->setAccessibleDescription(borderHintText);
+	shareBody->addLayout(makeTitleWithHintRow(_screenShareShowRegionBorder, borderHint));
+
+	_screenShareAutoCollapseToolbar = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Auto-collapse floating toolbar when idle"),
+		shareCard);
+	_screenShareAutoCollapseToolbar->setObjectName(QStringLiteral("settingsScreenShareAutoCollapseToolbar"));
+	shareBody->addWidget(_screenShareAutoCollapseToolbar);
+
+	_screenShareShowFloatingVideo = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Show floating video window while main window is minimized"),
+		shareCard);
+	_screenShareShowFloatingVideo->setObjectName(QStringLiteral("settingsScreenShareShowFloatingVideo"));
+	shareBody->addWidget(_screenShareShowFloatingVideo);
+
+	auto *floatingVideoLabel = makeSectionTitle(
+		QCoreApplication::translate("MeetingUI", "Floating Video View"), shareCard);
+	shareBody->addWidget(floatingVideoLabel);
+	_screenShareFloatingVideoMode = createAccessibleComboBox(shareCard);
+	_screenShareFloatingVideoMode->setObjectName(QStringLiteral("settingsScreenShareFloatingVideoMode"));
+	_screenShareFloatingVideoMode->setAccessibleName(floatingVideoLabel->text());
+	_screenShareFloatingVideoMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Thumbnail Strip"),
+		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::ThumbnailStrip));
+	_screenShareFloatingVideoMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Active Speaker Only"),
+		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::ActiveSpeaker));
+	_screenShareFloatingVideoMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Hidden"),
+		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::Hidden));
+	AppTheme::styleChoiceControls(*_screenShareFloatingVideoMode, AppTheme::Tone::Light);
+	floatingVideoLabel->setBuddy(_screenShareFloatingVideoMode);
+	shareBody->addWidget(_screenShareFloatingVideoMode);
+
+	_screenShareCapabilityHint = new QLabel(shareCard);
+	_screenShareCapabilityHint->setObjectName(QStringLiteral("hintLabel"));
+	_screenShareCapabilityHint->setWordWrap(true);
+	_screenShareCapabilityHint->setVisible(false);
+	shareBody->addWidget(_screenShareCapabilityHint);
+
+	layout->addWidget(shareCard);
+	updateScreenSharePresentationControls();
+
 	layout->addStretch();
 	return scroll;
 }
@@ -1921,12 +2014,23 @@ void SettingsDialog::connectPreferenceControls() {
 		_showLiveCaptions,
 		_stayWhenLocked,
 		_continuousStatsSampling,
+		_screenShareExcludeSelfWindows,
+		_screenShareShowRegionBorder,
+		_screenShareAutoCollapseToolbar,
 		_pushToTalk,
 		_echoCancellation,
 		_noiseSuppression,
 		_autoGainControl }) {
 		if (!checkBox) continue;
 		connect(checkBox, &QCheckBox::toggled, this, [this](bool) {
+			if (!_updatingUi) {
+				commitPreferences();
+			}
+		});
+	}
+	if (_screenShareShowFloatingVideo) {
+		connect(_screenShareShowFloatingVideo, &QCheckBox::toggled, this, [this](bool) {
+			updateScreenSharePresentationControls();
 			if (!_updatingUi) {
 				commitPreferences();
 			}
@@ -2003,11 +2107,22 @@ void SettingsDialog::connectPreferenceControls() {
 				commitPreferences();
 			});
 	}
-	for (auto *combo : {_cameraCodecCombo, _receiveResolutionMatchCombo, _participantNameDisplayCombo}) {
+	for (auto *combo : {_cameraCodecCombo, _receiveResolutionMatchCombo, _participantNameDisplayCombo, _screenShareFloatingVideoMode}) {
+		if (!combo) continue;
 		connect(combo,
 			static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 			this, [this](int) {
 				if (!_updatingUi) commitPreferences();
+			});
+	}
+	if (_screenSharePresentationMode) {
+		connect(_screenSharePresentationMode,
+			static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+			this, [this](int) {
+				updateScreenSharePresentationControls();
+				if (!_updatingUi) {
+					commitPreferences();
+				}
 			});
 	}
 	connect(
@@ -2255,6 +2370,55 @@ void SettingsDialog::updateScreenShareResolutionCeilingUi() {
 	_screenShareResolutionHint->setVisible(!hint.isEmpty());
 }
 
+void SettingsDialog::updateScreenSharePresentationControls() {
+	if (!_screenSharePresentationMode) return;
+	const auto caps = MeetingUI::Platform::QueryShareOverlayCapabilities();
+	const auto mode = static_cast<OpenMeeting::ScreenSharePresentationMode>(
+		_screenSharePresentationMode->currentData().toInt());
+	const bool keepMainWindow = (mode == OpenMeeting::ScreenSharePresentationMode::KeepMainWindow);
+	const bool regionBorderSupported = caps.screenRegionBorder || caps.windowRegionBorder;
+
+	if (_screenShareExcludeSelfWindows) {
+		const bool supported = caps.excludeFromCapture;
+		_screenShareExcludeSelfWindows->setEnabled(supported && !keepMainWindow);
+		_screenShareExcludeSelfWindows->setToolTip(supported
+			? QString()
+			: QCoreApplication::translate("MeetingUI",
+				"Not supported by the current display backend or OS version."));
+	}
+	if (_screenShareShowRegionBorder) {
+		_screenShareShowRegionBorder->setEnabled(regionBorderSupported);
+		_screenShareShowRegionBorder->setToolTip(regionBorderSupported
+			? QString()
+			: QCoreApplication::translate("MeetingUI",
+				"Screen border overlays are not supported by the current display backend."));
+	}
+	if (_screenShareAutoCollapseToolbar) {
+		const bool supported = caps.topEdgeFloatingDock;
+		_screenShareAutoCollapseToolbar->setEnabled(supported && !keepMainWindow);
+		_screenShareAutoCollapseToolbar->setToolTip(supported
+			? QString()
+			: QCoreApplication::translate("MeetingUI",
+				"Top-edge toolbar docking is not supported by the current display backend."));
+	}
+	const bool showFloatingVideo =
+		!_screenShareShowFloatingVideo || _screenShareShowFloatingVideo->isChecked();
+	if (_screenShareShowFloatingVideo) {
+		_screenShareShowFloatingVideo->setEnabled(!keepMainWindow);
+	}
+	if (_screenShareFloatingVideoMode) {
+		_screenShareFloatingVideoMode->setEnabled(!keepMainWindow && showFloatingVideo);
+	}
+	if (_screenShareCapabilityHint) {
+		const bool limited = !caps.excludeFromCapture || !regionBorderSupported || !caps.topEdgeFloatingDock;
+		_screenShareCapabilityHint->setText(limited
+			? QCoreApplication::translate("MeetingUI",
+				"The current display backend uses lightweight floating mode; capture exclusion, screen border overlay, or top-edge auto-docking is unavailable.")
+			: QString());
+		_screenShareCapabilityHint->setVisible(limited);
+	}
+}
+
 OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 	auto value = _session.mediaPreferences();
 	value.enableVideo = _generalCamera && _generalCamera->isChecked();
@@ -2271,6 +2435,22 @@ OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 	value.stayInMeetingWhenLocked = _stayWhenLocked && _stayWhenLocked->isChecked();
 	value.enableContinuousStatsSampling =
 		_continuousStatsSampling && _continuousStatsSampling->isChecked();
+	if (_screenSharePresentationMode) {
+		value.screenSharePresentationMode = static_cast<OpenMeeting::ScreenSharePresentationMode>(
+			_screenSharePresentationMode->currentData().toInt());
+	}
+	value.screenShareExcludeSelfWindows =
+		!_screenShareExcludeSelfWindows || _screenShareExcludeSelfWindows->isChecked();
+	value.screenShareShowRegionBorder =
+		!_screenShareShowRegionBorder || _screenShareShowRegionBorder->isChecked();
+	value.screenShareAutoCollapseToolbar =
+		!_screenShareAutoCollapseToolbar || _screenShareAutoCollapseToolbar->isChecked();
+	value.screenShareShowFloatingVideo =
+		!_screenShareShowFloatingVideo || _screenShareShowFloatingVideo->isChecked();
+	if (_screenShareFloatingVideoMode) {
+		value.screenShareFloatingVideoMode = static_cast<OpenMeeting::ScreenShareFloatingVideoMode>(
+			_screenShareFloatingVideoMode->currentData().toInt());
+	}
 	value.pushToTalkWhenMuted = _pushToTalk && _pushToTalk->isChecked();
 	value.echoCancellation = _echoCancellation && _echoCancellation->isChecked();
 	value.noiseSuppression = _noiseSuppression && _noiseSuppression->isChecked();
@@ -2337,6 +2517,33 @@ void SettingsDialog::setPreferences(const OpenMeeting::MediaPreferences &value) 
 	if (_continuousStatsSampling) {
 		_continuousStatsSampling->setChecked(value.enableContinuousStatsSampling);
 	}
+	if (_screenSharePresentationMode) {
+		if (const int index = _screenSharePresentationMode->findData(
+				static_cast<int>(value.screenSharePresentationMode));
+			index >= 0) {
+			_screenSharePresentationMode->setCurrentIndex(index);
+		}
+	}
+	if (_screenShareExcludeSelfWindows) {
+		_screenShareExcludeSelfWindows->setChecked(value.screenShareExcludeSelfWindows);
+	}
+	if (_screenShareShowRegionBorder) {
+		_screenShareShowRegionBorder->setChecked(value.screenShareShowRegionBorder);
+	}
+	if (_screenShareAutoCollapseToolbar) {
+		_screenShareAutoCollapseToolbar->setChecked(value.screenShareAutoCollapseToolbar);
+	}
+	if (_screenShareShowFloatingVideo) {
+		_screenShareShowFloatingVideo->setChecked(value.screenShareShowFloatingVideo);
+	}
+	if (_screenShareFloatingVideoMode) {
+		if (const int index = _screenShareFloatingVideoMode->findData(
+				static_cast<int>(value.screenShareFloatingVideoMode));
+			index >= 0) {
+			_screenShareFloatingVideoMode->setCurrentIndex(index);
+		}
+	}
+	updateScreenSharePresentationControls();
 	_pushToTalk->setChecked(value.pushToTalkWhenMuted);
 	_echoCancellation->setChecked(value.echoCancellation);
 	_noiseSuppression->setChecked(value.noiseSuppression);

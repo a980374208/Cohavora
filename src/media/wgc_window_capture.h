@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "desktop_capture.h"
 #include "modules/desktop_capture/desktop_capturer.h"
 

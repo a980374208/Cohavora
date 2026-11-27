@@ -132,6 +132,14 @@ add_library(cohavora_meeting_window_ui OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/render/share_view_transform.h
     ${PROJECT_SOURCE_DIR}/src/ui/floating_member_list_window.h
     ${PROJECT_SOURCE_DIR}/src/ui/floating_member_list_window.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/screen_share_toolbar_window.h
+    ${PROJECT_SOURCE_DIR}/src/ui/screen_share_toolbar_window.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/floating_tool_panel_window.h
+    ${PROJECT_SOURCE_DIR}/src/ui/floating_tool_panel_window.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/floating_live_caption_window.h
+    ${PROJECT_SOURCE_DIR}/src/ui/floating_live_caption_window.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/screen_share_presentation_controller.h
+    ${PROJECT_SOURCE_DIR}/src/ui/screen_share_presentation_controller.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/shared_screen_window.h
     ${PROJECT_SOURCE_DIR}/src/ui/shared_screen_window.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/remote_control_ui.h
@@ -153,6 +161,8 @@ add_library(cohavora_meeting_window_ui OBJECT
 cohavora_configure_meeting_ui_objects(cohavora_meeting_window_ui)
 target_compile_definitions(cohavora_meeting_window_ui PRIVATE
     COHAVORA_SHOW_CONSOLE_BUTTON=$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>,1,0>)
+target_link_libraries(cohavora_meeting_window_ui PUBLIC
+    cohavora_share_overlay_platform)
 target_link_libraries(cohavora_meeting_window_ui PRIVATE
     cohavora_device_discovery
     cohavora_meeting_network

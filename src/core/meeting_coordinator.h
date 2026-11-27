@@ -260,6 +260,10 @@ public:
     void startScreenShare(livekit::DesktopSource source, livekit::ScreenShareQuality quality,
                           livekit::ScreenShareAudioOptions audio = {});
     void setScreenShareQuality(livekit::ScreenShareQuality quality);
+    Q_INVOKABLE void setScreenSharePaused(bool paused);
+    void switchScreenShare(uint64_t expectedRun, livekit::DesktopSource source,
+                           livekit::ScreenShareQuality quality = {},
+                           livekit::ScreenShareAudioOptions audio = {});
     void startScreenShareAudio(livekit::ScreenShareAudioOptions audio, uint64_t expectedRun,
                               std::optional<uint64_t> expectedAudioEpoch = std::nullopt);
     void setScreenShareAudioMuted(bool muted, uint64_t expectedRun = 0,

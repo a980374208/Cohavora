@@ -336,6 +336,61 @@ public:
             painter->drawLine(QPointF(11, 7.25), QPointF(17, 7.25));
             painter->drawLine(QPointF(11, 16.75), QPointF(17, 16.75));
             break;
+        case Icon::Pause:
+            painter->drawRoundedRect(QRectF(6.5, 5, 3.5, 14), 1.2, 1.2);
+            painter->drawRoundedRect(QRectF(14, 5, 3.5, 14), 1.2, 1.2);
+            break;
+        case Icon::Play: {
+            QPainterPath tri;
+            tri.moveTo(7.5, 5);
+            tri.lineTo(18.5, 12);
+            tri.lineTo(7.5, 19);
+            tri.closeSubpath();
+            painter->drawPath(tri);
+            break;
+        }
+        case Icon::Annotate: {
+            painter->drawLine(QPointF(4.5, 19.5), QPointF(9, 19.5));
+            QPainterPath pen;
+            pen.moveTo(6, 15.5);
+            pen.lineTo(16.5, 5);
+            pen.lineTo(19, 7.5);
+            pen.lineTo(8.5, 18);
+            pen.lineTo(5, 19);
+            pen.closeSubpath();
+            painter->drawPath(pen);
+            break;
+        }
+        case Icon::SwitchScreen:
+            painter->drawRoundedRect(QRectF(3.5, 4.5, 17, 11.5), 2, 2);
+            painter->drawLine(QPointF(8.5, 19.5), QPointF(15.5, 19.5));
+            painter->drawLine(QPointF(8.5, 9), QPointF(15.5, 9));
+            painter->drawLine(QPointF(13.5, 7), QPointF(15.5, 9));
+            painter->drawLine(QPointF(13.5, 11), QPointF(15.5, 9));
+            painter->drawLine(QPointF(15.5, 12.5), QPointF(8.5, 12.5));
+            painter->drawLine(QPointF(10.5, 10.5), QPointF(8.5, 12.5));
+            painter->drawLine(QPointF(10.5, 14.5), QPointF(8.5, 12.5));
+            break;
+        case Icon::RestoreWindow:
+            painter->drawRoundedRect(QRectF(4, 7.5, 12.5, 11.5), 2, 2);
+            painter->drawLine(QPointF(7.5, 7.5), QPointF(7.5, 5));
+            painter->drawLine(QPointF(7.5, 5), QPointF(19.5, 5));
+            painter->drawLine(QPointF(19.5, 5), QPointF(19.5, 15.5));
+            painter->drawLine(QPointF(19.5, 15.5), QPointF(16.5, 15.5));
+            break;
+        case Icon::Pin: {
+            QPainterPath pin;
+            pin.moveTo(8, 4.5);
+            pin.lineTo(16, 4.5);
+            pin.lineTo(14.5, 10.5);
+            pin.lineTo(17, 13);
+            pin.lineTo(7, 13);
+            pin.lineTo(9.5, 10.5);
+            pin.closeSubpath();
+            painter->drawPath(pin);
+            painter->drawLine(QPointF(12, 13), QPointF(12, 19.5));
+            break;
+        }
         }
         painter->restore();
     }

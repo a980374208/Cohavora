@@ -1,4 +1,5 @@
 #include "src/ui/meeting_room_window.h"
+#include "src/ui/screen_share_presentation_controller.h"
 #include "src/ui/detail/meeting_room_helpers.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_log_console.h"
@@ -255,6 +256,7 @@ void MeetingRoomWindow::finishMediaPreparation() {
 		_bottomBar->setAudioMuted(_config.audioMuted);
 		_bottomBar->setVideoEnabled(_config.videoEnabled);
 	}
+	syncShareToolbarMediaState();
 	if (_localTile) {
 		_localTile->setVideoActive(_config.videoEnabled && _usingRealCamera);
 		_localTile->setAudioMuted(_config.audioMuted);
@@ -734,6 +736,9 @@ void MeetingRoomWindow::bindMicrophoneCaptureState() {
 void MeetingRoomWindow::setupAudioPreferencesBinding(
 		OpenMeeting::SessionManager &sessionManager) {
 	applyAudioProcessingPreferences(sessionManager.mediaPreferences());
+	if (_sharePresentationController) {
+		_sharePresentationController->setPreferences(sessionManager.mediaPreferences());
+	}
 	scheduleViewportIntent(true);
 	if (_audioPreferencesBound) return;
 	_audioPreferencesBound = true;
@@ -751,6 +756,9 @@ void MeetingRoomWindow::setupAudioPreferencesBinding(
 			// Unchanged video preferences are filtered by viewport deduplication.
 			scheduleViewportIntent(true);
 			applyAudioProcessingPreferences(preferences);
+			if (_sharePresentationController) {
+				_sharePresentationController->setPreferences(preferences);
+			}
 			if (previousMicrophone != preferences.microphoneDeviceId) {
 				previousMicrophone = preferences.microphoneDeviceId;
 				if (_bottomBar) _bottomBar->setMicrophoneDeviceId(previousMicrophone);
