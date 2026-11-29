@@ -6,9 +6,14 @@
 #include <QtCore/QVariantMap>
 #include <QtCore/QSet>
 
+#include <array>
+
 class QComboBox;
+class QFrame;
 class QLabel;
 class QPushButton;
+class QResizeEvent;
+class QShowEvent;
 class QThread;
 
 namespace MeetingUI {
@@ -45,8 +50,15 @@ signals:
                        const QString &pageId,
                        bool replaceCurrent);
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+
 private:
     void refreshControls();
+    void layoutFloatingBars();
+    void updateThemeIcons();
+    void setStatusText(const QString &text);
     void confirmClear();
     void exportPng();
     void importImage();
@@ -56,10 +68,19 @@ private:
     livekit::whiteboard::Document document_;
     WhiteboardCanvas *canvas_ = nullptr;
     InkColorPicker *colors_ = nullptr;
+    QFrame *topLeftBar_ = nullptr;
+    QFrame *optionsBar_ = nullptr;
+    QFrame *topRightBar_ = nullptr;
+    QFrame *toolRail_ = nullptr;
+    QFrame *pageBar_ = nullptr;
+    QFrame *statusBar_ = nullptr;
+    QFrame *viewBar_ = nullptr;
     QComboBox *pages_ = nullptr, *zoom_ = nullptr;
     QPushButton *undo_ = nullptr, *redo_ = nullptr, *addPage_ = nullptr;
     QPushButton *import_ = nullptr, *export_ = nullptr;
     QPushButton *clear_ = nullptr, *lock_ = nullptr, *writers_ = nullptr;
+    QPushButton *back_ = nullptr, *fit_ = nullptr;
+    std::array<QPushButton *, 10> toolButtons_{};
     QLabel *title_ = nullptr, *mode_ = nullptr, *status_ = nullptr;
     QThread *exportWorker_ = nullptr, *importWorker_ = nullptr, *decodeWorker_ = nullptr;
     QVariantMap assetBytes_;

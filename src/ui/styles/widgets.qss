@@ -97,6 +97,18 @@ QWidget[uiStyle="whiteboard-panel"],
     color: @text@;
     border: none;
 }
+QWidget#annotationToolbar[uiStyle="whiteboard-panel"] {
+    background: transparent;
+}
+[uiStyle="whiteboard-panel"] QFrame[wbCapsule="true"] {
+    background: @surface@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+}
+[uiStyle="whiteboard-panel"] QFrame[wbDivider="true"] {
+    background: @border@;
+    border: none;
+}
 [uiStyle="whiteboard-panel"] QLabel {
     color: @text-secondary@;
     background: transparent;
@@ -105,14 +117,21 @@ QWidget[uiStyle="whiteboard-panel"],
 }
 [uiStyle="whiteboard-panel"] QLabel#whiteboardTitle {
     color: @text@;
-    font-size: 16px;
+    font-size: 13px;
     font-weight: bold;
 }
 [uiStyle="whiteboard-panel"] QLabel#whiteboardLocalNotice {
     color: @accent@;
     background: @accent-soft@;
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 2px 6px;
+    font-size: 11px;
+}
+[uiStyle="whiteboard-panel"] QLabel#whiteboardStatus,
+[uiStyle="whiteboard-panel"] QLabel#annotationStatus {
+    color: @text-secondary@;
+    font-size: 11px;
+    padding: 0 4px;
 }
 [uiStyle="whiteboard-panel"] QPushButton,
 [uiStyle="ink-color-popup"] QPushButton {
@@ -124,6 +143,17 @@ QWidget[uiStyle="whiteboard-panel"],
     min-height: 20px;
     font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
     font-size: 12px;
+}
+[uiStyle="whiteboard-panel"] QPushButton[wbCompactBtn="true"] {
+    padding: 4px 10px;
+    min-height: 18px;
+}
+[uiStyle="whiteboard-panel"] QPushButton[wbIconBtn="true"] {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 0px;
+    min-height: 0px;
 }
 [uiStyle="whiteboard-panel"] QPushButton:hover,
 [uiStyle="ink-color-popup"] QPushButton:hover {
@@ -142,11 +172,21 @@ QWidget[uiStyle="whiteboard-panel"],
     border-color: @accent@;
     background: @accent-soft@;
 }
+[uiStyle="whiteboard-panel"] QPushButton[wbDangerBtn="true"]:hover,
+[uiStyle="whiteboard-panel"] QPushButton[wbDangerBtn="true"]:pressed {
+    color: @danger@;
+    border-color: @danger@;
+    background: @danger-soft@;
+}
 [uiStyle="whiteboard-panel"] QPushButton:disabled,
 [uiStyle="ink-color-popup"] QPushButton:disabled {
     color: @text-muted@;
     background: @surface-alt@;
     border-color: @border@;
+}
+[uiStyle="whiteboard-panel"] QPushButton[wbIconBtn="true"]:disabled {
+    background: transparent;
+    border-color: transparent;
 }
 [uiStyle="whiteboard-panel"] QComboBox,
 [uiStyle="whiteboard-panel"] QSpinBox,
@@ -155,10 +195,13 @@ QWidget[uiStyle="whiteboard-panel"],
     background: @surface@;
     border: 1px solid @border@;
     border-radius: 7px;
-    padding: 6px 36px 6px 8px;
+    padding: 4px 24px 4px 8px;
     min-height: 20px;
     font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
     font-size: 12px;
+}
+[uiStyle="whiteboard-panel"] QSpinBox {
+    padding: 2px 16px 2px 6px;
 }
 [uiStyle="whiteboard-panel"] QPlainTextEdit { padding: 6px; }
 
@@ -1199,9 +1242,14 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
 }
 
 QScrollArea[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MessageScrollArea"],
-[uiStyle="meeting-chat-sidebar-widget-this-3"] QScrollArea[objectName="MessageScrollArea"] {
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QScrollArea[objectName="MessageScrollArea"],
+QListView[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MessageListView"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QListView[objectName="MessageListView"],
+QListView[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptListView"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QListView[objectName="TranscriptListView"] {
     background-color: transparent;
     border: none;
+    outline: none;
 }
 
 QScrollBar[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"]:vertical,

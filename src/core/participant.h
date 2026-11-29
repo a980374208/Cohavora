@@ -10,6 +10,7 @@
 #include <asio.hpp>
 #include "track.h"
 #include "chat_message.h"
+#include "data_stream.h"
 #include "data_track.h"
 #include "rpc_types.h"
 #include "operation.h"
@@ -45,6 +46,31 @@ enum class ParticipantKind {
     Bridge = 8,
 };
 
+// Client-facing disconnect semantics. Keep this independent of the protobuf
+// enum so application/UI layers do not need to depend on the signaling schema.
+enum class RoomDisconnectReason {
+    Unknown,
+    UserLeave,
+    NetworkError,
+    ServerShutdown,
+    DuplicateIdentity,
+    ParticipantRemoved,
+    RoomDeleted,
+    RoomClosed,
+    StateMismatch,
+    JoinFailure,
+    Migration,
+    SignalClose,
+    UserUnavailable,
+    UserRejected,
+    SipTrunkFailure,
+    ConnectionTimeout,
+    MediaFailure,
+    AgentError,
+};
+
+const char* ToString(RoomDisconnectReason reason);
+
 struct ParticipantPermission {
     bool can_subscribe = true;
     bool can_publish = true;
@@ -66,6 +92,8 @@ struct ParticipantStateSnapshot {
     std::string name;
     std::string metadata;
     ParticipantKind kind = ParticipantKind::Standard;
+    RoomDisconnectReason disconnect_reason = RoomDisconnectReason::Unknown;
+    bool is_encrypted = false;
     bool speaking = false;
     float audio_level = 0.0f;
     ConnectionQuality connection_quality = ConnectionQuality::Unknown;
@@ -110,6 +138,8 @@ public:
     float audio_level() const;
     ConnectionQuality connection_quality() const;
     float connection_quality_score() const;
+    RoomDisconnectReason disconnect_reason() const;
+    bool is_encrypted() const;
 
     void set_name(const std::string& name);
     void set_metadata(const std::string& metadata);
@@ -119,6 +149,8 @@ public:
     void set_speaking(bool speaking);
     void set_audio_level(float level);
     void set_connection_quality(ConnectionQuality quality, float score);
+    void set_disconnect_reason(RoomDisconnectReason reason);
+    void set_is_encrypted(bool encrypted);
 
     std::map<std::string, std::string> attributes() const;
     std::string get_attribute(const std::string& key) const;
@@ -204,6 +236,8 @@ protected:
     std::string metadata_;
     ParticipantKind kind_{ParticipantKind::Standard};
     int32_t client_protocol_{0};
+    RoomDisconnectReason disconnect_reason_{RoomDisconnectReason::Unknown};
+    bool is_encrypted_{false};
     bool speaking_{false};
     float audio_level_{0.0f};
     ConnectionQuality connection_quality_{ConnectionQuality::Unknown};
@@ -219,6 +253,21 @@ public:
     using SendSignalHandler = std::function<void(const proto::SignalRequest&)>;
     using PublishDataHandler = std::function<void(const std::vector<uint8_t>& payload, bool reliable, const std::vector<std::string>& destination_identities, const std::string& topic)>;
     using SendRpcHandler = std::function<asio::awaitable<std::string>(const RpcPacket& packet)>;
+    using CreateTextStreamWriterHandler = std::function<std::shared_ptr<TextStreamWriter>(
+        const std::string& topic,
+        const std::map<std::string, std::string>& attributes,
+        const std::string& stream_id,
+        std::optional<std::size_t> total_size,
+        const std::string& reply_to_id,
+        const std::vector<std::string>& destination_identities)>;
+    using CreateByteStreamWriterHandler = std::function<std::shared_ptr<ByteStreamWriter>(
+        const std::string& name,
+        const std::string& topic,
+        const std::map<std::string, std::string>& attributes,
+        const std::string& stream_id,
+        std::optional<std::size_t> total_size,
+        const std::string& mime_type,
+        const std::vector<std::string>& destination_identities)>;
 
     LocalParticipant(const std::string& sid, const std::string& identity, SendSignalHandler send_handler)
         : Participant(sid, identity), send_handler_(send_handler) {}
@@ -240,6 +289,12 @@ public:
     using PublishDataTrackSyncHandler = std::function<
         DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>(
             const DataTrackPublishOptions&)>;
+    using DefineDataTrackSchemaHandler =
+        std::function<bool(const DataTrackSchemaId&, const std::string&)>;
+    using AsyncGetDataTrackSchemaHandler =
+        std::function<asio::awaitable<std::optional<std::string>>(DataTrackSchemaId, std::string)>;
+    using GetDataTrackSchemaSyncHandler =
+        std::function<std::optional<std::string>(const DataTrackSchemaId&, const std::string&)>;
     void SetPublishTrackHandler(PublishTrackHandler handler) {
         publish_track_handler_ = std::move(handler);
     }
@@ -264,12 +319,32 @@ public:
         send_rpc_handler_ = std::move(handler);
     }
 
+    void SetCreateTextStreamWriterHandler(CreateTextStreamWriterHandler handler) {
+        create_text_stream_writer_handler_ = std::move(handler);
+    }
+
+    void SetCreateByteStreamWriterHandler(CreateByteStreamWriterHandler handler) {
+        create_byte_stream_writer_handler_ = std::move(handler);
+    }
+
     void SetAsyncPublishDataTrackHandler(AsyncPublishDataTrackHandler handler) {
         async_publish_data_track_handler_ = std::move(handler);
     }
 
     void SetPublishDataTrackSyncHandler(PublishDataTrackSyncHandler handler) {
         publish_data_track_sync_handler_ = std::move(handler);
+    }
+
+    void SetDefineDataTrackSchemaHandler(DefineDataTrackSchemaHandler handler) {
+        define_data_track_schema_handler_ = std::move(handler);
+    }
+
+    void SetAsyncGetDataTrackSchemaHandler(AsyncGetDataTrackSchemaHandler handler) {
+        async_get_data_track_schema_handler_ = std::move(handler);
+    }
+
+    void SetGetDataTrackSchemaSyncHandler(GetDataTrackSchemaSyncHandler handler) {
+        get_data_track_schema_sync_handler_ = std::move(handler);
     }
 
     // Legacy synchronous helper for isolated/offline execution. A participant
@@ -298,6 +373,35 @@ public:
     void PublishData(const std::vector<uint8_t>& payload, bool reliable = true,
                      const std::vector<std::string>& destination_identities = {}, const std::string& topic = "");
 
+    // 流式文本 / 字节发送便捷接口 (对齐 client-sdk-cpp)
+    std::shared_ptr<TextStreamWriter> StreamText(
+        const std::string& topic = "",
+        const std::map<std::string, std::string>& attributes = {},
+        const std::string& stream_id = "",
+        std::optional<std::size_t> total_size = std::nullopt,
+        const std::string& reply_to_id = "",
+        const std::vector<std::string>& destination_identities = {});
+    TextStreamInfo SendText(
+        const std::string& text,
+        const std::string& topic = "",
+        const std::map<std::string, std::string>& attributes = {},
+        const std::vector<std::string>& destination_identities = {});
+    std::shared_ptr<ByteStreamWriter> StreamBytes(
+        const std::string& name,
+        const std::string& topic = "",
+        const std::map<std::string, std::string>& attributes = {},
+        const std::string& stream_id = "",
+        std::optional<std::size_t> total_size = std::nullopt,
+        const std::string& mime_type = "application/octet-stream",
+        const std::vector<std::string>& destination_identities = {});
+    ByteStreamInfo SendBytes(
+        const std::vector<uint8_t>& data,
+        const std::string& name,
+        const std::string& topic = "",
+        const std::map<std::string, std::string>& attributes = {},
+        const std::string& mime_type = "application/octet-stream",
+        const std::vector<std::string>& destination_identities = {});
+
     // 发布 2026 标准独立 DataTrack
     asio::awaitable<DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>
     PublishDataTrackAsync(DataTrackPublishOptions options);
@@ -307,6 +411,15 @@ public:
     PublishDataTrack(const DataTrackPublishOptions& options);
     DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>
     PublishDataTrack(const std::string& name);
+    void UnpublishDataTrack(const std::shared_ptr<LocalDataTrack>& track);
+    // Returns false for an empty definition or one exceeding the inline RPC response limit.
+    bool DefineSchema(const DataTrackSchemaId& id, const std::string& definition);
+    asio::awaitable<std::optional<std::string>> GetSchemaAsync(
+        DataTrackSchemaId id,
+        std::string participant_identity);
+    std::optional<std::string> GetSchema(
+        const DataTrackSchemaId& id,
+        const std::string& participant_identity);
 
     // 发送结构化 Chat 消息 (对齐 client-sdk-cpp / Rust SDK)
     ChatMessage SendChatMessage(const std::string& text, const std::vector<std::string>& destination_identities = {});
@@ -347,8 +460,13 @@ private:
     AsyncUnpublishTrackHandler async_unpublish_track_handler_;
     PublishDataHandler publish_data_handler_;
     SendRpcHandler send_rpc_handler_;
+    CreateTextStreamWriterHandler create_text_stream_writer_handler_;
+    CreateByteStreamWriterHandler create_byte_stream_writer_handler_;
     AsyncPublishDataTrackHandler async_publish_data_track_handler_;
     PublishDataTrackSyncHandler publish_data_track_sync_handler_;
+    DefineDataTrackSchemaHandler define_data_track_schema_handler_;
+    AsyncGetDataTrackSchemaHandler async_get_data_track_schema_handler_;
+    GetDataTrackSchemaSyncHandler get_data_track_schema_sync_handler_;
 
     mutable std::mutex rpc_mutex_;
     std::unordered_map<std::string, RpcHandler> rpc_handlers_;

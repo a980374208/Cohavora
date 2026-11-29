@@ -60,6 +60,19 @@ struct AudioFilterStreamInfo {
     std::string toJson() const;
 };
 
+struct AudioFilterCallbacks {
+    AudioFilterOnLoadFn on_load = nullptr;
+    AudioFilterCreateFn create = nullptr;
+    AudioFilterCreateV2Fn create_v2 = nullptr;
+    AudioFilterDestroyFn destroy = nullptr;
+    AudioFilterProcessI16Fn process_i16 = nullptr;
+    AudioFilterProcessI16V2Fn process_i16_v2 = nullptr;
+    AudioFilterProcessF32Fn process_f32 = nullptr;
+    AudioFilterProcessF32V2Fn process_f32_v2 = nullptr;
+    AudioFilterUpdateStreamInfoFn update_stream_info = nullptr;
+    AudioFilterUpdateTokenFn update_token = nullptr;
+};
+
 class AudioFilterPlugin;
 
 class AudioFilterSession {
@@ -116,6 +129,11 @@ public:
         const std::vector<std::string>& dependencies = {},
         const std::string& on_load_options_json = "{}");
 
+    static std::shared_ptr<AudioFilterPlugin> createFromCallbacks(
+        const std::string& display_name,
+        const AudioFilterCallbacks& callbacks,
+        const std::string& on_load_options_json = "{}");
+
     std::unique_ptr<AudioFilterSession> createSession(
         uint32_t sample_rate,
         const std::string& options_json = "{}",
@@ -162,8 +180,11 @@ public:
 
     void registerPlugin(const std::string& module_id, std::shared_ptr<AudioFilterPlugin> plugin);
     void unregisterPlugin(const std::string& module_id);
+    bool has(const std::string& module_id) const;
     std::shared_ptr<AudioFilterPlugin> get(const std::string& module_id) const;
     std::vector<std::shared_ptr<AudioFilterPlugin>> list() const;
+    std::vector<std::string> listIds() const;
+    std::string firstModuleId() const;
     void updateTokenAll(const std::string& url, const std::string& token) const;
 
 private:

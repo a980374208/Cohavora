@@ -270,6 +270,57 @@ message TrackInfo {
   repeated PacketTrailerFeature packet_trailer_features = 21;
 }
 
+message DataTrackFrameEncoding {
+  enum WellKnownFrameEncoding {
+    WELL_KNOWN_FRAME_ENCODING_UNSPECIFIED = 0;
+    WELL_KNOWN_FRAME_ENCODING_ROS1 = 1;
+    WELL_KNOWN_FRAME_ENCODING_CDR = 2;
+    WELL_KNOWN_FRAME_ENCODING_PROTOBUF = 3;
+    WELL_KNOWN_FRAME_ENCODING_FLATBUFFER = 4;
+    WELL_KNOWN_FRAME_ENCODING_CBOR = 5;
+    WELL_KNOWN_FRAME_ENCODING_MSGPACK = 6;
+    WELL_KNOWN_FRAME_ENCODING_JSON = 7;
+  }
+  oneof value {
+    WellKnownFrameEncoding well_known = 1;
+    string custom = 2;
+  }
+}
+
+message DataTrackSchemaEncoding {
+  enum WellKnownSchemaEncoding {
+    WELL_KNOWN_SCHEMA_ENCODING_UNSPECIFIED = 0;
+    WELL_KNOWN_SCHEMA_ENCODING_PROTOBUF = 1;
+    WELL_KNOWN_SCHEMA_ENCODING_FLATBUFFER = 2;
+    WELL_KNOWN_SCHEMA_ENCODING_ROS1_MSG = 3;
+    WELL_KNOWN_SCHEMA_ENCODING_ROS2_MSG = 4;
+    WELL_KNOWN_SCHEMA_ENCODING_ROS2_IDL = 5;
+    WELL_KNOWN_SCHEMA_ENCODING_OMG_IDL = 6;
+    WELL_KNOWN_SCHEMA_ENCODING_JSON_SCHEMA = 7;
+  }
+  oneof value {
+    WellKnownSchemaEncoding well_known = 1;
+    string custom = 2;
+  }
+}
+
+message DataTrackSchemaId {
+  string name = 1;
+  DataTrackSchemaEncoding encoding = 2;
+}
+
+message DataBlobKey {
+  oneof key {
+    string generic = 1;
+    DataTrackSchemaId schema_id = 2;
+  }
+}
+
+message DataBlob {
+  DataBlobKey key = 1;
+  bytes contents = 2;
+}
+
 message DataTrackInfo {
   // Client-assigned, 16-bit identifier that will be attached to packets sent by the publisher.
   uint32 pub_handle = 1;
@@ -282,6 +333,8 @@ message DataTrackInfo {
 
   // Method used for end-to-end encryption (E2EE) on packet payloads.
   Encryption.Type encryption = 4;
+  optional DataTrackFrameEncoding frame_encoding = 5;
+  optional DataTrackSchemaId schema = 6;
 }
 
 enum DataTrackExtensionID {

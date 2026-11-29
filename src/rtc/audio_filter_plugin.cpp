@@ -1,6 +1,7 @@
 #include "audio_filter_plugin.h"
 #include "audio_filter_plugin_internal.h"
 
+#include <algorithm>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <utility>
@@ -164,6 +165,45 @@ std::shared_ptr<AudioFilterPlugin> AudioFilterPlugin::load(
     return plugin;
 }
 
+std::shared_ptr<AudioFilterPlugin> AudioFilterPlugin::createFromCallbacks(
+    const std::string& display_name,
+    const AudioFilterCallbacks& callbacks,
+    const std::string& on_load_options_json) {
+    if (!callbacks.destroy) {
+        throw std::runtime_error("Audio filter plugin missing required callback: destroy");
+    }
+    if (!callbacks.create && !callbacks.create_v2) {
+        throw std::runtime_error("Audio filter plugin missing required callback: create[_v2]");
+    }
+    if (!callbacks.process_i16 && !callbacks.process_i16_v2) {
+        throw std::runtime_error("Audio filter plugin missing required callback: process_int16[_v2]");
+    }
+
+    auto plugin = std::shared_ptr<AudioFilterPlugin>(new AudioFilterPlugin());
+    plugin->library_path_ = display_name.empty() ? std::string("in-process-callbacks") : display_name;
+    plugin->on_load_fn_ = callbacks.on_load;
+    plugin->create_fn_ = callbacks.create;
+    plugin->create_v2_fn_ = callbacks.create_v2;
+    plugin->destroy_fn_ = callbacks.destroy;
+    plugin->process_i16_fn_ = callbacks.process_i16;
+    plugin->process_i16_v2_fn_ = callbacks.process_i16_v2;
+    plugin->process_f32_fn_ = callbacks.process_f32;
+    plugin->process_f32_v2_fn_ = callbacks.process_f32_v2;
+    plugin->update_stream_info_fn_ = callbacks.update_stream_info;
+    plugin->update_token_fn_ = callbacks.update_token;
+
+    if (plugin->on_load_fn_) {
+        const std::string& opts = on_load_options_json.empty() ? std::string("{}") : on_load_options_json;
+        const int32_t rc = plugin->on_load_fn_(opts.c_str());
+        if (rc != 0) {
+            throw std::runtime_error(
+                "Audio filter plugin audio_filter_on_load failed with code " + std::to_string(rc));
+        }
+    }
+
+    return plugin;
+}
+
 std::unique_ptr<AudioFilterSession> AudioFilterPlugin::createSession(
     uint32_t sample_rate,
     const std::string& options_json,
@@ -221,6 +261,11 @@ void AudioFilterPluginRegistry::unregisterPlugin(const std::string& module_id) {
     plugins_.erase(module_id);
 }
 
+bool AudioFilterPluginRegistry::has(const std::string& module_id) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return plugins_.find(module_id) != plugins_.end();
+}
+
 std::shared_ptr<AudioFilterPlugin> AudioFilterPluginRegistry::get(
     const std::string& module_id) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
@@ -239,6 +284,30 @@ std::vector<std::shared_ptr<AudioFilterPlugin>> AudioFilterPluginRegistry::list(
         }
     }
     return result;
+}
+
+std::vector<std::string> AudioFilterPluginRegistry::listIds() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    std::vector<std::string> ids;
+    ids.reserve(plugins_.size());
+    for (const auto& [id, plugin] : plugins_) {
+        if (!id.empty() && plugin) {
+            ids.push_back(id);
+        }
+    }
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+std::string AudioFilterPluginRegistry::firstModuleId() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    std::string best;
+    for (const auto& [id, plugin] : plugins_) {
+        if (!id.empty() && plugin && (best.empty() || id < best)) {
+            best = id;
+        }
+    }
+    return best;
 }
 
 void AudioFilterPluginRegistry::updateTokenAll(

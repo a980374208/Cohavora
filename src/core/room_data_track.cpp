@@ -1,10 +1,24 @@
 #include "detail/room_internal.h"
+#include "detail/data_track_metadata.h"
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 
 namespace livekit {
+
+namespace {
+constexpr const char* kDataTrackGetSchemaRpcMethod = "lk.internal.data_track.get_schema";
+proto::SignalRequest StoreSchemaRequest(const DataTrackSchemaId& id, const std::string& definition) {
+    proto::SignalRequest req;
+    auto* blob = req.mutable_store_data_blob_request()->mutable_blob();
+    data_track::WriteSchema(id, *blob->mutable_key()->mutable_schema_id());
+    blob->set_contents(definition);
+    return req;
+}
+} // namespace
 
 void Room::BindLocalDataTrackHandlersLocked(uint64_t generation) {
     if (!local_participant_) {
@@ -37,6 +51,223 @@ void Room::BindLocalDataTrackHandlersLocked(uint64_t generation) {
             }
             return self->PublishLocalDataTrackSync(options, generation);
         });
+    local_participant_->SetDefineDataTrackSchemaHandler(
+        [weak_self, generation](const DataTrackSchemaId& id, const std::string& definition) -> bool {
+            auto self = weak_self.lock();
+            if (!self) {
+                return false;
+            }
+            return self->DefineDataTrackSchema(id, definition, generation);
+        });
+    local_participant_->SetAsyncGetDataTrackSchemaHandler(
+        [weak_self, generation](DataTrackSchemaId id, std::string participant_identity)
+            -> asio::awaitable<std::optional<std::string>> {
+            auto self = weak_self.lock();
+            if (!self) {
+                co_return std::nullopt;
+            }
+            co_return co_await self->GetDataTrackSchemaAsync(
+                std::move(id), std::move(participant_identity), generation);
+        });
+    local_participant_->SetGetDataTrackSchemaSyncHandler(
+        [weak_self, generation](const DataTrackSchemaId& id, const std::string& participant_identity)
+            -> std::optional<std::string> {
+            auto self = weak_self.lock();
+            if (!self) {
+                return std::nullopt;
+            }
+            return self->GetDataTrackSchemaSync(id, participant_identity, generation);
+        });
+    local_participant_->registerRpcMethod(
+        kDataTrackGetSchemaRpcMethod,
+        [weak_self, generation](const RpcInvocationData& inv) -> asio::awaitable<std::string> {
+            auto self = weak_self.lock();
+            if (!self) {
+                throw RpcError(RpcErrorCode::APPLICATION_ERROR, "Room is no longer active");
+            }
+            const auto j = nlohmann::json::parse(inv.payload, nullptr, false);
+            if (!j.is_object() || !j.contains("name") || !j.contains("encoding") ||
+                !j["name"].is_string() || !j["encoding"].is_string()) {
+                throw RpcError(RpcErrorCode::APPLICATION_ERROR, "Invalid schema request payload");
+            }
+            const auto enc =
+                DataTrackSchemaEncoding::FromWireString(j["encoding"].get<std::string>());
+            if (!enc.has_value()) {
+                throw RpcError(RpcErrorCode::APPLICATION_ERROR, "Unsupported schema encoding");
+            }
+            DataTrackSchemaId id{j["name"].get<std::string>(), *enc};
+            if (!id.IsValid()) {
+                throw RpcError(RpcErrorCode::APPLICATION_ERROR, "Invalid schema identifier");
+            }
+            std::lock_guard lock(self->room_mutex_);
+            if (!self->IsNativeGenerationCurrentLocked(generation)) {
+                throw RpcError(RpcErrorCode::APPLICATION_ERROR, "Room session generation expired");
+            }
+            const auto it = self->local_data_track_schemas_.find(id);
+            if (it == self->local_data_track_schemas_.end()) {
+                throw RpcError(RpcErrorCode::APPLICATION_ERROR, "data track schema not found");
+            }
+            co_return it->second;
+        });
+}
+
+bool Room::DefineDataTrackSchema(
+    const DataTrackSchemaId& id,
+    const std::string& definition,
+    uint64_t generation) {
+    if (!id.IsValid() || definition.empty() || definition.size() > RpcPacket::kMaxPayloadBytes) {
+        return false;
+    }
+    {
+        std::lock_guard lock(room_mutex_);
+        if (retired() || !IsNativeGenerationCurrentLocked(generation) ||
+            connection_state_ != ConnectionState::Connected ||
+            !local_data_track_schemas_.emplace(id, definition).second) {
+            return false;
+        }
+    }
+    SendDataTrackSignal(StoreSchemaRequest(id, definition), generation);
+    return true;
+}
+
+asio::awaitable<std::optional<std::string>> Room::GetDataTrackSchemaAsync(
+    DataTrackSchemaId id,
+    std::string participant_identity,
+    uint64_t generation) {
+    if (!id.IsValid() || participant_identity.empty() || retired()) {
+        co_return std::nullopt;
+    }
+
+    std::shared_ptr<LocalParticipant> local;
+    std::shared_ptr<RemoteParticipant> publisher;
+    double timeout_sec = 10.0;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            connection_state_ != ConnectionState::Connected ||
+            !local_participant_) {
+            co_return std::nullopt;
+        }
+        if (participant_identity == local_participant_->identity()) {
+            const auto it = local_data_track_schemas_.find(id);
+            co_return it != local_data_track_schemas_.end()
+                ? std::optional<std::string>(it->second)
+                : std::nullopt;
+        }
+        publisher = RemoteParticipantByIdentityLocked(participant_identity);
+        if (!publisher) co_return std::nullopt;
+        if (const auto cached = remote_data_track_schemas_.find({publisher->sid(), id});
+            cached != remote_data_track_schemas_.end()) {
+            co_return cached->second;
+        }
+        local = local_participant_;
+        timeout_sec = std::max(0.1,
+            std::chrono::duration<double>(operation_timeouts_.publish).count());
+    }
+
+    const nlohmann::json req_json = {
+        {"name", id.name},
+        {"encoding", id.encoding.ToWireString()},
+    };
+
+    try {
+        std::string definition = co_await local->performRpc(
+            participant_identity,
+            kDataTrackGetSchemaRpcMethod,
+            req_json.dump(),
+            timeout_sec);
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            connection_state_ != ConnectionState::Connected) {
+            co_return std::nullopt;
+        }
+        const auto current = remote_participants_.find(publisher->sid());
+        if (current == remote_participants_.end() || current->second != publisher ||
+            publisher->identity() != participant_identity) co_return std::nullopt;
+        remote_data_track_schemas_[{publisher->sid(), id}] = definition;
+        co_return definition;
+    } catch (...) {
+        co_return std::nullopt;
+    }
+}
+
+std::optional<std::string> Room::GetDataTrackSchemaSync(
+    const DataTrackSchemaId& id,
+    const std::string& participant_identity,
+    uint64_t generation) {
+    if (!id.IsValid() || participant_identity.empty() || retired()) {
+        return std::nullopt;
+    }
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            connection_state_ != ConnectionState::Connected ||
+            !local_participant_) {
+            return std::nullopt;
+        }
+        if (participant_identity == local_participant_->identity()) {
+            const auto it = local_data_track_schemas_.find(id);
+            return it != local_data_track_schemas_.end()
+                ? std::optional<std::string>(it->second)
+                : std::nullopt;
+        }
+        const auto publisher = RemoteParticipantByIdentityLocked(participant_identity);
+        if (!publisher) return std::nullopt;
+        if (const auto cached = remote_data_track_schemas_.find({publisher->sid(), id});
+            cached != remote_data_track_schemas_.end()) {
+            return cached->second;
+        }
+    }
+
+    const bool on_executor_thread = [&]() -> bool {
+        if (const auto* io_exec = executor_.target<asio::io_context::executor_type>()) {
+            return io_exec->running_in_this_thread();
+        }
+        if (const auto* strand_exec =
+                executor_.target<asio::strand<asio::io_context::executor_type>>()) {
+            return strand_exec->running_in_this_thread();
+        }
+        if (const auto* strand_any =
+                executor_.target<asio::strand<asio::any_io_executor>>()) {
+            return strand_any->running_in_this_thread();
+        }
+        if (const auto* pool_exec = executor_.target<asio::thread_pool::executor_type>()) {
+            return pool_exec->running_in_this_thread();
+        }
+        return false;
+    }();
+    if (on_executor_thread) {
+        Log("DATA_TRACK", "SCHEMA_SYNC_ON_EXECUTOR",
+            "GetSchema called synchronously on room executor thread; use GetSchemaAsync");
+        return std::nullopt;
+    }
+
+    auto promise = std::make_shared<std::promise<std::optional<std::string>>>();
+    auto future = promise->get_future();
+    std::chrono::milliseconds wait_budget = std::chrono::seconds(11);
+    {
+        std::lock_guard lock(room_mutex_);
+        wait_budget = operation_timeouts_.publish + std::chrono::seconds(1);
+    }
+    auto self = shared_from_this();
+    livekit::safe_co_spawn(
+        executor_,
+        [self, id, participant_identity, generation, promise]() -> asio::awaitable<void> {
+            try {
+                auto result = co_await self->GetDataTrackSchemaAsync(
+                    id, participant_identity, generation);
+                promise->set_value(std::move(result));
+            } catch (...) {
+                try {
+                    promise->set_value(std::nullopt);
+                } catch (...) {}
+            }
+        });
+
+    if (future.wait_for(wait_budget) != std::future_status::ready) {
+        return std::nullopt;
+    }
+    return future.get();
 }
 
 std::optional<uint16_t> Room::AllocateDataTrackPubHandleLocked() {
@@ -255,6 +486,13 @@ Room::PublishLocalDataTrackAsync(DataTrackPublishOptions options, uint64_t gener
     if (options.name.empty()) {
         co_return Res::Failure({PublishDataTrackErrorCode::InvalidName, "Data track name must not be empty"});
     }
+    if ((options.schema.has_value() && !options.schema->IsValid()) ||
+        (options.frame_encoding.has_value() && !options.frame_encoding->IsValid())) {
+        co_return Res::Failure({
+            PublishDataTrackErrorCode::InvalidName,
+            "Invalid DataTrack schema or frame encoding",
+        });
+    }
 
     bool need_negotiate = false;
     bool need_dc_wait = false;
@@ -354,13 +592,16 @@ Room::PublishLocalDataTrackAsync(DataTrackPublishOptions options, uint64_t gener
             });
         }
         pub_handle = *allocated;
-        pending_data_track_publishes_.emplace(pub_handle, state);
+        pending_data_track_publishes_.emplace(
+            pub_handle,
+            PendingDataTrackPublish{state, options.schema, options.frame_encoding});
     }
 
     proto::SignalRequest req;
     auto* pub_req = req.mutable_publish_data_track_request();
     pub_req->set_pub_handle(pub_handle);
     pub_req->set_name(options.name);
+    data_track::WriteMetadata(options.schema, options.frame_encoding, *pub_req);
     pub_req->set_encryption(uses_e2ee ? proto::Encryption::GCM : proto::Encryption::NONE);
     SendDataTrackSignal(req, generation);
 
@@ -548,6 +789,10 @@ DataTrackResult<void, LocalDataTrackTryPushError> Room::EnqueueLocalDataTrackFra
 
 void Room::UnpublishLocalDataTrack(uint16_t pub_handle, uint64_t expected_generation) {
     bool send_unpublish = false;
+    bool encryption_changed = false;
+    bool local_encrypted = false;
+    std::shared_ptr<LocalParticipant> local_snapshot;
+    std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
     {
         std::lock_guard lock(room_mutex_);
         const auto it = local_data_tracks_.find(pub_handle);
@@ -565,9 +810,24 @@ void Room::UnpublishLocalDataTrack(uint16_t pub_handle, uint64_t expected_genera
                                return rec.pub_handle == pub_handle;
                            }),
             reconnect_data_track_records_.end());
+        if (IsNativeGenerationCurrentLocked(expected_generation) && local_participant_) {
+            local_snapshot = local_participant_;
+            encryption_changed =
+                RefreshParticipantEncryptionStatusLocked(local_participant_, &local_encrypted);
+            if (encryption_changed) {
+                listeners_snapshot = listeners_;
+            }
+        }
         send_unpublish = IsSignalGenerationCurrentLocked(expected_generation) &&
             (connection_state_ == ConnectionState::Connected ||
              connection_state_ == ConnectionState::Reconnecting);
+    }
+    if (encryption_changed && local_snapshot) {
+        for (const auto& listener : listeners_snapshot) {
+            NotifyCommittedPublication({expected_generation}, listener, [&](RoomListener& target) {
+                target.OnParticipantEncryptionStatusChanged(local_snapshot, local_encrypted);
+            });
+        }
     }
     if (send_unpublish) {
         proto::SignalRequest req;
@@ -960,7 +1220,7 @@ void Room::HandlePublishDataTrackResponse(const proto::PublishDataTrackResponse&
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             const auto p_it = pending_data_track_publishes_.find(pub_handle);
             if (p_it != pending_data_track_publishes_.end()) {
-                pending = std::move(p_it->second);
+                pending = std::move(p_it->second.state);
                 pending_data_track_publishes_.erase(p_it);
             }
         }
@@ -974,11 +1234,14 @@ void Room::HandlePublishDataTrackResponse(const proto::PublishDataTrackResponse&
         return;
     }
 
-    std::shared_ptr<AwaitableState<DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>>
-        pending;
+    PendingDataTrackPublish pending;
     std::shared_ptr<LocalDataTrack> created_track;
     std::shared_ptr<LocalDataTrack> repub_track;
     bool orphan_unpublish = false;
+    bool encryption_changed = false;
+    bool local_encrypted = false;
+    std::shared_ptr<LocalParticipant> local_snapshot;
+    std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
     uint64_t current_gen = 0;
 
     {
@@ -997,11 +1260,26 @@ void Room::HandlePublishDataTrackResponse(const proto::PublishDataTrackResponse&
             entry->info.sid = pb_info.sid();
             entry->info.name = pb_info.name();
             entry->info.uses_e2ee = (pb_info.encryption() == proto::Encryption::GCM);
+            data_track::ReadMetadata(pb_info, entry->info);
+            if (!entry->info.schema.has_value()) {
+                entry->info.schema = pending.schema;
+            }
+            if (!entry->info.frame_encoding.has_value()) {
+                entry->info.frame_encoding = pending.frame_encoding;
+            }
             entry->packetizer = std::make_unique<data_track::DtpPacketizer>(pub_handle);
 
             created_track = BuildLocalDataTrackObjectLocked(entry, current_gen);
             entry->track = created_track;
             local_data_tracks_[pub_handle] = std::move(entry);
+            if (local_participant_) {
+                local_snapshot = local_participant_;
+                encryption_changed =
+                    RefreshParticipantEncryptionStatusLocked(local_participant_, &local_encrypted);
+                if (encryption_changed) {
+                    listeners_snapshot = listeners_;
+                }
+            }
         } else if (const auto l_it = local_data_tracks_.find(pub_handle);
                    l_it != local_data_tracks_.end() && l_it->second && l_it->second->republishing) {
             l_it->second->info.sid = pb_info.sid();
@@ -1022,8 +1300,16 @@ void Room::HandlePublishDataTrackResponse(const proto::PublishDataTrackResponse&
         return;
     }
 
-    if (pending && created_track) {
-        CompleteAwaitable(pending,
+    if (encryption_changed && local_snapshot) {
+        for (const auto& listener : listeners_snapshot) {
+            NotifyCommittedPublication({current_gen}, listener, [&](RoomListener& target) {
+                target.OnParticipantEncryptionStatusChanged(local_snapshot, local_encrypted);
+            });
+        }
+    }
+
+    if (pending.state && created_track) {
+        CompleteAwaitable(pending.state,
             DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>::Success(
                 std::move(created_track)));
         return;
@@ -1043,9 +1329,15 @@ void Room::HandleUnpublishDataTrackResponse(const proto::UnpublishDataTrackRespo
     }
     const uint16_t pub_handle = static_cast<uint16_t>(resp.info().pub_handle());
     std::shared_ptr<LocalDataTrack> track_to_retire;
+    bool encryption_changed = false;
+    bool local_encrypted = false;
+    uint64_t current_gen = 0;
+    std::shared_ptr<LocalParticipant> local_snapshot;
+    std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsSignalGenerationCurrentLocked(event_generation)) return;
+        current_gen = session_generation_.load(std::memory_order_acquire);
         const auto it = local_data_tracks_.find(pub_handle);
         if (it != local_data_tracks_.end() && it->second) {
             it->second->unpublished = true;
@@ -1053,6 +1345,21 @@ void Room::HandleUnpublishDataTrackResponse(const proto::UnpublishDataTrackRespo
             it->second->in_flight_packets.clear();
             track_to_retire = it->second->track.lock();
             local_data_tracks_.erase(it);
+            if (local_participant_) {
+                local_snapshot = local_participant_;
+                encryption_changed =
+                    RefreshParticipantEncryptionStatusLocked(local_participant_, &local_encrypted);
+                if (encryption_changed) {
+                    listeners_snapshot = listeners_;
+                }
+            }
+        }
+    }
+    if (encryption_changed && local_snapshot) {
+        for (const auto& listener : listeners_snapshot) {
+            NotifyCommittedPublication({current_gen}, listener, [&](RoomListener& target) {
+                target.OnParticipantEncryptionStatusChanged(local_snapshot, local_encrypted);
+            });
         }
     }
     if (track_to_retire) {
@@ -1154,7 +1461,7 @@ bool Room::HandleDataTrackRequestResponse(const proto::RequestResponse& resp,
         if (!IsSignalGenerationCurrentLocked(event_generation)) return true;
         if (const auto it = pending_data_track_publishes_.find(pub_handle);
             it != pending_data_track_publishes_.end()) {
-            pending = std::move(it->second);
+            pending = std::move(it->second.state);
             pending_data_track_publishes_.erase(it);
         } else if (const auto l_it = local_data_tracks_.find(pub_handle);
                    l_it != local_data_tracks_.end() && l_it->second && l_it->second->republishing) {
@@ -1324,6 +1631,8 @@ void Room::PrepareDataTracksForFullRestartLocked() {
             pub_handle,
             entry->info.name,
             entry->info.uses_e2ee,
+            entry->info.schema,
+            entry->info.frame_encoding,
             live,
         });
     }
@@ -1361,9 +1670,9 @@ void Room::TakeDataTrackCleanupLocked(bool clear_reconnect_records,
     }
     pending_data_track_dc_waits_.clear();
 
-    for (auto& [handle, state] : pending_data_track_publishes_) {
+    for (auto& [handle, pending_pub] : pending_data_track_publishes_) {
         (void)handle;
-        if (state) batch.publish_states.push_back(std::move(state));
+        if (pending_pub.state) batch.publish_states.push_back(std::move(pending_pub.state));
     }
     pending_data_track_publishes_.clear();
 
@@ -1417,7 +1726,9 @@ void Room::TakeDataTrackCleanupLocked(bool clear_reconnect_records,
             }
         }
         reconnect_data_sub_records_.clear();
+        local_data_track_schemas_.clear();
     }
+    remote_data_track_schemas_.clear();
 }
 
 void Room::FinalizeDataTrackCleanup(DataTrackCleanupBatch batch,
@@ -1567,6 +1878,9 @@ asio::awaitable<void> Room::RecoverDataTracksAfterFullRestartAsync(uint64_t gene
             }
             co_return;
         }
+        for (const auto& [id, definition] : local_data_track_schemas_) {
+            repub_requests.push_back(StoreSchemaRequest(id, definition));
+        }
         for (const auto& rec : local_records) {
             auto live = rec.track.lock();
             if (!live || !live->IsPublished()) continue;
@@ -1584,6 +1898,7 @@ asio::awaitable<void> Room::RecoverDataTracksAfterFullRestartAsync(uint64_t gene
             auto* pub = req.mutable_publish_data_track_request();
             pub->set_pub_handle(rec.pub_handle);
             pub->set_name(rec.name);
+            data_track::WriteMetadata(rec.schema, rec.frame_encoding, *pub);
             pub->set_encryption(rec.uses_e2ee ? proto::Encryption::GCM : proto::Encryption::NONE);
             repub_requests.push_back(std::move(req));
         }

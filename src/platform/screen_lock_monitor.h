@@ -1,0 +1,26 @@
+#pragma once
+
+#include <QtCore/QObject>
+
+#include <memory>
+
+namespace MeetingUI::Platform {
+
+class ScreenLockMonitor : public QObject {
+    Q_OBJECT
+public:
+    using QObject::QObject;
+    ~ScreenLockMonitor() override = default;
+
+    virtual bool start() = 0;
+    virtual void stop() = 0;
+    [[nodiscard]] virtual bool isLocked() const = 0;
+    [[nodiscard]] virtual bool isSupported() const = 0;
+
+signals:
+    void lockStateChanged(bool locked);
+};
+
+std::unique_ptr<ScreenLockMonitor> CreateScreenLockMonitor(QObject *parent = nullptr);
+
+} // namespace MeetingUI::Platform

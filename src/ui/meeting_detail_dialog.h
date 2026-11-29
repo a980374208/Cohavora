@@ -10,6 +10,7 @@ class QLabel;
 class QPushButton;
 
 namespace OpenMeeting {
+class AgentCoordinator;
 class ContactCatalogController;
 class MeetingCatalogController;
 class PresenceWatchController;
@@ -27,7 +28,8 @@ public:
 		OpenMeeting::SessionManager &session,
 		QWidget *parent = nullptr,
 		OpenMeeting::ContactCatalogController *contacts = nullptr,
-		OpenMeeting::PresenceWatchController *presence = nullptr);
+		OpenMeeting::PresenceWatchController *presence = nullptr,
+		OpenMeeting::AgentCoordinator *agentCoordinator = nullptr);
 	bool joinRequested() const { return _joinRequested; }
 	std::optional<OpenMeeting::MeetingCatalogDetail> detailForJoin() const;
 
@@ -38,6 +40,8 @@ private:
 	void editMeeting();
 	void cancelMeeting();
 	void copyMeetingId();
+	void openChatHistory();
+	void openTranscriptAndMinutes();
 	void requestJoin();
 	void setActionsEnabled(bool enabled);
 
@@ -46,6 +50,7 @@ private:
 	OpenMeeting::SessionManager &_session;
 	OpenMeeting::ContactCatalogController *_contacts = nullptr;
 	OpenMeeting::PresenceWatchController *_presence = nullptr;
+	OpenMeeting::AgentCoordinator *_agentCoordinator = nullptr;
 	quint64 _authGeneration = 0;
 	std::optional<OpenMeeting::MeetingCatalogDetail> _detail;
 	QLabel *_titleLabel = nullptr;
@@ -59,6 +64,8 @@ private:
 	QLabel *_stateLabel = nullptr;
 	QPushButton *_retryButton = nullptr;
 	QPushButton *_copyButton = nullptr;
+	QPushButton *_chatHistoryButton = nullptr;
+	QPushButton *_minutesButton = nullptr;
 	QPushButton *_joinButton = nullptr;
 	QPushButton *_editButton = nullptr;
 	QPushButton *_cancelMeetingButton = nullptr;

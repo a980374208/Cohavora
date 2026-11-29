@@ -497,7 +497,7 @@ void WhiteboardCanvas::openTextEditor(QPointF position) {
     gesture_ = command(wb::CommandKind::Add);
     auto &object = gesture_->object;
     object.id = newId();
-    object.author = document_.owner();
+    object.author = actor_;
     object.kind = wb::ObjectKind::Text;
     object.color = color_.rgb() & 0xffffff;
     object.fontSize = textSize_;

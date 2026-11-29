@@ -92,6 +92,8 @@ struct InboundMediaTransfer {
     bool completionQueued = false;
     QString senderIdentity;
     QString senderName;
+    bool isPrivate = false;
+    QString recipientIdentity;
     livekit::ParticipantKey senderKey;
     livekit::ParticipantTicket senderTicket;
     QString wireTransferId;

@@ -124,31 +124,6 @@ struct TrackSubscriptionPermission {
     bool allowed = true;
 };
 
-// Client-facing disconnect semantics. Keep this independent of the protobuf
-// enum so application/UI layers do not need to depend on the signaling schema.
-enum class RoomDisconnectReason {
-    Unknown,
-    UserLeave,
-    NetworkError,
-    ServerShutdown,
-    DuplicateIdentity,
-    ParticipantRemoved,
-    RoomDeleted,
-    RoomClosed,
-    StateMismatch,
-    JoinFailure,
-    Migration,
-    SignalClose,
-    UserUnavailable,
-    UserRejected,
-    SipTrunkFailure,
-    ConnectionTimeout,
-    MediaFailure,
-    AgentError,
-};
-
-const char* ToString(RoomDisconnectReason reason);
-
 enum class SimulateScenarioType {
     SignalReconnect,
     FullReconnect,
@@ -188,10 +163,17 @@ public:
     virtual void OnDisconnected(const std::string& reason) {}
     virtual void OnReconnecting() {}
     virtual void OnReconnected() {}
+    virtual void OnConnectionStateChanged(ConnectionState state) {
+        (void)state;
+    }
+    virtual void OnRoomEos() {}
 
     virtual void OnRoomMetadataChanged(const RoomInfo& room,
                                        const std::string& old_metadata,
                                        const std::string& new_metadata) {}
+    virtual void OnRoomSidChanged(const std::string& sid) {
+        (void)sid;
+    }
     virtual void OnRoomUpdated(const RoomInfo& room) {}
     virtual void OnRoomMoved(const RoomInfo& room, const std::string& token) {
         (void)room;
@@ -216,6 +198,9 @@ public:
 
     virtual void OnTrackPublished(std::shared_ptr<RemoteParticipant> participant, std::shared_ptr<TrackPublication> publication) {}
     virtual void OnTrackUnpublished(std::shared_ptr<RemoteParticipant> participant, std::shared_ptr<TrackPublication> publication) {}
+    virtual void OnLocalTrackPublished(std::shared_ptr<TrackPublication> publication) {
+        (void)publication;
+    }
     virtual void OnLocalTrackUnpublished(std::shared_ptr<TrackPublication> publication) {}
     virtual void OnLocalTrackSubscribed(std::shared_ptr<TrackPublication> publication) {
         (void)publication;
@@ -226,6 +211,17 @@ public:
     virtual void OnTrackStreamStateChanged(std::shared_ptr<Participant> participant,
                                            std::shared_ptr<TrackPublication> publication,
                                            TrackPublication::StreamState state) {}
+    virtual void OnTrackSubscriptionFailed(
+        const std::string& track_sid,
+        TrackPublication::SubscriptionError error,
+        std::shared_ptr<RemoteParticipant> participant,
+        std::shared_ptr<TrackPublication> publication) {
+        (void)track_sid;
+        (void)error;
+        (void)participant;
+        (void)publication;
+    }
+
     virtual void OnTrackSubscriptionPermissionChanged(
         const TrackSubscriptionPermission& permission,
         std::shared_ptr<Participant> participant,
@@ -267,6 +263,12 @@ public:
 
     virtual void OnMediaEncryptionStateChanged(const MediaEncryptionEvent& event) {}
     virtual void OnE2eeStateChanged(const std::string& participant_identity, const std::string& track_sid, EncryptionState state) {}
+    virtual void OnParticipantEncryptionStatusChanged(
+        std::shared_ptr<Participant> participant,
+        bool is_encrypted) {
+        (void)participant;
+        (void)is_encrypted;
+    }
 
     virtual void OnRoomStats(const RoomStatsReport& report) {}
 };
@@ -297,8 +299,8 @@ public:
 
     asio::awaitable<bool> Connect(std::string url, std::string token, SignalOptions opts);
     asio::awaitable<void> ConnectAsync(std::string url, std::string token, SignalOptions opts);
-    void Disconnect();
-    asio::awaitable<void> DisconnectAsync();
+    void Disconnect(RoomDisconnectReason reason = RoomDisconnectReason::UserLeave);
+    asio::awaitable<void> DisconnectAsync(RoomDisconnectReason reason = RoomDisconnectReason::UserLeave);
     // Permanent shutdown, called only by a shutdown worker while I/O is running.
     // Cancels native completion bridges and drains admitted callback/listener
     // invocations. The owner must then finalize telemetry, release its work
@@ -307,8 +309,10 @@ public:
     bool retired() const noexcept { return retired_.load(std::memory_order_acquire); }
 
     ConnectionState connection_state() const;
+    RoomDisconnectReason disconnect_reason() const;
     std::shared_ptr<LocalParticipant> local_participant() const;
     std::map<std::string, std::shared_ptr<RemoteParticipant>> remote_participants() const;
+    std::shared_ptr<RemoteParticipant> remote_participant(const std::string& identity) const;
     std::shared_ptr<const proto::JoinResponse> join_response() const;
     std::vector<std::string> enabled_publish_codecs() const;
     RoomInfo room_info() const;
@@ -321,6 +325,8 @@ public:
         local_participant_ = local;
         if (local_participant_) {
             EnsureMembershipLocked(local_participant_, true);
+            BindLocalStreamWriterHandlersLocked();
+            BindLocalRpcHandlerLocked();
             const auto gen = session_generation_.load(std::memory_order_acquire);
             if (gen != 0) {
                 BindLocalDataTrackHandlersLocked(gen);
@@ -378,6 +384,11 @@ public:
         std::optional<std::size_t> total_size = std::nullopt,
         const std::string& mime_type = "application/octet-stream",
         const std::vector<std::string>& destination_identities = {});
+
+    bool RegisterTextStreamHandler(const std::string& topic, TextStreamHandler handler);
+    void UnregisterTextStreamHandler(const std::string& topic);
+    bool RegisterByteStreamHandler(const std::string& topic, ByteStreamHandler handler);
+    void UnregisterByteStreamHandler(const std::string& topic);
 
     // === 新增：RPC 消息解包与发包管理 ===
     asio::awaitable<std::string> SendRpcRequest(const RpcPacket& packet);
@@ -554,6 +565,7 @@ private:
         std::vector<std::shared_ptr<RoomListener>> listeners;
     };
     void DeliverLifecycleListenerEvent(LifecycleListenerDelivery delivery);
+    void DeliverConnectionStateChanged(uint64_t generation, ConnectionState state);
     void DeliverRepublishedTrack(uint64_t generation, const std::string& previous_sid,
                                 std::shared_ptr<TrackPublication> publication);
     bool IsNativeGenerationCurrentLocked(uint64_t generation) const;
@@ -570,6 +582,13 @@ private:
         std::shared_ptr<const E2eeManager::MediaObservation> binding, EncryptionState state);
     bool AdmitListener(const ListenerDeliveryContext& context,
                        const std::shared_ptr<RoomListener>& listener) const;
+    bool AdmitStreamHandler(const ListenerDeliveryContext& context) const;
+    void BindLocalStreamWriterHandlersLocked();
+    void BindLocalRpcHandlerLocked();
+    StreamPacketPublisher MakeStreamPublisher(std::string& sender_id,
+        uint64_t expected_generation = 0, const LocalParticipant* expected_sender = nullptr);
+    void DispatchStreamHandler(const ListenerDeliveryContext& context, std::function<void()> callback,
+                               std::function<void(const char*)> reject);
     template <typename Callback>
     void DeliverListener(const ListenerDeliveryContext& context,
                          const std::shared_ptr<RoomListener>& listener,
@@ -586,6 +605,17 @@ private:
         // finish; replacement suppresses every subsequent admission.
         callback(*listener);
     }
+    template <typename Callback>
+    void NotifyCommittedPublication(const ListenerDeliveryContext& context,
+                                    const std::shared_ptr<RoomListener>& listener,
+                                    Callback&& callback) noexcept {
+        try {
+            DeliverListener(context, listener, std::forward<Callback>(callback));
+        } catch (...) {
+            // Application observers cannot roll back an already committed publication.
+        }
+    }
+    std::shared_ptr<RemoteParticipant> RemoteParticipantByIdentityLocked(const std::string& identity) const;
     void BeforeNativeEventCommit(uint64_t generation);
     std::shared_ptr<webrtc::PeerConnectionObserver> CreatePeerConnectionObserver(int pc_type, uint64_t generation);
     static void InitializePeerConnectionCapabilities(
@@ -619,7 +649,11 @@ private:
         uint64_t generation);
     void OnRemoteDataChannel(webrtc::scoped_refptr<webrtc::DataChannelInterface> channel, uint64_t generation);
     void OnLocalIceCandidate(const std::string& sdp, const std::string& mid, int index, int pc_type, uint64_t generation);
-    void OnIceConnected(uint64_t generation);
+    void OnIceConnected(uint64_t generation, int pc_type = -1);
+    void OnIceConnectionDisconnected(int pc_type, uint64_t generation);
+    void OnIceConnectionFailed(int pc_type, uint64_t generation);
+    void TriggerMediaReconnect(uint64_t generation, const char* reason);
+    void CancelIceDisconnectWatchLocked(int pc_type = -1);
     void OnPeerConnectionStateChanged(int pc_type, webrtc::PeerConnectionInterface::PeerConnectionState state, uint64_t generation);
     void OnRenegotiationNeeded(int pc_type, uint64_t generation);
     void OnDataChannelStateChanged(bool reliable,
@@ -652,7 +686,8 @@ private:
         std::shared_ptr<E2eeManager> encryption_owner = {},
         std::optional<SenderContext> sender = std::nullopt, uint64_t encryption_revision = 0);
     bool PublishData(const std::vector<uint8_t>& payload, bool reliable,
-                     const std::vector<std::string>& destinations, const std::string& topic, uint64_t generation);
+                     const std::vector<std::string>& destinations, const std::string& topic, uint64_t generation,
+                     const LocalParticipant* expected_sender = nullptr);
     enum class DataPacketSendResult {
         Accepted,
         SessionInvalid,
@@ -670,6 +705,10 @@ private:
     };
     bool PublishRpcPacket(const RpcPacket& packet, uint64_t generation,
                           const OutgoingStreamContext& context);
+    asio::awaitable<std::string> SendRpcRequest(
+        const RpcPacket& packet,
+        uint64_t expected_generation,
+        const LocalParticipant* expected_sender);
     DataPacketSendResult PublishDataPacket(const proto::DataPacket& packet,
                                           bool reliable,
                                           uint64_t expected_generation,
@@ -680,6 +719,14 @@ private:
     void NegotiatePublisher(uint64_t generation);
     asio::awaitable<std::shared_ptr<TrackPublication>> PublishLocalTrackAsync(
         std::shared_ptr<Track> track, const proto::SignalRequest& request, uint64_t generation);
+    asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> PublishLocalTracksBatchAsync(
+        std::vector<LocalParticipant::BatchTrackItem> items,
+        uint64_t expected_generation,
+        const LocalParticipant* expected_sender);
+    asio::awaitable<std::shared_ptr<TrackPublication>> UnpublishLocalTrackAsync(
+        std::string track_sid,
+        uint64_t expected_generation,
+        const LocalParticipant* expected_sender);
     struct PreflightedVideoPublishPlan {
         ResolvedVideoPublishPlan plan;
         std::function<void()> validate_current;
@@ -911,6 +958,7 @@ private:
         uint64_t event_generation = 0);
     proto::SyncState BuildSyncState(SubscriptionSyncSnapshot* snapshot = nullptr) const;
     static RoomDisconnectReason ToRoomDisconnectReason(proto::DisconnectReason reason);
+    static proto::DisconnectReason ToProtoDisconnectReason(RoomDisconnectReason reason);
     void BeginServerDisconnect(
         RoomDisconnectReason reason,
         std::string detail,
@@ -975,10 +1023,20 @@ private:
         std::vector<std::weak_ptr<DataTrackStream>> active_streams;
     };
 
+    struct PendingDataTrackPublish {
+        std::shared_ptr<AwaitableState<
+            DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>>
+            state;
+        std::optional<DataTrackSchemaId> schema;
+        std::optional<DataTrackFrameEncoding> frame_encoding;
+    };
+
     struct ReconnectLocalDataTrackRecord {
         uint16_t pub_handle = 0;
         std::string name;
         bool uses_e2ee = false;
+        std::optional<DataTrackSchemaId> schema;
+        std::optional<DataTrackFrameEncoding> frame_encoding;
         std::weak_ptr<LocalDataTrack> track;
     };
 
@@ -1172,14 +1230,31 @@ private:
     uint16_t next_data_track_pub_handle_ = 1;
     bool data_track_drain_scheduled_ = false;
     std::shared_ptr<DataTrackInstrumentation> data_track_instrumentation_;
-    std::unordered_map<uint16_t, std::shared_ptr<AwaitableState<
-        DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>>>
-        pending_data_track_publishes_;
+    std::unordered_map<uint16_t, PendingDataTrackPublish> pending_data_track_publishes_;
     std::unordered_map<uint16_t, std::shared_ptr<LocalDataTrackEntry>> local_data_tracks_;
     std::unordered_map<std::string, std::shared_ptr<RemoteDataTrackEntry>> remote_data_tracks_;
     std::unordered_map<uint16_t, std::string> data_track_sub_handles_;
     std::vector<ReconnectLocalDataTrackRecord> reconnect_data_track_records_;
     std::vector<ReconnectRemoteDataSubRecord> reconnect_data_sub_records_;
+    std::map<DataTrackSchemaId, std::string> local_data_track_schemas_;
+    std::map<std::pair<std::string, DataTrackSchemaId>, std::string> remote_data_track_schemas_;
+
+    bool ComputeParticipantEncryptedLocked(const std::shared_ptr<Participant>& participant) const;
+    bool RefreshParticipantEncryptionStatusLocked(
+        const std::shared_ptr<Participant>& participant,
+        bool* new_status = nullptr);
+    bool DefineDataTrackSchema(
+        const DataTrackSchemaId& id,
+        const std::string& definition,
+        uint64_t generation);
+    asio::awaitable<std::optional<std::string>> GetDataTrackSchemaAsync(
+        DataTrackSchemaId id,
+        std::string participant_identity,
+        uint64_t generation);
+    std::optional<std::string> GetDataTrackSchemaSync(
+        const DataTrackSchemaId& id,
+        const std::string& participant_identity,
+        uint64_t generation);
 
     void BindLocalDataTrackHandlersLocked(uint64_t generation);
     std::optional<uint16_t> AllocateDataTrackPubHandleLocked();
@@ -1290,6 +1365,9 @@ private:
     static constexpr int kMaxReconnectAttempts = 5;
     static constexpr std::chrono::milliseconds kBaseReconnectDelay{100};
     static constexpr std::chrono::milliseconds kMaxReconnectDelay{1000};
+    static constexpr std::chrono::milliseconds kIceDisconnectGracePeriod{5000};
+    uint64_t ice_disconnect_watch_seq_[2]{0, 0};
+    std::shared_ptr<asio::steady_timer> ice_disconnect_timers_[2];
     bool reconnect_active_ = false;
     bool full_reconnect_requested_ = false;
     // A server-issued LeaveRequest with DISCONNECT is authoritative. It must
@@ -1369,6 +1447,14 @@ private:
     };
     std::unordered_map<std::string, IncomingReader<TextStreamReader>> active_text_readers_;
     std::unordered_map<std::string, IncomingReader<ByteStreamReader>> active_byte_readers_;
+    std::unordered_map<std::string, TextStreamHandler> text_stream_handlers_;
+    std::unordered_map<std::string, ByteStreamHandler> byte_stream_handlers_;
+    struct StreamHandlerLimiter {
+        static constexpr size_t kMaxConcurrent = 64;
+        std::atomic<size_t> active{0};
+    };
+    std::shared_ptr<StreamHandlerLimiter> stream_handler_limiter_ =
+        std::make_shared<StreamHandlerLimiter>();
     struct ActiveTranscriptionSegmentEntry {
         std::string map_key;
         std::string speaker_key;

@@ -30,6 +30,8 @@ Participant::Participant(const Participant& other) {
     metadata_ = other.metadata_;
     kind_ = other.kind_;
     client_protocol_ = other.client_protocol_;
+    disconnect_reason_ = other.disconnect_reason_;
+    is_encrypted_ = other.is_encrypted_;
     speaking_ = other.speaking_;
     audio_level_ = other.audio_level_;
     connection_quality_ = other.connection_quality_;
@@ -48,6 +50,8 @@ Participant& Participant::operator=(const Participant& other) {
     std::string metadata;
     ParticipantKind kind = ParticipantKind::Standard;
     int32_t client_protocol = 0;
+    RoomDisconnectReason disconnect_reason = RoomDisconnectReason::Unknown;
+    bool is_encrypted = false;
     bool speaking = false;
     float audio_level = 0.0f;
     ConnectionQuality connection_quality = ConnectionQuality::Unknown;
@@ -63,6 +67,8 @@ Participant& Participant::operator=(const Participant& other) {
         metadata = other.metadata_;
         kind = other.kind_;
         client_protocol = other.client_protocol_;
+        disconnect_reason = other.disconnect_reason_;
+        is_encrypted = other.is_encrypted_;
         speaking = other.speaking_;
         audio_level = other.audio_level_;
         connection_quality = other.connection_quality_;
@@ -79,6 +85,8 @@ Participant& Participant::operator=(const Participant& other) {
         metadata_ = std::move(metadata);
         kind_ = kind;
         client_protocol_ = client_protocol;
+        disconnect_reason_ = disconnect_reason;
+        is_encrypted_ = is_encrypted;
         speaking_ = speaking;
         audio_level_ = audio_level;
         connection_quality_ = connection_quality;
@@ -100,6 +108,8 @@ bool Participant::is_speaking() const { std::lock_guard<std::mutex> lock(state_m
 float Participant::audio_level() const { std::lock_guard<std::mutex> lock(state_mutex_); return audio_level_; }
 ConnectionQuality Participant::connection_quality() const { std::lock_guard<std::mutex> lock(state_mutex_); return connection_quality_; }
 float Participant::connection_quality_score() const { std::lock_guard<std::mutex> lock(state_mutex_); return connection_quality_score_; }
+RoomDisconnectReason Participant::disconnect_reason() const { std::lock_guard<std::mutex> lock(state_mutex_); return disconnect_reason_; }
+bool Participant::is_encrypted() const { std::lock_guard<std::mutex> lock(state_mutex_); return is_encrypted_; }
 
 void Participant::set_name(const std::string& name) { std::lock_guard<std::mutex> lock(state_mutex_); name_ = name; }
 void Participant::set_metadata(const std::string& metadata) { std::lock_guard<std::mutex> lock(state_mutex_); metadata_ = metadata; }
@@ -112,6 +122,14 @@ void Participant::set_connection_quality(ConnectionQuality quality, float score)
     std::lock_guard<std::mutex> lock(state_mutex_);
     connection_quality_ = quality;
     connection_quality_score_ = score;
+}
+void Participant::set_disconnect_reason(RoomDisconnectReason reason) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    disconnect_reason_ = reason;
+}
+void Participant::set_is_encrypted(bool encrypted) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    is_encrypted_ = encrypted;
 }
 
 std::map<std::string, std::string> Participant::attributes() const { std::lock_guard<std::mutex> lock(state_mutex_); return attributes_; }
@@ -200,6 +218,8 @@ ParticipantStateSnapshot Participant::SnapshotState() const {
     snapshot.name = name_;
     snapshot.metadata = metadata_;
     snapshot.kind = kind_;
+    snapshot.disconnect_reason = disconnect_reason_;
+    snapshot.is_encrypted = is_encrypted_;
     snapshot.speaking = speaking_;
     snapshot.audio_level = audio_level_;
     snapshot.connection_quality = connection_quality_;
@@ -710,6 +730,40 @@ LocalParticipant::PublishDataTrack(const std::string& name) {
     return PublishDataTrack(options);
 }
 
+void LocalParticipant::UnpublishDataTrack(const std::shared_ptr<LocalDataTrack>& track) {
+    if (track) {
+        track->UnpublishDataTrack();
+    }
+}
+
+bool LocalParticipant::DefineSchema(const DataTrackSchemaId& id, const std::string& definition) {
+    DefineDataTrackSchemaHandler handler = define_data_track_schema_handler_;
+    if (!handler) {
+        return false;
+    }
+    return handler(id, definition);
+}
+
+asio::awaitable<std::optional<std::string>> LocalParticipant::GetSchemaAsync(
+    DataTrackSchemaId id,
+    std::string participant_identity) {
+    AsyncGetDataTrackSchemaHandler handler = async_get_data_track_schema_handler_;
+    if (!handler) {
+        co_return std::nullopt;
+    }
+    co_return co_await handler(std::move(id), std::move(participant_identity));
+}
+
+std::optional<std::string> LocalParticipant::GetSchema(
+    const DataTrackSchemaId& id,
+    const std::string& participant_identity) {
+    GetDataTrackSchemaSyncHandler handler = get_data_track_schema_sync_handler_;
+    if (!handler) {
+        return std::nullopt;
+    }
+    return handler(id, participant_identity);
+}
+
 void LocalParticipant::SendMetadataUpdateSignal(
     const std::string& metadata,
     const std::string& name,
@@ -884,6 +938,85 @@ asio::awaitable<std::string> LocalParticipant::performRpc(const std::string& des
     }
 
     co_return co_await send_rpc_handler_(packet);
+}
+
+std::shared_ptr<TextStreamWriter> LocalParticipant::StreamText(
+    const std::string& topic,
+    const std::map<std::string, std::string>& attributes,
+    const std::string& stream_id,
+    std::optional<std::size_t> total_size,
+    const std::string& reply_to_id,
+    const std::vector<std::string>& destination_identities) {
+    if (!create_text_stream_writer_handler_) {
+        throw OperationError(OperationKind::SendData,
+                             OperationErrorCode::SessionInvalid,
+                             "stream_writer",
+                             "local participant is not attached to a room");
+    }
+    auto writer = create_text_stream_writer_handler_(
+        topic, attributes, stream_id, total_size, reply_to_id, destination_identities);
+    if (!writer) {
+        throw OperationError(OperationKind::SendData,
+                             OperationErrorCode::SessionInvalid,
+                             "stream_writer",
+                             "local participant is not attached to a room");
+    }
+    return writer;
+}
+
+TextStreamInfo LocalParticipant::SendText(
+    const std::string& text,
+    const std::string& topic,
+    const std::map<std::string, std::string>& attributes,
+    const std::vector<std::string>& destination_identities) {
+    auto writer = StreamText(
+        topic, attributes, /*stream_id=*/"", text.size(), /*reply_to_id=*/"", destination_identities);
+    if (!text.empty()) {
+        writer->Write(text);
+    }
+    writer->Close();
+    return writer->info();
+}
+
+std::shared_ptr<ByteStreamWriter> LocalParticipant::StreamBytes(
+    const std::string& name,
+    const std::string& topic,
+    const std::map<std::string, std::string>& attributes,
+    const std::string& stream_id,
+    std::optional<std::size_t> total_size,
+    const std::string& mime_type,
+    const std::vector<std::string>& destination_identities) {
+    if (!create_byte_stream_writer_handler_) {
+        throw OperationError(OperationKind::SendData,
+                             OperationErrorCode::SessionInvalid,
+                             "stream_writer",
+                             "local participant is not attached to a room");
+    }
+    auto writer = create_byte_stream_writer_handler_(
+        name, topic, attributes, stream_id, total_size, mime_type, destination_identities);
+    if (!writer) {
+        throw OperationError(OperationKind::SendData,
+                             OperationErrorCode::SessionInvalid,
+                             "stream_writer",
+                             "local participant is not attached to a room");
+    }
+    return writer;
+}
+
+ByteStreamInfo LocalParticipant::SendBytes(
+    const std::vector<uint8_t>& data,
+    const std::string& name,
+    const std::string& topic,
+    const std::map<std::string, std::string>& attributes,
+    const std::string& mime_type,
+    const std::vector<std::string>& destination_identities) {
+    auto writer = StreamBytes(
+        name, topic, attributes, /*stream_id=*/"", data.size(), mime_type, destination_identities);
+    if (!data.empty()) {
+        writer->Write(data);
+    }
+    writer->Close();
+    return writer->info();
 }
 
 } // namespace livekit

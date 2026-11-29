@@ -321,7 +321,7 @@ AgentChatMessage deserializeMessage(const QJsonObject &obj) {
 			const auto co = val.toObject();
 			const int rawKind = co.value(QStringLiteral("kind")).toInt(0);
 			if (rawKind >= static_cast<int>(AgentContextChipKind::MeetingChat) &&
-				rawKind <= static_cast<int>(AgentContextChipKind::Schedule)) {
+				rawKind <= static_cast<int>(AgentContextChipKind::Transcript)) {
 				msg.contextChips.push_back({
 					static_cast<AgentContextChipKind>(rawKind),
 					co.value(QStringLiteral("label")).toString(),

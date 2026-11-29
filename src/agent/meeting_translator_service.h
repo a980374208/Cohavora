@@ -215,7 +215,7 @@ private:
 	quint64 _drainSeq = 0;
 	int _consecutiveFailures = 0;
 	bool _lastBusyEmitted = false;
-	bool _streamingMode = false;
+	std::atomic<bool> _streamingMode{false};
 
 	std::mutex _vadMutex;
 	std::unordered_map<std::string, std::unique_ptr<SpeakerVadSlot>> _speakerVads;

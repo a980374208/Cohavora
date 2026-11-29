@@ -90,6 +90,7 @@ inline void CopyParticipantState(const livekit::ParticipantStateSnapshot &state,
                                  ParticipantInfo *info) {
     if (!info) return;
     info->kind = state.kind;
+    info->isEncrypted = state.is_encrypted;
     info->isAgent = livekit::IsRoomAgentParticipant(state);
     const auto agentStateIt = state.attributes.find("lk.agent.state");
     info->agentState = agentStateIt != state.attributes.end()
@@ -141,12 +142,16 @@ public:
     void OnReconnecting() override;
 
     void OnReconnected() override;
+    void OnRoomEos() override;
 
     void OnRoomMetadataChanged(const livekit::RoomInfo &room,
                                const std::string &oldMetadata,
                                const std::string &newMetadata) override;
 
     void OnRoomUpdated(const livekit::RoomInfo &room) override;
+    void OnRoomSidChanged(const std::string &sid) override;
+    void OnRoomMoved(const livekit::RoomInfo &room, const std::string &token) override;
+    void OnTokenRefreshed(const std::string &token) override;
 
     void OnConnectionQualityChanged(std::shared_ptr<livekit::Participant> participant,
                                     livekit::ConnectionQuality quality,
@@ -162,6 +167,13 @@ public:
         const livekit::ParticipantPermission &newPermission,
         std::shared_ptr<livekit::Participant> participant) override;
 
+    void OnLocalTrackPublished(
+        std::shared_ptr<livekit::TrackPublication> publication) override;
+    void OnTrackSubscriptionFailed(
+        const std::string &trackSid,
+        livekit::TrackPublication::SubscriptionError error,
+        std::shared_ptr<livekit::RemoteParticipant> participant,
+        std::shared_ptr<livekit::TrackPublication> publication) override;
     void OnTrackSubscriptionPermissionChanged(
         const livekit::TrackSubscriptionPermission &permission,
         std::shared_ptr<livekit::Participant> participant,
@@ -199,6 +211,13 @@ public:
 
     void OnByteStreamOpened(std::shared_ptr<livekit::ByteStreamReader> reader,
                             std::shared_ptr<livekit::Participant> participant) override;
+
+    void OnParticipantEncryptionStatusChanged(
+        std::shared_ptr<livekit::Participant> participant,
+        bool isEncrypted) override;
+
+    void OnMediaEncryptionStateChanged(
+        const livekit::MediaEncryptionEvent &event) override;
 
 private:
     std::shared_ptr<QtCallbackGate<MeetingCoordinator>> _uiGate;

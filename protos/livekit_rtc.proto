@@ -63,6 +63,7 @@ message SignalRequest {
     UnpublishDataTrackRequest unpublish_data_track_request = 20;
     // Update subscription state for one or more data tracks
     UpdateDataSubscription update_data_subscription = 21;
+    StoreDataBlobRequest store_data_blob_request = 22;
   }
 }
 
@@ -176,6 +177,11 @@ message AddTrackRequest {
   repeated PacketTrailerFeature packet_trailer_features = 18;
 }
 
+message StoreDataBlobRequest {
+  uint32 request_id = 1;
+  DataBlob blob = 2;
+}
+
 message PublishDataTrackRequest {
   // Client-assigned, 16-bit identifier that will be attached to packets sent by the publisher.
   // This must be non-zero and unique for each data track published by the publisher.
@@ -187,6 +193,8 @@ message PublishDataTrackRequest {
 
   // Method used for end-to-end encryption (E2EE) on frame payloads.
   Encryption.Type encryption = 3;
+  optional DataTrackFrameEncoding frame_encoding = 4;
+  optional DataTrackSchemaId schema = 5;
 }
 
 message PublishDataTrackResponse {

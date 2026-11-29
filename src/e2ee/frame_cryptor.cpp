@@ -794,4 +794,66 @@ std::shared_ptr<FrameCryptor> E2eeManager::GetCryptor(const std::string& partici
     return cryptor;
 }
 
+void E2eeManager::SetSharedKey(const std::vector<uint8_t>& key, int key_index) {
+    std::lock_guard lock(mutex_);
+    if (!options_.key_provider) {
+        throw std::logic_error("key provider is unavailable");
+    }
+    options_.key_provider->SetSharedKey(key, key_index);
+    ++data_packet_policy_revision_;
+}
+
+std::vector<uint8_t> E2eeManager::ExportSharedKey(int key_index) const {
+    std::lock_guard lock(mutex_);
+    return options_.key_provider ? options_.key_provider->GetSharedKey(key_index) : std::vector<uint8_t>{};
+}
+
+std::vector<uint8_t> E2eeManager::RatchetSharedKey(int key_index) {
+    std::lock_guard lock(mutex_);
+    if (!options_.key_provider) return {};
+    auto derived = options_.key_provider->RatchetSharedKey(key_index);
+    if (!derived.empty()) {
+        ++data_packet_policy_revision_;
+    }
+    return derived;
+}
+
+bool E2eeManager::SetKey(const std::string& participant_identity, const std::vector<uint8_t>& key, int key_index) {
+    std::lock_guard lock(mutex_);
+    if (!options_.key_provider) return false;
+    if (!options_.key_provider->SetKey(participant_identity, key_index, key)) return false;
+    ++data_packet_policy_revision_;
+    return true;
+}
+
+std::vector<uint8_t> E2eeManager::ExportKey(const std::string& participant_identity, int key_index) const {
+    std::lock_guard lock(mutex_);
+    return options_.key_provider
+        ? options_.key_provider->GetKey(participant_identity, key_index)
+        : std::vector<uint8_t>{};
+}
+
+std::vector<uint8_t> E2eeManager::RatchetKey(const std::string& participant_identity, int key_index) {
+    std::lock_guard lock(mutex_);
+    if (!options_.key_provider) return {};
+    auto derived = options_.key_provider->RatchetKey(participant_identity, key_index);
+    if (!derived.empty()) {
+        ++data_packet_policy_revision_;
+    }
+    return derived;
+}
+
+std::vector<std::shared_ptr<FrameCryptor>> E2eeManager::frame_cryptors() const {
+    std::lock_guard lock(mutex_);
+    std::vector<std::shared_ptr<FrameCryptor>> result;
+    result.reserve(cryptors_.size());
+    for (const auto& [key, cryptor] : cryptors_) {
+        (void)key;
+        if (cryptor) {
+            result.push_back(cryptor);
+        }
+    }
+    return result;
+}
+
 } // namespace livekit

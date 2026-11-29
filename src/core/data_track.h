@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data_track_schema.h"
+
 #include <asio.hpp>
 #include <atomic>
 #include <condition_variable>
@@ -21,6 +23,8 @@ struct DataTrackInfo {
     std::string sid;
     std::string name;
     bool uses_e2ee = false;
+    std::optional<DataTrackSchemaId> schema;
+    std::optional<DataTrackFrameEncoding> frame_encoding;
 
     bool operator==(const DataTrackInfo& other) const = default;
 };
@@ -44,6 +48,8 @@ struct DataTrackFrame {
 
 struct DataTrackPublishOptions {
     std::string name;
+    std::optional<DataTrackSchemaId> schema;
+    std::optional<DataTrackFrameEncoding> frame_encoding;
 };
 
 struct DataTrackPipelineOptions {

@@ -2753,6 +2753,19 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
 
         auto publication = std::make_shared<TrackPublication>(
             track, response.track().sid(), response.track().name());
+        const auto wire_encryption =
+            response.track().encryption() != proto::Encryption::NONE
+                ? response.track().encryption()
+                : effective_request.add_track().encryption();
+        publication->set_encryption(
+            wire_encryption == proto::Encryption::GCM
+                ? TrackEncryption::Gcm
+                : wire_encryption == proto::Encryption::CUSTOM
+                    ? TrackEncryption::Custom
+                    : TrackEncryption::None);
+        std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+        bool encryption_changed = false;
+        bool participant_encrypted = false;
         {
             std::lock_guard lock(room_mutex_);
             if (!IsNativeGenerationCurrentLocked(generation) || !local || local != local_participant_) {
@@ -2766,6 +2779,10 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             published_sender_track_ids_[track.get()] = sender_bundle.track_ids;
             media_publication_policies_[track.get()] = publish_e2ee
                 ? publish_e2ee->AcquireMediaPublishPolicy() : nullptr;
+            encryption_changed = RefreshParticipantEncryptionStatusLocked(local, &participant_encrypted);
+            if (!reconnect_republish || encryption_changed) {
+                listeners_snapshot = listeners_;
+            }
         }
         if (const auto rtc_track_for_stats = track->rtc_track();
             rtc_track_for_stats && !rtc_track_for_stats->id().empty()) {
@@ -2826,6 +2843,20 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
         publish_event.duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - publish_accepted_at).count();
         EmitDiagnostic(publish_event);
+        if (encryption_changed) {
+            for (const auto& listener : listeners_snapshot) {
+                NotifyCommittedPublication({generation}, listener, [&](RoomListener& target) {
+                    target.OnParticipantEncryptionStatusChanged(local, participant_encrypted);
+                });
+            }
+        }
+        if (!reconnect_republish) {
+            for (const auto& listener : listeners_snapshot) {
+                NotifyCommittedPublication({generation}, listener, [&](RoomListener& target) {
+                    target.OnLocalTrackPublished(publication);
+                });
+            }
+        }
         co_return publication;
     } catch (...) {
         const auto operation_outcome = TelemetryOutcome(std::current_exception());
@@ -2865,12 +2896,18 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
 
 asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLocalTracksBatchAsync(
     std::vector<LocalParticipant::BatchTrackItem> items) {
+    co_return co_await PublishLocalTracksBatchAsync(std::move(items), 0, nullptr);
+}
+
+asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLocalTracksBatchAsync(
+    std::vector<LocalParticipant::BatchTrackItem> items,
+    uint64_t expected_generation,
+    const LocalParticipant* expected_sender) {
     auto operation_admission = AdmitOperation(OperationKind::PublishTrack, "PublishLocalTracksBatchAsync");
     auto media_policy = AcquireMediaPublishPolicy();
     if (items.empty()) {
         co_return std::vector<std::shared_ptr<TrackPublication>>{};
     }
-    const auto generation = session_generation_.load(std::memory_order_acquire);
 
     std::vector<proto::SignalRequest> effective_requests;
     effective_requests.reserve(items.size());
@@ -2885,8 +2922,20 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
     std::vector<std::string> enabled_codecs;
     std::shared_ptr<LocalParticipant> planning_local;
     std::shared_ptr<E2eeManager> planning_e2ee;
+    uint64_t generation = 0;
     {
         std::lock_guard lock(room_mutex_);
+        if (expected_sender != nullptr &&
+            (expected_sender != local_participant_.get() ||
+             !IsNativeGenerationCurrentLocked(expected_generation))) {
+            throw OperationError(OperationKind::PublishTrack,
+                                 OperationErrorCode::SessionInvalid,
+                                 "publish_validate",
+                                 "local participant session expired");
+        }
+        generation = expected_generation != 0
+            ? expected_generation
+            : session_generation_.load(std::memory_order_acquire);
         enabled_codecs = enabled_publish_codecs_;
         planning_local = local_participant_;
         planning_e2ee = e2ee_manager_;
@@ -2997,6 +3046,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
     std::vector<std::shared_ptr<telemetry::LocalAudioActivityProbe>>
         local_audio_probes(items.size());
     std::vector<std::uint64_t> local_publication_epochs(items.size(), 0);
+    std::vector<bool> reconnect_republishes(items.size(), false);
     const auto publish_accepted_at = std::chrono::steady_clock::now();
 
     {
@@ -3007,6 +3057,10 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                                  OperationErrorCode::InvalidState,
                                  "publish_validate",
                                  "room is not connected");
+        }
+        for (size_t i = 0; i < items.size(); ++i) {
+            reconnect_republishes[i] =
+                reconnect_republish_tracks_.erase(items[i].track.get()) != 0;
         }
         for (const auto& eff_req : effective_requests) {
             const std::string cid = eff_req.add_track().cid();
@@ -3141,9 +3195,13 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
 
         std::vector<std::shared_ptr<TrackPublication>> publications;
         publications.reserve(items.size());
+        std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+        bool encryption_changed = false;
+        bool participant_encrypted = false;
         {
             std::lock_guard lock(room_mutex_);
-            if (!local || local != local_participant_) {
+            if (!IsNativeGenerationCurrentLocked(generation) || !local || local != local_participant_ ||
+                (expected_sender != nullptr && expected_sender != local_participant_.get())) {
                 throw OperationError(OperationKind::PublishTrack,
                                      OperationErrorCode::Cancelled,
                                      "publish_commit",
@@ -3153,6 +3211,16 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                 items[i].track->set_sid(responses[i].track().sid());
                 auto pub = std::make_shared<TrackPublication>(
                     items[i].track, responses[i].track().sid(), responses[i].track().name());
+                const auto wire_encryption =
+                    responses[i].track().encryption() != proto::Encryption::NONE
+                        ? responses[i].track().encryption()
+                        : effective_requests[i].add_track().encryption();
+                pub->set_encryption(
+                    wire_encryption == proto::Encryption::GCM
+                        ? TrackEncryption::Gcm
+                        : wire_encryption == proto::Encryption::CUSTOM
+                            ? TrackEncryption::Custom
+                            : TrackEncryption::None);
                 local->add_publication(pub);
                 published_sender_track_ids_[items[i].track.get()] =
                     sender_bundles[i].track_ids;
@@ -3160,6 +3228,8 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                     ? planning_e2ee->AcquireMediaPublishPolicy() : nullptr;
                 publications.push_back(pub);
             }
+            encryption_changed = RefreshParticipantEncryptionStatusLocked(local, &participant_encrypted);
+            listeners_snapshot = listeners_;
         }
         for (size_t i = 0; i < items.size(); ++i) {
             if (const auto rtc_track_for_stats = items[i].track->rtc_track();
@@ -3233,6 +3303,21 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
         batch_event.duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - publish_accepted_at).count();
         EmitDiagnostic(batch_event);
+        if (encryption_changed) {
+            for (const auto& listener : listeners_snapshot) {
+                NotifyCommittedPublication({generation}, listener, [&](RoomListener& target) {
+                    target.OnParticipantEncryptionStatusChanged(local, participant_encrypted);
+                });
+            }
+        }
+        for (size_t i = 0; i < publications.size(); ++i) {
+            if (reconnect_republishes[i]) continue;
+            for (const auto& listener : listeners_snapshot) {
+                NotifyCommittedPublication({generation}, listener, [&](RoomListener& target) {
+                    target.OnLocalTrackPublished(publications[i]);
+                });
+            }
+        }
         co_return publications;
     } catch (...) {
         const auto operation_outcome = TelemetryOutcome(std::current_exception());
@@ -3567,16 +3652,33 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
 }
 
 void Room::BindLocalUnpublishHandler() {
-    auto self = shared_from_this();
+    auto weak_self = weak_from_this();
+    const auto generation = session_generation_.load(std::memory_order_acquire);
+    const auto* expected_sender = local_participant_.get();
     local_participant_->SetAsyncUnpublishTrackHandler(
-        [self](std::string track_sid)
+        [weak_self, generation, expected_sender](std::string track_sid)
             -> asio::awaitable<std::shared_ptr<TrackPublication>> {
-            co_return co_await self->UnpublishLocalTrackAsync(std::move(track_sid));
+            auto self = weak_self.lock();
+            if (!self) {
+                throw OperationError(OperationKind::UnpublishTrack,
+                                     OperationErrorCode::Cancelled,
+                                     "unpublish_validate",
+                                     "room has been destroyed");
+            }
+            co_return co_await self->UnpublishLocalTrackAsync(
+                std::move(track_sid), generation, expected_sender);
         });
 }
 
 asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsync(
     std::string track_sid) {
+    co_return co_await UnpublishLocalTrackAsync(std::move(track_sid), 0, nullptr);
+}
+
+asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsync(
+    std::string track_sid,
+    uint64_t expected_generation,
+    const LocalParticipant* expected_sender) {
     auto operation_admission = AdmitOperation(OperationKind::UnpublishTrack, "UnpublishLocalTrackAsync");
     if (track_sid.empty()) {
         throw OperationError(OperationKind::UnpublishTrack,
@@ -3585,7 +3687,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
                              "track SID is empty");
     }
 
-    const auto generation = session_generation_.load(std::memory_order_acquire);
+    uint64_t generation = 0;
     std::shared_ptr<LocalParticipant> local;
     std::shared_ptr<TrackPublication> publication;
     std::shared_ptr<Track> track;
@@ -3595,6 +3697,17 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
     bool sender_removed = false;
     {
         std::lock_guard lock(room_mutex_);
+        if (expected_sender != nullptr &&
+            (expected_sender != local_participant_.get() ||
+             !IsNativeGenerationCurrentLocked(expected_generation))) {
+            throw OperationError(OperationKind::UnpublishTrack,
+                                 OperationErrorCode::SessionInvalid,
+                                 "unpublish_validate",
+                                 "local participant session expired");
+        }
+        generation = expected_generation != 0
+            ? expected_generation
+            : session_generation_.load(std::memory_order_acquire);
         if (connection_state_ != ConnectionState::Connected ||
             generation != session_generation_.load(std::memory_order_acquire)) {
             throw OperationError(OperationKind::UnpublishTrack,
@@ -3675,12 +3788,15 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
         }
 
         std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+        bool encryption_changed = false;
+        bool local_encrypted = false;
         {
             std::lock_guard lock(room_mutex_);
             const auto it = pending_local_unpublishes_.find(track_sid);
             if (generation != session_generation_.load(std::memory_order_acquire) ||
                 connection_state_ != ConnectionState::Connected ||
                 !local || local != local_participant_ ||
+                (expected_sender != nullptr && expected_sender != local_participant_.get()) ||
                 it == pending_local_unpublishes_.end() ||
                 it->second.publication != publication) {
                 throw OperationError(OperationKind::UnpublishTrack,
@@ -3698,13 +3814,21 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
                                }),
                 published_track_records_.end());
             pending_local_unpublishes_.erase(it);
+            encryption_changed = RefreshParticipantEncryptionStatusLocked(local, &local_encrypted);
             listeners_snapshot = listeners_;
         }
 
         for (const auto& listener : listeners_snapshot) {
-            DeliverListener({generation}, listener, [&](RoomListener& target) {
+            NotifyCommittedPublication({generation}, listener, [&](RoomListener& target) {
                 target.OnLocalTrackUnpublished(publication);
             });
+        }
+        if (encryption_changed) {
+            for (const auto& listener : listeners_snapshot) {
+                NotifyCommittedPublication({generation}, listener, [&](RoomListener& target) {
+                    target.OnParticipantEncryptionStatusChanged(local, local_encrypted);
+                });
+            }
         }
         publication->set_track(nullptr);
         if (telemetry_owner && !local_publish_telemetry_key.empty()) {

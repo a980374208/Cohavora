@@ -312,6 +312,7 @@ set(LIVEKIT_SOURCES
     src/media/camera_source_manager.cpp
     src/media/audio_vad.cpp
     src/media/audio_apm.cpp
+    src/media/uplink_noise_suppressor.cpp
     src/e2ee/key_provider.cpp
     src/e2ee/frame_cryptor.cpp
     src/telemetry/crash_handler.cpp
@@ -388,6 +389,7 @@ endif()
 # 头文件列表
 set(LIVEKIT_HEADERS
     src/media/audio_apm.h
+    src/media/uplink_noise_suppressor.h
     src/signal/credential_url.h
     src/signal/websocket_client.h
     src/signal/region_provider.h

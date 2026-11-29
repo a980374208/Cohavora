@@ -60,6 +60,12 @@ add_library(cohavora_meeting_runtime STATIC
     ${PROJECT_SOURCE_DIR}/src/core/meeting_catalog_controller.h
     ${PROJECT_SOURCE_DIR}/src/core/meeting_catalog_controller.cpp
     ${PROJECT_SOURCE_DIR}/src/core/detail/meeting_coordinator_internal.h
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_chat_types.h
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_chat_store.h
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_chat_store.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_transcript_types.h
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_transcript_store.h
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_transcript_store.cpp
     ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator.h
     ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator.cpp
     ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_events.cpp
@@ -137,6 +143,8 @@ add_library(cohavora_agent STATIC
     ${PROJECT_SOURCE_DIR}/src/agent/streaming_asr_adapters.cpp
     ${PROJECT_SOURCE_DIR}/src/agent/meeting_translator_service.h
     ${PROJECT_SOURCE_DIR}/src/agent/meeting_translator_service.cpp
+    ${PROJECT_SOURCE_DIR}/src/agent/meeting_minutes_service.h
+    ${PROJECT_SOURCE_DIR}/src/agent/meeting_minutes_service.cpp
     ${PROJECT_SOURCE_DIR}/src/agent/room_agent_publisher.h
     ${PROJECT_SOURCE_DIR}/src/agent/room_agent_publisher.cpp
     ${PROJECT_SOURCE_DIR}/src/agent/agent_ui_grounding.h

@@ -358,4 +358,12 @@ private:
     ByteStreamInfo info_;
 };
 
+/// Callback invoked when a registered topic receives a new incoming text stream.
+using TextStreamHandler = std::function<void(
+    std::shared_ptr<TextStreamReader>, const std::string& participant_identity)>;
+
+/// Callback invoked when a registered topic receives a new incoming byte stream.
+using ByteStreamHandler = std::function<void(
+    std::shared_ptr<ByteStreamReader>, const std::string& participant_identity)>;
+
 } // namespace livekit

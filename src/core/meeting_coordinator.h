@@ -31,6 +31,7 @@
 #include "src/core/meeting_session_owner.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/core/meeting_startup_transaction.h"
+#include "src/core/meeting_transcript_types.h"
 #include "src/core/screen_share_session.h"
 #include "src/core/whiteboard/whiteboard_document.h"
 #include "src/rtc/video_frame.h"
@@ -100,24 +101,6 @@ struct MeetingRoomInfo {
     bool activeRecording = false;
 };
 
-struct MeetingTranscriptItem {
-    QString segmentId;
-    QString senderIdentity;
-    QString speakerIdentity;
-    QString speakerName;
-    QString trackSid;
-    QString text;
-    QString sourceText;
-    QString sourceLanguage;
-    QString language;
-    qint64 timestampMs = 0;
-    bool isFinal = false;
-    bool isLocalSpeaker = false;
-    bool isAgentGenerated = false;
-    bool isTranslated = false;
-    bool isLocalTranslator = false;
-};
-
 // 参会人实时属性实体
 struct ParticipantInfo {
     QString identity;
@@ -125,6 +108,7 @@ struct ParticipantInfo {
     bool isLocal = false;
     bool isHost = false;
     livekit::ParticipantKind kind = livekit::ParticipantKind::Standard;
+    bool isEncrypted = false;
     bool isAgent = false;
     QString agentState;
     bool isAudioMuted = false;
@@ -295,14 +279,26 @@ public:
 
     // 消息时序单调序列发生器
     int64_t nextSequenceNumber();
+    QString chatAccountScopeKey() const;
 
     // 房间内信令通道发送 (DataChannel)
     void sendNotifyData(const openmeeting::meeting::NotifyMeetingData &data, bool reliable = true);
-    void sendChatMessage(const QString &content, const QString &messageId = QString(), int64_t seq = 0);
-    void sendChatMediaMessage(const QString &messageId, const QString &mediaType, const QString &fileName, const QByteArray &data, int64_t seq = 0);
+    void sendChatMessage(
+        const QString &content,
+        const QString &messageId = QString(),
+        int64_t seq = 0,
+        const QString &recipientIdentity = QString());
+    void sendChatMediaMessage(
+        const QString &messageId,
+        const QString &mediaType,
+        const QString &fileName,
+        const QByteArray &data,
+        int64_t seq = 0,
+        const QString &recipientIdentity = QString());
     void sendChatMediaMessage(const QString &mediaType, const QString &fileName, const QByteArray &data) {
-        sendChatMediaMessage(QString(), mediaType, fileName, data, 0);
+        sendChatMediaMessage(QString(), mediaType, fileName, data, 0, QString());
     }
+    void recallChatMessage(const QString &messageId, const QString &recipientIdentity = QString());
     void requestParticipantMute(const QString &targetUserId, bool isVideo, bool mute);
     void requestParticipantCamera(const QString &targetUserId, bool enable);
     void requestParticipantMicrophone(const QString &targetUserId, bool enable);
@@ -375,6 +371,8 @@ signals:
     void stateChanged(MeetingState newState, const QString &detail);
     void encryptionKeyRecoveryFinished(bool installed);
     void encryptionMediaStatusChanged(const livekit::MediaEncryptionStatus& status);
+    void participantEncryptionStatusChanged(const QString &identity, bool isEncrypted);
+    void e2eeStateChanged(const QString &participantIdentity, const QString &trackSid, livekit::EncryptionState state);
     void errorOccurred(const QString &title, const QString &message);
     void meetingJoinedSuccessfully(const QString &meetingId);
     // Terminal Room disconnect has revoked the session. Presentation may close
@@ -388,10 +386,14 @@ signals:
     // 房间元数据与设置
     void meetingDetailUpdated(const MeetingDetail &detail);
     void roomInfoUpdated(const MeetingRoomInfo &info);
+    void roomMoved(const MeetingRoomInfo &info);
+    void roomSidChanged(const QString &roomSid);
+    void roomTokenRefreshed();
 
     // 参会人与媒体轨道事件
     void participantJoined(const QString &identity, const QString &name);
     void participantLeft(const QString &identity);
+    void participantDisconnected(const QString &identity, livekit::RoomDisconnectReason reason);
     void participantsUpdated(const std::vector<ParticipantInfo> &participants);
     // 控制面事件：渲染 Session 自行持有 Track subscription，Coordinator
     // 不保存或转换逐帧视频数据。
@@ -407,10 +409,15 @@ signals:
                                             const QString &participantSid,
                                             const QString &trackSid,
                                             bool allowed);
+    void trackSubscriptionFailed(const QString &participantIdentity,
+                                 const QString &participantSid,
+                                 const QString &trackSid,
+                                 livekit::TrackPublication::SubscriptionError error);
     void activeSpeakersChanged(const std::vector<livekit::ActiveSpeakerInfo> &speakers);
     void videoDemandPlanAccepted(livekit::VideoDemandPlan plan);
 
     // 本地媒体状态变动（供 UI 底栏与视频画框联动）
+    void localTrackPublished(const QString &trackSid, const QString &trackName, bool isVideo);
     void localAudioMuteChanged(bool muted);
     void localVideoEnableChanged(bool enabled);
     void screenShareSourcesReady(const std::vector<livekit::DesktopSource> &sources);
@@ -425,6 +432,10 @@ signals:
     void remoteMuteRequested(bool isVideo, bool mute, const QString &operatorId);
     void hostRoleChanged(const QString &newHostUserId, const QString &operatorName);
     void chatMessageReceived(const QString &senderIdentity, const QString &senderName, const QString &message, int64_t seq = 0);
+    void chatTextEnvelopeReceived(const QString &messageId, const QString &senderIdentity, const QString &senderName,
+                                  const QString &message, int64_t seq, bool isPrivate, const QString &recipientIdentity);
+    void chatMessageRecalled(const QString &messageId, const QString &senderIdentity, const QString &senderName,
+                             bool isPrivate, const QString &recipientIdentity);
     void chatMediaMessageReceived(const QString &senderIdentity, const QString &senderName,
                                   const QString &mediaType, const QString &fileName, const QByteArray &data);
     void chatMessageSendProgress(const QString &messageId, int progress);
@@ -433,7 +444,8 @@ signals:
 
     // 接收端多媒体实时分片传输事件
     void chatMediaReceivingStarted(const QString &transferId, const QString &senderIdentity, const QString &senderName,
-                                   const QString &mediaType, const QString &fileName, qint64 totalSize, int64_t seq = 0);
+                                   const QString &mediaType, const QString &fileName, qint64 totalSize, int64_t seq = 0,
+                                   bool isPrivate = false, const QString &recipientIdentity = QString());
     void chatMediaReceivingProgress(const QString &transferId, int progress);
     void chatMediaReceivingCompleted(const QString &transferId, const QString &senderIdentity, const QString &senderName,
                                      const QString &mediaType, const QString &fileName, const QByteArray &data);
@@ -689,6 +701,7 @@ private:
         int totalChunks = 0;
         QString base64Payload;
         int chunkSize = 24 * 1024;
+        std::string recipientIdentity;
         std::set<QString> recipients;
         qint64 expiresAt = 0;
     };
@@ -780,9 +793,10 @@ private:
 } // namespace OpenMeeting
 
 Q_DECLARE_METATYPE(livekit::RoomDisconnectReason)
+Q_DECLARE_METATYPE(livekit::EncryptionState)
+Q_DECLARE_METATYPE(livekit::TrackPublication::SubscriptionError)
 Q_DECLARE_METATYPE(OpenMeeting::ScreenShareAudioOutputsSnapshot)
 Q_DECLARE_METATYPE(OpenMeeting::MeetingRoomInfo)
-Q_DECLARE_METATYPE(OpenMeeting::MeetingTranscriptItem)
 Q_DECLARE_METATYPE(livekit::ParticipantPermission)
 Q_DECLARE_METATYPE(livekit::remote_control::Projection)
 Q_DECLARE_METATYPE(std::shared_ptr<livekit::RemoteDataTrack>)

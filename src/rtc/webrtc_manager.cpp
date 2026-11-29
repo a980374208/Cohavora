@@ -17,6 +17,9 @@
 #include "media/audio_apm.h"
 #include "rtc_base/ssl_adapter.h"
 #include "api/create_peerconnection_factory.h"
+#if !defined(_WIN32)
+#include "api/audio/builtin_audio_processing_builder.h"
+#endif
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
 #include "api/video_codecs/video_encoder_factory.h"
@@ -2189,6 +2192,22 @@ bool WebRTCManager::Initialize() {
         }
     });
 
+#if !defined(_WIN32)
+    webrtc::scoped_refptr<webrtc::AudioProcessing> initial_engine_apm;
+    {
+        std::lock_guard<std::mutex> apm_lock(engine_apm_mutex_);
+        engine_uplink_suppressor_ = std::make_shared<UplinkNoiseSuppressor>();
+        auto post_processor = CreateWebRtcUplinkPostProcessor(
+            engine_uplink_suppressor_,
+            [this]() { ScheduleNativeUplinkApmFallbackReapply(); });
+        webrtc::BuiltinAudioProcessingBuilder apm_builder;
+        apm_builder.SetCapturePostProcessing(std::move(post_processor));
+        engine_apm_ = apm_builder.Build(webrtc::CreateEnvironment());
+        ApplyNativeUplinkApmConfigLocked();
+        initial_engine_apm = engine_apm_;
+    }
+#endif
+
     factory_ = webrtc::CreatePeerConnectionFactory(
         network_thread_.get(),
         worker_thread_.get(),
@@ -2199,7 +2218,11 @@ bool WebRTCManager::Initialize() {
         std::move(video_encoder_factory),
         std::move(video_decoder_factory),
         webrtc::scoped_refptr<webrtc::AudioMixer>(), 
-        webrtc::scoped_refptr<webrtc::AudioProcessing>()  
+#if !defined(_WIN32)
+        initial_engine_apm
+#else
+        webrtc::scoped_refptr<webrtc::AudioProcessing>()
+#endif
     );
 
     if (!factory_) {
@@ -2957,6 +2980,13 @@ void WebRTCManager::DeinitializeLocked() {
     }
 
     factory_ = nullptr;
+#if !defined(_WIN32)
+    {
+        std::lock_guard<std::mutex> apm_lock(engine_apm_mutex_);
+        engine_apm_ = nullptr;
+        engine_uplink_suppressor_.reset();
+    }
+#endif
 
     if (adm_) {
         if (worker_thread_) {
@@ -3347,6 +3377,94 @@ void WebRTCManager::ResetApmProcessor() {
     if (apm) {
         apm->Reset();
     }
+#if !defined(_WIN32)
+    std::lock_guard<std::mutex> apm_lock(engine_apm_mutex_);
+    if (engine_uplink_suppressor_) {
+        engine_uplink_suppressor_->Reset();
+    }
+    ApplyNativeUplinkApmConfigLocked();
+#endif
 }
+
+void WebRTCManager::ConfigureNativeUplinkAudioProcessing(const ApmConfig& config) {
+#if defined(_WIN32)
+    if (auto apm = apm_processor()) {
+        apm->ApplyConfig(config);
+    }
+#else
+    std::lock_guard<std::mutex> apm_lock(engine_apm_mutex_);
+    engine_apm_config_ = config;
+    if (engine_uplink_suppressor_) {
+        UplinkNoiseSuppressionConfig ns_cfg;
+        ns_cfg.mode = config.enable_ans ? config.ns_mode : NoiseSuppressionMode::Off;
+        ns_cfg.plugin_module_id = config.ai_filter_module_id;
+        ns_cfg.plugin_library_path = config.ai_filter_library_path;
+        ns_cfg.plugin_options_json = config.ai_filter_options_json.empty()
+            ? std::string("{}")
+            : config.ai_filter_options_json;
+        engine_uplink_suppressor_->Configure(ns_cfg);
+    }
+    ApplyNativeUplinkApmConfigLocked();
+#endif
+}
+
+UplinkNoiseSuppressionStatus WebRTCManager::GetNativeUplinkNoiseSuppressionStatus() const {
+#if defined(_WIN32)
+    if (auto apm = apm_processor()) {
+        return apm->GetNoiseSuppressionStatus();
+    }
+    return ProbeAiNoiseFilterAvailability();
+#else
+    std::lock_guard<std::mutex> apm_lock(engine_apm_mutex_);
+    if (engine_uplink_suppressor_) {
+        return engine_uplink_suppressor_->status();
+    }
+    return ProbeAiNoiseFilterAvailability(
+        engine_apm_config_.ai_filter_module_id,
+        engine_apm_config_.ai_filter_library_path);
+#endif
+}
+
+#if !defined(_WIN32)
+void WebRTCManager::ApplyNativeUplinkApmConfigLocked() {
+    if (!engine_apm_) {
+        return;
+    }
+    const bool use_ai_plugin = engine_apm_config_.enable_ans &&
+        engine_apm_config_.ns_mode == NoiseSuppressionMode::AiEnhanced &&
+        engine_uplink_suppressor_ &&
+        engine_uplink_suppressor_->status().active_backend == ActiveNoiseSuppressionBackend::AiFilterPlugin;
+
+    webrtc::AudioProcessing::Config apm_cfg = engine_apm_->GetConfig();
+    apm_cfg.echo_canceller.enabled = engine_apm_config_.enable_aec;
+    apm_cfg.echo_canceller.mobile_mode = false;
+    if (!engine_apm_config_.enable_ans || engine_apm_config_.ns_mode == NoiseSuppressionMode::Off) {
+        apm_cfg.noise_suppression.enabled = false;
+    } else if (engine_apm_config_.ns_mode == NoiseSuppressionMode::AiEnhanced) {
+        if (use_ai_plugin) {
+            apm_cfg.noise_suppression.enabled = false;
+        } else {
+            apm_cfg.noise_suppression.enabled = true;
+            apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kVeryHigh;
+        }
+    } else {
+        apm_cfg.noise_suppression.enabled = true;
+        apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kHigh;
+    }
+    apm_cfg.gain_controller1.enabled = engine_apm_config_.enable_agc;
+    apm_cfg.high_pass_filter.enabled = engine_apm_config_.enable_hpf;
+    engine_apm_->ApplyConfig(apm_cfg);
+}
+
+void WebRTCManager::ScheduleNativeUplinkApmFallbackReapply() {
+    if (!worker_thread_) {
+        return;
+    }
+    worker_thread_->PostTask([this]() {
+        std::lock_guard<std::mutex> apm_lock(engine_apm_mutex_);
+        ApplyNativeUplinkApmConfigLocked();
+    });
+}
+#endif
 
 } // namespace livekit

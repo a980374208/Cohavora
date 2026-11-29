@@ -13,6 +13,7 @@
 #include "api/peer_connection_interface.h"
 #include "api/video_codecs/h264_profile_level_id.h"
 #include "api/video_codecs/video_encoder_factory.h"
+#include "media/audio_apm.h"
 #include "media/screen_share_quality.h"
 #include "rtc_base/thread.h"
 #include "audio_playout_device_selection.h"
@@ -233,6 +234,8 @@ public:
     void SetApmProcessor(std::shared_ptr<AudioApmProcessor> processor);
     std::shared_ptr<AudioApmProcessor> apm_processor() const;
     void ResetApmProcessor();
+    void ConfigureNativeUplinkAudioProcessing(const ApmConfig& config);
+    UplinkNoiseSuppressionStatus GetNativeUplinkNoiseSuppressionStatus() const;
 
     // The numeric overload accepts an ADM index, never a WASAPI enumeration index.
     bool SetPlayoutDevice(uint16_t index);
@@ -335,6 +338,14 @@ private:
 
     mutable std::mutex apm_mutex_;
     std::shared_ptr<AudioApmProcessor> apm_processor_;
+#if !defined(_WIN32)
+    void ApplyNativeUplinkApmConfigLocked();
+    void ScheduleNativeUplinkApmFallbackReapply();
+    mutable std::mutex engine_apm_mutex_;
+    webrtc::scoped_refptr<webrtc::AudioProcessing> engine_apm_;
+    std::shared_ptr<UplinkNoiseSuppressor> engine_uplink_suppressor_;
+    ApmConfig engine_apm_config_;
+#endif
 };
 
 } // namespace livekit

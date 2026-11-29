@@ -181,10 +181,11 @@ RemoteControlUi::RemoteControlUi(QWidget* stage, OpenMeeting::MeetingCoordinator
         [this](OpenMeeting::MeetingState state,const QString&) {
             meetingActive_ = state == OpenMeeting::MeetingState::InMeeting;
             if (state != OpenMeeting::MeetingState::InMeeting) { stop(); apply({}); }
-            else refreshTargets();
+            else { refreshTargets(); syncTimerState(); }
         });
     timer_ = new QTimer(this); timer_->setInterval(16);
-    connect(timer_,&QTimer::timeout,this,[this] { tick(); }); timer_->start();
+    connect(timer_,&QTimer::timeout,this,[this] { tick(); });
+    syncTimerState();
     qApp->installEventFilter(this); positionEntry();
 }
 RemoteControlUi::~RemoteControlUi() {
@@ -265,6 +266,7 @@ void RemoteControlUi::requestTarget(const QString& identity, const QString& trac
     frontendLease_->deadline = rc::NowMs() + rc::LeaseMs;
     projection_.track = track.toStdString(); lastFrame_ = recentFrames_[track];
     coordinator_->requestRemoteControl(identity, track, frontendLease_);
+    syncTimerState();
 }
 std::optional<RemoteControlTarget> RemoteControlUi::target() const {
     for (auto t : targets_()) if (t.track.toStdString() == projection_.track &&
@@ -295,6 +297,7 @@ void RemoteControlUi::configureProbe() {
         if (output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size()) output.commit();
     });
     probeRunId_ = run;
+    syncTimerState();
     } catch (...) { }
 }
 void RemoteControlUi::captureProbe() {
@@ -512,6 +515,7 @@ void RemoteControlUi::apply(rc::Projection p) {
             focusTarget_ = t->widget;
         }
     } else entry_->setToolTip(tr("等待对方确认，15 秒后自动取消"));
+    syncTimerState();
     positionEntry();
 }
 void RemoteControlUi::stop() {
@@ -522,11 +526,12 @@ void RemoteControlUi::stop() {
     if (coordinator_) coordinator_->stopRemoteControl();
     // Local UI stops immediately; delayed projection cannot emit more inputs.
     projection_.state = rc::State::Idle;
-    entry_->setText(tr("远程控制")); refreshTargets(); blockAnnotation_(false);
+    entry_->setText(tr("远程控制")); refreshTargets(); syncTimerState(); blockAnnotation_(false);
     if (consent_) { consent_->deleteLater(); consent_.clear(); }
     if (hostStatus_) hostStatus_({});
 }
 void RemoteControlUi::noteFrame(const QString& track) {
+    const bool inserted = recentFrames_.find(track) == recentFrames_.end();
     recentFrames_[track] = rc::NowMs();
     if (recentFrames_.size() > 128) {
         const auto oldest = std::min_element(recentFrames_.begin(),recentFrames_.end(),
@@ -534,10 +539,29 @@ void RemoteControlUi::noteFrame(const QString& track) {
         recentFrames_.erase(oldest);
     }
     if (track.toStdString() == projection_.track) lastFrame_ = rc::NowMs();
+    if (inserted && !active() && !tileMenuMode_) refreshTargets();
 }
 void RemoteControlUi::send(rc::Input i) {
     if (coordinator_ && projection_.state == rc::State::Controlling && !localPaused_ && !projection_.inputPaused)
         coordinator_->sendRemoteControlInput(i,projection_.grant,projection_.inputEpoch);
+}
+void RemoteControlUi::syncTimerState() {
+    if (!timer_) return;
+    bool probeActive = false;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    probeActive = probeWriter_ != nullptr;
+#endif
+    if (active() || probeActive) {
+        if (timer_->interval() != 16) timer_->setInterval(16);
+        if (!timer_->isActive()) timer_->start();
+        return;
+    }
+    if (!meetingActive_ || tileMenuMode_) {
+        if (timer_->isActive()) timer_->stop();
+        return;
+    }
+    if (timer_->interval() != 250) timer_->setInterval(250);
+    if (!timer_->isActive()) timer_->start();
 }
 void RemoteControlUi::tick() {
     refreshTargets();

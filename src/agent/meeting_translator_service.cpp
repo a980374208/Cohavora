@@ -138,9 +138,10 @@ void MeetingTranslatorService::handleAgentConfigChanged() {
 		return;
 	}
 	const bool wantStreaming = isStreamingSpeechProtocol(_agentCoordinator->effectiveDictationSpeechProtocol());
-	if (wantStreaming != _streamingMode) {
+	const bool curStreaming = _streamingMode.load(std::memory_order_acquire);
+	if (wantStreaming != curStreaming) {
 		start(_config);
-	} else if (_streamingMode) {
+	} else if (curStreaming) {
 		_activeSpeechConfigSignature = nextSig;
 		stopAllStreamingSessions();
 	} else {
@@ -248,9 +249,10 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 	}
 
 	syncVadConfigFromCoordinator(true);
-	if (_state == MeetingTranslatorState::Running && _streamingMode == wantStreaming) {
+	if (_state == MeetingTranslatorState::Running &&
+		_streamingMode.load(std::memory_order_acquire) == wantStreaming) {
 		_activeSpeechConfigSignature = buildSpeechConfigSignature();
-		if (_streamingMode) {
+		if (wantStreaming) {
 			evictOldestSpeakerStreamsIfNeeded(_config.maxConcurrentStreamingAsr);
 		}
 		bindLocalMicSubscription();
@@ -260,7 +262,7 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 		stop();
 	}
 
-	_streamingMode = wantStreaming;
+	_streamingMode.store(wantStreaming, std::memory_order_release);
 	setState(MeetingTranslatorState::Starting);
 	const quint64 gen = _generation.fetch_add(1, std::memory_order_acq_rel) + 1;
 	{
@@ -285,7 +287,7 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 		});
 
 	bindLocalMicSubscription();
-	if (_streamingMode) {
+	if (wantStreaming) {
 		_idleReapTimer.start();
 	} else {
 		_idleReapTimer.stop();
@@ -316,7 +318,7 @@ void MeetingTranslatorService::stop() {
 		std::lock_guard<std::mutex> lock(_vadMutex);
 		_speakerVads.clear();
 	}
-	_streamingMode = false;
+	_streamingMode.store(false, std::memory_order_release);
 	_activeSpeechConfigSignature.clear();
 	updateActivityState();
 	setState(MeetingTranslatorState::Stopped);
@@ -328,15 +330,16 @@ void MeetingTranslatorService::updateConfig(const MeetingTranslatorConfig &confi
 	_config.maxConcurrentStreamingAsr = std::clamp(_config.maxConcurrentStreamingAsr, 1, 8);
 	_config.streamingIdleReleaseMs = std::clamp(_config.streamingIdleReleaseMs, 3000, 120000);
 	if (_state == MeetingTranslatorState::Running) {
+		const bool streamingNow = _streamingMode.load(std::memory_order_acquire);
 		if (micChanged) {
 			bindLocalMicSubscription();
-			if (!_config.includeLocalMic && _streamingMode && _meetingCoordinator) {
+			if (!_config.includeLocalMic && streamingNow && _meetingCoordinator) {
 				const std::string localKey = std::string("local:") +
 					SessionManager::instance().userId().toStdString();
 				retireSpeakerStream(localKey);
 			}
 		}
-		if (_streamingMode) {
+		if (streamingNow) {
 			evictOldestSpeakerStreamsIfNeeded(_config.maxConcurrentStreamingAsr);
 		}
 	}
@@ -438,7 +441,7 @@ void MeetingTranslatorService::handleAudioFrame(
 	const std::string key = (isLocalSpeaker ? std::string("local:") : std::string("remote:")) +
 		speakerIdentity.toStdString();
 
-	if (_streamingMode) {
+	if (_streamingMode.load(std::memory_order_acquire)) {
 		handleStreamingAudioFrame(
 			generation, key, speakerIdentity, speakerName, trackSid, isLocalSpeaker, pcm16k);
 		return;
@@ -564,7 +567,7 @@ void MeetingTranslatorService::wakeSpeakerStream(
 		}
 	};
 
-	if (_state != MeetingTranslatorState::Running || !_streamingMode ||
+	if (_state != MeetingTranslatorState::Running || !_streamingMode.load(std::memory_order_acquire) ||
 		_generation.load(std::memory_order_acquire) != generation || !_agentCoordinator) {
 		clearWakePending();
 		return;
@@ -748,7 +751,7 @@ void MeetingTranslatorService::evictOldestSpeakerStreamsIfNeeded(
 }
 
 void MeetingTranslatorService::reapIdleStreamingSessions() {
-	if (_state != MeetingTranslatorState::Running || !_streamingMode) {
+	if (_state != MeetingTranslatorState::Running || !_streamingMode.load(std::memory_order_acquire)) {
 		return;
 	}
 	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();

@@ -184,6 +184,7 @@ private:
     friend class RoomConnectAttemptInspectionAccess;
     void StartHeartbeat();
     void StopHeartbeat();
+    void EnqueueRequestLocked(proto::SignalRequest req);
     void FlushQueue();
     void HandleIncomingMessage(std::shared_ptr<proto::SignalResponse> msg);
     void HandleClose(const std::string& reason);
@@ -234,8 +235,11 @@ private:
     bool secure_transport_required_ = false;
 
     // Queued mutations during reconnect
+    static constexpr size_t kMaxQueuedRequests = 256;
     std::mutex queue_mutex_;
     std::vector<proto::SignalRequest> queued_requests_;
+    bool flush_in_progress_{false};
+    asio::strand<asio::any_io_executor> send_strand_;
 
     // Heartbeats
     std::atomic<bool> heartbeat_active_{false};

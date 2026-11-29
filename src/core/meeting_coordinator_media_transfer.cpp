@@ -1,4 +1,5 @@
 #include <QtCore/QCoreApplication>
+#include "src/core/meeting_chat_store.h"
 #include "src/core/detail/meeting_coordinator_internal.h"
 #include "src/ui/meeting_log_console.h"
 #include "src/telemetry/log_redaction.h"
@@ -97,7 +98,18 @@ int64_t MeetingCoordinator::nextSequenceNumber() {
     return now + (counter % 1000);
 }
 
-void MeetingCoordinator::sendChatMessage(const QString &content, const QString &messageId, int64_t seq) {
+QString MeetingCoordinator::chatAccountScopeKey() const {
+    return MeetingChatStore::accountScopeKey(
+        _sessionManager.isLoggedIn(),
+        _sessionManager.userId(),
+        _sessionManager.serverBaseUrl());
+}
+
+void MeetingCoordinator::sendChatMessage(
+    const QString &content,
+    const QString &messageId,
+    int64_t seq,
+    const QString &recipientIdentity) {
     if (content.isEmpty()) return;
     if (!_room || _state != MeetingState::InMeeting) {
         EmitChatSendTerminal(diagnosticContext(), livekit::diagnostic::Outcome::Failure,
@@ -111,17 +123,24 @@ void MeetingCoordinator::sendChatMessage(const QString &content, const QString &
         seq = nextSequenceNumber();
     }
 
+    const QString target = recipientIdentity.trimmed();
     QJsonObject obj;
     obj["om_type"] = "chat_text";
     obj["seq"] = static_cast<double>(seq);
     obj["msgId"] = messageId;
     obj["text"] = content;
+    std::vector<std::string> destinations;
+    if (!target.isEmpty()) {
+        obj["private"] = true;
+        obj["to"] = target;
+        destinations.push_back(target.toStdString());
+    }
 
     QJsonDocument doc(obj);
     QByteArray jsonBytes = doc.toJson(QJsonDocument::Compact);
     std::vector<uint8_t> payload(jsonBytes.begin(), jsonBytes.end());
     try {
-        bool ok = _room->PublishData(payload, true, {}, "chat");
+        bool ok = _room->PublishData(payload, true, destinations, "chat");
         EmitChatSendTerminal(diagnosticContext(), ok
             ? livekit::diagnostic::Outcome::Success
             : livekit::diagnostic::Outcome::Failure,
@@ -156,7 +175,35 @@ void MeetingCoordinator::sendChatMessage(const QString &content, const QString &
     }
 }
 
-void MeetingCoordinator::sendChatMediaMessage(const QString &messageId, const QString &mediaType, const QString &fileName, const QByteArray &data, int64_t seq) {
+void MeetingCoordinator::recallChatMessage(const QString &messageId, const QString &recipientIdentity) {
+    if (messageId.trimmed().isEmpty() || !_room || _state != MeetingState::InMeeting) {
+        return;
+    }
+    const QString target = recipientIdentity.trimmed();
+    QJsonObject obj;
+    obj["om_type"] = "chat_recall";
+    obj["msgId"] = messageId.trimmed();
+    std::vector<std::string> destinations;
+    if (!target.isEmpty()) {
+        obj["private"] = true;
+        obj["to"] = target;
+        destinations.push_back(target.toStdString());
+    }
+    const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    std::vector<uint8_t> payload(bytes.begin(), bytes.end());
+    try {
+        _room->PublishData(payload, true, destinations, "chat");
+    } catch (...) {
+    }
+}
+
+void MeetingCoordinator::sendChatMediaMessage(
+    const QString &messageId,
+    const QString &mediaType,
+    const QString &fileName,
+    const QByteArray &data,
+    int64_t seq,
+    const QString &recipientIdentity) {
     if (_pendingEncryptionRecovery) {
         emit chatMessageSendFailed(messageId, tr("Encryption recovery in progress; send the file again"));
         return;
@@ -189,6 +236,11 @@ void MeetingCoordinator::sendChatMediaMessage(const QString &messageId, const QS
     const int totalLen = base64.length();
     const int totalChunks = (totalLen + chunkSize - 1) / chunkSize;
     const QString transferId = QString("media_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(qrand() % 10000);
+    const QString target = recipientIdentity.trimmed();
+    std::vector<std::string> destinations;
+    if (!target.isEmpty()) {
+        destinations.push_back(target.toStdString());
+    }
 
     // 1. 发送轻量预告包 media_start 瞬时建立接收端占位 (不等待切片，秒送达)
     QJsonObject startObj;
@@ -200,12 +252,16 @@ void MeetingCoordinator::sendChatMediaMessage(const QString &messageId, const QS
     startObj["fileName"] = fileName;
     startObj["totalSize"] = static_cast<qint64>(data.size());
     startObj["totalChunks"] = totalChunks;
+    if (!target.isEmpty()) {
+        startObj["private"] = true;
+        startObj["to"] = target;
+    }
 
     QJsonDocument startDoc(startObj);
     QByteArray startBytes = startDoc.toJson(QJsonDocument::Compact);
     std::vector<uint8_t> startPayload(startBytes.begin(), startBytes.end());
     try {
-        _room->PublishData(startPayload, true, {}, "chat");
+        _room->PublishData(startPayload, true, destinations, "chat");
     } catch (...) {
         // 忽略预告包偶发抛错，后续第一个 chunk 也会兜底建立占位
     }
@@ -222,10 +278,15 @@ void MeetingCoordinator::sendChatMediaMessage(const QString &messageId, const QS
     task.totalChunks = totalChunks;
     task.base64Payload = base64;
     task.chunkSize = chunkSize;
-    for (const auto &[identity, participant] : _participants) {
-        if (!participant.isLocal && !identity.isEmpty() &&
-            livekit::IsParticipantTicketActive(participant.participantTicket, participant.participantKey))
-            task.recipients.insert(identity);
+    task.recipientIdentity = target.toStdString();
+    if (!target.isEmpty()) {
+        task.recipients.insert(target);
+    } else {
+        for (const auto &[identity, participant] : _participants) {
+            if (!participant.isLocal && !identity.isEmpty() &&
+                livekit::IsParticipantTicketActive(participant.participantTicket, participant.participantKey))
+                task.recipients.insert(identity);
+        }
     }
 
     _mediaSendQueue.push_back(std::move(task));
@@ -325,13 +386,19 @@ void MeetingCoordinator::processNextMediaSendChunk() {
     obj["fileName"] = task.fileName;
     obj["totalSize"] = task.totalSize;
     obj["chunkData"] = chunkStr;
+    std::vector<std::string> destinations;
+    if (!task.recipientIdentity.empty()) {
+        obj["private"] = true;
+        obj["to"] = QString::fromStdString(task.recipientIdentity);
+        destinations.push_back(task.recipientIdentity);
+    }
 
     QJsonDocument doc(obj);
     QByteArray jsonBytes = doc.toJson(QJsonDocument::Compact);
     std::vector<uint8_t> payload(jsonBytes.begin(), jsonBytes.end());
     bool ok = false;
     try {
-        ok = _room->PublishData(payload, true, {}, "chat");
+        ok = _room->PublishData(payload, true, destinations, "chat");
     } catch (const std::exception &) {
         const auto mediaType = task.mediaType;
         const auto totalSize = task.totalSize;
@@ -551,10 +618,12 @@ void MeetingCoordinator::restoreInboundTransfersForParticipant(
             const auto fileName = transfer.fileName;
             const auto totalSize = transfer.totalSize;
             const auto seq = transfer.seq;
+            const auto isPrivate = transfer.isPrivate;
+            const auto recipientIdentity = transfer.recipientIdentity;
             transfers.insert(std::move(node));
             gate->Post([generation = session->generation(), oldKey, newKey, uiId,
                         participantKey, ticket, senderIdentity, senderName, mediaType,
-                        fileName, totalSize, seq](MeetingCoordinator *self) {
+                        fileName, totalSize, seq, isPrivate, recipientIdentity](MeetingCoordinator *self) {
                 if (!self->isCurrentSessionGenerationOnUiThread(generation) ||
                     self->_pendingEncryptionRecovery ||
                     !livekit::IsParticipantTicketActive(ticket, participantKey)) return;
@@ -566,7 +635,7 @@ void MeetingCoordinator::restoreInboundTransfersForParticipant(
                     self->_inboundTransferLedger[uiId] = {newKey, false};
                     QPointer<MeetingCoordinator> owner(self);
                     emit self->chatMediaReceivingStarted(uiId, senderIdentity, senderName,
-                        mediaType, fileName, totalSize, seq);
+                        mediaType, fileName, totalSize, seq, isPrivate, recipientIdentity);
                     if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
                 }
                 self->processMediaRecovery(true);
@@ -754,15 +823,38 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
             QJsonObject jObj = jDoc.object();
             QString omType = jObj.value("om_type").toString();
 
-            // 1.1 文本聊天消息
+            // 1.1 文本聊天消息与撤回指令
             if (omType == "chat_text") {
-                QString text = jObj.value("text").toString();
+                const QString msgId = jObj.value("msgId").toString();
+                const QString text = jObj.value("text").toString();
+                const bool isPrivate = jObj.value("private").toBool(false);
+                const QString toIdentity = jObj.value("to").toString().trimmed();
+                if (isPrivate && !toIdentity.isEmpty() && toIdentity != session->localUserId()) {
+                    return;
+                }
                 int64_t seq = jObj.value("seq").toVariant().toLongLong();
                 if (seq <= 0) seq = QDateTime::currentMSecsSinceEpoch() * 1000;
-                gate->Post([sessionGeneration, sender, id, name, text, seq](MeetingCoordinator* self) {
+                gate->Post([sessionGeneration, sender, msgId, id, name, text, seq, isPrivate, toIdentity](MeetingCoordinator* self) {
                     if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
                         !self->isSenderContextCurrentOnUiThread(sender)) return;
-                    emit self->chatMessageReceived(id, name, text, seq);
+                    emit self->chatTextEnvelopeReceived(msgId, id, name, text, seq, isPrivate, toIdentity);
+                    if (!isPrivate) {
+                        emit self->chatMessageReceived(id, name, text, seq);
+                    }
+                });
+                return;
+            }
+            if (omType == "chat_recall") {
+                const QString msgId = jObj.value("msgId").toString().trimmed();
+                const bool isPrivate = jObj.value("private").toBool(false);
+                const QString toIdentity = jObj.value("to").toString().trimmed();
+                if (msgId.isEmpty() || (isPrivate && !toIdentity.isEmpty() && toIdentity != session->localUserId())) {
+                    return;
+                }
+                gate->Post([sessionGeneration, sender, msgId, id, name, isPrivate, toIdentity](MeetingCoordinator* self) {
+                    if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+                        !self->isSenderContextCurrentOnUiThread(sender)) return;
+                    emit self->chatMessageRecalled(msgId, id, name, isPrivate, toIdentity);
                 });
                 return;
             }
@@ -790,6 +882,11 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                 const qint64 totalSize = jObj.value("totalSize").toVariant().toLongLong();
                 const QString chunkData = jObj.value("chunkData").toString();
                 const bool isChunk = omType == "media_chunk";
+                const bool isPrivate = jObj.value("private").toBool(false);
+                const QString toIdentity = jObj.value("to").toString().trimmed();
+                if (isPrivate && !toIdentity.isEmpty() && toIdentity != session->localUserId()) {
+                    return;
+                }
                 if (transferId.isEmpty() || transferId.size() > 256 || totalChunks <= 0 ||
                     totalChunks > kMediaMaximumChunks || totalSize <= 0 || totalSize > 15 * 1024 * 1024 ||
                     (mType != "file" && mType != "image") ||
@@ -815,6 +912,8 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                     if (value.seq <= 0) value.seq = now * 1000;
                     value.senderIdentity = id;
                     value.senderName = name;
+                    value.isPrivate = isPrivate;
+                    value.recipientIdentity = toIdentity;
                     value.senderKey = sender.key;
                     value.senderTicket = sender.ticket;
                     value.wireTransferId = transferId;
@@ -829,15 +928,18 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                     transfer.mediaType != mType || transfer.fileName != fName) return;
                 const auto uiTransferId = MediaPresentationId(transferKey, transfer);
                 const auto seq = transfer.seq;
+                const auto isPrivateMedia = transfer.isPrivate;
+                const auto recipientMediaId = transfer.recipientIdentity;
                 // A prior start can be revoked while the native roster is replaced.
                 // Ensure the stable placeholder exists before projecting progress.
                 gate->Post([sessionGeneration, sender, transferKey, uiTransferId,
-                            id, name, mType, fName, totalSize, seq](MeetingCoordinator *self) {
+                            id, name, mType, fName, totalSize, seq, isPrivateMedia, recipientMediaId](MeetingCoordinator *self) {
                     if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
                         !self->isSenderContextCurrentOnUiThread(sender)) return;
                     if (self->_inboundTransferLedger.count(uiTransferId)) return;
                     self->_inboundTransferLedger[uiTransferId] = {transferKey, false};
-                    emit self->chatMediaReceivingStarted(uiTransferId, id, name, mType, fName, totalSize, seq);
+                    emit self->chatMediaReceivingStarted(
+                        uiTransferId, id, name, mType, fName, totalSize, seq, isPrivateMedia, recipientMediaId);
                 });
                 if (!isChunk) return;
                 if (transfer.receivedChunks.emplace(chunkIdx, chunkData).second)

@@ -8012,6 +8012,147 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message><source>Sharing paused: %1</source><translation>已暂停共享：%1</translation></message>
     <message><source>Pause screen sharing</source><translation>暂停屏幕共享</translation></message>
     <message><source>Resume screen sharing</source><translation>恢复屏幕共享</translation></message>
+    <message><source>Search chat messages</source><translation>搜索聊天消息</translation></message>
+    <message><source>Export chat history to Markdown</source><translation>将聊天记录导出为 Markdown</translation></message>
+    <message><source>Search messages or senders...</source><translation>搜索消息或发送人...</translation></message>
+    <message><source>Send to:</source><translation>发送给：</translation></message>
+    <message><source>Everyone</source><translation>所有人</translation></message>
+    <message><source>Private: %1</source><translation>私聊：%1</translation></message>
+    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>私聊对象已离开会议，已切换为所有人。</translation></message>
+    <message><source>Export Chat History</source><translation>导出聊天记录</translation></message>
+    <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Markdown 文件 (*.md);;所有文件 (*.*)</translation></message>
+    <message><source>Export Failed</source><translation>导出失败</translation></message>
+    <message><source>Unable to write chat history to the selected file.</source><translation>无法将聊天记录写入所选文件。</translation></message>
+    <message><source>Exported</source><translation>已导出</translation></message>
+    <message><source>Chat history saved to:
+%1</source><translation>聊天记录已保存至：
+%1</translation></message>
+    <message><source>Preview Image</source><translation>预览图片</translation></message>
+    <message><source>Save File As...</source><translation>文件另存为...</translation></message>
+    <message><source>Send Private Message to %1</source><translation>向 %1 发送私聊</translation></message>
+    <message><source>Recall</source><translation>撤回</translation></message>
+    <message><source>You recalled a message</source><translation>你撤回了一条消息</translation></message>
+    <message><source>%1 recalled a message</source><translation>%1 撤回了一条消息</translation></message>
+    <message><source>Private</source><translation>私聊</translation></message>
+    <message><source>Private -&gt; %1</source><translation>私聊 → %1</translation></message>
+    <message><source>Receiving image... (%1%)</source><translation>正在接收图片... (%1%)</translation></message>
+    <message><source>- Meeting ID: `%1`</source><translation>- 会议号：`%1`</translation></message>
+    <message><source>- Exported: %1</source><translation>- 导出时间：%1</translation></message>
+    <message><source> [Private -&gt; %1]</source><translation> [私聊 → %1]</translation></message>
+    <message><source> [Private]</source><translation> [私聊]</translation></message>
+    <message><source>Message recalled</source><translation>消息已撤回</translation></message>
+    <message><source>image</source><translation>图片</translation></message>
+    <message><source>Image</source><translation>图片</translation></message>
+    <message><source>file</source><translation>文件</translation></message>
+    <message><source>File</source><translation>文件</translation></message>
+    <message><source>Open Transcript &amp;&amp; Minutes</source><translation>打开实时转写与纪要</translation></message>
+    <message><source>Transcript &amp; Minutes</source><translation>实时转写与纪要</translation></message>
+    <message><source>Transcript</source><translation>转写</translation></message>
+    <message><source>Idle</source><translation>空闲</translation></message>
+    <message><source>Start</source><translation>开始</translation></message>
+    <message><source>Start or stop live transcription</source><translation>开启或停止实时转写</translation></message>
+    <message><source>Live Transcript</source><translation>实时转写</translation></message>
+    <message><source>Structured Minutes</source><translation>结构化纪要</translation></message>
+    <message><source>Search transcript...</source><translation>搜索转写内容...</translation></message>
+    <message><source>All Speakers</source><translation>全部发言人</translation></message>
+    <message><source>Live multi-speaker transcripts will appear here once speech recognition is active.</source><translation>开启语音识别后，多人实时转写内容将在此处显示。</translation></message>
+    <message><source>0 segments</source><translation>0 条转写</translation></message>
+    <message><source>%1 segment(s)</source><translation>共 %1 条转写</translation></message>
+    <message><source>Generate Minutes</source><translation>生成纪要</translation></message>
+    <message><source>No meeting minutes generated yet.</source><translation>尚未生成会议纪要。</translation></message>
+    <message><source>Generate / Refresh</source><translation>生成 / 刷新</translation></message>
+    <message><source>Edit meeting minutes in Markdown...</source><translation>使用 Markdown 编辑会议纪要...</translation></message>
+    <message><source>Transcribing</source><translation>转写中</translation></message>
+    <message><source>Generating structured minutes...</source><translation>正在生成结构化纪要...</translation></message>
+    <message><source>Click Generate / Refresh to summarize the transcript into structured minutes.</source><translation>点击“生成 / 刷新”可将转写内容归纳为结构化会议纪要。</translation></message>
+    <message><source>AI (%1)</source><translation>AI（%1）</translation></message>
+    <message><source>Local Summary</source><translation>本地摘要</translation></message>
+    <message><source>*No minutes generated yet.*</source><translation>*尚未生成会议纪要。*</translation></message>
+    <message><source>Copy Segment</source><translation>复制该条转写</translation></message>
+    <message><source>Filter by %1</source><translation>仅看 %1 的发言</translation></message>
+    <message><source>Copy Full Transcript</source><translation>复制全部转写</translation></message>
+    <message><source>Export Live Transcript</source><translation>导出实时转写</translation></message>
+    <message><source>Unable to write transcript to the selected file.</source><translation>无法将转写记录写入所选文件。</translation></message>
+    <message><source>Export Meeting Minutes</source><translation>导出会议纪要</translation></message>
+    <message><source>Unable to write minutes to the selected file.</source><translation>无法将会议纪要写入所选文件。</translation></message>
+    <message><source>(Me)</source><translation>（我）</translation></message>
+    <message><source>Live</source><translation>实时</translation></message>
+    <message><source>Chat History</source><translation>聊天记录</translation></message>
+    <message><source>Meeting Chat History</source><translation>会议聊天记录</translation></message>
+    <message><source>Chat History - %1</source><translation>聊天记录 - %1</translation></message>
+    <message><source>%1 (%2 messages)</source><translation>%1（共 %2 条消息）</translation></message>
+    <message><source>Export Markdown</source><translation>导出 Markdown</translation></message>
+    <message><source>Transcript &amp; Minutes - %1</source><translation>转写与纪要 - %1</translation></message>
+    <message><source>%1 (%2 segments)</source><translation>%1（共 %2 条转写）</translation></message>
+    <message><source>AI Regenerate</source><translation>AI 重新生成</translation></message>
+    <message><source>No structured minutes recorded.</source><translation>暂无结构化纪要记录。</translation></message>
+    <message><source>*No minutes recorded.*</source><translation>*暂无会议纪要记录。*</translation></message>
+    <message><source>Transcript (%1)</source><translation>转写记录（%1）</translation></message>
+    <message><source>Export Meeting Archive</source><translation>导出会议归档</translation></message>
+    <message><source>Unable to write archive to the selected file.</source><translation>无法将会议归档写入所选文件。</translation></message>
+    <message><source>No transcript entries available to generate minutes.</source><translation>暂无可用于生成纪要的转写内容。</translation></message>
+    <message><source>End-to-end encrypted meeting: authorize AI context sharing before uploading transcript.</source><translation>端到端加密会议：上传转写内容前请先授权 AI 上下文共享。</translation></message>
+    <message><source>AI Copilot is not configured.</source><translation>尚未配置 AI Copilot。</translation></message>
+    <message><source>Unable to start AI minutes request.</source><translation>无法发起 AI 纪要生成请求。</translation></message>
+    <message><source>AI minutes generation did not return structured content.</source><translation>AI 纪要生成未返回结构化内容。</translation></message>
+    <message><source>Captured %1 transcript segment(s) across %2 participant(s)%3.</source><translation>共采集 %2 位参会人的 %1 条转写片段%3。</translation></message>
+    <message><source> (%1 min)</source><translation>（%1 分钟）</translation></message>
+    <message><source>Meeting Transcript</source><translation>会议转写记录</translation></message>
+    <message><source>Meeting Archive</source><translation>会议归档</translation></message>
+    <message><source>## Full Transcript</source><translation>## 完整转写记录</translation></message>
+    <message><source>Meeting Minutes</source><translation>会议纪要</translation></message>
+    <message><source>- Generated: %1</source><translation>- 生成时间：%1</translation></message>
+    <message><source>- Participants: %1</source><translation>- 参会人：%1</translation></message>
+    <message><source>- Source: %1</source><translation>- 来源：%1</translation></message>
+    <message><source>Local Extractive Summary</source><translation>本地抽取摘要</translation></message>
+    <message><source>## Overview</source><translation>## 会议概述</translation></message>
+    <message><source>## Key Points</source><translation>## 核心要点</translation></message>
+    <message><source>## Decisions</source><translation>## 决议事项</translation></message>
+    <message><source>## Action Items</source><translation>## 待办事项</translation></message>
+    <message><source>Open Main Window</source><translation>打开主窗口</translation></message>
+    <message><source>Return to Meeting</source><translation>回到会议</translation></message>
+    <message><source>Quit %1</source><translation>退出 %1</translation></message>
+    <message><source>Current Meeting</source><translation>当前会议</translation></message>
+    <message><source>Mic On</source><translation>麦克风已开</translation></message>
+    <message><source>In Meeting · %1 (%2)</source><translation>会议中 · %1（%2）</translation></message>
+    <message><source>Ready · Not in a meeting</source><translation>就绪 · 未在会议中</translation></message>
+    <message><source>%1 · In Meeting: %2 (%3)</source><translation>%1 · 会议中：%2（%3）</translation></message>
+    <message><source>%1 · Ready</source><translation>%1 · 就绪</translation></message>
+    <message><source>Cohavora has minimized to the system tray and will keep receiving calls and notifications.</source><translation>Cohavora 已最小化到系统托盘，将继续接收来电与消息通知。</translation></message>
+    <message><source>Incoming Meeting Call</source><translation>会议来电</translation></message>
+    <message><source>%1 is inviting you to join a meeting.</source><translation>%1 正在邀请您加入会议。</translation></message>
+    <message><source>Sent an attachment: %1</source><translation>发送了附件：%1</translation></message>
+    <message><source>Leaving meeting because the workstation was locked.</source><translation>检测到系统锁屏，已自动离开会议。</translation></message>
+    <message><source>Encrypted Meeting Message</source><translation>加密会议消息</translation></message>
+    <message><source>%1 sent you a private encrypted message</source><translation>%1 发来一条加密私聊消息</translation></message>
+    <message><source>%1 sent a message in the encrypted meeting</source><translation>%1 在加密会议中发送了消息</translation></message>
+    <message><source>Private message from %1</source><translation>来自 %1 的私聊消息</translation></message>
+    <message><source>%1 · Meeting Chat</source><translation>%1 · 会议聊天</translation></message>
+    <message><source>Noise Suppression Mode</source><translation>降噪模式</translation></message>
+    <message><source>Standard (WebRTC APM High)</source><translation>标准降噪（WebRTC APM 高）</translation></message>
+    <message><source>AI Enhanced (Plugin first, WebRTC VeryHigh fallback)</source><translation>AI 增强降噪（插件优先，自动回退 WebRTC 极高）</translation></message>
+    <message><source>Active backend: Noise suppression disabled.</source><translation>当前后端：降噪已关闭。</translation></message>
+    <message><source>Active backend: WebRTC APM High (standard balanced noise suppression).</source><translation>当前后端：WebRTC APM 高（标准均衡降噪）。</translation></message>
+    <message><source>Active backend: AI Audio Filter Plugin (%1).</source><translation>当前后端：AI 音频降噪插件（%1）。</translation></message>
+    <message><source>Active backend: WebRTC APM VeryHigh fallback (no external AI filter plugin installed).</source><translation>当前后端：WebRTC APM 极高降噪回退（未检测到外置 AI 降噪插件）。</translation></message>
+    <message><source>Copilot coordinator is unavailable.</source><translation>Copilot 协调器当前不可用。</translation></message>
+    <message><source>No active meeting ID to request an Agent token.</source><translation>缺少当前会议号，无法请求 Agent 令牌。</translation></message>
+    <message><source>OpenMeeting HTTP client is unavailable.</source><translation>OpenMeeting HTTP 客户端不可用。</translation></message>
+    <message><source>Unable to finish clearing saved sign-in data. Unlock the keyring and restore access to settings, then try again.</source><translation>无法完成清除已保存的登录信息。请解锁密钥环并恢复对设置的访问后重试。</translation></message>
+    <message><source>Your keyring is locked. Unlock it to restore or save your session; you can continue without saving.</source><translation>密钥环已锁定。请解锁后恢复或保存会话；也可不保存继续使用。</translation></message>
+    <message><source>Saved sign-in settings are busy. Try again, or continue without saving.</source><translation>已保存的登录配置正忙，请重试，或选择不保存继续使用。</translation></message>
+    <message><source>Keyring access was cancelled. You can continue without saving your session.</source><translation>已取消密钥环访问，可不保存会话继续使用。</translation></message>
+    <message><source>The keyring did not respond. You can continue without saving your session.</source><translation>密钥环未响应，可不保存会话继续使用。</translation></message>
+    <message><source>Custom repeat unit must be Day, Week, or Month.</source><translation>自定义重复单位必须为“天”、“周”或“月”。</translation></message>
+    <message><source>Custom repeat interval must be between 1 and 365.</source><translation>自定义重复间隔必须在 1 到 365 之间。</translation></message>
+    <message><source>Custom repeat count must be between 0 and 1000.</source><translation>自定义重复次数必须在 0 到 1000 之间。</translation></message>
+    <message><source>The application is closing.</source><translation>应用正在关闭。</translation></message>
+    <message><source>Warning: STT Base URL is blank or shares the Chat host, so this separate STT key overrides your Chat API key for dictation. Click Clear Key to reuse the Chat key.</source><translation>警告：语音识别服务地址为空或与对话服务同源，此独立语音密钥将覆盖对话 API 密钥。点击“清除密钥”可复用对话密钥。</translation></message>
+    <message><source>Encrypted meetings support VP8 and H264. Auto uses VP8; select a supported codec in Settings for camera and screen sharing.</source><translation>加密会议仅支持 VP8 与 H264。“自动”将使用 VP8；请在设置中为摄像头与屏幕共享选择受支持的编码格式。</translation></message>
+    <message><source>Unable to switch the microphone. Check the selected device and system permissions.</source><translation>无法切换麦克风，请检查所选设备及系统权限。</translation></message>
+    <message><source>%1 - %2</source><translation>%1 - %2</translation></message>
+    <message><source>The saved encoder is unsupported on this platform. Auto is used; settings for other platforms are preserved.</source><translation>当前平台不支持已保存的编码器，将使用“自动”；其余平台的设置已保留。</translation></message>
+    <message><source>The saved encoder setting is invalid. Auto is used.</source><translation>已保存的编码器设置无效，将使用“自动”。</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>
@@ -8169,6 +8310,22 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message>
         <source>Unable to export the annotation layer.</source>
         <translation>无法导出批注图层。</translation>
+    </message>
+    <message>
+        <source>Drag to move</source>
+        <translation>拖动工具条</translation>
+    </message>
+    <message>
+        <source>Ink width</source>
+        <translation>画笔宽度</translation>
+    </message>
+    <message>
+        <source>Collapse toolbar</source>
+        <translation>收起工具条</translation>
+    </message>
+    <message>
+        <source>Expand toolbar</source>
+        <translation>展开工具条</translation>
     </message>
 </context>
 <context>

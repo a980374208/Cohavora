@@ -4,6 +4,7 @@
 
 #include "base/basic_types.h"
 #include "ui/widgets/rp_window.h"
+#include "src/platform/screen_lock_monitor.h"
 #include "src/rtc/video_frame.h"
 #include "src/core/room.h"
 #include "src/core/local_audio_track.h"
@@ -17,7 +18,9 @@
 #include "src/render/video_render_session.h"
 #include "src/ui/participants_sidebar_widget.h"
 #include "src/ui/meeting_chat_sidebar_widget.h"
+#include "src/ui/meeting_transcript_sidebar_widget.h"
 #include "src/agent/agent_coordinator.h"
+#include "src/agent/meeting_minutes_service.h"
 #include "src/agent/meeting_translator_service.h"
 #include "src/agent/room_agent_publisher.h"
 #include "src/ui/copilot_sidebar_widget.h"
@@ -77,6 +80,8 @@ class MeetingVideoPager;
 class SharedScreenWindow;
 class FloatingMemberListWindow;
 class ScreenSharePresentationController;
+class SystemTrayController;
+class DesktopShellInspectionAccess;
 
 class WhiteboardPanel;
 class AnnotationOverlayWindow;
@@ -86,6 +91,7 @@ enum class ActiveSidebar {
 	None,          // 侧边栏折叠，视频舞台全宽
 	Participants,  // 仅显示参会人列表
 	Chat,          // 仅显示会议聊天记录
+	Transcript,    // 多人实时转写与会议纪要
 	Copilot        // AI Copilot 侧边栏
 };
 
@@ -116,6 +122,7 @@ public:
 		OpenMeeting::ContactCatalogController *contacts = nullptr;
 		OpenMeeting::PresenceWatchController *presence = nullptr;
 		OpenMeeting::CallInviteController *callInvite = nullptr;
+		SystemTrayController *trayController = nullptr;
 		std::function<void(QWidget *parent)> openCopilotSettings;
 		std::function<void(int pageIndex, int subTabIndex, QWidget *parent)> openSettingsPage;
 	};
@@ -155,6 +162,11 @@ public:
 	void onHostRoleChanged(const QString &newHostId, const QString &operatorName);
 	void handleEndMeetingClicked();
 	void beginLeaveTimingObservation();
+	void toggleLocalAudioMute();
+	void openChatSidebar();
+	void handleSystemScreenLockChanged(bool locked);
+	[[nodiscard]] bool isPushToTalkActive() const { return _pushToTalkActive; }
+	[[nodiscard]] bool isLocalAudioMuted() const { return _config.audioMuted; }
 	livekit::render::RenderDiagnostics renderDiagnostics() const { return _renderDiagnostics; }
 
 protected:
@@ -180,6 +192,7 @@ private slots:
 private:
 	friend class ::CameraOwnerInspectionAccess;
 	friend class ::ParticipantWindowInspectionAccess;
+	friend class DesktopShellInspectionAccess;
 	struct ParticipantWindowInjectionTag final {};
 	MeetingRoomWindow(
 		ParticipantWindowInjectionTag,
@@ -333,6 +346,16 @@ private:
 		bool success,
 		const std::string &error);
 	void invalidateCameraCompletion();
+	void setupDesktopShellHooks(bool startOsLockMonitor);
+	[[nodiscard]] bool isStayInMeetingWhenLockedEnabled() const;
+	[[nodiscard]] bool isPushToTalkEnabled() const;
+	void beginPushToTalk();
+	void endPushToTalk();
+	void applyPushToTalkMuted(bool muted);
+	void dispatchIncomingChatNotification(
+		const QString &senderName,
+		const QString &text,
+		bool isPrivate);
 	struct DeviceSwitchTelemetry {
 		std::weak_ptr<livekit::telemetry::SessionTelemetry> telemetry;
 		std::string operationId;
@@ -475,9 +498,11 @@ private:
 	bool _whiteboardVisible = false;
 	OpenMeeting::ParticipantsSidebarWidget *_participantsSidebar = nullptr;
 	OpenMeeting::MeetingChatSidebarWidget *_chatSidebar = nullptr;
+	OpenMeeting::MeetingTranscriptSidebarWidget *_transcriptSidebar = nullptr;
 	std::shared_ptr<OpenMeeting::AgentCoordinator> _agentCoordinator;
 	OpenMeeting::CopilotSidebarWidget *_copilotSidebar = nullptr;
 	OpenMeeting::MeetingTranslatorService *_meetingTranslator = nullptr;
+	OpenMeeting::MeetingMinutesService *_minutesService = nullptr;
 	OpenMeeting::RoomAgentPublisher *_roomAgentPublisher = nullptr;
 	bool _hasRemoteRoomAgent = false;
 	QString _remoteRoomAgentName;
@@ -491,6 +516,23 @@ private:
 
 	void updateChatUnread(bool messageReceived = false);
 	void switchSidebar(ActiveSidebar target);
+	QString effectiveMeetingId() const;
+	QString chatAccountScopeKey() const;
+	void loadPersistedMeetingChat();
+	void scheduleChatSave();
+	void flushPersistedMeetingChat();
+	void loadPersistedMeetingTranscript();
+	void scheduleTranscriptSave();
+	void flushPersistedMeetingTranscript();
+	QStringList collectTranscriptParticipantNames() const;
+	bool markChatEnvelopeHandled(const QString &senderIdentity, int64_t seq, const QString &text);
+	QTimer *_chatSaveTimer = nullptr;
+	QTimer *_transcriptSaveTimer = nullptr;
+	bool _persistChatHistory = false;
+	bool _chatPersistenceLoaded = false;
+	bool _transcriptPersistenceLoaded = false;
+	int _lastMinutesTranscriptCount = 0;
+	QStringList _recentChatEnvelopeKeys;
 	void openCopilotSettingsDialog();
 	void setupMeetingTranslationServices();
 	void refreshTopBarAgentStatus();
@@ -508,6 +550,13 @@ private:
 	std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
 	std::unique_ptr<CameraSwitchCompletionOwner> _cameraCompletionOwner;
 	OpenMeeting::SessionManager *_cameraSessionManager = nullptr;
+	std::unique_ptr<Platform::ScreenLockMonitor> _screenLockMonitor;
+	bool _appEventFilterInstalled = false;
+	bool _pushToTalkActive = false;
+	bool _pushToTalkDirectMute = false;
+	std::optional<bool> _stayWhenLockedOverride;
+	std::optional<bool> _pushToTalkOverride;
+	int _screenLockExitCount = 0;
 	CameraLogEffect _cameraLogEffect;
 	CameraWarningEffect _cameraWarningEffect;
 	InvitationNoticeEffect _invitationNoticeEffect;

@@ -12,6 +12,9 @@ enum class Icon {
     Sparkle, ChatMode, Antenna, ArrowDown, Trash,
     Calendar, ScreenShare, Shield, Eye, EyeOff, Server,
     Pause, Play, Annotate, SwitchScreen, RestoreWindow, Pin,
+    WbPen, WbHighlighter, WbLine, WbRectangle, WbEllipse, WbArrow,
+    WbText, WbEraser, WbLaser, WbPan, WbUndo, WbRedo,
+    WbImage, WbExport, WbFit, WbLock, WbCursor, WbDragHandle,
 };
 // Theme icons render at the requested size, without image-format discovery or
 // decoding every standard-icon resolution during window construction.

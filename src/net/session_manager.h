@@ -12,6 +12,7 @@
 #include <vector>
 #include "src/net/credential_store.h"
 #include "src/core/video_resolution_match.h"
+#include "src/media/uplink_noise_suppressor.h"
 #include "src/net/http_types.h"
 #include "src/net/openmeeting_http_client.h"
 
@@ -114,6 +115,8 @@ struct MediaPreferences {
     bool pushToTalkWhenMuted = false;
     bool echoCancellation = true;
     bool noiseSuppression = true;
+    livekit::NoiseSuppressionMode noiseSuppressionMode = livekit::NoiseSuppressionMode::AiEnhanced;
+    QString aiNoiseFilterPluginPath;
     bool autoGainControl = true;
     QString cameraDeviceId;
     QString microphoneDeviceId;

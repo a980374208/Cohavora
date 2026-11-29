@@ -146,6 +146,7 @@ private:
 	void updateMirrorControls();
 	void updateHighDefinitionControls();
 	void updateScreenSharePresentationControls();
+	void updateNoiseSuppressionControls();
 	void commitPreferences();
 	void emitCameraSelection();
 	void requestPreviewIfVisible();
@@ -221,6 +222,8 @@ private:
 	QCheckBox *_pushToTalk = nullptr;
 	QCheckBox *_echoCancellation = nullptr;
 	QCheckBox *_noiseSuppression = nullptr;
+	QComboBox *_noiseSuppressionModeCombo = nullptr;
+	QLabel *_noiseSuppressionBackendHint = nullptr;
 	QCheckBox *_autoGainControl = nullptr;
 	AudioDeviceTestController *_audioTestController = nullptr;
 

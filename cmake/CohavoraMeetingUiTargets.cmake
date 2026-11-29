@@ -59,8 +59,18 @@ add_library(cohavora_meeting_widgets OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/participant_item_delegate.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/participants_sidebar_widget.h
     ${PROJECT_SOURCE_DIR}/src/ui/participants_sidebar_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_chat_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_chat_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_chat_item_delegate.h
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_chat_item_delegate.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_chat_sidebar_widget.h
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_chat_sidebar_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_transcript_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_transcript_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_transcript_item_delegate.h
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_transcript_item_delegate.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_transcript_sidebar_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/meeting_transcript_sidebar_widget.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/copilot_markdown_parser.h
     ${PROJECT_SOURCE_DIR}/src/ui/copilot_markdown_parser.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/copilot_chat_canvas_widget.h
@@ -98,8 +108,12 @@ add_library(cohavora_meeting_widgets OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/call/incoming_call_window.h
     ${PROJECT_SOURCE_DIR}/src/ui/call/incoming_call_window.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/call/outgoing_call_overlay.h
-    ${PROJECT_SOURCE_DIR}/src/ui/call/outgoing_call_overlay.cpp)
+    ${PROJECT_SOURCE_DIR}/src/ui/call/outgoing_call_overlay.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/system_tray_controller.h
+    ${PROJECT_SOURCE_DIR}/src/ui/system_tray_controller.cpp)
 cohavora_configure_meeting_ui_objects(cohavora_meeting_widgets)
+target_link_libraries(cohavora_meeting_widgets PUBLIC
+    cohavora_desktop_shell_platform)
 target_link_libraries(cohavora_meeting_widgets PRIVATE
     cohavora_device_discovery
     cohavora_meeting_network
@@ -162,7 +176,8 @@ cohavora_configure_meeting_ui_objects(cohavora_meeting_window_ui)
 target_compile_definitions(cohavora_meeting_window_ui PRIVATE
     COHAVORA_SHOW_CONSOLE_BUTTON=$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>,1,0>)
 target_link_libraries(cohavora_meeting_window_ui PUBLIC
-    cohavora_share_overlay_platform)
+    cohavora_share_overlay_platform
+    cohavora_desktop_shell_platform)
 target_link_libraries(cohavora_meeting_window_ui PRIVATE
     cohavora_device_discovery
     cohavora_meeting_network
