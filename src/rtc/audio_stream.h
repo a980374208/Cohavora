@@ -17,13 +17,15 @@ struct AudioFrameEvent {
     AudioFrame frame;
 };
 
+struct AudioStreamOptions {
+    std::size_t capacity{0}; // 0 = 无界队列，非 0 = 环形覆盖
+    std::string noise_cancellation_module;
+    std::string noise_cancellation_options_json;
+};
+
 class AudioStream {
 public:
-    struct Options {
-        std::size_t capacity{0}; // 0 = 无界队列，非 0 = 环形覆盖
-        std::string noise_cancellation_module;
-        std::string noise_cancellation_options_json;
-    };
+    using Options = AudioStreamOptions;
 
     static std::shared_ptr<AudioStream> fromTrack(const std::shared_ptr<Track>& track);
     static std::shared_ptr<AudioStream> fromTrack(const std::shared_ptr<Track>& track, const Options& options);

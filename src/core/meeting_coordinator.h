@@ -201,6 +201,12 @@ public:
     // Local cleanup starts immediately. End results may outlive this owner;
     // the optional callback must not capture the meeting window.
     void leaveMeetingAsync(bool endMeetingForAll = false, ResultCallback<bool> endResult = {});
+    // Invoked on the UI thread after the backend end/leave HTTP notification
+    // completes for the same account generation, even if this coordinator has
+    // already been destroyed.
+    void setDepartureSettledCallback(std::function<void()> callback) {
+        _departureSettledCallback = std::move(callback);
+    }
     void observePageTiming(std::shared_ptr<livekit::diagnostic::UiTimingMeasurement> sample) { _pageTiming = std::move(sample); }
     auto pageTiming() const { return _pageTiming; }
     auto joinTiming() const { return _joinTiming; }
@@ -677,6 +683,7 @@ private:
     bool _hostTransferPending = false;
     bool _endMeetingPending = false;
     uint64_t _meetingHostRevision = 0;
+    std::function<void()> _departureSettledCallback;
 
     std::map<QString, ParticipantInfo> _participants;
     std::map<QString, std::map<QString, RemoteVideoTrackPresentation>> _remoteVideoTracks;

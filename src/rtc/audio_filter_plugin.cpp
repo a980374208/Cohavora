@@ -2,6 +2,7 @@
 #include "audio_filter_plugin_internal.h"
 
 #include <algorithm>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <utility>

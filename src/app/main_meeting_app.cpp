@@ -54,6 +54,7 @@
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include "src/platform/qt_path.h"
 #include <memory>
 
@@ -662,7 +663,7 @@ int RunMeetingApp(int argc, char *argv[]) {
         mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
         mainWindow->show();
     };
-    const auto showStartupLogin = [&] {
+    std::function<void()> showStartupLogin = [&] {
         if (startupStopped || startupFinished || startupLogin) return;
         startupLogin = new MeetingUI::LoginDialog(session);
         startupLogin->setAttribute(Qt::WA_DeleteOnClose);

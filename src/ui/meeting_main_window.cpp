@@ -2604,6 +2604,9 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 	};
 	connect(coordinator, &MeetingCoordinator::meetingLeft, this, finish);
 	connect(coordinator, &QObject::destroyed, this, finish);
+	// Backend end/leave HTTP requests can settle after local departure has
+	// already triggered an early refresh; refresh once more after settlement.
+	coordinator->setDepartureSettledCallback(refresh);
 }
 
 void MeetingMainWindow::syncSchedule() {

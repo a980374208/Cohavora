@@ -18,12 +18,14 @@ struct VideoFrameEvent {
     std::optional<VideoFrameMetadata> metadata;
 };
 
+struct VideoStreamOptions {
+    std::size_t capacity{0};
+    VideoBufferType format{VideoBufferType::RGBA};
+};
+
 class VideoStream {
 public:
-    struct Options {
-        std::size_t capacity{0};
-        VideoBufferType format{VideoBufferType::RGBA};
-    };
+    using Options = VideoStreamOptions;
 
     static std::shared_ptr<VideoStream> fromTrack(const std::shared_ptr<Track>& track);
     static std::shared_ptr<VideoStream> fromTrack(const std::shared_ptr<Track>& track, const Options& options);

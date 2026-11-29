@@ -1,5 +1,7 @@
 #pragma once
 
+#include "base/assertion.h"
+#include <vector>
 #include "ui/text/text_entity.h"
 
 #include <QtCore/QString>

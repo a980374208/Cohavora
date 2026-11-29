@@ -2454,8 +2454,10 @@ void MeetingCoordinator::leaveMeetingAsync(bool endMeetingForAll, ResultCallback
     const auto meetingId = _currentMeetingId;
     const auto context = admissionHttpContext();
     QPointer<MeetingCoordinator> owner(this);
+    auto departureSettled = _departureSettledCallback;
     auto completed = [owner, session, authGeneration, sessionGeneration, meetingId, context,
-                      delivered = std::make_shared<bool>(false), endResult = std::move(endResult)](
+                      delivered = std::make_shared<bool>(false), endResult = std::move(endResult),
+                      departureSettled = std::move(departureSettled)](
         bool ok, bool result, const HttpError &error) {
         if (std::exchange(*delivered, true)) return;
         livekit::diagnostic::Event event;
@@ -2473,6 +2475,9 @@ void MeetingCoordinator::leaveMeetingAsync(bool endMeetingForAll, ResultCallback
         livekit::diagnostic::EmitBusinessEvent(event);
         if (!session || !session->isLoggedIn() || session->isSessionInvalidating() ||
             session->authGeneration() != authGeneration) return;
+        if (departureSettled) {
+            departureSettled();
+        }
         if (endResult) {
             endResult(ok, result, error);
         } else if (!ok && owner && owner->_nextSessionGeneration == sessionGeneration &&
@@ -2531,7 +2536,11 @@ void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
         return;
     }
     if (notifyBackend) {
-        auto notified = [leaveContext, leavingGeneration, shouldEndMeeting](
+        QPointer<SessionManager> session(&_sessionManager);
+        const auto authGeneration = _sessionManager.authGeneration();
+        auto departureSettled = _departureSettledCallback;
+        auto notified = [leaveContext, leavingGeneration, shouldEndMeeting,
+                         session, authGeneration, departureSettled = std::move(departureSettled)](
             bool ok, bool, const HttpError &error) {
             livekit::diagnostic::Event event;
             event.kind = livekit::diagnostic::EventKind::MeetingBackendNotificationCompleted;
@@ -2554,6 +2563,11 @@ void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
             event.business_code = error.businessCode;
             if (!ok) event.error_code = livekit::diagnostic::ErrorCode::Unknown;
             livekit::diagnostic::EmitBusinessEvent(event);
+            if (!session || !session->isLoggedIn() || session->isSessionInvalidating() ||
+                session->authGeneration() != authGeneration) return;
+            if (departureSettled) {
+                departureSettled();
+            }
         };
         auto contextualRequest = shouldEndMeeting
             ? _admissionBackend.endMeetingWithContext
