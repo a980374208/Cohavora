@@ -5,18 +5,36 @@
 #include "src/ui/linux_window_frame.h"
 #endif
 
+#include "src/agent/meeting_minutes_service.h"
 #include "src/core/meeting_catalog_controller.h"
+#include "src/core/meeting_chat_store.h"
+#include "src/core/meeting_transcript_store.h"
 #include "src/net/session_manager.h"
 #include "src/ui/meeting_booking_dialog.h"
+#include "src/ui/meeting_chat_item_delegate.h"
+#include "src/ui/meeting_chat_model.h"
 #include "src/ui/meeting_list_model.h"
+#include "src/ui/meeting_transcript_item_delegate.h"
+#include "src/ui/meeting_transcript_model.h"
+#include "src/ui/meeting_transcript_sidebar_widget.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QSaveFile>
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QComboBox>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QListView>
 #include <QtWidgets/QMessageBox>
+#include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QTabWidget>
+#include <QtWidgets/QTextBrowser>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
@@ -79,13 +97,15 @@ MeetingDetailDialog::MeetingDetailDialog(
 		OpenMeeting::SessionManager &session,
 		QWidget *parent,
 		OpenMeeting::ContactCatalogController *contacts,
-		OpenMeeting::PresenceWatchController *presence)
+		OpenMeeting::PresenceWatchController *presence,
+		OpenMeeting::AgentCoordinator *agentCoordinator)
 	: QDialog(parent)
 	, _meetingId(meetingId)
 	, _controller(controller)
 	, _session(session)
 	, _contacts(contacts)
 	, _presence(presence)
+	, _agentCoordinator(agentCoordinator)
 	, _authGeneration(session.authGeneration()) {
 	setWindowTitle(QCoreApplication::translate("MeetingUI", "Meeting Details"));
 	setWindowFlag(Qt::WindowContextHelpButtonHint, false);
@@ -138,6 +158,12 @@ MeetingDetailDialog::MeetingDetailDialog(
 	auto *buttons = new QHBoxLayout();
 	_copyButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Copy Meeting ID"), this);
 	_copyButton->setObjectName(QStringLiteral("secondary"));
+	_chatHistoryButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Chat History"), this);
+	_chatHistoryButton->setObjectName(QStringLiteral("secondary"));
+	_chatHistoryButton->hide();
+	_minutesButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Transcript & Minutes"), this);
+	_minutesButton->setObjectName(QStringLiteral("secondary"));
+	_minutesButton->hide();
 	_joinButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Join Meeting"), this);
 	_joinButton->setObjectName(QStringLiteral("primary"));
 	_editButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Edit"), this);
@@ -147,6 +173,8 @@ MeetingDetailDialog::MeetingDetailDialog(
 	auto *closeButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), this);
 	closeButton->setObjectName(QStringLiteral("secondary"));
 	buttons->addWidget(_copyButton);
+	buttons->addWidget(_chatHistoryButton);
+	buttons->addWidget(_minutesButton);
 	buttons->addStretch();
 	buttons->addWidget(_cancelMeetingButton);
 	buttons->addWidget(_editButton);
@@ -159,6 +187,10 @@ MeetingDetailDialog::MeetingDetailDialog(
 		[this] { _controller.loadMeetingDetail(_meetingId); });
 	connect(_copyButton, &QPushButton::clicked, this,
 		[this] { copyMeetingId(); });
+	connect(_chatHistoryButton, &QPushButton::clicked, this,
+		[this] { openChatHistory(); });
+	connect(_minutesButton, &QPushButton::clicked, this,
+		[this] { openTranscriptAndMinutes(); });
 	connect(_editButton, &QPushButton::clicked, this,
 		[this] { editMeeting(); });
 	connect(_cancelMeetingButton, &QPushButton::clicked, this,
@@ -177,6 +209,16 @@ MeetingDetailDialog::MeetingDetailDialog(
 	installLinuxClientDecorationShadow(*this);
 #endif
 	setActionsEnabled(false);
+	{
+		const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
+			_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
+		if (OpenMeeting::MeetingChatStore().hasHistory(scope, _meetingId)) {
+			_chatHistoryButton->show();
+		}
+		if (OpenMeeting::MeetingTranscriptStore().hasArchive(scope, _meetingId)) {
+			_minutesButton->show();
+		}
+	}
 	updateDetail();
 	_controller.loadMeetingDetail(_meetingId);
 }
@@ -243,6 +285,12 @@ void MeetingDetailDialog::populate(
 		(meeting.status == OpenMeeting::MeetingStatus::Scheduled ||
 		 meeting.status == OpenMeeting::MeetingStatus::InProgress);
 	_copyButton->setEnabled(true);
+	if (_chatHistoryButton) {
+		const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
+			_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
+		_chatHistoryButton->setVisible(OpenMeeting::MeetingChatStore().hasHistory(scope, _meetingId));
+		_chatHistoryButton->setEnabled(true);
+	}
 	_joinButton->setEnabled(canJoin);
 	_editButton->setEnabled(canManage);
 	_cancelMeetingButton->setEnabled(canManage);
@@ -309,6 +357,298 @@ void MeetingDetailDialog::copyMeetingId() {
 	QApplication::clipboard()->setText(_detail->record.meetingId);
 	MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-11");
 	_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Meeting ID copied."));
+}
+
+void MeetingDetailDialog::openChatHistory() {
+	const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
+		_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
+	const auto messages = OpenMeeting::MeetingChatStore().loadMessages(scope, _meetingId);
+	const QString title = (_detail && !_detail->record.title.trimmed().isEmpty())
+		? _detail->record.title.trimmed()
+		: QCoreApplication::translate("MeetingUI", "Meeting Chat History");
+
+	QDialog dialog(this);
+	AppTheme::setTone(dialog, AppTheme::Tone::Dark);
+	AppTheme::setStyleVariant(dialog, "meeting-chat-sidebar-widget-this-3");
+	dialog.setWindowTitle(QCoreApplication::translate("MeetingUI", "Chat History - %1").arg(title));
+	dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->setContentsMargins(16, 16, 16, 16);
+	layout->setSpacing(12);
+
+	auto *header = new QLabel(
+		QCoreApplication::translate("MeetingUI", "%1 (%2 messages)")
+			.arg(title)
+			.arg(messages.size()),
+		&dialog);
+	AppTheme::setStyleVariant(*header, "meeting-chat-sidebar-widget-titlelabel");
+	layout->addWidget(header);
+
+	auto *model = new OpenMeeting::MeetingChatModel(&dialog);
+	model->setMessages(messages);
+	auto *listView = new QListView(&dialog);
+	listView->setObjectName(QStringLiteral("MessageListView"));
+	listView->setModel(model);
+	listView->setUniformItemSizes(false);
+	listView->setLayoutMode(QListView::SinglePass);
+	listView->setSelectionMode(QAbstractItemView::NoSelection);
+	listView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	listView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	listView->setResizeMode(QListView::Adjust);
+	listView->setItemDelegate(new OpenMeeting::MeetingChatItemDelegate(listView));
+	layout->addWidget(listView, 1);
+
+	auto *btnRow = new QHBoxLayout();
+	auto *exportBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export Markdown"), &dialog);
+	exportBtn->setObjectName(QStringLiteral("secondary"));
+	exportBtn->setEnabled(!messages.isEmpty());
+	connect(exportBtn, &QPushButton::clicked, &dialog, [&]() {
+		const QString savePath = QFileDialog::getSaveFileName(
+			&dialog,
+			QCoreApplication::translate("MeetingUI", "Export Chat History"),
+			QStringLiteral("meeting_chat_%1.md").arg(_meetingId),
+			QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"),
+			nullptr,
+			QFileDialog::DontUseNativeDialog);
+		if (savePath.isEmpty()) return;
+		const QString md = OpenMeeting::MeetingChatStore::exportToMarkdown(title, _meetingId, messages);
+		QSaveFile out(savePath);
+		if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
+			QMessageBox::critical(
+				&dialog,
+				QCoreApplication::translate("MeetingUI", "Export Failed"),
+				QCoreApplication::translate("MeetingUI", "Unable to write chat history to the selected file."));
+		}
+	});
+
+	auto *closeBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), &dialog);
+	closeBtn->setObjectName(QStringLiteral("secondary"));
+	connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+	btnRow->addWidget(exportBtn);
+	btnRow->addStretch();
+	btnRow->addWidget(closeBtn);
+	layout->addLayout(btnRow);
+
+	AppTheme::makeDialogAdaptive(dialog, QSize(540, 560));
+	dialog.exec();
+}
+
+void MeetingDetailDialog::openTranscriptAndMinutes() {
+	const auto scope = OpenMeeting::MeetingTranscriptStore::accountScopeKey(
+		_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
+	OpenMeeting::MeetingTranscriptStore store;
+	OpenMeeting::MeetingTranscriptArchive archive = store.loadArchive(scope, _meetingId);
+	const QString title = (_detail && !_detail->record.title.trimmed().isEmpty())
+		? _detail->record.title.trimmed()
+		: (!archive.meetingTitle.trimmed().isEmpty()
+			? archive.meetingTitle.trimmed()
+			: QCoreApplication::translate("MeetingUI", "Transcript & Minutes"));
+	if (archive.meetingId.trimmed().isEmpty()) {
+		archive.meetingId = _meetingId;
+	}
+	if (archive.meetingTitle.trimmed().isEmpty()) {
+		archive.meetingTitle = title;
+	}
+	if (archive.minutes.isEmpty() && !archive.entries.isEmpty()) {
+		archive.minutes = OpenMeeting::MeetingMinutesService::buildExtractiveMinutes(
+			_meetingId, title, archive.entries);
+	}
+
+	QDialog dialog(this);
+	AppTheme::setTone(dialog, AppTheme::Tone::Dark);
+	AppTheme::setStyleVariant(dialog, "meeting-chat-sidebar-widget-this-3");
+	dialog.setWindowTitle(QCoreApplication::translate("MeetingUI", "Transcript & Minutes - %1").arg(title));
+	dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->setContentsMargins(16, 16, 16, 16);
+	layout->setSpacing(10);
+
+	auto *header = new QLabel(
+		QCoreApplication::translate("MeetingUI", "%1 (%2 segments)")
+			.arg(title)
+			.arg(archive.entries.size()),
+		&dialog);
+	AppTheme::setStyleVariant(*header, "meeting-chat-sidebar-widget-titlelabel");
+	layout->addWidget(header);
+
+	auto *tabs = new QTabWidget(&dialog);
+	layout->addWidget(tabs, 1);
+
+	// Tab 1: Structured Minutes
+	auto *minutesTab = new QWidget(tabs);
+	auto *minutesLayout = new QVBoxLayout(minutesTab);
+	minutesLayout->setContentsMargins(10, 10, 10, 10);
+	minutesLayout->setSpacing(8);
+
+	auto *minutesMeta = new QLabel(minutesTab);
+	AppTheme::setStyleVariant(*minutesMeta, "meeting-chat-sidebar-widget-timelabel");
+	minutesLayout->addWidget(minutesMeta);
+
+	auto *minutesToolbar = new QHBoxLayout();
+	minutesToolbar->setSpacing(8);
+	auto *regenBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "AI Regenerate"), minutesTab);
+	regenBtn->setObjectName(QStringLiteral("primary"));
+	regenBtn->setEnabled(!archive.entries.isEmpty());
+	auto *editBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Edit"), minutesTab);
+	editBtn->setObjectName(QStringLiteral("secondary"));
+	minutesToolbar->addWidget(regenBtn);
+	minutesToolbar->addWidget(editBtn);
+	minutesToolbar->addStretch();
+	minutesLayout->addLayout(minutesToolbar);
+
+	auto *minutesStack = new QStackedWidget(minutesTab);
+	auto *minutesBrowser = new QTextBrowser(minutesStack);
+	minutesBrowser->setObjectName(QStringLiteral("MinutesPreviewView"));
+	minutesBrowser->setReadOnly(true);
+	minutesBrowser->setOpenExternalLinks(false);
+	auto *minutesEditor = new QPlainTextEdit(minutesStack);
+	minutesEditor->setObjectName(QStringLiteral("MinutesEditorView"));
+	minutesStack->addWidget(minutesBrowser);
+	minutesStack->addWidget(minutesEditor);
+	minutesLayout->addWidget(minutesStack, 1);
+	tabs->addTab(minutesTab, QCoreApplication::translate("MeetingUI", "Structured Minutes"));
+
+	bool editing = false;
+	const auto refreshMinutes = [&]() {
+		if (archive.minutes.isEmpty()) {
+			minutesMeta->setText(QCoreApplication::translate("MeetingUI", "No structured minutes recorded."));
+			minutesBrowser->setHtml(OpenMeeting::MeetingTranscriptSidebarWidget::renderMinutesMarkdownToHtml(
+				QCoreApplication::translate("MeetingUI", "*No minutes recorded.*")));
+		} else {
+			const QString src = archive.minutes.isAiGenerated
+				? QCoreApplication::translate("MeetingUI", "AI (%1)").arg(archive.minutes.generatorModel)
+				: QCoreApplication::translate("MeetingUI", "Local Summary");
+			const QString when = archive.minutes.generatedAtMs > 0
+				? QDateTime::fromMSecsSinceEpoch(archive.minutes.generatedAtMs).toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+				: QString();
+			minutesMeta->setText(when.isEmpty() ? src : QStringLiteral("%1 · %2").arg(src, when));
+			minutesBrowser->setHtml(OpenMeeting::MeetingTranscriptSidebarWidget::renderMinutesMarkdownToHtml(
+				archive.minutes.toMarkdown()));
+		}
+		minutesStack->setCurrentIndex(editing ? 1 : 0);
+		editBtn->setText(editing
+			? QCoreApplication::translate("MeetingUI", "Save")
+			: QCoreApplication::translate("MeetingUI", "Edit"));
+	};
+	refreshMinutes();
+
+	connect(editBtn, &QPushButton::clicked, &dialog, [&]() {
+		if (!editing) {
+			editing = true;
+			minutesEditor->setPlainText(archive.minutes.isEmpty() ? QString() : archive.minutes.toMarkdown());
+			refreshMinutes();
+			return;
+		}
+		archive.minutes.rawMarkdown = minutesEditor->toPlainText().trimmed();
+		archive.minutes.generatedAtMs = QDateTime::currentMSecsSinceEpoch();
+		store.saveMinutes(scope, _meetingId, archive.minutes);
+		editing = false;
+		refreshMinutes();
+	});
+
+	auto *minutesService = new OpenMeeting::MeetingMinutesService(_agentCoordinator, nullptr, &dialog);
+	connect(minutesService, &OpenMeeting::MeetingMinutesService::generatingChanged, &dialog, [&](bool busy) {
+		regenBtn->setEnabled(!busy && !archive.entries.isEmpty());
+		regenBtn->setText(busy
+			? QCoreApplication::translate("MeetingUI", "Generating...")
+			: QCoreApplication::translate("MeetingUI", "AI Regenerate"));
+	});
+	connect(minutesService, &OpenMeeting::MeetingMinutesService::minutesGenerated, &dialog,
+		[&](const OpenMeeting::MeetingMinutesDocument &doc) {
+			archive.minutes = doc;
+			store.saveMinutes(scope, _meetingId, archive.minutes);
+			editing = false;
+			refreshMinutes();
+		});
+	connect(minutesService, &OpenMeeting::MeetingMinutesService::generationFailed, &dialog,
+		[&](const QString &err) {
+			minutesMeta->setText(err);
+		});
+	connect(regenBtn, &QPushButton::clicked, &dialog, [&]() {
+		const bool encrypted = _session.meetingSecurityPreferences().allMeetingsE2ee;
+		minutesService->generateMinutes(
+			_meetingId, title, archive.entries, archive.minutes.participants, encrypted, true);
+	});
+
+	// Tab 2: Multi-speaker Transcript (MVD)
+	auto *transcriptTab = new QWidget(tabs);
+	auto *tLayout = new QVBoxLayout(transcriptTab);
+	tLayout->setContentsMargins(10, 10, 10, 10);
+	tLayout->setSpacing(8);
+
+	auto *filterRow = new QHBoxLayout();
+	filterRow->setSpacing(8);
+	auto *searchEdit = new QLineEdit(transcriptTab);
+	searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search transcript..."));
+	searchEdit->setClearButtonEnabled(true);
+	auto *speakerCombo = new QComboBox(transcriptTab);
+	speakerCombo->addItem(QCoreApplication::translate("MeetingUI", "All Speakers"), QString());
+	AppTheme::styleChoiceControls(*speakerCombo, AppTheme::Tone::Dark);
+	filterRow->addWidget(searchEdit, 1);
+	filterRow->addWidget(speakerCombo);
+	tLayout->addLayout(filterRow);
+
+	auto *tModel = new OpenMeeting::MeetingTranscriptModel(&dialog);
+	tModel->setEntries(archive.entries);
+	for (const auto &sp : tModel->distinctSpeakers()) {
+		speakerCombo->addItem(sp.second, sp.first);
+	}
+	auto *tProxy = new OpenMeeting::MeetingTranscriptFilterProxyModel(&dialog);
+	tProxy->setSourceModel(tModel);
+
+	auto *tView = new QListView(transcriptTab);
+	tView->setObjectName(QStringLiteral("TranscriptListView"));
+	tView->setModel(tProxy);
+	tView->setUniformItemSizes(false);
+	tView->setLayoutMode(QListView::SinglePass);
+	tView->setSelectionMode(QAbstractItemView::NoSelection);
+	tView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	tView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	tView->setResizeMode(QListView::Adjust);
+	tView->setItemDelegate(new OpenMeeting::MeetingTranscriptItemDelegate(tView));
+	tLayout->addWidget(tView, 1);
+	tabs->addTab(transcriptTab, QCoreApplication::translate("MeetingUI", "Transcript (%1)").arg(archive.entries.size()));
+
+	connect(searchEdit, &QLineEdit::textChanged, tProxy, &OpenMeeting::MeetingTranscriptFilterProxyModel::setSearchQuery);
+	connect(speakerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, [&](int idx) {
+		tProxy->setSpeakerFilter(speakerCombo->itemData(idx).toString());
+	});
+
+	auto *btnRow = new QHBoxLayout();
+	auto *exportBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export Markdown"), &dialog);
+	exportBtn->setObjectName(QStringLiteral("secondary"));
+	exportBtn->setEnabled(!archive.isEmpty());
+	connect(exportBtn, &QPushButton::clicked, &dialog, [&]() {
+		const QString savePath = QFileDialog::getSaveFileName(
+			&dialog,
+			QCoreApplication::translate("MeetingUI", "Export Meeting Archive"),
+			QStringLiteral("meeting_minutes_%1.md").arg(_meetingId),
+			QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"),
+			nullptr,
+			QFileDialog::DontUseNativeDialog);
+		if (savePath.isEmpty()) return;
+		const QString md = OpenMeeting::MeetingTranscriptStore::exportFullArchiveMarkdown(archive);
+		QSaveFile out(savePath);
+		if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
+			QMessageBox::critical(
+				&dialog,
+				QCoreApplication::translate("MeetingUI", "Export Failed"),
+				QCoreApplication::translate("MeetingUI", "Unable to write archive to the selected file."));
+		}
+	});
+
+	auto *closeBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), &dialog);
+	closeBtn->setObjectName(QStringLiteral("secondary"));
+	connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+	btnRow->addWidget(exportBtn);
+	btnRow->addStretch();
+	btnRow->addWidget(closeBtn);
+	layout->addLayout(btnRow);
+
+	AppTheme::makeDialogAdaptive(dialog, QSize(720, 600));
+	dialog.exec();
 }
 
 void MeetingDetailDialog::requestJoin() {

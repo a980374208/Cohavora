@@ -5,6 +5,7 @@
 #include <mutex>
 #include <cstdint>
 #include "audio_frame.h"
+#include "uplink_noise_suppressor.h"
 #include "api/scoped_refptr.h"
 #include "api/audio/audio_processing.h"
 
@@ -29,6 +30,10 @@ struct ApmConfig {
     bool enable_agc = true; // AGC: 自动增益
     bool enable_hpf = true; // HPF: 高通滤波
     NoiseSuppressionLevel ns_level = NoiseSuppressionLevel::High;
+    NoiseSuppressionMode ns_mode = NoiseSuppressionMode::Standard;
+    std::string ai_filter_module_id;
+    std::string ai_filter_library_path;
+    std::string ai_filter_options_json = "{}";
     GainControlMode agc_mode = GainControlMode::AdaptiveDigital;
     int target_gain_dbfs = 3;   // AGC 目标增益 (dBFS)
     int compression_gain_db = 9; // AGC 压缩增益 (dB)
@@ -43,6 +48,7 @@ public:
 
     void ApplyConfig(const ApmConfig& config);
     ApmConfig GetConfig() const;
+    UplinkNoiseSuppressionStatus GetNoiseSuppressionStatus() const;
 
     // 处理 10ms 麦克风采集音频帧 (AEC/ANS/AGC 3A 过滤)
     AudioFrame ProcessCaptureFrame(const AudioFrame& capture_frame);
@@ -67,7 +73,10 @@ public:
     uint64_t GetCaptureFramesProcessed() const noexcept { return capture_frames_processed_.load(); }
 
 private:
+    void applyEffectiveWebRtcConfigLocked();
+
     webrtc::scoped_refptr<webrtc::AudioProcessing> apm_;
+    std::unique_ptr<UplinkNoiseSuppressor> uplink_ai_suppressor_;
     ApmConfig config_;
     int stream_delay_ms_{0};
     mutable std::mutex mutex_;

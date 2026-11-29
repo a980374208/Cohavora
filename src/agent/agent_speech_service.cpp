@@ -2569,7 +2569,10 @@ void AgentSpeechService::handleRoomTranscript(const OpenMeeting::MeetingTranscri
 	_roomSawLocalTranscriptThisSession = true;
 	updatePassThroughMode();
 
-	const QString clean = item.text.trimmed();
+	QString clean = item.sourceText.trimmed();
+	if (clean.isEmpty()) {
+		clean = item.text.trimmed();
+	}
 	if (clean.isEmpty()) {
 		return;
 	}

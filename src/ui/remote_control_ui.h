@@ -44,7 +44,7 @@ public:
     void noteFrame(const QString& track);
     void refreshTargets();
     void raiseEntry();
-    void setTileMenuMode(bool enabled) { tileMenuMode_ = enabled; refreshTargets(); }
+    void setTileMenuMode(bool enabled) { tileMenuMode_ = enabled; refreshTargets(); syncTimerState(); }
     void setDialogParentProvider(std::function<QWidget*()> provider);
     bool canRequestTarget(const QString& identity, const QString& track) const;
     bool controlsTarget(const QString& identity, const QString& track) const;
@@ -61,6 +61,7 @@ private:
     void clearInput();
     void apply(livekit::remote_control::Projection);
     void tick();
+    void syncTimerState();
     std::optional<RemoteControlTarget> target() const;
     QWidget* dialogParent() const;
     void positionEntry();

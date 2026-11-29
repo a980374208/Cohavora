@@ -2,6 +2,7 @@
 #include "whiteboard_panel.h"
 #include "accessible_combo_box.h"
 #include "ink_color_picker.h"
+#include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/core/whiteboard/whiteboard_runtime.h"
 #include <QtCore/QEvent>
@@ -9,22 +10,37 @@
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QThread>
 #include <QtCore/QUuid>
+#include <QtGui/QResizeEvent>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPushButton>
-#include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QVBoxLayout>
+#include <algorithm>
 #include <memory>
 
 namespace MeetingUI {
 namespace wb = livekit::whiteboard;
 namespace {
+constexpr std::array<AppTheme::Icon, 10> ToolIcons{
+    AppTheme::Icon::WbPen,
+    AppTheme::Icon::WbHighlighter,
+    AppTheme::Icon::WbLine,
+    AppTheme::Icon::WbRectangle,
+    AppTheme::Icon::WbEllipse,
+    AppTheme::Icon::WbArrow,
+    AppTheme::Icon::WbText,
+    AppTheme::Icon::WbEraser,
+    AppTheme::Icon::WbLaser,
+    AppTheme::Icon::WbPan,
+};
+
 // Qt creates the overwrite box internally. Scope this observer to the live save
 // dialog; leave QFileDialog's validation, confirmation and accept logic intact.
 class ExportConfirmationAccessibility final : public QObject {
@@ -54,29 +70,53 @@ protected:
 private:
     QFileDialog &dialog_;
 };
-QHBoxLayout *toolbar(QBoxLayout *outer, QWidget *parent) {
-    auto *scroll = new QScrollArea(parent);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setFixedHeight(64);
-    auto *row = new QWidget(scroll);
-    auto *layout = new QHBoxLayout(row);
-    layout->setContentsMargins(0, 2, 0, 2);
-    layout->setSpacing(6);
-    layout->setSizeConstraint(QLayout::SetMinimumSize);
-    scroll->setWidget(row);
-    outer->addWidget(scroll);
-    return layout;
+
+QFrame *makeCapsule(QWidget *parent, const char *name) {
+    auto *frame = new QFrame(parent);
+    frame->setObjectName(QString::fromLatin1(name));
+    frame->setProperty("wbCapsule", true);
+    frame->setAttribute(Qt::WA_StyledBackground);
+    return frame;
 }
-QPushButton *button(QHBoxLayout *row, const QString &text, const char *name) {
-    auto *result = new QPushButton(text);
+
+QFrame *makeDivider(bool vertical, QWidget *parent) {
+    auto *divider = new QFrame(parent);
+    divider->setProperty("wbDivider", true);
+    if (vertical) divider->setFixedSize(1, 18);
+    else divider->setFixedHeight(1);
+    return divider;
+}
+
+QPushButton *makeIconButton(QBoxLayout *row, const QString &tooltip, const char *name,
+                            int boxSize, int iconPx, QWidget *parent) {
+    auto *result = new QPushButton(parent);
     result->setObjectName(QString::fromLatin1(name));
+    result->setProperty("wbIconBtn", true);
+    result->setFixedSize(boxSize, boxSize);
+    result->setIconSize({iconPx, iconPx});
+    result->setCursor(Qt::PointingHandCursor);
+    result->setToolTip(tooltip);
+    result->setAccessibleName(tooltip);
     row->addWidget(result);
     return result;
 }
+
+QPushButton *makeCompactButton(QBoxLayout *row, const QString &text, const char *name, QWidget *parent) {
+    auto *result = new QPushButton(text, parent);
+    result->setObjectName(QString::fromLatin1(name));
+    result->setProperty("wbCompactBtn", true);
+    result->setCursor(Qt::PointingHandCursor);
+    row->addWidget(result);
+    return result;
 }
+
+QSize measureWidget(QWidget *widget) {
+    if (!widget) return {};
+    widget->ensurePolished();
+    if (auto *layout = widget->layout()) layout->activate();
+    return widget->sizeHint();
+}
+} // namespace
 
 WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     : QWidget(parent), document_(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString()) {
@@ -84,23 +124,84 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     setAttribute(Qt::WA_StyledBackground);
     AppTheme::setTone(*this, AppTheme::Tone::Light);
     AppTheme::setStyleVariant(*this, "whiteboard-panel");
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(12, 8, 12, 8);
-    layout->setSpacing(4);
-    auto *header = new QHBoxLayout;
-    title_ = new QLabel(tr("Local whiteboard"), this);
-    title_->setObjectName(QStringLiteral("whiteboardTitle"));
-    header->addWidget(title_);
-    mode_ = new QLabel(tr("Only visible to you"), this);
-    mode_->setObjectName(QStringLiteral("whiteboardLocalNotice"));
-    header->addWidget(mode_);
-    header->addStretch();
-    auto *back = button(header, tr("Back to meeting"), "whiteboardClose");
-    connect(back, &QPushButton::clicked, this, [this] { canvas_->cancelInput(); emit closeRequested(); });
-    layout->addLayout(header);
 
     canvas_ = new WhiteboardCanvas(document_, this);
-    auto *tools = toolbar(layout, this);
+
+    // Top-left identity & visibility badge capsule
+    topLeftBar_ = makeCapsule(this, "whiteboardTopLeftBar");
+    auto *topLeftLayout = new QHBoxLayout(topLeftBar_);
+    topLeftLayout->setContentsMargins(10, 4, 10, 4);
+    topLeftLayout->setSpacing(6);
+    title_ = new QLabel(tr("Local whiteboard"), topLeftBar_);
+    title_->setObjectName(QStringLiteral("whiteboardTitle"));
+    topLeftLayout->addWidget(title_);
+    mode_ = new QLabel(tr("Only visible to you"), topLeftBar_);
+    mode_->setObjectName(QStringLiteral("whiteboardLocalNotice"));
+    topLeftLayout->addWidget(mode_);
+
+    // Top-center style & history capsule
+    optionsBar_ = makeCapsule(this, "whiteboardOptionsBar");
+    auto *options = new QHBoxLayout(optionsBar_);
+    options->setContentsMargins(8, 4, 8, 4);
+    options->setSpacing(3);
+    colors_ = new InkColorPicker(QStringLiteral("whiteboardInkColor"), canvas_->inkColor(), optionsBar_);
+    options->addWidget(colors_);
+    connect(colors_, &InkColorPicker::colorSelected, canvas_, &WhiteboardCanvas::setInkColor);
+    options->addWidget(makeDivider(true, optionsBar_));
+    auto *width = new QSpinBox(optionsBar_);
+    width->setObjectName(QStringLiteral("whiteboardInkWidth"));
+    width->setRange(1, 32);
+    width->setValue(4);
+    width->setFixedWidth(54);
+    width->setSuffix(QStringLiteral("px"));
+    width->setToolTip(tr("Ink width"));
+    width->setAccessibleName(tr("Ink width"));
+    options->addWidget(width);
+    connect(width, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setInkWidth);
+    auto *font = new QSpinBox(optionsBar_);
+    font->setObjectName(QStringLiteral("whiteboardTextSize"));
+    font->setRange(8, 96);
+    font->setValue(28);
+    font->setFixedWidth(56);
+    font->setSuffix(QStringLiteral("pt"));
+    font->setToolTip(tr("Text size"));
+    font->setAccessibleName(tr("Text size"));
+    options->addWidget(font);
+    connect(font, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setTextSize);
+    options->addWidget(makeDivider(true, optionsBar_));
+    undo_ = makeIconButton(options, tr("Undo"), "whiteboardUndo", 28, 15, optionsBar_);
+    redo_ = makeIconButton(options, tr("Redo"), "whiteboardRedo", 28, 15, optionsBar_);
+    undo_->setToolTip(tr("Undo your last created object (Ctrl+Z)"));
+    redo_->setToolTip(tr("Redo your last undone object (Ctrl+Y)"));
+    connect(undo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Undo); });
+    connect(redo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Redo); });
+    clear_ = makeIconButton(options, tr("Clear page"), "whiteboardClear", 28, 15, optionsBar_);
+    clear_->setProperty("wbDangerBtn", true);
+    connect(clear_, &QPushButton::clicked, this, &WhiteboardPanel::confirmClear);
+
+    // Top-right collaboration & close capsule
+    topRightBar_ = makeCapsule(this, "whiteboardTopRightBar");
+    auto *topRightLayout = new QHBoxLayout(topRightBar_);
+    topRightLayout->setContentsMargins(6, 4, 6, 4);
+    topRightLayout->setSpacing(4);
+    lock_ = makeIconButton(topRightLayout, tr("Lock board"), "whiteboardLock", 28, 15, topRightBar_);
+    lock_->setCheckable(true);
+    lock_->hide();
+    connect(lock_, &QPushButton::toggled, this, &WhiteboardPanel::lockRequested);
+    writers_ = makeCompactButton(topRightLayout, tr("Participants can draw"), "whiteboardWriters", topRightBar_);
+    writers_->setCheckable(true);
+    writers_->setChecked(true);
+    writers_->hide();
+    connect(writers_, &QPushButton::toggled, this, &WhiteboardPanel::writersOpenRequested);
+    back_ = makeCompactButton(topRightLayout, tr("Back to meeting"), "whiteboardClose", topRightBar_);
+    back_->setIconSize({14, 14});
+    connect(back_, &QPushButton::clicked, this, [this] { canvas_->cancelInput(); emit closeRequested(); });
+
+    // Left vertical tool rail capsule
+    toolRail_ = makeCapsule(this, "whiteboardToolRail");
+    auto *tools = new QVBoxLayout(toolRail_);
+    tools->setContentsMargins(6, 6, 6, 6);
+    tools->setSpacing(2);
     const QStringList names{tr("Pen"), tr("Highlighter"), tr("Line"), tr("Rectangle"), tr("Ellipse"),
         tr("Arrow"), tr("Text"), tr("Eraser"), tr("Laser"), tr("Pan")};
     const char *const toolNames[]{"whiteboardToolPen", "whiteboardToolHighlighter",
@@ -109,82 +210,65 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
         "whiteboardToolLaser", "whiteboardToolPan"};
     auto *group = new QButtonGroup(this);
     for (int i = 0; i < names.size(); ++i) {
-        auto *item = button(tools, names[i], toolNames[i]);
+        if (i == 2 || i == 6) tools->addWidget(makeDivider(false, toolRail_));
+        auto *item = makeIconButton(tools, names[i], toolNames[i], 30, 16, toolRail_);
         item->setProperty("toolId", i);
         item->setCheckable(true);
         item->setChecked(i == 0);
         if (i == 7) item->setToolTip(tr("Erase whole objects (cannot be undone)"));
         if (i == 8) item->setToolTip(tr("Temporary pointer; not included in exports"));
         group->addButton(item, i);
+        toolButtons_[i] = item;
         connect(item, &QPushButton::clicked, this, [this, i] { canvas_->setTool(static_cast<WhiteboardCanvas::Tool>(i)); });
     }
-    tools->addStretch();
 
-    auto *optionsRow = new QHBoxLayout;
-    optionsRow->setSpacing(6);
-    colors_ = new InkColorPicker(QStringLiteral("whiteboardInkColor"), canvas_->inkColor(), this);
-    optionsRow->addWidget(colors_);
-    connect(colors_, &InkColorPicker::colorSelected, canvas_, &WhiteboardCanvas::setInkColor);
-    auto *options = toolbar(optionsRow, this);
-    optionsRow->setStretch(1, 1);
-    layout->addLayout(optionsRow);
-    options->addWidget(new QLabel(tr("Width"), this));
-    auto *width = new QSpinBox(this);
-    width->setObjectName(QStringLiteral("whiteboardInkWidth"));
-    width->setRange(1, 32);
-    width->setValue(4);
-    width->setAccessibleName(tr("Ink width"));
-    options->addWidget(width);
-    connect(width, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setInkWidth);
-    options->addWidget(new QLabel(tr("Text size"), this));
-    auto *font = new QSpinBox(this);
-    font->setObjectName(QStringLiteral("whiteboardTextSize"));
-    font->setRange(8, 96);
-    font->setValue(28);
-    font->setAccessibleName(tr("Text size"));
-    options->addWidget(font);
-    connect(font, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setTextSize);
-    undo_ = button(options, tr("Undo"), "whiteboardUndo");
-    redo_ = button(options, tr("Redo"), "whiteboardRedo");
-    undo_->setToolTip(tr("Undo your last created object (Ctrl+Z)"));
-    redo_->setToolTip(tr("Redo your last undone object (Ctrl+Y)"));
-    connect(undo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Undo); });
-    connect(redo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Redo); });
-    clear_ = button(options, tr("Clear page"), "whiteboardClear");
-    connect(clear_, &QPushButton::clicked, this, &WhiteboardPanel::confirmClear);
-    lock_ = button(options, tr("Lock board"), "whiteboardLock");
-    lock_->setCheckable(true);
-    lock_->hide();
-    connect(lock_, &QPushButton::toggled, this, &WhiteboardPanel::lockRequested);
-    writers_ = button(options, tr("Participants can draw"), "whiteboardWriters");
-    writers_->setCheckable(true);
-    writers_->setChecked(true);
-    writers_->hide();
-    connect(writers_, &QPushButton::toggled, this, &WhiteboardPanel::writersOpenRequested);
-    options->addStretch();
-
-    layout->addWidget(canvas_, 1);
-    auto *footer = toolbar(layout, this);
-    pages_ = createAccessibleWhiteboardComboBox(this);
+    // Bottom-left page navigation & import capsule
+    pageBar_ = makeCapsule(this, "whiteboardPageBar");
+    auto *pageLayout = new QHBoxLayout(pageBar_);
+    pageLayout->setContentsMargins(6, 4, 6, 4);
+    pageLayout->setSpacing(4);
+    pages_ = createAccessibleWhiteboardComboBox(pageBar_);
     pages_->setObjectName(QStringLiteral("whiteboardPages"));
     pages_->setAccessibleName(tr("Page"));
-    footer->addWidget(pages_);
+    pages_->setMinimumWidth(96);
+    pages_->setMaximumWidth(150);
+    pageLayout->addWidget(pages_);
     connect(pages_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
         if (index >= 0) canvas_->execute(wb::CommandKind::SelectPage, pages_->itemData(index).toString().toStdString());
     });
-    addPage_ = button(footer, tr("Add page"), "whiteboardAddPage");
+    addPage_ = makeIconButton(pageLayout, tr("Add page"), "whiteboardAddPage", 28, 15, pageBar_);
     addPage_->setShortcut(QKeySequence::New);
     connect(addPage_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::AddPage); });
-    import_ = button(footer, tr("Import image"), "whiteboardImportImage");
+    import_ = makeIconButton(pageLayout, tr("Import image"), "whiteboardImportImage", 28, 15, pageBar_);
     import_->setShortcut(QKeySequence::Open);
     import_->setToolTip(tr("Import PNG or JPEG as a new image page (Ctrl+O)"));
     connect(import_, &QPushButton::clicked, this, &WhiteboardPanel::importImage);
-    zoom_ = createAccessibleWhiteboardComboBox(this);
+
+    // Bottom-center compact status pill
+    statusBar_ = makeCapsule(this, "whiteboardStatusBar");
+    auto *statusLayout = new QHBoxLayout(statusBar_);
+    statusLayout->setContentsMargins(10, 4, 10, 4);
+    statusLayout->setSpacing(0);
+    status_ = new QLabel(tr("Content is kept only for this meeting window. Export before leaving."), statusBar_);
+    status_->setObjectName(QStringLiteral("whiteboardStatus"));
+    status_->setWordWrap(false);
+    status_->setToolTip(status_->text());
+    statusLayout->addWidget(status_);
+    connect(canvas_, &WhiteboardCanvas::notice, this, [this](const QString &text) { setStatusText(text); });
+    connect(canvas_, &WhiteboardCanvas::documentChanged, this, &WhiteboardPanel::refreshControls);
+
+    // Bottom-right zoom, fit & export capsule
+    viewBar_ = makeCapsule(this, "whiteboardViewBar");
+    auto *viewLayout = new QHBoxLayout(viewBar_);
+    viewLayout->setContentsMargins(6, 4, 6, 4);
+    viewLayout->setSpacing(4);
+    zoom_ = createAccessibleWhiteboardComboBox(viewBar_);
     zoom_->setObjectName(QStringLiteral("whiteboardZoom"));
     zoom_->setAccessibleName(tr("Zoom relative to page fit"));
+    zoom_->setMinimumWidth(84);
     for (const auto percent : {50, 75, 100, 125, 150, 200}) zoom_->addItem(QString::number(percent) + '%', percent / 100.0);
     zoom_->setCurrentIndex(2);
-    footer->addWidget(zoom_);
+    viewLayout->addWidget(zoom_);
     connect(zoom_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { canvas_->setZoom(zoom_->currentData().toDouble()); });
     connect(canvas_, &WhiteboardCanvas::zoomChanged, this, [this](double value) {
         const QSignalBlocker blocker(zoom_);
@@ -196,21 +280,22 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
         }
         zoom_->setCurrentIndex(index);
     });
-    auto *fit = button(footer, tr("Fit page"), "whiteboardFit");
-    fit->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_0));
-    connect(fit, &QPushButton::clicked, canvas_, &WhiteboardCanvas::fitPage);
-    footer->addStretch();
-    export_ = button(footer, tr("Export PNG"), "whiteboardExport");
+    fit_ = makeIconButton(viewLayout, tr("Fit page"), "whiteboardFit", 28, 15, viewBar_);
+    fit_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_0));
+    connect(fit_, &QPushButton::clicked, canvas_, &WhiteboardCanvas::fitPage);
+    export_ = makeIconButton(viewLayout, tr("Export PNG"), "whiteboardExport", 28, 15, viewBar_);
     export_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
     connect(export_, &QPushButton::clicked, this, &WhiteboardPanel::exportPng);
-    status_ = new QLabel(tr("Content is kept only for this meeting window. Export before leaving."), this);
-    status_->setWordWrap(true);
-    status_->setObjectName(QStringLiteral("whiteboardStatus"));
-    layout->addWidget(status_);
-    connect(canvas_, &WhiteboardCanvas::notice, status_, &QLabel::setText);
-    connect(canvas_, &WhiteboardCanvas::documentChanged, this, &WhiteboardPanel::refreshControls);
+
+    AppTheme::setStyleVariant(*this, "whiteboard-panel");
     AppTheme::styleChoiceControls(*this, AppTheme::Tone::Light);
+    updateThemeIcons();
+    AppTheme::observeChanges(*this, [this] {
+        updateThemeIcons();
+        layoutFloatingBars();
+    });
     refreshControls();
+    layoutFloatingBars();
 }
 
 WhiteboardPanel::~WhiteboardPanel() {
@@ -220,6 +305,160 @@ WhiteboardPanel::~WhiteboardPanel() {
     if (importWorker_) importWorker_->wait();
     if (decodeWorker_) decodeWorker_->wait();
 }
+void WhiteboardPanel::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    layoutFloatingBars();
+}
+
+void WhiteboardPanel::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    layoutFloatingBars();
+}
+
+void WhiteboardPanel::setStatusText(const QString &text) {
+    if (!status_) return;
+    status_->setText(text);
+    status_->setToolTip(text);
+    layoutFloatingBars();
+}
+
+void WhiteboardPanel::updateThemeIcons() {
+    for (int i = 0; i < static_cast<int>(toolButtons_.size()); ++i) {
+        if (toolButtons_[i]) toolButtons_[i]->setIcon(AppTheme::icon(ToolIcons[i]));
+    }
+    if (undo_) undo_->setIcon(AppTheme::icon(AppTheme::Icon::WbUndo));
+    if (redo_) redo_->setIcon(AppTheme::icon(AppTheme::Icon::WbRedo));
+    if (clear_) clear_->setIcon(AppTheme::icon(AppTheme::Icon::Trash));
+    if (lock_) lock_->setIcon(AppTheme::icon(AppTheme::Icon::WbLock));
+    if (back_) back_->setIcon(AppTheme::icon(AppTheme::Icon::Back));
+    if (addPage_) addPage_->setIcon(AppTheme::icon(AppTheme::Icon::Plus));
+    if (import_) import_->setIcon(AppTheme::icon(AppTheme::Icon::WbImage));
+    if (fit_) fit_->setIcon(AppTheme::icon(AppTheme::Icon::WbFit));
+    if (export_) export_->setIcon(AppTheme::icon(AppTheme::Icon::WbExport));
+}
+
+void WhiteboardPanel::layoutFloatingBars() {
+    if (!canvas_) return;
+    const int w = width();
+    const int h = height();
+    canvas_->setGeometry(0, 0, w, h);
+    if (w <= 0 || h <= 0) return;
+
+    constexpr int margin = 10;
+    constexpr int gap = 8;
+
+    const QSize leftSz = measureWidget(topLeftBar_);
+    const QSize optSz = measureWidget(optionsBar_);
+    const QSize rightSz = measureWidget(topRightBar_);
+
+    int topRowBottom = margin;
+    if (w >= leftSz.width() + optSz.width() + rightSz.width() + margin * 2 + gap * 2) {
+        const int rowH = std::max({leftSz.height(), optSz.height(), rightSz.height()});
+        if (topLeftBar_) {
+            topLeftBar_->show();
+            topLeftBar_->setGeometry(margin, margin + (rowH - leftSz.height()) / 2, leftSz.width(), leftSz.height());
+        }
+        if (topRightBar_) {
+            topRightBar_->setGeometry(w - margin - rightSz.width(), margin + (rowH - rightSz.height()) / 2,
+                                      rightSz.width(), rightSz.height());
+        }
+        if (optionsBar_) {
+            const int minX = margin + leftSz.width() + gap;
+            const int maxX = w - margin - rightSz.width() - gap - optSz.width();
+            const int centeredX = (w - optSz.width()) / 2;
+            optionsBar_->setGeometry(std::clamp(centeredX, minX, std::max(minX, maxX)),
+                                     margin + (rowH - optSz.height()) / 2, optSz.width(), optSz.height());
+            if (auto *l = optionsBar_->layout()) l->activate();
+        }
+        topRowBottom = margin + rowH;
+    } else {
+        const int avail = std::max(80, w - margin * 2);
+        const int rightW = std::min(rightSz.width(), avail);
+        const int leftAvail = std::max(0, avail - rightW - gap);
+        const int row1H = std::max(leftAvail >= 80 ? leftSz.height() : 0, rightSz.height());
+        if (topRightBar_) {
+            topRightBar_->setGeometry(w - margin - rightW, margin + (row1H - rightSz.height()) / 2,
+                                      rightW, rightSz.height());
+        }
+        if (topLeftBar_) {
+            if (leftAvail >= 80) {
+                topLeftBar_->show();
+                const int leftW = std::min(leftSz.width(), leftAvail);
+                topLeftBar_->setGeometry(margin, margin + (row1H - leftSz.height()) / 2, leftW, leftSz.height());
+            } else {
+                topLeftBar_->hide();
+            }
+        }
+        const int row2Y = margin + row1H + 6;
+        if (optionsBar_) {
+            const int optW = std::min(optSz.width(), avail);
+            const int optX = std::max(margin, (w - optW) / 2);
+            optionsBar_->setGeometry(optX, row2Y, optW, optSz.height());
+            if (auto *l = optionsBar_->layout()) l->activate();
+            topRowBottom = row2Y + optSz.height();
+        } else {
+            topRowBottom = margin + row1H;
+        }
+    }
+
+    const QSize pageSz = measureWidget(pageBar_);
+    const QSize viewSz = measureWidget(viewBar_);
+    const QSize statusSz = measureWidget(statusBar_);
+    const int botH = std::max(pageSz.height(), viewSz.height());
+    const int botY = std::max(topRowBottom + 6, h - margin - botH);
+
+    if (w >= pageSz.width() + viewSz.width() + margin * 2 + gap) {
+        if (pageBar_) {
+            pageBar_->setGeometry(margin, botY + (botH - pageSz.height()) / 2, pageSz.width(), pageSz.height());
+        }
+        if (viewBar_) {
+            viewBar_->setGeometry(w - margin - viewSz.width(), botY + (botH - viewSz.height()) / 2,
+                                  viewSz.width(), viewSz.height());
+        }
+        if (statusBar_) {
+            const int minX = (pageBar_ ? pageBar_->geometry().right() + 1 : margin) + gap;
+            const int maxX = (viewBar_ ? viewBar_->geometry().left() : w - margin) - gap;
+            const int statusAvail = maxX - minX;
+            if (statusAvail >= 120 && status_ && !status_->text().isEmpty()) {
+                const int sw = std::min(statusSz.width(), statusAvail);
+                const int sx = std::clamp((w - sw) / 2, minX, maxX - sw);
+                statusBar_->show();
+                statusBar_->setGeometry(sx, botY + (botH - statusSz.height()) / 2, sw, statusSz.height());
+            } else {
+                statusBar_->hide();
+            }
+        }
+    } else {
+        const int avail = std::max(80, w - margin * 2);
+        const int pageW = std::min(pageSz.width(), avail);
+        const int viewW = std::min(viewSz.width(), avail);
+        if (viewBar_) {
+            viewBar_->setGeometry(w - margin - viewW, botY + (botH - viewSz.height()) / 2, viewW, viewSz.height());
+        }
+        if (pageBar_) {
+            const int pageY = std::max(topRowBottom + 6, botY - pageSz.height() - 6);
+            pageBar_->setGeometry(margin, pageY, pageW, pageSz.height());
+        }
+        if (statusBar_) statusBar_->hide();
+    }
+
+    if (toolRail_) {
+        const QSize railSz = measureWidget(toolRail_);
+        const int minY = topRowBottom + 8;
+        const int maxY = std::max(minY, botY - railSz.height() - 8);
+        const int centeredY = (topRowBottom + botY - railSz.height()) / 2;
+        const int railY = std::clamp(centeredY, minY, maxY);
+        toolRail_->setGeometry(margin, railY, railSz.width(), railSz.height());
+    }
+
+    for (QWidget *bar : {static_cast<QWidget *>(toolRail_), static_cast<QWidget *>(topLeftBar_),
+                         static_cast<QWidget *>(optionsBar_), static_cast<QWidget *>(topRightBar_),
+                         static_cast<QWidget *>(pageBar_), static_cast<QWidget *>(statusBar_),
+                         static_cast<QWidget *>(viewBar_)}) {
+        if (bar) bar->raise();
+    }
+}
+
 void WhiteboardPanel::refreshControls() {
     colors_->setEnabled(canEdit_);
     const auto actor = localActor_.isEmpty() ? document_.owner() : localActor_.toStdString();
@@ -241,6 +480,7 @@ void WhiteboardPanel::refreshControls() {
         pages_->addItem(label, QString::fromStdString(page.id));
     }
     pages_->setCurrentIndex(static_cast<int>(document_.activePageIndex()));
+    layoutFloatingBars();
 }
 
 void WhiteboardPanel::enableCollaboration() {
@@ -267,7 +507,7 @@ void WhiteboardPanel::applyProjection(
     const auto restored = wb::Document::fromJson(
         std::string_view(snapshot.constData(), static_cast<std::size_t>(snapshot.size())));
     if (!restored) {
-        status_->setText(tr("The whiteboard state could not be restored."));
+        setStatusText(tr("The whiteboard state could not be restored."));
         canEdit_ = false;
         canvas_->setEditingEnabled(false);
         refreshControls();
@@ -301,7 +541,7 @@ void WhiteboardPanel::applyProjection(
     if (!document_.page().backgroundAssetId.empty() &&
         !canvas_->hasBackgroundImage(document_.page().backgroundAssetId))
         stateText = tr("Loading image - read-only");
-    status_->setText(tr("%1 - revision %2").arg(stateText).arg(sequence));
+    setStatusText(tr("%1 - revision %2").arg(stateText).arg(sequence));
     if (!status.isEmpty() && state != State::Ready) status_->setToolTip(status);
     ensureActiveBackground();
     refreshControls();
@@ -344,7 +584,7 @@ void WhiteboardPanel::exportPng() {
     const auto background = canvas_->currentBackgroundImage();
     auto succeeded = std::make_shared<bool>(false);
     export_->setEnabled(false);
-    status_->setText(tr("Exporting page..."));
+    setStatusText(tr("Exporting page..."));
     exportWorker_ = QThread::create([page, background, path, succeeded] {
         try {
             const auto image = WhiteboardRendering::renderPage(page, background);
@@ -358,7 +598,7 @@ void WhiteboardPanel::exportPng() {
         exportWorker_->deleteLater();
         exportWorker_ = nullptr;
         export_->setEnabled(true);
-        status_->setText(*succeeded ? tr("Page exported.") : tr("Export failed. Check the destination and try again."));
+        setStatusText(*succeeded ? tr("Page exported.") : tr("Export failed. Check the destination and try again."));
     });
     exportWorker_->start();
 }
@@ -399,7 +639,7 @@ void WhiteboardPanel::importImage() {
     const auto path = dialog.selectedFiles().front();
     const auto decoded = std::make_shared<WhiteboardImageResult>();
     import_->setEnabled(false);
-    status_->setText(tr("Importing image..."));
+    setStatusText(tr("Importing image..."));
     importWorker_ = QThread::create([path, decoded] {
         *decoded = loadAndNormalizeWhiteboardImage(path);
     });
@@ -409,7 +649,7 @@ void WhiteboardPanel::importImage() {
         importWorker_->deleteLater();
         importWorker_ = nullptr;
         if (!decoded->ok()) {
-            status_->setText(imageErrorText(decoded->error));
+            setStatusText(imageErrorText(decoded->error));
             refreshControls();
             return;
         }
@@ -417,7 +657,7 @@ void WhiteboardPanel::importImage() {
         const auto pageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (collaborative_) {
             if (!canAdmin_) {
-                status_->setText(tr("Only the host can import image pages."));
+                setStatusText(tr("Only the host can import image pages."));
                 refreshControls();
                 return;
             }
@@ -425,11 +665,11 @@ void WhiteboardPanel::importImage() {
             emit imageProposed(png, QString::fromStdString(decoded->asset.id),
                 static_cast<int>(decoded->asset.width), static_cast<int>(decoded->asset.height),
                 pageId, replaceCurrent);
-            status_->setText(tr("Uploading image page..."));
+            setStatusText(tr("Uploading image page..."));
         } else {
             const auto result = canvas_->applyImagePage(decoded->asset.id,
                 decoded->asset.width, decoded->asset.height, pageId.toStdString(), replaceCurrent);
-            status_->setText(result.changed() ? tr("Image page imported.") :
+            setStatusText(result.changed() ? tr("Image page imported.") :
                 tr("The image page could not be added."));
         }
         refreshControls();
@@ -473,7 +713,7 @@ void WhiteboardPanel::ensureActiveBackground() {
             canvas_->setBackgroundImage(decoded->asset.id, decoded->image);
         } else {
             failedAssets_.insert(key);
-            status_->setText(tr("The image background failed integrity validation."));
+            setStatusText(tr("The image background failed integrity validation."));
         }
         updateEditingState();
         ensureActiveBackground();

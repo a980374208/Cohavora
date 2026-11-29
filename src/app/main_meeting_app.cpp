@@ -579,7 +579,10 @@ int RunMeetingApp(int argc, char *argv[]) {
 			// Close producers before closing cleanup admission. Meeting windows
 			// are heap-owned, WA_DeleteOnClose widgets; explicitly destroy any
 			// remaining hidden ones so their coordinators cannot enqueue later.
-			if (mainWindow) mainWindow->close();
+			if (mainWindow) {
+				mainWindow->prepareForQuit();
+				mainWindow->close();
+			}
 			for (auto* widget : QApplication::topLevelWidgets()) {
 				if (auto* room = qobject_cast<MeetingUI::MeetingRoomWindow*>(widget)) {
 					room->close();
@@ -626,9 +629,15 @@ int RunMeetingApp(int argc, char *argv[]) {
 				else modal->close();
 			}
 		});
+#if !defined(__linux__)
+	if (mainWindow) {
+		mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
+	}
+#endif
 	QObject::connect(&app, &QGuiApplication::lastWindowClosed,
 		&shutdownGuard, [&] {
-            shutdownGuard.RequestIfStillNeeded([] {
+            shutdownGuard.RequestIfStillNeeded([&] {
+                if (mainWindow && mainWindow->isMinimizedToTray()) return false;
                 // Reauthentication temporarily closes the last visible dialog
                 // before its caller shows the main window again.
                 for (auto *window : QApplication::topLevelWidgets()) {
@@ -650,6 +659,7 @@ int RunMeetingApp(int argc, char *argv[]) {
             pilotParticipant->store(std::make_shared<const std::string>(fingerprint), std::memory_order_release);
         }
         mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
+        mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
         mainWindow->show();
     };
     const auto showStartupLogin = [&] {

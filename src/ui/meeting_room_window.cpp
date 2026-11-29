@@ -8,6 +8,9 @@
 #include "telemetry_live_dialog.h"
 #include "src/core/session_shutdown_service.h"
 #include <QtCore/QCoreApplication>
+#include "src/core/meeting_chat_store.h"
+#include "src/core/meeting_transcript_store.h"
+#include "src/ui/meeting_transcript_model.h"
 #include "src/ui/meeting_room_window.h"
 #include "src/ui/meeting_layout_controls.h"
 #include "src/core/video_layout_geometry.h"
@@ -27,8 +30,11 @@
 #include "src/ui/meeting_log_console.h"
 #include "src/net/service_endpoint_policy.h"
 #include "src/ui/telemetry_dialogs.h"
+#include "src/ui/system_tray_controller.h"
 #include "src/telemetry/telemetry_report.h"
 #include "src/telemetry/diagnostic_pipeline.h"
+#include <QtGui/QKeyEvent>
+#include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDateTimeEdit>
 #include <QtWidgets/QDialog>
@@ -40,6 +46,8 @@
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QListWidget>
+#include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QTextEdit>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QInputDialog>
@@ -188,6 +196,23 @@ QString resolveParticipantDisplayName(
 	return displayName.isEmpty() ? QCoreApplication::translate("MeetingUI", "Participants") : displayName;
 }
 
+bool IsTextInputWidget(const QWidget *widget) {
+	for (const QWidget *cur = widget; cur; cur = cur->parentWidget()) {
+		if (qobject_cast<const QLineEdit *>(cur) ||
+			qobject_cast<const QTextEdit *>(cur) ||
+			qobject_cast<const QPlainTextEdit *>(cur) ||
+			qobject_cast<const QAbstractSpinBox *>(cur)) {
+			return true;
+		}
+		if (const auto *combo = qobject_cast<const QComboBox *>(cur)) {
+			if (combo->isEditable()) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 } // namespace
 
 // ----------------------------------------------------
@@ -241,6 +266,7 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 #endif
 
 	_persistVideoLayoutPreferences = true;
+	_persistChatHistory = true;
 	const QSettings preferences;
 	const auto savedLayout = preferences.value(QStringLiteral("meeting/videoLayout"), QStringLiteral("grid")).toString();
 	const auto savedCapacity = preferences.value(QStringLiteral("meeting/gridCapacity"), 9).toUInt();
@@ -314,6 +340,7 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 
 	setupSharePresentationController();
 	attachCoordinatorSession();
+	setupDesktopShellHooks(true);
 	scheduleViewportIntent(true);
 
 	updateRecoveryStateUi(_pendingAdmission ? OpenMeeting::MeetingState::Idle :
@@ -370,6 +397,7 @@ MeetingRoomWindow::MeetingRoomWindow(
 	_sharePresentationEnabled = false;
 	setupSharePresentationController();
 	attachCoordinatorSession();
+	setupDesktopShellHooks(false);
 	scheduleViewportIntent(true);
 }
 
@@ -402,6 +430,14 @@ MeetingRoomWindow::MeetingRoomWindow(
 }
 
 MeetingRoomWindow::~MeetingRoomWindow() {
+	endPushToTalk();
+	if (_screenLockMonitor) {
+		_screenLockMonitor->stop();
+	}
+	if (_appEventFilterInstalled && qApp) {
+		qApp->removeEventFilter(this);
+		_appEventFilterInstalled = false;
+	}
 	if (_sharePresentationController) {
 		_sharePresentationController->shutdown(false);
 	}
@@ -541,10 +577,90 @@ void MeetingRoomWindow::initLayout() {
 	});
 
 	_chatSidebar = new OpenMeeting::MeetingChatSidebarWidget(this);
+	_chatSidebar->setMeetingInfo(mId, windowTitle());
 	_chatSidebar->hide();
+	_chatSaveTimer = new QTimer(this);
+	_chatSaveTimer->setSingleShot(true);
+	connect(_chatSaveTimer, &QTimer::timeout, this, &MeetingRoomWindow::flushPersistedMeetingChat);
+	loadPersistedMeetingChat();
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::closeRequested, this, [this]() {
 		switchSidebar(ActiveSidebar::None);
 	});
+	_transcriptSidebar = new OpenMeeting::MeetingTranscriptSidebarWidget(this);
+	_transcriptSidebar->setMeetingInfo(mId, windowTitle());
+	{
+		const auto &prefs = _cameraSessionManager
+			? _cameraSessionManager->mediaPreferences()
+			: OpenMeeting::SessionManager::instance().mediaPreferences();
+		_transcriptSidebar->setDisplayMode(prefs.liveCaptionDisplayMode);
+	}
+	_transcriptSidebar->hide();
+	_minutesService = new OpenMeeting::MeetingMinutesService(_agentCoordinator.get(), nullptr, this);
+	_transcriptSaveTimer = new QTimer(this);
+	_transcriptSaveTimer->setSingleShot(true);
+	connect(_transcriptSaveTimer, &QTimer::timeout,
+		this, &MeetingRoomWindow::flushPersistedMeetingTranscript);
+	loadPersistedMeetingTranscript();
+	connect(_transcriptSidebar, &OpenMeeting::MeetingTranscriptSidebarWidget::closeRequested, this, [this]() {
+		if (_activeSidebar == ActiveSidebar::Transcript) {
+			switchSidebar(ActiveSidebar::None);
+		}
+	});
+	connect(_transcriptSidebar, &OpenMeeting::MeetingTranscriptSidebarWidget::toggleTranscriptionRequested,
+		this, [this]() {
+			if (_meetingTranslator && _meetingTranslator->isRunning()) {
+				stopLocalMeetingTranslation();
+			} else {
+				startLocalMeetingTranslation(true);
+			}
+		});
+	connect(_transcriptSidebar, &OpenMeeting::MeetingTranscriptSidebarWidget::generateMinutesRequested,
+		this, [this]() {
+			if (!_minutesService || !_transcriptSidebar || !_transcriptSidebar->model()) {
+				return;
+			}
+			const auto &entries = _transcriptSidebar->model()->entries();
+			if (entries.isEmpty()) {
+				return;
+			}
+			const bool encrypted = _coordinator && _coordinator->requiresEncryption();
+			_transcriptSidebar->switchToMinutesTab();
+			_minutesService->generateMinutes(
+				effectiveMeetingId(),
+				windowTitle(),
+				entries,
+				collectTranscriptParticipantNames(),
+				encrypted,
+				true);
+		});
+	connect(_transcriptSidebar, &OpenMeeting::MeetingTranscriptSidebarWidget::archiveDirty,
+		this, &MeetingRoomWindow::scheduleTranscriptSave);
+	connect(_transcriptSidebar, &OpenMeeting::MeetingTranscriptSidebarWidget::minutesEdited,
+		this, [this](const OpenMeeting::MeetingMinutesDocument &) {
+			flushPersistedMeetingTranscript();
+		});
+	connect(_minutesService, &OpenMeeting::MeetingMinutesService::generatingChanged,
+		this, [this](bool generating) {
+			if (_transcriptSidebar) {
+				_transcriptSidebar->setMinutesGenerating(generating);
+			}
+		});
+	connect(_minutesService, &OpenMeeting::MeetingMinutesService::minutesGenerated,
+		this, [this](const OpenMeeting::MeetingMinutesDocument &doc) {
+			if (_transcriptSidebar) {
+				_transcriptSidebar->setMinutesDocument(doc);
+				if (_transcriptSidebar->model()) {
+					_lastMinutesTranscriptCount = _transcriptSidebar->model()->entries().size();
+				}
+			}
+			flushPersistedMeetingTranscript();
+		});
+	connect(_minutesService, &OpenMeeting::MeetingMinutesService::generationFailed,
+		this, [this](const QString &safeError) {
+			if (_transcriptSidebar) {
+				_transcriptSidebar->showMinutesError(safeError);
+			}
+		});
 	_copilotSidebar = new OpenMeeting::CopilotSidebarWidget(_agentCoordinator.get(), this);
 	_copilotSidebar->hide();
 	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::closeRequested, this, [this]() {
@@ -573,6 +689,8 @@ void MeetingRoomWindow::initLayout() {
 		}
 	});
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::messageSent, this, [this](const QString &text) {
+		const QString recipientId = _chatSidebar ? _chatSidebar->currentRecipientIdentity() : QString();
+		const QString recipientName = _chatSidebar ? _chatSidebar->currentRecipientName() : QString();
 		QString msgId = QString("msg_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(qrand() % 1000);
 		int64_t seq = _coordinator ? _coordinator->nextSequenceNumber() : (QDateTime::currentMSecsSinceEpoch() * 1000);
 		OpenMeeting::ChatMessageItem item;
@@ -584,12 +702,15 @@ void MeetingRoomWindow::initLayout() {
 		item.seq = seq;
 		item.isMine = true;
 		item.status = OpenMeeting::MessageSendStatus::Sending;
+		item.isPrivate = !recipientId.isEmpty();
+		item.recipientIdentity = recipientId;
+		item.recipientName = recipientName;
 		_chatSidebar->appendMessage(item);
 
 		if (_coordinator) {
-			_coordinator->sendChatMessage(text, msgId, seq);
+			_coordinator->sendChatMessage(text, msgId, seq, recipientId);
 		}
-		if (_agentCoordinator) {
+		if (!item.isPrivate && _agentCoordinator) {
 			_agentCoordinator->recordMeetingChatMessage(item.senderName, text, true);
 		}
 		LogToConsole(LogCategory::Participant, "CHAT_TEXT_SENT",
@@ -597,6 +718,8 @@ void MeetingRoomWindow::initLayout() {
 	});
 
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::imageSent, this, [this](const QString &fileName, const QByteArray &data) {
+		const QString recipientId = _chatSidebar ? _chatSidebar->currentRecipientIdentity() : QString();
+		const QString recipientName = _chatSidebar ? _chatSidebar->currentRecipientName() : QString();
 		QString msgId = QString("img_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(qrand() % 1000);
 		int64_t seq = _coordinator ? _coordinator->nextSequenceNumber() : (QDateTime::currentMSecsSinceEpoch() * 1000);
 		OpenMeeting::ChatMessageItem item;
@@ -612,16 +735,21 @@ void MeetingRoomWindow::initLayout() {
 		item.isMine = true;
 		item.status = OpenMeeting::MessageSendStatus::Sending;
 		item.progress = 0;
+		item.isPrivate = !recipientId.isEmpty();
+		item.recipientIdentity = recipientId;
+		item.recipientName = recipientName;
 		_chatSidebar->appendMessage(item);
 
 		if (_coordinator) {
-			_coordinator->sendChatMediaMessage(msgId, "image", fileName, data, seq);
+			_coordinator->sendChatMediaMessage(msgId, "image", fileName, data, seq, recipientId);
 		}
 		LogToConsole(LogCategory::Participant, "CHAT_IMAGE_SENT",
 			QStringLiteral("bytes=%1").arg(data.size()));
 	});
 
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::fileSent, this, [this](const QString &fileName, const QByteArray &data) {
+		const QString recipientId = _chatSidebar ? _chatSidebar->currentRecipientIdentity() : QString();
+		const QString recipientName = _chatSidebar ? _chatSidebar->currentRecipientName() : QString();
 		QString msgId = QString("file_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(qrand() % 1000);
 		int64_t seq = _coordinator ? _coordinator->nextSequenceNumber() : (QDateTime::currentMSecsSinceEpoch() * 1000);
 		OpenMeeting::ChatMessageItem item;
@@ -637,10 +765,13 @@ void MeetingRoomWindow::initLayout() {
 		item.isMine = true;
 		item.status = OpenMeeting::MessageSendStatus::Sending;
 		item.progress = 0;
+		item.isPrivate = !recipientId.isEmpty();
+		item.recipientIdentity = recipientId;
+		item.recipientName = recipientName;
 		_chatSidebar->appendMessage(item);
 
 		if (_coordinator) {
-			_coordinator->sendChatMediaMessage(msgId, "file", fileName, data, seq);
+			_coordinator->sendChatMediaMessage(msgId, "file", fileName, data, seq, recipientId);
 		}
 		LogToConsole(LogCategory::Participant, "CHAT_FILE_SENT",
 			QStringLiteral("bytes=%1").arg(data.size()));
@@ -654,12 +785,22 @@ void MeetingRoomWindow::initLayout() {
 		_chatSidebar->updateMessageStatus(msgId, OpenMeeting::MessageSendStatus::Sending, 0);
 
 		if (msg.type == OpenMeeting::ChatMessageType::Text) {
-			_coordinator->sendChatMessage(msg.text, msgId, msg.seq);
+			_coordinator->sendChatMessage(msg.text, msgId, msg.seq, msg.recipientIdentity);
 		} else if (msg.type == OpenMeeting::ChatMessageType::Image) {
-			_coordinator->sendChatMediaMessage(msgId, "image", msg.fileName, msg.fileData, msg.seq);
+			_coordinator->sendChatMediaMessage(msgId, "image", msg.fileName, msg.fileData, msg.seq, msg.recipientIdentity);
 		} else if (msg.type == OpenMeeting::ChatMessageType::File) {
-			_coordinator->sendChatMediaMessage(msgId, "file", msg.fileName, msg.fileData, msg.seq);
+			_coordinator->sendChatMediaMessage(msgId, "file", msg.fileName, msg.fileData, msg.seq, msg.recipientIdentity);
 		}
+	});
+
+	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::recallRequested, this, [this](const QString &msgId, const QString &recipientIdentity) {
+		if (_coordinator) {
+			_coordinator->recallChatMessage(msgId, recipientIdentity);
+		}
+		if (_chatSidebar) {
+			_chatSidebar->markMessageRecalled(msgId, QStringLiteral("local"), _config.displayName, true);
+		}
+		scheduleChatSave();
 	});
 
 	_localTile = new VideoTileWidget(QCoreApplication::translate("MeetingUI", "%1 (Me)").arg(_config.displayName), true, _stageContainer);
@@ -772,18 +913,60 @@ void MeetingRoomWindow::initLayout() {
 	_bottomBar->chatClicked() | rpl::on_next([this] {
 		switchSidebar(ActiveSidebar::Chat);
 	}, lifetime());
+	_bottomBar->transcriptClicked() | rpl::on_next([this] {
+		switchSidebar(ActiveSidebar::Transcript);
+	}, lifetime());
 	_bottomBar->copilotClicked() | rpl::on_next([this] {
 		switchSidebar(ActiveSidebar::Copilot);
 	}, lifetime());
 
 	if (_coordinator) {
-		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatMessageReceived,
-			this, [this](const QString &senderIdentity, const QString &senderName, const QString &text, int64_t seq) {
+		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatTextEnvelopeReceived,
+			this, [this](const QString &msgId, const QString &senderIdentity, const QString &senderName,
+						 const QString &text, int64_t seq, bool isPrivate, const QString &recipientIdentity) {
+			markChatEnvelopeHandled(senderIdentity, seq, text);
 			const auto dispName = resolveParticipantDisplayName(
 				_coordinator, senderIdentity, senderName);
 
 			OpenMeeting::ChatMessageItem item;
-			item.id = QString::number(QDateTime::currentMSecsSinceEpoch());
+			item.id = msgId.isEmpty()
+				? QStringLiteral("recv_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(seq)
+				: msgId;
+			item.senderIdentity = senderIdentity;
+			item.senderName = dispName;
+			item.text = text;
+			item.timestamp = QDateTime::currentMSecsSinceEpoch();
+			item.seq = seq;
+			item.isMine = false;
+			item.isPrivate = isPrivate;
+			item.recipientIdentity = recipientIdentity;
+			if (isPrivate && !recipientIdentity.isEmpty()) {
+				item.recipientName = QCoreApplication::translate("MeetingUI", "%1 (Me)").arg(_config.displayName);
+			}
+
+			if (_chatSidebar) {
+				_chatSidebar->appendMessage(item);
+			}
+
+			updateChatUnread(true);
+			scheduleChatSave();
+			dispatchIncomingChatNotification(dispName, text, isPrivate);
+
+			LogToConsole(LogCategory::Participant, "CHAT_TEXT_RECEIVED",
+				QStringLiteral("bytes=%1").arg(text.toUtf8().size()));
+		});
+
+		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatMessageReceived,
+			this, [this](const QString &senderIdentity, const QString &senderName, const QString &text, int64_t seq) {
+			const QString dedupKey = senderIdentity + QLatin1Char(':') + QString::number(seq) + QLatin1Char(':') + QString::number(qHash(text));
+			if (_recentChatEnvelopeKeys.removeAll(dedupKey) > 0) {
+				return;
+			}
+			const auto dispName = resolveParticipantDisplayName(
+				_coordinator, senderIdentity, senderName);
+
+			OpenMeeting::ChatMessageItem item;
+			item.id = QStringLiteral("recv_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(seq);
 			item.senderIdentity = senderIdentity;
 			item.senderName = dispName;
 			item.text = text;
@@ -796,22 +979,44 @@ void MeetingRoomWindow::initLayout() {
 			}
 
 			updateChatUnread(true);
+			scheduleChatSave();
+			dispatchIncomingChatNotification(dispName, text, false);
 
 			LogToConsole(LogCategory::Participant, "CHAT_TEXT_RECEIVED",
 				QStringLiteral("bytes=%1").arg(text.toUtf8().size()));
 		});
 
-		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatMediaReceivingStarted,
-			this, [this](const QString &transferId, const QString &senderIdentity, const QString &senderName,
-						 const QString &mediaType, const QString &fileName, qint64 totalSize, int64_t seq) {
+		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatMessageRecalled,
+			this, [this](const QString &msgId, const QString &senderIdentity, const QString &senderName,
+						 bool /*isPrivate*/, const QString & /*recipientIdentity*/) {
 			const auto dispName = resolveParticipantDisplayName(
 				_coordinator, senderIdentity, senderName);
+			if (_chatSidebar && _chatSidebar->markMessageRecalled(msgId, senderIdentity, dispName, false)) {
+				scheduleChatSave();
+			}
+		});
+
+		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatMediaReceivingStarted,
+			this, [this](const QString &transferId, const QString &senderIdentity, const QString &senderName,
+						 const QString &mediaType, const QString &fileName, qint64 totalSize, int64_t seq,
+						 bool isPrivate, const QString &recipientIdentity) {
+			const auto dispName = resolveParticipantDisplayName(
+				_coordinator, senderIdentity, senderName);
+			const QString recipientName = (isPrivate && !recipientIdentity.isEmpty())
+				? QCoreApplication::translate("MeetingUI", "%1 (Me)").arg(_config.displayName)
+				: QString();
 
 			if (_chatSidebar) {
-				_chatSidebar->startReceivingMedia(transferId, senderIdentity, dispName, mediaType, fileName, totalSize, seq);
+				_chatSidebar->startReceivingMedia(
+					transferId, senderIdentity, dispName, mediaType, fileName, totalSize, seq,
+					isPrivate, recipientIdentity, recipientName);
 			}
 
 			updateChatUnread(true);
+			dispatchIncomingChatNotification(
+				dispName,
+				QCoreApplication::translate("MeetingUI", "Sent an attachment: %1").arg(fileName),
+				isPrivate);
 
 			LogToConsole(LogCategory::Participant, "CHAT_MEDIA_RECEIVING",
 				QStringLiteral("type=%1 bytes=%2")
@@ -832,6 +1037,7 @@ void MeetingRoomWindow::initLayout() {
 			if (_chatSidebar) {
 				_chatSidebar->completeReceivingMedia(transferId, mediaType, fileName, data);
 			}
+			scheduleChatSave();
 
 			LogToConsole(LogCategory::Participant, "CHAT_MEDIA_RECEIVED",
 				QStringLiteral("type=%1 bytes=%2")
@@ -860,6 +1066,7 @@ void MeetingRoomWindow::initLayout() {
 			if (_chatSidebar) {
 				_chatSidebar->updateMessageStatus(messageId, OpenMeeting::MessageSendStatus::Sent, 100);
 			}
+			scheduleChatSave();
 		});
 
 		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatMessageSendFailed,
@@ -1011,6 +1218,7 @@ void MeetingRoomWindow::dockSidebarFromFloatingPanel(int sidebarId) {
 	if (sidebarId == 1) dockOne(_participantsSidebar);
 	else if (sidebarId == 2) dockOne(_chatSidebar);
 	else if (sidebarId == 3) dockOne(_copilotSidebar);
+	else if (sidebarId == 4) dockOne(_transcriptSidebar);
 	_activeSidebar = ActiveSidebar::None;
 	if (_bottomBar) _bottomBar->setActiveSidebar(0);
 	if (isVisible() && !isMinimized()) {
@@ -1126,6 +1334,109 @@ void MeetingRoomWindow::setupSharePresentationController() {
 	_sharePresentationController->setParticipantCount(_participantCount);
 }
 
+QString MeetingRoomWindow::effectiveMeetingId() const {
+	QString mId = _coordinator ? _coordinator->currentMeetingId() : QString();
+	if (mId.isEmpty()) mId = _config.meetingId;
+	return mId.trimmed();
+}
+
+QString MeetingRoomWindow::chatAccountScopeKey() const {
+	if (_coordinator) {
+		return _coordinator->chatAccountScopeKey();
+	}
+	return QStringLiteral("anonymous");
+}
+
+void MeetingRoomWindow::loadPersistedMeetingChat() {
+	if (!_persistChatHistory || _chatPersistenceLoaded || !_chatSidebar) return;
+	const QString mId = effectiveMeetingId();
+	if (mId.isEmpty()) return;
+	_chatPersistenceLoaded = true;
+	_chatSidebar->setMeetingInfo(mId, windowTitle());
+	const auto saved = OpenMeeting::MeetingChatStore().loadMessages(chatAccountScopeKey(), mId);
+	if (!saved.isEmpty()) {
+		_chatSidebar->setPersistedMessages(saved);
+	}
+}
+
+void MeetingRoomWindow::scheduleChatSave() {
+	if (!_persistChatHistory || !_chatSaveTimer) return;
+	_chatSaveTimer->start(300);
+}
+
+void MeetingRoomWindow::flushPersistedMeetingChat() {
+	if (_chatSaveTimer && _chatSaveTimer->isActive()) {
+		_chatSaveTimer->stop();
+	}
+	if (!_persistChatHistory || !_chatSidebar) return;
+	const QString mId = effectiveMeetingId();
+	if (mId.isEmpty()) return;
+	const auto all = _chatSidebar->allMessages();
+	if (all.isEmpty()) return;
+	OpenMeeting::MeetingChatStore().saveMessages(chatAccountScopeKey(), mId, all);
+}
+
+void MeetingRoomWindow::loadPersistedMeetingTranscript() {
+	if (!_persistChatHistory || _transcriptPersistenceLoaded || !_transcriptSidebar) return;
+	const QString mId = effectiveMeetingId();
+	if (mId.isEmpty()) return;
+	_transcriptPersistenceLoaded = true;
+	_transcriptSidebar->setMeetingInfo(mId, windowTitle());
+	const auto archive = OpenMeeting::MeetingTranscriptStore().loadArchive(chatAccountScopeKey(), mId);
+	if (!archive.isEmpty()) {
+		_transcriptSidebar->setPersistedArchive(archive);
+		_lastMinutesTranscriptCount = archive.entries.size();
+	}
+}
+
+void MeetingRoomWindow::scheduleTranscriptSave() {
+	if (!_persistChatHistory || !_transcriptSaveTimer) return;
+	_transcriptSaveTimer->start(500);
+}
+
+void MeetingRoomWindow::flushPersistedMeetingTranscript() {
+	if (_transcriptSaveTimer && _transcriptSaveTimer->isActive()) {
+		_transcriptSaveTimer->stop();
+	}
+	if (!_persistChatHistory || !_transcriptSidebar) return;
+	const QString mId = effectiveMeetingId();
+	if (mId.isEmpty()) return;
+	auto archive = _transcriptSidebar->buildArchiveSnapshot();
+	if (archive.isEmpty()) return;
+	archive.meetingId = mId;
+	if (archive.meetingTitle.trimmed().isEmpty()) {
+		archive.meetingTitle = windowTitle();
+	}
+	OpenMeeting::MeetingTranscriptStore().saveArchive(chatAccountScopeKey(), mId, archive);
+}
+
+QStringList MeetingRoomWindow::collectTranscriptParticipantNames() const {
+	QStringList names;
+	if (!_config.displayName.trimmed().isEmpty()) {
+		names.push_back(_config.displayName.trimmed());
+	}
+	if (_coordinator) {
+		for (const auto &p : _coordinator->participants()) {
+			if (p.isAgent) continue;
+			const QString n = p.name.trimmed().isEmpty() ? p.identity.trimmed() : p.name.trimmed();
+			if (!n.isEmpty() && !names.contains(n, Qt::CaseInsensitive)) {
+				names.push_back(n);
+			}
+		}
+	}
+	return names;
+}
+
+bool MeetingRoomWindow::markChatEnvelopeHandled(
+	const QString &senderIdentity, int64_t seq, const QString &text) {
+	const QString key = senderIdentity + QLatin1Char(':') + QString::number(seq) + QLatin1Char(':') + QString::number(qHash(text));
+	_recentChatEnvelopeKeys.push_back(key);
+	while (_recentChatEnvelopeKeys.size() > 64) {
+		_recentChatEnvelopeKeys.pop_front();
+	}
+	return true;
+}
+
 void MeetingRoomWindow::updateChatUnread(bool messageReceived) {
 	if (!_bottomBar) return;
 	const bool visible = _chatSidebar && _chatSidebar->isVisible() &&
@@ -1154,6 +1465,10 @@ void MeetingRoomWindow::switchSidebar(ActiveSidebar target) {
 			id = 2;
 			panel = _chatSidebar;
 			title = QCoreApplication::translate("MeetingUI", "Chat");
+		} else if (target == ActiveSidebar::Transcript) {
+			id = 4;
+			panel = _transcriptSidebar;
+			title = QCoreApplication::translate("MeetingUI", "Transcript & Minutes");
 		} else if (target == ActiveSidebar::Copilot) {
 			id = 3;
 			panel = _copilotSidebar;
@@ -1179,6 +1494,7 @@ void MeetingRoomWindow::switchSidebar(ActiveSidebar target) {
 		int sidebarId = 0;
 		if (_activeSidebar == ActiveSidebar::Participants) sidebarId = 5;
 		else if (_activeSidebar == ActiveSidebar::Chat) sidebarId = 6;
+		else if (_activeSidebar == ActiveSidebar::Transcript) sidebarId = 9;
 		else if (_activeSidebar == ActiveSidebar::Copilot) sidebarId = 8;
 		_bottomBar->setActiveSidebar(sidebarId);
 	}
@@ -1293,7 +1609,165 @@ bool MeetingRoomWindow::eventFilter(QObject *watched, QEvent *event) {
 		QResizeEvent layoutEvent(size(), size());
 		resizeEvent(&layoutEvent);
 	}
+	if (event->type() == QEvent::ApplicationDeactivate ||
+		(watched == this &&
+		 (event->type() == QEvent::WindowDeactivate ||
+		  event->type() == QEvent::Hide ||
+		  event->type() == QEvent::Close))) {
+		if (_pushToTalkActive) {
+			endPushToTalk();
+		}
+	} else if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
+		auto *keyEvent = static_cast<QKeyEvent *>(event);
+		if (keyEvent->key() == Qt::Key_Space &&
+			_sessionRunning && !_closeRequested && !_closingForSessionInvalidation &&
+			isPushToTalkEnabled()) {
+			QWidget *target = qobject_cast<QWidget *>(watched);
+			const bool inThisWindow = (watched == this) || (target && isAncestorOf(target));
+			QWidget *focused = QApplication::focusWidget();
+			const bool focusIsText = focused && isAncestorOf(focused) && IsTextInputWidget(focused);
+			if (inThisWindow && !IsTextInputWidget(target) && !focusIsText) {
+				if (event->type() == QEvent::KeyPress) {
+					if (_pushToTalkActive) {
+						return true;
+					}
+					if (!keyEvent->isAutoRepeat() && _config.audioMuted) {
+						beginPushToTalk();
+						return true;
+					}
+				} else if (_pushToTalkActive) {
+					if (keyEvent->isAutoRepeat()) {
+						return true;
+					}
+					endPushToTalk();
+					return true;
+				}
+			}
+		}
+	}
 	return Ui::RpWidget::eventFilter(watched, event);
+}
+
+void MeetingRoomWindow::setupDesktopShellHooks(bool startOsLockMonitor) {
+	if (!_appEventFilterInstalled && qApp) {
+		qApp->installEventFilter(this);
+		_appEventFilterInstalled = true;
+	}
+	if (startOsLockMonitor && !_screenLockMonitor) {
+		_screenLockMonitor = Platform::CreateScreenLockMonitor(this);
+		if (_screenLockMonitor) {
+			connect(_screenLockMonitor.get(), &Platform::ScreenLockMonitor::lockStateChanged,
+				this, &MeetingRoomWindow::handleSystemScreenLockChanged);
+			_screenLockMonitor->start();
+		}
+	}
+}
+
+void MeetingRoomWindow::toggleLocalAudioMute() {
+	requestLocalMicrophone(!_config.audioMuted);
+}
+
+void MeetingRoomWindow::openChatSidebar() {
+	switchSidebar(ActiveSidebar::Chat);
+}
+
+bool MeetingRoomWindow::isStayInMeetingWhenLockedEnabled() const {
+	if (_stayWhenLockedOverride.has_value()) {
+		return *_stayWhenLockedOverride;
+	}
+	const auto &manager = _cameraSessionManager
+		? *_cameraSessionManager
+		: OpenMeeting::SessionManager::instance();
+	return manager.mediaPreferences().stayInMeetingWhenLocked;
+}
+
+bool MeetingRoomWindow::isPushToTalkEnabled() const {
+	if (_pushToTalkOverride.has_value()) {
+		return *_pushToTalkOverride;
+	}
+	const auto &manager = _cameraSessionManager
+		? *_cameraSessionManager
+		: OpenMeeting::SessionManager::instance();
+	return manager.mediaPreferences().pushToTalkWhenMuted;
+}
+
+void MeetingRoomWindow::applyPushToTalkMuted(bool muted) {
+	if (_pushToTalkDirectMute) {
+		_config.audioMuted = muted;
+		if (_bottomBar) _bottomBar->setAudioMuted(muted);
+		if (_localTile) _localTile->setAudioMuted(muted);
+		syncShareToolbarMediaState();
+		if (_coordinator) _coordinator->setLocalAudioMuted(muted);
+		return;
+	}
+	requestLocalMicrophone(muted);
+}
+
+void MeetingRoomWindow::beginPushToTalk() {
+	if (_pushToTalkActive || !_config.audioMuted) {
+		return;
+	}
+	_pushToTalkActive = true;
+	applyPushToTalkMuted(false);
+	LogToConsole(LogCategory::Media, "PTT", QStringLiteral("Push-to-talk started"));
+}
+
+void MeetingRoomWindow::endPushToTalk() {
+	if (!_pushToTalkActive) {
+		return;
+	}
+	_pushToTalkActive = false;
+	applyPushToTalkMuted(true);
+	LogToConsole(LogCategory::Media, "PTT", QStringLiteral("Push-to-talk ended"));
+}
+
+void MeetingRoomWindow::handleSystemScreenLockChanged(bool locked) {
+	if (!locked) {
+		return;
+	}
+	endPushToTalk();
+	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) {
+		return;
+	}
+	if (isStayInMeetingWhenLockedEnabled()) {
+		LogToConsole(LogCategory::Connection, "SCREEN_LOCK_STAY",
+			QStringLiteral("Screen locked; staying in meeting per user preference"));
+		return;
+	}
+	++_screenLockExitCount;
+	LogToConsole(LogCategory::Connection, "SCREEN_LOCK_EXIT",
+		QCoreApplication::translate("MeetingUI", "Leaving meeting because the workstation was locked."));
+	if (!_closeRequested) {
+		_closeRequested = true;
+		stopLiveKitSession(true);
+	}
+	close();
+}
+
+void MeetingRoomWindow::dispatchIncomingChatNotification(
+		const QString &senderName,
+		const QString &text,
+		bool isPrivate) {
+	if (!_config.trayController || (isVisible() && !isMinimized() && isActiveWindow())) {
+		return;
+	}
+	const bool encrypted = _coordinator && _coordinator->requiresEncryption();
+	Platform::DesktopNotificationRequest req;
+	req.id = QStringLiteral("chat-%1-%2").arg(effectiveMeetingId()).arg(QDateTime::currentMSecsSinceEpoch());
+	req.category = Platform::DesktopNotificationCategory::ChatMessage;
+	req.timeoutMs = 5000;
+	if (encrypted) {
+		req.title = QCoreApplication::translate("MeetingUI", "Encrypted Meeting Message");
+		req.body = isPrivate
+			? QCoreApplication::translate("MeetingUI", "%1 sent you a private encrypted message").arg(senderName)
+			: QCoreApplication::translate("MeetingUI", "%1 sent a message in the encrypted meeting").arg(senderName);
+	} else {
+		req.title = isPrivate
+			? QCoreApplication::translate("MeetingUI", "Private message from %1").arg(senderName)
+			: QCoreApplication::translate("MeetingUI", "%1 · Meeting Chat").arg(senderName);
+		req.body = text.left(140);
+	}
+	_config.trayController->notify(req, effectiveMeetingId());
 }
 
 void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
@@ -1309,6 +1783,8 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
      sidebar = _participantsSidebar;
  } else if (_activeSidebar == ActiveSidebar::Chat) {
      sidebar = _chatSidebar;
+ } else if (_activeSidebar == ActiveSidebar::Transcript) {
+     sidebar = _transcriptSidebar;
  } else if (_activeSidebar == ActiveSidebar::Copilot) {
      sidebar = _copilotSidebar;
  }
@@ -1389,6 +1865,7 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 	};
 	layoutPanel(_participantsSidebar);
 	layoutPanel(_chatSidebar);
+	layoutPanel(_transcriptSidebar);
 	layoutPanel(_copilotSidebar);
 
 	updateVideoLayout();
@@ -1982,7 +2459,14 @@ void MeetingRoomWindow::setupLiveCaptionBanner() {
 }
 
 void MeetingRoomWindow::onMeetingTranscriptionReceived(const OpenMeeting::MeetingTranscriptItem &item) {
-	if (!_liveCaptionBanner || _closeRequested) {
+	if (_closeRequested) {
+		return;
+	}
+	if (_transcriptSidebar) {
+		_transcriptSidebar->upsertTranscript(item);
+		scheduleTranscriptSave();
+	}
+	if (!_liveCaptionBanner) {
 		return;
 	}
 	const auto &preferences = _cameraSessionManager
@@ -4510,6 +4994,33 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::participantLeft,
 	        this, &MeetingRoomWindow::onRemoteParticipantLeft);
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::participantDisconnected,
+	        this, [](const QString &, livekit::RoomDisconnectReason reason) {
+		if (reason == livekit::RoomDisconnectReason::Unknown) return;
+		LogToConsole(LogCategory::Participant, "PARTICIPANT_DISCONNECTED", QString::fromLatin1(livekit::ToString(reason)));
+	});
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::localTrackPublished,
+	        this, [](const QString &, const QString &, bool isVideo) {
+		LogToConsole(LogCategory::Media, "LOCAL_TRACK_PUBLISHED", isVideo ? QStringLiteral("video") : QStringLiteral("audio"));
+	});
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::participantEncryptionStatusChanged,
+	        this, [](const QString &, bool isEncrypted) {
+		LogToConsole(LogCategory::Connection, "E2EE_PARTICIPANT", isEncrypted ? QStringLiteral("encrypted") : QStringLiteral("unencrypted"));
+	});
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::e2eeStateChanged,
+	        this, [](const QString &, const QString &, livekit::EncryptionState state) {
+		const char* label = "UNKNOWN";
+		switch (state) {
+			case livekit::EncryptionState::NEW: label = "NEW"; break;
+			case livekit::EncryptionState::OK: label = "OK"; break;
+			case livekit::EncryptionState::ENCRYPTION_FAILED: label = "ENCRYPTION_FAILED"; break;
+			case livekit::EncryptionState::DECRYPTION_FAILED: label = "DECRYPTION_FAILED"; break;
+			case livekit::EncryptionState::MISSING_KEY: label = "MISSING_KEY"; break;
+			case livekit::EncryptionState::INTERNAL_ERROR: label = "INTERNAL_ERROR"; break;
+			case livekit::EncryptionState::KEY_RATCHETED: label = "KEY_RATCHETED"; break;
+		}
+		LogToConsole(LogCategory::Connection, "E2EE_STATE", QString::fromLatin1(label));
+	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::remoteTrackMuted,
 	        this, [this](const QString &id, bool isVideo, bool muted) {
 		onRemoteTrackMuted(id, isVideo, muted);
@@ -4530,6 +5041,22 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		setWindowTitle(meetingId.isEmpty()
 			? QCoreApplication::translate("MeetingUI", "Cohavora - %1").arg(info.name)
 			: QCoreApplication::translate("MeetingUI", "Cohavora - %1 - Meeting ID: %2").arg(info.name, meetingId));
+	});
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::roomMoved,
+	        this, [this](const OpenMeeting::MeetingRoomInfo &info) {
+		LogToConsole(LogCategory::Connection, "ROOM_MOVED", QStringLiteral("moved"));
+		if (!_coordinator || info.name.isEmpty() ||
+			!_coordinator->meetingDetail().meetingName.isEmpty()) {
+			return;
+		}
+		const QString meetingId = _coordinator->currentMeetingId();
+		setWindowTitle(meetingId.isEmpty()
+			? QCoreApplication::translate("MeetingUI", "Cohavora - %1").arg(info.name)
+			: QCoreApplication::translate("MeetingUI", "Cohavora - %1 - Meeting ID: %2").arg(info.name, meetingId));
+	});
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::roomSidChanged,
+	        this, [](const QString &) {
+		LogToConsole(LogCategory::Connection, "ROOM_SID_CHANGED", QStringLiteral("updated"));
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::participantsUpdated,
 	        this, [this](const std::vector<OpenMeeting::ParticipantInfo> &list) {
@@ -4596,6 +5123,9 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		for (const auto &agentId : staleAgentIdentities) {
 			onRemoteParticipantLeft(agentId);
 		}
+		if (_chatSidebar) {
+			_chatSidebar->setParticipants(list);
+		}
 		_participantCount = visibleParticipantCount;
 		_bottomBar->setParticipantCount(_participantCount);
 		if (_sharePresentationController) _sharePresentationController->setParticipantCount(_participantCount);
@@ -4609,12 +5139,12 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		}
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::trackSubscriptionPermissionChanged,
-	        this, [this](const QString &identity, const QString &participantSid,
-	                     const QString &trackSid, bool allowed) {
-		LogToConsole(LogCategory::Connection, "SUBSCRIPTION_PERMISSION",
-			QCoreApplication::translate("MeetingUI", "Subscription permission updated: participant=%1 sid=%2 track=%3 allowed=%4")
-				.arg(identity.isEmpty() ? QCoreApplication::translate("MeetingUI", "Unknown") : identity,
-					 participantSid, trackSid, allowed ? QCoreApplication::translate("MeetingUI", "Yes") : QCoreApplication::translate("MeetingUI", "No")));
+	        this, [](const QString &, const QString &, const QString &, bool allowed) {
+		LogToConsole(LogCategory::Connection, "SUBSCRIPTION_PERMISSION", allowed ? QStringLiteral("allowed") : QStringLiteral("denied"));
+	});
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::trackSubscriptionFailed,
+	        this, [](const QString &, const QString &, const QString &, livekit::TrackPublication::SubscriptionError error) {
+		LogToConsole(LogCategory::Connection, "SUBSCRIPTION_FAILED", QString::fromLatin1(livekit::ToString(error)));
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::localAudioMuteChanged,
 	        this, [this](bool muted) {
@@ -5018,6 +5548,14 @@ void MeetingRoomWindow::onMeetingDetailUpdated(const OpenMeeting::MeetingDetail 
 	if (_topBar && !detail.meetingId.isEmpty()) {
 		_topBar->setMeetingId(detail.meetingId);
 	}
+	if (_chatSidebar && !detail.meetingId.isEmpty()) {
+		_chatSidebar->setMeetingInfo(detail.meetingId, windowTitle());
+		loadPersistedMeetingChat();
+	}
+	if (_transcriptSidebar && !detail.meetingId.isEmpty()) {
+		_transcriptSidebar->setMeetingInfo(detail.meetingId, windowTitle());
+		loadPersistedMeetingTranscript();
+	}
 	if (_participantsSidebar) {
 		_participantsSidebar->updateParticipants(_coordinator ? _coordinator->participants() : std::vector<OpenMeeting::ParticipantInfo>{});
 	}
@@ -5371,6 +5909,34 @@ void MeetingRoomWindow::attachCoordinatorSession() {
 
 void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	Q_ASSERT(thread() == QThread::currentThread());
+	endPushToTalk();
+	if (_screenLockMonitor) {
+		_screenLockMonitor->stop();
+	}
+	flushPersistedMeetingChat();
+	if (_minutesService) {
+		_minutesService->cancel();
+	}
+	if (_persistChatHistory && _transcriptSidebar && _transcriptSidebar->model()) {
+		const auto &entries = _transcriptSidebar->model()->entries();
+		if (!entries.isEmpty()) {
+			const auto &curMinutes = _transcriptSidebar->minutesDocument();
+			const bool canAutoRefresh = curMinutes.isEmpty() ||
+				(!curMinutes.isAiGenerated &&
+				 curMinutes.rawMarkdown.trimmed().isEmpty() &&
+				 entries.size() > _lastMinutesTranscriptCount);
+			if (canAutoRefresh) {
+				_transcriptSidebar->setMinutesDocument(
+					OpenMeeting::MeetingMinutesService::buildExtractiveMinutes(
+						effectiveMeetingId(),
+						windowTitle(),
+						entries,
+						collectTranscriptParticipantNames()));
+				_lastMinutesTranscriptCount = entries.size();
+			}
+		}
+	}
+	flushPersistedMeetingTranscript();
 	if (_sharePresentationController) {
 		_sharePresentationController->shutdown(false);
 	}
@@ -5697,9 +6263,18 @@ bool MeetingRoomWindow::isCurrentUserMeetingHost() const {
 }
 
 void MeetingRoomWindow::refreshTopBarAgentStatus() {
-	if (!_topBar) return;
 	const bool localTranslatorActive = _meetingTranslator && _meetingTranslator->isRunning();
 	const bool localAgentActive = _roomAgentPublisher && _roomAgentPublisher->isActive();
+	if (_transcriptSidebar) {
+		_transcriptSidebar->setTranscriptionStatus(
+			localTranslatorActive,
+			_hasRemoteRoomAgent || localAgentActive,
+			localAgentActive ? _config.displayName : _remoteRoomAgentName);
+	}
+	if (_bottomBar) {
+		_bottomBar->setTranscriptActive(localTranslatorActive || _hasRemoteRoomAgent || localAgentActive);
+	}
+	if (!_topBar) return;
 	const bool localAgentStarting = _roomAgentPublisher &&
 		(_roomAgentPublisher->state() == OpenMeeting::RoomAgentRoleState::RequestingToken ||
 		 _roomAgentPublisher->state() == OpenMeeting::RoomAgentRoleState::Connecting ||
@@ -5910,6 +6485,18 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 	}
 	QAction *header = menu.addAction(statusLine);
 	header->setEnabled(false);
+	menu.addSeparator();
+
+	QAction *openTranscriptAct = menu.addAction(
+		QCoreApplication::translate("MeetingUI", "Open Transcript && Minutes"));
+	connect(openTranscriptAct, &QAction::triggered, this, [this] {
+		if (_transcriptSidebar) {
+			if (_activeSidebar != ActiveSidebar::Transcript) {
+				switchSidebar(ActiveSidebar::Transcript);
+			}
+			_transcriptSidebar->switchToTranscriptTab();
+		}
+	});
 	menu.addSeparator();
 
 	// 1. Toggle local meeting translation on/off anytime

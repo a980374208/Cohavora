@@ -3,10 +3,14 @@
 #include "whiteboard_canvas.h"
 #include "src/media/screen_binding.h"
 
+#include <QtCore/QPoint>
 #include <QtCore/QPointer>
 #include <QtWidgets/QWidget>
 
+#include <array>
+
 class QAbstractButton;
+class QFrame;
 class QLabel;
 class QPushButton;
 class QScreen;
@@ -46,6 +50,8 @@ private:
     QScreen *resolveScreen() const;
     void createToolbar(QScreen *screen, bool showWindows);
     void positionToolbar(QScreen *screen);
+    void toggleToolbarCollapsed();
+    void updateToolbarIcons();
     void invalidateBinding();
     void exportLayer();
     void updateToolbarState();
@@ -54,10 +60,18 @@ private:
     livekit::whiteboard::Document document_;
     WhiteboardCanvas *canvas_ = nullptr;
     QWidget *toolbar_ = nullptr;
+    QFrame *toolbarCapsule_ = nullptr;
+    QLabel *dragHandle_ = nullptr;
+    QWidget *toolbarControls_ = nullptr;
     InkColorPicker *colors_ = nullptr;
     QPushButton *drawMode_ = nullptr;
+    QPushButton *undo_ = nullptr;
+    QPushButton *redo_ = nullptr;
+    QPushButton *clear_ = nullptr;
     QPushButton *export_ = nullptr;
+    QPushButton *collapse_ = nullptr;
     QPushButton *close_ = nullptr;
+    std::array<QPushButton *, 9> toolButtons_{};
     QLabel *status_ = nullptr;
     QPointer<QScreen> screen_;
     int topBarOffset_ = 12;
@@ -65,5 +79,10 @@ private:
     bool desktopModePending_ = false;
     bool interactionEnabled_ = true;
     bool invalidated_ = false;
+    bool toolbarCollapsed_ = false;
+    bool toolbarUserPositioned_ = false;
+    bool toolbarDragging_ = false;
+    QPoint toolbarDragStartGlobal_;
+    QPoint toolbarDragStartPos_;
 };
 }

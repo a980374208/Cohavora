@@ -324,6 +324,10 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
     });
 }
 
+void MeetingCoordinator::CoordinatorRoomListener::OnRoomEos() {
+    // Retirement shutdown is owned by SessionShutdownService/stopRoomSession.
+}
+
 void MeetingCoordinator::CoordinatorRoomListener::OnRoomMetadataChanged(const livekit::RoomInfo &room,
                            const std::string &oldMetadata,
                            const std::string &newMetadata) {
@@ -347,6 +351,50 @@ void MeetingCoordinator::CoordinatorRoomListener::OnRoomUpdated(const livekit::R
     });
 }
 
+void MeetingCoordinator::CoordinatorRoomListener::OnRoomSidChanged(const std::string &sid) {
+    if (!_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const QString roomSid = QString::fromStdString(sid);
+    _uiGate->Post([generation, roomSid](MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        coordinator->_roomInfo.sid = roomSid;
+        if (!roomSid.isEmpty()) {
+            coordinator->_businessRoomSid = roomSid;
+        }
+        emit coordinator->roomSidChanged(roomSid);
+    });
+}
+
+void MeetingCoordinator::CoordinatorRoomListener::OnRoomMoved(
+    const livekit::RoomInfo &room, const std::string &token) {
+    (void)token;
+    if (!_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const MeetingRoomInfo info = ToMeetingRoomInfo(room);
+    _uiGate->Post([generation, info](MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        coordinator->_roomInfo = info;
+        if (!info.sid.isEmpty()) {
+            coordinator->_businessRoomSid = info.sid;
+        }
+        emit coordinator->roomMoved(info);
+    });
+}
+
+void MeetingCoordinator::CoordinatorRoomListener::OnTokenRefreshed(const std::string &token) {
+    (void)token;
+    if (!_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    _uiGate->Post([generation](MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        MeetingUI::LogToConsole(
+            MeetingUI::LogCategory::Connection,
+            QStringLiteral("TOKEN_REFRESHED"),
+            QStringLiteral("refreshed"));
+        emit coordinator->roomTokenRefreshed();
+    });
+}
+
 void MeetingCoordinator::CoordinatorRoomListener::OnConnectionQualityChanged(std::shared_ptr<livekit::Participant> participant,
                                 livekit::ConnectionQuality quality,
                                 float score) {
@@ -355,6 +403,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnConnectionQualityChanged(std
     const QString identity = QString::fromStdString(participant->identity());
     _uiGate->Post([generation, identity, quality, score](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        QPointer<MeetingCoordinator> owner(coordinator);
         const auto it = coordinator->_participants.find(identity);
         if (it == coordinator->_participants.end()) return;
         if (it->second.connectionQuality == quality &&
@@ -364,7 +413,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnConnectionQualityChanged(std
         it->second.connectionQuality = quality;
         it->second.connectionQualityScore = score;
         coordinator->updateParticipantListAndNotify();
-        emit coordinator->participantConnectionQualityChanged(
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+        emit owner->participantConnectionQualityChanged(
             identity, static_cast<int>(quality), score);
     });
 }
@@ -404,6 +454,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackStreamStateChanged(
     _uiGate->Post([generation, identity, trackSid, isVideo, paused,
                                audioPaused, videoPaused](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        QPointer<MeetingCoordinator> owner(coordinator);
         const auto it = coordinator->_participants.find(identity);
         if (it == coordinator->_participants.end()) return;
         const bool aggregate_changed =
@@ -414,10 +465,11 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackStreamStateChanged(
             it->second.isVideoStreamPaused = videoPaused;
             coordinator->updateParticipantListAndNotify();
         }
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
         // A second track of the same kind can change state while the
         // participant-level aggregate remains paused. Preserve that
         // track-level event for consumers such as a per-track renderer.
-        emit coordinator->participantTrackStreamStateChanged(
+        emit owner->participantTrackStreamStateChanged(
             identity, trackSid, isVideo, paused);
     });
 }
@@ -431,11 +483,95 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantPermissionsChange
     const QString identity = QString::fromStdString(participant->identity());
     _uiGate->Post([generation, identity, newPermission](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        QPointer<MeetingCoordinator> owner(coordinator);
         const auto it = coordinator->_participants.find(identity);
         if (it == coordinator->_participants.end()) return;
         it->second.permissions = newPermission;
         coordinator->updateParticipantListAndNotify();
-        emit coordinator->participantPermissionsChanged(identity, newPermission);
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+        emit owner->participantPermissionsChanged(identity, newPermission);
+    });
+}
+
+void MeetingCoordinator::CoordinatorRoomListener::OnLocalTrackPublished(
+    std::shared_ptr<livekit::TrackPublication> publication) {
+    if (!publication || !_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const auto snapshot = publication->SnapshotState();
+    const QString trackSid = QString::fromStdString(snapshot.sid);
+    const QString trackName = QString::fromStdString(snapshot.name);
+    const bool isVideo = snapshot.kind == livekit::TrackKind::Video;
+    _uiGate->Post([generation, trackSid, trackName, isVideo](MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        emit coordinator->localTrackPublished(trackSid, trackName, isVideo);
+    });
+}
+
+void MeetingCoordinator::CoordinatorRoomListener::OnParticipantEncryptionStatusChanged(
+    std::shared_ptr<livekit::Participant> participant,
+    bool isEncrypted) {
+    if (!participant || !_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const std::string rawIdentity = !participant->identity().empty()
+        ? participant->identity()
+        : participant->sid();
+    const QString identity = QString::fromStdString(rawIdentity);
+    _uiGate->Post([generation, identity, isEncrypted](MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        QPointer<MeetingCoordinator> owner(coordinator);
+        const auto it = coordinator->_participants.find(identity);
+        if (it != coordinator->_participants.end() && it->second.isEncrypted != isEncrypted) {
+            it->second.isEncrypted = isEncrypted;
+            coordinator->updateParticipantListAndNotify();
+        }
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+        emit owner->participantEncryptionStatusChanged(identity, isEncrypted);
+    });
+}
+
+void MeetingCoordinator::CoordinatorRoomListener::OnMediaEncryptionStateChanged(
+    const livekit::MediaEncryptionEvent &event) {
+    if (!_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const QString participantIdentity = QString::fromStdString(event.participant_identity);
+    const QString trackId = QString::fromStdString(
+        event.receiving ? event.track_sid : event.native_track_id);
+    const auto state = event.state;
+    const uint64_t nativeGen = event.generation;
+    _uiGate->Post([generation, participantIdentity, trackId, state, nativeGen](
+        MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        if (nativeGen != 0 && coordinator->_nativeRoomGeneration != 0 &&
+            coordinator->_nativeRoomGeneration != nativeGen) {
+            return;
+        }
+        QPointer<MeetingCoordinator> owner(coordinator);
+        coordinator->refreshEncryptionMediaStatus();
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+        emit owner->e2eeStateChanged(participantIdentity, trackId, state);
+    });
+}
+
+void MeetingCoordinator::CoordinatorRoomListener::OnTrackSubscriptionFailed(
+    const std::string &trackSid,
+    livekit::TrackPublication::SubscriptionError error,
+    std::shared_ptr<livekit::RemoteParticipant> participant,
+    std::shared_ptr<livekit::TrackPublication> publication) {
+    (void)publication;
+    if (!_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const QString identity = participant
+        ? QString::fromStdString(participant->identity())
+        : QString();
+    const QString participantSid = participant
+        ? QString::fromStdString(participant->sid())
+        : QString();
+    const QString qTrackSid = QString::fromStdString(trackSid);
+    _uiGate->Post([generation, identity, participantSid, qTrackSid, error](
+        MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        emit coordinator->trackSubscriptionFailed(
+            identity, participantSid, qTrackSid, error);
     });
 }
 
@@ -799,6 +935,10 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
             if (!wasAgent) {
                 emit participantLeft(identity);
             }
+            if (!wasAgent && sessionStillCurrent() &&
+                owner->_participants.find(identity) == owner->_participants.end()) {
+                emit participantDisconnected(identity, event.participant.state.disconnect_reason);
+            }
         }
         return;
     }
@@ -1140,6 +1280,15 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                 QString::fromStdString(key.sid),
                 QString::fromStdString(event.track_key.publication_sid),
                 event.publication.subscription_allowed);
+        } else if (event.kind == livekit::ParticipantEventKind::TrackSubscriptionError) {
+            if (event.publication.subscription_error !=
+                livekit::TrackPublication::SubscriptionError::None) {
+                emit trackSubscriptionFailed(
+                    identity,
+                    QString::fromStdString(key.sid),
+                    QString::fromStdString(event.track_key.publication_sid),
+                    event.publication.subscription_error);
+            }
         }
     }
 

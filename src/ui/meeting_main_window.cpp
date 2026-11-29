@@ -26,6 +26,7 @@
 #include "src/net/user_event_stream_client.h"
 #include "src/ui/call/incoming_call_window.h"
 #include "src/ui/call/outgoing_call_overlay.h"
+#include "src/ui/system_tray_controller.h"
 #include "src/ui/contacts/contacts_page_widget.h"
 #include "src/ui/contacts/user_profile_dialog.h"
 #include "src/telemetry/telemetry_report.h"
@@ -85,6 +86,7 @@ void populateCopilotConfig(
 	config.contacts = contacts;
 	config.presence = presence;
 	config.callInvite = callInvite;
+	config.trayController = mainWin ? mainWin->systemTrayController() : nullptr;
 	QPointer<MeetingMainWindow> owner(mainWin);
 	config.openCopilotSettings = [owner](QWidget *dialogParent) {
 		if (owner) {
@@ -1171,6 +1173,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	};
 	_agentCoordinator->setHostSettingsBridge(std::move(hostBridge));
 	initLayout();
+	initSystemTray();
 #ifdef Q_OS_LINUX
 	installLinuxWindowFrame(*this, {
 		.radius = kWindowCornerRadius,
@@ -1193,6 +1196,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 			if (_incomingCallWindow) _incomingCallWindow->dismiss();
 			if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
 			_activeMeetingCoordinator = nullptr;
+			if (_trayController) _trayController->updateInMeetingState(false);
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
 			syncAccountBadge();
 			syncJoinPresets();
@@ -1215,6 +1219,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 			if (_incomingCallWindow) _incomingCallWindow->dismiss();
 			if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
 			_activeMeetingCoordinator = nullptr;
+			if (_trayController) _trayController->updateInMeetingState(false);
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
 			syncAccountBadge();
 			syncJoinPresets();
@@ -1238,8 +1243,110 @@ MeetingMainWindow::~MeetingMainWindow() {
 	MeetingRoomWindow::closeStandaloneNotices();
 }
 
+void MeetingMainWindow::setQuitRequestedHandler(std::function<void()> handler) {
+	_quitRequestedHandler = std::move(handler);
+}
+
+void MeetingMainWindow::prepareForQuit() {
+	_forceQuit = true;
+	_minimizedToTray = false;
+	if (_trayController) {
+		_trayController->setTrayVisible(false);
+	}
+}
+
+void MeetingMainWindow::restoreFromTray() {
+	_minimizedToTray = false;
+	show();
+	if (isMinimized()) {
+		showNormal();
+	}
+	raise();
+	activateWindow();
+}
+
+void MeetingMainWindow::initSystemTray() {
+	if (_trayController) {
+		return;
+	}
+	_trayController = new SystemTrayController(this);
+	connect(_trayController, &SystemTrayController::showMainWindowRequested, this, [this] {
+		restoreFromTray();
+	});
+	connect(_trayController, &SystemTrayController::returnToMeetingRequested, this, [this] {
+		if (auto *room = findActiveMeetingRoomWindow()) {
+			room->show();
+			if (room->isMinimized()) {
+				room->showNormal();
+			}
+			room->raise();
+			room->activateWindow();
+		} else {
+			restoreFromTray();
+		}
+	});
+	connect(_trayController, &SystemTrayController::toggleMuteRequested, this, [this] {
+		if (auto *room = findActiveMeetingRoomWindow()) {
+			room->toggleLocalAudioMute();
+		} else if (_activeMeetingCoordinator &&
+				   _activeMeetingCoordinator->state() == OpenMeeting::MeetingState::InMeeting) {
+			_activeMeetingCoordinator->setLocalAudioMuted(
+				!_activeMeetingCoordinator->isLocalAudioMuted());
+		}
+	});
+	connect(_trayController, &SystemTrayController::openSettingsRequested, this, [this] {
+		restoreFromTray();
+		openSettingsAtPage(static_cast<int>(SettingsDialog::Page::General), this);
+	});
+	connect(_trayController, &SystemTrayController::quitRequested, this, [this] {
+		prepareForQuit();
+		if (_quitRequestedHandler) {
+			_quitRequestedHandler();
+		} else {
+			close();
+		}
+	});
+	connect(_trayController, &SystemTrayController::notificationActivated, this,
+		[this](Platform::DesktopNotificationCategory category, const QString &) {
+			if (category == Platform::DesktopNotificationCategory::IncomingCall) {
+				restoreFromTray();
+				if (_incomingCallWindow && _incomingCallWindow->isVisible()) {
+					_incomingCallWindow->raise();
+					_incomingCallWindow->activateWindow();
+				}
+				return;
+			}
+			if (auto *room = findActiveMeetingRoomWindow()) {
+				room->show();
+				if (room->isMinimized()) {
+					room->showNormal();
+				}
+				room->raise();
+				room->activateWindow();
+				if (category == Platform::DesktopNotificationCategory::ChatMessage) {
+					room->openChatSidebar();
+				}
+			} else {
+				restoreFromTray();
+			}
+		});
+}
+
+MeetingRoomWindow *MeetingMainWindow::findActiveMeetingRoomWindow() const {
+	for (QWidget *widget : QApplication::topLevelWidgets()) {
+		if (auto *room = qobject_cast<MeetingRoomWindow *>(widget)) {
+			return room;
+		}
+	}
+	return nullptr;
+}
+
 void MeetingMainWindow::showEvent(QShowEvent *e) {
 	Ui::RpWidget::showEvent(e);
+	_minimizedToTray = false;
+	if (_trayController) {
+		_trayController->setTrayVisible(true);
+	}
 	setupNativeWindow();
 	syncHeaderDate();
 	syncAccountBadge();
@@ -1247,6 +1354,32 @@ void MeetingMainWindow::showEvent(QShowEvent *e) {
 }
 
 void MeetingMainWindow::closeEvent(QCloseEvent *e) {
+	const auto &prefs = OpenMeeting::SessionManager::instance().mediaPreferences();
+	if (!_forceQuit &&
+		OpenMeeting::SessionManager::instance().isLoggedIn() &&
+		!prefs.quitOnMainWindowClose) {
+		_minimizedToTray = true;
+		initSystemTray();
+		if (_trayController) {
+			_trayController->setTrayVisible(true);
+			if (!_trayMinimizedTipShown) {
+				_trayMinimizedTipShown = true;
+				Platform::DesktopNotificationRequest req;
+				req.id = QStringLiteral("tray-minimized");
+				req.title = AppBranding::name();
+				req.body = QCoreApplication::translate(
+					"MeetingUI",
+					"Cohavora has minimized to the system tray and will keep receiving calls and notifications.");
+				req.category = Platform::DesktopNotificationCategory::Generic;
+				req.timeoutMs = 4000;
+				_trayController->notify(req);
+			}
+		}
+		e->ignore();
+		hide();
+		return;
+	}
+	_minimizedToTray = false;
 	clearPendingMeetingEntry();
 	if (_eventStream) _eventStream->stop();
 	if (_incomingCallWindow) _incomingCallWindow->dismiss();
@@ -1254,6 +1387,7 @@ void MeetingMainWindow::closeEvent(QCloseEvent *e) {
 	closeMeetingWindows();
 	MeetingRoomWindow::closeStandaloneNotices();
 	hideLogConsole();
+	if (_trayController) _trayController->setTrayVisible(false);
 	Ui::RpWidget::closeEvent(e);
 }
 
@@ -1935,6 +2069,7 @@ void MeetingMainWindow::handleUserLogout() {
 	if (_sessionInvalidationDialogActive) return;
 	_sessionInvalidationDialogActive = true;
 	const auto reset = qScopeGuard([this] { _sessionInvalidationDialogActive = false; });
+	_minimizedToTray = false;
 	closeMeetingWindows();
 	MeetingRoomWindow::closeStandaloneNotices();
 	hideLogConsole();
@@ -1996,6 +2131,7 @@ void MeetingMainWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	}
 	_sessionInvalidationDialogActive = true;
 	const auto reset = qScopeGuard([this] { _sessionInvalidationDialogActive = false; });
+	_minimizedToTray = false;
 	hide();
 	hideLogConsole();
 
@@ -2304,7 +2440,8 @@ void MeetingMainWindow::showMeetingDetail(const QString &meetingId) {
 		session,
 		this,
 		_contactCatalog,
-		_presenceWatch);
+		_presenceWatch,
+		_agentCoordinator.get());
 	if (dialog.exec() != QDialog::Accepted || !session.isLoggedIn() ||
 		session.authGeneration() != authGeneration) return;
 	if (const auto detail = dialog.detailForJoin()) {
@@ -2416,8 +2553,28 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 	const auto refresh = [catalog, currentAccount] {
 		if (catalog && currentAccount()) catalog->refreshUpcoming();
 	};
-	const auto update = [project, refresh] {
+	const auto syncTray = [mainWin, owner] {
+		if (!mainWin || !mainWin->_trayController) return;
+		if (!owner ||
+			(owner->state() != MeetingState::InMeeting &&
+			 owner->state() != MeetingState::Reconnecting)) {
+			if (!mainWin->_activeMeetingCoordinator) {
+				mainWin->_trayController->updateInMeetingState(false);
+			}
+			return;
+		}
+		const QString title = owner->meetingDetail().meetingName.trimmed().isEmpty()
+			? owner->currentMeetingId()
+			: owner->meetingDetail().meetingName.trimmed();
+		mainWin->_trayController->updateInMeetingState(
+			true,
+			title,
+			owner->isLocalAudioMuted(),
+			owner->state() == MeetingState::InMeeting);
+	};
+	const auto update = [project, refresh, syncTray] {
 		if (project()) refresh();
+		syncTray();
 	};
 	connect(coordinator, &MeetingCoordinator::meetingJoinedSuccessfully, this,
 		[update](const QString &) { update(); });
@@ -2426,9 +2583,17 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 	// Metadata can arrive after the join signal (or be cleared on reconnect).
 	connect(coordinator, &MeetingCoordinator::meetingDetailUpdated, this,
 		[update](const MeetingDetail &) { update(); });
+	connect(coordinator, &MeetingCoordinator::stateChanged, this,
+		[syncTray](MeetingState, const QString &) { syncTray(); });
+	connect(coordinator, &MeetingCoordinator::localAudioMuteChanged, this,
+		[syncTray](bool) { syncTray(); });
+	syncTray();
 	const auto finish = [catalog, presence, mainWin, owner, active, currentAccount, refresh] {
 		if (mainWin && mainWin->_activeMeetingCoordinator == owner) {
 			mainWin->_activeMeetingCoordinator = nullptr;
+			if (mainWin->_trayController) {
+				mainWin->_trayController->updateInMeetingState(false);
+			}
 		}
 		if (presence && currentAccount()) {
 			presence->setLocalInMeeting(false);
@@ -2527,6 +2692,22 @@ void MeetingMainWindow::setupContactsAndCallRuntime() {
 				});
 			}
 			_incomingCallWindow->presentCall(callSession, _callInvite->remainingSeconds());
+			if (_trayController && (!isVisible() || isMinimized() || !isActiveWindow())) {
+				const QString callerName = _contactCatalog
+					? _contactCatalog->displayNameForUser(callSession.callerUserId)
+					: callSession.callerNickname;
+				const QString effectiveCaller = callerName.trimmed().isEmpty()
+					? callSession.callerUserId
+					: callerName.trimmed();
+				Platform::DesktopNotificationRequest req;
+				req.id = QStringLiteral("incoming-call-%1").arg(callSession.callId);
+				req.title = QCoreApplication::translate("MeetingUI", "Incoming Meeting Call");
+				req.body = QCoreApplication::translate("MeetingUI", "%1 is inviting you to join a meeting.")
+					.arg(effectiveCaller);
+				req.category = Platform::DesktopNotificationCategory::IncomingCall;
+				req.timeoutMs = 10000;
+				_trayController->notify(req, callSession.callId);
+			}
 		});
 
 	connect(_callInvite, &OpenMeeting::CallInviteController::outgoingCallRinging,

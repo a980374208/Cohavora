@@ -80,16 +80,18 @@ void drawSwatch(QPainter &painter, const QRectF &rect, QColor color) {
 
 class SwatchDelegate final : public QStyledItemDelegate {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    explicit SwatchDelegate(int swatchSize, QObject *parent = nullptr)
+        : QStyledItemDelegate(parent), swatchSize_(swatchSize) {}
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override {
-        return {SwatchSize, SwatchSize};
+        return {swatchSize_, swatchSize_};
     }
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
                const QModelIndex &index) const override {
         painter->save();
         if (!option.state.testFlag(QStyle::State_Enabled)) painter->setOpacity(0.45);
-        const auto rect = QRectF(option.rect).adjusted(4, 4, -4, -4);
+        const int pad = swatchSize_ >= 26 ? 4 : 2;
+        const auto rect = QRectF(option.rect).adjusted(pad, pad, -pad, -pad);
         const auto color = index.data(ColorRole).value<QColor>();
         const bool selected = option.state.testFlag(QStyle::State_Selected);
         const bool focused = option.state.testFlag(QStyle::State_HasFocus);
@@ -114,6 +116,9 @@ public:
         }
         painter->restore();
     }
+
+private:
+    int swatchSize_;
 };
 
 class ColorPlane final : public QWidget {
@@ -216,7 +221,7 @@ private:
 
 class InkSwatchView final : public QListView {
 public:
-    InkSwatchView(int rows, const QString &name, QWidget *parent)
+    InkSwatchView(int rows, const QString &name, QWidget *parent, int swatchSize = SwatchSize)
         : QListView(parent), colors_(new QStandardItemModel(this)) {
         setAccessibleName(name);
         setViewMode(QListView::IconMode);
@@ -224,17 +229,17 @@ public:
         setResizeMode(QListView::Adjust);
         setWrapping(true);
         setSpacing(0);
-        setGridSize({SwatchSize, SwatchSize});
+        setGridSize({swatchSize, swatchSize});
         // QListView tests cell ends against the viewport's inclusive edge.
         // Leave room after the last cell so it stays on the intended row.
-        setFixedSize(Columns * SwatchSize + 2, rows * SwatchSize + 2);
+        setFixedSize(Columns * swatchSize + 2, rows * swatchSize + 2);
         setFrameShape(QFrame::NoFrame);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setEditTriggers(QAbstractItemView::NoEditTriggers);
         setMouseTracking(true);
         viewport()->setCursor(Qt::PointingHandCursor);
-        setItemDelegate(new SwatchDelegate(this));
+        setItemDelegate(new SwatchDelegate(swatchSize, this));
         setModel(colors_);
         connect(this, &QListView::clicked, this, [this](const QModelIndex &index) { activate(index); });
         connect(selectionModel(), &QItemSelectionModel::selectionChanged, this,
@@ -481,22 +486,24 @@ private:
 };
 
 InkColorPicker::InkColorPicker(const QString &buttonId, QColor initialColor, QWidget *parent)
-    : QWidget(parent), current_(initialColor), button_(new QPushButton(tr("Color palette"), this)),
-      shortcuts_(new InkSwatchView(1, tr("Quick colors"), this)), popup_(new InkColorPopup(this)) {
+    : QWidget(parent), current_(initialColor), button_(new QPushButton(this)),
+      shortcuts_(new InkSwatchView(1, tr("Quick colors"), this, 22)), popup_(new InkColorPopup(this)) {
     button_->setObjectName(buttonId);
+    button_->setFixedSize(28, 28);
     button_->setCursor(Qt::PointingHandCursor);
     button_->setFocusPolicy(Qt::TabFocus);
     button_->setIconSize({18, 18});
+    button_->setProperty("wbIconBtn", true);
     shortcuts_->setObjectName(QStringLiteral("inkColorShortcuts"));
     shortcuts_->setColors(presetColors(Columns));
     shortcuts_->showSelection(current_);
+    setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     auto *row = new QHBoxLayout(this);
     row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(Gap);
+    row->setSpacing(4);
     row->setSizeConstraint(QLayout::SetNoConstraint);
     row->addWidget(button_);
     row->addWidget(shortcuts_);
-    row->addStretch();
     shortcuts_->onSelect = [this](QColor color) { selectColor(color); };
     popup_->onSelect = shortcuts_->onSelect;
     connect(button_, &QPushButton::clicked, this, &InkColorPicker::openPalette);
@@ -505,7 +512,7 @@ InkColorPicker::InkColorPicker(const QString &buttonId, QColor initialColor, QWi
 
 QSize InkColorPicker::sizeHint() const {
     auto size = minimumSizeHint();
-    size.rwidth() += Gap + shortcuts_->width();
+    size.rwidth() += 4 + shortcuts_->width();
     return size;
 }
 

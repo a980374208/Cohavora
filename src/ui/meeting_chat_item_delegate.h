@@ -1,0 +1,71 @@
+#pragma once
+
+#include "src/core/meeting_chat_types.h"
+
+#include <QtCore/QRect>
+#include <QtWidgets/QStyledItemDelegate>
+
+namespace OpenMeeting {
+
+/**
+ * @brief 会议聊天 MVD 行委托：纯绘制 + hit-test，不创建气泡子控件。
+ */
+class MeetingChatItemDelegate final : public QStyledItemDelegate {
+    Q_OBJECT
+public:
+    explicit MeetingChatItemDelegate(QObject *parent = nullptr);
+
+    void paint(
+        QPainter *painter,
+        const QStyleOptionViewItem &option,
+        const QModelIndex &index) const override;
+    QSize sizeHint(
+        const QStyleOptionViewItem &option,
+        const QModelIndex &index) const override;
+    bool editorEvent(
+        QEvent *event,
+        QAbstractItemModel *model,
+        const QStyleOptionViewItem &option,
+        const QModelIndex &index) override;
+    bool helpEvent(
+        QHelpEvent *event,
+        QAbstractItemView *view,
+        const QStyleOptionViewItem &option,
+        const QModelIndex &index) override;
+
+signals:
+    void retryClicked(const QString &messageId);
+    void imagePreviewRequested(const QString &messageId);
+    void fileActionRequested(const QString &messageId);
+
+private:
+    struct ItemLayout {
+        int totalHeight = 0;
+        QRect avatarRect;
+        QRect senderRect;
+        QRect privateBadgeRect;
+        QRect headerTimeRect;
+        QRect bubbleRect;
+        QRect textRect;
+        QRect imageRect;
+        QRect imageCaptionRect;
+        QRect fileIconRect;
+        QRect fileNameRect;
+        QRect fileSizeRect;
+        QRect fileActionRect;
+        QRect progressRect;
+        QRect footerStatusRect;
+        QRect footerTimeRect;
+        QRect retryRect;
+        QRect recalledPillRect;
+    };
+
+    ItemLayout computeLayout(
+        const QRect &bounds,
+        const QFont &baseFont,
+        const ChatMessageItem &item,
+        const QPixmap &thumbnail) const;
+    int effectiveWidth(const QStyleOptionViewItem &option) const;
+};
+
+} // namespace OpenMeeting

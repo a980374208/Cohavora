@@ -2,6 +2,7 @@
 #include "ink_color_picker.h"
 
 #include "src/platform/annotation_window_support.h"
+#include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 
 #include <QtCore/QSaveFile>
@@ -15,8 +16,11 @@
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
 #include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QMessageBox>
@@ -25,21 +29,47 @@
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
 namespace MeetingUI {
 namespace wb = livekit::whiteboard;
 namespace {
+constexpr std::array<AppTheme::Icon, 9> AnnotationToolIcons{
+    AppTheme::Icon::WbPen,
+    AppTheme::Icon::WbHighlighter,
+    AppTheme::Icon::WbLine,
+    AppTheme::Icon::WbRectangle,
+    AppTheme::Icon::WbEllipse,
+    AppTheme::Icon::WbArrow,
+    AppTheme::Icon::WbText,
+    AppTheme::Icon::WbEraser,
+    AppTheme::Icon::WbLaser,
+};
+
 QString normalizedDisplayName(QString name) {
     name = name.trimmed().toUpper();
     if (name.startsWith(QStringLiteral("\\\\.\\"))) name.remove(0, 4);
     return name;
 }
 
-QPushButton *toolButton(QHBoxLayout *layout, const QString &text, const char *name) {
-    auto *button = new QPushButton(text);
+QFrame *toolbarDivider(QWidget *parent) {
+    auto *line = new QFrame(parent);
+    line->setProperty("wbDivider", true);
+    line->setFixedSize(1, 18);
+    return line;
+}
+
+QPushButton *toolButton(QHBoxLayout *layout, const QString &tooltip, const char *name, QWidget *parent) {
+    auto *button = new QPushButton(parent);
     button->setObjectName(QString::fromLatin1(name));
+    button->setProperty("wbIconBtn", true);
+    button->setFixedSize(28, 28);
+    button->setIconSize({15, 15});
+    button->setCursor(Qt::PointingHandCursor);
+    button->setToolTip(tooltip);
+    button->setAccessibleName(tooltip);
     layout->addWidget(button);
     return button;
 }
@@ -118,59 +148,98 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
     toolbar_ = new QWidget(this,
         Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint);
     toolbar_->setObjectName(QStringLiteral("annotationToolbar"));
-    toolbar_->setAttribute(Qt::WA_StyledBackground);
-    AppTheme::setTone(*toolbar_, AppTheme::Tone::Light);
-    AppTheme::setStyleVariant(*toolbar_, "whiteboard-panel");
-    auto *outer = new QVBoxLayout(toolbar_);
-    outer->setContentsMargins(8, 6, 8, 6);
-    outer->setSpacing(4);
+    toolbar_->setAttribute(Qt::WA_TranslucentBackground);
+    toolbar_->setAttribute(Qt::WA_NoSystemBackground);
 
-    auto *tools = new QHBoxLayout;
-    drawMode_ = toolButton(tools, tr("Draw"), "annotationDrawMode");
+    auto *outer = new QHBoxLayout(toolbar_);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    toolbarCapsule_ = new QFrame(toolbar_);
+    toolbarCapsule_->setObjectName(QStringLiteral("annotationToolbarCapsule"));
+    toolbarCapsule_->setProperty("wbCapsule", true);
+    toolbarCapsule_->setAttribute(Qt::WA_StyledBackground);
+    outer->addWidget(toolbarCapsule_);
+
+    auto *row = new QHBoxLayout(toolbarCapsule_);
+    row->setContentsMargins(8, 5, 8, 5);
+    row->setSpacing(3);
+
+    dragHandle_ = new QLabel(toolbarCapsule_);
+    dragHandle_->setObjectName(QStringLiteral("annotationDragHandle"));
+    dragHandle_->setFixedSize(14, 24);
+    dragHandle_->setAlignment(Qt::AlignCenter);
+    dragHandle_->setCursor(Qt::SizeAllCursor);
+    dragHandle_->setToolTip(tr("Drag to move"));
+    row->addWidget(dragHandle_);
+
+    drawMode_ = toolButton(row, tr("Draw"), "annotationDrawMode", toolbarCapsule_);
     drawMode_->setCheckable(true);
     drawMode_->setChecked(true);
     drawMode_->setToolTip(tr("Switch between drawing and operating the shared desktop. Right-click the annotation canvas or press Esc to enter desktop mode."));
     connect(drawMode_, &QPushButton::toggled, this,
             [this](bool checked) { setDesktopMode(!checked); });
 
+    toolbarControls_ = new QWidget(toolbarCapsule_);
+    auto *controls = new QHBoxLayout(toolbarControls_);
+    controls->setContentsMargins(0, 0, 0, 0);
+    controls->setSpacing(3);
+
+    controls->addWidget(toolbarDivider(toolbarControls_));
+
     const QStringList names{tr("Pen"), tr("Highlighter"), tr("Line"), tr("Rectangle"),
         tr("Ellipse"), tr("Arrow"), tr("Text"), tr("Eraser"), tr("Laser")};
     auto *group = new QButtonGroup(toolbar_);
     for (int index = 0; index < names.size(); ++index) {
-        auto *button = toolButton(tools, names[index], "annotationTool");
+        auto *button = toolButton(controls, names[index], "annotationTool", toolbarControls_);
         button->setCheckable(true);
         button->setChecked(index == 0);
         button->setProperty("toolId", index);
         group->addButton(button, index);
+        toolButtons_[index] = button;
         connect(button, &QPushButton::clicked, this, [this, index] {
             canvas_->setTool(static_cast<WhiteboardCanvas::Tool>(index));
             setDesktopMode(false);
         });
     }
-    outer->addLayout(tools);
 
-    auto *options = new QHBoxLayout;
-    colors_ = new InkColorPicker(QStringLiteral("annotationInkColor"), canvas_->inkColor(), toolbar_);
-    options->addWidget(colors_);
+    controls->addWidget(toolbarDivider(toolbarControls_));
+
+    colors_ = new InkColorPicker(QStringLiteral("annotationInkColor"), canvas_->inkColor(), toolbarControls_);
+    controls->addWidget(colors_);
     connect(colors_, &InkColorPicker::colorSelected, canvas_, &WhiteboardCanvas::setInkColor);
-    options->addWidget(new QLabel(tr("Width"), toolbar_));
-    auto *width = new QSpinBox(toolbar_);
+
+    controls->addWidget(toolbarDivider(toolbarControls_));
+
+    auto *width = new QSpinBox(toolbarControls_);
     width->setRange(1, 32);
     width->setValue(4);
-    options->addWidget(width);
+    width->setFixedWidth(54);
+    width->setSuffix(QStringLiteral("px"));
+    width->setToolTip(tr("Ink width"));
+    width->setAccessibleName(tr("Ink width"));
+    controls->addWidget(width);
     connect(width, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setInkWidth);
-    options->addWidget(new QLabel(tr("Text size"), toolbar_));
-    auto *font = new QSpinBox(toolbar_);
+
+    auto *font = new QSpinBox(toolbarControls_);
     font->setRange(8, 96);
     font->setValue(28);
-    options->addWidget(font);
+    font->setFixedWidth(56);
+    font->setSuffix(QStringLiteral("pt"));
+    font->setToolTip(tr("Text size"));
+    font->setAccessibleName(tr("Text size"));
+    controls->addWidget(font);
     connect(font, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setTextSize);
-    auto *undo = toolButton(options, tr("Undo"), "annotationUndo");
-    auto *redo = toolButton(options, tr("Redo"), "annotationRedo");
-    auto *clear = toolButton(options, tr("Clear"), "annotationClear");
-    connect(undo, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Undo); });
-    connect(redo, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Redo); });
-    connect(clear, &QPushButton::clicked, this, [this] {
+
+    controls->addWidget(toolbarDivider(toolbarControls_));
+
+    undo_ = toolButton(controls, tr("Undo"), "annotationUndo", toolbarControls_);
+    redo_ = toolButton(controls, tr("Redo"), "annotationRedo", toolbarControls_);
+    clear_ = toolButton(controls, tr("Clear"), "annotationClear", toolbarControls_);
+    clear_->setProperty("wbDangerBtn", true);
+    connect(undo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Undo); });
+    connect(redo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Redo); });
+    connect(clear_, &QPushButton::clicked, this, [this] {
         QMessageBox box(QMessageBox::Question, tr("Clear annotations"),
             tr("Remove all annotations from the shared screen?"),
             QMessageBox::Yes | QMessageBox::Cancel, toolbar_);
@@ -179,19 +248,38 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
         AppTheme::setTone(box, AppTheme::Tone::Light);
         if (box.exec() == QMessageBox::Yes) canvas_->execute(wb::CommandKind::Clear);
     });
-    options->addStretch();
-    status_ = new QLabel(toolbar_);
-    status_->setObjectName(QStringLiteral("annotationStatus"));
-    options->addWidget(status_);
-    export_ = toolButton(options, tr("Export layer"), "annotationExport");
-    close_ = toolButton(options, tr("Close annotations"), "annotationClose");
+
+    export_ = toolButton(controls, tr("Export layer"), "annotationExport", toolbarControls_);
     connect(export_, &QPushButton::clicked, this, &AnnotationOverlayWindow::exportLayer);
+
+    row->addWidget(toolbarControls_);
+
+    status_ = new QLabel(toolbarCapsule_);
+    status_->setObjectName(QStringLiteral("annotationStatus"));
+    row->addWidget(status_);
+
+    collapse_ = toolButton(row, tr("Collapse toolbar"), "annotationCollapse", toolbarCapsule_);
+    connect(collapse_, &QPushButton::clicked, this, &AnnotationOverlayWindow::toggleToolbarCollapsed);
+
+    close_ = toolButton(row, tr("Close annotations"), "annotationClose", toolbarCapsule_);
+    close_->setProperty("wbDangerBtn", true);
     connect(close_, &QPushButton::clicked, this, [this] {
         closeOverlay();
         emit closeRequested();
     });
-    outer->addLayout(options);
+
+    toolbar_->installEventFilter(this);
+    toolbarCapsule_->installEventFilter(this);
+    dragHandle_->installEventFilter(this);
+
+    AppTheme::setTone(*toolbar_, AppTheme::Tone::Light);
+    AppTheme::setStyleVariant(*toolbar_, "whiteboard-panel");
     AppTheme::styleChoiceControls(*toolbar_, AppTheme::Tone::Light);
+    updateToolbarIcons();
+    AppTheme::observeChanges(*toolbar_, [this] {
+        updateToolbarIcons();
+        positionToolbar(screen_ ? screen_.data() : resolveScreen());
+    });
     updateToolbarState();
     positionToolbar(screen);
     if (!showWindows) toolbar_->hide();
@@ -201,10 +289,52 @@ void AnnotationOverlayWindow::positionToolbar(QScreen *screen) {
     if (!toolbar_ || !screen) return;
     const auto target = screen->geometry();
     toolbar_->ensurePolished();
+    if (auto *layout = toolbar_->layout()) layout->activate();
     const auto preferred = toolbar_->layout()->sizeHint();
-    const int width = std::min(preferred.width(), std::max(320, target.width() - 24));
-    toolbar_->resize(width, preferred.height());
-    toolbar_->move(target.left() + (target.width() - width) / 2, target.top() + topBarOffset_);
+    const int width = std::min(preferred.width(), std::max(240, target.width() - 24));
+    const int height = preferred.height();
+    if (toolbarUserPositioned_) {
+        const int clampedX = std::clamp(toolbar_->x(), target.left() + 6,
+            std::max(target.left() + 6, target.right() - width - 5));
+        const int clampedY = std::clamp(toolbar_->y(), target.top() + 6,
+            std::max(target.top() + 6, target.bottom() - height - 5));
+        toolbar_->setGeometry(clampedX, clampedY, width, height);
+    } else {
+        toolbar_->setGeometry(target.left() + (target.width() - width) / 2,
+            target.top() + topBarOffset_, width, height);
+    }
+}
+
+void AnnotationOverlayWindow::toggleToolbarCollapsed() {
+    toolbarCollapsed_ = !toolbarCollapsed_;
+    if (toolbarControls_) toolbarControls_->setVisible(!toolbarCollapsed_);
+    if (colors_ && toolbarCollapsed_) colors_->closePalette();
+    if (collapse_) {
+        const auto tip = toolbarCollapsed_ ? tr("Expand toolbar") : tr("Collapse toolbar");
+        collapse_->setToolTip(tip);
+        collapse_->setAccessibleName(tip);
+        collapse_->setIcon(AppTheme::icon(toolbarCollapsed_ ? AppTheme::Icon::Expand : AppTheme::Icon::Collapse));
+    }
+    positionToolbar(screen_ ? screen_.data() : resolveScreen());
+}
+
+void AnnotationOverlayWindow::updateToolbarIcons() {
+    if (dragHandle_) dragHandle_->setPixmap(AppTheme::icon(AppTheme::Icon::WbDragHandle).pixmap(14, 16));
+    if (drawMode_) {
+        drawMode_->setIcon(AppTheme::icon(
+            desktopMode_ ? AppTheme::Icon::WbCursor : AppTheme::Icon::Annotate));
+    }
+    for (int i = 0; i < static_cast<int>(toolButtons_.size()); ++i) {
+        if (toolButtons_[i]) toolButtons_[i]->setIcon(AppTheme::icon(AnnotationToolIcons[i]));
+    }
+    if (undo_) undo_->setIcon(AppTheme::icon(AppTheme::Icon::WbUndo));
+    if (redo_) redo_->setIcon(AppTheme::icon(AppTheme::Icon::WbRedo));
+    if (clear_) clear_->setIcon(AppTheme::icon(AppTheme::Icon::Trash));
+    if (export_) export_->setIcon(AppTheme::icon(AppTheme::Icon::WbExport));
+    if (collapse_) {
+        collapse_->setIcon(AppTheme::icon(toolbarCollapsed_ ? AppTheme::Icon::Expand : AppTheme::Icon::Collapse));
+    }
+    if (close_) close_->setIcon(AppTheme::icon(AppTheme::Icon::Close));
 }
 
 void AnnotationOverlayWindow::setTopBarOffset(int yOffset) {
@@ -243,14 +373,20 @@ void AnnotationOverlayWindow::setInteractionEnabled(bool enabled) {
 void AnnotationOverlayWindow::updateToolbarState() {
     if (!toolbar_) return;
     colors_->setEnabled(interactionEnabled_);
-    for (auto *button : toolbar_->findChildren<QAbstractButton *>(QString(), Qt::FindDirectChildrenOnly)) {
-        if (button == close_ || button == export_) continue;
+    for (auto *button : toolbar_->findChildren<QAbstractButton *>()) {
+        if (button == close_ || button == export_ || button == collapse_) continue;
+        if (colors_ && colors_->isAncestorOf(button)) continue;
         button->setEnabled(interactionEnabled_);
     }
     for (auto *spin : toolbar_->findChildren<QSpinBox *>()) spin->setEnabled(interactionEnabled_);
     if (status_) status_->setText(interactionEnabled_
         ? (desktopMode_ ? tr("Desktop mode") : tr("Drawing on shared screen"))
         : tr("Paused while reconnecting"));
+    if (drawMode_) {
+        drawMode_->setIcon(AppTheme::icon(
+            desktopMode_ ? AppTheme::Icon::WbCursor : AppTheme::Icon::Annotate));
+    }
+    positionToolbar(screen_ ? screen_.data() : resolveScreen());
 }
 
 void AnnotationOverlayWindow::closeOverlay() {
@@ -303,6 +439,55 @@ bool AnnotationOverlayWindow::event(QEvent *event) {
 }
 
 bool AnnotationOverlayWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (toolbar_ && (watched == toolbar_ || watched == toolbarCapsule_ || watched == dragHandle_)) {
+        const auto type = event->type();
+        if (type == QEvent::Hide || type == QEvent::WindowDeactivate) {
+            toolbarDragging_ = false;
+        } else if (type == QEvent::MouseButtonPress) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                QWidget *hit = toolbar_->childAt(toolbar_->mapFromGlobal(mouse->globalPos()));
+                bool interactive = false;
+                for (QWidget *cur = hit; cur && cur != toolbar_; cur = cur->parentWidget()) {
+                    if (qobject_cast<QAbstractButton *>(cur) ||
+                        qobject_cast<QSpinBox *>(cur) ||
+                        qobject_cast<QAbstractItemView *>(cur)) {
+                        interactive = true;
+                        break;
+                    }
+                }
+                if (!interactive) {
+                    toolbarDragging_ = true;
+                    toolbarDragStartGlobal_ = mouse->globalPos();
+                    toolbarDragStartPos_ = toolbar_->pos();
+                    return true;
+                }
+            }
+        } else if (type == QEvent::MouseMove && toolbarDragging_) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            const QPoint delta = mouse->globalPos() - toolbarDragStartGlobal_;
+            if (delta.manhattanLength() >= 2) {
+                toolbarUserPositioned_ = true;
+                QPoint nextPos = toolbarDragStartPos_ + delta;
+                if (QScreen *target = screen_ ? screen_.data() : resolveScreen()) {
+                    const QRect area = target->geometry().adjusted(6, 6, -6, -6);
+                    nextPos.setX(std::clamp(nextPos.x(), area.left(),
+                        std::max(area.left(), area.right() - toolbar_->width() + 1)));
+                    nextPos.setY(std::clamp(nextPos.y(), area.top(),
+                        std::max(area.top(), area.bottom() - toolbar_->height() + 1)));
+                }
+                toolbar_->move(nextPos);
+            }
+            return true;
+        } else if (type == QEvent::MouseButtonRelease && toolbarDragging_) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                toolbarDragging_ = false;
+                return true;
+            }
+        }
+        return false;
+    }
     if (watched == canvas_) {
         const auto type = event->type();
         if (type == QEvent::FocusOut || type == QEvent::UngrabMouse || type == QEvent::Hide)

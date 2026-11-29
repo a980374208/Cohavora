@@ -22,6 +22,23 @@
 namespace MeetingUI {
 using detail::ShowMeetingWarning;
 
+namespace {
+
+livekit::ApmConfig BuildApmConfigFromPreferences(const OpenMeeting::MediaPreferences &preferences) {
+	livekit::ApmConfig config;
+	config.enable_aec = preferences.echoCancellation;
+	config.enable_ans = preferences.noiseSuppression &&
+		preferences.noiseSuppressionMode != livekit::NoiseSuppressionMode::Off;
+	config.enable_agc = preferences.autoGainControl;
+	config.ns_mode = config.enable_ans
+		? preferences.noiseSuppressionMode
+		: livekit::NoiseSuppressionMode::Off;
+	config.ai_filter_library_path = preferences.aiNoiseFilterPluginPath.toStdString();
+	return config;
+}
+
+} // namespace
+
 // Only the native worker touches these resources until Qt accepts completion.
 // Cancellation is cooperative: an in-flight driver call finishes on its owner
 // thread, then queued cleanup releases everything without blocking the window.
@@ -84,14 +101,10 @@ void MeetingRoomWindow::beginMediaPreparation(bool microphone, bool camera) {
 				else try {
 					auto microphone = livekit::MicrophoneCapture::Create();
 					preparation->microphone = microphone;
-					microphone->EnableApm();
-					const auto processor = microphone->apm_processor();
-					if (processor) {
-						auto config = processor->GetConfig();
-						config.enable_aec = preferences.echoCancellation;
-						config.enable_ans = preferences.noiseSuppression;
-						config.enable_agc = preferences.autoGainControl;
-						processor->ApplyConfig(config);
+					const auto apmConfig = BuildApmConfigFromPreferences(preferences);
+					microphone->EnableApm(apmConfig);
+					if (const auto processor = microphone->apm_processor()) {
+						processor->ApplyConfig(apmConfig);
 					}
 					// Set intent before Start: muted entry must not briefly capture unmuted.
 					// Keep preparation silent until the Qt owner commits the request.
@@ -282,6 +295,9 @@ void MeetingRoomWindow::finishMediaPreparation() {
 
 void MeetingRoomWindow::requestLocalMicrophone(bool muted) {
 	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) return;
+	if (muted && _pushToTalkActive) {
+		_pushToTalkActive = false;
+	}
 	setMediaPreparationError({});
 	if (_mediaPreparation) {
 		_pendingAudioMuted = muted;
@@ -380,19 +396,37 @@ void MeetingRoomWindow::cancelMediaPreparation() {
 
 void MeetingRoomWindow::applyAudioProcessingPreferences(
 		const OpenMeeting::MediaPreferences &preferences) {
-	if (!_wasapiCap) return;
-	const auto processor = _wasapiCap->apm_processor();
-	if (!processor) return;
-	auto config = processor->GetConfig();
-	if (config.enable_aec == preferences.echoCancellation
-		&& config.enable_ans == preferences.noiseSuppression
-		&& config.enable_agc == preferences.autoGainControl) return;
-	config.enable_aec = preferences.echoCancellation;
-	config.enable_ans = preferences.noiseSuppression;
-	config.enable_agc = preferences.autoGainControl;
-	// Keep the capture and render-reference paths on the same APM instance.
-	// ApplyConfig serializes changes with audio callbacks internally.
-	processor->ApplyConfig(config);
+	const auto targetConfig = BuildApmConfigFromPreferences(preferences);
+	if (_wasapiCap) {
+		const auto processor = _wasapiCap->apm_processor();
+		if (!processor) return;
+		const auto current = processor->GetConfig();
+		if (current.enable_aec == targetConfig.enable_aec
+			&& current.enable_ans == targetConfig.enable_ans
+			&& current.enable_agc == targetConfig.enable_agc
+			&& current.ns_mode == targetConfig.ns_mode
+			&& current.ai_filter_library_path == targetConfig.ai_filter_library_path) {
+			return;
+		}
+		// Keep the capture and render-reference paths on the same APM instance.
+		// ApplyConfig serializes changes with audio callbacks internally.
+		processor->ApplyConfig(targetConfig);
+		const auto status = processor->GetNoiseSuppressionStatus();
+		LogToConsole(LogCategory::Media, "AUDIO_NS",
+			QStringLiteral("backend=%1 mode=%2")
+				.arg(QString::fromLatin1(livekit::ToString(status.active_backend)),
+					 QString::fromLatin1(livekit::ToString(status.requested_mode))));
+		return;
+	}
+#ifndef Q_OS_WIN
+	auto &manager = livekit::WebRTCManager::Instance();
+	manager.ConfigureNativeUplinkAudioProcessing(targetConfig);
+	const auto status = manager.GetNativeUplinkNoiseSuppressionStatus();
+	LogToConsole(LogCategory::Media, "AUDIO_NS",
+		QStringLiteral("backend=%1 mode=%2")
+			.arg(QString::fromLatin1(livekit::ToString(status.active_backend)),
+				 QString::fromLatin1(livekit::ToString(status.requested_mode))));
+#endif
 }
 
 std::uint64_t MeetingRoomWindow::beginDeviceSwitchTelemetry(
@@ -814,6 +848,12 @@ void MeetingRoomWindow::applyParticipantNameDisplayPreferences(
 	for (const auto &[sid, tile] : _remoteScreenTiles) apply(tile.get());
 	if (!preferences.showLiveCaptions) {
 		clearLiveCaption();
+	}
+	if (!preferences.pushToTalkWhenMuted && !_pushToTalkOverride.has_value() && _pushToTalkActive) {
+		endPushToTalk();
+	}
+	if (_transcriptSidebar) {
+		_transcriptSidebar->setDisplayMode(preferences.liveCaptionDisplayMode);
 	}
 	if (_meetingTranslator) {
 		OpenMeeting::MeetingTranslatorConfig cfg;

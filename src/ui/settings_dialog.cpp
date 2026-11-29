@@ -18,6 +18,7 @@
 #include "src/core/room.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/e2ee/meeting_encryption.h"
+#include "src/media/uplink_noise_suppressor.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/ui/audio_device_test_controller.h"
 #include "src/ui/camera_preview_widget.h"
@@ -1398,11 +1399,39 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_echoCancellation->setObjectName(QStringLiteral("echoCancellationCheckBox"));
 	_noiseSuppression = new QCheckBox(QCoreApplication::translate("MeetingUI", "Noise suppression (ANS)"), enhanceCard);
 	_noiseSuppression->setObjectName(QStringLiteral("noiseSuppressionCheckBox"));
+
+	auto *nsModeRow = new QHBoxLayout();
+	nsModeRow->setContentsMargins(22, 0, 0, 0);
+	nsModeRow->setSpacing(10);
+	auto *nsModeLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Noise Suppression Mode"), enhanceCard);
+	nsModeLabel->setObjectName(QStringLiteral("settingsSecondaryLabel"));
+	_noiseSuppressionModeCombo = createAccessibleComboBox(enhanceCard);
+	_noiseSuppressionModeCombo->setObjectName(QStringLiteral("noiseSuppressionModeCombo"));
+	_noiseSuppressionModeCombo->setAccessibleName(nsModeLabel->text());
+	_noiseSuppressionModeCombo->addItem(
+		QCoreApplication::translate("MeetingUI", "Standard (WebRTC APM High)"),
+		static_cast<int>(livekit::NoiseSuppressionMode::Standard));
+	_noiseSuppressionModeCombo->addItem(
+		QCoreApplication::translate("MeetingUI", "AI Enhanced (Plugin first, WebRTC VeryHigh fallback)"),
+		static_cast<int>(livekit::NoiseSuppressionMode::AiEnhanced));
+	AppTheme::styleChoiceControls(*_noiseSuppressionModeCombo, AppTheme::Tone::Light);
+	nsModeLabel->setBuddy(_noiseSuppressionModeCombo);
+	nsModeRow->addWidget(nsModeLabel);
+	nsModeRow->addWidget(_noiseSuppressionModeCombo, 1);
+
+	_noiseSuppressionBackendHint = new QLabel(enhanceCard);
+	_noiseSuppressionBackendHint->setObjectName(QStringLiteral("noiseSuppressionBackendHint"));
+	_noiseSuppressionBackendHint->setContentsMargins(22, 0, 0, 0);
+	_noiseSuppressionBackendHint->setWordWrap(true);
+
 	_autoGainControl = new QCheckBox(QCoreApplication::translate("MeetingUI", "Automatic gain control (AGC)"), enhanceCard);
 	_autoGainControl->setObjectName(QStringLiteral("autoGainControlCheckBox"));
 	enhanceBody->addWidget(_echoCancellation);
 	enhanceBody->addWidget(_noiseSuppression);
+	enhanceBody->addLayout(nsModeRow);
+	enhanceBody->addWidget(_noiseSuppressionBackendHint);
 	enhanceBody->addWidget(_autoGainControl);
+	updateNoiseSuppressionControls();
 #ifndef Q_OS_WIN
 	const auto testHint = QCoreApplication::translate("MeetingUI",
 		"Audio device testing is not available on this platform yet.");
@@ -2019,7 +2048,6 @@ void SettingsDialog::connectPreferenceControls() {
 		_screenShareAutoCollapseToolbar,
 		_pushToTalk,
 		_echoCancellation,
-		_noiseSuppression,
 		_autoGainControl }) {
 		if (!checkBox) continue;
 		connect(checkBox, &QCheckBox::toggled, this, [this](bool) {
@@ -2027,6 +2055,26 @@ void SettingsDialog::connectPreferenceControls() {
 				commitPreferences();
 			}
 		});
+	}
+	if (_noiseSuppression) {
+		connect(_noiseSuppression, &QCheckBox::toggled, this, [this](bool) {
+			updateNoiseSuppressionControls();
+			if (!_updatingUi) {
+				commitPreferences();
+			}
+		});
+	}
+	if (_noiseSuppressionModeCombo) {
+		connect(
+			_noiseSuppressionModeCombo,
+			static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+			this,
+			[this](int) {
+				updateNoiseSuppressionControls();
+				if (!_updatingUi) {
+					commitPreferences();
+				}
+			});
 	}
 	if (_screenShareShowFloatingVideo) {
 		connect(_screenShareShowFloatingVideo, &QCheckBox::toggled, this, [this](bool) {
@@ -2419,6 +2467,44 @@ void SettingsDialog::updateScreenSharePresentationControls() {
 	}
 }
 
+void SettingsDialog::updateNoiseSuppressionControls() {
+	const bool nsEnabled = _noiseSuppression && _noiseSuppression->isChecked();
+	if (_noiseSuppressionModeCombo) {
+		_noiseSuppressionModeCombo->setEnabled(nsEnabled);
+	}
+	if (!_noiseSuppressionBackendHint) {
+		return;
+	}
+	if (!nsEnabled) {
+		_noiseSuppressionBackendHint->setText(QCoreApplication::translate(
+			"MeetingUI",
+			"Active backend: Noise suppression disabled."));
+		return;
+	}
+	const auto mode = _noiseSuppressionModeCombo
+		? static_cast<livekit::NoiseSuppressionMode>(_noiseSuppressionModeCombo->currentData().toInt())
+		: livekit::NoiseSuppressionMode::AiEnhanced;
+	if (mode == livekit::NoiseSuppressionMode::Standard) {
+		_noiseSuppressionBackendHint->setText(QCoreApplication::translate(
+			"MeetingUI",
+			"Active backend: WebRTC APM High (standard balanced noise suppression)."));
+		return;
+	}
+	const auto probe = livekit::ProbeAiNoiseFilterAvailability(
+		{},
+		_session.mediaPreferences().aiNoiseFilterPluginPath.toStdString());
+	if (probe.active_backend == livekit::ActiveNoiseSuppressionBackend::AiFilterPlugin) {
+		_noiseSuppressionBackendHint->setText(QCoreApplication::translate(
+			"MeetingUI",
+			"Active backend: AI Audio Filter Plugin (%1).")
+			.arg(QString::fromStdString(probe.active_plugin_id)));
+	} else {
+		_noiseSuppressionBackendHint->setText(QCoreApplication::translate(
+			"MeetingUI",
+			"Active backend: WebRTC APM VeryHigh fallback (no external AI filter plugin installed)."));
+	}
+}
+
 OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 	auto value = _session.mediaPreferences();
 	value.enableVideo = _generalCamera && _generalCamera->isChecked();
@@ -2454,6 +2540,14 @@ OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 	value.pushToTalkWhenMuted = _pushToTalk && _pushToTalk->isChecked();
 	value.echoCancellation = _echoCancellation && _echoCancellation->isChecked();
 	value.noiseSuppression = _noiseSuppression && _noiseSuppression->isChecked();
+	if (!value.noiseSuppression) {
+		value.noiseSuppressionMode = livekit::NoiseSuppressionMode::Off;
+	} else if (_noiseSuppressionModeCombo) {
+		value.noiseSuppressionMode = static_cast<livekit::NoiseSuppressionMode>(
+			_noiseSuppressionModeCombo->currentData().toInt());
+	} else {
+		value.noiseSuppressionMode = livekit::NoiseSuppressionMode::AiEnhanced;
+	}
 	value.autoGainControl = _autoGainControl && _autoGainControl->isChecked();
 	if (_videoDevicesReady) value.cameraDeviceId = selectedCameraDeviceId();
 	value.microphoneDeviceId = selectedMicrophoneDeviceId();
@@ -2546,7 +2640,17 @@ void SettingsDialog::setPreferences(const OpenMeeting::MediaPreferences &value) 
 	updateScreenSharePresentationControls();
 	_pushToTalk->setChecked(value.pushToTalkWhenMuted);
 	_echoCancellation->setChecked(value.echoCancellation);
-	_noiseSuppression->setChecked(value.noiseSuppression);
+	const bool nsEnabled = value.noiseSuppression &&
+		value.noiseSuppressionMode != livekit::NoiseSuppressionMode::Off;
+	_noiseSuppression->setChecked(nsEnabled);
+	if (_noiseSuppressionModeCombo) {
+		const auto targetMode = value.noiseSuppressionMode == livekit::NoiseSuppressionMode::Standard
+			? livekit::NoiseSuppressionMode::Standard
+			: livekit::NoiseSuppressionMode::AiEnhanced;
+		const int idx = _noiseSuppressionModeCombo->findData(static_cast<int>(targetMode));
+		_noiseSuppressionModeCombo->setCurrentIndex(idx >= 0 ? idx : 1);
+	}
+	updateNoiseSuppressionControls();
 	_autoGainControl->setChecked(value.autoGainControl);
 	if (_videoEncoderCombo) {
 		const auto selected = findData(_videoEncoderCombo,

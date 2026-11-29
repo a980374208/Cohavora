@@ -48,6 +48,7 @@ public:
 	void setParticipantCount(int count);
 	void setChatUnreadCount(int count);
 	int chatUnreadCount() const { return _chatUnreadCount; }
+	void setTranscriptActive(bool active);
 	void setActiveSidebar(int sidebarId);
 
 	// 事件流
@@ -58,6 +59,7 @@ public:
 	rpl::producer<> inviteClicked() const { return _inviteStream.events(); }
 	rpl::producer<> participantsClicked() const { return _participantsStream.events(); }
 	rpl::producer<> chatClicked() const { return _chatStream.events(); }
+	rpl::producer<> transcriptClicked() const { return _transcriptStream.events(); }
 	rpl::producer<> whiteboardClicked() const { return _whiteboardStream.events(); }
 	rpl::producer<> copilotClicked() const { return _copilotStream.events(); }
 	rpl::producer<> endMeetingClicked() const { return _endMeetingStream.events(); }
@@ -131,6 +133,7 @@ private:
 	bool _screenShareAvailable = true;
 	int _participantCount = 1;
 	int _chatUnreadCount = 0;
+	bool _transcriptActive = false;
 	bool _whiteboardHasContent = false;
 	int _activeSidebarId = 0;
 	bool _compactDockLabels = false;
@@ -140,6 +143,7 @@ private:
 	QPushButton *_handBtn = nullptr;
 	QPushButton *_uiaParticipants = nullptr;
 	QPushButton *_uiaChat = nullptr;
+	QPushButton *_uiaTranscript = nullptr;
 	QPushButton *_uiaWhiteboard = nullptr;
 	QPushButton *_uiaCopilot = nullptr;
 	QPushButton *_uiaAudio = nullptr;
@@ -161,6 +165,7 @@ private:
 	rpl::event_stream<> _inviteStream;
 	rpl::event_stream<> _participantsStream;
 	rpl::event_stream<> _chatStream;
+	rpl::event_stream<> _transcriptStream;
 	rpl::event_stream<> _whiteboardStream;
 	rpl::event_stream<> _copilotStream;
 	rpl::event_stream<> _endMeetingStream;

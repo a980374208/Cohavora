@@ -2499,7 +2499,7 @@ AgentMeetingContext AgentCoordinator::buildCurrentMeetingContext() const {
 	ctx.participantCount = visibleParticipants;
 	ctx.micMuted = _meeting->isLocalAudioMuted();
 	ctx.cameraEnabled = _meeting->isLocalVideoEnabled();
-	ctx.screenSharing = false;
+	ctx.screenSharing = (_meeting->screenShareSnapshot().state == livekit::ScreenShareState::Active);
 	return ctx;
 }
 

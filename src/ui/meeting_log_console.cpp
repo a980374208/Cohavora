@@ -22,6 +22,8 @@
 #include <QtGui/QTextCursor>
 #include <QtGui/QTextBlock>
 #include <QtGui/QShowEvent>
+#include <QtCore/QHash>
+#include <QtCore/QStringList>
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -62,6 +64,24 @@ QString SafeLegacyMessage(const QString &tag, const QString &message) {
 		(tag == QStringLiteral("LOGIN") &&
 		 (message == QStringLiteral("debug_login_options_invalid") ||
 		  message == QStringLiteral("debug_login_failed")))) return message;
+    // These events only admit fixed SDK enum labels and local state constants.
+    static const QHash<QString, QStringList> roomEventValues{
+        {QStringLiteral("PARTICIPANT_DISCONNECTED"), {
+            "USER_LEAVE", "NETWORK_ERROR", "SERVER_SHUTDOWN", "DUPLICATE_IDENTITY", "PARTICIPANT_REMOVED",
+            "ROOM_DELETED", "ROOM_CLOSED", "STATE_MISMATCH", "JOIN_FAILURE", "MIGRATION", "SIGNAL_CLOSE",
+            "USER_UNAVAILABLE", "USER_REJECTED", "SIP_TRUNK_FAILURE", "CONNECTION_TIMEOUT", "MEDIA_FAILURE", "AGENT_ERROR"}},
+        {QStringLiteral("LOCAL_TRACK_PUBLISHED"), {"audio", "video"}},
+        {QStringLiteral("E2EE_PARTICIPANT"), {"encrypted", "unencrypted"}},
+        {QStringLiteral("E2EE_STATE"), {"NEW", "OK", "ENCRYPTION_FAILED", "DECRYPTION_FAILED",
+            "MISSING_KEY", "INTERNAL_ERROR", "KEY_RATCHETED", "UNKNOWN"}},
+        {QStringLiteral("ROOM_MOVED"), {"moved"}},
+        {QStringLiteral("ROOM_SID_CHANGED"), {"updated"}},
+        {QStringLiteral("TOKEN_REFRESHED"), {"refreshed"}},
+        {QStringLiteral("SUBSCRIPTION_PERMISSION"), {"allowed", "denied"}},
+        {QStringLiteral("SUBSCRIPTION_FAILED"), {"None", "Unknown", "CodecUnsupported", "TrackNotFound", "EncryptionRequired"}},
+    };
+    const auto allowed = roomEventValues.constFind(tag);
+    if (allowed != roomEventValues.cend() && allowed->contains(message)) return message;
 	if (tag.startsWith(QStringLiteral("CHAT_"))) {
 		if (message == QStringLiteral("transfer_interrupted")) return message;
 		const auto parts = message.split(' ');

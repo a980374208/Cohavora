@@ -1833,7 +1833,7 @@ void Room::AttachRemoteTrackToParticipant(
     uint64_t delivery_generation = 0;
 
     {
-        std::lock_guard lock(room_mutex_);
+        std::unique_lock<std::recursive_mutex> lock(room_mutex_);
         if (generation != 0 && !IsNativeGenerationCurrentLocked(generation)) return;
         delivery_generation = session_generation_.load(std::memory_order_acquire);
         const auto canonical = remote_participants_.find(participant->sid());
@@ -1870,11 +1870,30 @@ void Room::AttachRemoteTrackToParticipant(
             });
             if (!duplicate) pending.push_back({generation, track, receiver, participant->sid(), track_id,
                 std::chrono::steady_clock::now() + std::chrono::seconds(15)});
+            std::shared_ptr<RemoteParticipant> failed_participant;
+            std::shared_ptr<TrackPublication> failed_publication;
+            std::string failed_track_sid;
+            std::vector<std::shared_ptr<RoomListener>> failed_listeners;
             if (pub && pub->encryption() != TrackEncryption::Unknown &&
                 pub->subscription_error() != TrackPublication::SubscriptionError::EncryptionRequired) {
                 pub->set_subscription_error(TrackPublication::SubscriptionError::EncryptionRequired);
                 EnqueueParticipantEventLocked(MakeTrackEventLocked(
                     ParticipantEventKind::TrackSubscriptionError, participant, pub, false));
+                failed_participant = participant;
+                failed_publication = pub;
+                failed_track_sid = pub->sid();
+                failed_listeners = listeners_;
+            }
+            lock.unlock();
+            if (!failed_track_sid.empty()) {
+                for (const auto& listener : failed_listeners) {
+                    DeliverListener({delivery_generation}, listener, [&](RoomListener& target) {
+                        target.OnTrackSubscriptionFailed(
+                            failed_track_sid,
+                            TrackPublication::SubscriptionError::EncryptionRequired,
+                            failed_participant, failed_publication);
+                    }, true);
+                }
             }
             return;
         }
@@ -2813,6 +2832,8 @@ void Room::UpdateTrackSubscriptionError(
     else if (response.err() == proto::SE_TRACK_NOTFOUND) error = Error::TrackNotFound;
 
     std::shared_ptr<RemoteTrackPublication> publication;
+    std::shared_ptr<RemoteParticipant> failed_participant;
+    std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
     uint64_t binding_serial = 0;
     bool changed = false;
     {
@@ -2838,6 +2859,8 @@ void Room::UpdateTrackSubscriptionError(
             }
             if (publication->subscription_error() != error) {
                 changed = true;
+                failed_participant = participant;
+                listeners_snapshot = listeners_;
                 publication->set_subscription_error(error);
                 EnqueueParticipantEventLocked(MakeTrackEventLocked(
                     ParticipantEventKind::TrackSubscriptionError,
@@ -2861,6 +2884,14 @@ void Room::UpdateTrackSubscriptionError(
                 ? diagnostic::ErrorCode::TrackNotFound
                 : diagnostic::ErrorCode::Unknown;
         EmitDiagnostic(event);
+    }
+    if (changed && publication) {
+        for (const auto& listener : listeners_snapshot) {
+            DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                target.OnTrackSubscriptionFailed(
+                    publication->sid(), error, failed_participant, publication);
+            }, true);
+        }
     }
 }
 

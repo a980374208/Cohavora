@@ -121,7 +121,10 @@ function(livekit_add_ui_translations target)
         "${source_root}/src/core/meeting_coordinator.cpp"
         "${source_root}/src/core/meeting_coordinator_events.cpp"
         "${source_root}/src/core/meeting_coordinator_media_transfer.cpp"
-        "${source_root}/src/core/meeting_catalog_controller.cpp")
+        "${source_root}/src/core/meeting_catalog_controller.cpp"
+        "${source_root}/src/core/meeting_chat_store.cpp"
+        "${source_root}/src/core/meeting_transcript_store.cpp"
+        "${source_root}/src/core/meeting_transcript_types.h")
     file(GLOB ui_translation_catalogs CONFIGURE_DEPENDS
         "${source_root}/src/ui/translations/cohavora_*.ts")
 

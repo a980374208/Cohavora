@@ -4,28 +4,9 @@
 #include <algorithm>
 
 namespace livekit {
+namespace {
 
-std::shared_ptr<AudioApmProcessor> AudioApmProcessor::Create(const ApmConfig& config) {
-    return std::make_shared<AudioApmProcessor>(config);
-}
-
-AudioApmProcessor::AudioApmProcessor(const ApmConfig& config) {
-    apm_ = webrtc::BuiltinAudioProcessingBuilder().Build(webrtc::CreateEnvironment());
-    ApplyConfig(config);
-}
-
-AudioApmProcessor::~AudioApmProcessor() = default;
-
-void AudioApmProcessor::ApplyConfig(const ApmConfig& config) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (config_.enable_aec != config.enable_aec) {
-        render_buffer_.clear();
-        std::lock_guard<std::mutex> stats_lock(stats_mutex_);
-        last_render_frame_time_ = {};
-    }
-    config_ = config;
-    if (!apm_) return;
-
+webrtc::AudioProcessing::Config BuildWebRtcApmConfig(const ApmConfig& config, bool use_ai_plugin) {
     webrtc::AudioProcessing::Config apm_cfg;
 
     // 1. AEC (Acoustic Echo Cancellation) 回声消除
@@ -33,20 +14,34 @@ void AudioApmProcessor::ApplyConfig(const ApmConfig& config) {
     apm_cfg.echo_canceller.mobile_mode = false;
 
     // 2. ANS (Audio Noise Suppression) 噪声抑制
-    apm_cfg.noise_suppression.enabled = config.enable_ans;
-    switch (config.ns_level) {
-        case NoiseSuppressionLevel::Low:
-            apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kLow;
-            break;
-        case NoiseSuppressionLevel::Moderate:
-            apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kModerate;
-            break;
-        case NoiseSuppressionLevel::High:
-            apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kHigh;
-            break;
-        case NoiseSuppressionLevel::VeryHigh:
+    // When an AI filter plugin is active for uplink capture, disable built-in
+    // WebRTC ANS to prevent double-suppression artifacts while keeping AEC3/HPF/AGC active;
+    // when AI is requested without a working plugin (or after circuit breaker), fall back to kVeryHigh.
+    if (!config.enable_ans || config.ns_mode == NoiseSuppressionMode::Off) {
+        apm_cfg.noise_suppression.enabled = false;
+    } else if (config.ns_mode == NoiseSuppressionMode::AiEnhanced) {
+        if (use_ai_plugin) {
+            apm_cfg.noise_suppression.enabled = false;
+        } else {
+            apm_cfg.noise_suppression.enabled = true;
             apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kVeryHigh;
-            break;
+        }
+    } else {
+        apm_cfg.noise_suppression.enabled = true;
+        switch (config.ns_level) {
+            case NoiseSuppressionLevel::Low:
+                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kLow;
+                break;
+            case NoiseSuppressionLevel::Moderate:
+                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kModerate;
+                break;
+            case NoiseSuppressionLevel::High:
+                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kHigh;
+                break;
+            case NoiseSuppressionLevel::VeryHigh:
+                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kVeryHigh;
+                break;
+        }
     }
 
     // 3. AGC (Automatic Gain Control) 自动增益控制
@@ -68,12 +63,66 @@ void AudioApmProcessor::ApplyConfig(const ApmConfig& config) {
     // 4. HPF (High Pass Filter) 高通滤波器 (过滤 80Hz 以下杂音)
     apm_cfg.high_pass_filter.enabled = config.enable_hpf;
 
-    apm_->ApplyConfig(apm_cfg);
+    return apm_cfg;
+}
+
+} // namespace
+
+std::shared_ptr<AudioApmProcessor> AudioApmProcessor::Create(const ApmConfig& config) {
+    return std::make_shared<AudioApmProcessor>(config);
+}
+
+AudioApmProcessor::AudioApmProcessor(const ApmConfig& config)
+    : uplink_ai_suppressor_(std::make_unique<UplinkNoiseSuppressor>()) {
+    apm_ = webrtc::BuiltinAudioProcessingBuilder().Build(webrtc::CreateEnvironment());
+    ApplyConfig(config);
+}
+
+AudioApmProcessor::~AudioApmProcessor() = default;
+
+void AudioApmProcessor::applyEffectiveWebRtcConfigLocked() {
+    if (!apm_) {
+        return;
+    }
+    const bool use_ai_plugin = config_.enable_ans &&
+        config_.ns_mode == NoiseSuppressionMode::AiEnhanced &&
+        uplink_ai_suppressor_ &&
+        uplink_ai_suppressor_->status().active_backend == ActiveNoiseSuppressionBackend::AiFilterPlugin;
+    apm_->ApplyConfig(BuildWebRtcApmConfig(config_, use_ai_plugin));
+}
+
+void AudioApmProcessor::ApplyConfig(const ApmConfig& config) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (config_.enable_aec != config.enable_aec) {
+        render_buffer_.clear();
+        std::lock_guard<std::mutex> stats_lock(stats_mutex_);
+        last_render_frame_time_ = {};
+    }
+    config_ = config;
+    if (uplink_ai_suppressor_) {
+        UplinkNoiseSuppressionConfig ns_cfg;
+        ns_cfg.mode = config_.enable_ans ? config_.ns_mode : NoiseSuppressionMode::Off;
+        ns_cfg.plugin_module_id = config_.ai_filter_module_id;
+        ns_cfg.plugin_library_path = config_.ai_filter_library_path;
+        ns_cfg.plugin_options_json = config_.ai_filter_options_json.empty()
+            ? std::string("{}")
+            : config_.ai_filter_options_json;
+        uplink_ai_suppressor_->Configure(ns_cfg);
+    }
+    applyEffectiveWebRtcConfigLocked();
 }
 
 ApmConfig AudioApmProcessor::GetConfig() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return config_;
+}
+
+UplinkNoiseSuppressionStatus AudioApmProcessor::GetNoiseSuppressionStatus() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!uplink_ai_suppressor_) {
+        return {};
+    }
+    return uplink_ai_suppressor_->status();
 }
 
 void AudioApmProcessor::ProcessRenderFrame(const AudioFrame& render_frame) {
@@ -152,48 +201,36 @@ AudioFrame AudioApmProcessor::ProcessCaptureFrame(const AudioFrame& capture_fram
         return capture_frame;
     }
 
+    if (uplink_ai_suppressor_ && config_.enable_ans && config_.ns_mode != NoiseSuppressionMode::Off) {
+        if (config_.ns_mode == NoiseSuppressionMode::AiEnhanced &&
+            uplink_ai_suppressor_->status().active_backend == ActiveNoiseSuppressionBackend::AiFilterPlugin) {
+            bool tripped_fallback = false;
+            uplink_ai_suppressor_->ProcessInt16InPlace(
+                processed_pcm.data(),
+                rate,
+                channels,
+                static_cast<size_t>(samples_per_channel),
+                &tripped_fallback);
+            if (tripped_fallback) {
+                applyEffectiveWebRtcConfigLocked();
+            }
+        } else {
+            uplink_ai_suppressor_->RecordNonPluginFrame();
+        }
+    }
+
     capture_frames_processed_.fetch_add(1, std::memory_order_relaxed);
     return AudioFrame(std::move(processed_pcm), rate, channels, samples_per_channel);
 }
 
 void AudioApmProcessor::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (uplink_ai_suppressor_) {
+        uplink_ai_suppressor_->Reset();
+    }
     apm_ = webrtc::BuiltinAudioProcessingBuilder().Build(webrtc::CreateEnvironment());
     if (apm_) {
-        webrtc::AudioProcessing::Config apm_cfg;
-        apm_cfg.echo_canceller.enabled = config_.enable_aec;
-        apm_cfg.echo_canceller.mobile_mode = false;
-        apm_cfg.noise_suppression.enabled = config_.enable_ans;
-        switch (config_.ns_level) {
-            case NoiseSuppressionLevel::Low:
-                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kLow;
-                break;
-            case NoiseSuppressionLevel::Moderate:
-                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kModerate;
-                break;
-            case NoiseSuppressionLevel::High:
-                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kHigh;
-                break;
-            case NoiseSuppressionLevel::VeryHigh:
-                apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kVeryHigh;
-                break;
-        }
-        apm_cfg.gain_controller1.enabled = config_.enable_agc;
-        switch (config_.agc_mode) {
-            case GainControlMode::AdaptiveAnalog:
-                apm_cfg.gain_controller1.mode = webrtc::AudioProcessing::Config::GainController1::kAdaptiveAnalog;
-                break;
-            case GainControlMode::AdaptiveDigital:
-                apm_cfg.gain_controller1.mode = webrtc::AudioProcessing::Config::GainController1::kAdaptiveDigital;
-                break;
-            case GainControlMode::FixedDigital:
-                apm_cfg.gain_controller1.mode = webrtc::AudioProcessing::Config::GainController1::kFixedDigital;
-                break;
-        }
-        apm_cfg.gain_controller1.target_level_dbfs = config_.target_gain_dbfs;
-        apm_cfg.gain_controller1.compression_gain_db = config_.compression_gain_db;
-        apm_cfg.high_pass_filter.enabled = config_.enable_hpf;
-        apm_->ApplyConfig(apm_cfg);
+        applyEffectiveWebRtcConfigLocked();
         if (stream_delay_ms_ > 0) {
             apm_->set_stream_delay_ms(stream_delay_ms_);
         }

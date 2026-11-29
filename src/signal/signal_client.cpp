@@ -334,6 +334,7 @@ SignalClient::SignalClient(const std::string& url_str,
       single_pc_mode_active_(single_pc_mode_active),
       join_response_(join_response), event_handler_(event_handler),
       executor_(executor), token_(token),
+      send_strand_(asio::make_strand(executor)),
       heartbeat_strand_(asio::make_strand(executor)) {
     last_received_time_.store(std::chrono::steady_clock::now());
 }
@@ -348,12 +349,13 @@ asio::awaitable<RestartResult> SignalClient::Restart(
     event_ready_.store(false, std::memory_order_release);
     StopHeartbeat();
     
+    std::shared_ptr<SignalStream> old_stream;
     {
         std::unique_lock<std::shared_mutex> lock(stream_mutex_);
-        if (stream_) {
-            co_await stream_->Close(false);
-            stream_.reset();
-        }
+        old_stream = std::move(stream_);
+    }
+    if (old_stream) {
+        co_await old_stream->Close(false);
     }
     
     try {
@@ -408,6 +410,13 @@ static bool is_pass_through(const proto::SignalRequest& req) {
            req.has_ping_req();
 }
 
+void SignalClient::EnqueueRequestLocked(proto::SignalRequest req) {
+    if (queued_requests_.size() >= kMaxQueuedRequests) {
+        queued_requests_.erase(queued_requests_.begin());
+    }
+    queued_requests_.push_back(std::move(req));
+}
+
 void SignalClient::Send(const proto::SignalRequest& req,
                         std::shared_ptr<diagnostic::SdpNegotiationTrace> trace) {
     // Optional instrumentation is used only by SDP pass-through messages.
@@ -418,12 +427,27 @@ void SignalClient::Send(const proto::SignalRequest& req,
 
     if (reconnecting && !pass) {
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        queued_requests_.push_back(req);
+        EnqueueRequestLocked(req);
         return;
     }
 
     if (!reconnecting) {
-        FlushQueue();
+        if (!pass) {
+            bool queued = false;
+            {
+                std::lock_guard<std::mutex> lock(queue_mutex_);
+                if (!queued_requests_.empty() || flush_in_progress_) {
+                    EnqueueRequestLocked(req);
+                    queued = true;
+                }
+            }
+            if (queued) {
+                FlushQueue();
+                return;
+            }
+        } else {
+            FlushQueue();
+        }
     }
 
     std::shared_ptr<SignalStream> stream;
@@ -434,14 +458,14 @@ void SignalClient::Send(const proto::SignalRequest& req,
 
     if (stream && stream->IsConnected()) {
         auto self = shared_from_this();
-        livekit::safe_co_spawn(executor_, [self, this, stream, req, pass, send_trace]() -> asio::awaitable<void> {
+        livekit::safe_co_spawn(send_strand_, [self, stream, req, pass, send_trace]() -> asio::awaitable<void> {
             try {
                 co_await stream->Send(req, send_trace);
             } catch (...) {
                 if (send_trace) send_trace->Fail();
                 if (!pass) {
-                    std::lock_guard<std::mutex> lock(queue_mutex_);
-                    queued_requests_.push_back(req);
+                    std::lock_guard<std::mutex> lock(self->queue_mutex_);
+                    self->EnqueueRequestLocked(req);
                 }
             }
         });
@@ -449,7 +473,7 @@ void SignalClient::Send(const proto::SignalRequest& req,
         if (send_trace) send_trace->Fail();
         if (!pass) {
             std::lock_guard<std::mutex> lock(queue_mutex_);
-            queued_requests_.push_back(req);
+            EnqueueRequestLocked(req);
         }
     }
 }
@@ -549,25 +573,75 @@ void SignalClient::SendUpdateDataSubscription(const std::string& track_sid,
 }
 
 void SignalClient::FlushQueue() {
-    std::lock_guard<std::mutex> lock(queue_mutex_);
-    if (queued_requests_.empty()) return;
-
-    std::shared_ptr<SignalStream> stream;
+    if (reconnecting_.load(std::memory_order_acquire)) {
+        return;
+    }
     {
-        std::shared_lock<std::shared_mutex> lock(stream_mutex_);
-        stream = stream_;
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (queued_requests_.empty() || flush_in_progress_) {
+            return;
+        }
+        flush_in_progress_ = true;
     }
 
-    if (stream && stream->IsConnected()) {
-        for (const auto& req : queued_requests_) {
-            livekit::safe_co_spawn(executor_, [stream, req]() -> asio::awaitable<void> {
-                try {
-                    co_await stream->Send(req);
-                } catch(...) {}
-            });
+    auto self = shared_from_this();
+    livekit::safe_co_spawn(send_strand_, [self]() -> asio::awaitable<void> {
+        struct FlushGuard {
+            std::shared_ptr<SignalClient> client;
+            bool active = true;
+            void disarm() { active = false; }
+            ~FlushGuard() {
+                if (!active) return;
+                std::lock_guard<std::mutex> lock(client->queue_mutex_);
+                client->flush_in_progress_ = false;
+            }
+        } guard{self};
+
+        for (;;) {
+            if (self->reconnecting_.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> lock(self->queue_mutex_);
+                self->flush_in_progress_ = false;
+                guard.disarm();
+                co_return;
+            }
+
+            std::shared_ptr<SignalStream> stream;
+            {
+                std::shared_lock<std::shared_mutex> lock(self->stream_mutex_);
+                stream = self->stream_;
+            }
+            if (!stream || !stream->IsConnected()) {
+                std::lock_guard<std::mutex> lock(self->queue_mutex_);
+                self->flush_in_progress_ = false;
+                guard.disarm();
+                co_return;
+            }
+
+            proto::SignalRequest next;
+            {
+                std::lock_guard<std::mutex> lock(self->queue_mutex_);
+                if (self->queued_requests_.empty()) {
+                    self->flush_in_progress_ = false;
+                    guard.disarm();
+                    co_return;
+                }
+                next = std::move(self->queued_requests_.front());
+                self->queued_requests_.erase(self->queued_requests_.begin());
+            }
+
+            try {
+                co_await stream->Send(next);
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(self->queue_mutex_);
+                if (self->queued_requests_.size() < kMaxQueuedRequests) {
+                    self->queued_requests_.insert(self->queued_requests_.begin(), std::move(next));
+                }
+                self->flush_in_progress_ = false;
+                guard.disarm();
+                co_return;
+            }
         }
-        queued_requests_.clear();
-    }
+    });
 }
 
 void SignalClient::Close() {

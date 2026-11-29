@@ -216,11 +216,20 @@ public:
 
     std::shared_ptr<FrameCryptor> GetCryptor(const std::string& participant_identity, const std::string& track_sid);
     std::shared_ptr<DataPacketCryptor> data_packet_cryptor() const { return data_packet_cryptor_; }
+    std::shared_ptr<KeyProvider> key_provider() const { return options_.key_provider; }
+
+    void SetSharedKey(const std::vector<uint8_t>& key, int key_index = 0);
+    std::vector<uint8_t> ExportSharedKey(int key_index = 0) const;
+    std::vector<uint8_t> RatchetSharedKey(int key_index = 0);
+
+    bool SetKey(const std::string& participant_identity, const std::vector<uint8_t>& key, int key_index = 0);
+    std::vector<uint8_t> ExportKey(const std::string& participant_identity, int key_index = 0) const;
+    std::vector<uint8_t> RatchetKey(const std::string& participant_identity, int key_index = 0);
+
+    std::vector<std::shared_ptr<FrameCryptor>> frame_cryptors() const;
 
     void RatchetKey() {
-        if (options_.key_provider) {
-            options_.key_provider->RatchetSharedKey();
-        }
+        (void)RatchetSharedKey(0);
     }
 
 private:

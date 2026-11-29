@@ -17,7 +17,7 @@ public:
     explicit ThemeIconEngine(Icon kind, std::optional<ColorRole> role = std::nullopt)
         : _kind(kind), _role(role) {}
     QIconEngine *clone() const override { return new ThemeIconEngine(_kind, _role); }
-    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State) override {
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
         painter->save();
         const auto side = std::min(rect.width(), rect.height());
         painter->translate(rect.x() + (rect.width() - side) / 2., rect.y() + (rect.height() - side) / 2.);
@@ -26,8 +26,11 @@ public:
         const bool layoutIcon = _kind == Icon::LayoutGrid || _kind == Icon::LayoutRight ||
             _kind == Icon::LayoutTop || _kind == Icon::LayoutUpperL || _kind == Icon::LayoutLowerL ||
             _kind == Icon::LayoutFloating || _kind == Icon::ChevronDown;
+        const bool isWhiteboardIcon = static_cast<int>(_kind) >= static_cast<int>(Icon::WbPen);
         const auto color = mode == QIcon::Selected ? AppTheme::color(ColorRole::OnAccent)
             : _role.has_value() ? AppTheme::color(mode == QIcon::Disabled ? ColorRole::TextMuted : *_role)
+            : (isWhiteboardIcon && state == QIcon::On && mode == QIcon::Normal)
+                ? AppTheme::color(ColorRole::Accent)
             : layoutIcon ? AppTheme::color(mode == QIcon::Disabled ? ColorRole::TextMuted : ColorRole::Accent)
             : QApplication::palette().color(
                 mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active, QPalette::WindowText);
@@ -391,6 +394,166 @@ public:
             painter->drawLine(QPointF(12, 13), QPointF(12, 19.5));
             break;
         }
+        case Icon::WbPen: {
+            QPainterPath path;
+            path.moveTo(16.2, 4.3);
+            path.lineTo(19.7, 7.8);
+            path.lineTo(8.3, 19.2);
+            path.lineTo(4.3, 19.7);
+            path.lineTo(4.8, 15.7);
+            path.closeSubpath();
+            painter->drawPath(path);
+            painter->drawLine(QPointF(13.8, 6.7), QPointF(17.3, 10.2));
+            break;
+        }
+        case Icon::WbHighlighter: {
+            QPainterPath body;
+            body.moveTo(14.8, 3.8);
+            body.lineTo(20.2, 9.2);
+            body.lineTo(10.8, 18.6);
+            body.lineTo(5.4, 13.2);
+            body.closeSubpath();
+            painter->drawPath(body);
+            painter->drawLine(QPointF(5.4, 13.2), QPointF(3.8, 18.5));
+            painter->drawLine(QPointF(3.8, 18.5), QPointF(8.5, 18.5));
+            painter->drawLine(QPointF(11.5, 19.8), QPointF(20.2, 19.8));
+            break;
+        }
+        case Icon::WbLine:
+            painter->drawLine(QPointF(5, 19), QPointF(19, 5));
+            painter->setBrush(color);
+            painter->drawEllipse(QPointF(5, 19), 1.4, 1.4);
+            painter->drawEllipse(QPointF(19, 5), 1.4, 1.4);
+            painter->setBrush(Qt::NoBrush);
+            break;
+        case Icon::WbRectangle:
+            painter->drawRoundedRect(QRectF(4.5, 5.8, 15, 12.4), 1.5, 1.5);
+            break;
+        case Icon::WbEllipse:
+            painter->drawEllipse(QRectF(4, 5.8, 16, 12.4));
+            break;
+        case Icon::WbArrow:
+            painter->drawLine(QPointF(5.2, 18.8), QPointF(18.5, 5.5));
+            painter->drawLine(QPointF(11.5, 5.5), QPointF(18.5, 5.5));
+            painter->drawLine(QPointF(18.5, 5.5), QPointF(18.5, 12.5));
+            break;
+        case Icon::WbText:
+            painter->drawLine(QPointF(5.5, 6), QPointF(18.5, 6));
+            painter->drawLine(QPointF(5.5, 6), QPointF(5.5, 8));
+            painter->drawLine(QPointF(18.5, 6), QPointF(18.5, 8));
+            painter->drawLine(QPointF(12, 6), QPointF(12, 18.5));
+            painter->drawLine(QPointF(9, 18.5), QPointF(15, 18.5));
+            break;
+        case Icon::WbEraser: {
+            QPainterPath p;
+            p.moveTo(13.5, 4.5);
+            p.lineTo(20, 11);
+            p.lineTo(11.8, 19.2);
+            p.lineTo(6.2, 19.2);
+            p.lineTo(4, 17);
+            p.closeSubpath();
+            painter->drawPath(p);
+            painter->drawLine(QPointF(8.4, 9.6), QPointF(14.9, 16.1));
+            break;
+        }
+        case Icon::WbLaser:
+            painter->drawLine(QPointF(4.5, 19.5), QPointF(11.5, 12.5));
+            painter->drawEllipse(QPointF(15, 9), 2.5, 2.5);
+            painter->drawLine(QPointF(15, 3.5), QPointF(15, 5));
+            painter->drawLine(QPointF(19, 9), QPointF(20.5, 9));
+            painter->drawLine(QPointF(18.2, 5.8), QPointF(19.4, 4.6));
+            break;
+        case Icon::WbPan:
+            painter->drawLine(QPointF(12, 3.5), QPointF(12, 20.5));
+            painter->drawLine(QPointF(3.5, 12), QPointF(20.5, 12));
+            painter->drawLine(QPointF(9.5, 6), QPointF(12, 3.5));
+            painter->drawLine(QPointF(14.5, 6), QPointF(12, 3.5));
+            painter->drawLine(QPointF(9.5, 18), QPointF(12, 20.5));
+            painter->drawLine(QPointF(14.5, 18), QPointF(12, 20.5));
+            painter->drawLine(QPointF(6, 9.5), QPointF(3.5, 12));
+            painter->drawLine(QPointF(6, 14.5), QPointF(3.5, 12));
+            painter->drawLine(QPointF(18, 9.5), QPointF(20.5, 12));
+            painter->drawLine(QPointF(18, 14.5), QPointF(20.5, 12));
+            break;
+        case Icon::WbUndo: {
+            QPainterPath arc;
+            arc.moveTo(6.5, 9);
+            arc.lineTo(14, 9);
+            arc.cubicTo(18.5, 9, 19.5, 12.5, 19.5, 14.5);
+            arc.cubicTo(19.5, 16.8, 17.5, 18.5, 14.5, 18.5);
+            arc.lineTo(10.5, 18.5);
+            painter->drawPath(arc);
+            painter->drawLine(QPointF(9.5, 6), QPointF(6, 9));
+            painter->drawLine(QPointF(9.5, 12), QPointF(6, 9));
+            break;
+        }
+        case Icon::WbRedo: {
+            QPainterPath arc;
+            arc.moveTo(17.5, 9);
+            arc.lineTo(10, 9);
+            arc.cubicTo(5.5, 9, 4.5, 12.5, 4.5, 14.5);
+            arc.cubicTo(4.5, 16.8, 6.5, 18.5, 9.5, 18.5);
+            arc.lineTo(13.5, 18.5);
+            painter->drawPath(arc);
+            painter->drawLine(QPointF(14.5, 6), QPointF(18, 9));
+            painter->drawLine(QPointF(14.5, 12), QPointF(18, 9));
+            break;
+        }
+        case Icon::WbImage:
+            painter->drawRoundedRect(QRectF(3.5, 4.5, 17, 15), 2, 2);
+            painter->drawLine(QPointF(5.5, 16.5), QPointF(10, 11.5));
+            painter->drawLine(QPointF(10, 11.5), QPointF(13.5, 15));
+            painter->drawLine(QPointF(12.5, 14), QPointF(15.5, 11));
+            painter->drawLine(QPointF(15.5, 11), QPointF(18.5, 16.5));
+            painter->setBrush(color);
+            painter->drawEllipse(QPointF(15.5, 8), 1.3, 1.3);
+            painter->setBrush(Qt::NoBrush);
+            break;
+        case Icon::WbExport:
+            painter->drawLine(QPointF(12, 4.5), QPointF(12, 14.5));
+            painter->drawLine(QPointF(8.5, 8), QPointF(12, 4.5));
+            painter->drawLine(QPointF(15.5, 8), QPointF(12, 4.5));
+            painter->drawLine(QPointF(4.5, 15), QPointF(4.5, 19));
+            painter->drawLine(QPointF(4.5, 19), QPointF(19.5, 19));
+            painter->drawLine(QPointF(19.5, 19), QPointF(19.5, 15));
+            break;
+        case Icon::WbFit:
+            painter->drawLine(QPointF(4.5, 8.5), QPointF(4.5, 4.5));
+            painter->drawLine(QPointF(4.5, 4.5), QPointF(8.5, 4.5));
+            painter->drawLine(QPointF(15.5, 4.5), QPointF(19.5, 4.5));
+            painter->drawLine(QPointF(19.5, 4.5), QPointF(19.5, 8.5));
+            painter->drawLine(QPointF(4.5, 15.5), QPointF(4.5, 19.5));
+            painter->drawLine(QPointF(4.5, 19.5), QPointF(8.5, 19.5));
+            painter->drawLine(QPointF(15.5, 19.5), QPointF(19.5, 19.5));
+            painter->drawLine(QPointF(19.5, 19.5), QPointF(19.5, 15.5));
+            painter->drawRoundedRect(QRectF(8.5, 8.5, 7, 7), 1, 1);
+            break;
+        case Icon::WbLock:
+            painter->drawRoundedRect(QRectF(5.5, 10.8, 13, 9), 2, 2);
+            painter->drawArc(QRectF(8, 4.2, 8, 10), 0, 180 * 16);
+            break;
+        case Icon::WbCursor: {
+            QPainterPath cursor;
+            cursor.moveTo(6.2, 4);
+            cursor.lineTo(6.2, 17.5);
+            cursor.lineTo(10, 14.2);
+            cursor.lineTo(12.6, 19.5);
+            cursor.lineTo(15, 18.4);
+            cursor.lineTo(12.5, 13.1);
+            cursor.lineTo(17.5, 12.8);
+            cursor.closeSubpath();
+            painter->drawPath(cursor);
+            break;
+        }
+        case Icon::WbDragHandle:
+            painter->setBrush(color);
+            painter->setPen(Qt::NoPen);
+            for (const qreal y : {7.0, 12.0, 17.0}) {
+                painter->drawEllipse(QPointF(9, y), 1.35, 1.35);
+                painter->drawEllipse(QPointF(15, y), 1.35, 1.35);
+            }
+            painter->setBrush(Qt::NoBrush);
+            break;
         }
         painter->restore();
     }

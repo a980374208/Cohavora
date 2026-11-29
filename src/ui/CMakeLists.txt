@@ -20,6 +20,35 @@ if(MSVC)
     target_compile_options(cohavora_share_overlay_platform PRIVATE /utf-8)
 endif()
 
+add_library(cohavora_desktop_shell_platform STATIC
+    ../platform/screen_lock_monitor.h
+    ../platform/desktop_notification.h)
+if(WIN32)
+    target_sources(cohavora_desktop_shell_platform PRIVATE
+        ../platform/win/screen_lock_monitor_win.cpp
+        ../platform/win/desktop_notification_win.cpp)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE user32 wtsapi32)
+elseif(APPLE)
+    target_sources(cohavora_desktop_shell_platform PRIVATE
+        ../platform/mac/screen_lock_monitor_mac.mm
+        ../platform/mac/desktop_notification_mac.mm)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE
+        "-framework Foundation"
+        "-framework AppKit"
+        "-framework UserNotifications")
+else()
+    target_sources(cohavora_desktop_shell_platform PRIVATE
+        ../platform/linux/screen_lock_monitor_linux.cpp
+        ../platform/linux/desktop_notification_linux.cpp)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE Qt5::DBus)
+endif()
+target_include_directories(cohavora_desktop_shell_platform PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
+target_link_libraries(cohavora_desktop_shell_platform PUBLIC Qt5::Core)
+set_target_properties(cohavora_desktop_shell_platform PROPERTIES AUTOMOC ON FOLDER "platform")
+if(MSVC)
+    target_compile_options(cohavora_desktop_shell_platform PRIVATE /utf-8)
+endif()
+
 if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
     qt5_add_resources(cohavora_ui_theme_resources app_theme.qrc)
     add_library(cohavora_ui_theme OBJECT

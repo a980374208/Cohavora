@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <thread>
 
 namespace livekit {
 
@@ -75,7 +76,8 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
 }
 
 bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
-                       const std::vector<std::string>& destination_identities, const std::string& topic, uint64_t generation) {
+                       const std::vector<std::string>& destination_identities, const std::string& topic, uint64_t generation,
+                       const LocalParticipant* expected_sender) {
     static constexpr size_t kMaxChunkSize = 15000;
     static constexpr size_t kMaxDataStreamSize = 16 * 1024 * 1024;
     static std::atomic<uint64_t> stream_sequence{0};
@@ -90,7 +92,10 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
     OutgoingStreamContext send_context;
     {
         std::lock_guard lock(room_mutex_);
-        if (!IsNativeGenerationCurrentLocked(generation)) return false;
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            (expected_sender != nullptr && expected_sender != local_participant_.get())) {
+            return false;
+        }
         dc = reliable ? reliable_dc_ : lossy_dc_;
         local_participant = local_participant_;
         send_context.manager = e2ee_manager_;
@@ -408,19 +413,17 @@ Room::DataPacketSendResult Room::PublishDataPacket(
     return DataPacketSendResult::Accepted;
 }
 
-std::shared_ptr<TextStreamWriter> Room::CreateTextStreamWriter(
-    const std::string& topic,
-    const std::map<std::string, std::string>& attributes,
-    const std::string& stream_id,
-    std::optional<std::size_t> total_size,
-    const std::string& reply_to_id,
-    const std::vector<std::string>& destination_identities) {
-
-    std::string sender_id;
+StreamPacketPublisher Room::MakeStreamPublisher(std::string& sender_id,
+    uint64_t expected_generation, const LocalParticipant* expected_sender) {
     uint64_t generation = 0;
     OutgoingStreamContext stream_context;
     {
         std::lock_guard lock(room_mutex_);
+        if (expected_sender && (expected_sender != local_participant_.get() ||
+            !IsNativeGenerationCurrentLocked(expected_generation))) {
+            throw OperationError(OperationKind::SendData, OperationErrorCode::SessionInvalid,
+                                 "stream_writer", "local participant session expired");
+        }
         generation = installed_session_generation_;
         stream_context.manager = e2ee_manager_;
         stream_context.sender = local_participant_;
@@ -432,7 +435,7 @@ std::shared_ptr<TextStreamWriter> Room::CreateTextStreamWriter(
     }
 
     auto weak_self = weak_from_this();
-    auto publisher = [weak_self, generation, stream_context](const proto::DataPacket& packet,
+    return [weak_self, generation, stream_context](const proto::DataPacket& packet,
                                               bool reliable) -> bool {
         if (auto self = weak_self.lock()) {
             const auto result = self->PublishDataPacket(packet, reliable, generation, &stream_context);
@@ -482,7 +485,18 @@ std::shared_ptr<TextStreamWriter> Room::CreateTextStreamWriter(
                              stage,
                              "stream room is no longer available");
     };
+}
 
+std::shared_ptr<TextStreamWriter> Room::CreateTextStreamWriter(
+    const std::string& topic,
+    const std::map<std::string, std::string>& attributes,
+    const std::string& stream_id,
+    std::optional<std::size_t> total_size,
+    const std::string& reply_to_id,
+    const std::vector<std::string>& destination_identities) {
+
+    std::string sender_id;
+    auto publisher = MakeStreamPublisher(sender_id);
     return std::make_shared<TextStreamWriter>(
         std::move(publisher), topic, attributes, stream_id,
         total_size, reply_to_id, destination_identities, sender_id);
@@ -498,75 +512,109 @@ std::shared_ptr<ByteStreamWriter> Room::CreateByteStreamWriter(
     const std::vector<std::string>& destination_identities) {
 
     std::string sender_id;
-    uint64_t generation = 0;
-    OutgoingStreamContext stream_context;
-    {
-        std::lock_guard lock(room_mutex_);
-        generation = installed_session_generation_;
-        stream_context.manager = e2ee_manager_;
-        stream_context.sender = local_participant_;
-        if (stream_context.manager)
-            stream_context.policy_revision = stream_context.manager->data_packet_state().policy_revision;
-        if (local_participant_) {
-            sender_id = local_participant_->identity();
-        }
-    }
-
-    auto weak_self = weak_from_this();
-    auto publisher = [weak_self, generation, stream_context](const proto::DataPacket& packet,
-                                              bool reliable) -> bool {
-        if (auto self = weak_self.lock()) {
-            const auto result = self->PublishDataPacket(packet, reliable, generation, &stream_context);
-            if (result == DataPacketSendResult::Accepted) return true;
-            OperationErrorCode code = OperationErrorCode::DataChannelRejected;
-            const char* message = "data channel rejected stream packet";
-            switch (result) {
-            case DataPacketSendResult::SessionInvalid:
-                code = OperationErrorCode::SessionInvalid;
-                message = "stream session is no longer valid";
-                break;
-            case DataPacketSendResult::ChannelUnavailable:
-                code = OperationErrorCode::DataChannelUnavailable;
-                message = "stream data channel is unavailable";
-                break;
-            case DataPacketSendResult::SerializationFailed:
-                code = OperationErrorCode::SerializationFailed;
-                message = "stream packet serialization failed";
-                break;
-            case DataPacketSendResult::ChannelRejected:
-                break;
-            case DataPacketSendResult::EncryptionFailed:
-                code = OperationErrorCode::EncryptionFailed;
-                message = "stream packet encryption failed";
-                break;
-            case DataPacketSendResult::EncryptionContextChanged:
-                code = OperationErrorCode::InvalidState;
-                message = "stream encryption context changed";
-                break;
-            case DataPacketSendResult::SenderContextChanged:
-                code = OperationErrorCode::InvalidState;
-                message = "stream sender context changed";
-                break;
-            case DataPacketSendResult::Accepted:
-                return true;
-            }
-            const char* stage = packet.has_stream_header() ? "header" :
-                packet.has_stream_chunk() ? "chunk" :
-                packet.has_stream_trailer() ? "trailer" : "packet";
-            throw OperationError(OperationKind::SendData, code, stage, message);
-        }
-        const char* stage = packet.has_stream_header() ? "header" :
-            packet.has_stream_chunk() ? "chunk" :
-            packet.has_stream_trailer() ? "trailer" : "packet";
-        throw OperationError(OperationKind::SendData,
-                             OperationErrorCode::SessionInvalid,
-                             stage,
-                             "stream room is no longer available");
-    };
-
+    auto publisher = MakeStreamPublisher(sender_id);
     return std::make_shared<ByteStreamWriter>(
         std::move(publisher), name, topic, attributes, stream_id,
         total_size, mime_type, destination_identities, sender_id);
+}
+
+namespace {
+
+bool IsReservedStreamTopic(const std::string& topic) {
+    return topic == "lk.rpc_request" || topic == "lk.rpc_response";
+}
+
+} // namespace
+
+void Room::DispatchStreamHandler(const ListenerDeliveryContext& context,
+                                 std::function<void()> callback,
+                                 std::function<void(const char*)> reject) {
+    // Blocking readers must never occupy the executor that delivers their chunks.
+    auto limiter = stream_handler_limiter_;
+    size_t active = limiter->active.load(std::memory_order_acquire);
+    while (active < StreamHandlerLimiter::kMaxConcurrent &&
+           !limiter->active.compare_exchange_weak(
+               active, active + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+    }
+    if (active >= StreamHandlerLimiter::kMaxConcurrent) {
+        if (reject) reject("stream handler capacity exhausted");
+        return;
+    }
+    bool dispatched = false;
+    {
+        auto admission = callback_gate_->Enter();
+        if (!admission) {
+            limiter->active.fetch_sub(1, std::memory_order_acq_rel);
+            if (reject) reject("room is retired");
+            return;
+        }
+        auto weak = weak_from_this();
+        try {
+            std::thread([limiter, admission = std::move(admission), weak = std::move(weak),
+                         context, callback = std::move(callback), reject]() mutable {
+                auto gate_ticket = std::move(admission);
+                struct ReleaseSlot {
+                    std::shared_ptr<StreamHandlerLimiter> owner;
+                    ~ReleaseSlot() { owner->active.fetch_sub(1, std::memory_order_acq_rel); }
+                } release{limiter};
+                auto room = weak.lock();
+                if (!room) {
+                    return;
+                }
+                if (!room->AdmitStreamHandler(context)) {
+                    room.reset();
+                    if (reject) reject("stream handler not admitted");
+                    return;
+                }
+                // A reader may wait for Disconnect() in the last owner's destructor.
+                // gate_ticket keeps the executor alive independently of Room.
+                room.reset();
+                try { callback(); } catch (...) {}
+            }).detach();
+            dispatched = true;
+        } catch (...) {
+        }
+    }
+    if (!dispatched) {
+        limiter->active.fetch_sub(1, std::memory_order_acq_rel);
+        if (reject) reject("stream handler dispatch failed");
+    }
+}
+
+bool Room::RegisterTextStreamHandler(const std::string& topic, TextStreamHandler handler) {
+    if (topic.empty() || !handler || IsReservedStreamTopic(topic)) return false;
+    std::lock_guard lock(room_mutex_);
+    if (retired()) return false;
+    return text_stream_handlers_.emplace(topic, std::move(handler)).second;
+}
+
+void Room::UnregisterTextStreamHandler(const std::string& topic) {
+    TextStreamHandler removed;
+    {
+        std::lock_guard lock(room_mutex_);
+        const auto it = text_stream_handlers_.find(topic);
+        if (it == text_stream_handlers_.end()) return;
+        removed = std::move(it->second);
+        text_stream_handlers_.erase(it);
+    }
+}
+
+bool Room::RegisterByteStreamHandler(const std::string& topic, ByteStreamHandler handler) {
+    if (topic.empty() || !handler || IsReservedStreamTopic(topic)) return false;
+    std::lock_guard lock(room_mutex_);
+    if (retired()) return false;
+    return byte_stream_handlers_.emplace(topic, std::move(handler)).second;
+}
+
+void Room::UnregisterByteStreamHandler(const std::string& topic) {
+    ByteStreamHandler removed;
+    {
+        std::lock_guard lock(room_mutex_);
+        const auto it = byte_stream_handlers_.find(topic);
+        if (it == byte_stream_handlers_.end()) return;
+        removed = std::move(it->second);
+        byte_stream_handlers_.erase(it);
+    }
 }
 
 bool Room::PublishRpcPacket(const RpcPacket& packet, uint64_t generation,
@@ -737,6 +785,13 @@ void Room::CancelPendingRpcsForParticipant(const std::string& identity) {
 }
 
 asio::awaitable<std::string> Room::SendRpcRequest(const RpcPacket& packet) {
+    co_return co_await SendRpcRequest(packet, 0, nullptr);
+}
+
+asio::awaitable<std::string> Room::SendRpcRequest(
+    const RpcPacket& packet,
+    uint64_t expected_generation,
+    const LocalParticipant* expected_sender) {
     auto operation_admission = AdmitOperation(OperationKind::SendData, "SendRpcRequest");
     auto self = shared_from_this();
     if (packet.request_id.empty() || packet.destination_identity.empty() || packet.method.empty() ||
@@ -752,7 +807,14 @@ asio::awaitable<std::string> Room::SendRpcRequest(const RpcPacket& packet) {
     pending->destination = packet.destination_identity; pending->wire_format = packet.wire_format;
     {
         std::lock_guard lock(room_mutex_);
-        pending->generation = session_generation_.load(std::memory_order_acquire);
+        if (expected_sender != nullptr &&
+            (expected_sender != local_participant_.get() ||
+             !IsNativeGenerationCurrentLocked(expected_generation))) {
+            throw RpcError(RpcErrorCode::NETWORK_ERROR, "local participant session expired");
+        }
+        pending->generation = expected_generation != 0
+            ? expected_generation
+            : session_generation_.load(std::memory_order_acquire);
         pending->context.manager = e2ee_manager_; pending->context.sender = local_participant_;
         if (e2ee_manager_) pending->context.policy_revision = e2ee_manager_->data_packet_state().policy_revision;
     }
@@ -1397,6 +1459,7 @@ void Room::OnIncomingDataPacketAt(
                     info.attached_stream_ids.push_back(att);
                 }
                 info.generated = th.generated();
+                TextStreamHandler matched_text_handler;
 
                 {
                     std::lock_guard lk(room_mutex_);
@@ -1541,17 +1604,22 @@ void Room::OnIncomingDataPacketAt(
                         incoming_data_streams_->Discard(header.stream_id());
                     }
                     if (!reserved_rpc) {
-                    ParticipantEvent event = p
-                        ? MakeParticipantEventLocked(
-                            ParticipantEventKind::TextStreamOpened,
-                            p,
-                            p.get() == local_participant_.get())
-                        : ParticipantEvent{};
-                    event.kind = ParticipantEventKind::TextStreamOpened;
-                    event.sender = sender;
-                    event.text_reader = text_reader;
-                    EnqueueParticipantEventLocked(std::move(event), receive_policy, receive_policy_revision);
-                    listeners_snapshot = listeners_;
+                        const auto handler_it = text_stream_handlers_.find(header.topic());
+                        if (handler_it != text_stream_handlers_.end() && handler_it->second) {
+                            matched_text_handler = handler_it->second;
+                        } else {
+                            ParticipantEvent event = p
+                                ? MakeParticipantEventLocked(
+                                    ParticipantEventKind::TextStreamOpened,
+                                    p,
+                                    p.get() == local_participant_.get())
+                                : ParticipantEvent{};
+                            event.kind = ParticipantEventKind::TextStreamOpened;
+                            event.sender = sender;
+                            event.text_reader = text_reader;
+                            EnqueueParticipantEventLocked(std::move(event), receive_policy, receive_policy_revision);
+                            listeners_snapshot = listeners_;
+                        }
                     }
                 }
                 if (reserved_rpc && text_reader->admitted() && !text_reader->is_closed()) {
@@ -1564,10 +1632,30 @@ void Room::OnIncomingDataPacketAt(
                             RetireIncomingReaderLocked(header.stream_id(), kDataStreamAssemblyRejected);
                     }
                 }
-                for (const auto& listener : listeners_snapshot) {
-                    DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision}, listener, [&](RoomListener& target) {
-                        target.OnTextStreamOpened(text_reader, p);
-                    }, true);
+                if (matched_text_handler) {
+                    const ListenerDeliveryContext delivery_ctx{
+                        generation, {}, true, false, receive_policy, {}, receive_policy_revision};
+                    DispatchStreamHandler(delivery_ctx,
+                        [handler = std::move(matched_text_handler), reader = text_reader,
+                         identity = p ? p->identity() : sender_identity] { handler(reader, identity); },
+                        [weak = weak_from_this(), stream_id = header.stream_id(), reader = text_reader](const char* reason) {
+                            if (auto self = weak.lock()) {
+                                std::lock_guard lk(self->room_mutex_);
+                                if (const auto it = self->active_text_readers_.find(stream_id);
+                                    it != self->active_text_readers_.end() && it->second.reader == reader) {
+                                    self->RetireIncomingReaderLocked(stream_id, reason);
+                                    self->incoming_data_streams_->Discard(stream_id);
+                                    return;
+                                }
+                            }
+                            reader->OnStreamError(reason);
+                        });
+                } else {
+                    for (const auto& listener : listeners_snapshot) {
+                        DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision}, listener, [&](RoomListener& target) {
+                            target.OnTextStreamOpened(text_reader, p);
+                        }, true);
+                    }
                 }
             } else {
                 ByteStreamInfo info;
@@ -1592,6 +1680,7 @@ void Room::OnIncomingDataPacketAt(
                 if (header.has_byte_header()) {
                     info.name = header.byte_header().name();
                 }
+                ByteStreamHandler matched_byte_handler;
 
                 {
                     std::lock_guard lk(room_mutex_);
@@ -1632,22 +1721,47 @@ void Room::OnIncomingDataPacketAt(
                     } else {
                         incoming_data_streams_->Discard(header.stream_id());
                     }
-                    ParticipantEvent event = p
-                        ? MakeParticipantEventLocked(
-                            ParticipantEventKind::ByteStreamOpened,
-                            p,
-                            p.get() == local_participant_.get())
-                        : ParticipantEvent{};
-                    event.kind = ParticipantEventKind::ByteStreamOpened;
-                    event.sender = sender;
-                    event.byte_reader = byte_reader;
-                    EnqueueParticipantEventLocked(std::move(event), receive_policy, receive_policy_revision);
-                    listeners_snapshot = listeners_;
+                    const auto handler_it = byte_stream_handlers_.find(header.topic());
+                    if (handler_it != byte_stream_handlers_.end() && handler_it->second) {
+                        matched_byte_handler = handler_it->second;
+                    } else {
+                        ParticipantEvent event = p
+                            ? MakeParticipantEventLocked(
+                                ParticipantEventKind::ByteStreamOpened,
+                                p,
+                                p.get() == local_participant_.get())
+                            : ParticipantEvent{};
+                        event.kind = ParticipantEventKind::ByteStreamOpened;
+                        event.sender = sender;
+                        event.byte_reader = byte_reader;
+                        EnqueueParticipantEventLocked(std::move(event), receive_policy, receive_policy_revision);
+                        listeners_snapshot = listeners_;
+                    }
                 }
-                for (const auto& listener : listeners_snapshot) {
-                    DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision}, listener, [&](RoomListener& target) {
-                        target.OnByteStreamOpened(byte_reader, p);
-                    }, true);
+                if (matched_byte_handler) {
+                    const ListenerDeliveryContext delivery_ctx{
+                        generation, {}, true, false, receive_policy, {}, receive_policy_revision};
+                    DispatchStreamHandler(delivery_ctx,
+                        [handler = std::move(matched_byte_handler), reader = byte_reader,
+                         identity = p ? p->identity() : sender_identity] { handler(reader, identity); },
+                        [weak = weak_from_this(), stream_id = header.stream_id(), reader = byte_reader](const char* reason) {
+                            if (auto self = weak.lock()) {
+                                std::lock_guard lk(self->room_mutex_);
+                                if (const auto it = self->active_byte_readers_.find(stream_id);
+                                    it != self->active_byte_readers_.end() && it->second.reader == reader) {
+                                    self->RetireIncomingReaderLocked(stream_id, reason);
+                                    self->incoming_data_streams_->Discard(stream_id);
+                                    return;
+                                }
+                            }
+                            reader->OnStreamError(reason);
+                        });
+                } else {
+                    for (const auto& listener : listeners_snapshot) {
+                        DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision}, listener, [&](RoomListener& target) {
+                            target.OnByteStreamOpened(byte_reader, p);
+                        }, true);
+                    }
                 }
             }
             return;

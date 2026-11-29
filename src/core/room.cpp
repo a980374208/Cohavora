@@ -1,3 +1,4 @@
+#include "detail/data_track_metadata.h"
 #include "detail/room_internal.h"
 #include "webrtc_manager.h"
 #include "stats_collector.h"
@@ -166,8 +167,16 @@ public:
             room->Log("WEBRTC", "ICE_STATE", "PC (" + std::string(pc_type_ == 0 ? "Publisher" : "Subscriber") + ") ICE state changed to: " + state_str);
             if (new_state == webrtc::PeerConnectionInterface::kIceConnectionConnected ||
                 new_state == webrtc::PeerConnectionInterface::kIceConnectionCompleted) {
-                room->callback_gate_->Post([room, generation = generation_]() {
-                    room->OnIceConnected(generation);
+                room->callback_gate_->Post([room, type = pc_type_, generation = generation_]() {
+                    room->OnIceConnected(generation, type);
+                });
+            } else if (new_state == webrtc::PeerConnectionInterface::kIceConnectionDisconnected) {
+                room->callback_gate_->Post([room, type = pc_type_, generation = generation_]() {
+                    room->OnIceConnectionDisconnected(type, generation);
+                });
+            } else if (new_state == webrtc::PeerConnectionInterface::kIceConnectionFailed) {
+                room->callback_gate_->Post([room, type = pc_type_, generation = generation_]() {
+                    room->OnIceConnectionFailed(type, generation);
                 });
             }
         }
@@ -388,6 +397,23 @@ bool Room::AdmitListener(const ListenerDeliveryContext& context,
         std::find(listeners_.begin(), listeners_.end(), listener) != listeners_.end();
 }
 
+bool Room::AdmitStreamHandler(const ListenerDeliveryContext& context) const {
+    std::lock_guard lock(room_mutex_);
+    return !retired() &&
+        context.generation == session_generation_.load(std::memory_order_acquire) &&
+        (!context.require_installed_owner || context.generation == installed_session_generation_) &&
+        (!context.required_state || connection_state_ == *context.required_state) &&
+        (!context.require_reconnect || (reconnect_active_ && !reconnect_disabled_)) &&
+        (!context.e2ee_owner || context.e2ee_owner == e2ee_manager_) &&
+        (!context.encryption_revision ||
+            (context.e2ee_owner == e2ee_manager_ && (!context.e2ee_owner ||
+             context.e2ee_owner->data_packet_state().policy_revision == *context.encryption_revision))) &&
+        (!context.media_encryption_binding ||
+            (!context.media_encryption_binding->retired.load(std::memory_order_acquire) &&
+             (!context.media_encryption_binding->binding_active ||
+              context.media_encryption_binding->binding_active->load(std::memory_order_acquire))));
+}
+
 void Room::BeforeNativeEventCommit(uint64_t generation) {
     std::shared_ptr<ConnectAttemptInstrumentation> hooks;
     {
@@ -480,6 +506,47 @@ RoomDisconnectReason Room::ToRoomDisconnectReason(proto::DisconnectReason reason
     }
 }
 
+proto::DisconnectReason Room::ToProtoDisconnectReason(RoomDisconnectReason reason) {
+    switch (reason) {
+    case RoomDisconnectReason::UserLeave:
+        return proto::CLIENT_INITIATED;
+    case RoomDisconnectReason::DuplicateIdentity:
+        return proto::DUPLICATE_IDENTITY;
+    case RoomDisconnectReason::ServerShutdown:
+        return proto::SERVER_SHUTDOWN;
+    case RoomDisconnectReason::ParticipantRemoved:
+        return proto::PARTICIPANT_REMOVED;
+    case RoomDisconnectReason::RoomDeleted:
+        return proto::ROOM_DELETED;
+    case RoomDisconnectReason::StateMismatch:
+        return proto::STATE_MISMATCH;
+    case RoomDisconnectReason::JoinFailure:
+        return proto::JOIN_FAILURE;
+    case RoomDisconnectReason::Migration:
+        return proto::MIGRATION;
+    case RoomDisconnectReason::SignalClose:
+        return proto::SIGNAL_CLOSE;
+    case RoomDisconnectReason::RoomClosed:
+        return proto::ROOM_CLOSED;
+    case RoomDisconnectReason::UserUnavailable:
+        return proto::USER_UNAVAILABLE;
+    case RoomDisconnectReason::UserRejected:
+        return proto::USER_REJECTED;
+    case RoomDisconnectReason::SipTrunkFailure:
+        return proto::SIP_TRUNK_FAILURE;
+    case RoomDisconnectReason::ConnectionTimeout:
+        return proto::CONNECTION_TIMEOUT;
+    case RoomDisconnectReason::MediaFailure:
+        return proto::MEDIA_FAILURE;
+    case RoomDisconnectReason::AgentError:
+        return proto::AGENT_ERROR;
+    case RoomDisconnectReason::NetworkError:
+    case RoomDisconnectReason::Unknown:
+    default:
+        return proto::UNKNOWN_REASON;
+    }
+}
+
 Room::Room(asio::any_io_executor executor, std::shared_ptr<void> executor_lifetime)
     : executor_lifetime_(std::move(executor_lifetime))
     , callback_gate_(std::make_shared<ExecutorCallbackGate>(executor, executor_lifetime_))
@@ -507,6 +574,29 @@ void Room::Log(const std::string& cat, const std::string& tag, const std::string
     }
 }
 
+void Room::DeliverConnectionStateChanged(uint64_t generation, ConnectionState state) {
+    std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (retired_.load(std::memory_order_acquire) ||
+            generation != session_generation_.load(std::memory_order_acquire) ||
+            connection_state_ != state) {
+            return;
+        }
+        listeners_snapshot = listeners_;
+    }
+
+    for (const auto& listener : listeners_snapshot) {
+        try {
+            DeliverListener({generation, state}, listener, [&](RoomListener& target) {
+                target.OnConnectionStateChanged(state);
+            });
+        } catch (...) {
+            // Listener failures cannot interrupt lifecycle ownership cleanup.
+        }
+    }
+}
+
 void Room::DeliverLifecycleListenerEvent(LifecycleListenerDelivery delivery) {
     std::shared_ptr<ConnectAttemptInstrumentation> instrumentation_hooks;
     {
@@ -519,6 +609,16 @@ void Room::DeliverLifecycleListenerEvent(LifecycleListenerDelivery delivery) {
     if (instrumentation_hooks && instrumentation_hooks->before_lifecycle_listener_delivery) {
         instrumentation_hooks->before_lifecycle_listener_delivery(
             delivery.generation, delivery.required_state);
+    }
+
+    for (const auto& listener : delivery.listeners) {
+        try {
+            DeliverListener({delivery.generation, delivery.required_state}, listener, [&](RoomListener& target) {
+                target.OnConnectionStateChanged(delivery.required_state);
+            });
+        } catch (...) {
+            // Listener failures cannot interrupt lifecycle ownership cleanup.
+        }
     }
 
     for (const auto& listener : delivery.listeners) {
@@ -561,18 +661,38 @@ void Room::Retire() {
     CancelPendingOperations(OperationErrorCode::Cancelled, "retire", "room is retired");
     callback_gate_->WaitForDrain();
     std::vector<std::shared_ptr<RoomListener>> listeners;
+    std::unordered_map<std::string, TextStreamHandler> text_handlers;
+    std::unordered_map<std::string, ByteStreamHandler> byte_handlers;
     LogHandler log;
     {
         std::lock_guard lock(room_mutex_);
+        CancelIceDisconnectWatchLocked(-1);
         listeners.swap(listeners_);
+        text_handlers.swap(text_stream_handlers_);
+        byte_handlers.swap(byte_stream_handlers_);
+        local_data_track_schemas_.clear();
+        remote_data_track_schemas_.clear();
         log = std::move(log_handler_);
     }
     retire_lock.unlock(); // Application-owned callback destructors run unlocked.
+    for (const auto& listener : listeners) {
+        if (!listener) continue;
+        try {
+            listener->OnRoomEos();
+        } catch (...) {
+            // Listener failures cannot interrupt retirement cleanup.
+        }
+    }
 }
 
 ConnectionState Room::connection_state() const {
     std::lock_guard lock(room_mutex_);
     return connection_state_;
+}
+
+RoomDisconnectReason Room::disconnect_reason() const {
+    std::lock_guard lock(room_mutex_);
+    return disconnect_reason_;
 }
 
 std::shared_ptr<LocalParticipant> Room::local_participant() const {
@@ -583,6 +703,131 @@ std::shared_ptr<LocalParticipant> Room::local_participant() const {
 std::map<std::string, std::shared_ptr<RemoteParticipant>> Room::remote_participants() const {
     std::lock_guard lock(room_mutex_);
     return remote_participants_;
+}
+
+std::shared_ptr<RemoteParticipant> Room::remote_participant(const std::string& identity) const {
+    if (identity.empty()) return nullptr;
+    std::lock_guard lock(room_mutex_);
+    return RemoteParticipantByIdentityLocked(identity);
+}
+
+std::shared_ptr<RemoteParticipant> Room::RemoteParticipantByIdentityLocked(const std::string& identity) const {
+    for (const auto& [sid, participant] : remote_participants_) {
+        (void)sid;
+        if (participant && participant->identity() == identity) {
+            return participant;
+        }
+    }
+    return nullptr;
+}
+
+bool Room::ComputeParticipantEncryptedLocked(
+    const std::shared_ptr<Participant>& participant) const {
+    if (!participant) return false;
+    size_t total_count = 0;
+    size_t encrypted_count = 0;
+    for (const auto& [sid, pub] : participant->tracks()) {
+        (void)sid;
+        if (!pub) continue;
+        ++total_count;
+        const auto enc = pub->encryption();
+        if (enc == TrackEncryption::Gcm || enc == TrackEncryption::Custom) {
+            ++encrypted_count;
+        }
+    }
+    if (participant.get() == local_participant_.get()) {
+        for (const auto& [handle, entry] : local_data_tracks_) {
+            (void)handle;
+            if (!entry || entry->unpublished) continue;
+            ++total_count;
+            if (entry->info.uses_e2ee) {
+                ++encrypted_count;
+            }
+        }
+    } else if (const auto remote = std::dynamic_pointer_cast<const RemoteParticipant>(participant)) {
+        for (const auto& [sid, dt] : remote->data_tracks()) {
+            (void)sid;
+            if (!dt || !dt->IsPublished()) continue;
+            ++total_count;
+            if (dt->uses_e2ee()) {
+                ++encrypted_count;
+            }
+        }
+    }
+    return total_count > 0 && encrypted_count == total_count;
+}
+
+bool Room::RefreshParticipantEncryptionStatusLocked(
+    const std::shared_ptr<Participant>& participant,
+    bool* new_status) {
+    if (!participant) {
+        if (new_status) *new_status = false;
+        return false;
+    }
+    const bool next = ComputeParticipantEncryptedLocked(participant);
+    if (new_status) *new_status = next;
+    if (participant->is_encrypted() == next) {
+        return false;
+    }
+    participant->set_is_encrypted(next);
+    return true;
+}
+
+void Room::BindLocalStreamWriterHandlersLocked() {
+    if (!local_participant_) return;
+    std::weak_ptr<Room> weak_self = weak_from_this();
+    const auto generation = installed_session_generation_;
+    const auto sender = local_participant_.get(); // Handler is owned by this participant.
+    local_participant_->SetCreateTextStreamWriterHandler(
+        [weak_self, generation, sender](const std::string& topic,
+                    const std::map<std::string, std::string>& attributes,
+                    const std::string& stream_id,
+                    std::optional<std::size_t> total_size,
+                    const std::string& reply_to_id,
+                    const std::vector<std::string>& destination_identities)
+            -> std::shared_ptr<TextStreamWriter> {
+            if (auto self = weak_self.lock()) {
+                std::string sender_id;
+                auto publish = self->MakeStreamPublisher(sender_id, generation, sender);
+                return std::make_shared<TextStreamWriter>(std::move(publish),
+                    topic, attributes, stream_id, total_size, reply_to_id, destination_identities, sender_id);
+            }
+            return nullptr;
+        });
+    local_participant_->SetCreateByteStreamWriterHandler(
+        [weak_self, generation, sender](const std::string& name,
+                    const std::string& topic,
+                    const std::map<std::string, std::string>& attributes,
+                    const std::string& stream_id,
+                    std::optional<std::size_t> total_size,
+                    const std::string& mime_type,
+                    const std::vector<std::string>& destination_identities)
+            -> std::shared_ptr<ByteStreamWriter> {
+            if (auto self = weak_self.lock()) {
+                std::string sender_id;
+                auto publish = self->MakeStreamPublisher(sender_id, generation, sender);
+                return std::make_shared<ByteStreamWriter>(std::move(publish),
+                    name, topic, attributes, stream_id, total_size, mime_type, destination_identities, sender_id);
+            }
+            return nullptr;
+        });
+}
+
+void Room::BindLocalRpcHandlerLocked() {
+    if (!local_participant_) return;
+    std::weak_ptr<Room> weak_self = weak_from_this();
+    const auto generation = installed_session_generation_;
+    const auto sender = local_participant_.get();
+    local_participant_->SetSendRpcHandler(
+        [weak_self, generation, sender](const RpcPacket& packet)
+            -> asio::awaitable<std::string> {
+            auto self = weak_self.lock();
+            if (!self) {
+                throw RpcError(RpcErrorCode::NETWORK_ERROR,
+                               "local participant session expired");
+            }
+            co_return co_await self->SendRpcRequest(packet, generation, sender);
+        });
 }
 
 std::shared_ptr<const proto::JoinResponse> Room::join_response() const {
@@ -1257,6 +1502,9 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         instrumentation_hooks = connect_attempt_instrumentation_;
         telemetry_owner = session_telemetry_.lock();
     }
+    if (!restart_connect) {
+        DeliverConnectionStateChanged(generation, ConnectionState::Connecting);
+    }
     if (telemetry_owner) {
         telemetry_owner->RecordRoomConnectAccepted(generation, connect_accepted_at);
     }
@@ -1546,10 +1794,16 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             join_res->participant().attributes().end()));
 
         // 绑定 LocalParticipant 发布 DataChannel 数据包 Handler
+        std::weak_ptr<Room> weak_local_owner = weak_from_this();
+        const auto local_sender = local_participant_.get();
         local_participant_->SetPublishDataHandler(
-            [self, generation](const std::vector<uint8_t>& payload, bool reliable,
+            [weak_local_owner, generation, local_sender](
+                   const std::vector<uint8_t>& payload, bool reliable,
                    const std::vector<std::string>& destination_identities, const std::string& topic) {
-                self->PublishData(payload, reliable, destination_identities, topic, generation);
+                if (auto owner = weak_local_owner.lock()) {
+                    owner->PublishData(payload, reliable, destination_identities, topic,
+                                       generation, local_sender);
+                }
             }
         );
 
@@ -1563,9 +1817,17 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         );
 
         local_participant_->SetAsyncPublishTracksBatchHandler(
-            [self](std::vector<LocalParticipant::BatchTrackItem> items)
+            [weak_local_owner, generation, local_sender](std::vector<LocalParticipant::BatchTrackItem> items)
                 -> asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> {
-                co_return co_await self->PublishLocalTracksBatchAsync(std::move(items));
+                auto owner = weak_local_owner.lock();
+                if (!owner) {
+                    throw OperationError(OperationKind::PublishTrack,
+                                         OperationErrorCode::SessionInvalid,
+                                         "publish_validate",
+                                         "local participant session expired");
+                }
+                co_return co_await owner->PublishLocalTracksBatchAsync(
+                    std::move(items), generation, local_sender);
             }
         );
 
@@ -1573,11 +1835,8 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         BindLocalDataTrackHandlersLocked(generation);
 
         // 绑定 LocalParticipant 发送 RPC 请求 Handler
-        local_participant_->SetSendRpcHandler(
-            [self](const RpcPacket& packet) -> asio::awaitable<std::string> {
-                co_return co_await self->SendRpcRequest(packet);
-            }
-        );
+        BindLocalRpcHandlerLocked();
+        BindLocalStreamWriterHandlersLocked();
         }
 
         FinalizeDataTrackCleanup(
@@ -1891,15 +2150,22 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         std::deque<QueuedParticipantEvent> retired_events;
         PendingOperationCleanup pending;
         bool cleanup_shared_state = false;
+        ConnectionState previous_state = ConnectionState::Disconnected;
+        bool emit_disconnected = false;
+        uint64_t rollback_generation = 0;
         {
             std::lock_guard lock(room_mutex_);
+            previous_state = connection_state_;
             const bool is_current =
                 generation == session_generation_.load(std::memory_order_acquire);
             const bool owns_installed_session =
                 installed_session_generation_ == generation;
             cleanup_shared_state = is_current || owns_installed_session;
             if (is_current) {
-                session_generation_.fetch_add(1, std::memory_order_acq_rel);
+                rollback_generation =
+                    session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
+                emit_disconnected =
+                    !restart_connect && previous_state != ConnectionState::Disconnected;
             }
             if (owns_installed_session) {
                 installed_session_generation_ = 0;
@@ -1985,11 +2251,14 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             std::chrono::steady_clock::now() - connect_accepted_at).count();
         ProjectOperationError(std::current_exception(), connect_event);
         EmitDiagnostic(connect_event);
+        if (emit_disconnected) {
+            DeliverConnectionStateChanged(rollback_generation, ConnectionState::Disconnected);
+        }
         throw;
     }
 }
 
-void Room::Disconnect() {
+void Room::Disconnect(RoomDisconnectReason reason) {
     const auto disconnect_accepted_at = std::chrono::steady_clock::now();
     std::deque<QueuedParticipantEvent> retired_events;
     std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
@@ -2013,7 +2282,7 @@ void Room::Disconnect() {
             return; // The lock is destroyed before the local payload queue.
         }
         connection_state_ = ConnectionState::Disconnected;
-        disconnect_reason_ = RoomDisconnectReason::UserLeave;
+        disconnect_reason_ = reason;
         reconnect_disabled_ = true;
         reconnect_active_ = false;
         disconnected_generation =
@@ -2029,6 +2298,9 @@ void Room::Disconnect() {
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        if (local_participant_) {
+            local_participant_->set_disconnect_reason(reason);
+        }
         RetireAllMembershipsLocked(retired_events);
         local_participant_.reset();
         pending_local_unpublishes_.clear();
@@ -2058,6 +2330,7 @@ void Room::Disconnect() {
         deferred_room_messages_.clear();
         ClearSubscriptionSessionLocked();
         ResetReliableDataStateLocked();
+        CancelIceDisconnectWatchLocked(-1);
         pending = TakePendingOperationsLocked();
         telemetry_owner = session_telemetry_.lock();
     }
@@ -2085,7 +2358,7 @@ void Room::Disconnect() {
         proto::SignalRequest request;
         auto* leave = request.mutable_leave();
         leave->set_can_reconnect(false);
-        leave->set_reason(proto::CLIENT_INITIATED);
+        leave->set_reason(ToProtoDisconnectReason(reason));
         leave->set_action(proto::LeaveRequest_Action_DISCONNECT);
 
         auto promise = std::make_shared<std::promise<void>>();
@@ -2125,14 +2398,16 @@ void Room::Disconnect() {
     delivery.kind = LifecycleListenerEventKind::Disconnected;
     delivery.generation = disconnected_generation;
     delivery.required_state = ConnectionState::Disconnected;
-    delivery.reason = RoomDisconnectReason::UserLeave;
-    delivery.detail = "Client Initiated Disconnect";
+    delivery.reason = reason;
+    delivery.detail = (reason == RoomDisconnectReason::UserLeave)
+        ? "Client Initiated Disconnect"
+        : ToString(reason);
     delivery.listeners = std::move(listeners_snapshot);
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
 }
 
-asio::awaitable<void> Room::DisconnectAsync() {
+asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
     const auto disconnect_accepted_at = std::chrono::steady_clock::now();
     std::deque<QueuedParticipantEvent> retired_events;
     std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
@@ -2156,7 +2431,7 @@ asio::awaitable<void> Room::DisconnectAsync() {
             co_return; // Payloads outlive the lock, including this early exit.
         }
         connection_state_ = ConnectionState::Disconnected;
-        disconnect_reason_ = RoomDisconnectReason::UserLeave;
+        disconnect_reason_ = reason;
         reconnect_disabled_ = true;
         reconnect_active_ = false;
         disconnected_generation =
@@ -2172,6 +2447,9 @@ asio::awaitable<void> Room::DisconnectAsync() {
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        if (local_participant_) {
+            local_participant_->set_disconnect_reason(reason);
+        }
         RetireAllMembershipsLocked(retired_events);
         local_participant_.reset();
         pending_local_unpublishes_.clear();
@@ -2201,6 +2479,7 @@ asio::awaitable<void> Room::DisconnectAsync() {
         deferred_room_messages_.clear();
         ClearSubscriptionSessionLocked();
         ResetReliableDataStateLocked();
+        CancelIceDisconnectWatchLocked(-1);
         pending = TakePendingOperationsLocked();
         telemetry_owner = session_telemetry_.lock();
     }
@@ -2228,7 +2507,7 @@ asio::awaitable<void> Room::DisconnectAsync() {
         proto::SignalRequest request;
         auto* leave = request.mutable_leave();
         leave->set_can_reconnect(false);
-        leave->set_reason(proto::CLIENT_INITIATED);
+        leave->set_reason(ToProtoDisconnectReason(reason));
         leave->set_action(proto::LeaveRequest_Action_DISCONNECT);
         auto sent = std::make_shared<AwaitableState<void>>(executor_);
         livekit::safe_co_spawn(executor_, [signal, request = std::move(request), sent]() -> asio::awaitable<void> {
@@ -2274,8 +2553,10 @@ asio::awaitable<void> Room::DisconnectAsync() {
     delivery.kind = LifecycleListenerEventKind::Disconnected;
     delivery.generation = disconnected_generation;
     delivery.required_state = ConnectionState::Disconnected;
-    delivery.reason = RoomDisconnectReason::UserLeave;
-    delivery.detail = "Client Initiated Disconnect";
+    delivery.reason = reason;
+    delivery.detail = (reason == RoomDisconnectReason::UserLeave)
+        ? "Client Initiated Disconnect"
+        : ToString(reason);
     delivery.listeners = std::move(listeners_snapshot);
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
@@ -2371,6 +2652,9 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        if (local_participant_) {
+            local_participant_->set_disconnect_reason(reason);
+        }
         RetireAllMembershipsLocked(retired_events);
         local_participant_.reset();
         pending_local_unpublishes_.clear();
@@ -2400,6 +2684,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         deferred_room_messages_.clear();
         ClearSubscriptionSessionLocked();
         ResetReliableDataStateLocked();
+        CancelIceDisconnectWatchLocked(-1);
         suppress_next_connected_event_ = false;
         pending = TakePendingOperationsLocked();
     }
@@ -2433,14 +2718,15 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
 
 
 void Room::OnIceConnected() {
-    OnIceConnected(session_generation_.load(std::memory_order_acquire));
+    OnIceConnected(session_generation_.load(std::memory_order_acquire), -1);
 }
 
-void Room::OnIceConnected(uint64_t generation) {
+void Room::OnIceConnected(uint64_t generation, int pc_type) {
     BeforeNativeEventCommit(generation);
     {
         std::lock_guard lock(room_mutex_);
         if (!IsNativeGenerationCurrentLocked(generation)) return;
+        CancelIceDisconnectWatchLocked(pc_type);
         for (const auto& kv : remote_participants_) {
             if (kv.second) {
                 for (const auto& pub_kv : kv.second->tracks()) {
@@ -2459,6 +2745,150 @@ void Room::OnIceConnected(uint64_t generation) {
             }
         }
     }
+}
+
+void Room::CancelIceDisconnectWatchLocked(int pc_type) {
+    const auto cancelSlot = [this](int idx) {
+        ice_disconnect_watch_seq_[idx]++;
+        if (ice_disconnect_timers_[idx]) {
+            std::error_code ec;
+            ice_disconnect_timers_[idx]->cancel(ec);
+            ice_disconnect_timers_[idx].reset();
+        }
+    };
+    if (pc_type == 0 || pc_type == 1) {
+        cancelSlot(pc_type);
+    } else {
+        cancelSlot(0);
+        cancelSlot(1);
+    }
+}
+
+void Room::TriggerMediaReconnect(uint64_t generation, const char* reason) {
+    auto operation_admission = callback_gate_->Enter();
+    if (!operation_admission) return;
+    bool should_reconnect = false;
+    uint64_t reconnect_generation = 0;
+    std::optional<RemoteMediaRecoveryRequest> media_recovery_request;
+    RemoteMediaRecoveryHandler media_recovery_handler;
+    std::shared_ptr<telemetry::SessionTelemetry> reconnect_telemetry;
+    std::string reconnect_episode_id;
+    std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            installed_session_generation_ != generation ||
+            server_disconnect_finalizing_ || reconnect_disabled_ ||
+            reconnect_active_ ||
+            connection_state_ != ConnectionState::Connected ||
+            reconnect_attempts_ >= kMaxReconnectAttempts) {
+            return;
+        }
+        connection_state_ = ConnectionState::Reconnecting;
+        reconnect_attempts_++;
+        CancelIceDisconnectWatchLocked(-1);
+        PauseSubscriptionSendingLocked();
+        if (remote_media_plan_active_ && remote_media_recovery_handler_) {
+            media_recovery_request = BeginRemoteMediaRecoveryLocked();
+            media_recovery_handler = remote_media_recovery_handler_;
+        }
+        reconnect_telemetry = session_telemetry_.lock();
+        if (reconnect_telemetry) {
+            reconnect_episode_id = reconnect_telemetry->StartOperation(
+                telemetry::OperationKind::ReconnectEpisode,
+                "reconnect_episode");
+        }
+        should_reconnect = true;
+        reconnect_generation = session_generation_.load(std::memory_order_acquire);
+        listeners_snapshot = listeners_;
+    }
+    if (!should_reconnect) return;
+
+    Log("WEBRTC", "MEDIA_RECONNECT",
+        std::string("Triggering reconnect after media disconnect: ") +
+        (reason ? reason : "unknown"));
+    LifecycleListenerDelivery delivery;
+    delivery.kind = LifecycleListenerEventKind::Reconnecting;
+    delivery.generation = reconnect_generation;
+    delivery.required_state = ConnectionState::Reconnecting;
+    delivery.listeners = std::move(listeners_snapshot);
+    DeliverLifecycleListenerEvent(std::move(delivery));
+    if (media_recovery_request && media_recovery_handler) {
+        try {
+            media_recovery_handler(*media_recovery_request);
+        } catch (...) {
+            Log("WARNING", "MEDIA_RECOVERY_HANDLER",
+                "Remote media recovery handler failed; waiting for timeout");
+        }
+    }
+    livekit::safe_co_spawn(executor_,
+        [self = shared_from_this(), reconnect_generation,
+         reconnect_telemetry = std::move(reconnect_telemetry),
+         reconnect_episode_id = std::move(reconnect_episode_id)]()
+            -> asio::awaitable<void> {
+        co_await self->AttemptReconnect(
+            reconnect_generation,
+            reconnect_telemetry,
+            reconnect_episode_id);
+    });
+}
+
+void Room::OnIceConnectionDisconnected(int pc_type, uint64_t generation) {
+    BeforeNativeEventCommit(generation);
+    const int idx = (pc_type == 1) ? 1 : 0;
+    std::shared_ptr<asio::steady_timer> timer;
+    uint64_t watch_seq = 0;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            server_disconnect_finalizing_ || reconnect_disabled_ ||
+            reconnect_active_ ||
+            connection_state_ != ConnectionState::Connected) {
+            return;
+        }
+        CancelIceDisconnectWatchLocked(idx);
+        watch_seq = ice_disconnect_watch_seq_[idx];
+        timer = std::make_shared<asio::steady_timer>(executor_, kIceDisconnectGracePeriod);
+        ice_disconnect_timers_[idx] = timer;
+    }
+    livekit::safe_co_spawn(executor_,
+        [weak = weak_from_this(), idx, pc_type, generation, watch_seq, timer]() -> asio::awaitable<void> {
+            std::error_code ec;
+            co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
+            if (ec == asio::error::operation_aborted) {
+                co_return;
+            }
+            const auto room = weak.lock();
+            if (!room) co_return;
+            webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
+            {
+                std::lock_guard lock(room->room_mutex_);
+                if (!room->IsNativeGenerationCurrentLocked(generation) ||
+                    room->server_disconnect_finalizing_ || room->reconnect_disabled_ ||
+                    room->reconnect_active_ ||
+                    room->connection_state_ != ConnectionState::Connected ||
+                    room->ice_disconnect_watch_seq_[idx] != watch_seq) {
+                    co_return;
+                }
+                pc = (pc_type == 1) ? room->subscriber_pc_ : room->publisher_pc_;
+            }
+            if (!pc) co_return;
+            const auto ice_state = pc->ice_connection_state();
+            if (ice_state == webrtc::PeerConnectionInterface::kIceConnectionDisconnected ||
+                ice_state == webrtc::PeerConnectionInterface::kIceConnectionFailed) {
+                room->TriggerMediaReconnect(generation, "ice_disconnected_timeout");
+            }
+        });
+}
+
+void Room::OnIceConnectionFailed(int pc_type, uint64_t generation) {
+    BeforeNativeEventCommit(generation);
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation)) return;
+        CancelIceDisconnectWatchLocked(pc_type);
+    }
+    TriggerMediaReconnect(generation, "ice_failed");
 }
 
 void Room::OnPeerConnectionStateChanged(
@@ -2493,6 +2923,9 @@ void Room::OnPeerConnectionStateChanged(int pc_type,
             "peer_connection_state",
             "primary peer connection failed before becoming connected",
             true)));
+    }
+    if (state == webrtc::PeerConnectionInterface::PeerConnectionState::kFailed) {
+        TriggerMediaReconnect(generation, "pc_failed");
     }
 }
 
@@ -2839,8 +3272,10 @@ void Room::HandleSignalEvent(const SignalEvent& event, uint64_t event_generation
         bool stale_event = false;
         bool should_reconnect = false;
         bool connect_failed = false;
+        bool connect_failed_was_restart = false;
         bool server_disconnect_finalizing = false;
         uint64_t reconnect_generation = 0;
+        uint64_t connect_failed_generation = 0;
         std::optional<RemoteMediaRecoveryRequest> media_recovery_request;
         RemoteMediaRecoveryHandler media_recovery_handler;
         std::shared_ptr<telemetry::SessionTelemetry> reconnect_telemetry;
@@ -2862,6 +3297,7 @@ void Room::HandleSignalEvent(const SignalEvent& event, uint64_t event_generation
                     connection_state_ = ConnectionState::Reconnecting;
                     reconnect_attempts_++;
                     PauseSubscriptionSendingLocked();
+                    CancelIceDisconnectWatchLocked(-1);
                     if (remote_media_plan_active_ &&
                         remote_media_recovery_handler_) {
                         media_recovery_request = BeginRemoteMediaRecoveryLocked();
@@ -2877,7 +3313,9 @@ void Room::HandleSignalEvent(const SignalEvent& event, uint64_t event_generation
                     reconnect_generation = session_generation_.load(std::memory_order_acquire);
                 } else if (connection_state_ == ConnectionState::Connecting) {
                     connection_state_ = ConnectionState::Disconnected;
-                    session_generation_.fetch_add(1, std::memory_order_acq_rel);
+                    connect_failed_generation =
+                        session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    connect_failed_was_restart = reconnect_active_;
                     connect_pending = TakePendingOperationsLocked();
                     connect_failed = true;
                 }
@@ -2898,6 +3336,9 @@ void Room::HandleSignalEvent(const SignalEvent& event, uint64_t event_generation
                 OperationErrorCode::SessionClosed,
                 "signal_close_during_connect",
                 event.close_reason.empty() ? "signal closed during connect" : event.close_reason);
+            if (!connect_failed_was_restart) {
+                DeliverConnectionStateChanged(connect_failed_generation, ConnectionState::Disconnected);
+            }
         } else if (should_reconnect) {
             LifecycleListenerDelivery delivery;
             delivery.kind = LifecycleListenerEventKind::Reconnecting;
@@ -2932,6 +3373,10 @@ void Room::HandleSignalEvent(const SignalEvent& event, uint64_t event_generation
                     connection_state_ != ConnectionState::Disconnected &&
                     connection_state_ != ConnectionState::Reconnecting) {
                     connection_state_ = ConnectionState::Disconnected;
+                    disconnect_reason_ = RoomDisconnectReason::NetworkError;
+                    if (local_participant_) {
+                        local_participant_->set_disconnect_reason(RoomDisconnectReason::NetworkError);
+                    }
                     disconnected_generation =
                         session_generation_.load(std::memory_order_acquire);
                     notify_disconnect = true;
@@ -3370,7 +3815,7 @@ void Room::HandleSignalMessage(
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnTokenRefreshed(token);
-            }, true);
+            });
         }
     } else if (msg->has_track_subscribed()) {
         const std::string& track_sid = msg->track_subscribed().track_sid();
@@ -3389,13 +3834,16 @@ void Room::HandleSignalMessage(
             for (const auto& listener : listeners_snapshot) {
                 DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                     target.OnLocalTrackSubscribed(pub);
-                }, true);
+                });
             }
         }
     } else if (msg->has_track_unpublished()) {
         const std::string& track_sid = msg->track_unpublished().track_sid();
         std::shared_ptr<TrackPublication> pub;
         std::shared_ptr<Track> track;
+        std::shared_ptr<LocalParticipant> local_snapshot;
+        bool encryption_changed = false;
+        bool local_encrypted = false;
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
         std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
         std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
@@ -3405,10 +3853,13 @@ void Room::HandleSignalMessage(
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             event_generation = session_generation_.load(std::memory_order_acquire);
             if (local_participant_) {
+                local_snapshot = local_participant_;
                 pub = local_participant_->get_publication(track_sid);
                 if (pub) {
                     track = pub->track();
                     local_participant_->remove_publication(track_sid);
+                    encryption_changed =
+                        RefreshParticipantEncryptionStatusLocked(local_participant_, &local_encrypted);
                 }
             }
             published_track_records_.erase(
@@ -3439,9 +3890,16 @@ void Room::HandleSignalMessage(
                 });
             }
             for (const auto& listener : listeners_snapshot) {
-                DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                NotifyCommittedPublication({event_generation}, listener, [&](RoomListener& target) {
                     target.OnLocalTrackUnpublished(pub);
-                }, true);
+                });
+            }
+            if (encryption_changed && local_snapshot) {
+                for (const auto& listener : listeners_snapshot) {
+                    NotifyCommittedPublication({event_generation}, listener, [&](RoomListener& target) {
+                        target.OnParticipantEncryptionStatusChanged(local_snapshot, local_encrypted);
+                    });
+                }
             }
             pub->set_track(nullptr);
             if (telemetry_owner && !telemetry_key.empty()) {
@@ -3459,9 +3917,12 @@ void Room::HandleSignalMessage(
     } else if (msg->has_room_moved()) {
         const auto& rm = msg->room_moved();
         std::shared_ptr<SignalClient> signal;
+        std::string signal_url;
         RoomInfo updated_room;
+        std::string old_sid;
         std::string old_metadata;
         bool room_changed = false;
+        bool sid_changed = false;
         bool metadata_changed = false;
         google::protobuf::RepeatedPtrField<proto::ParticipantInfo> combined_participants;
         std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
@@ -3470,16 +3931,24 @@ void Room::HandleSignalMessage(
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             event_generation = session_generation_.load(std::memory_order_acquire);
             signal = signal_client_;
+            signal_url = session_signal_url_;
+            old_sid = room_info_.sid;
             old_metadata = room_info_.metadata;
             if (rm.has_room()) {
                 updated_room = RoomInfoFromProto(rm.room());
+                if (updated_room.sid.empty()) {
+                    updated_room.sid = old_sid;
+                }
+                sid_changed = !updated_room.sid.empty() && updated_room.sid != old_sid;
                 room_changed = (updated_room.sid != room_info_.sid ||
                                 updated_room.name != room_info_.name ||
                                 updated_room.metadata != room_info_.metadata ||
                                 updated_room.num_participants != room_info_.num_participants);
                 metadata_changed = (old_metadata != updated_room.metadata);
                 room_info_ = updated_room;
-                subscription_room_sid_ = rm.room().sid();
+                if (!updated_room.sid.empty()) {
+                    subscription_room_sid_ = updated_room.sid;
+                }
             } else {
                 updated_room = room_info_;
             }
@@ -3508,19 +3977,31 @@ void Room::HandleSignalMessage(
         if (signal && !rm.token().empty()) {
             signal->UpdateToken(rm.token());
         }
+        if (!rm.token().empty()) {
+            AudioFilterPluginRegistry::Instance().updateTokenAll(signal_url, rm.token());
+        }
         if (!combined_participants.empty()) {
             UpdateParticipants(combined_participants, event_generation);
         }
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnRoomMoved(updated_room, rm.token());
-                if (metadata_changed) {
+            });
+            if (sid_changed) {
+                DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                    target.OnRoomSidChanged(updated_room.sid);
+                });
+            }
+            if (metadata_changed) {
+                DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                     target.OnRoomMetadataChanged(updated_room, old_metadata, updated_room.metadata);
-                }
-                if (room_changed) {
+                });
+            }
+            if (room_changed) {
+                DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                     target.OnRoomUpdated(updated_room);
-                }
-            }, true);
+                });
+            }
         }
     }
 }
@@ -3560,6 +4041,14 @@ void Room::UpdateParticipants(
     };
     std::vector<MetadataChange> changed_metadata_events;
 
+    struct TrackSubscriptionFailureEvent {
+        std::string track_sid;
+        TrackPublication::SubscriptionError error = TrackPublication::SubscriptionError::None;
+        std::shared_ptr<RemoteParticipant> participant;
+        std::shared_ptr<TrackPublication> publication;
+    };
+    std::vector<TrackSubscriptionFailureEvent> subscription_failed_events;
+
     struct NameChange {
         std::shared_ptr<Participant> participant;
         std::string old_name;
@@ -3573,6 +4062,12 @@ void Room::UpdateParticipants(
         bool muted;
     };
     std::vector<MuteChange> changed_mute_events;
+
+    struct EncryptionStatusChange {
+        std::shared_ptr<Participant> participant;
+        bool is_encrypted = false;
+    };
+    std::vector<EncryptionStatusChange> changed_encryption_events;
 
     std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
     std::shared_ptr<SignalClient> signal_snapshot;
@@ -3633,6 +4128,9 @@ void Room::UpdateParticipants(
 
         const auto retire_remote = [&](auto it) {
             const auto remote = it->second;
+            std::erase_if(remote_data_track_schemas_, [&](const auto& schema) {
+                return schema.first.first == remote->sid();
+            });
             for (const auto& [dt_sid, dt] : remote->data_tracks()) {
                 (void)dt;
                 retire_remote_data_track_locked(remote, dt_sid);
@@ -3726,6 +4224,20 @@ void Room::UpdateParticipants(
                     local_participant_->set_permission(new_perm);
                     changed_permissions_events.push_back({local_participant_, old_perm, new_perm});
                 }
+                for (int t = 0; t < p_info.tracks_size(); ++t) {
+                    const auto& t_info = p_info.tracks(t);
+                    if (auto local_pub = local_participant_->get_publication(t_info.sid())) {
+                        const auto encryption = t_info.encryption() == proto::Encryption::GCM
+                            ? TrackEncryption::Gcm : t_info.encryption() == proto::Encryption::NONE
+                            ? TrackEncryption::None : t_info.encryption() == proto::Encryption::CUSTOM
+                            ? TrackEncryption::Custom : TrackEncryption::Unknown;
+                        local_pub->set_encryption(encryption);
+                    }
+                }
+                bool local_encrypted = false;
+                if (RefreshParticipantEncryptionStatusLocked(local_participant_, &local_encrypted)) {
+                    changed_encryption_events.push_back({local_participant_, local_encrypted});
+                }
                 if (emit_events) {
                     EnqueueParticipantEventLocked(MakeParticipantEventLocked(
                         ParticipantEventKind::Upsert, local_participant_, true));
@@ -3736,6 +4248,10 @@ void Room::UpdateParticipants(
             auto it = remote_participants_.find(p_info.sid());
             if (p_info.state() == proto::ParticipantInfo::DISCONNECTED) {
                 if (it != remote_participants_.end()) {
+                    if (it->second) {
+                        it->second->set_disconnect_reason(
+                            ToRoomDisconnectReason(p_info.disconnect_reason()));
+                    }
                     retire_remote(it);
                 }
             } else {
@@ -3877,6 +4393,8 @@ void Room::UpdateParticipants(
                     if (e2ee_manager_ && e2ee_manager_->enabled()) {
                         encryption_metadata_ready.insert(remote->sid());
                         if (encryption != TrackEncryption::Gcm) {
+                            const bool error_changed =
+                                pub->subscription_error() != TrackPublication::SubscriptionError::EncryptionRequired;
                             pub->set_subscription_error(TrackPublication::SubscriptionError::EncryptionRequired);
                             if (auto remote_pub = std::dynamic_pointer_cast<RemoteTrackPublication>(pub)) {
                                 const auto current = current_remote_binding_serials_.find(remote_pub.get());
@@ -3885,9 +4403,14 @@ void Room::UpdateParticipants(
                                     encryption_rejected_bindings.emplace_back(remote_pub, current->second);
                                 }
                             }
-                            if (emit_events) {
+                            if (emit_events && error_changed) {
                                 EnqueueParticipantEventLocked(MakeTrackEventLocked(
                                     ParticipantEventKind::TrackSubscriptionError, remote, pub, false));
+                                subscription_failed_events.push_back({
+                                    pub->sid(),
+                                    TrackPublication::SubscriptionError::EncryptionRequired,
+                                    remote,
+                                    pub});
                             }
                         } else if (pub->subscription_error() == TrackPublication::SubscriptionError::EncryptionRequired) {
                             encryption_resume = true;
@@ -3970,6 +4493,7 @@ void Room::UpdateParticipants(
                     entry->info.pub_handle = static_cast<uint16_t>(dt_proto.pub_handle());
                     entry->info.sid = dt_proto.sid();
                     entry->info.name = dt_proto.name();
+                    data_track::ReadMetadata(dt_proto, entry->info);
                     entry->info.uses_e2ee = (dt_proto.encryption() == proto::Encryption::GCM);
                     entry->publisher_sid = remote->sid();
                     entry->publisher_identity = remote->identity();
@@ -3993,6 +4517,11 @@ void Room::UpdateParticipants(
                     if (current_data_track_sids.find(existing_dt_sid) == current_data_track_sids.end()) {
                         retire_remote_data_track_locked(remote, existing_dt_sid);
                     }
+                }
+
+                bool remote_encrypted = false;
+                if (RefreshParticipantEncryptionStatusLocked(remote, &remote_encrypted)) {
+                    changed_encryption_events.push_back({remote, remote_encrypted});
                 }
 
                 if (emit_events) {
@@ -4130,6 +4659,15 @@ void Room::UpdateParticipants(
         }
     }
 
+    for (const auto& evt : subscription_failed_events) {
+        for (const auto& listener : listeners_snapshot) {
+            DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                target.OnTrackSubscriptionFailed(
+                    evt.track_sid, evt.error, evt.participant, evt.publication);
+            }, true);
+        }
+    }
+
     for (const auto& [p, dt] : newly_published_data_tracks) {
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
@@ -4157,6 +4695,14 @@ void Room::UpdateParticipants(
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnDataTrackUnpublished(p, dt_sid);
             }, true);
+        }
+    }
+
+    for (const auto& evt : changed_encryption_events) {
+        for (const auto& listener : listeners_snapshot) {
+            DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                target.OnParticipantEncryptionStatusChanged(evt.participant, evt.is_encrypted);
+            });
         }
     }
 
@@ -5192,6 +5738,7 @@ proto::SyncState Room::BuildSyncState(SubscriptionSyncSnapshot* snapshot) const 
                 const auto snapshot = live->info();
                 info->set_pub_handle(entry->pub_handle);
                 info->set_sid(snapshot.sid);
+                data_track::WriteMetadata(snapshot.schema, snapshot.frame_encoding, *info);
                 info->set_name(snapshot.name);
                 info->set_encryption(snapshot.uses_e2ee
                     ? proto::Encryption::GCM
@@ -5708,6 +6255,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                     processed_remote_track_ids_.clear();
                     pending_track_queue_.clear();
                     ResetReliableDataStateLocked();
+                    CancelIceDisconnectWatchLocked(-1);
                     connection_state_ = ConnectionState::Disconnected;
                     suppress_next_connected_event_ = true;
                     reconnect_generation =
@@ -5958,6 +6506,10 @@ asio::awaitable<void> Room::AttemptReconnect(
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        disconnect_reason_ = RoomDisconnectReason::NetworkError;
+        if (local_participant_) {
+            local_participant_->set_disconnect_reason(RoomDisconnectReason::NetworkError);
+        }
         RetireAllMembershipsLocked(retired_events);
         local_participant_.reset();
         pending_local_unpublishes_.clear();
@@ -6031,8 +6583,10 @@ asio::awaitable<void> Room::AttemptReconnect(
 
 void Room::UpdateRoomInfo(const proto::Room& room, uint64_t event_generation) {
     RoomInfo updated;
+    std::string old_sid;
     std::string old_metadata;
     std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+    bool sid_changed = false;
     bool metadata_changed = false;
     bool room_changed = false;
 
@@ -6041,6 +6595,7 @@ void Room::UpdateRoomInfo(const proto::Room& room, uint64_t event_generation) {
         if (!IsSignalGenerationCurrentLocked(event_generation)) return;
         event_generation = session_generation_.load(std::memory_order_acquire);
         updated = room_info_;
+        old_sid = room_info_.sid;
 
         // Match the Rust SDK's treatment of an empty SID: a RoomUpdate does
         // not erase a known SID unless the server supplies a replacement.
@@ -6057,6 +6612,7 @@ void Room::UpdateRoomInfo(const proto::Room& room, uint64_t event_generation) {
         updated.num_publishers = room.num_publishers();
         updated.active_recording = room.active_recording();
 
+        sid_changed = !updated.sid.empty() && old_sid != updated.sid;
         old_metadata = room_info_.metadata;
         metadata_changed = old_metadata != updated.metadata;
         room_changed = room_info_ != updated;
@@ -6074,6 +6630,13 @@ void Room::UpdateRoomInfo(const proto::Room& room, uint64_t event_generation) {
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnRoomMetadataChanged(updated, old_metadata, updated.metadata);
+            });
+        }
+    }
+    if (sid_changed) {
+        for (const auto& listener : listeners_snapshot) {
+            DeliverListener({event_generation}, listener, [&](RoomListener& target) {
+                target.OnRoomSidChanged(updated.sid);
             });
         }
     }

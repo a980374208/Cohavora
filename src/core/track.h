@@ -867,4 +867,20 @@ private:
     std::vector<TrackAttachedObserver> track_attached_observers_;
 };
 
+inline const char* ToString(TrackPublication::SubscriptionError error) {
+    switch (error) {
+    case TrackPublication::SubscriptionError::None:
+        return "None";
+    case TrackPublication::SubscriptionError::Unknown:
+        return "Unknown";
+    case TrackPublication::SubscriptionError::CodecUnsupported:
+        return "CodecUnsupported";
+    case TrackPublication::SubscriptionError::TrackNotFound:
+        return "TrackNotFound";
+    case TrackPublication::SubscriptionError::EncryptionRequired:
+        return "EncryptionRequired";
+    }
+    return "Unknown";
+}
+
 } // namespace livekit

@@ -90,6 +90,7 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	};
 	_uiaParticipants = accessibleTool("meetingParticipants", QCoreApplication::translate("MeetingUI", "Participants"));
 	_uiaChat = accessibleTool("meetingChat", QCoreApplication::translate("MeetingUI", "Chat"));
+	_uiaTranscript = accessibleTool("meetingTranscript", QCoreApplication::translate("MeetingUI", "Transcript"));
 	_uiaWhiteboard = accessibleTool("meetingWhiteboard", QCoreApplication::translate("MeetingUI", "Whiteboard"));
 	_uiaCopilot = accessibleTool("meetingCopilot", QCoreApplication::translate("MeetingUI", "Copilot"));
 	_uiaAudio = accessibleTool("meetingMicrophone", QCoreApplication::translate("MeetingUI", "Microphone"));
@@ -101,6 +102,7 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	_uiaVideo->setChecked(_videoEnabled);
 	connect(_uiaParticipants, &QPushButton::clicked, this, [this] { _participantsStream.fire({}); });
 	connect(_uiaChat, &QPushButton::clicked, this, [this] { _chatStream.fire({}); });
+	connect(_uiaTranscript, &QPushButton::clicked, this, [this] { _transcriptStream.fire({}); });
 	connect(_uiaWhiteboard, &QPushButton::clicked, this, [this] { _whiteboardStream.fire({}); });
 	connect(_uiaCopilot, &QPushButton::clicked, this, [this] { _copilotStream.fire({}); });
 	// Qt 5's accessibility Toggle action calls QAbstractButton::toggle(),
@@ -289,6 +291,13 @@ void RoomBottomBarWidget::setChatUnreadCount(int count) {
 	update();
 }
 
+void RoomBottomBarWidget::setTranscriptActive(bool active) {
+	if (_transcriptActive != active) {
+		_transcriptActive = active;
+		update();
+	}
+}
+
 void RoomBottomBarWidget::setActiveSidebar(int sidebarId) {
 	if (_activeSidebarId != sidebarId) {
 		_activeSidebarId = sidebarId;
@@ -303,7 +312,7 @@ void RoomBottomBarWidget::setInRecovery(bool inRecovery) {
         for (auto kind : {DeviceKind::Microphone, DeviceKind::Speaker, DeviceKind::Camera}) cancelDeviceAction(kind);
         if (_deviceMenu) _deviceMenu->close();
     }
-	for (auto *button : {_uiaParticipants, _uiaChat, _uiaWhiteboard, _uiaCopilot, _uiaAudio, _uiaVideo})
+	for (auto *button : {_uiaParticipants, _uiaChat, _uiaTranscript, _uiaWhiteboard, _uiaCopilot, _uiaAudio, _uiaVideo})
 		button->setEnabled(!inRecovery);
 	_uiaShare->setEnabled(screenShareControlEnabled());
 	update();
@@ -333,6 +342,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 		// Group 2: Sidebars
 		{ 5, QCoreApplication::translate("MeetingUI", "Participants (%1)").arg(_participantCount), QCoreApplication::translate("MeetingUI", "Participants (%1)").arg(_participantCount), QRect(), false },
 		{ 6, QCoreApplication::translate("MeetingUI", "Chat"), QCoreApplication::translate("MeetingUI", "Chat"), QRect(), false },
+		{ 9, QCoreApplication::translate("MeetingUI", "Transcript"), QCoreApplication::translate("MeetingUI", "Transcript"), QRect(), false },
 		{ 8, QCoreApplication::translate("MeetingUI", "Copilot"), QCoreApplication::translate("MeetingUI", "Copilot"), QRect(), false },
 	};
 
@@ -358,6 +368,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 		case 10: return 32;
 		case 5: return compact ? 50 : 60;
 		case 6: return 38;
+		case 9: return 38;
 		case 8: return compact ? 46 : 62;
 		default: return 40;
 		}
@@ -366,7 +377,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 	const auto computeTotal = [&](bool compact) -> int {
 		int sum = 0;
 		for (const auto &it : _toolItems) sum += widthForItem(it.id, compact);
-		sum += 7 * itemGap + 3 * (groupPad * 2);
+		sum += 8 * itemGap + 3 * (groupPad * 2);
 		sum += (compact ? 56 : 86);
 		sum += 3 * groupGap;
 		return sum;
@@ -383,7 +394,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 	const int scaledPad = std::max(4, static_cast<int>(std::round(groupPad * scale)));
 
 	constexpr std::array<std::pair<size_t, size_t>, 3> groupRanges = {{
-		{ 0, 3 }, { 3, 7 }, { 7, 10 }
+		{ 0, 3 }, { 3, 7 }, { 7, 11 }
 	}};
 	std::array<int, 3> groupWidths{};
 	int totalW = 0;
@@ -412,6 +423,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 			case 3: _uiaShare->setGeometry(_toolItems[i].rect); break;
 			case 5: _uiaParticipants->setGeometry(_toolItems[i].rect); break;
 			case 6: _uiaChat->setGeometry(_toolItems[i].rect); break;
+			case 9: _uiaTranscript->setGeometry(_toolItems[i].rect); break;
 			case 7: _uiaWhiteboard->setGeometry(_toolItems[i].rect); break;
 			case 8: _uiaCopilot->setGeometry(_toolItems[i].rect); break;
 			default: break;
@@ -586,6 +598,17 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 				fg = themeColor(ColorRole::Text);
 				iconRole = ColorRole::Text;
 			}
+		} else if (item.id == 9) {
+			const bool active = (_activeSidebarId == 9);
+			if (active || _transcriptActive) {
+				fill = themeColor(ColorRole::AccentSoft);
+				fg = themeColor(ColorRole::Accent);
+				iconRole = ColorRole::Accent;
+			} else if (hovered) {
+				fill = themeColor(ColorRole::Hover);
+				fg = themeColor(ColorRole::Text);
+				iconRole = ColorRole::Text;
+			}
 		} else if (item.id == 8) {
 			const bool active = (_activeSidebarId == 8);
 			if (active) {
@@ -668,6 +691,20 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 				p.setFont(bf);
 				p.setPen(themeColor(ColorRole::OnAccent));
 				p.drawText(badge, Qt::AlignCenter, _chatUnreadCount > 9 ? QStringLiteral("9+") : QString::number(_chatUnreadCount));
+				p.restore();
+			}
+		} else if (item.id == 9) {
+			p.setPen(QPen(fg, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(iconRect.adjusted(2, 1, -2, -1), 2, 2);
+			p.drawLine(iconRect.left() + 4, iconRect.top() + 5, iconRect.right() - 4, iconRect.top() + 5);
+			p.drawLine(iconRect.left() + 4, iconRect.center().y(), iconRect.right() - 4, iconRect.center().y());
+			p.drawLine(iconRect.left() + 4, iconRect.bottom() - 4, iconRect.right() - 6, iconRect.bottom() - 4);
+			if (_transcriptActive) {
+				p.save();
+				p.setPen(Qt::NoPen);
+				p.setBrush(themeColor(ColorRole::Success));
+				p.drawEllipse(QRect(r.right() - 10, r.top() + 5, 6, 6));
 				p.restore();
 			}
 		} else if (item.id == 8) {
@@ -991,6 +1028,9 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 					break;
 				case 6:
 					_chatStream.fire({});
+					break;
+				case 9:
+					_transcriptStream.fire({});
 					break;
 				case 7:
 					_whiteboardStream.fire({});

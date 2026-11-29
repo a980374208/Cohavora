@@ -43,7 +43,9 @@ namespace MeetingUI {
 
 class ContactsPageWidget;
 class IncomingCallWindow;
+class MeetingRoomWindow;
 class OutgoingCallOverlay;
+class SystemTrayController;
 
 class WindowControlsWidget : public Ui::RpWidget {
 public:
@@ -171,6 +173,11 @@ public:
 	~MeetingMainWindow() override;
 	void openCopilotSettings(QWidget *dialogParent = nullptr);
 	void openSettingsAtPage(int pageIndex, QWidget *dialogParent = nullptr, int copilotSubTab = -1);
+	void setQuitRequestedHandler(std::function<void()> handler);
+	void prepareForQuit();
+	void restoreFromTray();
+	[[nodiscard]] bool isMinimizedToTray() const { return _minimizedToTray; }
+	[[nodiscard]] SystemTrayController *systemTrayController() const { return _trayController; }
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -225,6 +232,8 @@ private:
 	void clearPendingMeetingEntry();
 	void syncSchedule();
 	void bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coordinator);
+	void initSystemTray();
+	MeetingRoomWindow *findActiveMeetingRoomWindow() const;
 	void toggleCopilotDrawer(std::optional<bool> visible = std::nullopt);
 	int copilotDrawerWidth(int totalWidth) const;
 	void updatePresetStripLayout(int availableWidth);
@@ -277,6 +286,11 @@ private:
 	QPointer<IncomingCallWindow> _incomingCallWindow;
 	QPointer<OutgoingCallOverlay> _outgoingCallOverlay;
 	QPointer<OpenMeeting::MeetingCoordinator> _activeMeetingCoordinator;
+	SystemTrayController *_trayController = nullptr;
+	std::function<void()> _quitRequestedHandler;
+	bool _forceQuit = false;
+	bool _minimizedToTray = false;
+	bool _trayMinimizedTipShown = false;
 	Cohavora::Update::UpdateService *_updateService = nullptr;
 	bool _sessionInvalidationDialogActive = false;
 	MeetingEntryGuard _meetingEntryGuard;

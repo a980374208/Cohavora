@@ -1,0 +1,391 @@
+#include "src/ui/meeting_chat_model.h"
+
+#include <QtCore/QDateTime>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
+
+#include <algorithm>
+
+namespace OpenMeeting {
+namespace {
+
+QPixmap buildRoundedThumbnail(const QImage &img) {
+    if (img.isNull()) {
+        return {};
+    }
+    const QImage scaled = img.scaled(210, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap rounded(scaled.size());
+    rounded.fill(Qt::transparent);
+    QPainter p(&rounded);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPainterPath path;
+    path.addRoundedRect(0, 0, scaled.width(), scaled.height(), 6, 6);
+    p.setClipPath(path);
+    p.drawImage(0, 0, scaled);
+    p.end();
+    return rounded;
+}
+
+} // namespace
+
+MeetingChatModel::MeetingChatModel(QObject *parent)
+    : QAbstractListModel(parent) {
+}
+
+int MeetingChatModel::rowCount(const QModelIndex &parent) const {
+    if (parent.isValid()) {
+        return 0;
+    }
+    return static_cast<int>(_items.size());
+}
+
+QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= static_cast<int>(_items.size())) {
+        return {};
+    }
+    const auto &item = _items[static_cast<std::size_t>(index.row())];
+    switch (role) {
+    case Qt::DisplayRole:
+    case TextRole:
+        return item.text;
+    case MessageIdRole:
+        return item.id;
+    case SenderIdentityRole:
+        return item.senderIdentity;
+    case SenderNameRole:
+        return item.senderName;
+    case TypeRole:
+        return static_cast<int>(item.type);
+    case FileNameRole:
+        return item.fileName;
+    case FileSizeRole:
+        return item.fileSize;
+    case FileDataRole:
+        return item.fileData;
+    case LocalFilePathRole:
+        return item.localFilePath;
+    case TimestampRole:
+        return item.timestamp;
+    case SeqRole:
+        return item.seq;
+    case IsMineRole:
+        return item.isMine;
+    case StatusRole:
+        return static_cast<int>(item.status);
+    case ProgressRole:
+        return item.progress;
+    case ErrorMessageRole:
+        return item.errorMessage;
+    case IsPrivateRole:
+        return item.isPrivate;
+    case RecipientIdentityRole:
+        return item.recipientIdentity;
+    case RecipientNameRole:
+        return item.recipientName;
+    case IsRecalledRole:
+        return item.isRecalled;
+    case RecalledAtRole:
+        return item.recalledAt;
+    case RecalledByNameRole:
+        return item.recalledByName;
+    case ThumbnailRole:
+        return item.isRecalled || item.id.isEmpty() ? QVariant() : QVariant::fromValue(_thumbnails.value(item.id));
+    case ItemRole:
+        return QVariant::fromValue(item);
+    default:
+        return {};
+    }
+}
+
+void MeetingChatModel::rebuildIndexMapFrom(int startRow) {
+    for (int i = std::max(0, startRow); i < static_cast<int>(_items.size()); ++i) {
+        const auto &id = _items[static_cast<std::size_t>(i)].id;
+        if (!id.isEmpty()) {
+            _idToRow.insert(id, i);
+        }
+    }
+}
+
+void MeetingChatModel::cacheThumbnailForItem(const ChatMessageItem &item) {
+    if (item.isRecalled || item.type != ChatMessageType::Image || item.id.isEmpty()) {
+        return;
+    }
+    if (item.status == MessageSendStatus::Receiving) {
+        return;
+    }
+    QImage img;
+    if (!item.fileData.isEmpty()) {
+        img.loadFromData(item.fileData);
+    } else if (!item.localFilePath.isEmpty()) {
+        img.load(item.localFilePath);
+    }
+    if (!img.isNull()) {
+        _thumbnails.insert(item.id, buildRoundedThumbnail(img));
+    }
+}
+
+void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
+    ChatMessageItem item = msg;
+    if (item.seq <= 0) {
+        item.seq = (item.timestamp > 0) ? item.timestamp : QDateTime::currentMSecsSinceEpoch();
+    }
+
+    if (!item.id.isEmpty() && _idToRow.contains(item.id)) {
+        const int existingRow = _idToRow.value(item.id);
+        if (existingRow >= 0 && existingRow < static_cast<int>(_items.size())) {
+            _items[static_cast<std::size_t>(existingRow)] = item;
+            cacheThumbnailForItem(item);
+            const QModelIndex idx = index(existingRow);
+            emit dataChanged(idx, idx);
+            return;
+        }
+    }
+
+    int insertIndex = static_cast<int>(_items.size());
+    for (int i = static_cast<int>(_items.size()) - 1; i >= 0; --i) {
+        if (item.seq >= _items[static_cast<std::size_t>(i)].seq) {
+            insertIndex = i + 1;
+            break;
+        }
+        insertIndex = i;
+    }
+
+    beginInsertRows(QModelIndex(), insertIndex, insertIndex);
+    _items.insert(_items.begin() + insertIndex, item);
+    rebuildIndexMapFrom(insertIndex);
+    cacheThumbnailForItem(item);
+    endInsertRows();
+}
+
+void MeetingChatModel::setMessages(const QVector<ChatMessageItem> &messages) {
+    beginResetModel();
+    _items.clear();
+    _idToRow.clear();
+    _thumbnails.clear();
+    _items.reserve(static_cast<std::size_t>(messages.size()));
+    for (auto item : messages) {
+        if (item.seq <= 0) {
+            item.seq = (item.timestamp > 0) ? item.timestamp : QDateTime::currentMSecsSinceEpoch();
+        }
+        _items.push_back(std::move(item));
+    }
+    std::stable_sort(_items.begin(), _items.end(),
+        [](const ChatMessageItem &a, const ChatMessageItem &b) { return a.seq < b.seq; });
+    rebuildIndexMapFrom(0);
+    for (const auto &item : _items) {
+        cacheThumbnailForItem(item);
+    }
+    endResetModel();
+}
+
+void MeetingChatModel::clear() {
+    if (_items.empty()) {
+        return;
+    }
+    beginResetModel();
+    _items.clear();
+    _idToRow.clear();
+    _thumbnails.clear();
+    endResetModel();
+}
+
+bool MeetingChatModel::updateMessageStatus(
+    const QString &messageId,
+    MessageSendStatus status,
+    int progress,
+    const QString &errorMessage) {
+    if (messageId.isEmpty() || !_idToRow.contains(messageId)) {
+        return false;
+    }
+    const int row = _idToRow.value(messageId);
+    if (row < 0 || row >= static_cast<int>(_items.size())) {
+        return false;
+    }
+    auto &item = _items[static_cast<std::size_t>(row)];
+    if (item.isRecalled) {
+        return false;
+    }
+    item.status = status;
+    item.progress = progress;
+    item.errorMessage = errorMessage;
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {StatusRole, ProgressRole, ErrorMessageRole, ItemRole});
+    return true;
+}
+
+bool MeetingChatModel::updateReceivingProgress(const QString &transferId, int progress) {
+    if (transferId.isEmpty() || !_idToRow.contains(transferId)) {
+        return false;
+    }
+    const int row = _idToRow.value(transferId);
+    if (row < 0 || row >= static_cast<int>(_items.size())) {
+        return false;
+    }
+    auto &item = _items[static_cast<std::size_t>(row)];
+    if (item.isRecalled) {
+        return false;
+    }
+    item.progress = progress;
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {ProgressRole, ItemRole});
+    return true;
+}
+
+bool MeetingChatModel::completeReceivingMedia(const QString &transferId, const QByteArray &data) {
+    if (transferId.isEmpty() || !_idToRow.contains(transferId)) {
+        return false;
+    }
+    const int row = _idToRow.value(transferId);
+    if (row < 0 || row >= static_cast<int>(_items.size())) {
+        return false;
+    }
+    auto &item = _items[static_cast<std::size_t>(row)];
+    if (item.isRecalled) {
+        return false;
+    }
+    item.fileData = data;
+    item.fileSize = data.size();
+    item.status = MessageSendStatus::Sent;
+    item.progress = 100;
+    cacheThumbnailForItem(item);
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {FileDataRole, FileSizeRole, StatusRole, ProgressRole, ThumbnailRole, ItemRole});
+    return true;
+}
+
+bool MeetingChatModel::failReceivingMedia(const QString &transferId, const QString &reason) {
+    if (transferId.isEmpty() || !_idToRow.contains(transferId)) {
+        return false;
+    }
+    const int row = _idToRow.value(transferId);
+    if (row < 0 || row >= static_cast<int>(_items.size())) {
+        return false;
+    }
+    auto &item = _items[static_cast<std::size_t>(row)];
+    if (item.isRecalled) {
+        return false;
+    }
+    item.status = MessageSendStatus::Failed;
+    item.errorMessage = reason;
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {StatusRole, ErrorMessageRole, ItemRole});
+    return true;
+}
+
+bool MeetingChatModel::markRecalled(
+    const QString &messageId,
+    const QString &actorIdentity,
+    const QString &actorName,
+    bool bypassSenderCheck) {
+    if (messageId.isEmpty() || !_idToRow.contains(messageId)) {
+        return false;
+    }
+    const int row = _idToRow.value(messageId);
+    if (row < 0 || row >= static_cast<int>(_items.size())) {
+        return false;
+    }
+    auto &item = _items[static_cast<std::size_t>(row)];
+    if (item.isRecalled) {
+        return false;
+    }
+    if (!bypassSenderCheck) {
+        if (actorIdentity.isEmpty() || item.senderIdentity != actorIdentity) {
+            return false;
+        }
+    }
+    item.isRecalled = true;
+    item.recalledAt = QDateTime::currentMSecsSinceEpoch();
+    item.recalledByName = actorName;
+    item.text.clear();
+    item.fileName.clear();
+    item.fileData.clear();
+    item.localFilePath.clear();
+    item.fileSize = 0;
+    item.errorMessage.clear();
+    item.progress = 100;
+    item.status = MessageSendStatus::Sent;
+    _thumbnails.remove(messageId);
+
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx);
+    return true;
+}
+
+ChatMessageItem MeetingChatModel::findMessage(const QString &messageId) const {
+    if (messageId.isEmpty() || !_idToRow.contains(messageId)) {
+        return {};
+    }
+    const int row = _idToRow.value(messageId);
+    if (row < 0 || row >= static_cast<int>(_items.size())) {
+        return {};
+    }
+    return _items[static_cast<std::size_t>(row)];
+}
+
+QVector<ChatMessageItem> MeetingChatModel::toVector() const {
+    QVector<ChatMessageItem> out;
+    out.reserve(static_cast<int>(_items.size()));
+    for (const auto &item : _items) {
+        out.push_back(item);
+    }
+    return out;
+}
+
+QPixmap MeetingChatModel::thumbnailForId(const QString &messageId) const {
+    return _thumbnails.value(messageId);
+}
+
+MeetingChatFilterProxyModel::MeetingChatFilterProxyModel(QObject *parent)
+    : QSortFilterProxyModel(parent) {
+}
+
+void MeetingChatFilterProxyModel::setSearchKeyword(const QString &keyword) {
+    const QString cleaned = keyword.trimmed();
+    if (_keyword == cleaned) {
+        return;
+    }
+    _keyword = cleaned;
+    invalidateFilter();
+}
+
+void MeetingChatFilterProxyModel::setPrivateOnly(bool privateOnly) {
+    if (_privateOnly == privateOnly) {
+        return;
+    }
+    _privateOnly = privateOnly;
+    invalidateFilter();
+}
+
+bool MeetingChatFilterProxyModel::filterAcceptsRow(
+    int sourceRow, const QModelIndex &sourceParent) const {
+    const auto *modelPtr = sourceModel();
+    if (!modelPtr) {
+        return true;
+    }
+    const QModelIndex idx = modelPtr->index(sourceRow, 0, sourceParent);
+    if (!idx.isValid()) {
+        return false;
+    }
+    if (_privateOnly && !idx.data(IsPrivateRole).toBool()) {
+        return false;
+    }
+    if (_keyword.isEmpty()) {
+        return true;
+    }
+    if (idx.data(TextRole).toString().contains(_keyword, Qt::CaseInsensitive)) {
+        return true;
+    }
+    if (idx.data(SenderNameRole).toString().contains(_keyword, Qt::CaseInsensitive)) {
+        return true;
+    }
+    if (idx.data(FileNameRole).toString().contains(_keyword, Qt::CaseInsensitive)) {
+        return true;
+    }
+    if (idx.data(RecipientNameRole).toString().contains(_keyword, Qt::CaseInsensitive)) {
+        return true;
+    }
+    return false;
+}
+
+} // namespace OpenMeeting

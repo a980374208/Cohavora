@@ -1608,6 +1608,8 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     _sessionUiGate = QtCallbackGate<MeetingCoordinator>::Create(this);
     (void)SessionShutdownService::Instance();
     qRegisterMetaType<livekit::RoomDisconnectReason>("livekit::RoomDisconnectReason");
+    qRegisterMetaType<livekit::EncryptionState>("livekit::EncryptionState");
+    qRegisterMetaType<livekit::TrackPublication::SubscriptionError>("livekit::TrackPublication::SubscriptionError");
     qRegisterMetaType<MeetingRoomInfo>("OpenMeeting::MeetingRoomInfo");
     qRegisterMetaType<MeetingTranscriptItem>("OpenMeeting::MeetingTranscriptItem");
     qRegisterMetaType<ScreenShareAudioOutputsSnapshot>("OpenMeeting::ScreenShareAudioOutputsSnapshot");
@@ -3046,6 +3048,15 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                     auto& manager = livekit::WebRTCManager::Instance();
                     const auto factory = manager.factory();
                     if (!factory) throw std::runtime_error("native_audio_factory_unavailable");
+                    livekit::ApmConfig apmConfig;
+                    apmConfig.enable_aec = nativeAudioPreferences.echoCancellation;
+                    apmConfig.enable_ans = nativeAudioPreferences.noiseSuppression;
+                    apmConfig.enable_agc = nativeAudioPreferences.autoGainControl;
+                    apmConfig.ns_mode = nativeAudioPreferences.noiseSuppression
+                        ? nativeAudioPreferences.noiseSuppressionMode
+                        : livekit::NoiseSuppressionMode::Off;
+                    apmConfig.ai_filter_library_path = nativeAudioPreferences.aiNoiseFilterPluginPath.toStdString();
+                    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
                     manager.signaling_thread()->BlockingCall([&] {
                         webrtc::AudioOptions options;
                         options.echo_cancellation = nativeAudioPreferences.echoCancellation;
@@ -3054,6 +3065,7 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                         const auto source = factory->CreateAudioSource(options);
                         audioTrack->set_rtc_track(factory->CreateAudioTrack("simple_audio", source.get()));
                     });
+                    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
 #endif
                     audioTrack->set_source(livekit::TrackSource::Microphone);
                     audioTrack->set_muted(effectiveAudioMuted || !audioAvailable);

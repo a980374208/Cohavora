@@ -43,6 +43,8 @@ constexpr auto kMigratedSettingsKeys = std::to_array<const char *>({
     "media/pushToTalkWhenMuted",
     "media/echoCancellation",
     "media/noiseSuppression",
+    "media/noiseSuppressionMode",
+    "media/aiNoiseFilterPluginPath",
     "media/autoGainControl",
     "media/cameraDeviceId",
     "media/microphoneDeviceId",
@@ -1090,6 +1092,18 @@ void SessionManager::loadFromSettings() {
         _settings->value("media/echoCancellation", true).toBool();
     _mediaPrefs.noiseSuppression =
         _settings->value("media/noiseSuppression", true).toBool();
+    if (_settings->contains("media/noiseSuppressionMode")) {
+        _mediaPrefs.noiseSuppressionMode = livekit::ParseNoiseSuppressionMode(
+            _settings->value("media/noiseSuppressionMode").toString().toStdString());
+        _mediaPrefs.noiseSuppression =
+            (_mediaPrefs.noiseSuppressionMode != livekit::NoiseSuppressionMode::Off);
+    } else {
+        _mediaPrefs.noiseSuppressionMode = _mediaPrefs.noiseSuppression
+            ? livekit::NoiseSuppressionMode::AiEnhanced
+            : livekit::NoiseSuppressionMode::Off;
+    }
+    _mediaPrefs.aiNoiseFilterPluginPath =
+        _settings->value("media/aiNoiseFilterPluginPath").toString();
     _mediaPrefs.autoGainControl =
         _settings->value("media/autoGainControl", true).toBool();
     _mediaPrefs.cameraDeviceId = _settings->value("media/cameraDeviceId").toString();
@@ -1208,7 +1222,15 @@ void SessionManager::saveToSettings() {
         screenShareFloatingVideoModeId(_mediaPrefs.screenShareFloatingVideoMode));
     _settings->setValue("media/pushToTalkWhenMuted", _mediaPrefs.pushToTalkWhenMuted);
     _settings->setValue("media/echoCancellation", _mediaPrefs.echoCancellation);
+    const auto effectiveNsMode = !_mediaPrefs.noiseSuppression
+        ? livekit::NoiseSuppressionMode::Off
+        : (_mediaPrefs.noiseSuppressionMode == livekit::NoiseSuppressionMode::Off
+            ? livekit::NoiseSuppressionMode::AiEnhanced
+            : _mediaPrefs.noiseSuppressionMode);
     _settings->setValue("media/noiseSuppression", _mediaPrefs.noiseSuppression);
+    _settings->setValue("media/noiseSuppressionMode",
+        QString::fromLatin1(livekit::ToString(effectiveNsMode)));
+    _settings->setValue("media/aiNoiseFilterPluginPath", _mediaPrefs.aiNoiseFilterPluginPath);
     _settings->setValue("media/autoGainControl", _mediaPrefs.autoGainControl);
     _settings->setValue("media/cameraDeviceId", _mediaPrefs.cameraDeviceId);
     _settings->setValue("media/microphoneDeviceId", _mediaPrefs.microphoneDeviceId);
