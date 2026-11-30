@@ -1,4 +1,5 @@
 #include "local_audio_track.h"
+#include "kernel/kernel_runtime.h"
 #include "webrtc_manager.h"
 #include "rtc_audio_source.h"
 
@@ -102,16 +103,21 @@ std::shared_ptr<LocalAudioTrack> LocalAudioTrack::createLocalAudioTrack(const st
                 }
             });
 
-        auto factory = WebRTCManager::Instance().factory();
-        if (factory) {
-            // MediaStreamTrack proxies are created and primarily accessed on
-            // the PeerConnection signaling thread.
-            WebRTCManager::Instance().signaling_thread()->BlockingCall([&]() {
-                auto rtc_src = RtcAudioSource::Create(source);
-                track->set_rtc_source_for_telemetry(rtc_src);
-                auto rtc_audio_track = factory->CreateAudioTrack(name, rtc_src.get());
-                track->set_rtc_track(rtc_audio_track);
-            });
+        if (WebRTCManager::Instance().factory()) {
+            auto rtc_runtime = KernelRuntime::Acquire();
+            auto factory = WebRTCManager::Instance().factory();
+            auto* signaling = WebRTCManager::Instance().signaling_thread();
+            if (rtc_runtime && factory && signaling) {
+                track->RetainRtcRuntime(std::move(rtc_runtime));
+                // MediaStreamTrack proxies are created and primarily accessed on
+                // the PeerConnection signaling thread.
+                signaling->BlockingCall([&]() {
+                    auto rtc_src = RtcAudioSource::Create(source);
+                    track->set_rtc_source_for_telemetry(rtc_src);
+                    auto rtc_audio_track = factory->CreateAudioTrack(name, rtc_src.get());
+                    track->set_rtc_track(rtc_audio_track);
+                });
+            }
         }
     }
     return track;

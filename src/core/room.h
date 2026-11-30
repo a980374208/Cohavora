@@ -292,6 +292,10 @@ private:
     std::shared_ptr<KernelRuntime> media_runtime_;
     std::mutex media_runtime_mutex_;
     bool EnsureMediaRuntime();
+    std::shared_ptr<KernelRuntime> RetainMediaRuntime() {
+        std::lock_guard lock(media_runtime_mutex_);
+        return media_runtime_;
+    }
     const std::shared_ptr<ExecutorCallbackGate> callback_gate_;
 public:
     static std::shared_ptr<Room> Create(asio::any_io_executor executor,

@@ -1,4 +1,5 @@
 #include "detail/room_internal.h"
+#include "kernel/kernel_runtime.h"
 #include "webrtc_manager.h"
 #include "rtc/h265_level_constraints.h"
 #include "stats_collector.h"
@@ -477,6 +478,7 @@ void Room::AddTrackToPublisher(std::shared_ptr<Track> track) {
             if (audio_track && audio_track->source()) {
                 auto rtc_src = RtcAudioSource::Create(audio_track->source());
                 auto rtc_audio_track = WebRTCManager::Instance().factory()->CreateAudioTrack(track->name(), rtc_src.get());
+                track->RetainRtcRuntime(RetainMediaRuntime());
                 track->set_rtc_track(rtc_audio_track);
                 rtc_track = rtc_audio_track;
             }
@@ -487,6 +489,7 @@ void Room::AddTrackToPublisher(std::shared_ptr<Track> track) {
                     video_track->source() && video_track->Track::source() == TrackSource::ScreenShareVideo);
                 auto rtc_video_track = WebRTCManager::Instance().factory()->CreateVideoTrack(rtc_src, track->name());
                 video_track->set_rtc_source_for_diagnostics(rtc_src);
+                track->RetainRtcRuntime(RetainMediaRuntime());
                 track->set_rtc_track(rtc_video_track);
                 rtc_track = rtc_video_track;
             }
@@ -730,7 +733,10 @@ Room::AddTrackToPublisherAsync(
                     rtc_src, track->name());
             }
         }
-        if (rtc_track) track->set_rtc_track(rtc_track);
+        if (rtc_track) {
+            track->RetainRtcRuntime(RetainMediaRuntime());
+            track->set_rtc_track(rtc_track);
+        }
     }
     if (!rtc_track) {
         throw OperationError(OperationKind::PublishTrack,

@@ -3,6 +3,7 @@
 #include "src/core/detail/meeting_coordinator_internal.h"
 #include "src/media/audio_vad.h"
 #include "src/rtc/webrtc_manager.h"
+#include "kernel/kernel_runtime.h"
 #include "src/net/service_endpoint_policy.h"
 #include "src/ui/meeting_log_console.h"
 #include "src/telemetry/log_redaction.h"
@@ -3045,8 +3046,11 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
 #else
                     auto audioTrack = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", {});
                     auto& manager = livekit::WebRTCManager::Instance();
+                    auto rtcRuntime = manager.factory() ? livekit::KernelRuntime::Acquire() : nullptr;
                     const auto factory = manager.factory();
-                    if (!factory) throw std::runtime_error("native_audio_factory_unavailable");
+                    auto* signaling = manager.signaling_thread();
+                    if (!rtcRuntime || !factory || !signaling) throw std::runtime_error("native_audio_factory_unavailable");
+                    audioTrack->RetainRtcRuntime(std::move(rtcRuntime));
                     livekit::ApmConfig apmConfig;
                     apmConfig.enable_aec = nativeAudioPreferences.echoCancellation;
                     apmConfig.enable_ans = nativeAudioPreferences.noiseSuppression;
@@ -3056,7 +3060,7 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                         : livekit::NoiseSuppressionMode::Off;
                     apmConfig.ai_filter_library_path = nativeAudioPreferences.aiNoiseFilterPluginPath.toStdString();
                     manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
-                    manager.signaling_thread()->BlockingCall([&] {
+                    signaling->BlockingCall([&] {
                         webrtc::AudioOptions options;
                         options.echo_cancellation = nativeAudioPreferences.echoCancellation;
                         options.noise_suppression = nativeAudioPreferences.noiseSuppression;
@@ -3542,9 +3546,10 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
             resources->work->reset();
             // Natural drain also completes cancelled startup/share coroutines.
             if (resources->thread.joinable()) resources->thread.join();
+            resources->retiredMedia.clear();
             resources->listener.reset();
-            resources->room.reset();
             resources->runtime.reset();
+            resources->room.reset();
             resources->work.reset();
             // External retired Room/runtime/telemetry owners retain their lease.
         }, completed);

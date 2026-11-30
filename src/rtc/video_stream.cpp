@@ -44,6 +44,12 @@ std::shared_ptr<VideoStream> VideoStream::fromTrack(const std::shared_ptr<Track>
 
 std::shared_ptr<VideoStream> VideoStream::fromParticipant(
     Participant& participant,
+    TrackSource track_source) {
+    return fromParticipant(participant, track_source, Options{});
+}
+
+std::shared_ptr<VideoStream> VideoStream::fromParticipant(
+    Participant& participant,
     TrackSource track_source,
     const Options& options) {
     auto stream = std::make_shared<VideoStream>(options);
@@ -116,6 +122,12 @@ std::shared_ptr<VideoStream> VideoStream::fromParticipant(
         }
     }
     return stream;
+}
+
+std::shared_ptr<VideoStream> VideoStream::fromParticipant(
+    const std::shared_ptr<Participant>& participant,
+    TrackSource track_source) {
+    return fromParticipant(participant, track_source, Options{});
 }
 
 std::shared_ptr<VideoStream> VideoStream::fromParticipant(

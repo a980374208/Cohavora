@@ -29,12 +29,18 @@ public:
     static std::shared_ptr<AudioStream> fromTrack(const std::shared_ptr<Track>& track, const Options& options);
     static std::shared_ptr<AudioStream> fromParticipant(
         Participant& participant,
+        TrackSource track_source);
+    static std::shared_ptr<AudioStream> fromParticipant(
+        Participant& participant,
         TrackSource track_source,
-        const Options& options = {});
+        const Options& options);
+    static std::shared_ptr<AudioStream> fromParticipant(
+        const std::shared_ptr<Participant>& participant,
+        TrackSource track_source);
     static std::shared_ptr<AudioStream> fromParticipant(
         const std::shared_ptr<Participant>& participant,
         TrackSource track_source,
-        const Options& options = {});
+        const Options& options);
 
     explicit AudioStream(const Options& options);
     virtual ~AudioStream();

@@ -102,4 +102,12 @@ KernelRuntime::~KernelRuntime() {
     if (registered_) --active_leases;
 }
 
+namespace detail {
+
+std::shared_ptr<void> AcquireTrackRtcRuntime() {
+    return KernelRuntime::Acquire();
+}
+
+} // namespace detail
+
 } // namespace livekit

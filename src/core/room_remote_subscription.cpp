@@ -1,4 +1,5 @@
 #include "detail/room_internal.h"
+#include "kernel/kernel_runtime.h"
 #include "telemetry/callback_phase_diagnostic.h"
 #include "webrtc_manager.h"
 #include "render/owned_i420_frame.h"
@@ -2079,6 +2080,7 @@ void Room::AttachRemoteTrackToParticipant(
             return false;
         }
 
+        r_track->RetainRtcRuntime(RetainMediaRuntime());
         retired_rtc_track = r_track->ExchangeRtcTrackBinding(
             track, kind == TrackKind::Audio && audio_output_muted_);
         native_volume = r_track->volume();

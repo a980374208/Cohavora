@@ -448,8 +448,8 @@ if(TARGET cohavora_desktop_media AND WIN32 AND COHAVORA_WEBRTC_HAS_BACKEND_ENCOD
         src/rtc/d3d11_amf_video_encoder.cpp
         src/rtc/d3d11_amf_video_encoder.h)
 endif()
-if(TARGET cohavora_desktop_media AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_HW_ENCODERS)
-    target_sources(cohavora_desktop_media PRIVATE
+if(NOT COHAVORA_BUILD_KERNEL_ONLY AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_HW_ENCODERS)
+    target_sources(cohavora_kernel_rtc PRIVATE
         src/rtc/linux/linux_encoder_probe_worker.h
         src/rtc/linux/linux_video_encoder.cpp
         src/rtc/linux/linux_video_encoder.h)

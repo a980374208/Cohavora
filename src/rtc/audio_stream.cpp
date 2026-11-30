@@ -48,6 +48,12 @@ std::shared_ptr<AudioStream> AudioStream::fromTrack(const std::shared_ptr<Track>
 
 std::shared_ptr<AudioStream> AudioStream::fromParticipant(
     Participant& participant,
+    TrackSource track_source) {
+    return fromParticipant(participant, track_source, Options{});
+}
+
+std::shared_ptr<AudioStream> AudioStream::fromParticipant(
+    Participant& participant,
     TrackSource track_source,
     const Options& options) {
     auto stream = std::make_shared<AudioStream>(options);
@@ -129,6 +135,12 @@ std::shared_ptr<AudioStream> AudioStream::fromParticipant(
         }
     }
     return stream;
+}
+
+std::shared_ptr<AudioStream> AudioStream::fromParticipant(
+    const std::shared_ptr<Participant>& participant,
+    TrackSource track_source) {
+    return fromParticipant(participant, track_source, Options{});
 }
 
 std::shared_ptr<AudioStream> AudioStream::fromParticipant(
