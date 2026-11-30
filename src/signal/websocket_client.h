@@ -32,7 +32,8 @@ bool IsWebSocketHttpStatus(const std::error_code& error, unsigned int status_cod
 std::error_code CheckWebSocketFrameLength(uint64_t payload_length) noexcept;
 
 // Loads OS trust store certificates into ssl_ctx at most once per OpenSSL SSL_CTX*.
-void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx);
+void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx,
+    const std::optional<std::function<bool(asio::ssl::context&)>>& policy = std::nullopt);
 
 struct HttpProxyEndpoint {
     std::string host;

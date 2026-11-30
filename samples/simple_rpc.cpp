@@ -14,6 +14,7 @@
 #include "chat_message.h"
 #include "rpc_types.h"
 #include "log_redaction.h"
+#include "media/desktop_media_providers.h"
 
 // SimpleRpc 事件监听器
 class SimpleRpcListener : public livekit::RoomListener {
@@ -113,6 +114,7 @@ void RegisterDefaultRpcMethods(std::shared_ptr<livekit::LocalParticipant> lp) {
 }
 
 int main(int argc, char* argv[]) {
+    livekit::RegisterDesktopMediaProviders();
     std::string url;
     std::string token;
     std::string role = "auto";

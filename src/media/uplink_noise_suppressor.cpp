@@ -229,9 +229,13 @@ ResolvedPlugin ResolveOrLoadPlugin(
         return resolved;
     }
 
-    const std::string env_path = ReadEnvironmentVariable("COHAVORA_AUDIO_FILTER_PLUGIN");
-    if (!env_path.empty() && try_load_path(env_path, true)) {
-        return resolved;
+    const AudioFilterPluginDiscoveryPolicy discovery_policy =
+        GetAudioFilterPluginDiscoveryPolicy();
+    if (discovery_policy.allow_env_override) {
+        const std::string env_path = ReadEnvironmentVariable("COHAVORA_AUDIO_FILTER_PLUGIN");
+        if (!env_path.empty() && try_load_path(env_path, true)) {
+            return resolved;
+        }
     }
 
     const std::string first_registered = registry.firstModuleId();
@@ -243,9 +247,11 @@ ResolvedPlugin ResolveOrLoadPlugin(
         }
     }
 
-    const std::string default_path = DiscoverDefaultAudioFilterPluginPath();
-    if (!default_path.empty()) {
-        try_load_path(default_path, false);
+    if (discovery_policy.allow_filesystem_scan) {
+        const std::string default_path = DiscoverDefaultAudioFilterPluginPath();
+        if (!default_path.empty()) {
+            try_load_path(default_path, false);
+        }
     }
 
     if (!resolved.plugin && resolved.error_code.empty()) {
@@ -334,6 +340,25 @@ const char* ToString(ActiveNoiseSuppressionBackend backend) noexcept {
     return "disabled";
 }
 
+namespace {
+
+std::atomic<bool> g_allow_plugin_filesystem_scan{false};
+std::atomic<bool> g_allow_plugin_env_override{false};
+
+} // namespace
+
+void SetAudioFilterPluginDiscoveryPolicy(AudioFilterPluginDiscoveryPolicy policy) noexcept {
+    g_allow_plugin_filesystem_scan.store(policy.allow_filesystem_scan, std::memory_order_release);
+    g_allow_plugin_env_override.store(policy.allow_env_override, std::memory_order_release);
+}
+
+AudioFilterPluginDiscoveryPolicy GetAudioFilterPluginDiscoveryPolicy() noexcept {
+    return AudioFilterPluginDiscoveryPolicy{
+        g_allow_plugin_filesystem_scan.load(std::memory_order_acquire),
+        g_allow_plugin_env_override.load(std::memory_order_acquire),
+    };
+}
+
 std::string DiscoverDefaultAudioFilterPluginPath(const std::string& app_dir) {
     std::string base_dir = app_dir.empty() ? ResolveExecutableDirectory() : app_dir;
     if (base_dir.empty()) {
@@ -382,13 +407,17 @@ UplinkNoiseSuppressionStatus ProbeAiNoiseFilterAvailability(
         return st;
     }
 
-    const std::string env_path = ReadEnvironmentVariable("COHAVORA_AUDIO_FILTER_PLUGIN");
-    if (!env_path.empty()) {
-        std::filesystem::path safe;
-        if (IsSafeRegularPluginFile(env_path, safe)) {
-            st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
-            st.active_plugin_id = SafePluginLabelFromPath(safe);
-            return st;
+    const AudioFilterPluginDiscoveryPolicy discovery_policy =
+        GetAudioFilterPluginDiscoveryPolicy();
+    if (discovery_policy.allow_env_override) {
+        const std::string env_path = ReadEnvironmentVariable("COHAVORA_AUDIO_FILTER_PLUGIN");
+        if (!env_path.empty()) {
+            std::filesystem::path safe;
+            if (IsSafeRegularPluginFile(env_path, safe)) {
+                st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+                st.active_plugin_id = SafePluginLabelFromPath(safe);
+                return st;
+            }
         }
     }
 
@@ -399,12 +428,14 @@ UplinkNoiseSuppressionStatus ProbeAiNoiseFilterAvailability(
         return st;
     }
 
-    const std::string default_path = DiscoverDefaultAudioFilterPluginPath();
-    if (!default_path.empty()) {
-        std::filesystem::path p = Utf8ToPath(default_path);
-        st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
-        st.active_plugin_id = SafePluginLabelFromPath(p);
-        return st;
+    if (discovery_policy.allow_filesystem_scan) {
+        const std::string default_path = DiscoverDefaultAudioFilterPluginPath();
+        if (!default_path.empty()) {
+            std::filesystem::path p = Utf8ToPath(default_path);
+            st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+            st.active_plugin_id = SafePluginLabelFromPath(p);
+            return st;
+        }
     }
 
     st.active_backend = ActiveNoiseSuppressionBackend::WebRtcApmVeryHighFallback;

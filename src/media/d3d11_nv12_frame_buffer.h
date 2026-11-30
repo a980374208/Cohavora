@@ -365,4 +365,6 @@ void RotatedDimensions(
     int* out_width,
     int* out_height) noexcept;
 
+void RegisterD3d11Nv12FrameMapper() noexcept;
+
 } // namespace livekit

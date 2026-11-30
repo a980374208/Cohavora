@@ -123,6 +123,132 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "kernel-win64-relwithdebinfo",
+      "displayName": "Windows x64 - Pure Kernel + C ABI",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "COHAVORA_BUILD_KERNEL_ONLY": "ON",
+        "COHAVORA_BUILD_MEETING_APP": "OFF",
+        "COHAVORA_BUILD_SAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "kernel-linux-x64-relwithdebinfo",
+      "displayName": "Linux x64 - Pure Kernel + C ABI",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "VCPKG_TARGET_TRIPLET": "x64-linux",
+        "COHAVORA_BUILD_KERNEL_ONLY": "ON",
+        "COHAVORA_BUILD_MEETING_APP": "OFF",
+        "COHAVORA_BUILD_SAMPLES": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "kernel-android-arm64",
+      "displayName": "Android arm64-v8a - Pure Kernel + C ABI + JNI",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "Android",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-24",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+        "VCPKG_TARGET_TRIPLET": "arm64-android",
+        "COHAVORA_BUILD_KERNEL_ONLY": "ON",
+        "COHAVORA_BUILD_MEETING_APP": "OFF",
+        "COHAVORA_BUILD_SAMPLES": "OFF",
+        "COHAVORA_BUILD_JNI": "ON",
+        "CMAKE_SHARED_LINKER_FLAGS": "-Wl,-z,max-page-size=16384"
+      }
+    },
+    {
+      "name": "kernel-macos-arm64-relwithdebinfo",
+      "displayName": "macOS arm64 - Pure Kernel + C ABI",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
+        "VCPKG_TARGET_TRIPLET": "arm64-osx",
+        "COHAVORA_BUILD_KERNEL_ONLY": "ON",
+        "COHAVORA_BUILD_MEETING_APP": "OFF",
+        "COHAVORA_BUILD_SAMPLES": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "macos-arm64-desktop-relwithdebinfo",
+      "displayName": "macOS arm64 - Full Desktop Meeting App",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
+        "VCPKG_TARGET_TRIPLET": "arm64-osx",
+        "COHAVORA_BUILD_KERNEL_ONLY": "OFF",
+        "COHAVORA_BUILD_MEETING_APP": "ON",
+        "COHAVORA_BUILD_SAMPLES": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "kernel-ios-arm64",
+      "displayName": "iOS arm64 device - Kernel and Objective-C++ host",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
+        "VCPKG_TARGET_TRIPLET": "arm64-ios",
+        "COHAVORA_BUILD_KERNEL_ONLY": "ON",
+        "COHAVORA_BUILD_MEETING_APP": "OFF",
+        "COHAVORA_BUILD_SAMPLES": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_SYSROOT": "iphoneos"
+      }
     }
   ],
   "buildPresets": [
@@ -205,6 +331,71 @@
       "name": "ubuntu-clion-release",
       "inherits": "ubuntu-app-build-base",
       "configurePreset": "ubuntu-clion-release"
+    },
+    {
+      "name": "kernel-win64-relwithdebinfo",
+      "configurePreset": "kernel-win64-relwithdebinfo",
+      "configuration": "RelWithDebInfo",
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_kernel_c"
+      ]
+    },
+    {
+      "name": "kernel-linux-x64-relwithdebinfo",
+      "configurePreset": "kernel-linux-x64-relwithdebinfo",
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_kernel_c"
+      ]
+    },
+    {
+      "name": "kernel-android-arm64",
+      "configurePreset": "kernel-android-arm64",
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_kernel_c",
+        "cohavora_kernel_jni"
+      ]
+    },
+    {
+      "name": "kernel-macos-arm64-relwithdebinfo",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "configurePreset": "kernel-macos-arm64-relwithdebinfo",
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_kernel_c"
+      ]
+    },
+    {
+      "name": "macos-arm64-desktop-relwithdebinfo",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "configurePreset": "macos-arm64-desktop-relwithdebinfo",
+      "targets": [
+        "cohavora_app"
+      ]
+    },
+    {
+      "name": "kernel-ios-arm64",
+      "configurePreset": "kernel-ios-arm64",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_kernel_c",
+        "cohavora_ios_host"
+      ]
     }
   ]
 }

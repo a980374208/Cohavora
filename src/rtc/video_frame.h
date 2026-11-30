@@ -103,4 +103,12 @@ private:
     std::shared_ptr<std::vector<std::uint8_t>> shared_data_;
 };
 
+#ifndef LK_RENDER_MODULE_BUILD
+using NativeNv12FrameMapperFn =
+    webrtc::scoped_refptr<webrtc::NV12BufferInterface> (*)(
+        const webrtc::VideoFrameBuffer* buffer);
+void RegisterNativeNv12FrameMapper(NativeNv12FrameMapperFn mapper) noexcept;
+NativeNv12FrameMapperFn GetNativeNv12FrameMapper() noexcept;
+#endif
+
 } // namespace livekit

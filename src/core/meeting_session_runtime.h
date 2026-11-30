@@ -20,11 +20,11 @@
 #include "publication_catalog.h"
 #include "video_demand_policy.h"
 #include "video_demand_types.h"
+#include "core/whiteboard/whiteboard_session_controller.h"
 #include "src/telemetry/session_telemetry.h"
 
 namespace livekit {
 class ScreenShareSession;
-namespace whiteboard { class Runtime; }
 }
 
 namespace OpenMeeting {
@@ -129,7 +129,9 @@ public:
               _strand, generation,
               livekit::telemetry::SessionTelemetry::kDefaultQueueCapacity,
               livekit::telemetry::SessionTelemetry::Clock::now(), _executorLifetime,
-              std::move(anonymousSessionId))) {
+              std::move(anonymousSessionId)))
+        , _whiteboardController(std::make_shared<livekit::whiteboard::SessionController>(
+              _strand, _executorLifetime)) {
     }
 
     Strand &strand() { return _strand; }
@@ -147,6 +149,9 @@ public:
         _callbacksAccepted = false;
         _pendingCatalogEvents.clear();
         _catalogDrainPosted = false;
+        if (_whiteboardController) {
+            _whiteboardController->Retire();
+        }
     }
 
     bool enqueuePublicationCatalogEvent(
@@ -217,6 +222,9 @@ public:
     void stopAcceptingDataOnStrand(std::function<void()> onStopped = {}) {
         assertOnStrand();
         _acceptingData = false;
+        if (_whiteboardController) {
+            _whiteboardController->SetAcceptingDataOnStrand(false);
+        }
         if (onStopped) onStopped();
     }
 
@@ -247,19 +255,8 @@ public:
         assertOnStrand(); return _remoteControlTimer;
     }
 
-    std::shared_ptr<livekit::whiteboard::Runtime> &whiteboardOnStrand() {
-        assertOnStrand();
-        return _whiteboard;
-    }
-
-    std::map<std::string, livekit::ParticipantKey> &whiteboardPeersOnStrand() {
-        assertOnStrand();
-        return _whiteboardPeers;
-    }
-
-    std::map<std::string, livekit::ParticipantKey> &whiteboardDeparturesOnStrand() {
-        assertOnStrand();
-        return _whiteboardDepartures;
+    const std::shared_ptr<livekit::whiteboard::SessionController> &whiteboardController() const {
+        return _whiteboardController;
     }
 
     livekit::CatalogApplyResult updatePublicationCatalogOnStrand(
@@ -695,9 +692,7 @@ private:
     std::map<QString, InboundMediaTerminal> _completedTransferIds;
     std::shared_ptr<livekit::ScreenShareSession> _screenShare;
     std::shared_ptr<livekit::remote_control::Runtime> _remoteControl;
-    std::shared_ptr<livekit::whiteboard::Runtime> _whiteboard;
-    std::map<std::string, livekit::ParticipantKey> _whiteboardPeers;
-    std::map<std::string, livekit::ParticipantKey> _whiteboardDepartures;
+    const std::shared_ptr<livekit::whiteboard::SessionController> _whiteboardController;
 };
 
 } // namespace OpenMeeting

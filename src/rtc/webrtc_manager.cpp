@@ -47,11 +47,11 @@
 #include "linux/linux_encoder_capability_cache.h"
 #endif
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
-#include "d3d11_amf_video_encoder.h"
 #include "media/engine/internal_encoder_factory.h"
 #include "modules/video_coding/codecs/external/backend_video_encoder.h"
 #include "modules/video_coding/codecs/external/hardware_encoder_probe.h"
 #include "modules/video_coding/codecs/external/amf_video_encoder.h"
+#include "modules/video_coding/codecs/external/amf_video_encoder_backend.h"
 #include "modules/video_coding/codecs/external/nvenc_video_encoder.h"
 #include "modules/video_coding/codecs/external/nvenc_video_encoder_backend.h"
 #include "modules/video_coding/codecs/external/qsv_video_encoder.h"
@@ -62,9 +62,6 @@
 #include "modules/video_coding/codecs/external/x265_video_encoder.h"
 #elif defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 #include "modules/video_coding/codecs/external/backend_video_encoder.h"
-#endif
-#if defined(COHAVORA_HAS_H265_DECODER)
-#include "h265_video_decoder.h"
 #endif
 #include <algorithm>
 #include <array>
@@ -146,7 +143,7 @@ detail::LinuxEncoderCapabilityCache<VideoEncoderCapabilities>& LinuxEncoderCapab
 
 EncoderPreference ParseEncoderPreference(const std::string& preference) {
     if (CompareCodecName(preference.c_str(), "software") == 0) return EncoderPreference::kSoftware;
-#if !defined(__linux__)
+#if defined(_WIN32)
     if (CompareCodecName(preference.c_str(), "amf") == 0) return EncoderPreference::kAmf;
 #endif
     if (CompareCodecName(preference.c_str(), "nvenc") == 0) return EncoderPreference::kNvenc;
@@ -191,6 +188,11 @@ void EmitEncoderFormat(const webrtc::SdpVideoFormat& format,
     event.SetVideoFormat(row);
     event.thread_role = diagnostic::ThreadRole::Rtc;
     diagnostic::EmitBusinessEvent(event);
+}
+
+bool H265SendingAvailable() {
+    const auto hooks = livekit::GetDesktopCodecHooks();
+    return hooks.is_h265_decoder_available && hooks.is_h265_decoder_available();
 }
 
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
@@ -370,14 +372,6 @@ std::vector<webrtc::SdpVideoFormat> BackendFormats(EncoderPreference preference)
 #endif
 }
 
-bool H265SendingAvailable() {
-#if defined(COHAVORA_HAS_H265_DECODER)
-    return IsH265DecoderAvailable();
-#else
-    return false;
-#endif
-}
-
 void LogBackendCreation(const webrtc::SdpVideoFormat& format,
                         EncoderPreference preference,
                         const webrtc::VideoEncoder* encoder) {
@@ -539,9 +533,11 @@ public:
 #endif
             } else {
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
+                const auto codec_hooks = GetDesktopCodecHooks();
                 const auto capabilities = GetVideoEncoderCapabilities();
                 const bool use_d3d11_amf =
                     !HardwareRetirementFailed() &&
+                    codec_hooks.create_d3d11_amf_video_encoder &&
                     (preference == EncoderPreference::kAmf ||
                      (preference == EncoderPreference::kAuto &&
                       ((CodecNameEquals(format, "H264") &&
@@ -551,13 +547,10 @@ public:
                         !capabilities.nvenc.h265 && !capabilities.qsv.h265 &&
                         capabilities.amf.h265))));
                 if (use_d3d11_amf) {
-                    webrtc::external_encoder::Status probe_status =
-                        webrtc::external_encoder::Status::kUnavailable;
-                    encoder = CreateD3d11AmfVideoEncoder(
-                        selected_env, format, &probe_status);
-                    if (probe_status ==
-                            webrtc::external_encoder::Status::kRetirementFailed ||
-                        HardwareRetirementFailed()) {
+                    int retirement_failed = 0;
+                    encoder = codec_hooks.create_d3d11_amf_video_encoder(
+                        selected_env, format, &retirement_failed);
+                    if (retirement_failed != 0 || HardwareRetirementFailed()) {
                         encoder.reset();
                     } else if (!encoder && preference == EncoderPreference::kAuto) {
                         encoder = webrtc::InternalEncoderFactory().Create(
@@ -862,13 +855,11 @@ public:
         }
         formats.push_back(webrtc::SdpVideoFormat::AV1Profile0());
         formats.push_back(webrtc::SdpVideoFormat::AV1Profile1());
-#if defined(COHAVORA_HAS_H265_DECODER)
-        if (IsH265DecoderAvailable()) {
+        if (H265SendingAvailable()) {
             formats.emplace_back("H265", webrtc::CodecParameterMap{
                 {"profile-id", "1"}, {"tier-flag", "0"},
                 {"level-id", "120"}, {"tx-mode", "SRST"}});
         }
-#endif
         return formats;
     }
 
@@ -893,11 +884,12 @@ public:
         if (CompareCodecName(format.name.c_str(), "H264") == 0) {
             return observed(webrtc::H264Decoder::Create());
         }
-#if defined(COHAVORA_HAS_H265_DECODER)
         if (CodecNameEquals(format, "H265")) {
-            return observed(CreateH265VideoDecoder(env, format));
+            const auto codec_hooks = GetDesktopCodecHooks();
+            return codec_hooks.create_h265_video_decoder
+                ? observed(codec_hooks.create_h265_video_decoder(env, format))
+                : nullptr;
         }
-#endif
         if (CompareCodecName(format.name.c_str(), "AV1") == 0) {
             const std::vector<webrtc::SdpVideoFormat> supported{
                 webrtc::SdpVideoFormat::AV1Profile0(),
@@ -910,6 +902,42 @@ public:
 };
 
 } // namespace
+
+static std::mutex& CodecHooksMutex() {
+    static auto* const mutex = new std::mutex();
+    return *mutex;
+}
+
+static DesktopCodecHooks& StoredCodecHooks() {
+    static auto* const hooks = new DesktopCodecHooks();
+    return *hooks;
+}
+
+void RegisterDesktopCodecHooks(DesktopCodecHooks hooks) {
+    std::lock_guard<std::mutex> lock(CodecHooksMutex());
+    auto& stored = StoredCodecHooks();
+    if (hooks.create_d3d11_amf_video_encoder) {
+        stored.create_d3d11_amf_video_encoder =
+            std::move(hooks.create_d3d11_amf_video_encoder);
+    }
+    if (hooks.create_d3d11_amf_hardware_encoder) {
+        stored.create_d3d11_amf_hardware_encoder =
+            std::move(hooks.create_d3d11_amf_hardware_encoder);
+    }
+    if (hooks.is_h265_decoder_available) {
+        stored.is_h265_decoder_available =
+            std::move(hooks.is_h265_decoder_available);
+    }
+    if (hooks.create_h265_video_decoder) {
+        stored.create_h265_video_decoder =
+            std::move(hooks.create_h265_video_decoder);
+    }
+}
+
+DesktopCodecHooks GetDesktopCodecHooks() {
+    std::lock_guard<std::mutex> lock(CodecHooksMutex());
+    return StoredCodecHooks();
+}
 
 namespace detail {
 
@@ -1759,7 +1787,12 @@ VideoEncoderPreflightResult PreflightVideoEncoder(
          }},
         {Vendor::kAmf, "amf", capabilities.amf.h264,
          [](const webrtc::SdpVideoFormat& format) {
-             return CreateD3d11AmfHardwareEncoder(format);
+             const auto codec_hooks = GetDesktopCodecHooks();
+             if (codec_hooks.create_d3d11_amf_hardware_encoder) {
+                 return codec_hooks.create_d3d11_amf_hardware_encoder(format);
+             }
+             return webrtc::CreateBackendVideoEncoder(
+                 format, webrtc::external_encoder::CreateAmfH264Backend());
          }}
     };
     const bool automatic = request.preference.empty() ||
@@ -2096,6 +2129,23 @@ WebRTCManager::~WebRTCManager() {
 #include "rtc_base/logging.h"
 bool WebRTCManager::Initialize() {
     std::lock_guard<std::mutex> lock(mutex_);
+    legacy_owner_ = InitializeLocked();
+    return legacy_owner_;
+}
+
+bool WebRTCManager::AcquireRuntimeLease() {
+    std::lock_guard lock(mutex_);
+    if (!InitializeLocked()) return false;
+    ++runtime_leases_;
+    return true;
+}
+
+void WebRTCManager::ReleaseRuntimeLease() {
+    std::lock_guard lock(mutex_);
+    if (--runtime_leases_ == 0 && !legacy_owner_) DeinitializeLocked();
+}
+
+bool WebRTCManager::InitializeLocked() {
     if (initialized_) {
         return true;
     }
@@ -2930,7 +2980,8 @@ bool WebRTCManager::EnsurePlayout() {
 
 void WebRTCManager::Deinitialize() {
     std::lock_guard<std::mutex> lock(mutex_);
-    DeinitializeLocked();
+    legacy_owner_ = false;
+    if (runtime_leases_ == 0) DeinitializeLocked();
 }
 
 void WebRTCManager::DeinitializeLocked() {

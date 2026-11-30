@@ -131,7 +131,7 @@ target_compile_definitions(cohavora_app PRIVATE
     CRL_USE_WINAPI
     ASIO_STANDALONE
     WEBRTC_WIN)
-else()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(cohavora_app PRIVATE Qt5::WaylandClient)
     qt5_import_plugins(cohavora_app
         INCLUDE_BY_TYPE platforms Qt5::QWaylandIntegrationPlugin Qt5::QXcbIntegrationPlugin Qt5::QOffscreenIntegrationPlugin

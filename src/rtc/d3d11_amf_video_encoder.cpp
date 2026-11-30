@@ -1,4 +1,5 @@
 #include "d3d11_amf_video_encoder.h"
+#include "rtc/webrtc_manager.h"
 #include "bounded_encoder_worker.h"
 #include "h264_level_constraints.h"
 #include "telemetry/diagnostic_pipeline.h"
@@ -3462,11 +3463,37 @@ webrtc::SdpVideoFormat NormalizeAmfH264ProbeFormat(
     return probe_format;
 }
 
+void EnsureD3d11AmfCodecHooksRegistered() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        DesktopCodecHooks hooks;
+        hooks.create_d3d11_amf_video_encoder =
+            [](const webrtc::Environment& env,
+               const webrtc::SdpVideoFormat& format,
+               int* out_retirement_failed) {
+                webrtc::external_encoder::Status status =
+                    webrtc::external_encoder::Status::kUnavailable;
+                auto encoder = CreateD3d11AmfVideoEncoder(env, format, &status);
+                if (out_retirement_failed) {
+                    *out_retirement_failed =
+                        status == webrtc::external_encoder::Status::kRetirementFailed ? 1 : 0;
+                }
+                return encoder;
+            };
+        hooks.create_d3d11_amf_hardware_encoder =
+            [](const webrtc::SdpVideoFormat& format) {
+                return CreateD3d11AmfHardwareEncoder(format);
+            };
+        RegisterDesktopCodecHooks(std::move(hooks));
+    });
+}
+
 }  // namespace
 
 std::unique_ptr<webrtc::VideoEncoder> CreateD3d11AmfHardwareEncoder(
     const webrtc::SdpVideoFormat& format,
     webrtc::BackendFailurePolicy failure_policy) {
+    EnsureD3d11AmfCodecHooksRegistered();
     const auto probe_format = NormalizeAmfH264ProbeFormat(format);
     if (!webrtc::IsBackendH264FormatSupported(probe_format) &&
         !webrtc::IsBackendH265FormatSupported(format)) {
@@ -3484,6 +3511,7 @@ std::unique_ptr<webrtc::VideoEncoder> CreateD3d11AmfVideoEncoder(
     const webrtc::Environment& env,
     const webrtc::SdpVideoFormat& format,
     webrtc::external_encoder::Status* probe_status) {
+    EnsureD3d11AmfCodecHooksRegistered();
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
     const auto probe_format = NormalizeAmfH264ProbeFormat(format);
     std::string reason;

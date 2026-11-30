@@ -71,5 +71,6 @@ std::string_view topicFor(MessageKind kind);
 std::optional<std::string> encodeMessage(const Message &message);
 std::optional<Message> decodeMessage(std::string_view topic, std::string_view bytes);
 std::string contentHash(std::string_view bytes);
+std::string deriveDocumentId(std::string_view meetingId, std::string_view roomSid);
 
 } // namespace livekit::whiteboard

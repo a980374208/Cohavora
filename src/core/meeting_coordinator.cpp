@@ -12,8 +12,8 @@
 #include "src/core/meeting_session_generation.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/core/whiteboard/whiteboard_protocol.h"
-#include "src/core/whiteboard/whiteboard_runtime.h"
-#include "src/core/whiteboard/whiteboard_transport.h"
+#include "src/core/whiteboard/whiteboard_session_controller.h"
+#include "media/desktop_media_providers.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
@@ -1604,6 +1604,7 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     : QObject(parent)
     , _sessionManager(sessionManager)
     , _admissionBackend(std::move(admissionBackend)) {
+    livekit::RegisterDesktopMediaProviders();
     _uiGate = QtCallbackGate<MeetingCoordinator>::Create(this);
     _sessionUiGate = QtCallbackGate<MeetingCoordinator>::Create(this);
     (void)SessionShutdownService::Instance();
@@ -1626,18 +1627,6 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     _mediaRecoveryTimer->setInterval(1000);
     connect(_mediaRecoveryTimer, &QTimer::timeout, this, [this] { processMediaRecovery(); });
     _mediaRecoveryTimer->start();
-    _whiteboardTickTimer = new QTimer(this);
-    // Asset packets are pumped in small batches. A short tick keeps large image
-    // pages responsive while heartbeat/retry work remains time-gated in Runtime.
-    _whiteboardTickTimer->setInterval(50);
-    connect(_whiteboardTickTimer, &QTimer::timeout, this, [this] {
-        auto session = _sessionRuntime;
-        if (!session || !_sessionRunning.load(std::memory_order_acquire)) return;
-        const auto now = static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch());
-        session->post([session, now] {
-            if (auto board = session->whiteboardOnStrand()) board->tick(now);
-        });
-    });
 
     // 全局账号状态由 SessionManager 统一裁决。这里不发 meetingLeft，避免
     // MeetingRoomWindow 按普通离会逻辑继续调用业务 HTTP 接口。
@@ -2397,8 +2386,8 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
                 cancelledInbound.push_back(MediaPresentationId(key, transfer));
             session->transfersOnStrand().clear();
             session->completedTransferIdsOnStrand().clear();
-            if (auto board = session->whiteboardOnStrand())
-                board->encryptionChanged(static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch()));
+            if (auto board = session->whiteboardController())
+                board->OnEncryptionChanged();
         }
         gate->Post([operation, generation, nativeGeneration, installed,
             cancelledInbound = std::move(cancelledInbound)](MeetingCoordinator* self) mutable {
@@ -2728,6 +2717,16 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
         _sessionManager.userId(), _ioContext,
         _admissionTelemetry.anonymousSessionId.toStdString());
     _sessionOwner->runtime = _sessionRuntime;
+    if (auto board = _sessionRuntime->whiteboardController()) {
+        const auto generation = _sessionRuntime->generation();
+        board->SetCommandRejectedCallback(
+            [gate = _sessionUiGate, generation](const std::string& commandId) {
+                gate->Post([generation, id = QString::fromStdString(commandId)](MeetingCoordinator *self) {
+                    if (self->isCurrentSessionGenerationOnUiThread(generation))
+                        emit self->whiteboardCommandRejected(id);
+                });
+            });
+    }
 
     _room = livekit::Room::Create(_ioContext->get_executor(), _ioContext);
     if (_roomCreatedHookForInspection) _roomCreatedHookForInspection(*_room);
@@ -3325,7 +3324,6 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     _startupCommitted = false;
     _startupReconnectPending = false;
     _startupListenOnly = false;
-    if (_whiteboardTickTimer) _whiteboardTickTimer->stop();
     const bool wasRunning = _sessionRunning.exchange(false, std::memory_order_acq_rel);
     _sessionUiGate->Revoke();
     if (_sessionRuntime) _sessionRuntime->revokeCallbacks();
@@ -3510,7 +3508,7 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
                 livekit::ScreenShareCaptureResources capture;
                 if (auto share = std::exchange(runtime->screenShareOnStrand(), {}))
                     capture = share->TakeCapturesForShutdown();
-                if (auto board = std::exchange(runtime->whiteboardOnStrand(), {})) board->retire();
+                if (auto board = runtime->whiteboardController()) board->RetireOnStrand();
                 runtime->transfersOnStrand().clear();
                 quiesced->set_value(std::move(capture));
                 } catch (...) {
@@ -4255,14 +4253,13 @@ void MeetingCoordinator::configureWhiteboardRuntimeOnUiThread() {
     auto session = _sessionRuntime;
     auto room = _room;
     if (!session || !room || !_sessionRunning.load(std::memory_order_acquire)) return;
+    const auto controller = session->whiteboardController();
+    if (!controller || controller->retired()) return;
     const QString authority = _meetingDetail.effectiveHostUserId();
     QString localIdentity = session->localUserId();
     if (localIdentity.isEmpty() && room->local_participant())
         localIdentity = QString::fromStdString(room->local_participant()->identity());
     if (authority.isEmpty() || localIdentity.isEmpty()) return;
-    const QByteArray boardKey = (_currentMeetingId + QLatin1Char('|') + _roomInfo.sid).toUtf8();
-    const QString documentId = QStringLiteral("board-") + QString::fromLatin1(
-        QCryptographicHash::hash(boardKey, QCryptographicHash::Sha256).toHex().left(32));
     const auto generation = session->generation();
     if (_whiteboardProjectionSession != generation || !_whiteboardProjectionRevision) {
         _whiteboardProjectionSession = generation;
@@ -4270,27 +4267,23 @@ void MeetingCoordinator::configureWhiteboardRuntimeOnUiThread() {
     }
     const auto projectionRevision = _whiteboardProjectionRevision;
     const auto hostRevision = _meetingHostRevision;
-    std::vector<livekit::whiteboard::PeerInstance> peers;
-    peers.reserve(_participants.size());
+    livekit::whiteboard::SessionConfig controllerConfig;
+    controllerConfig.documentId = livekit::whiteboard::deriveDocumentId(
+        _currentMeetingId.toStdString(), _roomInfo.sid.toStdString());
+    controllerConfig.localIdentity = localIdentity.toStdString();
+    controllerConfig.authorityIdentity = authority.toStdString();
+    controllerConfig.initialPeers.reserve(_participants.size());
     for (const auto &[identity, participant] : _participants) {
         if (participant.participantKey.incarnation == 0) continue;
-        peers.push_back({identity.toStdString(),
+        controllerConfig.initialPeers.push_back({identity.toStdString(),
             participant.participantKey.native_room_generation,
             participant.participantKey.incarnation});
     }
-    auto transport = std::make_shared<livekit::whiteboard::RoomTransport>(room);
-    livekit::whiteboard::RuntimeConfig config{
-        documentId.toStdString(), localIdentity.toStdString(), authority.toStdString(),
-        localIdentity == authority};
-    const auto now = static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch());
-    session->post( [gate = _sessionUiGate, session, generation, projectionRevision, hostRevision, config = std::move(config),
-                                   peers = std::move(peers), transport, now]() mutable {
-        if (!session->acceptsDataOnStrand()) return;
+    session->post([gate = _sessionUiGate, session, controller, room, generation,
+                   projectionRevision, hostRevision,
+                   controllerConfig = std::move(controllerConfig)]() mutable {
+        if (!session->acceptsDataOnStrand() || controller->retired()) return;
         *projectionRevision = hostRevision;
-        if (auto runtime = session->whiteboardOnStrand()) {
-            runtime->setAuthority(config.authorityIdentity, now);
-            return;
-        }
         auto projectedAssetIds = std::make_shared<std::set<std::string>>();
         auto project = [gate, generation, projectionRevision, assetRevision = hostRevision,
                         projectedAssetIds](livekit::whiteboard::Projection value) mutable {
@@ -4325,25 +4318,15 @@ void MeetingCoordinator::configureWhiteboardRuntimeOnUiThread() {
                         std::move(rejectedCommandId));
                 });
         };
-        auto send = [transport](std::string_view topic, std::string_view payload,
-                                const std::vector<std::string> &destinations) {
-            return transport->send(topic, payload, destinations);
+        auto onRejected = [gate, generation](const std::string& commandId) {
+            gate->Post([generation, id = QString::fromStdString(commandId)](MeetingCoordinator *self) {
+                if (self->isCurrentSessionGenerationOnUiThread(generation))
+                    emit self->whiteboardCommandRejected(id);
+            });
         };
-        const auto authorityIdentity = config.authorityIdentity;
-        auto runtime = std::make_shared<livekit::whiteboard::Runtime>(
-            std::move(config), std::move(send), std::move(project));
-        for (const auto &peer : peers) runtime->observePeer(peer);
-        for (const auto &[identity, key] : session->whiteboardPeersOnStrand()) {
-            runtime->observePeer({identity, key.native_room_generation, key.incarnation});
-        }
-        session->whiteboardOnStrand() = runtime;
-        runtime->start(now);
-        for (const auto &[identity, key] : session->whiteboardDeparturesOnStrand()) {
-            if (identity == authorityIdentity)
-                runtime->peerLeft({identity, key.native_room_generation, key.incarnation});
-        }
+        controller->ConfigureForRoomOnStrand(
+            std::move(controllerConfig), room, std::move(project), std::move(onRejected));
     });
-    if (!_whiteboardTickTimer->isActive()) _whiteboardTickTimer->start();
 }
 
 void MeetingCoordinator::activateWhiteboard() {
@@ -4358,24 +4341,12 @@ void MeetingCoordinator::activateWhiteboard() {
 void MeetingCoordinator::submitWhiteboardCommand(const livekit::whiteboard::Command &command) {
     Q_ASSERT(QThread::currentThread() == thread());
     auto session = _sessionRuntime;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire)) {
+    auto board = session ? session->whiteboardController() : nullptr;
+    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board || board->retired()) {
         emit whiteboardCommandRejected(QString::fromStdString(command.id));
         return;
     }
-    const auto generation = session->generation();
-    const auto now = static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch());
-    session->post( [gate = _sessionUiGate, session, generation, command, now] {
-        if (session->acceptsDataOnStrand()) {
-            if (auto board = session->whiteboardOnStrand()) {
-                board->propose(command, now);
-                return;
-            }
-        }
-        gate->Post([generation, id = QString::fromStdString(command.id)](MeetingCoordinator *self) {
-            if (self->isCurrentSessionGenerationOnUiThread(generation))
-                emit self->whiteboardCommandRejected(id);
-        });
-    });
+    board->Propose(command);
 }
 
 void MeetingCoordinator::submitWhiteboardImage(
@@ -4383,7 +4354,8 @@ void MeetingCoordinator::submitWhiteboardImage(
     const QString &pageId, bool replaceCurrent) {
     Q_ASSERT(QThread::currentThread() == thread());
     auto session = _sessionRuntime;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire) || png.isEmpty()) return;
+    auto board = session ? session->whiteboardController() : nullptr;
+    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board || png.isEmpty()) return;
     livekit::whiteboard::Asset asset;
     asset.id = assetId.toStdString();
     asset.mime = "image/png";
@@ -4391,58 +4363,23 @@ void MeetingCoordinator::submitWhiteboardImage(
     asset.height = static_cast<std::uint32_t>(std::max(0, height));
     asset.bytes.assign(png.constData(), static_cast<std::size_t>(png.size()));
     const auto commandId = "image-op-" + asset.id.substr(0, 16) + "-" + pageId.toStdString();
-    const auto now = static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch());
-    session->post(
-        [session, asset = std::move(asset), commandId, pageId = pageId.toStdString(),
-         replaceCurrent, now]() mutable {
-            if (!session->acceptsDataOnStrand()) return;
-            if (auto board = session->whiteboardOnStrand())
-                board->importImage(std::move(asset), commandId, pageId, replaceCurrent, now);
-        });
+    board->ImportImage(std::move(asset), commandId, pageId.toStdString(), replaceCurrent);
 }
 
 void MeetingCoordinator::setWhiteboardLocked(bool locked) {
     Q_ASSERT(QThread::currentThread() == thread());
     auto session = _sessionRuntime;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire)) return;
-    const auto now = static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch());
-    session->post( [session, locked, now] {
-        if (auto board = session->whiteboardOnStrand()) board->setLocked(locked, now);
-    });
+    auto board = session ? session->whiteboardController() : nullptr;
+    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board) return;
+    board->SetLocked(locked);
 }
 
 void MeetingCoordinator::setWhiteboardWritersOpen(bool open) {
     Q_ASSERT(QThread::currentThread() == thread());
     auto session = _sessionRuntime;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire)) return;
-    const auto now = static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch());
-    session->post( [session, open, now] {
-        if (auto board = session->whiteboardOnStrand()) board->setWriters(open, {}, now);
-    });
-}
-
-void MeetingCoordinator::enqueueWhiteboardData(
-    const std::shared_ptr<MeetingSessionRuntime> &session,
-    const std::vector<uint8_t> &data,
-    const std::string &topic,
-    const livekit::SenderContext &sender) {
-    if (!session || !livekit::whiteboard::isWhiteboardTopic(topic)) return;
-    const auto now = static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch());
-    session->post( [session, data, topic, sender, now] {
-        if (!session->acceptsDataOnStrand() || !sender.encryptionCurrent() ||
-            !livekit::IsParticipantTicketActive(sender.ticket, sender.key)) return;
-        livekit::whiteboard::PeerInstance peer{
-            sender.key.identity.empty() ? sender.key.sid : sender.key.identity,
-            sender.key.native_room_generation,
-            sender.key.incarnation};
-        session->whiteboardPeersOnStrand()[peer.identity] = sender.key;
-        session->whiteboardDeparturesOnStrand().erase(peer.identity);
-        auto board = session->whiteboardOnStrand();
-        if (!board) return;
-        board->observePeer(peer);
-        board->receive(topic,
-            std::string_view(reinterpret_cast<const char *>(data.data()), data.size()), peer, now);
-    });
+    auto board = session ? session->whiteboardController() : nullptr;
+    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board) return;
+    board->SetWriters(open, {});
 }
 
 void MeetingCoordinator::projectWhiteboardOnUiThread(

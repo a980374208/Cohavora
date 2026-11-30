@@ -130,8 +130,21 @@ bool ReadRegistryDriverVersion(UINT vendor, UINT device, std::uint64_t& version)
 
 void LogGpus() {
     auto summary = HardwareEvent(EventKind::HardwareGpuEnumeration);
+    struct ScopedDxgiModule {
+        HMODULE handle = nullptr;
+        ~ScopedDxgiModule() {
+            if (handle) {
+                FreeLibrary(handle);
+            }
+        }
+    } dxgi_module{LoadLibraryW(L"dxgi.dll")};
+    using CreateDxgiFactory1Fn = HRESULT (WINAPI*)(REFIID, void**);
+    const auto create_dxgi_factory1 = dxgi_module.handle
+        ? reinterpret_cast<CreateDxgiFactory1Fn>(
+              GetProcAddress(dxgi_module.handle, "CreateDXGIFactory1"))
+        : nullptr;
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+    if (!create_dxgi_factory1 || FAILED(create_dxgi_factory1(IID_PPV_ARGS(&factory)))) {
         summary.outcome = Outcome::Failure;
         EmitBusinessEvent(summary);
         return;

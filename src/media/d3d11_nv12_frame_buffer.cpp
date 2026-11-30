@@ -1,4 +1,5 @@
 #include "d3d11_nv12_frame_buffer.h"
+#include "rtc/video_frame.h"
 
 #include <algorithm>
 #include <cstring>
@@ -314,6 +315,7 @@ D3d11Nv12FrameBuffer::D3d11Nv12FrameBuffer(
       slot_index_(slot_index),
       pool_epoch_(pool_epoch),
       device_context_mutex_(std::move(device_context_mutex)) {
+    RegisterD3d11Nv12FrameMapper();
     auto& registry = FrameRegistry();
     {
         std::lock_guard lock(registry.mutex);
@@ -331,6 +333,22 @@ D3d11Nv12FrameBuffer::~D3d11Nv12FrameBuffer() {
     if (owner_pool_) {
         owner_pool_->ReleaseSlot(slot_index_, pool_epoch_);
     }
+}
+
+namespace {
+
+webrtc::scoped_refptr<webrtc::NV12BufferInterface> MapD3d11Nv12FrameBuffer(
+    const webrtc::VideoFrameBuffer* buffer) {
+    if (const auto* native = D3d11Nv12FrameBuffer::FromVideoFrameBuffer(buffer)) {
+        return native->ToNV12();
+    }
+    return nullptr;
+}
+
+} // namespace
+
+void RegisterD3d11Nv12FrameMapper() noexcept {
+    RegisterNativeNv12FrameMapper(&MapD3d11Nv12FrameBuffer);
 }
 
 const D3d11Nv12FrameBuffer* D3d11Nv12FrameBuffer::FromVideoFrameBuffer(

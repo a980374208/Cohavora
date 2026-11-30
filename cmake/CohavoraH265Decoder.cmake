@@ -1,4 +1,7 @@
 # Keep the separately loaded HEVC decoder isolated from WebRTC's static FFmpeg.
+if(COHAVORA_BUILD_KERNEL_ONLY)
+    return()
+endif()
 set(COHAVORA_H265_RUNTIME_ROOT "" CACHE PATH "Pinned HEVC decoder runtime package")
 set(COHAVORA_H265_RUNTIME_PROFILE
     "${PROJECT_SOURCE_DIR}/build/prepare/h265-runtime-profile.json" CACHE FILEPATH
@@ -47,11 +50,11 @@ target_include_directories(cohavora_h265_decoder PRIVATE
 if(MSVC)
     target_compile_options(cohavora_h265_decoder PRIVATE /utf-8)
 endif()
-target_link_libraries(cohavora_h265_decoder PRIVATE cohavora_webrtc_sdk)
-target_sources(cohavora_core PRIVATE $<TARGET_OBJECTS:cohavora_h265_decoder>)
-target_compile_definitions(cohavora_core PUBLIC COHAVORA_HAS_H265_DECODER=1)
+target_link_libraries(cohavora_h265_decoder PRIVATE cohavora_webrtc_sdk asio::asio)
+target_sources(cohavora_desktop_media PRIVATE $<TARGET_OBJECTS:cohavora_h265_decoder>)
+target_compile_definitions(cohavora_desktop_media PUBLIC COHAVORA_HAS_H265_DECODER=1)
 
-# The core is used by executables in the top-level configuration directory;
+# The desktop media layer is used by executables in the top-level configuration directory;
 # the desktop client has its own output directory. No PATH changes are needed.
 set_property(GLOBAL PROPERTY COHAVORA_H265_RUNTIME_FILES "${decoder_runtime_files}")
 function(cohavora_create_h265_runtime_target)
@@ -67,7 +70,7 @@ function(cohavora_create_h265_runtime_target)
             COMMAND "${CMAKE_COMMAND}" -E copy_directory "${COHAVORA_H265_RUNTIME_ROOT}/licenses" "$<TARGET_FILE_DIR:cohavora_app>/media-codecs/licenses")
     endif()
     add_custom_target(cohavora_h265_decoder_runtime ${commands} VERBATIM)
-    add_dependencies(cohavora_core cohavora_h265_decoder_runtime)
+    add_dependencies(cohavora_desktop_media cohavora_h265_decoder_runtime)
 endfunction()
 cmake_language(DEFER CALL cohavora_create_h265_runtime_target)
 message(STATUS "[HEVC] Product decoder runtime fingerprints verified")

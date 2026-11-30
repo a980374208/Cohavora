@@ -1,7 +1,4 @@
 #include "video_frame.h"
-#if defined(_WIN32)
-#include "../media/d3d11_nv12_frame_buffer.h"
-#endif
 #include "libyuv/convert.h"
 #include "libyuv/convert_argb.h"
 #include "libyuv/convert_from.h"
@@ -9,11 +6,24 @@
 #include "libyuv/planar_functions.h"
 #include "rtc_base/ref_counted_object.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
 
 namespace livekit {
+
+namespace {
+std::atomic<NativeNv12FrameMapperFn> g_native_nv12_mapper{nullptr};
+} // namespace
+
+void RegisterNativeNv12FrameMapper(NativeNv12FrameMapperFn mapper) noexcept {
+    g_native_nv12_mapper.store(mapper, std::memory_order_release);
+}
+
+NativeNv12FrameMapperFn GetNativeNv12FrameMapper() noexcept {
+    return g_native_nv12_mapper.load(std::memory_order_acquire);
+}
 
 static std::size_t CalculateBufferSize(int width, int height, VideoBufferType type) {
     if (width <= 0 || height <= 0) return 0;
@@ -129,10 +139,11 @@ VideoFrame VideoFrame::createUninit(int width, int height, VideoBufferType type)
 webrtc::scoped_refptr<const webrtc::NV12BufferInterface> VideoFrame::readOnlyNV12() const {
     if (nv12_buffer_) return nv12_buffer_;
     if (!native_buffer_) return nullptr;
-#if defined(_WIN32)
-    if (const auto* native = D3d11Nv12FrameBuffer::FromVideoFrameBuffer(native_buffer_.get()))
-        return native->ToNV12();
-#endif
+    if (auto mapper = GetNativeNv12FrameMapper()) {
+        if (auto mapped = mapper(native_buffer_.get())) {
+            return mapped;
+        }
+    }
     // Foreign mapped buffers may require final release on their owner thread.
     // The screen worker copies those before handing any pixels to the renderer.
     return nullptr;
@@ -211,9 +222,8 @@ const std::uint8_t* VideoFrame::data() const noexcept {
         if (native_cache_->nv12_buffer) {
             return native_cache_->nv12_buffer->DataY();
         }
-#if defined(_WIN32)
-        if (const auto* d3d_nv12 = D3d11Nv12FrameBuffer::FromVideoFrameBuffer(native_buffer_.get())) {
-            auto mapped = d3d_nv12->ToNV12();
+        if (auto mapper = GetNativeNv12FrameMapper()) {
+            auto mapped = mapper(native_buffer_.get());
             if (mapped) {
                 auto copy = webrtc::NV12Buffer::Create(width_, height_);
                 libyuv::NV12Copy(
@@ -226,7 +236,6 @@ const std::uint8_t* VideoFrame::data() const noexcept {
                 return native_cache_->nv12_buffer->DataY();
             }
         }
-#endif
         if (native_buffer_->type() == webrtc::VideoFrameBuffer::Type::kNV12) {
             const auto* nv12 = native_buffer_->GetNV12();
             if (nv12) {

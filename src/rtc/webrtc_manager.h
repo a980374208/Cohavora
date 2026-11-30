@@ -10,8 +10,10 @@
 #include <string>
 #include <vector>
 #include <asio.hpp>
+#include "api/environment/environment.h"
 #include "api/peer_connection_interface.h"
 #include "api/video_codecs/h264_profile_level_id.h"
+#include "api/video_codecs/video_decoder.h"
 #include "api/video_codecs/video_encoder_factory.h"
 #include "media/audio_apm.h"
 #include "media/screen_share_quality.h"
@@ -93,6 +95,25 @@ bool IsHardwareH264FormatSupported(const webrtc::SdpVideoFormat& format,
 std::optional<webrtc::H264Level> SoftwareH264SendLevel(bool screenshare = false);
 bool IsSoftwareH264FormatSupported(const webrtc::SdpVideoFormat& format,
     bool screenshare = false);
+
+struct DesktopCodecHooks {
+    std::function<std::unique_ptr<webrtc::VideoEncoder>(
+        const webrtc::Environment& env,
+        const webrtc::SdpVideoFormat& format,
+        int* out_retirement_failed)>
+        create_d3d11_amf_video_encoder;
+    std::function<std::unique_ptr<webrtc::VideoEncoder>(
+        const webrtc::SdpVideoFormat& format)>
+        create_d3d11_amf_hardware_encoder;
+    std::function<bool()> is_h265_decoder_available;
+    std::function<std::unique_ptr<webrtc::VideoDecoder>(
+        const webrtc::Environment& env,
+        const webrtc::SdpVideoFormat& format)>
+        create_h265_video_decoder;
+};
+
+void RegisterDesktopCodecHooks(DesktopCodecHooks hooks);
+DesktopCodecHooks GetDesktopCodecHooks();
 ScreenShareQualityConstraint EvaluateH264ScreenShareConstraint(
     webrtc::H264Level level, int fps, ScreenShareConstraintReason reason);
 ScreenShareQualityConstraint EvaluateH265ScreenShareConstraint(
@@ -299,7 +320,13 @@ private:
 #endif
     WebRTCManager() = default;
     ~WebRTCManager();
+    friend class KernelRuntime;
+    bool AcquireRuntimeLease();
+    void ReleaseRuntimeLease();
+    bool InitializeLocked();
     void DeinitializeLocked();
+    bool legacy_owner_ = false;
+    std::size_t runtime_leases_ = 0;
     // Called only on the ADM worker thread.
     bool RefreshDefaultPlayoutOnWorker();
 #if defined(_WIN32)

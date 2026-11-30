@@ -20,7 +20,7 @@ namespace livekit::telemetry {
 namespace {
 
 std::string ComputeBuildId() {
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #if defined(_WIN32)
     std::array<wchar_t, 32768> path{};
     const auto length = GetModuleFileNameW(nullptr, path.data(),
