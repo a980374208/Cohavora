@@ -565,10 +565,6 @@ private:
     static void enqueueRemoteControlData(const std::shared_ptr<MeetingSessionRuntime>& session,
         const std::vector<uint8_t>& data, const livekit::SenderContext& sender);
     std::weak_ptr<livekit::remote_control::InputBackend> _remoteInput;
-    static void enqueueWhiteboardData(const std::shared_ptr<MeetingSessionRuntime> &session,
-                               const std::vector<uint8_t> &data,
-                               const std::string &topic,
-                               const livekit::SenderContext &sender);
     void projectWhiteboardOnUiThread(uint64_t sessionGeneration,
                                      QByteArray snapshot,
                                      quint64 sequence,
@@ -745,7 +741,6 @@ private:
     bool _startupCommitted = false;
     bool _startupReconnectPending = false;
     bool _startupListenOnly = false;
-    QTimer *_whiteboardTickTimer = nullptr;
     QByteArray _whiteboardSnapshot;
     bool _whiteboardHasContent = false;
     quint64 _whiteboardSequence = 0;

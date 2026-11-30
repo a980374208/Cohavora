@@ -21,6 +21,10 @@ class MeetingSecretHandle;
 // to nullptr while the underlying receive channel can still deliver frames.
 webrtc::scoped_refptr<webrtc::FrameTransformerInterface> CreateMediaDiscarder();
 
+// Returns whether the compiled binary includes the native E2EE media backend
+// guard overlay (fail-closed gate when false).
+bool IsE2eeMediaBackendAvailable() noexcept;
+
 // Stable native hook: drops input until Room commits a receiver cryptor.
 // The receiver owns the hook; Room keeps only a weak lookup for duplicate events.
 class MediaReceiverGate {

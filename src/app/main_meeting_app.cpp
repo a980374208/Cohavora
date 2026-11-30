@@ -31,6 +31,7 @@
 #include "src/ui/login_dialog.h"
 #include "src/net/service_endpoint_policy.h"
 #include "src/net/session_manager.h"
+#include "src/media/desktop_media_providers.h"
 #include "src/rtc/webrtc_manager.h"
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 #include "src/rtc/linux/linux_encoder_capability_controller.h"
@@ -238,6 +239,7 @@ bool LoginWithDebugCredentials(
 } // namespace
 
 int RunMeetingApp(int argc, char *argv[]) {
+	livekit::RegisterDesktopMediaProviders();
 	livekit::platform::EnsureOpenSslThreadCleanupRegistered();
 	const bool nativeDebugRequested = MeetingApp::NativeDebugOptionEnabled(argc, argv);
 	const auto debugStorage = MeetingApp::ResolveDebugStoragePaths(
@@ -709,7 +711,6 @@ int RunMeetingApp(int argc, char *argv[]) {
 	const int result = app.exec();
 	const bool probeEvidenceComplete = !pilotProbe || pilotProbe->Finish();
 
-	// 退出时显式释放 WebRTC 资源；Ui::Emoji 与 style 由 uiLifecycleGuard 析构统一清理
 	livekit::WebRTCManager::Instance().Deinitialize();
 
 #if defined(__linux__)

@@ -31,6 +31,7 @@
 #include "stats.h"
 #include "telemetry.h"
 #include "audio_vad.h"
+#include "media/desktop_media_providers.h"
 
 // 房间事件监听器
 class BroadcasterRoomListener : public livekit::RoomListener {
@@ -200,6 +201,7 @@ void ListAllDevices() {
 }
 
 int main(int argc, char* argv[]) {
+    livekit::RegisterDesktopMediaProviders();
     // 保护 COM 生命周期
     struct ScopedCom {
         HRESULT hr;

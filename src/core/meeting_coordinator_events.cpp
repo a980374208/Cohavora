@@ -3,7 +3,7 @@
 #include "src/ui/meeting_log_console.h"
 #include "src/telemetry/log_redaction.h"
 #include "src/core/whiteboard/whiteboard_protocol.h"
-#include "src/core/whiteboard/whiteboard_runtime.h"
+#include "src/core/whiteboard/whiteboard_session_controller.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QPointer>
@@ -91,38 +91,26 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantEvent(const livek
     }
     if (event.kind == livekit::ParticipantEventKind::DataReceived &&
         livekit::whiteboard::isWhiteboardTopic(event.topic)) {
-        auto session = _session.lock();
-        if (!session || event.sender.origin == livekit::SenderOrigin::Server ||
-            !livekit::IsParticipantTicketActive(event.sender.ticket, event.sender.key)) return;
-        MeetingCoordinator::enqueueWhiteboardData(session, event.data, event.topic, event.sender);
+        if (auto session = _session.lock()) {
+            if (auto board = session->whiteboardController()) {
+                std::string payload(
+                    reinterpret_cast<const char*>(event.data.data()), event.data.size());
+                board->OnDataReceived(event.topic, std::move(payload), event.sender);
+            }
+        }
         return;
     }
-    if (event.kind == livekit::ParticipantEventKind::Upsert ||
-        event.kind == livekit::ParticipantEventKind::Departure) {
+    if (event.kind == livekit::ParticipantEventKind::Upsert) {
         if (auto session = _session.lock()) {
-            const auto key = event.participant.key;
-            const auto ticket = event.participant.ticket;
-            const bool departure = event.kind == livekit::ParticipantEventKind::Departure;
-            session->post([session, key, ticket, departure] {
-                const std::string identity = key.identity.empty() ? key.sid : key.identity;
-                auto &peers = session->whiteboardPeersOnStrand();
-                auto &departures = session->whiteboardDeparturesOnStrand();
-                if (departure) {
-                    const auto current = peers.find(identity);
-                    if (current == peers.end() || current->second == key) peers.erase(identity);
-                    departures[identity] = key;
-                    if (departures.size() > 512) departures.erase(departures.begin());
-                } else if (livekit::IsParticipantTicketActive(ticket, key)) {
-                    peers[identity] = key;
-                    departures.erase(identity);
-                } else return;
-                auto runtime = session->whiteboardOnStrand();
-                if (!runtime) return;
-                livekit::whiteboard::PeerInstance peer{
-                    identity, key.native_room_generation, key.incarnation};
-                if (departure) runtime->peerLeft(peer);
-                else runtime->observePeer(peer);
-            });
+            if (auto board = session->whiteboardController()) {
+                board->OnParticipantUpsert(event.participant.key, event.participant.ticket);
+            }
+        }
+    } else if (event.kind == livekit::ParticipantEventKind::Departure) {
+        if (auto session = _session.lock()) {
+            if (auto board = session->whiteboardController()) {
+                board->OnParticipantDeparture(event.participant.key);
+            }
         }
     }
     const auto generation = _generation;
@@ -163,9 +151,11 @@ void MeetingCoordinator::CoordinatorRoomListener::OnConnected() {
 void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDisconnectReason reason,
                     const std::string &detail) {
     if (auto session = _session.lock()) {
+        if (auto board = session->whiteboardController()) {
+            board->OnTransportReady(false);
+        }
         session->post([session] {
             if (auto share = session->screenShareOnStrand()) share->SetTransportReady(false);
-            if (auto board = session->whiteboardOnStrand()) board->setTransportReady(false, 0);
             if (auto control = session->remoteControlOnStrand()) control->stop();
         });
     }
@@ -236,9 +226,11 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
 
 void MeetingCoordinator::CoordinatorRoomListener::OnReconnecting() {
     if (auto session = _session.lock()) {
+        if (auto board = session->whiteboardController()) {
+            board->OnTransportReady(false);
+        }
         session->post([session] {
             if (auto share = session->screenShareOnStrand()) share->SetTransportReady(false);
-            if (auto board = session->whiteboardOnStrand()) board->setTransportReady(false, 0);
             if (auto control = session->remoteControlOnStrand()) control->stop();
         });
     }
@@ -269,11 +261,11 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnecting() {
 
 void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
     if (auto session = _session.lock()) {
+        if (auto board = session->whiteboardController()) {
+            board->OnTransportReady(true);
+        }
         session->post([session] {
             if (auto share = session->screenShareOnStrand()) share->SetTransportReady(true);
-            if (auto board = session->whiteboardOnStrand()) {
-                board->setTransportReady(true, static_cast<std::uint64_t>(QDateTime::currentMSecsSinceEpoch()));
-            }
         });
     }
     if (!_uiGate || !_uiGate->active() || _generation == 0) return;

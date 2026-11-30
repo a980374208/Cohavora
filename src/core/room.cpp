@@ -1,6 +1,7 @@
 #include "detail/data_track_metadata.h"
 #include "detail/room_internal.h"
 #include "webrtc_manager.h"
+#include "kernel/kernel_runtime.h"
 #include "stats_collector.h"
 #include "local_audio_track.h"
 #include "local_video_track.h"
@@ -643,6 +644,12 @@ void Room::DeliverLifecycleListenerEvent(LifecycleListenerDelivery delivery) {
             // Listener failures cannot interrupt lifecycle ownership cleanup.
         }
     }
+}
+
+bool Room::EnsureMediaRuntime() {
+    std::lock_guard lock(media_runtime_mutex_);
+    if (!media_runtime_) media_runtime_ = KernelRuntime::Acquire();
+    return static_cast<bool>(media_runtime_);
 }
 
 Room::~Room() {
@@ -1624,7 +1631,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
 
     try {
         if (attempt_options.single_peer_connection && attempt_options.create_webrtc_pc &&
-            WebRTCManager::Instance().Initialize()) {
+            EnsureMediaRuntime()) {
             try {
                 auto candidate = std::make_unique<ConnectNativeAttempt>();
                 {
@@ -1855,7 +1862,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                 if (e2ee_manager_) native.encryption_policy = e2ee_manager_->AcquireMediaPublishPolicy();
                 native.e2ee_owner = current_e2ee;
             }
-            if (WebRTCManager::Instance().Initialize()) {
+            if (EnsureMediaRuntime()) {
                 bool disable_ice_tcp = false;
                 std::optional<RtcConfig> user_cfg;
                 {

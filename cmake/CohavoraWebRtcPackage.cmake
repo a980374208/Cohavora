@@ -33,6 +33,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT cohavora_webrtc_platform STREQUAL "linux-x86_64")
         message(FATAL_ERROR "Reviewed WebRTC package does not target Linux x86_64")
     endif()
+elseif(APPLE AND NOT IOS)
+    string(JSON cohavora_webrtc_platform GET "${cohavora_webrtc_profile}" platform)
+    if(NOT cohavora_webrtc_platform STREQUAL "macos-arm64")
+        message(FATAL_ERROR "Reviewed WebRTC package does not target macOS arm64")
+    endif()
 endif()
 
 # This public macro selects SDK header layouts and enables the paired E2EE
@@ -57,6 +62,9 @@ foreach(index RANGE 0 ${cohavora_webrtc_definition_last})
         list(APPEND cohavora_webrtc_public_definitions "${cohavora_webrtc_definition}")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WIN32 AND
            cohavora_webrtc_definition STREQUAL "WEBRTC_LINUX_ENCODER_FACTORY_BINDING=1")
+        list(APPEND cohavora_webrtc_public_definitions "${cohavora_webrtc_definition}")
+    elseif(APPLE AND NOT IOS AND
+           cohavora_webrtc_definition STREQUAL "WEBRTC_MAC_VIDEOTOOLBOX_BINDING=1")
         list(APPEND cohavora_webrtc_public_definitions "${cohavora_webrtc_definition}")
     else()
         message(FATAL_ERROR "Unsupported reviewed WebRTC consumer compile definition")
@@ -117,6 +125,17 @@ foreach(config Debug Release)
             message(FATAL_ERROR "Reviewed WebRTC ${config} Linux C++ ABI is incompatible")
         endif()
         set(cohavora_webrtc_archive "${WEBRTC_ROOT}/lib/${config}/libwebrtc.a")
+    elseif(APPLE AND NOT IOS)
+        foreach(field stdlib arch rtti pic)
+            string(JSON cohavora_webrtc_abi_${field} GET "${cohavora_webrtc_profile}"
+                configurations "${config}" abi "${field}")
+        endforeach()
+        if(NOT cohavora_webrtc_abi_stdlib STREQUAL "libc++" OR
+           NOT cohavora_webrtc_abi_arch STREQUAL "arm64" OR
+           NOT cohavora_webrtc_abi_rtti OR NOT cohavora_webrtc_abi_pic)
+            message(FATAL_ERROR "Reviewed WebRTC ${config} macOS arm64 C++ ABI is incompatible")
+        endif()
+        set(cohavora_webrtc_archive "${WEBRTC_ROOT}/lib/${config}/libwebrtc.a")
     else()
         message(FATAL_ERROR "No reviewed WebRTC package integration for ${CMAKE_SYSTEM_NAME}")
     endif()
@@ -125,47 +144,49 @@ foreach(config Debug Release)
 
     string(JSON external_count LENGTH "${cohavora_webrtc_profile}"
         configurations "${config}" external_static_libraries)
-    if(external_count LESS 1)
+    if(external_count LESS 1 AND NOT (APPLE AND NOT IOS))
         message(FATAL_ERROR "Reviewed codec SDK ${config} has no external static libraries")
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT external_count EQUAL 1)
         message(FATAL_ERROR "Reviewed Linux codec SDK must contain only the x265 dependency")
     endif()
-    math(EXPR external_last "${external_count} - 1")
     set(external_archives)
-    foreach(index RANGE 0 ${external_last})
-        string(JSON external_name MEMBER "${cohavora_webrtc_profile}"
-            configurations "${config}" external_static_libraries ${index})
-        string(JSON relative_path GET "${cohavora_webrtc_profile}"
-            configurations "${config}" external_static_libraries "${external_name}" relative_path)
-        string(JSON external_hash GET "${cohavora_webrtc_profile}"
-            configurations "${config}" external_static_libraries "${external_name}" sha256)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
-           (NOT external_name STREQUAL "x265" OR
-            NOT relative_path STREQUAL "lib/${config}/libx265.a"))
-            message(FATAL_ERROR "Unsupported reviewed Linux codec dependency: ${external_name}")
-        endif()
-        string(FIND "${relative_path}" "\\" backslash_index)
-        string(FIND "${relative_path}" ":" colon_index)
-        string(FIND "${relative_path}" ";" semicolon_index)
-        if(NOT external_name MATCHES "^[A-Za-z0-9_]+$" OR
-           IS_ABSOLUTE "${relative_path}" OR
-           relative_path STREQUAL "" OR
-           relative_path MATCHES "(^|/)\\.\\.(/|$)" OR
-           NOT backslash_index EQUAL -1 OR
-           NOT colon_index EQUAL -1 OR
-           NOT semicolon_index EQUAL -1)
-            message(FATAL_ERROR "Unsafe reviewed WebRTC external archive path: ${relative_path}")
-        endif()
-        set(archive "${WEBRTC_ROOT}/${relative_path}")
-        file(REAL_PATH "${archive}" archive_real)
-        string(FIND "${archive_real}" "${cohavora_webrtc_real_root}/" root_index)
-        if(NOT root_index EQUAL 0)
-            message(FATAL_ERROR "Reviewed WebRTC external archive escapes SDK root: ${relative_path}")
-        endif()
-        cohavora_verify_webrtc_archive("${archive}" "${external_hash}")
-        list(APPEND external_archives "${archive}")
-    endforeach()
+    if(external_count GREATER 0)
+        math(EXPR external_last "${external_count} - 1")
+        foreach(index RANGE 0 ${external_last})
+            string(JSON external_name MEMBER "${cohavora_webrtc_profile}"
+                configurations "${config}" external_static_libraries ${index})
+            string(JSON relative_path GET "${cohavora_webrtc_profile}"
+                configurations "${config}" external_static_libraries "${external_name}" relative_path)
+            string(JSON external_hash GET "${cohavora_webrtc_profile}"
+                configurations "${config}" external_static_libraries "${external_name}" sha256)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+               (NOT external_name STREQUAL "x265" OR
+                NOT relative_path STREQUAL "lib/${config}/libx265.a"))
+                message(FATAL_ERROR "Unsupported reviewed Linux codec dependency: ${external_name}")
+            endif()
+            string(FIND "${relative_path}" "\\" backslash_index)
+            string(FIND "${relative_path}" ":" colon_index)
+            string(FIND "${relative_path}" ";" semicolon_index)
+            if(NOT external_name MATCHES "^[A-Za-z0-9_]+$" OR
+               IS_ABSOLUTE "${relative_path}" OR
+               relative_path STREQUAL "" OR
+               relative_path MATCHES "(^|/)\\.\\.(/|$)" OR
+               NOT backslash_index EQUAL -1 OR
+               NOT colon_index EQUAL -1 OR
+               NOT semicolon_index EQUAL -1)
+                message(FATAL_ERROR "Unsafe reviewed WebRTC external archive path: ${relative_path}")
+            endif()
+            set(archive "${WEBRTC_ROOT}/${relative_path}")
+            file(REAL_PATH "${archive}" archive_real)
+            string(FIND "${archive_real}" "${cohavora_webrtc_real_root}/" root_index)
+            if(NOT root_index EQUAL 0)
+                message(FATAL_ERROR "Reviewed WebRTC external archive escapes SDK root: ${relative_path}")
+            endif()
+            cohavora_verify_webrtc_archive("${archive}" "${external_hash}")
+            list(APPEND external_archives "${archive}")
+        endforeach()
+    endif()
     set(cohavora_webrtc_${config}_external_archives "${external_archives}")
 endforeach()
 
@@ -264,7 +285,7 @@ endif()
 # have passed their fingerprint and ABI checks.
 if(WIN32)
     set(COHAVORA_WEBRTC_HAS_BACKEND_ENCODERS ON)
-else()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(COHAVORA_WEBRTC_HAS_X265_ENCODER ON)
 endif()
 
@@ -277,21 +298,23 @@ else()
 endif()
 if(TARGET cohavora_webrtc_sdk)
     target_compile_definitions(cohavora_webrtc_sdk INTERFACE ${cohavora_webrtc_public_definitions})
-    if(TARGET cohavora_core)
+    if(TARGET cohavora_kernel_rtc)
         # Core exposes WebRTC headers publicly but links the SDK privately.
         # Carry only this header ABI requirement to application/test users.
-        target_compile_definitions(cohavora_core PUBLIC ${cohavora_webrtc_public_definitions})
-        if(WIN32)
-            target_compile_definitions(cohavora_core PUBLIC COHAVORA_HAS_BACKEND_ENCODERS=1)
-        else()
-            target_compile_definitions(cohavora_core PUBLIC COHAVORA_HAS_X265_ENCODER=1)
-            if(COHAVORA_LINUX_HW_ENCODERS)
-                target_compile_definitions(cohavora_core PUBLIC COHAVORA_HAS_LINUX_HW_ENCODERS=1)
-                foreach(backend NVENC QSV VAAPI)
-                    if(COHAVORA_WEBRTC_HAS_LINUX_${backend})
-                        target_compile_definitions(cohavora_core PUBLIC COHAVORA_HAS_LINUX_${backend}=1)
-                    endif()
-                endforeach()
+        target_compile_definitions(cohavora_kernel_rtc PUBLIC ${cohavora_webrtc_public_definitions})
+        if(NOT COHAVORA_BUILD_KERNEL_ONLY)
+            if(WIN32)
+                target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_HAS_BACKEND_ENCODERS=1)
+            else()
+                target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_HAS_X265_ENCODER=1)
+                if(COHAVORA_LINUX_HW_ENCODERS)
+                    target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_HAS_LINUX_HW_ENCODERS=1)
+                    foreach(backend NVENC QSV VAAPI)
+                        if(COHAVORA_WEBRTC_HAS_LINUX_${backend})
+                            target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_HAS_LINUX_${backend}=1)
+                        endif()
+                    endforeach()
+                endif()
             endif()
         endif()
     endif()

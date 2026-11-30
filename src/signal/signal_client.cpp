@@ -1,5 +1,6 @@
 #include "telemetry/sdp_negotiation_trace.h"
 #include "signal_client.h"
+#include "kernel/kernel_runtime.h"
 #include "region_provider.h"
 #include "safe_spawn.h"
 #include "livekit_rtc.pb.h"
@@ -129,11 +130,21 @@ static std::vector<uint8_t> GzipCompress(const std::vector<uint8_t>& data) {
     return out;
 }
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 static const char* GetLivekitOsName() {
 #if defined(_WIN32)
     return "windows";
+#elif defined(__ANDROID__)
+    return "android";
 #elif defined(__APPLE__)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    return "ios";
+#else
     return "macos";
+#endif
 #elif defined(__linux__)
     return "linux";
 #else
@@ -166,13 +177,14 @@ static std::string CreateJoinRequestParam(const SignalOptions& options,
     client_info->set_protocol(kLiveKitSignalProtocolVersion);
     client_info->set_client_protocol(1);
 
-    client_info->set_os(GetLivekitOsName());
-#ifdef _WIN32
-    client_info->set_os_version("10.0");
-#else
-    client_info->set_os_version("unknown");
-#endif
-    client_info->set_device_model("PC");
+    const ClientPlatformIdentity platform_identity = GetClientPlatformIdentity();
+    client_info->set_os(
+        platform_identity.os.empty() ? GetLivekitOsName() : platform_identity.os);
+    if (!platform_identity.os_version.empty()) {
+        client_info->set_os_version(platform_identity.os_version);
+    }
+    client_info->set_device_model(
+        platform_identity.device_model.empty() ? "PC" : platform_identity.device_model);
 
     if (publisher_offer_sdp) {
         auto* desc = join_req.mutable_publisher_offer();
@@ -236,14 +248,19 @@ static std::string GetLivekitUrl(const std::string& base_url,
         if (!query.empty()) query += "&";
         query += "join_request=" + UrlEncode(join_req);
     } else {
+        const ClientPlatformIdentity platform_identity = GetClientPlatformIdentity();
+        const std::string os_name =
+            platform_identity.os.empty() ? std::string(GetLivekitOsName()) : platform_identity.os;
+        const std::string device_model =
+            platform_identity.device_model.empty() ? std::string("PC") : platform_identity.device_model;
         std::stringstream ss;
         if (!query.empty()) ss << "&";
         ss << "sdk=cpp"
-           << "&os=" << GetLivekitOsName()
-#ifdef _WIN32
-           << "&os_version=10.0"
-#endif
-           << "&device_model=PC"
+           << "&os=" << UrlEncode(os_name);
+        if (!platform_identity.os_version.empty()) {
+            ss << "&os_version=" << UrlEncode(platform_identity.os_version);
+        }
+        ss << "&device_model=" << UrlEncode(device_model)
            << "&protocol=" << kLiveKitSignalProtocolVersion
            << "&client_protocol=1"
            << "&auto_subscribe=" << (options.auto_subscribe ? "1" : "0")
@@ -290,7 +307,7 @@ asio::awaitable<ConnectResult> SignalClient::Connect(
     client->secure_transport_required_ = initial_url->secure;
     
     client->ssl_ctx_ = std::make_unique<asio::ssl::context>(asio::ssl::context::tls_client);
-    EnsureSystemCertificatesLoaded(*client->ssl_ctx_);
+    EnsureSystemCertificatesLoaded(*client->ssl_ctx_, options.tls_trust_policy);
     client->ssl_ctx_->set_verify_mode(asio::ssl::verify_peer);
     
     try {

@@ -30,6 +30,7 @@
 #include "log_redaction.h"
 #include "frame_cryptor.h"
 #include "render/owned_i420_frame.h"
+#include "media/desktop_media_providers.h"
 #include "rtc/webrtc_manager.h"
 #include "telemetry/diagnostic_pipeline.h"
 #include "telemetry/telemetry.h"
@@ -591,6 +592,7 @@ std::string MaskToken(const std::string& token) {
 }
 
 int main(int argc, char* argv[]) {
+    livekit::RegisterDesktopMediaProviders();
     std::string url;
     std::string token;
     bool enable_e2ee = false;

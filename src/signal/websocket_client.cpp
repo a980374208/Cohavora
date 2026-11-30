@@ -1,4 +1,5 @@
 #include "websocket_client.h"
+#include "kernel/kernel_runtime.h"
 #include "telemetry/log_redaction.h"
 #include "telemetry/sdp_negotiation_trace.h"
 #include "safe_spawn.h"
@@ -980,7 +981,8 @@ bool DecodeHttpChunkedBody(std::string_view wire_body,
     return false;
 }
 
-void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx) {
+void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx,
+    const std::optional<TlsTrustPolicyFn>& policy) {
     static std::mutex init_mutex;
     static const int ex_index = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
     SSL_CTX* native = ssl_ctx.native_handle();
@@ -988,6 +990,16 @@ void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx) {
 
     std::lock_guard<std::mutex> lock(init_mutex);
     if (SSL_CTX_get_ex_data(native, ex_index) != nullptr) {
+        return;
+    }
+    if (auto custom_policy = policy ? *policy : GetTlsTrustPolicy()) {
+        // Apply custom host policy once per SSL_CTX without falling back to the
+        // default OS trust store.
+        const bool ok = custom_policy(ssl_ctx);
+        if (!ok) {
+            SSL_CTX_set_cert_store(native, X509_STORE_new());
+        }
+        SSL_CTX_set_ex_data(native, ex_index, reinterpret_cast<void*>(1));
         return;
     }
 #ifdef _WIN32

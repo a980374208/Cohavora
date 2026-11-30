@@ -283,10 +283,15 @@ enum class RoomDataChannelRole {
     DataTrack,
 };
 
+class KernelRuntime;
+
 class Room : public std::enable_shared_from_this<Room> {
 private:
     // First-declared, last-destroyed: instrumentation hooks may retain timer owners.
     const std::shared_ptr<void> executor_lifetime_;
+    std::shared_ptr<KernelRuntime> media_runtime_;
+    std::mutex media_runtime_mutex_;
+    bool EnsureMediaRuntime();
     const std::shared_ptr<ExecutorCallbackGate> callback_gate_;
 public:
     static std::shared_ptr<Room> Create(asio::any_io_executor executor,

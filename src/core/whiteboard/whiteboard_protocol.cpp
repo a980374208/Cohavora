@@ -382,4 +382,13 @@ std::string contentHash(std::string_view bytes) {
     return result;
 }
 
+std::string deriveDocumentId(std::string_view meetingId, std::string_view roomSid) {
+    std::string key;
+    key.reserve(meetingId.size() + 1 + roomSid.size());
+    key.append(meetingId);
+    key.push_back('|');
+    key.append(roomSid);
+    return "board-" + assetContentId(key).substr(0, 32);
+}
+
 } // namespace livekit::whiteboard

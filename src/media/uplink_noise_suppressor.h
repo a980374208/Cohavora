@@ -49,6 +49,14 @@ struct UplinkNoiseSuppressionStatus {
     std::string last_error_code;
 };
 
+struct AudioFilterPluginDiscoveryPolicy {
+    bool allow_filesystem_scan = false;
+    bool allow_env_override = false;
+};
+
+void SetAudioFilterPluginDiscoveryPolicy(AudioFilterPluginDiscoveryPolicy policy) noexcept;
+AudioFilterPluginDiscoveryPolicy GetAudioFilterPluginDiscoveryPolicy() noexcept;
+
 std::string DiscoverDefaultAudioFilterPluginPath(const std::string& app_dir = {});
 
 UplinkNoiseSuppressionStatus ProbeAiNoiseFilterAvailability(

@@ -1,4 +1,5 @@
 #include "h265_video_decoder.h"
+#include "rtc/webrtc_manager.h"
 #include "retained_vp8_decoder.h"
 
 #ifndef NOMINMAX
@@ -27,6 +28,7 @@ extern "C" {
 #include <filesystem>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -611,7 +613,27 @@ private:
     std::string error_;
 };
 
+namespace {
+
+void EnsureH265DecoderHooksRegistered() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        DesktopCodecHooks hooks;
+        hooks.is_h265_decoder_available = []() {
+            return IsH265DecoderAvailable();
+        };
+        hooks.create_h265_video_decoder =
+            [](const webrtc::Environment& env, const webrtc::SdpVideoFormat& format) {
+                return CreateH265VideoDecoder(env, format);
+            };
+        RegisterDesktopCodecHooks(std::move(hooks));
+    });
+}
+
+}  // namespace
+
 bool IsH265DecoderAvailable() {
+    EnsureH265DecoderHooksRegistered();
     return DecoderRuntime().api != nullptr;
 }
 
@@ -621,6 +643,7 @@ const char* H265DecoderAvailabilityError() {
 
 std::unique_ptr<webrtc::VideoDecoder> CreateH265VideoDecoder(
     const webrtc::Environment& environment, const webrtc::SdpVideoFormat& format) {
+    EnsureH265DecoderHooksRegistered();
     (void)environment;
     const auto& runtime = DecoderRuntime();
     if (!runtime.api || !SupportedFormat(format)) return nullptr;

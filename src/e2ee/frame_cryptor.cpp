@@ -856,4 +856,12 @@ std::vector<std::shared_ptr<FrameCryptor>> E2eeManager::frame_cryptors() const {
     return result;
 }
 
+bool IsE2eeMediaBackendAvailable() noexcept {
+#if defined(COHAVORA_E2EE_MEDIA_GUARD)
+    return true;
+#else
+    return false;
+#endif
+}
+
 } // namespace livekit

@@ -111,22 +111,6 @@ include("${LIVEKIT_PROJECT_SOURCE_DIR}/cmake/UiTranslations.cmake")
 livekit_add_ui_translations(cohavora_ui_translations
     SOURCE_ROOT "${LIVEKIT_PROJECT_SOURCE_DIR}")
 
-# The document is value-only; Qt rendering and interaction have a separate owner.
-add_library(cohavora_whiteboard_model STATIC
-    ../core/whiteboard/whiteboard_asset.cpp
-    ../core/whiteboard/whiteboard_asset.h
-    ../core/whiteboard/whiteboard_document.cpp
-    ../core/whiteboard/whiteboard_document.h
-    ../core/whiteboard/whiteboard_protocol.cpp
-    ../core/whiteboard/whiteboard_protocol.h
-    ../core/whiteboard/whiteboard_runtime.cpp
-    ../core/whiteboard/whiteboard_runtime.h)
-target_include_directories(cohavora_whiteboard_model PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
-target_link_libraries(cohavora_whiteboard_model PRIVATE
-    OpenSSL::Crypto
-    nlohmann_json::nlohmann_json)
-set_target_properties(cohavora_whiteboard_model PROPERTIES AUTOMOC OFF FOLDER "whiteboard")
-
 add_library(cohavora_whiteboard_ui STATIC
     whiteboard/accessible_combo_box.cpp whiteboard/accessible_combo_box.h
     whiteboard/ink_color_picker.cpp whiteboard/ink_color_picker.h
@@ -146,7 +130,5 @@ target_include_directories(cohavora_whiteboard_ui PUBLIC "${LIVEKIT_PROJECT_SOUR
 target_link_libraries(cohavora_whiteboard_ui PUBLIC cohavora_whiteboard_model Qt5::Core Qt5::Gui Qt5::Widgets)
 set_target_properties(cohavora_whiteboard_ui PROPERTIES AUTOMOC ON FOLDER "whiteboard")
 if(MSVC)
-    foreach(target IN ITEMS cohavora_whiteboard_model cohavora_whiteboard_ui)
-        target_compile_options(${target} PRIVATE /utf-8)
-    endforeach()
+    target_compile_options(cohavora_whiteboard_ui PRIVATE /utf-8)
 endif()
