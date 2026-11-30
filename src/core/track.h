@@ -31,6 +31,10 @@ class OwnedI420Frame;
 class RemoteVideoFrameEndpoint;
 }
 
+namespace detail {
+std::shared_ptr<void> AcquireTrackRtcRuntime();
+}
+
 enum class TrackKind {
     Audio,
     Video,
@@ -191,6 +195,7 @@ private:
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> ExchangeRtcTrackBinding(
         webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track, bool output_muted) {
         output_muted_.store(output_muted, std::memory_order_relaxed);
+        if (track && !rtc_runtime_) rtc_runtime_ = detail::AcquireTrackRtcRuntime();
         return std::exchange(rtc_track_, std::move(track));
     }
     void set_output_muted(bool muted) {
@@ -444,9 +449,14 @@ public:
         }
     }
 
+    void RetainRtcRuntime(std::shared_ptr<void> runtime) {
+        if (runtime && !rtc_runtime_) rtc_runtime_ = std::move(runtime);
+    }
+
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track() const { return rtc_track_; }
     void set_rtc_track(webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track) {
-        rtc_track_ = rtc_track;
+        if (rtc_track && !rtc_runtime_) rtc_runtime_ = detail::AcquireTrackRtcRuntime();
+        rtc_track_ = std::move(rtc_track);
         if (rtc_track_) {
             UpdateRtcTrackEnabled();
             if (kind_ == TrackKind::Audio) {
@@ -625,6 +635,8 @@ private:
     std::atomic<bool> output_muted_{false};
     double volume_ = 1.0;
 
+    // Must outlive rtc_track_ whose WebRTC proxy destructor posts to signaling_thread_.
+    std::shared_ptr<void> rtc_runtime_;
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track_;
 
     std::mutex sink_mutex_;

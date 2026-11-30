@@ -1,10 +1,17 @@
 #pragma once
 
-#include "ui/text/text_entity.h"
+#include "base/assertion.h"
 
 #include <QtCore/QString>
 #include <QtCore/QVector>
 #include <QtCore/Qt>
+
+#include <algorithm>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "ui/text/text_entity.h"
 
 namespace OpenMeeting {
 

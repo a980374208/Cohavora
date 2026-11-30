@@ -1,4 +1,5 @@
 #include "local_video_track.h"
+#include "kernel/kernel_runtime.h"
 #include "webrtc_manager.h"
 #include "rtc_video_source.h"
 
@@ -513,16 +514,21 @@ std::shared_ptr<LocalVideoTrack> LocalVideoTrack::createLocalVideoTrack(const st
             }
         });
 
-        auto factory = WebRTCManager::Instance().factory();
-        if (factory) {
-            // MediaStreamTrack proxies are created and primarily accessed on
-            // the PeerConnection signaling thread.
-            WebRTCManager::Instance().signaling_thread()->BlockingCall([&]() {
-                auto rtc_src = RtcVideoSource::Create(source, source_type == TrackSource::ScreenShareVideo);
-                track->set_rtc_source_for_diagnostics(rtc_src);
-                auto rtc_video_track = factory->CreateVideoTrack(rtc_src, name);
-                track->set_rtc_track(rtc_video_track);
-            });
+        if (WebRTCManager::Instance().factory()) {
+            auto rtc_runtime = KernelRuntime::Acquire();
+            auto factory = WebRTCManager::Instance().factory();
+            auto* signaling = WebRTCManager::Instance().signaling_thread();
+            if (rtc_runtime && factory && signaling) {
+                track->RetainRtcRuntime(std::move(rtc_runtime));
+                // MediaStreamTrack proxies are created and primarily accessed on
+                // the PeerConnection signaling thread.
+                signaling->BlockingCall([&]() {
+                    auto rtc_src = RtcVideoSource::Create(source, source_type == TrackSource::ScreenShareVideo);
+                    track->set_rtc_source_for_diagnostics(rtc_src);
+                    auto rtc_video_track = factory->CreateVideoTrack(rtc_src, name);
+                    track->set_rtc_track(rtc_video_track);
+                });
+            }
         }
     }
     return track;

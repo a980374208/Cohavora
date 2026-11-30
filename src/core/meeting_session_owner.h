@@ -17,11 +17,12 @@ struct MeetingSessionOwner final {
     std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work =
         std::make_unique<asio::executor_work_guard<asio::io_context::executor_type>>(
             context->get_executor());
-    std::shared_ptr<MeetingSessionRuntime> runtime;
     std::shared_ptr<livekit::Room> room;
+    std::shared_ptr<MeetingSessionRuntime> runtime;
     std::shared_ptr<livekit::RoomListener> listener;
     // Qt drops its presentation references immediately. Keep native track and
-    // source references here so their final release also runs on the worker.
+    // source references here so their final release also runs on the worker
+    // before Room releases its media runtime lease.
     std::vector<std::shared_ptr<void>> retiredMedia;
     std::thread thread;
 };
