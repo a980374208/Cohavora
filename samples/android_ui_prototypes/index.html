@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cohavora · Android UI 布局对比工作台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="workbench-shell">
+    <!-- 顶部固定工作台控制条 -->
+    <header class="workbench-bar">
+      <div class="wb-brand" id="wb-brand">
+        <span class="wb-logo" id="wb-logo"></span>
+        <div class="wb-brand-text">
+          <div class="wb-title">Cohavora <span>Android 界面原型</span></div>
+        </div>
+      </div>
+
+      <div class="wb-modes" role="group" aria-label="浏览模式">
+        <button type="button" class="wb-mode-btn is-active" data-wb-action="set-mode" data-mode="compare">
+          <span class="wb-btn-ico" data-ico="compare"></span>
+          <span>方案对比</span>
+        </button>
+        <button type="button" class="wb-mode-btn" data-wb-action="set-mode" data-mode="gallery">
+          <span class="wb-btn-ico" data-ico="gallery"></span>
+          <span>八屏总览</span>
+        </button>
+        <button type="button" class="wb-mode-btn" data-wb-action="set-mode" data-mode="interactive">
+          <span class="wb-btn-ico" data-ico="touch"></span>
+          <span>单机体验</span>
+        </button>
+      </div>
+
+      <div class="wb-tools">
+        <div class="wb-seg" role="group" aria-label="屏幕方向">
+          <button type="button" class="wb-seg-btn is-active" data-wb-action="set-orientation" data-orientation="portrait" title="竖屏 390×844 (快捷键 L)">
+            <span class="wb-btn-ico" data-ico="portrait"></span>
+            <span>竖屏</span>
+          </button>
+          <button type="button" class="wb-seg-btn" data-wb-action="set-orientation" data-orientation="landscape" title="横屏 740×360 (快捷键 L)">
+            <span class="wb-btn-ico" data-ico="landscape"></span>
+            <span>横屏</span>
+          </button>
+        </div>
+
+        <div class="wb-seg" role="group" aria-label="视图缩放">
+          <button type="button" class="wb-seg-btn is-active" data-wb-action="set-zoom" data-zoom="auto">自动</button>
+          <button type="button" class="wb-seg-btn" data-wb-action="set-zoom" data-zoom="0.85">85%</button>
+          <button type="button" class="wb-seg-btn" data-wb-action="set-zoom" data-zoom="1">100%</button>
+        </div>
+
+        <button type="button" class="wb-matrix-btn" data-wb-action="open-matrix">
+          <span>方案差异</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 二级导航条：8 个核心界面 + 方案选择器 -->
+    <nav class="screen-tabs-bar" id="screen-tabs-bar">
+      <div class="screen-tabs" id="screen-tabs"></div>
+      <div class="scheme-switcher" id="scheme-switcher"></div>
+    </nav>
+
+    <!-- 主舞台 -->
+    <main class="stage" id="stage"></main>
+  </div>
+
+  <!-- 方案选型对照矩阵弹窗 -->
+  <div class="modal-backdrop" id="matrix-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="matrix-title">
+      <div class="modal-header">
+        <div>
+          <h2 id="matrix-title">八个界面的布局差异</h2>
+        </div>
+        <button type="button" class="modal-close" data-wb-action="close-matrix" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body" id="matrix-body"></div>
+      <div class="modal-footer">
+        <span class="modal-tip">提示：快捷键 <code>1-8</code> 切换 8 个界面，<code>L</code> 切换横竖屏，<code>Esc</code> 关闭弹窗</span>
+        <button type="button" class="modal-primary-btn" data-wb-action="close-matrix">继续对比</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="icons.js"></script>
+  <script src="data.js"></script>
+  <script src="screens.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
