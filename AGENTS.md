@@ -34,6 +34,9 @@
 4. 只构建受影响目标；依赖或 CMake 输入变化时才重新 configure。失败、新差异或未解释风险才扩大范围。
 5. 核对最终 diff/status，报告实际构建结果及限制。构建成功不代表真实服务、设备、网络或稳定性已验证。
 
+- **默认满核编译**：除非当前任务明确要求限核，任何构建或依赖准备均须默认最大限度利用宿主机的全部逻辑 CPU 核心（`cmake --build` 必传满核 `--parallel`、MSVC 保留 `/MP`、跨项目传 `CMAKE_BUILD_PARALLEL_LEVEL`、`build_webrtc.py` 显式传满核 `--jobs`），仅在遭遇实际 OOM 时才降并发。
+- **常驻堆与长稳防泄露**：涉及 Windows 窗口/UIA 清理、Qt 绘制/字体/SVG、日志镜像或遥测缓存、媒体缓冲或 `QSettings` 落盘时，须启用项目技能 [cohavora-build-and-heap-guards](.agents/skills/cohavora-build-and-heap-guards/SKILL.md) 并按其规则审查。
+
 Windows 的 Visual Studio/MSBuild 构建首次执行时直接申请获准环境，保持原命令不变，并说明 MSBuild 需要只读访问用户目录中的 Visual Studio/Windows SDK 定位信息；不要把沙箱访问或 SDK 定位失败当作源码编译失败。
 
 使用 `CMakePresets.json` 中与当前工具链匹配的产品预设。多配置 generator 构建须明确指定 `--config`；性能与指标分析使用 `RelWithDebInfo`，Debug 仅作调试参考。不混用不同 CRT、Qt 或 WebRTC ABI。
