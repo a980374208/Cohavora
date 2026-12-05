@@ -5,7 +5,7 @@
 Cohavora 将核心音视频会话、信令重连、数据流／RPC、协作白板模型与业务状态编排沉淀为无 UI 依赖的跨平台纯 C++ 内核（`cohavora_kernel` + `cohavora_business_core`），向上提供 Qt 桌面客户端，并通过双 C11 ABI（`cohavora_kernel_c` + `cohavora_business_c`）和 JNI（`cohavora_kernel_jni`）接入移动端与原生宿主：
 
 - **Windows x64**：完整桌面客户端（C++20 + Qt 5.15.18，DirectX 11／OpenGL 渲染后端）。
-- **Ubuntu 24.04 x64**：免子模块的基础会议版（`ubuntu-meeting`），以及共用完整桌面 UI 的开发构建（`ubuntu-product`）。
+- **Ubuntu 24.04 x64**：免子模块的基础会议版（`ubuntu-meeting`），以及共用完整桌面 UI 的开发构建（`ubuntu-x64`，兼容别名 `ubuntu-product`）。
 - **Android arm64-v8a（API 24+）**：位于 [android/](android/) 的 Kotlin + Jetpack Compose 多模块客户端（启用 16 KB 页对齐，通过 JNI 直接驱动共享 C++ 内核），另提供最小会话宿主样例（[samples/android_kernel_host/](samples/android_kernel_host/)）与离线布局对比原型（[samples/android_ui_prototypes/](samples/android_ui_prototypes/)）。
 - **macOS arm64 / iOS arm64（macOS 13+ / iOS 13+）**：纯 C++ 内核与双 C11 ABI 预设（`kernel-macos-arm64-relwithdebinfo`、`kernel-ios-arm64`、`kernel-ios-arm64-simulator`）及 iOS Objective-C++ 宿主骨架（[samples/ios_kernel_host/](samples/ios_kernel_host/)），供原生 Swift／AppKit／UIKit／Metal 客户端接入（Apple 平台不构建 Qt 桌面端）。
 
@@ -134,7 +134,7 @@ Windows 可选择 [AI 分步引导](#方式一ai-辅助构建) 或 [手动编译
 | --- | --- |
 | 系统 | Windows x64 |
 | Visual Studio | 2026，安装“使用 C++ 的桌面开发”工作负载及 Windows SDK |
-| CMake | 最低 3.25；推荐 4.3 或更新版本，以原生支持 `Visual Studio 18 2026` 生成器 |
+| CMake | 预设要求最低 3.28（`CMakePresets.json` schema v8；源码 `CMakeLists.txt` 最低 3.25）；推荐 4.3 或更新版本，以原生支持 `Visual Studio 18 2026` 生成器 |
 | Python | 3.8 或更新版本，确保 `python` 命令可用 |
 | Git | 用于获取源码和桌面 UI 子模块 |
 | vcpkg | 已完成 bootstrap，用于安装通用 C++ 依赖 |
@@ -172,24 +172,23 @@ CMake 会通过该路径加载 vcpkg，在加载 toolchain 前将 `VCPKG_MANIFES
 
 ```powershell
 python build/prepare/prepare.py
-cmake --preset windows-vs2026-release
-cmake --build --preset release --parallel $env:NUMBER_OF_PROCESSORS
+cmake --workflow --preset windows-x64-release
 ```
 
-第一条命令从 [webrtc_hardEncoder](https://github.com/a980374208/webrtc_hardEncoder) 与项目依赖 Release 下载并校验固定版本的 Windows WebRTC m144 v5 双配置包（约 **288 MB**）和 Qt 5.15.18／Libraries 归档（约 **1.22 GB**），将它们部署到 `deps/`；后续运行会检查并复用有效缓存。首次 CMake 配置还会通过 vcpkg 安装依赖。
+第一条命令从 [webrtc_hardEncoder](https://github.com/a980374208/webrtc_hardEncoder) 与项目依赖 Release 下载并校验固定版本的 Windows WebRTC m144 v5 双配置包（约 **288 MB**）和 Qt 5.15.18／Libraries 归档（约 **1.22 GB**），将它们部署到 `deps/`；后续运行会检查并复用有效缓存。`cmake --workflow --preset windows-x64-release` 会自动完成首次 CMake 配置（含 vcpkg 依赖安装）与编译；目录初始化后，日常增量编译可直接执行 `cmake --build --preset windows-x64-release`。
 
-这里使用 `release` 构建预设，只构建桌面应用目标 `cohavora_app` 及其依赖，不构建示例。命令默认按宿主机全部逻辑 CPU 核心并行构建，且 MSVC 默认开启 `/MP` 文件级并行；若机器可用内存较小，可将 `--parallel` 调低（例如 `--parallel 2`）以避免峰值内存不足。
+`windows-x64-release` 只构建桌面应用目标 `cohavora_app` 及其依赖，不构建示例（旧预设 `windows-vs2026-release`／`release` 作为兼容别名继续保留）。所有构建预设均继承 `build-base`（`"jobs": 0`），自动按宿主机全部逻辑 CPU 核心并行构建且 MSVC 默认开启 `/MP` 文件级并行，无需手动追加 `--parallel`；若机器可用内存较小，可在 `cmake --build` 命令行显式追加 `--parallel 2` 限制并发度。
 
 #### 4. 启动应用
 
 ```powershell
-.\out\build\windows-vs2026-release\src\app\Release\Cohavora.exe
+.\out\build\windows-x64-release\src\app\Release\Cohavora.exe
 ```
 
 在本地开发环境中需要连接明文 HTTP 业务服务或启用调试存储隔离时，携带 `--debug` 启动：
 
 ```powershell
-.\out\build\windows-vs2026-release\src\app\Release\Cohavora.exe --debug
+.\out\build\windows-x64-release\src\app\Release\Cohavora.exe --debug
 ```
 
 ## 加入第一场会议
@@ -225,19 +224,28 @@ Windows／Linux 配置辅助脚本位于 [build/configure.py](build/configure.py
 
 ### Windows 桌面开发与调试预设
 
+主预设采用「平台-架构」对称命名，**`configure`／`build`／`workflow`／`test` 共享同一预设名**。所有构建预设均继承 `build-base`（`"jobs": 0`）默认满核并行，所有 `app-base` 派生预设默认将安装目录规范为 `out/install/<预设名>`：
+
 ```powershell
-cmake --preset windows-vs2026-dev
-cmake --build --preset dev-debug --parallel $env:NUMBER_OF_PROCESSORS
-.\out\build\windows-vs2026-dev\src\app\Debug\Cohavora.exe
+# 首次或一键自动初始化并满核构建 RelWithDebInfo（默认推荐开发与性能配置）
+cmake --workflow --preset windows-x64
+.\out\build\windows-x64\src\app\RelWithDebInfo\Cohavora.exe
+
+# 复用同一多配置构建树直接切换 Debug 调试（无需重新 configure）
+cmake --build --preset windows-x64-debug
+.\out\build\windows-x64\src\app\Debug\Cohavora.exe
+
+# 运行测试（默认按宿主机逻辑核心并行，自动遵守 RUN_SERIAL / RESOURCE_LOCK）
+ctest --preset windows-x64
 ```
 
-`dev-debug` 只构建桌面应用 `cohavora_app` 及其依赖。项目的 Debug 配置保留应用内嵌调试符号，但 Qt 和默认选择的 WebRTC 依赖仍使用 Release ABI，运行库统一为静态 `/MT`；不要混入 `/MD` 或不同 ABI 的库。性能与指标分析请使用 `RelWithDebInfo` 配置。
+`windows-x64` 与 `windows-x64-debug` 默认只构建桌面应用 `cohavora_app` 及其依赖。项目的 Debug 配置保留应用内嵌调试符号，但 Qt 和默认选择的 WebRTC 依赖仍使用 Release ABI，运行库统一为静态 `/MT`；不要混入 `/MD` 或不同 ABI 的库。性能与指标分析请使用 `RelWithDebInfo` 配置。本机私有 SDK 或自定义路径覆写建议放在未跟踪的 `CMakeUserPresets.json` 中，通过 `inherits` 继承公共预设。
 
-| 需求 | 配置预设 | 构建入口与说明 |
+| 需求 | 配置预设 | 构建 / 工作流 / 测试入口与说明 |
 | --- | --- | --- |
-| VS 2026 开发桌面与示例 | `windows-vs2026-dev` | `dev-debug` 构建应用；`all-debug` 构建全部目标（含命令行示例与本地回环自动化服务 `COHAVORA_ENABLE_AUTOMATION_WS=ON`） |
-| VS 2026 Release 应用 | `windows-vs2026-release` | `release` 构建应用（强制校验 UI 翻译资源，关闭自动化服务） |
-| Ninja / CLion 单配置开发 | `windows-clion-debug` / `windows-clion-relwithdebinfo` / `windows-clion-release` | 同名构建预设，导出 `compile_commands.json`（需在已初始化 x64 MSVC 环境的终端或 IDE 工具链中执行） |
+| Windows x64 开发与调试（VS 2026 多配置） | `windows-x64`（兼容别名 `windows-vs2026-dev`） | `windows-x64`（默认 `RelWithDebInfo`，兼容别名 `windows-relwithdebinfo`）与 `windows-x64-debug`（`Debug`）共享构建目录 `out/build/windows-x64`，支持同名 `--workflow`、`--build` 与 `ctest --preset`；开启示例构建与本地回环自动化服务 `COHAVORA_ENABLE_AUTOMATION_WS=ON`（旧别名 `dev-debug`、`all-debug` 继续保留） |
+| Windows x64 Release 应用 | `windows-x64-release`（兼容别名 `windows-vs2026-release`） | 同名 `--workflow`／`--build` 预设构建 `cohavora_app`（强制校验 UI 翻译资源，关闭自动化服务；旧构建别名 `release` 继续保留） |
+| CLion / Ninja 多配置开发 | `windows-clion` / `windows-clion-release` | 采用 `Ninja Multi-Config` 并导出 `compile_commands.json`；`windows-clion`（默认 `RelWithDebInfo`，兼容别名 `windows-clion-relwithdebinfo`）与 `windows-clion-debug`（`Debug`）共享 `out/build/windows-clion`，提供同名 `--workflow`、`--build` 与 `ctest --preset`（需在已初始化 x64 MSVC 环境的终端或 IDE 工具链中执行） |
 
 ### Ubuntu 从源码构建基础会议版
 
@@ -280,7 +288,7 @@ export VCPKG_ROOT="$(realpath ../vcpkg)"
 python3 build/prepare/prepare.py
 cmake --preset ubuntu-ninja-relwithdebinfo \
   -DCOHAVORA_WEBRTC_PACKAGE_PROFILE="$PWD/deps/webrtc/metadata/package.json"
-cmake --build --preset ubuntu-meeting --parallel "$(nproc)"
+cmake --build --preset ubuntu-meeting
 ./out/build/ubuntu/src/app/Cohavora
 ```
 
@@ -290,7 +298,7 @@ CMake 通过 `VCPKG_ROOT` 加载 vcpkg，以 `x64-linux` 安装通用依赖，�
 
 ### Ubuntu 完整 UI 开发构建
 
-`ubuntu-product` 是 Linux 共用完整桌面 UI 的开发预设（`RelWithDebInfo`，输出到 `out/build/ubuntu-product`；另有关闭自动化服务的 Release 预设 `ubuntu-clion-release`）。上面的 `ubuntu-meeting` 基础会议版仍保留；本预设不代表完整 Linux 产品已通过全部发行验收。
+`ubuntu-x64` 是 Linux 共用完整桌面 UI 的对称主预设（`RelWithDebInfo`，输出到 `out/build/ubuntu-x64`，支持同名 `--workflow`、`--build` 与 `ctest --preset`；另有关闭自动化服务的 `ubuntu-x64-release`／`ubuntu-clion-release`，以及输出到 `out/build/ubuntu-product`、供现有打包脚本复用的兼容预设 `ubuntu-product`）。上面的 `ubuntu-meeting` 基础会议版仍保留；本预设不代表完整 Linux 产品已通过全部发行验收。
 
 先完成上一节的工具、vcpkg 和基础开发包准备，再补齐完整 UI 所需的子模块及 Linux 系统开发包：
 
@@ -311,11 +319,11 @@ sudo apt-get install --no-install-recommends \
 ```bash
 python3 build/prepare/prepare.py
 export QT_ROOT="/absolute/path/to/qt-5.15.18-with-wayland"
-cmake --preset ubuntu-product \
+cmake --preset ubuntu-x64 \
   -DQT_ROOT="$QT_ROOT" \
   -DCOHAVORA_WEBRTC_PACKAGE_PROFILE="$PWD/deps/webrtc/metadata/package.json"
-cmake --build --preset ubuntu-product --parallel "$(nproc)"
-./out/build/ubuntu-product/src/app/Cohavora
+cmake --build --preset ubuntu-x64
+./out/build/ubuntu-x64/src/app/Cohavora
 ```
 
 在原生 Wayland 会话下程序会自动优先选用 `wayland` QPA（也可显式指定 `QT_QPA_PLATFORM=wayland`），X11 会话使用 `QT_QPA_PLATFORM=xcb`，两种运行环境分别验收。若已有构建目录后改用另一套 Qt SDK，重新配置时追加 `-U 'Qt5*_DIR' -DQT_ROOT="$QT_ROOT"` 清除旧缓存后再重建。完整 UI 同时链接 Qt 与 WebRTC 各自的 JPEG 实现，构建会通过 [build/isolate_linux_jpeg.py](build/isolate_linux_jpeg.py)（使用 Python 3、`nm` 和 `objcopy`）在构建目录隔离 Chromium JPEG 遗漏的两个内部数据表并核对指纹，不修改 `deps/` 原件。
@@ -340,7 +348,7 @@ Android 客户端（`arm64-v8a`，`minSdk 24`，`compileSdk / targetSdk 35`）�
    ```powershell
    cmake --preset kernel-android-arm64 `
      -DCOHAVORA_HOST_PROTOC="E:/path/to/host/protoc.exe"
-   cmake --build --preset kernel-android-arm64 --parallel $env:NUMBER_OF_PROCESSORS
+   cmake --build --preset kernel-android-arm64
    ```
    预设默认开启 `COHAVORA_BUILD_KERNEL_ONLY=ON`、`COHAVORA_BUILD_JNI=ON`、`COHAVORA_ANDROID_NATIVE_H264=ON` 及 16 KB 页对齐链接参数，输出 `out/build/kernel-android-arm64/libcohavora_kernel_jni.so`。
 3. **构建 Android 应用**：
@@ -353,7 +361,7 @@ Android 客户端（`arm64-v8a`，`minSdk 24`，`compileSdk / targetSdk 35`）�
 
 启用 `COHAVORA_BUILD_KERNEL_ONLY=ON` 时，工程不依赖 Qt、`tdesktop` 或桌面媒体采集层，仅构建跨平台纯 C++ 核心（`cohavora_kernel_rtc`）及双 C11 ABI 静态库（`cohavora_business_c`、`cohavora_kernel_c`）：
 
-| 目标平台 | 配置与构建预设 | 默认构建目标 |
+| 目标平台 | 配置 / 构建 / 工作流预设 | 默认构建目标 |
 | --- | --- | --- |
 | Windows x64 | `kernel-win64-relwithdebinfo` | `cohavora_kernel_rtc`、`cohavora_business_c`、`cohavora_kernel_c` |
 | Linux x64 | `kernel-linux-x64-relwithdebinfo` | `cohavora_kernel_rtc`、`cohavora_business_c`、`cohavora_kernel_c` |
@@ -365,7 +373,7 @@ Android 客户端（`arm64-v8a`，`minSdk 24`，`compileSdk / targetSdk 35`）�
 
 ### 运行命令行示例
 
-Windows `windows-vs2026-dev` 预设默认开启 `COHAVORA_BUILD_SAMPLES=ON`，提供三个命令行示例目标（Ubuntu 显式设置 `-DCOHAVORA_BUILD_SAMPLES=ON` 时提供前两个）：
+Windows `windows-x64`（兼容别名 `windows-vs2026-dev`）预设默认开启 `COHAVORA_BUILD_SAMPLES=ON`，提供三个命令行示例目标（Ubuntu 显式设置 `-DCOHAVORA_BUILD_SAMPLES=ON` 时提供前两个）：
 
 | 目标 | 用途 |
 | --- | --- |
@@ -373,11 +381,11 @@ Windows `windows-vs2026-dev` 预设默认开启 `COHAVORA_BUILD_SAMPLES=ON`，�
 | `simple_rpc` | 演示参与者之间的 RPC 调用 |
 | `cohavora_media_broadcaster` | 仅 Windows：通过 WASAPI／DirectShow 采集并发布麦克风、系统声音或摄像头媒体 |
 
-例如构建并查看 `simple_room` 的用法：
+例如在完成 `windows-x64` 配置后构建并查看 `simple_room` 的用法：
 
 ```powershell
-cmake --build out/build/windows-vs2026-dev --config Debug --target simple_room --parallel $env:NUMBER_OF_PROCESSORS
-.\out\build\windows-vs2026-dev\samples\Debug\simple_room.exe --help
+cmake --build --preset windows-x64 --target simple_room
+.\out\build\windows-x64\samples\RelWithDebInfo\simple_room.exe --help
 ```
 
 示例支持 `--url`、`--token` 参数及 `LIVEKIT_URL`、`LIVEKIT_TOKEN` 环境变量；未提供连接参数时仅显示帮助。访问令牌属于敏感凭据，请勿写入源码或提交到仓库。`simple_room` 默认要求安全信令传输（`wss`），仅对明确使用 `ws` 的私有开发服务可在当次运行环境中设置 `COHAVORA_SAMPLE_ALLOW_INSECURE_TRANSPORT=1`（不影响桌面产品的传输策略）。
@@ -423,15 +431,15 @@ flowchart LR
 
 ## 打包应用
 
-Windows 打包前先完成[快速开始](#快速开始)中的 Release 构建。打包命令只封装已有产物，**不会重新编译应用**；源码变更后应先重新执行 `cmake --build --preset release --parallel $env:NUMBER_OF_PROCESSORS`。Ubuntu、Android 打包与三端签名升级清单入口见本节末尾。
+Windows 打包前先完成[快速开始](#快速开始)中的 Release 构建。打包命令只封装已有产物，**不会重新编译应用**；源码变更后应先重新执行 `cmake --build --preset windows-x64-release`（或 `cmake --workflow --preset windows-x64-release`；旧别名 `release` 仍兼容）。Ubuntu、Android 打包与三端签名升级清单入口见本节末尾。
 
 ### ZIP 便携包
 
 ```powershell
-cpack --config out/build/windows-vs2026-release/CPackConfig.cmake -C Release -G ZIP
+cpack --config out/build/windows-x64-release/CPackConfig.cmake -C Release -G ZIP
 ```
 
-输出位于 `out/build/windows-vs2026-release/packages/`，文件名为 `Cohavora-<版本>-Windows-x64.zip`。包内运行文件的相对布局如下，解压和分发时须完整保留：
+输出位于 `out/build/windows-x64-release/packages/`，文件名为 `Cohavora-<版本>-Windows-x64.zip`。包内运行文件的相对布局如下，解压和分发时须完整保留：
 
 ```text
 Cohavora.exe
@@ -449,7 +457,7 @@ renderers/
 在仓库根目录执行，按本机安装位置填写 ISCC 和 Windows SDK SignTool 路径；打包入口必须显式传入 `AppBuildDir` 和 `OutputDir`。下面使用标准 Release 预设的运行目录，输出目录须为新目录或空目录，避免复用其他证书的卸载程序签名缓存：
 
 ```powershell
-$AppBuildDir = (Resolve-Path 'out/build/windows-vs2026-release/src/app/Release').Path
+$AppBuildDir = (Resolve-Path 'out/build/windows-x64-release/src/app/Release').Path
 & .\packaging\windows\build-installer.ps1 `
     -Iscc 'C:\Program Files (x86)\Inno Setup 7\ISCC.exe' `
     -SignTool 'C:\Program Files (x86)\Windows Kits\10\bin\<SDK版本>\x64\signtool.exe' `
@@ -480,7 +488,7 @@ $CertificateThumbprint = '<代码签名证书的40位十六进制指纹>'
 $TimestampUrl = '<RFC3161时间戳服务地址>'
 $SignCommand = '$q{0}$q sign /sha1 {1} /s My /fd SHA256 /tr $q{2}$q /td SHA256 $f' -f `
     $SignTool, $CertificateThumbprint, $TimestampUrl
-$AppBuildDir = (Resolve-Path 'out/build/windows-vs2026-release/src/app/Release').Path
+$AppBuildDir = (Resolve-Path 'out/build/windows-x64-release/src/app/Release').Path
 & $iscc "/Scohavora=$SignCommand" "/DAppBuildDir=$AppBuildDir" packaging/windows/CohavoraInstaller.iss
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 ```
@@ -511,10 +519,10 @@ if ($LASTEXITCODE -ne 0) { throw '安装包 Authenticode 验证失败或存在�
 | `PackageCompression` | `lzma2/max`，兼顾体积与编译资源占用；本地快速验证可用 `lzma2/fast` |
 | `IncludeHevc` | 默认省略。使用打包脚本的 `-IncludeHevc` 校验并打入 HEVC 运行库与许可证 |
 
-例如对已经构建好的 Release 产物使用一个新的暂存目录打包：
+例如对已经构建好的 Release 产物使用一个新的暂存目录打包（省略 `--prefix` 时会安装到预设默认的 `out/install/windows-x64-release`）：
 
 ```powershell
-cmake --install out/build/windows-vs2026-release --config Release --prefix C:/packages/Cohavora-stage
+cmake --install out/build/windows-x64-release --config Release --prefix C:/packages/Cohavora-stage
 if ($LASTEXITCODE -ne 0) { throw '生成打包暂存目录失败' }
 & $iscc "/Scohavora=$SignCommand" "/DAppBuildDir=C:\packages\Cohavora-stage" "/DOutputDir=C:\packages\output" packaging/windows/CohavoraInstaller.iss
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
@@ -528,7 +536,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 
 ### Ubuntu、Android 安装包与升级清单
 
-- **Ubuntu 安装包（DEB / tar.gz / 调试符号包）**：在完成 `ubuntu-product` 构建后，使用 [packaging/linux/package.py](packaging/linux/package.py) 校验源码与许可证材料并调用 CPack 生成包文件，详见 [Ubuntu 打包说明](packaging/linux/README.md)。
+- **Ubuntu 安装包（DEB / tar.gz / 调试符号包）**：在完成 `ubuntu-x64`（传 `--build-dir out/build/ubuntu-x64`）或兼容预设 `ubuntu-product` 构建后，使用 [packaging/linux/package.py](packaging/linux/package.py) 校验源码与许可证材料并调用 CPack 生成包文件，详见 [Ubuntu 打包说明](packaging/linux/README.md)。
 - **Android 安装包（APK / AAB）**：在 `android/` 工程中使用 `:app:assembleDebug`（开发调试）、`:app:assembleLocalRelease`（本地混淆与缩减验证）、`:app:assembleRelease`／`:app:bundleRelease`（正式生产签名）或 `:app:assembleDirectRelease`（启用直分发更新通道的生产签名 APK），签名校验参数见 [Android 安装包说明](packaging/README.android-release.md)。
 - **多端签名更新清单与符号归档**：Windows（`update_manifest.py`）、Linux（`linux_update_manifest.py`）和 Android（`android_update_manifest.py`）分别使用独立的 Ed25519 签名清单与公钥信任配置，详细协议与离线签名步骤见 [升级发行工具说明](packaging/updates/README.md)；桌面构建产物的调试符号归档工具见 [符号归档说明](packaging/README.symbols.md)。
 

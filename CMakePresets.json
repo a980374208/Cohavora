@@ -1,8 +1,9 @@
 {
-  "version": 3,
+  "$schema": "https://cmake.org/cmake/help/latest/_downloads/3e2d73bff478d88a7de0de736ba5e361/schema.json",
+  "version": 8,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 25,
+    "minor": 28,
     "patch": 0
   },
   "configurePresets": [
@@ -10,6 +11,7 @@
       "name": "app-base",
       "hidden": true,
       "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "installDir": "${sourceDir}/out/install/${presetName}",
       "cacheVariables": {
         "COHAVORA_BUILD_MEETING_APP": "ON",
         "COHAVORA_BUILD_SAMPLES": "OFF"
@@ -29,67 +31,79 @@
       }
     },
     {
-      "name": "windows-vs2026-base",
+      "name": "windows-x64-base",
       "hidden": true,
       "inherits": "windows-base",
       "generator": "Visual Studio 18 2026",
       "architecture": "x64"
     },
     {
-      "name": "windows-vs2026-dev",
-      "displayName": "Windows VS 2026 - Development",
-      "inherits": "windows-vs2026-base",
+      "name": "windows-vs2026-base",
+      "hidden": true,
+      "inherits": "windows-x64-base"
+    },
+    {
+      "name": "windows-x64",
+      "displayName": "Windows x64 - Development",
+      "description": "Default Windows x64 multi-config preset (RelWithDebInfo by default).",
+      "inherits": "windows-x64-base",
       "cacheVariables": {
         "COHAVORA_BUILD_SAMPLES": "ON",
         "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
-      "name": "windows-vs2026-release",
-      "displayName": "Windows VS 2026 - Release",
-      "inherits": "windows-vs2026-base",
+      "name": "windows-x64-release",
+      "displayName": "Windows x64 - Release",
+      "description": "Windows x64 release preset with required UI translations and automation WS disabled.",
+      "inherits": "windows-x64-base",
       "cacheVariables": {
         "COHAVORA_REQUIRE_UI_TRANSLATIONS": "ON",
         "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
     },
     {
+      "name": "windows-vs2026-dev",
+      "displayName": "Windows VS 2026 - Development",
+      "description": "Compatibility alias for windows-x64.",
+      "inherits": "windows-x64"
+    },
+    {
+      "name": "windows-vs2026-release",
+      "displayName": "Windows VS 2026 - Release",
+      "description": "Compatibility alias for windows-x64-release.",
+      "inherits": "windows-x64-release"
+    },
+    {
       "name": "windows-clion-ninja-base",
       "hidden": true,
       "inherits": "windows-base",
-      "generator": "Ninja",
+      "generator": "Ninja Multi-Config",
       "architecture": {
         "value": "x64",
         "strategy": "external"
       },
       "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "Debug;RelWithDebInfo;Release",
+        "CMAKE_DEFAULT_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
     },
     {
-      "name": "windows-clion-debug",
-      "displayName": "Windows CLion - Debug",
+      "name": "windows-clion",
+      "displayName": "Windows CLion - Ninja Multi-Config (Dev)",
+      "description": "Shared Ninja Multi-Config build tree for Debug and RelWithDebInfo.",
       "inherits": "windows-clion-ninja-base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
-      }
-    },
-    {
-      "name": "windows-clion-relwithdebinfo",
-      "displayName": "Windows CLion - RelWithDebInfo",
-      "inherits": "windows-clion-ninja-base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
       "name": "windows-clion-release",
-      "displayName": "Windows CLion - Release",
+      "displayName": "Windows CLion - Release (Ninja Multi-Config)",
       "inherits": "windows-clion-ninja-base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_DEFAULT_BUILD_TYPE": "Release",
         "COHAVORA_REQUIRE_UI_TRANSLATIONS": "ON",
         "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
@@ -113,24 +127,37 @@
       }
     },
     {
-      "name": "ubuntu-product",
-      "displayName": "Ubuntu x64 - Full Product UI",
+      "name": "ubuntu-x64",
+      "displayName": "Ubuntu x64 - Full Product UI (RelWithDebInfo)",
       "inherits": "ubuntu-ninja-relwithdebinfo",
-      "binaryDir": "${sourceDir}/out/build/ubuntu-product",
+      "binaryDir": "${sourceDir}/out/build/ubuntu-x64",
       "cacheVariables": {
         "COHAVORA_LINUX_PRODUCT_UI": "ON",
         "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
-      "name": "ubuntu-clion-release",
-      "displayName": "Ubuntu CLion - Release",
-      "inherits": "ubuntu-product",
-      "binaryDir": "${sourceDir}/out/build/ubuntu-clion-release",
+      "name": "ubuntu-x64-release",
+      "displayName": "Ubuntu x64 - Full Product UI (Release)",
+      "inherits": "ubuntu-x64",
+      "binaryDir": "${sourceDir}/out/build/ubuntu-x64-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
+    },
+    {
+      "name": "ubuntu-product",
+      "displayName": "Ubuntu x64 - Full Product UI",
+      "description": "Compatibility alias for ubuntu-x64 using out/build/ubuntu-product.",
+      "inherits": "ubuntu-x64",
+      "binaryDir": "${sourceDir}/out/build/ubuntu-product"
+    },
+    {
+      "name": "ubuntu-clion-release",
+      "displayName": "Ubuntu CLion - Release",
+      "inherits": "ubuntu-x64-release",
+      "binaryDir": "${sourceDir}/out/build/ubuntu-clion-release"
     },
     {
       "name": "kernel-win64-relwithdebinfo",
@@ -264,8 +291,14 @@
   ],
   "buildPresets": [
     {
+      "name": "build-base",
+      "hidden": true,
+      "jobs": 0
+    },
+    {
       "name": "windows-app-build-base",
       "hidden": true,
+      "inherits": "build-base",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -278,6 +311,7 @@
     {
       "name": "ubuntu-app-build-base",
       "hidden": true,
+      "inherits": "build-base",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -288,13 +322,41 @@
       ]
     },
     {
+      "name": "windows-x64",
+      "displayName": "Windows x64 - RelWithDebInfo",
+      "inherits": "windows-app-build-base",
+      "configurePreset": "windows-x64",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "windows-x64-debug",
+      "displayName": "Windows x64 - Debug",
+      "inherits": "windows-app-build-base",
+      "configurePreset": "windows-x64",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-x64-release",
+      "displayName": "Windows x64 - Release",
+      "inherits": "windows-app-build-base",
+      "configurePreset": "windows-x64-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-relwithdebinfo",
+      "description": "Compatibility alias for windows-x64.",
+      "inherits": "windows-x64"
+    },
+    {
       "name": "dev-debug",
+      "description": "Compatibility alias using windows-vs2026-dev.",
       "inherits": "windows-app-build-base",
       "configurePreset": "windows-vs2026-dev",
       "configuration": "Debug"
     },
     {
       "name": "all-debug",
+      "description": "Compatibility alias building ALL_BUILD using windows-vs2026-dev.",
       "inherits": "windows-app-build-base",
       "configurePreset": "windows-vs2026-dev",
       "configuration": "Debug",
@@ -304,24 +366,48 @@
     },
     {
       "name": "release",
+      "description": "Compatibility alias using windows-vs2026-release.",
       "inherits": "windows-app-build-base",
       "configurePreset": "windows-vs2026-release",
       "configuration": "Release"
     },
     {
-      "name": "windows-clion-debug",
+      "name": "windows-clion",
+      "displayName": "Windows CLion - RelWithDebInfo",
       "inherits": "windows-app-build-base",
-      "configurePreset": "windows-clion-debug"
+      "configurePreset": "windows-clion",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "windows-clion-debug",
+      "displayName": "Windows CLion - Debug",
+      "inherits": "windows-app-build-base",
+      "configurePreset": "windows-clion",
+      "configuration": "Debug"
     },
     {
       "name": "windows-clion-relwithdebinfo",
-      "inherits": "windows-app-build-base",
-      "configurePreset": "windows-clion-relwithdebinfo"
+      "description": "Compatibility alias for windows-clion.",
+      "inherits": "windows-clion"
     },
     {
       "name": "windows-clion-release",
+      "displayName": "Windows CLion - Release",
       "inherits": "windows-app-build-base",
-      "configurePreset": "windows-clion-release"
+      "configurePreset": "windows-clion-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "ubuntu-x64",
+      "displayName": "Ubuntu x64 - Full Product UI (RelWithDebInfo)",
+      "inherits": "ubuntu-app-build-base",
+      "configurePreset": "ubuntu-x64"
+    },
+    {
+      "name": "ubuntu-x64-release",
+      "displayName": "Ubuntu x64 - Full Product UI (Release)",
+      "inherits": "ubuntu-app-build-base",
+      "configurePreset": "ubuntu-x64-release"
     },
     {
       "name": "ubuntu-meeting",
@@ -345,6 +431,12 @@
     },
     {
       "name": "kernel-win64-relwithdebinfo",
+      "inherits": "build-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
       "configurePreset": "kernel-win64-relwithdebinfo",
       "configuration": "RelWithDebInfo",
       "targets": [
@@ -355,6 +447,12 @@
     },
     {
       "name": "kernel-linux-x64-relwithdebinfo",
+      "inherits": "build-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
       "configurePreset": "kernel-linux-x64-relwithdebinfo",
       "targets": [
         "cohavora_kernel_rtc",
@@ -364,6 +462,7 @@
     },
     {
       "name": "kernel-android-arm64",
+      "inherits": "build-base",
       "configurePreset": "kernel-android-arm64",
       "targets": [
         "cohavora_kernel_rtc",
@@ -374,6 +473,7 @@
     },
     {
       "name": "kernel-macos-arm64-relwithdebinfo",
+      "inherits": "build-base",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -388,6 +488,7 @@
     },
     {
       "name": "kernel-ios-arm64",
+      "inherits": "build-base",
       "configurePreset": "kernel-ios-arm64",
       "condition": {
         "type": "equals",
@@ -403,6 +504,7 @@
     },
     {
       "name": "kernel-ios-arm64-simulator",
+      "inherits": "build-base",
       "configurePreset": "kernel-ios-arm64-simulator",
       "condition": {
         "type": "equals",
@@ -414,6 +516,316 @@
         "cohavora_business_c",
         "cohavora_kernel_c",
         "cohavora_ios_host"
+      ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "test-base",
+      "hidden": true,
+      "environment": {
+        "CTEST_PARALLEL_LEVEL": "$penv{NUMBER_OF_PROCESSORS}"
+      },
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "stopOnFailure": true,
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "windows-test-base",
+      "hidden": true,
+      "inherits": "test-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "ubuntu-test-base",
+      "hidden": true,
+      "inherits": "test-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "windows-x64",
+      "displayName": "Windows x64 - Test RelWithDebInfo",
+      "inherits": "windows-test-base",
+      "configurePreset": "windows-x64",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "windows-x64-debug",
+      "displayName": "Windows x64 - Test Debug",
+      "inherits": "windows-test-base",
+      "configurePreset": "windows-x64",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-clion",
+      "displayName": "Windows CLion - Test RelWithDebInfo",
+      "inherits": "windows-test-base",
+      "configurePreset": "windows-clion",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "windows-clion-debug",
+      "displayName": "Windows CLion - Test Debug",
+      "inherits": "windows-test-base",
+      "configurePreset": "windows-clion",
+      "configuration": "Debug"
+    },
+    {
+      "name": "ubuntu-x64",
+      "displayName": "Ubuntu x64 - Test RelWithDebInfo",
+      "inherits": "ubuntu-test-base",
+      "configurePreset": "ubuntu-x64"
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "windows-x64",
+      "displayName": "Windows x64 - Configure & Build RelWithDebInfo",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-x64"
+        },
+        {
+          "type": "build",
+          "name": "windows-x64"
+        }
+      ]
+    },
+    {
+      "name": "windows-clion",
+      "displayName": "Windows CLion - Configure & Build RelWithDebInfo",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-clion"
+        },
+        {
+          "type": "build",
+          "name": "windows-clion"
+        }
+      ]
+    },
+    {
+      "name": "windows-clion-debug",
+      "displayName": "Windows CLion - Configure & Build Debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-clion"
+        },
+        {
+          "type": "build",
+          "name": "windows-clion-debug"
+        }
+      ]
+    },
+    {
+      "name": "windows-clion-relwithdebinfo",
+      "displayName": "Windows CLion - Configure & Build RelWithDebInfo (Alias)",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-clion"
+        },
+        {
+          "type": "build",
+          "name": "windows-clion-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "windows-clion-release",
+      "displayName": "Windows CLion - Configure & Build Release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-clion-release"
+        },
+        {
+          "type": "build",
+          "name": "windows-clion-release"
+        }
+      ]
+    },
+    {
+      "name": "windows-x64-debug",
+      "displayName": "Windows x64 - Configure & Build Debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-x64"
+        },
+        {
+          "type": "build",
+          "name": "windows-x64-debug"
+        }
+      ]
+    },
+    {
+      "name": "windows-x64-release",
+      "displayName": "Windows x64 - Configure & Build Release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-x64-release"
+        },
+        {
+          "type": "build",
+          "name": "windows-x64-release"
+        }
+      ]
+    },
+    {
+      "name": "windows-relwithdebinfo",
+      "displayName": "Windows x64 - Configure & Build RelWithDebInfo (Alias)",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-x64"
+        },
+        {
+          "type": "build",
+          "name": "windows-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "ubuntu-x64",
+      "displayName": "Ubuntu x64 - Configure & Build Full Product UI (RelWithDebInfo)",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ubuntu-x64"
+        },
+        {
+          "type": "build",
+          "name": "ubuntu-x64"
+        }
+      ]
+    },
+    {
+      "name": "ubuntu-x64-release",
+      "displayName": "Ubuntu x64 - Configure & Build Full Product UI (Release)",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ubuntu-x64-release"
+        },
+        {
+          "type": "build",
+          "name": "ubuntu-x64-release"
+        }
+      ]
+    },
+    {
+      "name": "ubuntu-product",
+      "displayName": "Ubuntu x64 - Configure & Build Full Product UI (Compatibility)",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ubuntu-product"
+        },
+        {
+          "type": "build",
+          "name": "ubuntu-product"
+        }
+      ]
+    },
+    {
+      "name": "kernel-win64-relwithdebinfo",
+      "displayName": "Windows x64 - Configure & Build Pure Kernel",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "kernel-win64-relwithdebinfo"
+        },
+        {
+          "type": "build",
+          "name": "kernel-win64-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "kernel-linux-x64-relwithdebinfo",
+      "displayName": "Linux x64 - Configure & Build Pure Kernel",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "kernel-linux-x64-relwithdebinfo"
+        },
+        {
+          "type": "build",
+          "name": "kernel-linux-x64-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "kernel-android-arm64",
+      "displayName": "Android arm64-v8a - Configure & Build Pure Kernel + JNI",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "kernel-android-arm64"
+        },
+        {
+          "type": "build",
+          "name": "kernel-android-arm64"
+        }
+      ]
+    },
+    {
+      "name": "kernel-macos-arm64-relwithdebinfo",
+      "displayName": "macOS arm64 - Configure & Build Pure Kernel",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "kernel-macos-arm64-relwithdebinfo"
+        },
+        {
+          "type": "build",
+          "name": "kernel-macos-arm64-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "kernel-ios-arm64",
+      "displayName": "iOS arm64 device - Configure & Build Kernel + Host",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "kernel-ios-arm64"
+        },
+        {
+          "type": "build",
+          "name": "kernel-ios-arm64"
+        }
+      ]
+    },
+    {
+      "name": "kernel-ios-arm64-simulator",
+      "displayName": "iOS arm64 simulator - Configure & Build Kernel + Host",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "kernel-ios-arm64-simulator"
+        },
+        {
+          "type": "build",
+          "name": "kernel-ios-arm64-simulator"
+        }
       ]
     }
   ]
