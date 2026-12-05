@@ -90,12 +90,15 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
     webrtc::scoped_refptr<webrtc::DataChannelInterface> dc;
     std::shared_ptr<LocalParticipant> local_participant;
     OutgoingStreamContext send_context;
+    bool has_session = false;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsNativeGenerationCurrentLocked(generation) ||
             (expected_sender != nullptr && expected_sender != local_participant_.get())) {
             return false;
         }
+        has_session = installed_session_generation_ != 0 ||
+            connection_state_ != ConnectionState::Disconnected;
         dc = reliable ? reliable_dc_ : lossy_dc_;
         local_participant = local_participant_;
         send_context.manager = e2ee_manager_;
@@ -107,7 +110,7 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
     const std::string local_identity = local_participant ? local_participant->identity() : std::string{};
     const std::string local_sid = local_participant ? local_participant->sid() : std::string{};
     auto send_packet = [&](const std::vector<uint8_t>& bytes) -> bool {
-        if (send_context.manager || (dc && dc->state() == webrtc::DataChannelInterface::kOpen)) {
+        if (send_context.manager || dc || has_session) {
             proto::DataPacket packet;
             if (!packet.ParseFromArray(bytes.data(), static_cast<int>(bytes.size()))) return false;
             packet.clear_destination_identities();

@@ -23,6 +23,7 @@
     <string name="net_err_not_logged_in">Please sign in to Cohavora first</string>
     <string name="net_err_request_superseded">Request cancelled due to session change</string>
     <string name="net_err_invalid_server_url">Invalid server URL</string>
+    <string name="net_err_response_too_large">Server response exceeds the size limit</string>
     <string name="net_err_redirect_rejected">Server returned a forbidden redirect (%1$d)</string>
     <string name="net_err_request_failed_code">Request failed (%1$d)</string>
     <string name="net_err_http_service_error">HTTP %1$d service error</string>

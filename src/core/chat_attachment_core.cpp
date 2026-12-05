@@ -1015,6 +1015,13 @@ OutboundEnqueueResult OutboundAttachmentQueue::Enqueue(
         return res;
     }
 
+    constexpr std::size_t maxPendingBytes = 64u * 1024u * 1024u;
+    std::size_t pendingBytes = ((size + 2) / 3) * 4;
+    for (const auto &task : send_queue_) pendingBytes += task.base64_payload.size();
+    if (pendingBytes > maxPendingBytes || send_queue_.size() >= 128) {
+        res.error_code = "queue_full";
+        return res;
+    }
     std::string base64 = EncodeBase64(data, size);
     const std::int32_t total_chunks = static_cast<std::int32_t>((base64.size() + kChunkSizeChars - 1) / kChunkSizeChars);
     if (total_chunks <= 0 || total_chunks > kMaxChunks) {
@@ -1054,7 +1061,11 @@ OutboundEnqueueResult OutboundAttachmentQueue::Enqueue(
     task.base64_payload = std::move(base64);
     task.file_sha256 = sha256;
     task.recipient_identity = std::move(recipient_identity);
-    task.recipients = std::move(authorized_recipients);
+    if (task.recipient_identity.empty()) {
+        task.recipients = std::move(authorized_recipients);
+    } else if (authorized_recipients.contains(task.recipient_identity)) {
+        task.recipients.insert(task.recipient_identity);
+    }
     send_queue_.push_back(std::move(task));
 
     res.accepted = true;

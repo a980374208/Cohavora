@@ -3,6 +3,10 @@
 <TS version="2.1" language="zh_CN" sourcelanguage="en_US">
 <context>
     <name>MeetingUI</name>
+    <message><source>Attachment queue is full. Try again later.</source><translation>附件发送队列已满，请稍后重试。</translation></message>
+    <message><source>Could not confirm call cancellation.</source><translation>未能确认呼叫已取消。</translation></message>
+    <message><source>Could not save meeting history.</source><translation>会议历史保存失败。</translation></message>
+    <message><source>Could not send recall. Try again.</source><translation>撤回请求发送失败，请重试。</translation></message>
     <message>
         <source>No default system network detected.</source>
         <translation>系统未检测到默认网络</translation>

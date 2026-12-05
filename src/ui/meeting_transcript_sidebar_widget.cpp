@@ -9,6 +9,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
+#include <QtCore/QHash>
+#include <QtCore/QSet>
 #include <QtGui/QClipboard>
 #include <QtGui/QResizeEvent>
 #include <QtWidgets/QApplication>
@@ -360,15 +362,44 @@ void MeetingTranscriptSidebarWidget::setPersistedArchive(const MeetingTranscript
         _meetingTitle = archive.meetingTitle.trimmed();
     }
     QVector<MeetingTranscriptItem> merged = archive.entries;
-    for (const auto &liveItem : _model->entries()) {
-        const bool exists = !liveItem.segmentId.isEmpty() && std::any_of(
-            merged.begin(), merged.end(),
-            [&](const MeetingTranscriptItem &e) {
-                return e.segmentId == liveItem.segmentId &&
-                    (liveItem.speakerIdentity.isEmpty() || e.speakerIdentity.isEmpty() ||
-                     e.speakerIdentity == liveItem.speakerIdentity);
-            });
-        if (!exists) {
+    if (!_model->entries().isEmpty()) {
+        QHash<QString, QHash<QString, int>> rowBySegAndSpeaker;
+        for (int i = 0; i < merged.size(); ++i) {
+            const QString seg = merged.at(i).segmentId.trimmed();
+            if (!seg.isEmpty()) {
+                rowBySegAndSpeaker[seg].insert(merged.at(i).speakerIdentity.trimmed(), i);
+            }
+        }
+        for (const auto &liveItem : _model->entries()) {
+            const QString seg = liveItem.segmentId.trimmed();
+            const QString spk = liveItem.speakerIdentity.trimmed();
+            if (!seg.isEmpty()) {
+                auto &speakers = rowBySegAndSpeaker[seg];
+                int matchIdx = -1;
+                if (speakers.contains(spk)) {
+                    matchIdx = speakers.value(spk);
+                } else if (!speakers.isEmpty() && spk.isEmpty()) {
+                    matchIdx = speakers.constBegin().value();
+                } else if (speakers.contains(QString{})) {
+                    matchIdx = speakers.value(QString{});
+                }
+                if (matchIdx >= 0) {
+                    auto &existing = merged[matchIdx];
+                    if (!existing.isFinal && liveItem.isFinal) {
+                        const qint64 originalTs = existing.timestampMs;
+                        existing = liveItem;
+                        if (originalTs > 0) {
+                            existing.timestampMs = originalTs;
+                        }
+                        if (!spk.isEmpty()) {
+                            speakers.remove(QString{});
+                            speakers.insert(spk, matchIdx);
+                        }
+                    }
+                    continue;
+                }
+                speakers.insert(spk, merged.size());
+            }
             merged.push_back(liveItem);
         }
     }

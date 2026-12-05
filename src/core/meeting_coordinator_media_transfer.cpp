@@ -92,8 +92,11 @@ void MeetingCoordinator::sendNotifyData(const openmeeting::meeting::NotifyMeetin
 
 int64_t MeetingCoordinator::nextSequenceNumber() {
     int64_t now = QDateTime::currentMSecsSinceEpoch() * 1000;
-    int64_t counter = ++_msgSequenceCounter;
-    return now + (counter % 1000);
+    int64_t previous = _msgSequenceCounter.load(std::memory_order_relaxed);
+    for (;;) {
+        const auto next = (std::max)(now, previous + 1);
+        if (_msgSequenceCounter.compare_exchange_weak(previous, next, std::memory_order_relaxed)) return next;
+    }
 }
 
 QString MeetingCoordinator::chatAccountScopeKey() const {
@@ -170,10 +173,10 @@ void MeetingCoordinator::sendChatMessage(
     }
 }
 
-void MeetingCoordinator::recallChatMessage(const QString &messageId, const QString &recipientIdentity) {
+bool MeetingCoordinator::recallChatMessage(const QString &messageId, const QString &recipientIdentity) {
     const QString cleanId = messageId.trimmed();
-    if (cleanId.isEmpty() || !_room || _state != MeetingState::InMeeting) {
-        return;
+    if (cleanId.isEmpty() || _pendingEncryptionRecovery || !_room || _state != MeetingState::InMeeting) {
+        return false;
     }
     const QString target = recipientIdentity.trimmed();
     const std::string targetUtf8 = target.toStdString();
@@ -186,8 +189,9 @@ void MeetingCoordinator::recallChatMessage(const QString &messageId, const QStri
         destinations.push_back(targetUtf8);
     }
     try {
-        _room->PublishData(ToBytes(json), true, destinations, "chat");
+        return _room->PublishData(ToBytes(json), true, destinations, "chat");
     } catch (...) {
+        return false;
     }
 }
 
@@ -260,7 +264,9 @@ void MeetingCoordinator::sendChatMediaMessage(
         if (!messageId.isEmpty()) {
             emit chatMessageSendFailed(
                 messageId,
-                QCoreApplication::translate("MeetingUI", "Attachment exceeds size limit or is invalid."));
+                enq.error_code == "queue_full"
+                    ? QCoreApplication::translate("MeetingUI", "Attachment queue is full. Try again later.")
+                    : QCoreApplication::translate("MeetingUI", "Attachment exceeds size limit or is invalid."));
         }
         return;
     }

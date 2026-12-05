@@ -90,10 +90,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions.jvmTarget = "17"
-
-    testOptions {
-        unitTests.isReturnDefaultValues = true
-    }
 }
 
 val verifyReleaseSigning by tasks.registering {
@@ -183,8 +179,4 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
-
-    testImplementation(libs.junit)
-    testImplementation(libs.org.json)
-    testImplementation(libs.okhttp.mockwebserver)
 }

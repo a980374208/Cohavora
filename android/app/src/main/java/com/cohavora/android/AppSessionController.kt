@@ -103,6 +103,7 @@ data class AppSessionUiState(
     val contactRequests: List<ContactRequestUi> = emptyList(),
     val orgDepartments: List<OrgDepartmentUi> = emptyList(),
     val deptMembers: Map<String, List<ContactUi>> = emptyMap(),
+    val nextDeptOffsets: Map<String, Long> = emptyMap(),
     val loadingDeptIds: Set<String> = emptySet(),
     val restrictedDeptIds: Set<String> = emptySet(),
     val directoryResults: List<ContactUi> = emptyList(),
@@ -136,9 +137,12 @@ class AppSessionController(
     context: Context,
     private val settingsStore: AppSettingsStore,
     private val meetingEngine: MeetingRoomEngine,
-    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val overlayStopper: (() -> Unit)? = null,
     private val sessionEndedFlow: Flow<Pair<String, String?>> = meetingEngine.sessionEnded,
+    private val hostRefreshIntervalMs: Long = 5_000L,
+    private val httpReadTimeoutMs: Long = 15_000L,
+    private val httpRetryDelayMs: Long = 120L,
 ) {
     private val appContext = context.applicationContext
     val deviceChecks = PrejoinDeviceChecks(context)
@@ -214,6 +218,9 @@ class AppSessionController(
     }
 
     private fun retireAccountWork() {
+        stopHostRefresh()
+        ++deptTreeGeneration
+        ++directorySearchGeneration
         presenceSnapshot.clear()
         sessionJobs.children.forEach { it.cancel() }
         meetingEngine.resetAssistantSession()
@@ -230,6 +237,8 @@ class AppSessionController(
     private val presenceSnapshot = ContactPresenceSnapshot()
 
     private val httpClient = OpenMeetingHttpClient(
+        retryDelayMs = httpRetryDelayMs,
+        readTimeoutMs = httpReadTimeoutMs,
         onCredentialRejected = { revision, rejection ->
             scope.launch {
                 handleCredentialRejected(revision, rejection)
@@ -692,6 +701,7 @@ class AppSessionController(
                                     if (!isCurrent() || mutableUiState.value.activeMeetingId != activeMeetingId) return@launch
                                     mutableUiState.update { it.copy(isActiveMeetingHost = false) }
                                     meetingEngine.updateMeetingHost(activeMeetingId, targetId)
+                                    refreshActiveMeetingHostRole(activeMeetingId)
                                     complete(true, AppStrings.get(S.app_assistant_host_transferred, displayName))
                                 }
                                 is ApiResult.Failure -> if (isCurrent()) complete(false, formatApiError(AppStrings.get(S.app_err_prefix_transfer_host), res.error))
@@ -786,6 +796,7 @@ class AppSessionController(
                     val done = catalogCoordinator.completeWriteOperation(authRev, writeId, res is ApiResult.Success)
                     if (res is ApiResult.Success) {
                         if (activeLocally) {
+                            stopHostRefresh()
                             meetingEngine.leaveRoom()
                             stopOverlayAnnotationIfRunning()
                             catalogCoordinator.setActiveMeeting(authRev, "", "")
@@ -1108,6 +1119,7 @@ class AppSessionController(
                         autoMicOverride = micOn,
                         autoCamOverride = camOn,
                         localDisplayNameOverride = displayNameOverride,
+                        initialHostUserId = st.currentUser?.userId,
                     )
                     if (admissionError != null) {
                         onOutcome?.invoke(false, admissionError)
@@ -1258,6 +1270,7 @@ class AppSessionController(
                         enableE2eeOverride = effectiveE2ee,
                         e2eeKeyOverride = keyBytesSnapshot,
                         localDisplayNameOverride = displayNameOverride,
+                        initialHostUserId = existing?.let { it.hostUserId.ifBlank { it.creatorUserId } },
                     )
                     if (admissionError != null) {
                         onOutcome?.invoke(false, admissionError)
@@ -1449,6 +1462,7 @@ class AppSessionController(
             when (res) {
                 is ApiResult.Success -> {
                     if (activeLocally) {
+                        stopHostRefresh()
                         meetingEngine.leaveRoom()
                         stopOverlayAnnotationIfRunning()
                         catalogCoordinator.setActiveMeeting(authRev, "", "")
@@ -1485,6 +1499,7 @@ class AppSessionController(
         val st = mutableUiState.value
         val meetingId = st.activeMeetingId
         val authRev = httpClient.currentAuthRevision()
+        stopHostRefresh()
         catalogCoordinator.setActiveMeeting(authRev, "", "")
         meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
@@ -1530,6 +1545,7 @@ class AppSessionController(
             when (res) {
                 is ApiResult.Success -> {
                     Log.i(E2E_LOG_TAG, "[Meeting] endMeeting ok meetingId=$meetingId")
+                    stopHostRefresh()
                     catalogCoordinator.setActiveMeeting(authRev, "", "")
                     meetingEngine.leaveRoom()
                     stopOverlayAnnotationIfRunning()
@@ -1565,23 +1581,59 @@ class AppSessionController(
     }
 
     private var hostRefreshJob: kotlinx.coroutines.Job? = null
+    private var hostRefreshGeneration = 0L
+
+    private fun stopHostRefresh() {
+        ++hostRefreshGeneration
+        hostRefreshJob?.cancel()
+        hostRefreshJob = null
+    }
 
     private fun refreshActiveMeetingHostRole(meetingId: String) {
-        hostRefreshJob?.cancel()
+        stopHostRefresh()
         val selfId = mutableUiState.value.currentUser?.userId.orEmpty()
         if (meetingId.isBlank() || selfId.isBlank()) return
+        val pollGen = hostRefreshGeneration
+        val authRev = httpClient.currentAuthRevision()
         hostRefreshJob = sessionScope.launch {
-            while (mutableUiState.value.activeMeetingId == meetingId) {
+            while (isActive &&
+                pollGen == hostRefreshGeneration &&
+                authRev == httpClient.currentAuthRevision() &&
+                mutableUiState.value.activeMeetingId == meetingId
+            ) {
                 val response = httpClient.getMeeting(meetingId)
-                if (!isActive || mutableUiState.value.activeMeetingId != meetingId) return@launch
+                if (!isActive ||
+                    pollGen != hostRefreshGeneration ||
+                    authRev != httpClient.currentAuthRevision() ||
+                    mutableUiState.value.activeMeetingId != meetingId
+                ) {
+                    return@launch
+                }
                 val detail = (response as? ApiResult.Success)?.data
                 val host = detail?.run { hostUserId.ifBlank { creatorUserId } }.orEmpty()
-                meetingEngine.updateMeetingHost(meetingId, host)
-                mutableUiState.update { state ->
-                    state.copy(isActiveMeetingHost = host == selfId,
-                        activeMeetingTitle = detail?.title?.takeIf { it.isNotBlank() } ?: state.activeMeetingTitle)
+                if (detail == null || host.isBlank()) {
+                    kotlinx.coroutines.delay(hostRefreshIntervalMs)
+                    continue
                 }
-                kotlinx.coroutines.delay(5_000)
+                var applied = false
+                mutableUiState.update { state ->
+                    if (state.activeMeetingId != meetingId ||
+                        pollGen != hostRefreshGeneration ||
+                        authRev != httpClient.currentAuthRevision()
+                    ) {
+                        state
+                    } else {
+                        applied = true
+                        state.copy(
+                            isActiveMeetingHost = host == selfId,
+                            activeMeetingTitle = detail.title.takeIf { it.isNotBlank() } ?: state.activeMeetingTitle
+                        )
+                    }
+                }
+                if (applied) {
+                    meetingEngine.updateMeetingHost(meetingId, host)
+                }
+                kotlinx.coroutines.delay(hostRefreshIntervalMs)
             }
         }
     }
@@ -1649,6 +1701,8 @@ class AppSessionController(
         }
     }
 
+    private var deptTreeGeneration = 0L
+
     fun refreshOrgTree(force: Boolean = false) {
         val st = mutableUiState.value
         val user = st.currentUser ?: return
@@ -1658,20 +1712,24 @@ class AppSessionController(
                 is ApiResult.Success -> {
                     val tree = res.data
                     if (!tree.notModified) {
+                        ++deptTreeGeneration
                         lastLoadedOrgTreeVersion = tree.treeVersion
                         contactCache.saveOrgTree(user.serverBaseUrl, user.userId, tree)
                         mutableUiState.update {
                             it.copy(
                                 orgDepartments = tree.departments,
                                 deptMembers = emptyMap(),
+                                nextDeptOffsets = emptyMap(),
                                 loadingDeptIds = emptySet(),
                                 restrictedDeptIds = emptySet()
                             )
                         }
                     } else if (force) {
+                        ++deptTreeGeneration
                         mutableUiState.update {
                             it.copy(
                                 deptMembers = emptyMap(),
+                                nextDeptOffsets = emptyMap(),
                                 loadingDeptIds = emptySet(),
                                 restrictedDeptIds = emptySet()
                             )
@@ -1687,22 +1745,34 @@ class AppSessionController(
         val st = mutableUiState.value
         if (deptId.isBlank()) return
         if (!st.isAuthenticated) return
-        if (st.deptMembers.containsKey(deptId) || deptId in st.loadingDeptIds) return
+        if (deptId in st.loadingDeptIds) return
+        val offset = st.nextDeptOffsets[deptId] ?: if (deptId in st.deptMembers) return else 0L
+        val generation = deptTreeGeneration
+        val pageSize = 100L
 
         mutableUiState.update { it.copy(loadingDeptIds = it.loadingDeptIds + deptId) }
         sessionScope.launch {
-            when (val res = httpClient.getDeptMembersPage(deptId)) {
+            val res = httpClient.getDeptMembersPage(deptId, offset, pageSize)
+            if (generation != deptTreeGeneration) return@launch
+            when (res) {
                 is ApiResult.Success -> {
                     val page = res.data
-                    val merged = applyPresence(page.members)
+                    val nextOffset = offset + page.receivedCount
+                    val hasMore = !page.restricted && page.receivedCount > 0 &&
+                        (if (page.total >= 0) nextOffset < page.total else page.receivedCount.toLong() == pageSize)
+                    val members = applyPresence(page.members)
                     mutableUiState.update { state ->
                         val nextRestricted = if (page.restricted) {
                             state.restrictedDeptIds + deptId
                         } else {
                             state.restrictedDeptIds - deptId
                         }
+                        val merged = if (page.restricted) emptyList() else
+                            (state.deptMembers[deptId].orEmpty() + members).distinctBy { it.userId }
                         state.copy(
                             deptMembers = state.deptMembers + (deptId to merged),
+                            nextDeptOffsets = if (hasMore) state.nextDeptOffsets + (deptId to nextOffset)
+                                else state.nextDeptOffsets - deptId,
                             loadingDeptIds = state.loadingDeptIds - deptId,
                             restrictedDeptIds = nextRestricted
                         )
@@ -1747,19 +1817,23 @@ class AppSessionController(
         }
     }
 
+    private var directorySearchJob: kotlinx.coroutines.Job? = null
+    private var directorySearchGeneration = 0L
+
     fun searchDirectory(keyword: String) {
+        directorySearchJob?.cancel()
+        mutableUiState.update { it.copy(directoryResults = emptyList()) }
+        val generation = ++directorySearchGeneration
         val q = keyword.trim()
         val st = mutableUiState.value
-        if (q.isEmpty()) {
-            mutableUiState.update { it.copy(directoryResults = emptyList()) }
-            return
-        }
+        if (q.isEmpty()) return
         if (!st.isAuthenticated) return
         val authRev = httpClient.currentAuthRevision()
-        sessionScope.launch {
+        directorySearchJob = sessionScope.launch {
+            kotlinx.coroutines.delay(300L)
             when (val res = httpClient.searchDirectory(q)) {
                 is ApiResult.Success -> {
-                    if (authRev != httpClient.currentAuthRevision()) return@launch
+                    if (generation != directorySearchGeneration || authRev != httpClient.currentAuthRevision()) return@launch
                     val merged = applyPresence(res.data)
                     mutableUiState.update { it.copy(directoryResults = merged) }
                 }
@@ -2304,6 +2378,7 @@ class AppSessionController(
                 contactGroups = cachedSnap?.groups ?: emptyList(),
                 orgDepartments = cachedTree?.departments ?: emptyList(),
                 deptMembers = emptyMap(),
+                nextDeptOffsets = emptyMap(),
                 loadingDeptIds = emptySet(),
                 restrictedDeptIds = emptySet(),
                 directoryResults = emptyList(),
@@ -2337,6 +2412,7 @@ class AppSessionController(
                 val normEnded = normalizeMeetingId(endedId)
                 val normActive = normalizeMeetingId(st.activeMeetingId)
                 if (normEnded.isEmpty() || normEnded == normActive) {
+                    stopHostRefresh()
                     val notice = if (st.endingMeetingBusy) {
                         null
                     } else {
@@ -2382,7 +2458,7 @@ class AppSessionController(
             }
         }
         eventStream.onSessionEvent = { revision, event ->
-            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            kotlinx.coroutines.withContext(mainDispatcher) {
                 if (revision == httpClient.currentAuthRevision()) handleStreamEvent(event, eventAuthRevision = revision)
             }
         }
@@ -2687,6 +2763,7 @@ class AppSessionController(
         enableE2eeOverride: Boolean? = null,
         e2eeKeyOverride: ByteArray? = null,
         localDisplayNameOverride: String? = null,
+        initialHostUserId: String? = null,
     ): String? {
         val st = mutableUiState.value
         val settings = settingsStore.state.value
@@ -2746,6 +2823,9 @@ class AppSessionController(
             participantNameResolver = ::resolveKnownUserDisplayName,
             initialFrontCamera = settings.preferFrontCamera
         )
+        initialHostUserId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            meetingEngine.updateMeetingHost(credentials.meetingId, it)
+        }
         refreshActiveMeetingHostRole(credentials.meetingId)
         mutableNavEvents.tryEmit(AppNavEvent.NavigateMeeting)
         return null

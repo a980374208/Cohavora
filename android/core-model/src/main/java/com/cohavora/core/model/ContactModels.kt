@@ -99,7 +99,9 @@ data class OrgDepartmentUi(
 
 data class DeptMembersPage(
     val members: List<ContactUi> = emptyList(),
-    val restricted: Boolean = false
+    val restricted: Boolean = false,
+    val receivedCount: Int = members.size,
+    val total: Long = -1L
 )
 
 data class ContactSnapshotData(

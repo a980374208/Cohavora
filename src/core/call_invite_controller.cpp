@@ -196,14 +196,6 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
 
     _backend.startCall(req, [self, authGen, callGen](bool ok, const CallSession &sess, const HttpError &err) {
         if (!self) return;
-        if (self->_cancelledStartingGenerations.remove(callGen)) {
-            if (ok && !sess.callId.isEmpty() &&
-                self->_session.authGeneration() == authGen &&
-                self->_backend.cancelCall) {
-                self->_backend.cancelCall(sess.callId, QStringLiteral("cancelled"), {});
-            }
-            return;
-        }
         const auto startRes = self->_coordinator.OnOutgoingStarted(
             authGen,
             callGen,
@@ -213,6 +205,10 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
             err.message.toStdString());
         if (startRes.ignored_stale) return;
         if (!ok || sess.callId.isEmpty()) {
+            if (self->_state == CallControllerState::Cancelling) {
+                self->transitionToIdle({}, CallEndReason::Dismissed);
+                return;
+            }
             QString msg;
             if (err.businessCode == kCallBusyCode || err.code == kCallBusyCode) {
                 msg = QCoreApplication::translate("MeetingUI", "The contact is currently busy or in another meeting.");
@@ -230,11 +226,13 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
         }
         if (!startRes.send_cancel_call_id.empty()) {
             const QString cancelId = QString::fromStdString(startRes.send_cancel_call_id);
-            if (self->_backend.cancelCall) {
-                self->_backend.cancelCall(cancelId, QStringLiteral("cancelled"), {});
+            self->_activeCall = sess;
+            const auto early = self->_earlyTerminalEvents.take(cancelId);
+            if (const auto *reason = std::get_if<CallEndReason>(&early)) {
+                self->transitionToIdle(cancelId, *reason);
+                return;
             }
-            self->_coordinator.OnCancelOutgoingFinished(authGen, startRes.call_generation, true);
-            self->transitionToIdle(cancelId);
+            self->finishOutgoingCancellation(cancelId, authGen, startRes.call_generation);
             return;
         }
         if (startRes.emit_ended) {
@@ -374,33 +372,36 @@ bool CallInviteController::rejectIncomingCall(const QString &reason) {
 }
 
 bool CallInviteController::cancelOutgoingCall() {
+    if (_state == CallControllerState::Cancelling) return false;
     const quint64 authGen = _session.authGeneration();
     const auto cancelRes = _coordinator.BeginCancelOutgoing(authGen);
     if (!cancelRes.accepted) {
         return false;
     }
     stopCountdown();
-    if (cancelRes.phase == cohavora::call::CallPhase::OutgoingStarting) {
-        _cancelledStartingGenerations.insert(cancelRes.call_generation);
-        _coordinator.OnOutgoingStarted(
-            authGen,
-            cancelRes.call_generation,
-            false,
-            {},
-            QDateTime::currentMSecsSinceEpoch(),
-            "cancelled");
-        transitionToIdle({}, CallEndReason::Cancelled);
-        return true;
-    }
+    _ringtone.stop();
+    const bool waitingForStart = cancelRes.phase == cohavora::call::CallPhase::OutgoingStarting;
     const QString callId = QString::fromStdString(cancelRes.send_cancel_call_id);
-    _state = toQtCallState(cancelRes.phase);
+    _state = CallControllerState::Cancelling;
+    const QPointer<CallInviteController> self(this);
     emit stateChanged(_state, _activeCall);
-    if (!callId.isEmpty() && _backend.cancelCall) {
-        _backend.cancelCall(callId, QStringLiteral("cancelled"), {});
-    }
-    _coordinator.OnCancelOutgoingFinished(authGen, cancelRes.call_generation, true);
-    transitionToIdle(callId);
+    if (!waitingForStart && self && self->_session.authGeneration() == authGen &&
+        self->_callGeneration == cancelRes.call_generation)
+        self->finishOutgoingCancellation(callId, authGen, cancelRes.call_generation);
     return true;
+}
+
+void CallInviteController::finishOutgoingCancellation(const QString &callId, quint64 authGen, quint64 callGen) {
+    const QPointer<CallInviteController> self(this);
+    const auto finished = [self, callId, authGen, callGen](bool ok, const QString &, const HttpError &) {
+        if (!self) return;
+        const auto result = self->_coordinator.OnCancelOutgoingFinished(authGen, callGen, ok);
+        if (result.ignored_stale) return;
+        self->transitionToIdle(callId, ok ? CallEndReason::Cancelled : CallEndReason::Dismissed);
+        if (!ok && self) emit self->errorMessage(QCoreApplication::translate("MeetingUI", "Could not confirm call cancellation."));
+    };
+    if (_backend.cancelCall && !callId.isEmpty()) _backend.cancelCall(callId, QStringLiteral("cancelled"), finished);
+    else finished(false, {}, {});
 }
 
 void CallInviteController::handleIncomingCallEvent(const CallSession &session) {
@@ -516,12 +517,13 @@ void CallInviteController::rememberEarlyTerminalEvent(const CallSession &session
 }
 
 void CallInviteController::handleCallEndedEvent(const CallSession &session, CallEndReason reason) {
-    if (_state == CallControllerState::OutgoingStarting) {
+    if (_state == CallControllerState::OutgoingStarting ||
+        (_state == CallControllerState::Cancelling && _activeCall && _activeCall->callId.isEmpty())) {
         rememberEarlyTerminalEvent(session, reason);
         return;
     }
     if (session.callId.isEmpty() || !_activeCall || _activeCall->callId != session.callId) return;
-    const bool wasOutgoing = (_state == CallControllerState::OutgoingRinging);
+    const bool wasOutgoing = _state == CallControllerState::OutgoingRinging || _state == CallControllerState::Cancelling;
     const auto kind = (reason == CallEndReason::Timeout)
         ? cohavora::call::CallStreamEventKind::Timeout
         : (reason == CallEndReason::Rejected || reason == CallEndReason::Busy)
@@ -557,7 +559,6 @@ void CallInviteController::resetForAuthChange() {
     const auto resetRes = _coordinator.SetAuthGeneration(_session.authGeneration());
     _callGeneration = resetRes.call_generation;
     _earlyTerminalEvents.clear();
-    _cancelledStartingGenerations.clear();
     _ringtone.stop();
     stopCountdown();
     _entryReservation.reset();
@@ -571,6 +572,7 @@ void CallInviteController::resetForAuthChange() {
 }
 
 void CallInviteController::transitionToIdle(const QString &endedCallId, CallEndReason reason) {
+    const QString endedId = endedCallId;
     const auto resetRes = _coordinator.SetAuthGeneration(_session.authGeneration());
     _callGeneration = resetRes.call_generation;
     _earlyTerminalEvents.clear();
@@ -579,8 +581,9 @@ void CallInviteController::transitionToIdle(const QString &endedCallId, CallEndR
     _entryReservation.reset();
     _activeCall.reset();
     _state = CallControllerState::Idle;
+    const QPointer<CallInviteController> self(this);
     emit stateChanged(_state, std::nullopt);
-    emit callEnded(endedCallId, reason);
+    if (self) emit self->callEnded(endedId, reason);
 }
 
 void CallInviteController::startCountdown(qint64 expiresAtMs) {

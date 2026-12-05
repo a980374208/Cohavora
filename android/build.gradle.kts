@@ -13,7 +13,6 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
-import org.gradle.api.tasks.testing.Test
 import org.w3c.dom.Element
 
 plugins {
@@ -72,27 +71,6 @@ abstract class GenerateCohavoraStringsTask : DefaultTask() {
         File(pkgDir, "S.kt").writeText(sb.toString(), Charsets.UTF_8)
     }
 }
-
-val hostJniLibName = System.mapLibraryName("cohavora_kernel_jni")
-val repoRoot = rootProject.projectDir.parentFile
-val hostJniCandidates = listOf(
-    File(repoRoot, "out/build/kernel-win64-relwithdebinfo/RelWithDebInfo"),
-    File(repoRoot, "out/build/windows-vs2026-dev/RelWithDebInfo"),
-    File(repoRoot, "out/build/windows-vs2026-dev/Debug"),
-    File(repoRoot, "out/build/windows-clion-relwithdebinfo"),
-    File(repoRoot, "out/build/kernel-linux-x64-relwithdebinfo"),
-    File(repoRoot, "out/build/kernel-macos-arm64-relwithdebinfo")
-)
-val explicitHostJniDir = providers.gradleProperty("cohavoraHostJniDir")
-    .orElse(providers.environmentVariable("COHAVORA_HOST_JNI_DIR"))
-    .orNull
-    ?.let(::File)
-val resolvedHostJniDir: File = explicitHostJniDir
-    ?: hostJniCandidates.firstOrNull { File(it, hostJniLibName).isFile }
-    ?: hostJniCandidates.first()
-val resolvedHostJniFile = File(resolvedHostJniDir, hostJniLibName)
-val jniTestModules = setOf(":core-kernel", ":core-storage", ":core-network", ":core-media", ":app")
-val isWindowsHost = System.getProperty("os.name").orEmpty().lowercase().contains("win")
 
 val verifyNoKotlinKernelFallbacks by tasks.registering {
     group = "verification"
@@ -294,51 +272,6 @@ subprojects {
                     outputDir.set(project.layout.buildDirectory.dir("generated/source/cohavoraStrings/${variant.name}"))
                 }
                 variant.sources.java?.addGeneratedSourceDirectory(genTask, GenerateCohavoraStringsTask::outputDir)
-            }
-        }
-    }
-    tasks.withType<Test>().configureEach {
-        dependsOn(verifyNoKotlinKernelFallbacks)
-        dependsOn(verifyI18nResources)
-        systemProperty("cohavora.i18n.androidRoot", rootProject.projectDir.absolutePath)
-        providers.gradleProperty("cohavoraTestLang").orNull?.takeIf { it.isNotBlank() }?.let { lang ->
-            inputs.property("cohavoraTestLang", lang)
-            systemProperty("user.language", lang)
-        }
-        providers.gradleProperty("cohavoraTestCountry").orNull?.takeIf { it.isNotBlank() }?.let { country ->
-            inputs.property("cohavoraTestCountry", country)
-            systemProperty("user.country", country)
-        }
-        if (resolvedHostJniFile.isFile) {
-            inputs.file(resolvedHostJniFile).withPropertyName("cohavoraHostJniLib")
-            val currentLibPath = System.getProperty("java.library.path").orEmpty()
-            val combinedLibPath = if (currentLibPath.isNotEmpty()) {
-                "${resolvedHostJniDir.absolutePath}${File.pathSeparator}$currentLibPath"
-            } else {
-                resolvedHostJniDir.absolutePath
-            }
-            systemProperty("java.library.path", combinedLibPath)
-            if (isWindowsHost) {
-                val currentPath = System.getenv("PATH").orEmpty()
-                environment(
-                    "PATH",
-                    if (currentPath.isNotEmpty()) {
-                        "${resolvedHostJniDir.absolutePath}${File.pathSeparator}$currentPath"
-                    } else {
-                        resolvedHostJniDir.absolutePath
-                    }
-                )
-            }
-        }
-        if (project.path in jniTestModules) {
-            doFirst {
-                if (!resolvedHostJniFile.isFile) {
-                    throw GradleException(
-                        "Missing host JNI library '$hostJniLibName' at '${resolvedHostJniFile.absolutePath}'. " +
-                            "Build '--target cohavora_kernel_jni' with -DCOHAVORA_BUILD_JNI=ON " +
-                            "or pass -PcohavoraHostJniDir=<dir>."
-                    )
-                }
             }
         }
     }

@@ -343,11 +343,11 @@ Android 客户端（`arm64-v8a`，`minSdk 24`，`compileSdk / targetSdk 35`）�
    cmake --build --preset kernel-android-arm64 --parallel $env:NUMBER_OF_PROCESSORS
    ```
    预设默认开启 `COHAVORA_BUILD_KERNEL_ONLY=ON`、`COHAVORA_BUILD_JNI=ON`、`COHAVORA_ANDROID_NATIVE_H264=ON` 及 16 KB 页对齐链接参数，输出 `out/build/kernel-android-arm64/libcohavora_kernel_jni.so`。
-3. **构建 Android 应用与运行宿主机 JNI 单元测试**：
+3. **构建 Android 应用**：
    ```powershell
    .\android\gradlew.bat -p android :app:assembleDebug --parallel --max-workers=$env:NUMBER_OF_PROCESSORS
    ```
-   `:core-kernel:stageKernel` 任务默认自动提取上述路径的 `libcohavora_kernel_jni.so`（也可通过 `-PcohavoraJni=<绝对路径>` 指定）。运行 Gradle JVM 单元测试（如 `:core-kernel:testDebugUnitTest`、`:app:testDebugUnitTest`）时，需先在当前宿主机配置上启用 `-DCOHAVORA_BUILD_JNI=ON` 编译宿主机版 `cohavora_kernel_jni` 动态库，并通过 `-PcohavoraHostJniDir=<目录>` 或环境变量 `COHAVORA_HOST_JNI_DIR` 指向其输出目录。最小会话宿主样例见 [Android 会话宿主说明](samples/android_kernel_host/README.md)。
+   `:core-kernel:stageKernel` 任务默认自动提取上述路径的 `libcohavora_kernel_jni.so`（也可通过 `-PcohavoraJni=<绝对路径>` 指定）。最小会话宿主样例见 [Android 会话宿主说明](samples/android_kernel_host/README.md)。
 
 ### 跨平台纯 C++ 内核与 Apple（macOS / iOS）宿主构建
 

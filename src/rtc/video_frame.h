@@ -100,6 +100,7 @@ private:
 #ifndef LK_RENDER_MODULE_BUILD
     struct NativeMapCache {
         std::mutex mutex;
+        std::shared_ptr<std::vector<std::uint8_t>> packed_i420;
         webrtc::scoped_refptr<webrtc::NV12Buffer> nv12_buffer;
         webrtc::scoped_refptr<webrtc::I420BufferInterface> mapped_i420;
     };

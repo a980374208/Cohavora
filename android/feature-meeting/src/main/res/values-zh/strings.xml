@@ -283,4 +283,7 @@
     <string name="meeting_chat_transfer_stopped">传输已终止</string>
     <string name="meeting_open">打开</string>
     <string name="meeting_save">保存</string>
+    <string name="meeting_code_clip_label">会议号</string>
+    <string name="meeting_copy_code_action">复制会议号</string>
+    <string name="meeting_copied_code_toast">已复制会议号：%s</string>
 </resources>

@@ -311,10 +311,19 @@ bool MeetingChatModel::markRecalled(
     const QString &actorIdentity,
     const QString &actorName,
     bool bypassSenderCheck) {
-    if (messageId.isEmpty() || !_idToRow.contains(messageId)) {
-        return false;
+    int row = _idToRow.value(messageId, -1);
+    const QString prefix = QStringLiteral("attachment-seq/");
+    if (!bypassSenderCheck && messageId.startsWith(prefix)) {
+        bool valid = false;
+        const auto seq = messageId.mid(prefix.size()).toLongLong(&valid);
+        if (!valid || seq <= 0 || actorIdentity.isEmpty()) return false;
+        const auto it = std::find_if(_items.begin(), _items.end(), [&](const auto &entry) {
+            return !entry.isMine && entry.type != ChatMessageType::Text &&
+                entry.seq == seq && entry.senderIdentity == actorIdentity;
+        });
+        if (it == _items.end()) return false;
+        row = static_cast<int>(it - _items.begin());
     }
-    const int row = _idToRow.value(messageId);
     if (row < 0 || row >= static_cast<int>(_items.size())) {
         return false;
     }
@@ -338,7 +347,7 @@ bool MeetingChatModel::markRecalled(
     item.errorMessage.clear();
     item.progress = 100;
     item.status = MessageSendStatus::Sent;
-    _thumbnails.remove(messageId);
+    _thumbnails.remove(item.id);
 
     const QModelIndex idx = index(row);
     emit dataChanged(idx, idx);

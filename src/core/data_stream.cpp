@@ -271,7 +271,7 @@ bool TextStreamReader::is_failed() const {
     return failed_;
 }
 
-const std::string& TextStreamReader::close_reason() const {
+std::string TextStreamReader::close_reason() const {
     std::lock_guard lock(mutex_);
     return close_reason_;
 }
@@ -515,7 +515,7 @@ bool ByteStreamReader::is_failed() const {
     return failed_;
 }
 
-const std::string& ByteStreamReader::close_reason() const {
+std::string ByteStreamReader::close_reason() const {
     std::lock_guard lock(mutex_);
     return close_reason_;
 }

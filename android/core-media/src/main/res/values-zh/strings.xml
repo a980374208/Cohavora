@@ -204,7 +204,7 @@
     <string name="media_chat_att_unsupported">当前内核能力未启用聊天附件传输</string>
     <string name="media_chat_att_size_limit">附件大小须在 1B 至 15MB 之间</string>
     <string name="media_chat_att_not_connected">当前网络未连接，暂无法发送附件</string>
-    <string name="media_chat_att_prepare_failed">附件准备失败 (%d)</string>
+    <string name="media_chat_att_prepare_failed">附件准备失败 (%s)</string>
     <string name="media_chat_att_cancelled">已取消传输</string>
     <string name="media_chat_att_left_meeting">已离开会议</string>
     <string name="media_chat_att_encryption_changed">加密密钥已变更，请重新发送</string>
@@ -393,4 +393,6 @@
     <string name="media_assistant_repeat_custom_days">每 %d 天</string>
     <string name="media_assistant_repeat_custom_weeks">每 %d 周</string>
     <string name="media_assistant_repeat_custom_months">每 %d 个月</string>
+    <string name="media_rec_write_failed">录音保存失败。</string>
+    <string name="media_rec_partial">录音未完整保存，可尝试恢复部分文件：%s</string>
 </resources>

@@ -53,20 +53,22 @@ class OpenMeetingHttpClient internal constructor(
     baseClient: OkHttpClient?,
     private val retryDelayMs: Long = 120L,
     private val onTokenExpired: ((authRevision: Long) -> Unit)? = null,
-    private val onCredentialRejected: ((Long, CredentialRejection) -> Unit)? = null
+    private val onCredentialRejected: ((Long, CredentialRejection) -> Unit)? = null,
+    readTimeoutMs: Long = 15_000L,
 ) {
     constructor(
         retryDelayMs: Long = 120L,
         onTokenExpired: ((authRevision: Long) -> Unit)? = null,
-        onCredentialRejected: ((Long, CredentialRejection) -> Unit)? = null
-    ) : this(null, retryDelayMs, onTokenExpired, onCredentialRejected)
+        onCredentialRejected: ((Long, CredentialRejection) -> Unit)? = null,
+        readTimeoutMs: Long = 15_000L,
+    ) : this(null, retryDelayMs, onTokenExpired, onCredentialRejected, readTimeoutMs)
     private val client: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(readTimeoutMs.coerceAtLeast(50L), TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
@@ -895,7 +897,6 @@ class OpenMeetingHttpClient internal constructor(
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     responseStarted = true
                     val httpCode = resp.code
-                    val rawBody = resp.body?.string().orEmpty()
                     if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, sessionSnapshot))
                         return@withContext supersededFailure()
 
@@ -910,6 +911,17 @@ class OpenMeetingHttpClient internal constructor(
                             )
                         )
                     }
+
+                    val body = resp.body
+                    if (body != null && body.source().request(4L * 1024 * 1024 + 1)) {
+                        return@withContext ApiResult.Failure(ApiError(
+                            OpenMeetingErrorCodes.RESPONSE_TOO_LARGE, AppStrings.get(S.net_err_response_too_large),
+                            httpStatus = httpCode, layer = ApiFailureLayer.Http, operationId = opId
+                        ))
+                    }
+                    val rawBody = body?.string().orEmpty()
+                    if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, sessionSnapshot))
+                        return@withContext supersededFailure()
 
                     val parsedRoot = runCatching { JSONObject(rawBody) }.getOrNull()
                     if (parsedRoot != null) {

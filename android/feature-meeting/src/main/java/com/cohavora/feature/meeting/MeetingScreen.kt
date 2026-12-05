@@ -2,6 +2,9 @@ package com.cohavora.feature.meeting
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -10,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -360,6 +364,17 @@ fun MeetingScreen(
         }
     }
     var localBanner by rememberSaveable { mutableStateOf<String?>(null) }
+    var localBannerNonce by remember { mutableLongStateOf(0L) }
+    val showLocalBanner: (String) -> Unit = { msg ->
+        localBanner = msg
+        localBannerNonce += 1L
+    }
+    LaunchedEffect(localBanner, localBannerNonce) {
+        if (localBanner != null) {
+            delay(5_000L)
+            localBanner = null
+        }
+    }
     var telemetryTab by rememberSaveable { mutableStateOf(TelemetryTab.Network) }
     var diagExportResult by remember { mutableStateOf<String?>(null) }
     var minutesExportResult by remember { mutableStateOf<String?>(null) }
@@ -417,7 +432,7 @@ fun MeetingScreen(
             latestStartScreenShareCb(res.resultCode, data, pendingShareAudio, pendingShareQuality)
             localBanner = null
         } else {
-            localBanner = AppStrings.get(S.meeting_banner_share_cancelled)
+            showLocalBanner(AppStrings.get(S.meeting_banner_share_cancelled))
         }
     }
 
@@ -425,7 +440,7 @@ fun MeetingScreen(
         val mgr = MediaOperationCapabilities.projectionManager(context)
         if (mgr == null) {
             latestProjectionPendingCb(false)
-            localBanner = AppStrings.get(S.meeting_banner_share_unsupported)
+            showLocalBanner(AppStrings.get(S.meeting_banner_share_unsupported))
             return
         }
         latestProjectionPendingCb(true)
@@ -433,14 +448,14 @@ fun MeetingScreen(
             projectionLauncher.launch(MediaOperationCapabilities.createProjectionConsentIntent(mgr))
         }.onFailure {
             latestProjectionPendingCb(false)
-            localBanner = AppStrings.get(S.meeting_banner_share_picker_failed)
+            showLocalBanner(AppStrings.get(S.meeting_banner_share_picker_failed))
         }
     }
 
     val startAudioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         pendingShareAudio = granted
         if (!granted) {
-            localBanner = AppStrings.get(S.meeting_banner_share_no_audio_perm)
+            showLocalBanner(AppStrings.get(S.meeting_banner_share_no_audio_perm))
         }
         launchMediaProjectionPicker()
     }
@@ -449,7 +464,7 @@ fun MeetingScreen(
         if (granted) {
             latestToggleShareAudioCb(true)
         } else {
-            localBanner = AppStrings.get(S.meeting_banner_share_audio_perm_denied)
+            showLocalBanner(AppStrings.get(S.meeting_banner_share_audio_perm_denied))
         }
     }
 
@@ -493,17 +508,21 @@ fun MeetingScreen(
 
     val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
+            localBanner = null
+            onClearBanner()
             onToggleMic(true)
         } else {
-            localBanner = AppStrings.get(S.meeting_banner_mic_perm_denied)
+            showLocalBanner(AppStrings.get(S.meeting_banner_mic_perm_denied))
         }
     }
 
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
+            localBanner = null
+            onClearBanner()
             onToggleCam(true)
         } else {
-            localBanner = AppStrings.get(S.meeting_banner_cam_perm_denied)
+            showLocalBanner(AppStrings.get(S.meeting_banner_cam_perm_denied))
         }
     }
 
@@ -536,7 +555,7 @@ fun MeetingScreen(
         pinnedParticipantId = res.nextPinnedId
         previousPrimaryId = res.nextPreviousPrimaryId
         if (res.switchedToName != null) {
-            localBanner = AppStrings.get(S.meeting_banner_switched_main, res.switchedToName!!)
+            showLocalBanner(AppStrings.get(S.meeting_banner_switched_main, res.switchedToName!!))
         }
     }
 
@@ -1484,7 +1503,36 @@ fun MeetingScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        val copyableMeetingCode = roomState.meetingCode.ifBlank { roomState.meetingId }.trim()
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    enabled = copyableMeetingCode.isNotBlank(),
+                                    onClickLabel = tr(S.meeting_copy_code_action)
+                                ) {
+                                    interactionNonce += 1
+                                    val copied = runCatching {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            ?: return@runCatching false
+                                        cm.setPrimaryClip(
+                                            ClipData.newPlainText(
+                                                AppStrings.get(S.meeting_code_clip_label),
+                                                copyableMeetingCode
+                                            )
+                                        )
+                                        true
+                                    }.getOrDefault(false)
+                                    if (copied) {
+                                        Toast.makeText(
+                                            context,
+                                            AppStrings.get(S.meeting_copied_code_toast, copyableMeetingCode),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Icon(Icons.Rounded.Shield, contentDescription = null, tint = shieldTint, modifier = Modifier.size(14.dp))
                                 Text(
@@ -1572,12 +1620,12 @@ fun MeetingScreen(
                             ) {
                                 interactionNonce += 1
                                 if (hasRemoteShare && currentPagerPage == 0) {
-                                    localBanner = AppStrings.get(S.meeting_banner_member_view, layoutMode.label)
+                                    showLocalBanner(AppStrings.get(S.meeting_banner_member_view, layoutMode.label))
                                     coroutineScope.launch { pagerState.animateScrollToPage(1) }
                                 } else {
                                     val next = MeetingStageSelector.nextLayoutMode(layoutMode)
                                     layoutMode = next
-                                    localBanner = AppStrings.get(S.meeting_banner_switched_layout, next.label)
+                                    showLocalBanner(AppStrings.get(S.meeting_banner_switched_layout, next.label))
                                 }
                             }
                             Box(
@@ -1711,7 +1759,8 @@ fun MeetingScreen(
                     }
                 }
 
-                if (captionsOn) {
+                val recentCaptions = if (captionsOn) roomState.captions.takeLast(2) else emptyList()
+                if (recentCaptions.isNotEmpty()) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1720,39 +1769,29 @@ fun MeetingScreen(
                         color = Color(0xCC0A0E14),
                         border = BorderStroke(1.dp, Color(0x1FFFFFFF))
                     ) {
-                        val recentCaptions = roomState.captions.takeLast(2)
-                        if (recentCaptions.isNotEmpty()) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                recentCaptions.forEach { entry ->
-                                    val suffix = if (entry.isFinal) "" else "…"
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            recentCaptions.forEach { entry ->
+                                val suffix = if (entry.isFinal) "" else "…"
+                                Text(
+                                    text = tr(S.meeting_caption_line, entry.speakerName, "${entry.text}$suffix"),
+                                    color = Color(0xFFF1F5F9),
+                                    fontSize = 11.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (copilotTranslate && entry.translatedText.isNotBlank()) {
                                     Text(
-                                        text = tr(S.meeting_caption_line, entry.speakerName, "${entry.text}$suffix"),
-                                        color = Color(0xFFF1F5F9),
-                                        fontSize = 11.5.sp,
-                                        maxLines = 2,
+                                        text = tr(S.meeting_caption_translated, entry.translatedText),
+                                        color = Color(0xFF7DD3FC),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (copilotTranslate && entry.translatedText.isNotBlank()) {
-                                        Text(
-                                            text = tr(S.meeting_caption_translated, entry.translatedText),
-                                            color = Color(0xFF7DD3FC),
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
                                 }
                             }
-                        } else {
-                            MeetingIdleRendererStatusText(
-                                audioLabel = roomState.activeAudioDeviceLabel.ifBlank { roomState.audioRoute.label },
-                                e2eeStatusLabel = roomState.e2eeStatusLabel,
-                                fallbackMetrics = rendererMetrics,
-                                rendererMetricsFlow = rendererMetricsFlow
-                            )
                         }
                     }
                 }
@@ -2729,8 +2768,10 @@ fun MeetingScreen(
                                     testTag = CohavoraTestTags.MEETING_VOICE_MODE_TILE
                                 ) {
                                     voiceOnlyMode = !voiceOnlyMode
-                                    localBanner = AppStrings.get(
-                                        if (voiceOnlyMode) S.meeting_banner_voice_mode_on else S.meeting_banner_voice_mode_off
+                                    showLocalBanner(
+                                        AppStrings.get(
+                                            if (voiceOnlyMode) S.meeting_banner_voice_mode_on else S.meeting_banner_voice_mode_off
+                                        )
                                     )
                                     activeSheet = null
                                 }
@@ -3088,7 +3129,7 @@ fun MeetingScreen(
                                         onRecoverEncryptionKey(candidate) { ok ->
                                             e2eeRecoveryBusy = false
                                             if (ok) {
-                                                localBanner = AppStrings.get(S.meeting_banner_e2ee_recovered)
+                                                showLocalBanner(AppStrings.get(S.meeting_banner_e2ee_recovered))
                                                 activeSheet = null
                                             } else {
                                                 e2eeRecoveryError = AppStrings.get(S.meeting_e2ee_err_generation)
@@ -3218,24 +3259,6 @@ private fun MeetingTopQosPill(
         )
         Text(qosLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
-}
-
-@Composable
-private fun MeetingIdleRendererStatusText(
-    audioLabel: String,
-    e2eeStatusLabel: String,
-    fallbackMetrics: VideoRendererMetrics,
-    rendererMetricsFlow: StateFlow<VideoRendererMetrics>?
-) {
-    val metrics = rendererMetricsFlow?.collectAsState()?.value ?: fallbackMetrics
-    Text(
-        text = "$audioLabel · $e2eeStatusLabel · ${metrics.rendererModeLabel}",
-        color = Color(0xFFF1F5F9),
-        fontSize = 10.5.sp,
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis
-    )
 }
 
 @Composable

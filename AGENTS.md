@@ -8,11 +8,11 @@
 
 以下参考仓库只读，除非用户明确授权：
 
-| 仓库 | 用途 |
-|---|---|
-| `E:\vsSource\WebRTC\client-sdk-cpp` | C++ API、对象模型、Rust FFI 与生命周期语义 |
-| `E:\vsSource\WebRTC\client-sdk-flutter` | 客户端事件、UI 状态和 reconnect UX |
-| `E:\vsSource\WebRTC\openmeeting` | Room/Meeting 业务、controller/view-model 与恢复流程 |
+| 仓库                      | 用途                                          |
+| ----------------------- | ------------------------------------------- |
+| `..\client-sdk-cpp`     | C++ API、对象模型、Rust FFI 与生命周期语义               |
+| `..\client-sdk-flutter` | 客户端事件、UI 状态和 reconnect UX                   |
+| `..\openmeeting`        | Room/Meeting 业务、controller/view-model 与恢复流程 |
 
 比较行为、语义和能力覆盖，不要求复制参考结构；C++ wrapper 不代表完整 Rust SDK 能力。
 
@@ -23,7 +23,7 @@
 - State：相关修改必须贯通 `LiveKit SDK -> native/business -> Qt/UI`；API、event 或 UI 单独存在不等于功能完整。
 - Video：首选 `I420 -> bounded latest-frame router -> DX11`，回退 `I420 -> SIMD/libyuv -> QImage -> Qt`。GPU/CPU backend 互斥；callback thread 不访问 QWidget、D3D immediate context 或等待 UI/GPU；正常路径不做 GPU readback。
 - Security：`raw detail -> business/network/state/callback` 与 `raw detail -> typed safe summary -> diagnostics` 分离。不得为日志安全改写业务语义；关注 URL、WebSocket、close/exception、SDP/ICE、Qt cache/clipboard、panic、proxy、region、refresh/reconnect。
-- 单一真源与禁回退约束：凡归属共享 C++ 核心（`cohavora_business_core` / `cohavora_kernel`）的会话生命周期、媒体意图、附件传输、本地录制、远端控制、通话/日程/在线状态编排、纪要提取、重试与鉴权策略、网络路径判定等逻辑，Android/移动端 `src/main/` **禁止**新增或保留等价 Kotlin/JVM 回退状态机、影子编解码器或静默捕获 `LinkageError`/`UnsatisfiedLinkError` 的降级路径；新增跨端核心能力统一按 `C++ Core -> src/kernel_jni/ JNI -> fail-fast 极薄桥接 -> 宿主机 cohavora_kernel_jni + Gradle JVM 真测` 落地，并受 Gradle `verifyNoKotlinKernelFallbacks` 门禁约束。
+- 单一真源与禁回退约束：凡归属共享 C++ 核心（`cohavora_business_core` / `cohavora_kernel`）的会话生命周期、媒体意图、附件传输、本地录制、远端控制、通话/日程/在线状态编排、纪要提取、重试与鉴权策略、网络路径判定等逻辑，Android/移动端 `src/main/` **禁止**新增或保留等价 Kotlin/JVM 回退状态机、影子编解码器或静默捕获 `LinkageError`/`UnsatisfiedLinkError` 的降级路径；新增跨端核心能力统一按 `C++ Core -> src/kernel_jni/ JNI -> fail-fast 极薄桥接 -> 宿主机 cohavora_kernel_jni + Gradle JVM 真测` 落地，并受 Gradle `verifyNoKotlinKernelFallbacks` 门禁约束（Gradle JVM 单元测试统一维护在私有测试仓并通过 `integration/android_tests.init.gradle` 挂载）。
 - UI：默认复用 `AppTheme` 和当前统一控件规范；提示框、菜单和选择控件不得定义冲突样式或回退到原生尖角控件。所有新增或重构的树、列表、表格均须采用 `View + Delegate + Model` 架构（`QTreeView`/`QListView`/`QTableView` + `QAbstractItemModel` + `QStyledItemDelegate`），禁止使用 `QTreeWidget`/`QListWidget`/`QTableWidget`、布局堆叠行控件或对常规展示项滥用 `setIndexWidget`/常驻编辑器；局部修复历史非 MVD 代码时不擅自大改，但须主动提示是否重构。
 
 ## 跨平台实现与选型
@@ -67,5 +67,5 @@ Windows 的 Visual Studio/MSBuild 构建首次执行时直接申请获准环境�
 - 已被替代的旧报告及同名 JSON 移出当前验收目录，存入可追溯归档并维护引用；仍有独立范围未被新结果覆盖的报告继续保留。原始证据与审计资料保留，不随旧报告批量迁出。
 - 后续验收测试计划统一维护于 `samples/acceptance/data/test-plan.json`。新增或调整测试时，优先合并到现有验收组及子门，避免另建重复清单或执行入口；批次汇总、历史结果与辅助诊断不重复计作产品验收项。
 - 重测前先查私有测试导航和已有入口；同一范围重测只更换配置和新证据目录，不另建日期、批次或 `runXX` 包装脚本。优先给原入口补参数，公共能力复用已有模块；仅新增测量能力时增加模块，并登记回原验收组及导航。
-- 所有可复用测试脚本、公共模块、配置模板和配套说明统一放到本机私有测试仓库 `..\Cohavora-private`或者'..\live-kit-test-local' 的合适位置：执行工具归 `tests/runtime/tools/<领域>/`，工具自测归 `tests/runtime/selftests/`，UIA 驱动归 `tests/uia/`，接入脚本及模板归 `integration/`，说明随对应工具的 README／领域导航维护；不得只保存在产品仓 `out/` 或临时目录。
+- 所有可复用测试代码（含 C++/Qt 单元测试、Android Gradle 单元测试 `tests/android/`、运行时工具、自测与 UIA 驱动）、公共模块、配置模板和配套说明统一放到本机私有测试仓库 `..\Cohavora-private`或者'..\live-kit-test-local' 的合适位置：C++/Qt 单元测试归 `tests/<领域>/`，Android Gradle 单元测试归 `tests/android/`，执行工具归 `tests/runtime/tools/<领域>/`，工具自测归 `tests/runtime/selftests/`，UIA 驱动归 `tests/uia/`，接入脚本及模板归 `integration/`，说明随对应工具的 README／领域导航维护；不得只保存在产品仓 `out/` 或临时目录。
 - 使用现有私有 `integration/run_private.py` 及运行配置调用；上述绝对路径仅说明本机仓库位置，工具代码须从机器接入配置解析产品、私有和构建根，不硬编码本机路径。凭据和本机参数留在明确忽略的配置目录。历史冻结脚本副本和原始证据可留原位追溯，不作为后续重测的活动入口；工具自测、准备和诊断不另计产品验收项。

@@ -17,6 +17,7 @@ object OpenMeetingErrorCodes {
     const val REDIRECT_REJECTED = -5
     const val INVALID_CREDENTIALS = -6
     const val REQUEST_SUPERSEDED = -7
+    const val RESPONSE_TOO_LARGE = -8
 
     val TOKEN_EXPIRED_SET = setOf(
         1501, 1502, 1503, 1504, 1505, 1506, 1507,
