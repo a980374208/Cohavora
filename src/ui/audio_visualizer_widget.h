@@ -14,14 +14,14 @@ public:
     explicit AudioVisualizerWidget(QWidget *parent = nullptr, int barCount = 7);
     ~AudioVisualizerWidget() override = default;
 
-    // 设置当前实时音量能量 (0.0f ~ 1.0f)
+    // Set current real-time audio energy level (0.0f ~ 1.0f)
     void setAudioLevel(float level);
 
-    // 设置是否处于激活发言状态
+    // Set whether active speaking state is enabled
     void setActive(bool active);
     bool isActive() const { return _active; }
 
-    // 自定义柱条颜色
+    // Customize bar color
     void setBarColor(const QColor &color);
 
 protected:
@@ -36,7 +36,7 @@ private:
     int _barCount = 7;
     bool _active = false;
     float _inputLevel = 0.0f;
-    QColor _barColor = QColor(0, 180, 42); // 现代声浪绿
+    QColor _barColor = QColor(0, 180, 42); // Modern waveform green
 
     std::vector<float> _currentHeights; // 0.0 ~ 1.0
     std::vector<float> _targetHeights;  // 0.0 ~ 1.0

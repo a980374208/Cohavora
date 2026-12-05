@@ -43,14 +43,14 @@ public:
     // Owner/UI thread only; capture threads submit to the host mailbox.
     void PostFrame(const std::string& identity, render::VideoRenderFrame::Ptr frame);
 
-    // 参会人离开或关闭摄像头时清理
+    // Clean up when participant leaves or turns off camera
     void RemoveUser(const std::string& identity);
     void Clear();
 
-    // 渲染线程调用：检查并上传脏帧至 GPU 显存
+    // Render thread call: check and upload dirty frames to GPU memory
     void UploadPendingFrames(ID3D11Device* device, ID3D11DeviceContext* context);
 
-    // 获取特定用户已就绪的 GPU 资源
+    // Get ready GPU resources for a specific user
     const UserGpuResource* GetUserResource(const std::string& identity) const;
 
     bool HasUserVideo(const std::string& identity) const;
@@ -61,7 +61,7 @@ private:
     // Per-stream latest frame, only populated by the bounded host bindings.
     std::map<std::string, render::VideoRenderFrame::Ptr> pending_frames_;
 
-    // 渲染线程持有的 GPU 资源表
+    // GPU resource table owned by the render thread
     std::map<std::string, UserGpuResource> gpu_resources_;
 };
 

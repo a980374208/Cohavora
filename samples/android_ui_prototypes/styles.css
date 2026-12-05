@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Cohavora Android UI 布局对比工作台样式
-   离线零依赖，直接兼容 file:// 打开
+   Cohavora Android UI Layout Comparison Workbench Styles
+   Zero-dependency offline bundle, directly compatible with file://
    ========================================================================== */
 
 *, *::before, *::after {
@@ -33,7 +33,7 @@ html, body {
   scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
 }
 
-/* ---------- 工作台与移动端全局滚动条优化 ---------- */
+/* ---------- Workbench and Mobile Global Scrollbar Optimization ---------- */
 html::-webkit-scrollbar,
 body::-webkit-scrollbar,
 .compare-grid::-webkit-scrollbar,
@@ -70,7 +70,7 @@ body::-webkit-scrollbar-thumb:hover,
   scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
 }
 
-/* 横向滑动栏彻底隐藏滚动条（保留触摸与滚轮横滑） */
+/* Hide scrollbars completely on horizontal scrollers (preserve touch and wheel horizontal scroll) */
 .screen-tabs,
 .pills-scroll,
 .dock-row,
@@ -92,7 +92,7 @@ body::-webkit-scrollbar-thumb:hover,
   height: 0;
 }
 
-/* 手机内部纵向滚动区：极细透明轨道，默认极淡、悬停柔和显现 */
+/* In-phone vertical scroll area: ultra-thin transparent track, subtle by default, gently visible on hover */
 .app-body,
 .sheet-body,
 .wb-rail-b {
@@ -141,7 +141,7 @@ button {
   flex-shrink: 0;
 }
 
-/* ---------- 顶部工作台工具栏 ---------- */
+/* ---------- Top Workbench Toolbar ---------- */
 .workbench-shell {
   min-height: 100vh;
   display: flex;
@@ -288,7 +288,7 @@ button {
   background: rgba(41, 166, 155, 0.26);
 }
 
-/* ---------- 二级界面标签栏 ---------- */
+/* ---------- Secondary Screen Tabs Bar ---------- */
 .screen-tabs-bar {
   position: sticky;
   top: 57px;
@@ -391,7 +391,7 @@ button {
   display: inline-block;
 }
 
-/* ---------- 主舞台与三种视图模式 ---------- */
+/* ---------- Main Stage and Three View Modes ---------- */
 .stage {
   flex: 1;
   padding: 20px 20px 36px;
@@ -451,7 +451,7 @@ button {
   border-radius: 999px;
 }
 
-/* 模式 1：三方案对比网格 */
+/* Mode 1: Three-Scheme Comparison Grid */
 .compare-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -583,7 +583,7 @@ button {
   color: #6ee7dc;
 }
 
-/* 模式 2：单方案 8 屏全景 */
+/* Mode 2: Single-Scheme 8-Screen Panorama */
 .gallery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
@@ -627,7 +627,7 @@ button {
   text-overflow: ellipsis;
 }
 
-/* 模式 3：单机深度交互 */
+/* Mode 3: Single-Device Deep Interactive Mode */
 .interactive-layout {
   display: flex;
   align-items: flex-start;
@@ -686,7 +686,7 @@ button {
   color: #ffffff;
 }
 
-/* ---------- 手机真机框架与缩放容器 ---------- */
+/* ---------- Phone Mockup Frame and Scale Container ---------- */
 .device-viewport {
   width: fit-content;
   max-width: 100%;
@@ -736,7 +736,7 @@ button {
   border-radius: 27px;
 }
 
-/* 顶部前置挖孔 */
+/* Top front-camera punch hole */
 .phone-punch {
   position: absolute;
   top: 8px;
@@ -757,7 +757,7 @@ button {
   transform: translateY(-50%);
 }
 
-/* Android 状态栏 */
+/* Android status bar */
 .android-statusbar {
   flex-shrink: 0;
   height: 30px;
@@ -806,10 +806,10 @@ button {
 }
 
 /* ==========================================================================
-   三套差异化方案主题 Token
+   Theme Tokens for Three Differentiated Schemes
    ========================================================================== */
 
-/* 方案 A：青岚原生 Material 3 Expressive */
+/* Scheme A: Qinglan Native Material 3 Expressive */
 .theme-a {
   --bg: #eff6f3;
   --surface: #ffffff;
@@ -840,7 +840,7 @@ button {
   --pill-color: rgba(19, 36, 31, 0.25);
 }
 
-/* 方案 B：极简商务 Desktop Light 一致风 */
+/* Scheme B: Minimalist Business Desktop Light Consistent Style */
 .theme-b {
   --bg: #f5f7fa;
   --surface: #ffffff;
@@ -871,7 +871,7 @@ button {
   --pill-color: rgba(31, 35, 41, 0.24);
 }
 
-/* 方案 C：沉浸暗夜 Obsidian 空间流体风 */
+/* Scheme C: Immersive Night Obsidian Spatial Fluid Style */
 .theme-c {
   --bg: #0d1117;
   --surface: #161c26;
@@ -902,7 +902,7 @@ button {
   --pill-color: rgba(240, 246, 252, 0.34);
 }
 
-/* ---------- 移动端通用布局元素 ---------- */
+/* ---------- Common Mobile Layout Elements ---------- */
 .app-body {
   flex: 1;
   min-height: 0;
@@ -1008,7 +1008,7 @@ button {
   border-color: rgba(13, 122, 103, 0.12);
 }
 
-/* 底部 4-Tab 导航栏（三套方案形态不同） */
+/* Bottom 4-Tab navigation bar (distinct shapes across the three schemes) */
 .app-bottom-nav {
   flex-shrink: 0;
   background: var(--nav-bg);
@@ -1049,7 +1049,7 @@ button {
   color: var(--accent);
 }
 
-/* 方案 A：M3 药丸激活底栏 */
+/* Scheme A: M3 pill-indicator bottom bar */
 .theme-a .app-bottom-nav {
   border-top: none;
   box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.04);
@@ -1060,12 +1060,12 @@ button {
   color: var(--accent);
 }
 
-/* 方案 B：商务细线底栏 */
+/* Scheme B: Business hairline bottom bar */
 .theme-b .nav-item.is-active {
   color: var(--accent);
 }
 
-/* 方案 C：悬浮毛玻璃胶囊底栏（适配浅/深全部外观主题） */
+/* Scheme C: Floating frosted-glass pill bottom bar (adapts to both light and dark themes) */
 .app-bottom-nav.nav-floating-c {
   margin: 0 14px 6px;
   padding: 6px 10px;
@@ -1087,7 +1087,7 @@ button {
   color: #58b4ff;
 }
 
-/* ---------- 通用表单与开关 ---------- */
+/* ---------- Common Form Controls and Switches ---------- */
 .m-input-wrap {
   display: flex;
   align-items: center;
@@ -1192,7 +1192,7 @@ button {
 }
 
 /* ==========================================================================
-   1. 登录页 (login)
+   1. Login Screen (login)
    ========================================================================== */
 .login-hero-a {
   background: linear-gradient(145deg, var(--accent) 0%, var(--accent-2) 100%);
@@ -1338,7 +1338,7 @@ button {
 }
 
 /* ==========================================================================
-   2. 主界面 (home)
+   2. Home Screen (home)
    ========================================================================== */
 .home-header {
   display: flex;
@@ -1360,7 +1360,7 @@ button {
   border: 1px solid var(--border);
 }
 
-/* 方案 A：2×2 Expressive Tonal 色彩大卡 */
+/* Scheme A: 2x2 Expressive Tonal large color cards */
 .actions-m3 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1416,7 +1416,7 @@ button {
   color: var(--accent);
 }
 
-/* 方案 B：4 列经典高效率方块图标阵 */
+/* Scheme B: 4-column classic high-efficiency square icon grid */
 .actions-biz {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1447,7 +1447,7 @@ button {
   box-shadow: 0 6px 14px rgba(9, 105, 218, 0.22);
 }
 
-/* 方案 C：超大极光 Hero 卡 + 横向动作药丸（支持浅/深主题自动切换） */
+/* Scheme C: Oversized aurora Hero card + horizontal action pills (supports automatic light/dark theme switching) */
 .hero-night {
   padding: 16px;
   border-radius: 22px;
@@ -1490,7 +1490,7 @@ button {
   white-space: nowrap;
 }
 
-/* 日程卡片 */
+/* Schedule card */
 .meeting-item-card {
   padding: 12px 13px;
   display: flex;
@@ -1520,7 +1520,7 @@ button {
 }
 
 /* ==========================================================================
-   3. 会中 (meeting)
+   3. In-Meeting Screen (meeting)
    ========================================================================== */
 .meeting-shell {
   flex: 1;
@@ -1767,7 +1767,7 @@ button {
   color: #f1f5f9;
 }
 
-/* 会中底部控制栏 */
+/* In-meeting bottom control bar */
 .meeting-dock-a {
   flex-shrink: 0;
   margin: 0 10px 8px;
@@ -1892,7 +1892,7 @@ button {
 }
 
 /* ==========================================================================
-   4. 通讯录 (contacts)
+   4. Contacts Screen (contacts)
    ========================================================================== */
 .req-banner {
   padding: 10px 12px;
@@ -1951,7 +1951,7 @@ button {
 }
 
 /* ==========================================================================
-   5. 共享 (share)
+   5. Share Screen (share)
    ========================================================================== */
 .share-mode-switch {
   display: flex;
@@ -2040,7 +2040,7 @@ button {
 .review-slide .review-ink { position: absolute; inset: 0; }
 
 /* ==========================================================================
-   6 & 7. 白板 (whiteboard) 与 批注 (annotation)
+   6 & 7. Whiteboard (whiteboard) and Annotation (annotation)
    ========================================================================== */
 .wb-workspace {
   flex: 1;
@@ -2189,7 +2189,7 @@ button {
 }
 
 /* ==========================================================================
-   8. 设置 (settings)
+   8. Settings Screen (settings)
    ========================================================================== */
 .settings-chips {
   display: flex;
@@ -2341,7 +2341,7 @@ button {
   transition: width 0.16s ease;
 }
 
-/* ---------- 手机内 Bottom Sheet 与 Toast ---------- */
+/* ---------- In-Phone Bottom Sheet and Toast ---------- */
 .sheet-backdrop {
   position: absolute;
   inset: 0;
@@ -2423,7 +2423,7 @@ button {
   pointer-events: none;
 }
 
-/* ---------- 选型对照矩阵 Modal ---------- */
+/* ---------- Scheme Comparison Matrix Modal ---------- */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -2543,7 +2543,7 @@ button {
   font-weight: 700;
 }
 
-/* 辅助类 */
+/* Utility classes */
 .flex-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .flex-row { display: flex; align-items: center; gap: 8px; }
 .text-sub { color: var(--text-sub); }

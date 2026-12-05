@@ -24,7 +24,8 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-if sys.platform.startswith("linux") and __name__ == "__main__":
+if (sys.platform.startswith("linux") and __name__ == "__main__"
+        and "--android-webrtc-only" not in sys.argv):
     from prepare_linux import main as prepare_linux_main
 
     prepare_linux_main()
@@ -37,6 +38,7 @@ deps_dir = root_dir / "deps"
 cache_keys_dir = root_dir / ".cache_keys"
 
 WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-package.json"
+ANDROID_WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-android-arm64-package.json"
 
 
 def load_webrtc_package_metadata(path: Path):
@@ -238,20 +240,25 @@ def load_libraries_archive_metadata(path: Path):
 _validated_libraries_archives = set()
 
 
-def initialize_metadata():
-    """Load reviewed inputs only for an actual preparation, never at import/help."""
+def _bind_webrtc_metadata(metadata):
     global WEBRTC_PACKAGE_METADATA, WEBRTC_PACKAGE_ARCHIVE, WEBRTC_PACKAGE_URL
     global WEBRTC_PACKAGE_SHA256, WEBRTC_PACKAGE_SIZE, WEBRTC_PACKAGE_CACHE_ID
-    global WEBRTC_REQUIRED_FILES, LIBRARIES_REQUIRED_FILES
+    global WEBRTC_REQUIRED_FILES
+    WEBRTC_PACKAGE_METADATA = metadata
+    WEBRTC_PACKAGE_ARCHIVE = metadata["archive"]
+    WEBRTC_PACKAGE_URL = metadata["download_url"]
+    WEBRTC_PACKAGE_SHA256 = metadata["sha256"]
+    WEBRTC_PACKAGE_SIZE = metadata["size"]
+    WEBRTC_PACKAGE_CACHE_ID = f"v4:{metadata['package_id']}:{WEBRTC_PACKAGE_SHA256}"
+    WEBRTC_REQUIRED_FILES = tuple(metadata["required_files"])
+
+
+def initialize_metadata():
+    """Load reviewed inputs only for an actual preparation, never at import/help."""
+    global LIBRARIES_REQUIRED_FILES
     global LIBRARIES_ARCHIVE_METADATA, LIBRARIES_ARCHIVE_NAME, LIBRARIES_ARCHIVE_URL
     global LIBRARIES_ARCHIVE_SHA256, LIBRARIES_ARCHIVE_SIZE, QT_RELEASE_CACHE_ID
-    WEBRTC_PACKAGE_METADATA = load_webrtc_package_metadata(WEBRTC_PACKAGE_METADATA_PATH)
-    WEBRTC_PACKAGE_ARCHIVE = WEBRTC_PACKAGE_METADATA["archive"]
-    WEBRTC_PACKAGE_URL = WEBRTC_PACKAGE_METADATA["download_url"]
-    WEBRTC_PACKAGE_SHA256 = WEBRTC_PACKAGE_METADATA["sha256"]
-    WEBRTC_PACKAGE_SIZE = WEBRTC_PACKAGE_METADATA["size"]
-    WEBRTC_PACKAGE_CACHE_ID = f"v4:{WEBRTC_PACKAGE_METADATA['package_id']}:{WEBRTC_PACKAGE_SHA256}"
-    WEBRTC_REQUIRED_FILES = tuple(WEBRTC_PACKAGE_METADATA["required_files"])
+    _bind_webrtc_metadata(load_webrtc_package_metadata(WEBRTC_PACKAGE_METADATA_PATH))
     LIBRARIES_REQUIRED_FILES = load_required_manifest(script_dir / "libraries-required.txt")
     LIBRARIES_ARCHIVE_METADATA = load_libraries_archive_metadata(LIBRARIES_ARCHIVE_METADATA_PATH)
     LIBRARIES_ARCHIVE_NAME = LIBRARIES_ARCHIVE_METADATA["archive"]
@@ -732,17 +739,17 @@ def is_existing_webrtc_valid(target_dir: Path) -> bool:
 
 
 def prepare_webrtc(package_archive_path: Path = None, target_deps_dir: Path = None,
-                   no_repair: bool = False):
-    stage_name = "webrtc"
+                   no_repair: bool = False, stage_name: str = "webrtc",
+                   subdir_name: str = "webrtc"):
     active_deps_dir = target_deps_dir or deps_dir
     state_dir = state_dir_for(active_deps_dir)
-    target_dir = active_deps_dir / "webrtc"
+    target_dir = active_deps_dir / subdir_name
     expected_key = compute_string_hash(WEBRTC_PACKAGE_CACHE_ID)
     with stage_lock(stage_name, lock_dir=state_dir):
         if is_existing_webrtc_valid(target_dir):
             if check_cache_key(stage_name, expected_key, state_dir) != "Good":
                 write_cache_key(stage_name, expected_key, state_dir)
-            print("[STAGE: WebRTC] OK (local cache; use --verify-full for full hashing)")
+            print(f"[STAGE: {stage_name}] OK (local cache; use --verify-full for full hashing)")
             return target_dir
 
         if target_dir.exists() or target_dir.is_symlink():
@@ -781,6 +788,22 @@ def prepare_webrtc(package_archive_path: Path = None, target_deps_dir: Path = No
         f" -> Dual-config prefixed WebRTC deployed transactionally and verified "
         f"in {target_dir}")
     return target_dir
+
+
+def prepare_android_webrtc(package_archive_path: Path = None,
+                           target_deps_dir: Path = None,
+                           no_repair: bool = False) -> Path:
+    saved = globals().get("WEBRTC_PACKAGE_METADATA")
+    try:
+        _bind_webrtc_metadata(load_webrtc_package_metadata(ANDROID_WEBRTC_PACKAGE_METADATA_PATH))
+        if package_archive_path:
+            validate_webrtc_archive(package_archive_path)
+        return prepare_webrtc(
+            package_archive_path, target_deps_dir, no_repair,
+            stage_name="webrtc-android-arm64", subdir_name="webrtc-android-arm64")
+    finally:
+        if saved is not None:
+            _bind_webrtc_metadata(saved)
 
 
 def ensure_zlib_alias(libraries_root: Path):
@@ -957,6 +980,26 @@ def main():
         help="Path to the pinned dual-config WebRTC archive",
     )
     parser.add_argument(
+        "--webrtc-only",
+        action="store_true",
+        help="Prepare only the host WebRTC SDK without downloading Qt/Libraries",
+    )
+    parser.add_argument(
+        "--android-webrtc",
+        action="store_true",
+        help="Also prepare the pinned Android arm64 WebRTC SDK into deps/webrtc-android-arm64",
+    )
+    parser.add_argument(
+        "--android-webrtc-only",
+        action="store_true",
+        help="Prepare only the pinned Android arm64 WebRTC SDK into deps/webrtc-android-arm64",
+    )
+    parser.add_argument(
+        "--android-webrtc-archive",
+        type=str,
+        help="Path to a local pinned Android arm64 WebRTC archive",
+    )
+    parser.add_argument(
         "--deps-dir",
         type=Path,
         default=root_dir / "deps",
@@ -969,7 +1012,8 @@ def main():
     args = parser.parse_args()
     global VERIFY_FULL
     VERIFY_FULL = args.verify_full
-    initialize_metadata()
+    if not args.android_webrtc_only:
+        initialize_metadata()
     cache_keys_dir.mkdir(parents=True, exist_ok=True)
 
     target_deps_dir = args.deps_dir.expanduser()
@@ -1000,18 +1044,34 @@ def main():
         if args.webrtc_archive
         else None
     )
+    android_webrtc_archive = (
+        Path(args.android_webrtc_archive).expanduser().resolve()
+        if args.android_webrtc_archive
+        else None
+    )
     if qt_archive and not qt_archive.is_file():
         error(f"Qt archive does not exist: {qt_archive}")
     if libraries_source and not libraries_source.is_dir():
         error(f"Libraries source directory does not exist: {libraries_source}")
     if webrtc_archive and not webrtc_archive.is_file():
         error(f"WebRTC package does not exist: {webrtc_archive}")
+    if android_webrtc_archive and not android_webrtc_archive.is_file():
+        error(f"Android WebRTC package does not exist: {android_webrtc_archive}")
 
-    preflight_inputs(qt_archive, libraries_source, webrtc_archive)
     target_deps_dir.mkdir(parents=True, exist_ok=True)
-
-    prepare_webrtc(webrtc_archive, target_deps_dir, args.no_repair)
-    prepare_libraries(qt_archive, libraries_source, target_deps_dir, args.no_repair)
+    if args.android_webrtc_only:
+        prepare_android_webrtc(android_webrtc_archive, target_deps_dir, args.no_repair)
+    else:
+        if args.webrtc_only:
+            if webrtc_archive:
+                validate_webrtc_archive(webrtc_archive)
+            prepare_webrtc(webrtc_archive, target_deps_dir, args.no_repair)
+        else:
+            preflight_inputs(qt_archive, libraries_source, webrtc_archive)
+            prepare_webrtc(webrtc_archive, target_deps_dir, args.no_repair)
+            prepare_libraries(qt_archive, libraries_source, target_deps_dir, args.no_repair)
+        if args.android_webrtc or android_webrtc_archive:
+            prepare_android_webrtc(android_webrtc_archive, target_deps_dir, args.no_repair)
 
     print("\n==================================================")
     print(f"[SUCCESS] All project dependencies are ready in {target_deps_dir}!")

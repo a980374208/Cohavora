@@ -63,24 +63,27 @@ def gn_path(path):
 
 def build_dependencies(args, manifest, source, dependencies, environment):
     for key, folder in (("x265", "x265-src"), ("onevpl", "onevpl-src")):
-        clone_pinned(manifest["dependencies"][key], dependencies / folder, environment)
+        if key in manifest["dependencies"]:
+            clone_pinned(manifest["dependencies"][key], dependencies / folder, environment)
+    has_x265 = "x265" in manifest["dependencies"]
     for config in args.configurations:
         runtime = "MultiThreadedDebug" if config == "Debug" else "MultiThreaded"
-        x265_build = dependencies / ("x265-" + config + "-build")
-        x265_install = dependencies / ("x265-" + config + "-install")
-        command([args.cmake, "-S", dependencies / "x265-src/source", "-B", x265_build,
-                 "-G", args.generator, "-A", "x64", "-DSTATIC_LINK_CRT=ON",
-                 "-DCMAKE_BUILD_TYPE=" + config,
-                 "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
-                 "-DCMAKE_MSVC_RUNTIME_LIBRARY=" + runtime,
-                 "-DENABLE_SHARED=OFF", "-DENABLE_CLI=OFF", "-DHIGH_BIT_DEPTH=OFF",
-                 "-DEXPORT_C_API=ON", "-DENABLE_ASSEMBLY=ON", "-DNASM_EXECUTABLE=" + args.nasm,
-                 "-DENABLE_HDR10_PLUS=OFF", "-DENABLE_SVT_HEVC=OFF",
-                 "-DENABLE_TESTS=OFF", "-DNATIVE_BUILD=OFF"], source, environment)
-        command([args.cmake, "--build", x265_build, "--config", config,
-                 "--target", "x265-static", "--parallel", args.jobs], source, environment)
-        command([args.cmake, "--install", x265_build, "--config", config,
-                 "--prefix", x265_install], source, environment)
+        if has_x265:
+            x265_build = dependencies / ("x265-" + config + "-build")
+            x265_install = dependencies / ("x265-" + config + "-install")
+            command([args.cmake, "-S", dependencies / "x265-src/source", "-B", x265_build,
+                     "-G", args.generator, "-A", "x64", "-DSTATIC_LINK_CRT=ON",
+                     "-DCMAKE_BUILD_TYPE=" + config,
+                     "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+                     "-DCMAKE_MSVC_RUNTIME_LIBRARY=" + runtime,
+                     "-DENABLE_SHARED=OFF", "-DENABLE_CLI=OFF", "-DHIGH_BIT_DEPTH=OFF",
+                     "-DEXPORT_C_API=ON", "-DENABLE_ASSEMBLY=ON", "-DNASM_EXECUTABLE=" + args.nasm,
+                     "-DENABLE_HDR10_PLUS=OFF", "-DENABLE_SVT_HEVC=OFF",
+                     "-DENABLE_TESTS=OFF", "-DNATIVE_BUILD=OFF"], source, environment)
+            command([args.cmake, "--build", x265_build, "--config", config,
+                     "--target", "x265-static", "--parallel", args.jobs], source, environment)
+            command([args.cmake, "--install", x265_build, "--config", config,
+                     "--prefix", x265_install], source, environment)
         vpl_build = dependencies / ("onevpl-" + config + "-build")
         command([args.cmake, "-S", dependencies / "onevpl-src", "-B", vpl_build,
                  "-G", args.generator, "-A", "x64", "-DBUILD_SHARED_LIBS=OFF",
@@ -111,16 +114,19 @@ def assemble_sdk(args, support, source, dependencies, manifest, revision):
             target = destination / "include" / path.relative_to(source)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
+    has_x265 = "x265" in manifest["dependencies"]
     configurations = {}
     for config in args.configurations:
         out = source / "out" / ("cohavora-v4-" + config.lower())
+        vpl_name = "vpld.lib" if config == "Debug" else "vpl.lib"
         paths = {
             "webrtc.lib": out / "obj/webrtc.lib",
-            "x265-static.lib": dependencies / ("x265-" + config + "-install/lib/x265-static.lib"),
-            "vpld.lib" if config == "Debug" else "vpl.lib":
-                dependencies / ("onevpl-" + config + "-build") / config /
-                ("vpld.lib" if config == "Debug" else "vpl.lib"),
+            vpl_name: dependencies / ("onevpl-" + config + "-build") / config / vpl_name,
         }
+        external_pairs = [("vpl", vpl_name)]
+        if has_x265:
+            paths["x265-static.lib"] = dependencies / ("x265-" + config + "-install/lib/x265-static.lib")
+            external_pairs.insert(0, ("x265", "x265-static.lib"))
         for name, path in paths.items():
             target = destination / "lib" / config / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -141,12 +147,13 @@ def assemble_sdk(args, support, source, dependencies, manifest, revision):
             "external_static_libraries": {
                 key: {"relative_path": "lib/" + config + "/" + name,
                       "sha256": file_hash(paths[name])}
-                for key, name in (("x265", "x265-static.lib"),
-                                  ("vpl", "vpld.lib" if config == "Debug" else "vpl.lib"))
+                for key, name in external_pairs
             },
         }
     shutil.copytree(support / "licenses", destination / "licenses/build-support")
     for key, filename in (("x265", "COPYING"), ("onevpl", "LICENSE")):
+        if key not in manifest["dependencies"]:
+            continue
         target = destination / "licenses/external" / key / filename
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(dependencies / ("x265-src" if key == "x265" else "onevpl-src") / filename, target)
@@ -258,7 +265,7 @@ def parse_args():
     parser.add_argument("--cmake", default="cmake", help="CMake 3.31.x recommended; old x265 rejects CMake 4")
     parser.add_argument("--generator", default="Visual Studio 17 2022")
     parser.add_argument("--nasm", default="nasm", help="NASM executable path or executable on PATH")
-    parser.add_argument("--jobs", type=str, default="8")
+    parser.add_argument("--jobs", type=str, default=str(os.cpu_count() or 8))
     parser.add_argument("--execute", action="store_true")
     return parser.parse_args()
 

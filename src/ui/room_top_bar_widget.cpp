@@ -230,7 +230,7 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	const int rowHeight = std::max(44, layoutSize.height() + 14);
 	const bool twoRows = heightForWidth(w) > rowHeight;
 
-	// 右上角圆角窗口三键
+	// Top-right rounded window control buttons (min/max/close)
 	const int btnW = 36;
 	const int btnH = 30;
 	const int winY = (rowHeight - btnH) / 2;
@@ -269,7 +269,7 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	_layoutButton->setGeometry(_layoutRect);
 	rightX -= layoutW + 8;
 
-	// 左侧统一会议信息胶囊：[ 信号质量 | 会议号 + 复制 | 时长 | E2EE 盾牌 ]
+	// Left unified meeting info pill: [ Signal Quality | Meeting ID + Copy | Duration | E2EE Shield ]
 	const int pillY = (rowHeight - 30) / 2;
 	const int pillLeft = 14;
 	const int maxPillW = std::max(110, (twoRows ? (_minRect.left() - 16) : rightX) - pillLeft - 8);
@@ -300,7 +300,7 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 		_meetingIdRect = QRect();
 	}
 
-	// 1e. LiveKit Agent 在线状态胶囊（紧跟在会议信息胶囊右侧）
+	// 1e. LiveKit Agent online status pill (immediately to the right of the meeting info pill)
 	const int agentLeft = _infoPillRect.right() + 8;
 	const int agentRightLimit = (twoRows ? (_minRect.left() - 12) : (rightX - 8));
 	const int availForAgent = agentRightLimit - agentLeft;
@@ -313,7 +313,7 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 		_agentPillRect = QRect();
 	}
 
-	// 中间发言人提示胶囊（仅当有人发言且空间足够时绘制）
+	// Center active speaker pill (drawn only when someone is speaking and space permits)
 	const int leftContentRight = _agentPillRect.isEmpty() ? _infoPillRect.right() : _agentPillRect.right();
 	const int leftBoundary = twoRows ? 14 : (leftContentRight + 10);
 	const int rightButtonsLeft = rightX;
@@ -341,7 +341,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 	p.setPen(themeColor(ColorRole::Border));
 	p.drawLine(0, h - 1, w, h - 1);
 
-	// 1. 左侧统一会议信息胶囊
+	// 1. Left unified meeting info pill
 	if (!_infoPillRect.isEmpty()) {
 		p.save();
 		const bool idHovered = !_meetingIdRect.isEmpty() && _meetingIdRect.contains(mapFromGlobal(QCursor::pos()));
@@ -349,7 +349,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 		p.setBrush(_copiedAnim ? themeColor(ColorRole::Success, 20) : themeColor(ColorRole::SurfaceAlt));
 		p.drawRoundedRect(_infoPillRect, 15, 15);
 
-		// 1a. 信号质量 3 格指示条
+		// 1a. 3-bar signal quality indicator
 		const QString availability = _telemetrySnapshot.value(
 			QStringLiteral("availability"), QStringLiteral("UNKNOWN")).toString();
 		QColor qualityColor = themeColor(ColorRole::TextMuted);
@@ -378,7 +378,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 			p.drawRoundedRect(QRectF(sigX + bar * 4.5, sigY - barHeight, 2.5, barHeight), 1.0, 1.0);
 		}
 
-		// 1b. 会议号 + 线性复制图标
+		// 1b. Meeting ID + outlined copy icon
 		int cursorX = _qualityRect.right() + 4;
 		if (!_meetingIdRect.isEmpty() && !_meetingId.isEmpty()) {
 			if (idHovered && !_copiedAnim) {
@@ -406,7 +406,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 			cursorX = _meetingIdRect.right() + 4;
 		}
 
-		// 1c. 会议计时 MM:SS
+		// 1c. Meeting duration timer MM:SS
 		const int minutes = _durationSeconds / 60;
 		const int secs = _durationSeconds % 60;
 		const QString timeStr = QStringLiteral("%1:%2")
@@ -422,7 +422,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 				Qt::AlignCenter, timeStr);
 		}
 
-		// 1d. E2EE 加密盾牌徽标
+		// 1d. E2EE encryption shield badge
 		if (_encrypted) {
 			const QIcon shieldIc = AppTheme::icon(AppTheme::Icon::Shield, ColorRole::Accent);
 			shieldIc.paint(&p, QRect(_infoPillRect.right() - 22, _infoPillRect.center().y() - 7, 14, 14));
@@ -430,7 +430,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 		p.restore();
 	}
 
-	// 1e. LiveKit Agent / 本地转译状态胶囊（可点击打开热切换菜单）
+	// 1e. LiveKit Agent / local transcription & translation status pill (clickable to open hot-switch menu)
 	if (!_agentPillRect.isEmpty()) {
 		p.save();
 		const bool pillActive = _agentOnline || _localTranslatorActive;
@@ -451,7 +451,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 		p.setBrush(pillBg);
 		p.drawRoundedRect(_agentPillRect, 13, 13);
 
-		// 状态指示圆点
+		// Status indicator dot
 		p.setPen(Qt::NoPen);
 		p.setBrush(themeColor(accentRole));
 		const qreal dotX = _agentPillRect.left() + 10.0;
@@ -470,7 +470,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 		p.restore();
 	}
 
-	// 2. 中间：仅有人发言时呈现柔和发言人胶囊
+	// 2. Center: subtle active-speaker pill shown only while someone is speaking
 	if (!_speakerCapsuleRect.isEmpty() && !_speakerName.isEmpty()) {
 		p.save();
 		p.setPen(Qt::NoPen);
@@ -491,7 +491,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 		p.restore();
 	}
 
-	// 3. 右侧紧凑工具按钮（无 emoji）
+	// 3. Right compact tool buttons (no emoji)
 	auto drawChipBtn = [&](const QRect &r, const QString &text, bool hovered, ColorRole fgRole) {
 		if (r.isEmpty()) return;
 		p.save();
@@ -513,14 +513,14 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 	drawChipBtn(_simulateRect, QCoreApplication::translate("MeetingUI", "Simulate"),
 		_hoverBtn == HoverBtn::Simulate, ColorRole::TextSecondary);
 
-	// 分割线
+	// Divider
 	if (_minRect.left() > _simulateRect.right() + 6) {
 		const int divX = _minRect.left() - 7;
 		p.setPen(themeColor(ColorRole::Border));
 		p.drawLine(divX, _minRect.center().y() - 8, divX, _minRect.center().y() + 8);
 	}
 
-	// 4. 圆角窗口控制三键（与新主界面保持统一）
+	// 4. Rounded window control buttons (consistent with the new main window)
 	p.save();
 	const auto paintWinHover = [&p](const QRect &r, const QColor &fill) {
 		QPainterPath path;
@@ -722,7 +722,7 @@ void RoomTopBarWidget::leaveEventHook(QEvent *e) {
 }
 
 // ----------------------------------------------------
-// RoomBottomBarWidget 实现
+// RoomBottomBarWidget implementation
 // ----------------------------------------------------
 
 

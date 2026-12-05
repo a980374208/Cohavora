@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/widgets/rp_window.h"
+#include "src/core/local_meeting_recorder.h"
 #include "src/core/room.h"
 #include "src/core/screen_share_session.h"
 #include "src/core/session_shutdown_service.h"
@@ -14,6 +15,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class CameraOwnerInspectionAccess;
@@ -22,7 +24,7 @@ class ParticipantWindowInspectionAccess;
 namespace MeetingUI {
 
 // ----------------------------------------------------
-// RoomBottomBarWidget: 底部会议控制栏
+// RoomBottomBarWidget: Bottom meeting control bar
 // ----------------------------------------------------
 class RoomBottomBarWidget : public Ui::RpWidget {
 	Q_OBJECT
@@ -37,7 +39,11 @@ public:
 	void setSpeakerMuted(bool muted);
 	bool isSpeakerMuted() const { return _speakerMuted; }
 	void setSpeakerDeviceId(const QString &deviceId) { _currentSpeakerId = deviceId; }
+#ifdef Q_OS_WIN
+	void setEffectiveSpeakerDeviceId(std::optional<QString> deviceId);
+#endif
 	void setMicrophoneDeviceId(const QString &deviceId) { _currentMicId = deviceId; }
+	void setCameraDeviceId(const QString &deviceId) { _currentCameraPath = deviceId; }
 
 	void setVideoEnabled(bool enabled);
 	bool isVideoEnabled() const { return _videoEnabled; }
@@ -50,8 +56,10 @@ public:
 	int chatUnreadCount() const { return _chatUnreadCount; }
 	void setTranscriptActive(bool active);
 	void setActiveSidebar(int sidebarId);
+	void setLocalRecordingState(cohavora::media::LocalRecordingState state, int elapsedSeconds = 0);
+	void setLocalRecordingAvailable(bool available);
 
-	// 事件流
+	// Event streams
 	rpl::producer<bool> toggleAudioRequested() const { return _toggleAudioStream.events(); }
 	rpl::producer<bool> toggleSpeakerRequested() const { return _toggleSpeakerStream.events(); }
 	rpl::producer<bool> toggleVideoRequested() const { return _toggleVideoStream.events(); }
@@ -68,11 +76,16 @@ public:
 	rpl::producer<QString> speakerDeviceChanged() const { return _speakerDeviceStream.events(); }
 	rpl::producer<QString> videoDeviceChanged() const { return _videoDeviceStream.events(); }
 	rpl::producer<livekit::SimulateScenarioType> simulateScenarioRequested() const { return _simulateScenarioStream.events(); }
+	rpl::producer<> startLocalRecordingRequested() const { return _startLocalRecordingStream.events(); }
+	rpl::producer<> pauseLocalRecordingRequested() const { return _pauseLocalRecordingStream.events(); }
+	rpl::producer<> resumeLocalRecordingRequested() const { return _resumeLocalRecordingStream.events(); }
+	rpl::producer<> stopLocalRecordingRequested() const { return _stopLocalRecordingStream.events(); }
 
 	void setDeviceMenuCaptureExclusion(bool exclude);
 	void showAudioDeviceMenu(const QPoint &globalPos);
 	void showSpeakerDeviceMenu(const QPoint &globalPos);
 	void showVideoDeviceMenu(const QPoint &globalPos);
+	void showMoreMenu(const QPoint &globalPos);
 	void showSimulateScenarioMenu(const QPoint &globalPos);
 
 	void setInRecovery(bool inRecovery);
@@ -116,6 +129,14 @@ private:
 	bool screenShareControlEnabled() const {
 		return (!_inRecovery && _screenShareAvailable) || canStopScreenShare();
 	}
+	bool isLocalRecordingActive() const {
+		using State = cohavora::media::LocalRecordingState;
+		return _localRecordingState == State::Recording ||
+			_localRecordingState == State::Paused;
+	}
+	bool moreControlEnabled() const {
+		return !_inRecovery || isLocalRecordingActive();
+	}
 
 	struct ToolItem {
 		int id;
@@ -157,6 +178,9 @@ private:
 
 	QString _currentMicId;
 	QString _currentSpeakerId;
+#ifdef Q_OS_WIN
+	std::optional<QString> _effectiveSpeakerId;
+#endif
 
 	rpl::event_stream<bool> _toggleAudioStream;
 	rpl::event_stream<bool> _toggleSpeakerStream;
@@ -174,7 +198,15 @@ private:
 	rpl::event_stream<QString> _speakerDeviceStream;
 	rpl::event_stream<QString> _videoDeviceStream;
 	rpl::event_stream<livekit::SimulateScenarioType> _simulateScenarioStream;
+	rpl::event_stream<> _startLocalRecordingStream;
+	rpl::event_stream<> _pauseLocalRecordingStream;
+	rpl::event_stream<> _resumeLocalRecordingStream;
+	rpl::event_stream<> _stopLocalRecordingStream;
 	QString _currentCameraPath;
+	cohavora::media::LocalRecordingState _localRecordingState =
+		cohavora::media::LocalRecordingState::Idle;
+	int _localRecordingElapsedSeconds = 0;
+	bool _localRecordingAvailable = false;
 	bool _inRecovery = false;
 };
 

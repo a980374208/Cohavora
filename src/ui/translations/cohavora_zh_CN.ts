@@ -4,6 +4,18 @@
 <context>
     <name>MeetingUI</name>
     <message>
+        <source>No default system network detected.</source>
+        <translation>系统未检测到默认网络</translation>
+    </message>
+    <message>
+        <source>The system network changed.</source>
+        <translation>系统网络已切换</translation>
+    </message>
+    <message>
+        <source>A system network is available again.</source>
+        <translation>系统网络重新可用</translation>
+    </message>
+    <message>
         <source>History has not been saved. Retry</source>
         <translation>聊天历史尚未保存，点击重试</translation>
     </message>
@@ -199,6 +211,18 @@
     <message>
         <source>System audio sharing is unavailable in this build. Video sharing is available.</source>
         <translation>当前版本未启用系统音频共享，仍可共享视频。</translation>
+    </message>
+    <message>
+        <source>Select a screen or window:</source>
+        <translation>请选择要共享的屏幕或窗口：</translation>
+    </message>
+    <message>
+        <source>Shares audio from other applications across playback devices. Cohavora meeting audio is excluded. Audio is independent of the selected screen or window.</source>
+        <translation>共享其他应用在所有播放设备上的声音，自动排除 Cohavora 会议音频。声音范围与所选屏幕或窗口无关。</translation>
+    </message>
+    <message>
+        <source>System audio sharing requires Windows 10 (Build 20348) or Windows 11 with Windows Audio service available. Video sharing is available.</source>
+        <translation>共享系统音频需要 Windows 10（Build 20348）或 Windows 11 且系统音频服务可用，仍可共享视频。</translation>
     </message>
     <message>
         <source>Shared audio</source>
@@ -687,6 +711,10 @@ Balances clarity and resource usage. The selected layer changes with the display
     <message>
         <source>Starting camera preview...</source>
         <translation>正在启动摄像头预览…</translation>
+    </message>
+    <message>
+        <source>Camera preview did not receive a frame.</source>
+        <translation>等待摄像头预览首帧超时。</translation>
     </message>
     <message>
         <source>Unable to open the camera. Another application may be using it.</source>
@@ -2903,6 +2931,14 @@ Do you confirm broadcasting captions to the room?</source>
     <message>
         <source>Microphone Input Level</source>
         <translation>麦克风输入电平</translation>
+    </message>
+    <message>
+        <source>Waiting for microphone samples</source>
+        <translation>正在等待麦克风采样</translation>
+    </message>
+    <message>
+        <source>Receiving microphone samples</source>
+        <translation>正在接收麦克风采样</translation>
     </message>
     <message>
         <source>Hold Space to temporarily unmute</source>
@@ -7077,6 +7113,10 @@ Password: %6</source>
         <translation>xAI Grok STT (WebSocket)</translation>
     </message>
     <message>
+        <source>Google Gemini Live (WebSocket)</source>
+        <translation>Google Gemini Live (WebSocket)</translation>
+    </message>
+    <message>
         <source>Volcengine App Key (Optional · Legacy X-Api-App-Key)</source>
         <translation>火山引擎 App Key（可选 · 旧版 X-Api-App-Key）</translation>
     </message>
@@ -7169,6 +7209,14 @@ Password: %6</source>
         <translation>输入 ElevenLabs API Key</translation>
     </message>
     <message>
+        <source>Speech API Key (x-goog-api-key)</source>
+        <translation>语音识别 API 密钥 (x-goog-api-key)</translation>
+    </message>
+    <message>
+        <source>Enter Google Gemini API Key</source>
+        <translation>输入 Google Gemini API Key</translation>
+    </message>
+    <message>
         <source>Hint: Streaming ASR authentication failed. Check the API key, App Key/Resource ID (if Volcengine), and permissions in Copilot Settings.</source>
         <translation>提示：流式语音识别鉴权失败，请检查 Copilot 设置中的 API Key、App Key / Resource ID（如使用火山引擎）及接口权限。</translation>
     </message>
@@ -7219,6 +7267,10 @@ Password: %6</source>
     <message>
         <source>An xAI API key is required for xAI Grok STT WebSocket ASR.</source>
         <translation>xAI Grok STT WebSocket 语音识别需要填写 xAI API Key。</translation>
+    </message>
+    <message>
+        <source>A Google Gemini API key is required for Google Gemini Live WebSocket ASR.</source>
+        <translation>Google Gemini Live WebSocket 语音识别需要填写 Google Gemini API Key。</translation>
     </message>
     <message>
         <source>Saved Volcengine App Key could not be decrypted. Please re-enter it in Settings &gt; Copilot.</source>
@@ -8153,6 +8205,69 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message><source>%1 - %2</source><translation>%1 - %2</translation></message>
     <message><source>The saved encoder is unsupported on this platform. Auto is used; settings for other platforms are preserved.</source><translation>当前平台不支持已保存的编码器，将使用“自动”；其余平台的设置已保留。</translation></message>
     <message><source>The saved encoder setting is invalid. Auto is used.</source><translation>已保存的编码器设置无效，将使用“自动”。</translation></message>
+    <message><source>This account is already registered.</source><translation>该账号已被注册。</translation></message>
+    <message><source>Incorrect account or password.</source><translation>账号或密码错误。</translation></message>
+    <message><source>Account not found.</source><translation>账号不存在。</translation></message>
+    <message><source>Your account signed in on another device. Please sign in again.</source><translation>当前账号已在其他设备登录，请重新登录。</translation></message>
+    <message><source>Your sign-in session has expired. Please sign in again.</source><translation>登录状态已过期，请重新登录。</translation></message>
+    <message><source>This account is already in a meeting. Leave the other session or use another account.</source><translation>当前账号已在其他会议中，请先退出后再试或切换账号。</translation></message>
+    <message><source>Incorrect meeting password.</source><translation>会议密码错误。</translation></message>
+    <message><source>You do not have permission for this meeting.</source><translation>无权限访问或操作该会议。</translation></message>
+    <message><source>This meeting has ended or is unavailable on the current server. Verify the meeting ID and server address.</source><translation>该会议已结束或在当前服务器不可用，请核对会议号与服务器地址。</translation></message>
+    <message><source>An AI assistant is already active in this meeting.</source><translation>该会议中已有 AI 助手在线。</translation></message>
+    <message><source>The AI assistant is busy. Please try again shortly.</source><translation>AI 助手正忙，请稍后重试。</translation></message>
+    <message><source>Contact request not found.</source><translation>未找到该联系人申请。</translation></message>
+    <message><source>This contact request has already been handled.</source><translation>该联系人申请已被处理。</translation></message>
+    <message><source>Contact not found.</source><translation>未找到该联系人。</translation></message>
+    <message><source>Department not found.</source><translation>未找到对应部门。</translation></message>
+    <message><source>The call was not found or has expired.</source><translation>通话不存在或已过期。</translation></message>
+    <message><source>The call has already ended.</source><translation>通话已结束。</translation></message>
+    <message><source>You do not have permission for this call.</source><translation>无权限进行该通话操作。</translation></message>
+    <message><source>The requested record or meeting was not found on the current server.</source><translation>当前服务器未找到对应记录或会议。</translation></message>
+    <message><source>Invalid request parameters.</source><translation>请求参数无效。</translation></message>
+    <message><source>Server internal error. Please try again later.</source><translation>服务器内部错误，请稍后重试。</translation></message>
+    <message><source>Server database error. Please try again later.</source><translation>服务器数据库异常，请稍后重试。</translation></message>
+    <message><source>Server network error. Please try again later.</source><translation>服务端网络异常，请稍后重试。</translation></message>
+    <message><source>Invalid server data. Please try again later.</source><translation>服务端数据异常，请稍后重试。</translation></message>
+    <message><source>Unable to parse the server response.</source><translation>无法解析服务器返回的数据。</translation></message>
+    <message><source>Transfer cancelled</source><translation>传输已取消</translation></message>
+    <message><source>The received file hash is missing or invalid.</source><translation>接收的文件哈希缺失或无效。</translation></message>
+    <message><source>The received file failed SHA-256 verification. Ask the sender to send it again.</source><translation>接收的文件 SHA-256 校验失败，请让发送方重新发送。</translation></message>
+    <message><source>The request was superseded by a session change.</source><translation>会话已变更，当前请求已被取代。</translation></message>
+    <message><source>The server response exceeded the maximum allowed size.</source><translation>服务器响应超出允许的最大大小。</translation></message>
+    <message><source>Server hostname could not be resolved. Check the server address.</source><translation>无法解析服务器主机名，请检查服务器地址。</translation></message>
+    <message><source>TLS handshake failed. Check the server certificate configuration.</source><translation>TLS 握手失败，请检查服务器证书配置。</translation></message>
+    <message><source>Proxy connection failed. Check your network proxy settings.</source><translation>代理连接失败，请检查网络代理设置。</translation></message>
+    <message><source>Server returned HTTP %1.</source><translation>服务器返回 HTTP 错误 %1。</translation></message>
+    <message><source>Network request failed (code %1).</source><translation>网络请求失败（错误码 %1）。</translation></message>
+    <message><source>The server response is missing the status code.</source><translation>服务器响应缺少状态码。</translation></message>
+    <message><source>REC %1 - Local meeting audio recording</source><translation>录制中 %1 - 本地会议音频录制</translation></message>
+    <message><source>PAUSED %1 - Local meeting audio recording paused</source><translation>已暂停 %1 - 本地会议音频录制已暂停</translation></message>
+    <message><source>Write failed</source><translation>写入失败</translation></message>
+    <message><source>Local recording error: %1</source><translation>本地录制出错：%1</translation></message>
+    <message><source>Local recording failed: %1</source><translation>本地录制失败：%1</translation></message>
+    <message><source>Join the meeting before starting local recording.</source><translation>请先加入会议再开启本地录制。</translation></message>
+    <message><source>Unable to start recording</source><translation>无法开始录制</translation></message>
+    <message><source>Failed to start local recording: %1</source><translation>开启本地录制失败：%1</translation></message>
+    <message><source>Local recording started: %1</source><translation>已开始本地录制：%1</translation></message>
+    <message><source>Local recording paused</source><translation>本地录制已暂停</translation></message>
+    <message><source>Local recording resumed</source><translation>本地录制已继续</translation></message>
+    <message><source>Local recording stopped with error: %1</source><translation>本地录制异常停止：%1</translation></message>
+    <message><source>Local recording saved (%1 bytes): %2</source><translation>本地录制已保存（%1 字节）：%2</translation></message>
+    <message><source>Local recording saved: %1</source><translation>本地录制已保存：%1</translation></message>
+    <message><source>More - Local Recording (%1)</source><translation>更多 - 本地录制（%1）</translation></message>
+    <message><source>More - Local Recording Paused (%1)</source><translation>更多 - 本地录制已暂停（%1）</translation></message>
+    <message><source>Local Recording</source><translation>本地录制</translation></message>
+    <message><source>Local Recording (%1)</source><translation>本地录制（%1）</translation></message>
+    <message><source>Local Recording Paused (%1)</source><translation>本地录制已暂停（%1）</translation></message>
+    <message><source>Pause Local Recording</source><translation>暂停本地录制</translation></message>
+    <message><source>Stop Local Recording</source><translation>停止本地录制</translation></message>
+    <message><source>Resume Local Recording</source><translation>继续本地录制</translation></message>
+    <message><source>Start Local Recording</source><translation>开始本地录制</translation></message>
+    <message><source>Unable to confirm the meeting encryption policy.</source><translation>无法确认该会议的加密策略。</translation></message>
+    <message><source>Draw on shared screen</source><translation>在共享屏幕标注</translation></message>
+    <message><source>Undo my annotation</source><translation>撤销我的标注</translation></message>
+    <message><source>Clear my annotations</source><translation>清除我的标注</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

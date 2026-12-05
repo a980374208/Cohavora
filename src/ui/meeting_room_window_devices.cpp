@@ -4,6 +4,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_log_console.h"
 #include "src/rtc/webrtc_manager.h"
+#include "src/media/audio_device_enumerator.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/telemetry/session_telemetry.h"
 
@@ -36,6 +37,58 @@ livekit::ApmConfig BuildApmConfigFromPreferences(const OpenMeeting::MediaPrefere
 	config.ai_filter_library_path = preferences.aiNoiseFilterPluginPath.toStdString();
 	return config;
 }
+
+#ifdef _WIN32
+using cohavora::media::DeviceCheckStatus;
+using cohavora::media::DeviceCheckStatusName;
+using cohavora::media::PrejoinDevice;
+
+QString ResolveCheckEndpoint(
+		const QString &preferred, const std::vector<livekit::AudioCaptureDeviceInfo> &devices) {
+	const auto id = preferred.toStdString();
+	const auto device = std::find_if(devices.begin(), devices.end(), [&](const auto &entry) {
+		return id.empty() ? entry.is_default : entry.id == id;
+	});
+	return device == devices.end() ? QString() : QString::fromStdString(device->id);
+}
+
+DeviceCheckStatus RecheckEndpoint(
+		const OpenMeeting::SessionManager::DeviceObservation &observation, const QString &endpoint) {
+	if (observation.status == DeviceCheckStatus::Unchecked) return DeviceCheckStatus::Unchecked;
+	const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - observation.observedAt);
+	return cohavora::media::EvaluateDeviceCheck(
+		observation.status, age.count(), endpoint == observation.endpoint, !endpoint.isEmpty());
+}
+
+void RecheckPrejoinDevices(
+		const OpenMeeting::SessionManager::DeviceObservations &observations,
+		const OpenMeeting::MediaPreferences &preferences, const QString &preferredCameraId,
+		bool microphoneFailed, bool cameraFailed) {
+	const auto &mic = observations[static_cast<int>(PrejoinDevice::Microphone)];
+	const auto &camera = observations[static_cast<int>(PrejoinDevice::Camera)];
+	const auto &speaker = observations[static_cast<int>(PrejoinDevice::Speaker)];
+	if (mic.status == DeviceCheckStatus::Unchecked && camera.status == DeviceCheckStatus::Unchecked
+		&& speaker.status == DeviceCheckStatus::Unchecked) return;
+	QString cameraEndpoint;
+	if (!cameraFailed && camera.status != DeviceCheckStatus::Unchecked) {
+		const auto cameras = livekit::CameraEnumerator::EnumerateVideoDevices();
+		const auto preferred = preferredCameraId.toStdString();
+		const auto selected = std::find_if(cameras.begin(), cameras.end(), [&](const auto &item) {
+			return preferred.empty() ? item.is_default : item.path == preferred || item.name == preferred;
+		});
+		if (selected != cameras.end()) cameraEndpoint = QString::fromStdString(selected->path);
+		else if (preferred.empty() && !cameras.empty()) cameraEndpoint = QString::fromStdString(cameras.front().path);
+	}
+	const auto micEndpoint = microphoneFailed || mic.status == DeviceCheckStatus::Unchecked ? QString() :
+		ResolveCheckEndpoint(preferences.microphoneDeviceId, livekit::AudioDeviceEnumerator::EnumerateInputDevices());
+	const auto speakerEndpoint = speaker.status == DeviceCheckStatus::Unchecked ? QString() :
+		ResolveCheckEndpoint(preferences.speakerDeviceId, livekit::AudioDeviceEnumerator::EnumerateOutputDevices());
+	qInfo().nospace() << "[PrejoinDevices] mic=" << DeviceCheckStatusName(RecheckEndpoint(mic, micEndpoint))
+		<< " camera=" << DeviceCheckStatusName(RecheckEndpoint(camera, cameraEndpoint))
+		<< " speaker=" << DeviceCheckStatusName(RecheckEndpoint(speaker, speakerEndpoint));
+}
+#endif
 
 } // namespace
 
@@ -83,16 +136,26 @@ void MeetingRoomWindow::beginMediaPreparation(bool microphone, bool camera) {
 	const auto preferences = _cameraSessionManager
 		? _cameraSessionManager->mediaPreferences()
 		: OpenMeeting::SessionManager::instance().mediaPreferences();
+	const auto preferredCameraId = !_preferredRecoveryCameraPath.isEmpty()
+		? _preferredRecoveryCameraPath
+		: preferences.cameraDeviceId;
 	const auto audioSource = _localAudioSource;
 	const auto videoSource = _localVideoSource;
 	const bool prepareMicrophone = microphone && !_wasapiCap;
 	const bool prepareCamera = camera && !_cameraManager;
 	const auto preparationOverride = _mediaPreparationOverride;
+#ifdef _WIN32
+	const auto observations = (_cameraSessionManager ? *_cameraSessionManager
+		: OpenMeeting::SessionManager::instance()).deviceObservations();
+#endif
 	// This application-owned MTA queue also participates in shutdown draining.
 	// WASAPI initializes on its capture thread; DirectShow uses its graph owner.
 	// No job reads a QWidget, QPointer or SessionManager.
 	const bool accepted = OpenMeeting::SessionShutdownService::Instance().Submit(
-		[preparation, callbacks, preferences, audioSource, videoSource,
+		[preparation, callbacks, preferences, preferredCameraId, audioSource, videoSource,
+#ifdef _WIN32
+		 observations,
+#endif
 		 prepareMicrophone, prepareCamera, preparationOverride] {
 			if (preparation->cancelled.load()) return;
 			if (prepareMicrophone && preparation->microphoneWanted.load()) {
@@ -132,8 +195,8 @@ void MeetingRoomWindow::beginMediaPreparation(bool microphone, bool camera) {
 					auto selected = std::find_if(devices.begin(), devices.end(),
 						[](const livekit::CameraDeviceInfo &device) { return device.is_default; });
 					if (selected == devices.end()) selected = devices.begin();
-					if (!preferences.cameraDeviceId.isEmpty()) {
-						const auto id = preferences.cameraDeviceId.toStdString();
+					if (!preferredCameraId.isEmpty()) {
+						const auto id = preferredCameraId.toStdString();
 						const auto saved = std::find_if(devices.begin(), devices.end(),
 							[&](const livekit::CameraDeviceInfo &device) {
 								return device.path == id || device.name == id;
@@ -169,6 +232,18 @@ void MeetingRoomWindow::beginMediaPreparation(bool microphone, bool camera) {
 					preparation->cameraAvailable = false;
 				}
 			}
+#ifdef _WIN32
+			if (!preparation->cancelled.load()) {
+				try {
+					RecheckPrejoinDevices(observations, preferences, preferredCameraId,
+						preparation->attemptedMicrophone &&
+							(!preparation->microphone || !preparation->microphone->IsRunning()),
+						preparation->attemptedCamera && !preparation->cameraAvailable);
+				} catch (...) {
+					qWarning() << "[PrejoinDevices] Endpoint recheck failed";
+				}
+			}
+#endif
 		}, [callbacks](std::exception_ptr failure) {
 			callbacks->Post([failure](MeetingRoomWindow *window) {
 				if (failure) {
@@ -223,6 +298,12 @@ void MeetingRoomWindow::finishMediaPreparation() {
 		_currentCameraPath = preparation->cameraPath;
 	}
 	if (!_cameraManager) _usingRealCamera = false;
+	if (_bottomBar) {
+		const auto fallbackCameraId = _cameraSessionManager
+			? _cameraSessionManager->mediaPreferences().cameraDeviceId
+			: OpenMeeting::SessionManager::instance().mediaPreferences().cameraDeviceId;
+		_bottomBar->setCameraDeviceId(_cameraManager ? _currentCameraPath : fallbackCameraId);
+	}
 	const bool nextMicrophone = !requestedMuted && !_wasapiCap &&
 		!preparation->attemptedMicrophone;
 	const bool nextCamera = requestedVideo && !_cameraManager &&
@@ -260,6 +341,7 @@ void MeetingRoomWindow::finishMediaPreparation() {
 	_config.audioMuted = audioMuted;
 	_config.videoEnabled = videoEnabled;
 	if (_coordinator) {
+		ScopedSystemMediaIntentApply scoped(this);
 		_coordinator->setLocalVideoAvailable(_usingRealCamera);
 		_coordinator->setLocalAudioMuted(audioMuted);
 		_coordinator->setLocalVideoEnabled(videoEnabled);
@@ -298,6 +380,15 @@ void MeetingRoomWindow::requestLocalMicrophone(bool muted) {
 	if (muted && _pushToTalkActive) {
 		_pushToTalkActive = false;
 	}
+	if (!_applyingSystemMediaIntent && !_pushToTalkActive) {
+		if (_mediaIntentGeneration == 0) beginMediaIntentSession();
+		const auto intentResult = _mediaIntent.SetUserMicDesired(_mediaIntentGeneration, !muted);
+		if (!muted && intentResult.accepted && !intentResult.snapshot.mic_effective) {
+			if (_bottomBar) _bottomBar->setAudioMuted(_config.audioMuted);
+			syncShareToolbarMediaState();
+			return;
+		}
+	}
 	setMediaPreparationError({});
 	if (_mediaPreparation) {
 		_pendingAudioMuted = muted;
@@ -327,6 +418,21 @@ void MeetingRoomWindow::requestLocalMicrophone(bool muted) {
 
 void MeetingRoomWindow::requestLocalCamera(bool enabled) {
 	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) return;
+	if (!_applyingSystemMediaIntent) {
+		if (_mediaIntentGeneration == 0) beginMediaIntentSession();
+		const auto camPref = _currentCameraPath.isEmpty()
+			? (_preferredRecoveryCameraPath.isEmpty()
+				? std::optional<std::string>{}
+				: std::optional<std::string>(_preferredRecoveryCameraPath.toStdString()))
+			: std::optional<std::string>(_currentCameraPath.toStdString());
+		const auto intentResult = _mediaIntent.SetUserCamDesired(
+			_mediaIntentGeneration, enabled, camPref);
+		if (enabled && intentResult.accepted && !intentResult.snapshot.cam_effective) {
+			if (_bottomBar) _bottomBar->setVideoEnabled(_config.videoEnabled);
+			syncShareToolbarMediaState();
+			return;
+		}
+	}
 	setMediaPreparationError({});
 	if (_mediaPreparation) {
 		_pendingVideoEnabled = enabled;
@@ -689,6 +795,40 @@ void MeetingRoomWindow::applyEffectiveSpeakerMute() {
 	if (_room) _room->SetAudioOutputMuted(effectiveMuted);
 }
 
+#ifdef Q_OS_WIN
+void MeetingRoomWindow::observeWindowsSpeakerEndpoint(const QString &preferredDeviceId) {
+	if (_speakerEndpointCallbacks) _speakerEndpointCallbacks->Revoke();
+	_speakerEndpointObserver.reset();
+	_speakerEndpointCallbacks = OpenMeeting::QtCallbackGate<MeetingRoomWindow>::Create(this);
+	if (!_speakerEndpointCallbacks) return;
+	const auto callbacks = _speakerEndpointCallbacks;
+	const std::weak_ptr<livekit::Room> room = _room;
+	auto observer = std::make_shared<livekit::WebRTCManager::WindowsPlayoutObserver>(
+		[callbacks, room](std::string explicitId, std::wstring defaultId, bool available) {
+			callbacks->Post([room, explicitId = std::move(explicitId), defaultId = std::move(defaultId),
+				available](MeetingRoomWindow *window) {
+				if (!window->_sessionRunning || !window->_room || window->_room != room.lock() ||
+					window->_closeRequested || window->_closingForSessionInvalidation) return;
+				if (window->_bottomBar) {
+					const auto id = explicitId.empty() ? QString::fromStdWString(defaultId)
+						: QString::fromStdString(explicitId);
+					window->_bottomBar->setEffectiveSpeakerDeviceId(available && !id.isEmpty()
+						? std::optional<QString>(id) : std::nullopt);
+				}
+				if (window->_speakerAvailable != available) {
+					window->_speakerAvailable = available;
+					window->applyEffectiveSpeakerMute();
+				}
+			});
+		});
+	_speakerEndpointObserver = observer;
+	if (_bottomBar) _bottomBar->setEffectiveSpeakerDeviceId(std::nullopt);
+	auto &manager = livekit::WebRTCManager::Instance();
+	manager.ObserveWindowsPlayout(observer);
+	manager.ApplyWindowsPlayoutPreferenceOnJoin(preferredDeviceId.toStdString());
+}
+#endif
+
 void MeetingRoomWindow::setSpeakerOutputMuted(bool muted) {
 	_speakerRequestedMuted = muted;
 	_speakerStateInitialized = true;
@@ -779,6 +919,9 @@ void MeetingRoomWindow::setupAudioPreferencesBinding(
 	if (_bottomBar) {
 		_bottomBar->setSpeakerDeviceId(sessionManager.mediaPreferences().speakerDeviceId);
 		_bottomBar->setMicrophoneDeviceId(sessionManager.mediaPreferences().microphoneDeviceId);
+		if (!_cameraManager) {
+			_bottomBar->setCameraDeviceId(sessionManager.mediaPreferences().cameraDeviceId);
+		}
 	}
 	connect(&sessionManager, &OpenMeeting::SessionManager::preferencesChanged, this,
 		[this, session = QPointer<OpenMeeting::SessionManager>(&sessionManager),
@@ -792,6 +935,9 @@ void MeetingRoomWindow::setupAudioPreferencesBinding(
 			applyAudioProcessingPreferences(preferences);
 			if (_sharePresentationController) {
 				_sharePresentationController->setPreferences(preferences);
+			}
+			if (!_cameraManager && _bottomBar) {
+				_bottomBar->setCameraDeviceId(preferences.cameraDeviceId);
 			}
 			if (previousMicrophone != preferences.microphoneDeviceId) {
 				previousMicrophone = preferences.microphoneDeviceId;
@@ -923,6 +1069,14 @@ void MeetingRoomWindow::setupCameraCompletionOwner(
 
 void MeetingRoomWindow::bindCameraDeviceChanges() {
 	Q_ASSERT(_bottomBar != nullptr);
+	if (_cameraManager && _currentCameraPath.isEmpty()) {
+		_currentCameraPath = QString::fromStdString(_cameraManager->GetActiveDevicePath());
+	}
+	const auto configuredCameraId = _cameraSessionManager
+		? _cameraSessionManager->mediaPreferences().cameraDeviceId
+		: QString();
+	_bottomBar->setCameraDeviceId(
+		!_currentCameraPath.isEmpty() ? _currentCameraPath : configuredCameraId);
 	_bottomBar->videoDeviceChanged() | rpl::on_next([this](const QString &devicePath) {
 		requestCameraSwitch(devicePath);
 	}, lifetime());
@@ -938,6 +1092,14 @@ void MeetingRoomWindow::requestCameraSwitch(const QString &devicePath) {
 		preferences.cameraDeviceId = devicePath;
 		_cameraSessionManager->setMediaPreferences(preferences);
 		_currentCameraPath = devicePath;
+		_preferredRecoveryCameraPath = devicePath;
+		if (_mediaIntentGeneration != 0) {
+			_mediaIntent.SetUserCamDesired(
+				_mediaIntentGeneration,
+				_mediaIntent.snapshot().cam_desired,
+				devicePath.toStdString());
+		}
+		if (_bottomBar) _bottomBar->setCameraDeviceId(_currentCameraPath);
 		return;
 	}
 	if (_cameraSessionManager->isSessionInvalidating()) {
@@ -946,6 +1108,14 @@ void MeetingRoomWindow::requestCameraSwitch(const QString &devicePath) {
 	}
 
 	_currentCameraPath = devicePath;
+	_preferredRecoveryCameraPath = devicePath;
+	if (_mediaIntentGeneration != 0) {
+		_mediaIntent.SetUserCamDesired(
+			_mediaIntentGeneration,
+			_mediaIntent.snapshot().cam_desired,
+			devicePath.toStdString());
+	}
+	if (_bottomBar) _bottomBar->setCameraDeviceId(_currentCameraPath);
 	const auto telemetryOperation = beginDeviceSwitchTelemetry(
 		_cameraSwitchTelemetry,
 		livekit::telemetry::OperationKind::CameraDeviceSwitch);
@@ -1004,9 +1174,21 @@ void MeetingRoomWindow::handleCameraSwitchResult(
 			_cameraSwitchTelemetry, _cameraSwitchTelemetry.serial,
 			livekit::telemetry::OperationOutcome::Success);
 		_usingRealCamera = true;
+		const auto activePath = _cameraManager
+			? QString::fromStdString(_cameraManager->GetActiveDevicePath())
+			: QString();
+		_currentCameraPath = !activePath.isEmpty() ? activePath : devicePath;
+		if (_bottomBar) _bottomBar->setCameraDeviceId(_currentCameraPath);
 		if (_coordinator) _coordinator->setLocalVideoAvailable(true);
 		if (_localTile) {
 			_localTile->setVideoActive(_config.videoEnabled && _usingRealCamera);
+		}
+		if (!_currentCameraPath.isEmpty()) {
+			auto preferences = _cameraSessionManager->mediaPreferences();
+			if (preferences.cameraDeviceId != _currentCameraPath) {
+				preferences.cameraDeviceId = _currentCameraPath;
+				_cameraSessionManager->setMediaPreferences(preferences);
+			}
 		}
 		if (logEffect) {
 			logEffect(false, "CAMERA_SWITCH",
@@ -1016,6 +1198,11 @@ void MeetingRoomWindow::handleCameraSwitchResult(
 		return;
 	}
 
+	const auto activePath = _cameraManager
+		? QString::fromStdString(_cameraManager->GetActiveDevicePath())
+		: QString();
+	_currentCameraPath = activePath;
+	if (_bottomBar) _bottomBar->setCameraDeviceId(_currentCameraPath);
 	const auto errorText = QString::fromStdString(error);
 	finishDeviceSwitchTelemetry(
 		_cameraSwitchTelemetry, _cameraSwitchTelemetry.serial,
@@ -1084,6 +1271,169 @@ void MeetingRoomWindow::retireLocalCapture() {
 			audioSource.reset();
 			videoSource.reset();
 		});
+}
+
+CameraDeviceDiscovery &MeetingRoomWindow::effectiveCameraDiscovery() const {
+	return _cameraDiscoveryOverride ? *_cameraDiscoveryOverride : CameraDeviceDiscovery::Instance();
+}
+
+void MeetingRoomWindow::beginMediaIntentSession() {
+	++_mediaIntentGeneration;
+	_mediaIntentShareActive = false;
+	const auto preferred = !_preferredRecoveryCameraPath.isEmpty()
+		? _preferredRecoveryCameraPath.toStdString()
+		: (!_currentCameraPath.isEmpty()
+			? _currentCameraPath.toStdString()
+			: (_cameraSessionManager
+				? _cameraSessionManager->mediaPreferences().cameraDeviceId.toStdString()
+				: std::string{}));
+	const bool micDesired = _coordinator
+		? !_coordinator->isLocalAudioMuted()
+		: !_config.audioMuted;
+	const bool camDesired = _coordinator
+		? _coordinator->isLocalVideoEnabled()
+		: _config.videoEnabled;
+	_mediaIntent.BeginSession(
+		_mediaIntentGeneration,
+		cohavora::session::ReconnectMediaPolicy::PreserveIntent,
+		micDesired,
+		camDesired,
+		preferred);
+}
+
+void MeetingRoomWindow::retireCameraCaptureAsync() {
+	Q_ASSERT(thread() == QThread::currentThread());
+	invalidateCameraCompletion();
+	auto manager = std::move(_cameraManager);
+	auto legacyCapture = std::move(_dshowCap);
+	_usingRealCamera = false;
+	if (!manager && !legacyCapture) {
+		return;
+	}
+	OpenMeeting::SessionShutdownService::Instance().SubmitCleanup(
+		[manager = std::move(manager),
+		 legacyCapture = std::move(legacyCapture)]() mutable {
+			if (manager) manager->Stop();
+			if (legacyCapture) legacyCapture->Stop();
+			manager.reset();
+			legacyCapture.reset();
+		});
+}
+
+void MeetingRoomWindow::handleCameraDevicesChanged() {
+	effectiveCameraDiscovery().invalidate();
+	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) {
+		return;
+	}
+	if (_mediaIntentGeneration == 0) {
+		beginMediaIntentSession();
+	}
+	if (_hotplugCallbacks) {
+		_hotplugCallbacks->Revoke();
+	}
+	_hotplugCallbacks = OpenMeeting::QtCallbackGate<MeetingRoomWindow>::Create(this);
+	const auto gate = _hotplugCallbacks;
+	const auto gen = _mediaIntentGeneration;
+	_hotplugCameraDiscoveryToken = effectiveCameraDiscovery().request(
+		[gate, gen](const CameraDeviceDiscovery::Result &result) {
+			if (!result.succeeded || !result.devices) {
+				return;
+			}
+			const auto devices = result.devices;
+			gate->Post([gen, devices](MeetingRoomWindow *window) {
+				window->applyCameraDevicesHotplugSnapshot(gen, *devices);
+			});
+		},
+		/*forceRefresh=*/true);
+}
+
+void MeetingRoomWindow::applyCameraDevicesHotplugSnapshot(
+		std::uint64_t generation,
+		const CameraDeviceDiscovery::Devices &devices) {
+	Q_ASSERT(thread() == QThread::currentThread());
+	if (generation != _mediaIntentGeneration ||
+		!_sessionRunning || _closeRequested || _closingForSessionInvalidation) {
+		return;
+	}
+
+	std::vector<std::string> ids;
+	ids.reserve(devices.size());
+	for (const auto &device : devices) {
+		if (!device.path.empty()) {
+			ids.push_back(device.path);
+		} else if (!device.name.empty()) {
+			ids.push_back(device.name);
+		}
+	}
+
+	const auto activeCameraId = _usingRealCamera ? _currentCameraPath.toStdString() : std::string{};
+	const auto tr = _mediaIntent.OnCameraDevicesChanged(generation, ids, activeCameraId);
+	if (!tr.accepted) {
+		return;
+	}
+	ScopedSystemMediaIntentApply scoped(this);
+
+	if ((tr.actions & cohavora::media::kMediaActionSuspendCam) != 0) {
+		retireCameraCaptureAsync();
+		_currentCameraPath.clear();
+		if (_bottomBar) _bottomBar->setCameraDeviceId(QString());
+		if (_coordinator) {
+			_coordinator->setLocalVideoAvailable(false);
+			_coordinator->setLocalVideoEnabled(false);
+		} else {
+			_config.videoEnabled = false;
+			if (_bottomBar) _bottomBar->setVideoEnabled(false);
+			if (_localTile) _localTile->setVideoActive(false);
+			syncShareToolbarMediaState();
+		}
+		LogToConsole(LogCategory::Media, "CAMERA_HOTPLUG_UNPLUGGED",
+			QStringLiteral("Active camera removed; remaining=%1").arg(ids.size()));
+	}
+
+	if ((tr.actions & cohavora::media::kMediaActionRecoverCamera) != 0 &&
+		!tr.snapshot.selected_camera_id.empty()) {
+		++_cameraHotplugRecoverCount;
+		const auto targetPath = QString::fromStdString(tr.snapshot.selected_camera_id);
+		recoverCameraAfterInterruptOrHotplug(targetPath);
+		LogToConsole(LogCategory::Media, "CAMERA_HOTPLUG_RECOVERED",
+			QStringLiteral("Camera recovery scheduled; cam_desired=%1")
+				.arg(tr.snapshot.cam_desired));
+	}
+}
+
+void MeetingRoomWindow::recoverCameraAfterInterruptOrHotplug(const QString &targetDevicePath) {
+	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) {
+		return;
+	}
+	if (!targetDevicePath.isEmpty()) {
+		_preferredRecoveryCameraPath = targetDevicePath;
+		_currentCameraPath = targetDevicePath;
+		if (_bottomBar) {
+			_bottomBar->setCameraDeviceId(_currentCameraPath);
+		}
+	}
+	if (_cameraManager && _cameraSessionManager) {
+		if (_coordinator) _coordinator->setLocalVideoAvailable(true);
+		requestCameraSwitch(_currentCameraPath);
+		return;
+	}
+	if (_pushToTalkDirectMute && !_mediaPreparationOverride) {
+		_usingRealCamera = true;
+		if (_coordinator) {
+			_coordinator->setLocalVideoAvailable(true);
+			_coordinator->setLocalVideoEnabled(true);
+		} else {
+			_config.videoEnabled = true;
+			if (_bottomBar) _bottomBar->setVideoEnabled(true);
+			if (_localTile) _localTile->setVideoActive(true);
+			syncShareToolbarMediaState();
+		}
+		return;
+	}
+	if (!_mediaPreparation) {
+		_pendingVideoEnabled = true;
+		beginMediaPreparation(false, true);
+	}
 }
 
 

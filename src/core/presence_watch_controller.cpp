@@ -27,9 +27,13 @@ PresenceWatchController::PresenceWatchController(
     connect(&_catalog, &ContactCatalogController::contactsChanged, this, &PresenceWatchController::rebuildFixedWatch);
     connect(&_stream, &UserEventStreamClient::presenceBatchReceived, this, &PresenceWatchController::handlePresenceBatch);
     connect(&_session, &SessionManager::authenticationReset, this, [this](quint64) { clearAll(); });
+    connect(&_session, &SessionManager::loggedIn, this, [this](const UserInfo &) {
+        if (_watchCore.authGeneration() != _session.authGeneration()) clearAll();
+    });
     connect(&_session, &SessionManager::loggedOut, this, [this]() { clearAll(); });
     connect(&_session, &SessionManager::sessionInvalidated, this, [this](SessionInvalidationReason) { clearAll(); });
 
+    _watchCore.Reset(_session.authGeneration());
     rebuildFixedWatch();
 }
 
@@ -45,34 +49,69 @@ UserPresence PresenceWatchController::presenceFor(const QString &userId) const {
 void PresenceWatchController::setViewportWatchedUsers(const QObject *source, Viewport viewport,
                                                       const QStringList &userIds) {
     if (!_session.isLoggedIn()) return;
+    if (_watchCore.authGeneration() != _session.authGeneration()) {
+        _watchCore.Reset(_session.authGeneration());
+    }
+    QStringList normalized;
     QSet<QString> seen;
-    QStringList deduped;
-    deduped.reserve(std::min(userIds.size(), kMaxViewportWatch));
-    for (const auto &raw : userIds) {
-        const QString id = raw.trimmed();
+    normalized.reserve(std::min(userIds.size(), kMaxViewportWatch));
+    for (const auto &rawItem : userIds) {
+        const QString id = rawItem.trimmed();
         if (id.isEmpty() || seen.contains(id)) continue;
         seen.insert(id);
-        deduped.push_back(id);
-        if (deduped.size() >= kMaxViewportWatch) break;
+        normalized.push_back(id);
+        if (normalized.size() >= kMaxViewportWatch) break;
     }
-    // Priority has already been applied by truncation. Protocol subscriptions are sets.
-    deduped.sort();
+    normalized.sort();
     auto it = std::find_if(_viewports.begin(), _viewports.end(),
         [source](const auto &item) { return item.owner == source; });
     if (it == _viewports.end()) {
-        _viewports.push_back({source, viewport, std::move(deduped)});
+        _viewports.push_back({source, viewport, std::move(normalized)});
     } else {
-        if (it->users == deduped) return;
-        it->users = std::move(deduped);
+        if (it->users == normalized) return;
+        it->users = std::move(normalized);
     }
+
+    auto pushSource = [&](Viewport targetViewport, cohavora::presence::ViewportSource coreSource) {
+        auto found = std::find_if(_viewports.rbegin(), _viewports.rend(),
+            [targetViewport](const auto &item) { return item.viewport == targetViewport; });
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (found == _viewports.rend()) {
+            _watchCore.ClearViewportSource(_session.authGeneration(), coreSource, nowMs);
+            return;
+        }
+        std::vector<std::string> coreIds;
+        coreIds.reserve(static_cast<std::size_t>(found->users.size()));
+        for (const auto &u : found->users) coreIds.push_back(u.toStdString());
+        _watchCore.SetViewportIds(_session.authGeneration(), coreSource, std::move(coreIds), nowMs);
+    };
+    pushSource(Viewport::Picker, cohavora::presence::ViewportSource::Picker);
+    pushSource(Viewport::Page, cohavora::presence::ViewportSource::Page);
     if (!_viewportThrottleTimer.isActive()) {
         _viewportThrottleTimer.start();
     }
 }
 
 void PresenceWatchController::removeViewport(const QObject *source) {
-    if (std::erase_if(_viewports, [source](const auto &item) { return item.owner == source; })
-            && !_viewportThrottleTimer.isActive()) {
+    if (!std::erase_if(_viewports, [source](const auto &item) { return item.owner == source; })) {
+        return;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    auto syncViewport = [&](Viewport targetViewport, cohavora::presence::ViewportSource coreSource) {
+        auto found = std::find_if(_viewports.rbegin(), _viewports.rend(),
+            [targetViewport](const auto &item) { return item.viewport == targetViewport; });
+        if (found == _viewports.rend()) {
+            _watchCore.ClearViewportSource(_session.authGeneration(), coreSource, nowMs);
+        } else {
+            std::vector<std::string> coreIds;
+            coreIds.reserve(static_cast<std::size_t>(found->users.size()));
+            for (const auto &u : found->users) coreIds.push_back(u.toStdString());
+            _watchCore.SetViewportIds(_session.authGeneration(), coreSource, std::move(coreIds), nowMs);
+        }
+    };
+    syncViewport(Viewport::Picker, cohavora::presence::ViewportSource::Picker);
+    syncViewport(Viewport::Page, cohavora::presence::ViewportSource::Page);
+    if (!_viewportThrottleTimer.isActive()) {
         _viewportThrottleTimer.start();
     }
 }
@@ -98,19 +137,37 @@ void PresenceWatchController::setManualStatus(PresenceStatus status) {
 
 void PresenceWatchController::rebuildFixedWatch() {
     if (!_session.isLoggedIn()) return;
+    if (_watchCore.authGeneration() != _session.authGeneration()) {
+        _watchCore.Reset(_session.authGeneration());
+    }
     const QStringList fixed = _catalog.trackedContactUserIds(kMaxFixedWatch);
-    _stream.sendPresenceWatch(fixed, std::nullopt);
+    std::vector<std::string> coreIds;
+    coreIds.reserve(static_cast<std::size_t>(fixed.size()));
+    for (const auto &id : fixed) coreIds.push_back(id.toStdString());
+    const auto plan = _watchCore.SetFixedIds(_session.authGeneration(), std::move(coreIds), true);
+    if (!plan.should_send) return;
+    _viewportThrottleTimer.stop();
+    QStringList outFixed;
+    outFixed.reserve(static_cast<int>(plan.fixed_ids.size()));
+    for (const auto &id : plan.fixed_ids) outFixed.push_back(QString::fromStdString(id));
+    QStringList outViewport;
+    outViewport.reserve(static_cast<int>(plan.viewport_ids.size()));
+    for (const auto &id : plan.viewport_ids) outViewport.push_back(QString::fromStdString(id));
+    _stream.sendPresenceWatch(outFixed, outViewport);
 }
 
 void PresenceWatchController::flushViewportWatch() {
     if (!_session.isLoggedIn()) return;
-    const auto picker = std::find_if(_viewports.rbegin(), _viewports.rend(),
-        [](const auto &item) { return item.viewport == Viewport::Picker; });
-    const QStringList users = picker != _viewports.rend() ? picker->users
-        : _viewports.empty() ? QStringList{} : _viewports.back().users;
-    if (users == _lastSentViewportUsers) return;
-    _lastSentViewportUsers = users;
-    _stream.sendPresenceWatch(std::nullopt, _lastSentViewportUsers);
+    const auto plan = _watchCore.FlushIfDue(
+        _session.authGeneration(),
+        QDateTime::currentMSecsSinceEpoch(),
+        true,
+        /*force=*/true);
+    if (!plan.should_send) return;
+    QStringList outViewport;
+    outViewport.reserve(static_cast<int>(plan.viewport_ids.size()));
+    for (const auto &id : plan.viewport_ids) outViewport.push_back(QString::fromStdString(id));
+    _stream.sendPresenceWatch(std::nullopt, outViewport);
 }
 
 void PresenceWatchController::handlePresenceBatch(const std::vector<UserPresence> &items) {
@@ -125,8 +182,11 @@ void PresenceWatchController::handlePresenceBatch(const std::vector<UserPresence
             rec.meetingId = _localMeetingId;
         }
         const auto prev = _presences.constFind(rec.userId);
-        if (prev == _presences.constEnd() || prev->status != rec.status || prev->meetingId != rec.meetingId) {
-            _presences.insert(rec.userId, rec);
+        if (prev != _presences.constEnd() && rec.userId != me && rec.updatedAtMs < prev->updatedAtMs) continue;
+        const bool visibleChange = prev == _presences.constEnd() || prev->status != rec.status ||
+            prev->meetingId != rec.meetingId;
+        _presences.insert(rec.userId, rec);
+        if (visibleChange) {
             changed.push_back(rec.userId);
         }
     }
@@ -139,7 +199,7 @@ void PresenceWatchController::clearAll() {
     _viewportThrottleTimer.stop();
     _presences.clear();
     _viewports.clear();
-    _lastSentViewportUsers.clear();
+    _watchCore.Reset(_session.authGeneration());
     _localInMeeting = false;
     _localMeetingId.clear();
     emit presencesUpdated({});

@@ -39,6 +39,10 @@ namespace Cohavora::Update {
 class UpdateService;
 }
 
+namespace MeetingApp {
+class AutomationHostBridge;
+}
+
 namespace MeetingUI {
 
 class ContactsPageWidget;
@@ -77,7 +81,7 @@ private:
 	rpl::event_stream<> _closeClicks;
 };
 
-// 加入会议弹窗
+// Join meeting dialog
 class JoinMeetingDialog : public QDialog {
     friend class MeetingEntryEncryptionInspectionAccess;
 	Q_OBJECT
@@ -168,6 +172,7 @@ private:
 
 class MeetingMainWindow : public Ui::RpWidget {
     friend class MeetingEntryEncryptionInspectionAccess;
+    friend class MeetingApp::AutomationHostBridge;
 public:
 	explicit MeetingMainWindow(QWidget *parent = nullptr);
 	~MeetingMainWindow() override;
@@ -230,6 +235,15 @@ private:
 		const QString &initialPassword = QString());
 	void handlePendingMeetingEntryDetail();
 	void clearPendingMeetingEntry();
+	QJsonObject startLobbyJoinMeeting(
+		const QString &meetingId,
+		const QString &password,
+		const QString &displayName,
+		std::optional<livekit::MeetingEncryptionRequest> encryptionOverride = std::nullopt);
+	QJsonObject startLobbyQuickMeeting(
+		const QString &title,
+		int durationMinutes,
+		std::optional<livekit::MeetingEncryptionRequest> encryptionOverride = std::nullopt);
 	void syncSchedule();
 	void bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coordinator);
 	void initSystemTray();

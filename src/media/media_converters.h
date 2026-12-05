@@ -13,19 +13,19 @@ namespace livekit {
 class MediaConverters {
 public:
     // ==========================================
-    // 音频转换工具 (WASAPI -> 16bit PCM 48kHz)
+    // Audio conversion utilities (WASAPI -> 16-bit PCM 48kHz)
     // ==========================================
 
-    // 将 Float32 样本转换为 Int16 样本 (限制范围 -32768 ~ 32767)
+    // Convert Float32 samples to Int16 samples (clamped to -32768..32767)
     static void ConvertFloatToPcm16(const float* src, int16_t* dst, size_t total_samples);
 
-    // 将 24-bit PCM (3 bytes per sample) 转换为 Int16
+    // Convert 24-bit PCM (3 bytes per sample) to Int16
     static void ConvertPcm24ToPcm16(const uint8_t* src, int16_t* dst, size_t total_samples);
 
-    // 将 32-bit PCM (4 bytes int) 转换为 Int16
+    // Convert 32-bit PCM (4-byte int) to Int16
     static void ConvertPcm32ToPcm16(const int32_t* src, int16_t* dst, size_t total_samples);
 
-    // 通用 WASAPI 缓冲区下混与重采样至标准 16-bit PCM (target_channels: 1 or 2, target_rate: 48000)
+    // Generic WASAPI buffer downmix and resample to standard 16-bit PCM (target_channels: 1 or 2, target_rate: 48000)
     static void ProcessWasapiAudioBuffer(
         const uint8_t* in_data,
         uint32_t in_frames,
@@ -35,25 +35,25 @@ public:
         std::vector<int16_t>& out_pcm);
 
     // ==========================================
-    // 视频色彩空间转换 (DirectShow -> RGBA / NV12)
+    // Video color space conversions (DirectShow -> RGBA / NV12)
     // ==========================================
 
-    // YUY2 (YUV 4:2:2 Packed) 转换为 32-bit RGBA
+    // Convert YUY2 (YUV 4:2:2 Packed) to 32-bit RGBA
     static void ConvertYUY2ToRGBA(const uint8_t* yuy2, uint8_t* rgba, int width, int height, bool flip_v = false);
 
-    // YUY2 (YUV 4:2:2 Packed) 转换为 NV12 (Y plane + interleaved UV plane)
+    // Convert YUY2 (YUV 4:2:2 Packed) to NV12 (Y plane + interleaved UV plane)
     static void ConvertYUY2ToNV12(const uint8_t* yuy2, uint8_t* nv12, int width, int height);
 
-    // RGB24 (BGR 24-bit) 转换为 32-bit RGBA (支持 BMP 自下而上垂直翻转)
+    // Convert RGB24 (BGR 24-bit) to 32-bit RGBA (supports bottom-up BMP vertical flip)
     static void ConvertRGB24ToRGBA(const uint8_t* rgb24, uint8_t* rgba, int width, int height, bool flip_v = false);
 
-    // ARGB32 / BGRA32 转换为 32-bit RGBA (处理通道重排)
+    // Convert ARGB32 / BGRA32 to 32-bit RGBA (channel reordering)
     static void ConvertARGB32ToRGBA(const uint8_t* bgra, uint8_t* rgba, int width, int height, bool flip_v = false);
 
-    // NV12 转换为 32-bit RGBA
+    // Convert NV12 to 32-bit RGBA
     static void ConvertNV12ToRGBA(const uint8_t* nv12, uint8_t* rgba, int width, int height, bool flip_v = false);
 
-    // 格式快速名称与 GUID 转换
+    // Pixel format name and GUID helpers
     static DShowPixelFormat SubtypeToPixelFormat(const GUID& subtype);
     static GUID PixelFormatToSubtype(DShowPixelFormat format);
     static const char* PixelFormatToString(DShowPixelFormat format);

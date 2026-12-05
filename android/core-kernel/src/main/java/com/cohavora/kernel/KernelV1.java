@@ -1,0 +1,335 @@
+package com.cohavora.kernel;
+
+import java.nio.ByteBuffer;
+
+/** v1-rc. Serialize operations with destruction on the host queue. */
+public final class KernelV1 {
+    public static native int[] extractMeetingMinutes(String[] speakers, String[] texts, int[] kinds);
+    public static native boolean validateRemoteControlPacket(String packet);
+    public static native int classifyRemoteControlSequence(long previous, long incoming);
+    public static native int classifyRemoteControlInputAdmission(long focus, long incomingFocus,
+        long epoch, long incomingEpoch);
+    public static native boolean shouldProjectShareAnnotation(String selectedOwner, String selectedTrack,
+        String sender, String owner, String track, long previous, long revision, boolean inVideo);
+    public static final int PIXEL_FORMAT_NATIVE = 5;
+    public static final int SYNC_POSIX_FD = 3;
+    public static final long CAP_E2EE_CONTROLLED_RECOVERY = 1L << 0;
+    public static final long CAP_VIEWPORT_MEDIA_PLAN = 1L << 1;
+    public static final long CAP_WHITEBOARD_V1 = 1L << 2;
+    public static final long CAP_CHAT_ATTACHMENTS = 1L << 3;
+
+    public static final int STATUS_E2EE_UNAVAILABLE = 10;
+    public static final int STATUS_E2EE_FAILED = 11;
+
+    public static final int VIDEO_LAYOUT_AUTO = 0;
+    public static final int VIDEO_LAYOUT_GRID = 1;
+    public static final int VIDEO_LAYOUT_SPEAKER = 2;
+    public static final int VIDEO_LAYOUT_PIP = 3;
+
+    public static final int SPEAKER_LAYOUT_RIGHT = 0;
+    public static final int SPEAKER_LAYOUT_TOP = 1;
+    public static final int SPEAKER_LAYOUT_TOP_LEFT = 2;
+    public static final int SPEAKER_LAYOUT_BOTTOM_LEFT = 3;
+    public static final int SPEAKER_LAYOUT_FLOATING = 4;
+
+    public static final int STAGE_CONTENT_VIDEO = 0;
+    public static final int STAGE_CONTENT_WHITEBOARD = 1;
+
+    public static final int LOCAL_VIDEO_NONE = 0;
+    public static final int LOCAL_VIDEO_CAMERA = 1;
+    public static final int LOCAL_VIDEO_SCREEN_SHARE = 2;
+    static {
+        if (!"v1-rc".equals(CohavoraKernelBridge.nativeAbiTag())) {
+            throw new UnsatisfiedLinkError("Kernel ABI v1-rc required");
+        }
+    }
+    private KernelV1() {}
+
+    public interface Events extends CohavoraKernelBridge.RoomListener {
+        void onSubscribed(String participant, String sid, int kind, int source);
+        void onUnsubscribed(String participant, String sid, int kind);
+        /** Takes ownership of one frame reference. Release it after the last consumer finishes. */
+        void onVideo(String participant, String sid, long frame);
+        void onAudio(String participant, String sid, short[] pcm, int sampleRate, int channels);
+        void onPacket(String participant, String topic, byte[] payload);
+        void onText(String participant, String topic, String streamId, byte[] utf8);
+        default void onTranscription(String speaker, String segmentId, String text, String sourceText,
+                                     String language, long timestampMs, boolean isFinal, boolean translated) {}
+        void onDataTrack(String participant, String sid, String name, boolean encrypted);
+        void onDataTrackRemoved(String participant, String sid);
+        void onEncryption(String participant, String sid, int state);
+        RpcReply onRpc(String requestId, String caller, String method, byte[] payload, long timeoutMs);
+        default void onRemoteCatalogChanged(
+            long roomGeneration,
+            long catalogRevision,
+            RemotePublication[] publications) {}
+        default void onRemoteMediaPlanApplied(RemoteMediaPlanResult result) {}
+    }
+
+    public static final class RemotePublication {
+        public final String participantIdentity;
+        public final String participantName;
+        public final String publicationSid;
+        public final int kind;
+        public final int source;
+        public final boolean muted;
+        public final boolean subscriptionAllowed;
+        public final boolean mediaAvailable;
+        public final int sourceWidth;
+        public final int sourceHeight;
+
+        public RemotePublication(
+            String participantIdentity,
+            String participantName,
+            String publicationSid,
+            int kind,
+            int source,
+            boolean muted,
+            boolean subscriptionAllowed,
+            boolean mediaAvailable,
+            int sourceWidth,
+            int sourceHeight) {
+            this.participantIdentity = participantIdentity;
+            this.participantName = participantName;
+            this.publicationSid = publicationSid;
+            this.kind = kind;
+            this.source = source;
+            this.muted = muted;
+            this.subscriptionAllowed = subscriptionAllowed;
+            this.mediaAvailable = mediaAvailable;
+            this.sourceWidth = sourceWidth;
+            this.sourceHeight = sourceHeight;
+        }
+    }
+
+    public static final class PlannedVideoTrack {
+        public final String participantIdentity;
+        public final String publicationSid;
+        public final int source;
+        public final int role;
+        public final int width;
+        public final int height;
+        public final int quality;
+        public final int maxFps;
+        public final int priority;
+
+        public PlannedVideoTrack(
+            String participantIdentity,
+            String publicationSid,
+            int source,
+            int role,
+            int width,
+            int height,
+            int quality,
+            int maxFps,
+            int priority) {
+            this.participantIdentity = participantIdentity;
+            this.publicationSid = publicationSid;
+            this.source = source;
+            this.role = role;
+            this.width = width;
+            this.height = height;
+            this.quality = quality;
+            this.maxFps = maxFps;
+            this.priority = priority;
+        }
+    }
+
+    public static final class RemoteMediaPlanResult {
+        public final long nativeRoomGeneration;
+        public final long catalogRevision;
+        public final long policyRevision;
+        public final long viewRevision;
+        public final int page;
+        public final int pageCount;
+        public final int effectiveMode;
+        public final boolean accepted;
+        public final boolean pendingReconnect;
+        public final boolean pendingSend;
+        public final int rejectionReason;
+        public final PlannedVideoTrack[] selectedVideo;
+        public final int selectedAudioCount;
+
+        public RemoteMediaPlanResult(
+            long nativeRoomGeneration,
+            long catalogRevision,
+            long policyRevision,
+            long viewRevision,
+            int page,
+            int pageCount,
+            int effectiveMode,
+            boolean accepted,
+            boolean pendingReconnect,
+            boolean pendingSend,
+            int rejectionReason,
+            PlannedVideoTrack[] selectedVideo,
+            int selectedAudioCount) {
+            this.nativeRoomGeneration = nativeRoomGeneration;
+            this.catalogRevision = catalogRevision;
+            this.policyRevision = policyRevision;
+            this.viewRevision = viewRevision;
+            this.page = page;
+            this.pageCount = pageCount;
+            this.effectiveMode = effectiveMode;
+            this.accepted = accepted;
+            this.pendingReconnect = pendingReconnect;
+            this.pendingSend = pendingSend;
+            this.rejectionReason = rejectionReason;
+            this.selectedVideo = selectedVideo;
+            this.selectedAudioCount = selectedAudioCount;
+        }
+    }
+    public static final class RpcReply {
+        public final int errorCode;
+        public final String errorMessage;
+        public final byte[] payload;
+
+        private RpcReply(int code, String message, byte[] data) {
+            errorCode = code;
+            errorMessage = message;
+            payload = data;
+        }
+        public static RpcReply success(byte[] payload) {
+            return new RpcReply(0, null, payload);
+        }
+        public static RpcReply failure(int code, String message) {
+            if (code == 0) throw new IllegalArgumentException("RPC error code must be nonzero");
+            return new RpcReply(code, message, null);
+        }
+    }
+    /** track is owned by the receiver on successful DataTrack publication. */
+    public interface Result {
+        void onResult(int status, int rpcError, String sid, long track, byte[] payload, String detail);
+    }
+    public static long createRoom(long runtime, Events events) {
+        if (events == null) throw new IllegalArgumentException("events");
+        long room = CohavoraKernelBridge.nativeCreateRoom(runtime, events);
+        if (room != 0 && installEvents(room, events) != 0) {
+            CohavoraKernelBridge.nativeDestroyRoom(room);
+            return 0;
+        }
+        return room;
+    }
+    private static native int installEvents(long room, Events events);
+    public static native int connectionState(long room);
+    public static final class RoomParticipant {
+        public final String identity;
+        public final String name;
+        public final boolean isLocal;
+
+        public RoomParticipant(String identity, String name, boolean isLocal) {
+            this.identity = identity;
+            this.name = name;
+            this.isLocal = isLocal;
+        }
+    }
+    /** Snapshot includes participants who have no subscribed tracks. */
+    public static native RoomParticipant[] roomParticipants(long room);
+    public static native String roomSid(long room);
+    public static native long roomSessionGeneration(long room);
+    public static native String resolveLocalTrackSid(long room, String sid);
+    public static native String roomStatsJson(long room);
+    public static native int setEncoder(String preference);
+    public static native String getEncoder();
+    public static native boolean hasE2ee();
+    public static native int enableE2ee(long room, int type, byte[] key, int index, int ringSize, boolean shared);
+    public static native int setKey(long room, byte[] key, int index);
+    public static native int recoverSharedKey(long room, byte[] key, long expectedGeneration);
+    public static native int ratchetKey(long room, int index, byte[] output32);
+    /** Backend, enabled, encryption type, policy revision, install epoch, active and protected track counts. */
+    public static native long[] encryptionStatus(long room);
+    public static native long createVideo(long runtime, int width, int height);
+    public static native long createAudio(long runtime, int rate, int channels, int queueMs);
+    public static native void muteAudioOnReconnect(long source);
+    public static native int setLocalAudioMuted(long room, long source, boolean muted, Result result);
+    public static native void muteVideoOnReconnect(long source);
+    public static native int setLocalVideoMuted(long room, long source, boolean muted, Result result);
+    public static native int setAudioOutputMuted(long room, boolean muted);
+    public static native boolean isAudioOutputMuted(long room);
+    public static native void destroyVideo(long source);
+    public static native void destroyAudio(long source);
+    /** Each plane must be a direct buffer sliced at its first pixel. Strides are in bytes. */
+    public static native int pushVideo(long source, int format, int width, int height, int rotation,
+                                       long timestampUs, ByteBuffer[] planes, int[] strides);
+    public static native int pushAudio(long source, short[] samples, int rate, int channels, int timeoutMs);
+    public static native int publishVideo(long room, long source, int kind, String name, String codec,
+                                          boolean simulcast, Result result);
+    public static native int publishAudio(long room, long source, int kind, String name, String codec,
+                                          int bitrate, boolean dtx, boolean red, Result result);
+    public static native int unpublish(long room, String sid, Result result);
+    public static native int setLocalTrackMuted(long room, String sid, boolean muted, Result result);
+    public static native long copyAsI420(long frame);
+    public static native long retainFrame(long frame);
+    /** Release one reference. Pass a borrowed sync fd for GPU work, or 0 sync kind for completed work. */
+    public static native void releaseFrame(long frame, int syncKind, long value, long handle, int fd);
+    /** Format, width, height, rotation, matrix, range, timestampUs, plane count, then per-plane strides. */
+    public static native long[] frameInfo(long frame);
+    /** Frame kind, path, handle, allocation ID, ready sync kind, value, handle and fd; null for CPU frames.
+     * The hardware buffer and ready fd are borrowed while a frame reference is held. */
+    public static native long[] nativeFrameInfo(long frame);
+    /** Copies a CPU plane including stride padding while its frame is held. */
+    public static native byte[] copyPlane(long frame, int index);
+    /** Copies a CPU plane directly into a caller-provided direct ByteBuffer; returns byte count or -1. */
+    public static native int copyPlaneInto(long frame, int index, ByteBuffer destination);
+    public static native int sendPacket(long room, String topic, byte[] payload, boolean reliable, String[] destinations);
+    public static native int sendText(long room, String topic, byte[] utf8);
+    public static native int prepareCaptionAgent(long room);
+    public static native int publishAgentCaption(long room, String speaker, String track,
+        String segment, String text, String language, boolean isFinal);
+    public static native int publishTranslatedAgentCaption(long room, String speaker, String track,
+        String segment, String text, String language, boolean isFinal,
+        boolean translated, String sourceText, String sourceLanguage);
+    public static native int publishDataTrack(long room, String name, Result result);
+    public static native int pushDataTrack(long track, byte[] data, boolean hasTimestamp, long timestamp);
+    public static native String dataTrackSid(long track);
+    public static native void unpublishDataTrack(long track);
+    public static native void destroyDataTrack(long track);
+    public static native int registerRpc(long room, String method);
+    public static native int unregisterRpc(long room, String method);
+    public static native int performRpc(long room, String destination, String method, byte[] payload, int timeoutMs, Result result);
+    public static native long capabilities();
+    public static native int connectAsync(
+        long room,
+        String url,
+        String token,
+        int timeoutMs,
+        boolean autoSubscribe,
+        boolean allowInsecure,
+        boolean signalingOnly,
+        CohavoraKernelBridge.CompletionCallback completion);
+    public static native int configureRemoteMediaPlan(
+        long room,
+        int videoBudget,
+        int defaultGridPageSize,
+        int sidebarLimit,
+        int coalesceWindowMs);
+    public static native int submitViewportIntent(
+        long room,
+        long viewRevision,
+        int layoutMode,
+        int speakerLayout,
+        int stageContent,
+        int page,
+        int pageSize,
+        int stageWidth,
+        int stageHeight,
+        double devicePixelRatio,
+        boolean remoteVideoEnabled,
+        boolean windowVisible,
+        boolean minimized,
+        boolean speakingOnly,
+        boolean localParticipantPresent,
+        boolean localScreenSharePresent,
+        int pinnedLocalTarget,
+        String pinnedIdentity,
+        String pinnedSid,
+        int pinnedSource,
+        String shareIdentity,
+        String shareSid,
+        boolean detachedShareActive,
+        boolean detachedShareVisible,
+        int detachedShareWidth,
+        int detachedShareHeight,
+        String detachedShareIdentity,
+        String detachedShareSid);
+}

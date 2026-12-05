@@ -1,4 +1,5 @@
 #include "update_manifest.h"
+#include "ed25519_signature.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -7,8 +8,6 @@
 #include <QJsonParseError>
 #include <QRegularExpression>
 #include <QSet>
-
-#include <openssl/evp.h>
 
 #include <array>
 #include <cmath>
@@ -267,21 +266,10 @@ std::optional<QByteArray> DecodeBase64(const QJsonValue &value) {
 
 bool VerifySignature(const QByteArray &payload, const QByteArray &signature,
                      const QByteArray &publicKey) {
-    if (signature.size() != 64 || publicKey.size() != 32) return false;
-    using Key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
-    using Context = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
-    const Key key(EVP_PKEY_new_raw_public_key(
-        EVP_PKEY_ED25519, nullptr,
-        reinterpret_cast<const unsigned char *>(publicKey.constData()),
-        static_cast<size_t>(publicKey.size())), &EVP_PKEY_free);
-    const Context context(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-    return key && context
-        && EVP_DigestVerifyInit(context.get(), nullptr, nullptr, nullptr, key.get()) == 1
-        && EVP_DigestVerify(context.get(),
-            reinterpret_cast<const unsigned char *>(signature.constData()),
-            static_cast<size_t>(signature.size()),
-            reinterpret_cast<const unsigned char *>(payload.constData()),
-            static_cast<size_t>(payload.size())) == 1;
+    const auto view = [](const QByteArray &bytes) {
+        return std::string_view(bytes.constData(), static_cast<size_t>(bytes.size()));
+    };
+    return VerifyEd25519(view(payload), view(signature), view(publicKey));
 }
 
 bool IsUtcTimestamp(const QJsonValue &value) {

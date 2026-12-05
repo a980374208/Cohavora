@@ -10,7 +10,7 @@
 
   var workbench = {
     mode: 'compare',          // compare | gallery | interactive
-    activeScreen: 'meeting',  // 首次打开时比较宫格、演讲者和画中画布局
+    activeScreen: 'meeting',  // On first open, compare gallery, speaker, and PiP layouts
     activeScheme: Data.SCHEMES[0].id,
     orientation: 'portrait',  // portrait | landscape
     zoom: 'auto'              // auto | 0.85 | 1
@@ -35,7 +35,7 @@
       if (parsed && parsed.orientation) workbench.orientation = parsed.orientation;
       if (parsed && parsed.zoom) workbench.zoom = parsed.zoom;
     } catch (e) {
-      // file:// 或隐私模式下忽略存储异常
+      // Ignore storage exceptions under file:// or private browsing mode
     }
   }
 
@@ -45,7 +45,7 @@
         root.localStorage.setItem(STORAGE_KEY, JSON.stringify(workbench));
       }
     } catch (e) {
-      // 忽略存储不可用
+      // Ignore unavailable storage
     }
   }
 
@@ -336,7 +336,7 @@
   }
 
   /* ========================================================================
-     归一化矢量 Canvas 绘图引擎（白板 + 批注）
+     Normalized Vector Canvas Drawing Engine (Whiteboard + Annotation)
      ======================================================================== */
   function buildPresetStrokes(kind, page) {
     if (kind === 'annotation') {
@@ -636,7 +636,7 @@
   }
 
   /* ========================================================================
-     事件委托与交互处理
+     Event Delegation and Interaction Handling
      ======================================================================== */
   function renderMatrixModal() {
     var body = document.getElementById('matrix-body');
@@ -783,7 +783,7 @@
       savePrefs();
       toastMsg = '已进入演示账号';
     } else if (act === 'toast-only') {
-      // 仅弹 toast
+      // Toast only
     } else if (act === 'nav-screen') {
       var targetScreen = el.getAttribute('data-target');
       if (targetScreen === 'meeting') {

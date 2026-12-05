@@ -182,6 +182,8 @@ AgentSpeechProtocolMode agentSpeechProtocolModeFromInt(int raw) {
 		return AgentSpeechProtocolMode::ElevenLabsScribeWs;
 	case static_cast<int>(AgentSpeechProtocolMode::XaiSttWs):
 		return AgentSpeechProtocolMode::XaiSttWs;
+	case static_cast<int>(AgentSpeechProtocolMode::GeminiLiveWs):
+		return AgentSpeechProtocolMode::GeminiLiveWs;
 	case static_cast<int>(AgentSpeechProtocolMode::Auto):
 	default:
 		return AgentSpeechProtocolMode::Auto;
@@ -198,6 +200,7 @@ bool isStreamingSpeechProtocol(AgentSpeechProtocolMode mode) {
 	case AgentSpeechProtocolMode::VolcengineBigModelWs:
 	case AgentSpeechProtocolMode::ElevenLabsScribeWs:
 	case AgentSpeechProtocolMode::XaiSttWs:
+	case AgentSpeechProtocolMode::GeminiLiveWs:
 		return true;
 	case AgentSpeechProtocolMode::Auto:
 	case AgentSpeechProtocolMode::OpenAiTranscriptions:
@@ -226,6 +229,8 @@ QString defaultStreamingSpeechEndpoint(AgentSpeechProtocolMode mode) {
 		return QStringLiteral("wss://api.elevenlabs.io/v1/speech-to-text/realtime");
 	case AgentSpeechProtocolMode::XaiSttWs:
 		return QStringLiteral("wss://api.x.ai/v1/stt");
+	case AgentSpeechProtocolMode::GeminiLiveWs:
+		return QStringLiteral("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent");
 	default:
 		return {};
 	}
@@ -247,6 +252,7 @@ QString defaultSpeechEndpoint(AgentSpeechProtocolMode mode) {
 	case AgentSpeechProtocolMode::VolcengineBigModelWs:
 	case AgentSpeechProtocolMode::ElevenLabsScribeWs:
 	case AgentSpeechProtocolMode::XaiSttWs:
+	case AgentSpeechProtocolMode::GeminiLiveWs:
 		return defaultStreamingSpeechEndpoint(mode);
 	case AgentSpeechProtocolMode::Auto:
 	default:
@@ -278,6 +284,8 @@ QString defaultSpeechProfileName(AgentSpeechProtocolMode mode) {
 		return QStringLiteral("ElevenLabs");
 	case AgentSpeechProtocolMode::XaiSttWs:
 		return QStringLiteral("xAI Grok STT");
+	case AgentSpeechProtocolMode::GeminiLiveWs:
+		return QStringLiteral("Google Gemini Live");
 	case AgentSpeechProtocolMode::Auto:
 	default:
 		return {};
@@ -332,7 +340,7 @@ QString reasoningEffortShortLabel(AgentReasoningEffort effort) {
 	}
 }
 
-// 阿里云百炼/DashScope 系域名（含 {WorkspaceId}.{region}.maas.aliyuncs.com 专属域名）。
+// Alibaba Cloud Bailian/DashScope hostnames (including dedicated {WorkspaceId}.{region}.maas.aliyuncs.com domains).
 bool isDashScopeAgentHost(const QString &host) {
 	const QString clean = host.trimmed().toLower();
 	return clean == QStringLiteral("dashscope.aliyuncs.com") ||
@@ -396,6 +404,63 @@ bool isOpenAiAgentHost(const QString &host) {
 
 bool isOpenAiAgentHost(const QUrl &url) {
 	return isOpenAiAgentHost(url.host());
+}
+
+bool isGoogleGeminiAgentHost(const QString &host) {
+	const QString clean = host.trimmed().toLower();
+	return clean == QStringLiteral("generativelanguage.googleapis.com") ||
+		clean.endsWith(QStringLiteral(".generativelanguage.googleapis.com"));
+}
+
+bool isGoogleGeminiAgentHost(const QUrl &url) {
+	return isGoogleGeminiAgentHost(url.host());
+}
+
+bool isGeminiXHighThinkingModelId(const QString &modelId) {
+	QString normalized = modelId.trimmed().toLower();
+	const int slash = normalized.lastIndexOf(QLatin1Char('/'));
+	if (slash >= 0 && slash + 1 < normalized.size()) {
+		normalized = normalized.mid(slash + 1);
+	}
+	return normalized == QStringLiteral("gemini-4-neon") ||
+		normalized.startsWith(QStringLiteral("gemini-4-neon-")) ||
+		normalized == QStringLiteral("gemini-4-hydrogen") ||
+		normalized.startsWith(QStringLiteral("gemini-4-hydrogen-"));
+}
+
+namespace {
+
+QString normalizeGeminiModelBasenameLower(const QString &modelId) {
+	QString normalized = modelId.trimmed().toLower();
+	const int slash = normalized.lastIndexOf(QLatin1Char('/'));
+	if (slash >= 0 && slash + 1 < normalized.size()) {
+		normalized = normalized.mid(slash + 1);
+	}
+	return normalized;
+}
+
+} // namespace
+
+bool isGeminiTranscribeModelId(const QString &modelId) {
+	const QString normalized = normalizeGeminiModelBasenameLower(modelId);
+	return normalized.startsWith(QStringLiteral("gemini-")) &&
+		normalized.contains(QStringLiteral("-transcribe"));
+}
+
+bool isGeminiLiveTranscribeModelId(const QString &modelId) {
+	const QString normalized = normalizeGeminiModelBasenameLower(modelId);
+	if (!(normalized.startsWith(QStringLiteral("gemini-")) &&
+		  normalized.contains(QStringLiteral("-transcribe")))) {
+		return false;
+	}
+	return normalized.endsWith(QStringLiteral("-live")) ||
+		normalized.contains(QStringLiteral("-live-")) ||
+		normalized.contains(QStringLiteral("-realtime"));
+}
+
+bool isGeminiBatchTranscribeModelId(const QString &modelId) {
+	return isGeminiTranscribeModelId(modelId) &&
+		!isGeminiLiveTranscribeModelId(modelId);
 }
 
 bool isDeepgramAgentHost(const QString &host) {
@@ -582,6 +647,7 @@ bool isSensitiveSpeechQueryParam(const QString &key) {
 		lower == QStringLiteral("secret") ||
 		lower == QStringLiteral("authorization") ||
 		lower == QStringLiteral("xi-api-key") ||
+		lower == QStringLiteral("x-goog-api-key") ||
 		lower == QStringLiteral("x-api-key") ||
 		lower == QStringLiteral("x-api-access-key") ||
 		lower == QStringLiteral("x-api-app-key");
@@ -718,6 +784,23 @@ AgentSpeechProtocolMode resolveEffectiveSpeechProtocol(
 		(isXaiAgentHost(host) && !path.contains(QStringLiteral("/realtime"))))) {
 		return AgentSpeechProtocolMode::XaiSttWs;
 	}
+	if (isGeminiLiveTranscribeModelId(model) ||
+		path.contains(QStringLiteral("bidigeneratecontent"))) {
+		return AgentSpeechProtocolMode::GeminiLiveWs;
+	}
+	if (isGoogleGeminiAgentHost(host)) {
+		if (!wsScheme && isGeminiBatchTranscribeModelId(model)) {
+			return AgentSpeechProtocolMode::Auto;
+		}
+		if (wsScheme || model.isEmpty() ||
+			model.startsWith(QStringLiteral("gemini-live")) ||
+			(model.startsWith(QStringLiteral("gemini-")) &&
+			 (model.endsWith(QStringLiteral("-live")) ||
+			  model.contains(QStringLiteral("-live-"))))) {
+			return AgentSpeechProtocolMode::GeminiLiveWs;
+		}
+		return AgentSpeechProtocolMode::Auto;
+	}
 	if (isDashScopeAgentHost(host)) {
 		if (path.contains(QStringLiteral("/api-ws/v1/inference")) ||
 			model.startsWith(QStringLiteral("paraformer-realtime")) ||
@@ -811,7 +894,8 @@ QString redactEmbeddedApiKeys(const QString &text) {
 				tail.startsWith(QLatin1String("sk_"), Qt::CaseInsensitive)) {
 				prefixLen = 3;
 			} else if (tail.startsWith(QLatin1String("gsk_"), Qt::CaseInsensitive) ||
-					   tail.startsWith(QLatin1String("xai-"), Qt::CaseInsensitive)) {
+					   tail.startsWith(QLatin1String("xai-"), Qt::CaseInsensitive) ||
+					   tail.startsWith(QLatin1String("AIza"), Qt::CaseSensitive)) {
 				prefixLen = 4;
 			} else if (tail.startsWith(QLatin1String("sutkn_"), Qt::CaseInsensitive)) {
 				prefixLen = 6;
@@ -882,9 +966,9 @@ bool hasDeclaredAudioInputModality(const AgentModelCapabilities &caps) {
 	return hasTextOut && !hasAudioOut;
 }
 
-// 语音识别模型族系的单一判定入口：传输形态、目录可见性、本地麦克风听写可用性。
-// 目录过滤、默认模型选择、请求前门禁均从此处取值，不再各自维护名字黑名单。
-// endpointHost 只影响协议形态选择；未知名字保持按端点回退，自定义/自托管 STT 不会被本地拒绝。
+// Single classification entry point for speech-recognition model families: transport mode, catalog visibility, and local microphone dictation eligibility.
+// Catalog filtering, default model selection, and pre-request gating all read from here instead of maintaining separate name blacklists.
+// endpointHost only affects protocol selection; unknown names fall back per endpoint so custom/self-hosted STT is not rejected locally.
 AgentSpeechModelInfo classifySpeechModel(
 		const QString &modelId,
 		const QString &endpointHost,
@@ -920,8 +1004,8 @@ AgentSpeechModelInfo classifySpeechModel(
 	const bool genericAsr = normalized.endsWith(QStringLiteral("-asr")) ||
 		normalized.contains(QStringLiteral("-asr-")) ||
 		normalized.startsWith(QStringLiteral("asr-"));
-	// fun-asr / paraformer / sensevoice 仅在 DashScope 域名下是异步文件 URL 任务；
-	// 在 SiliconFlow、FunASR、Xinference 等非 DashScope 兼容服务端上均为同步 multipart ASR。
+	// fun-asr / paraformer / sensevoice are async file-URL tasks only on DashScope hosts;
+	// on non-DashScope compatible servers such as SiliconFlow, FunASR, and Xinference they are synchronous multipart ASR.
 	const bool sharedAsrFamily = normalized.startsWith(QStringLiteral("fun-asr")) ||
 		normalized.startsWith(QStringLiteral("paraformer")) ||
 		normalized.startsWith(QStringLiteral("sensevoice"));
@@ -933,19 +1017,23 @@ AgentSpeechModelInfo classifySpeechModel(
 		normalized.startsWith(QStringLiteral("grok-voice-transcribe"));
 	const bool elevenLabsScribe = isElevenLabsScribeModelId(normalized);
 	const bool elevenLabsScribeRealtime = isElevenLabsScribeRealtimeModelId(normalized);
+	const bool geminiTranscribe = isGeminiTranscribeModelId(normalized);
+	const bool geminiLiveTranscribe = isGeminiLiveTranscribeModelId(normalized);
 	const bool dashScopeAsyncOnly = dashscope && sharedAsrFamily;
 	const bool dedicatedAsr = openAiTranscribe || qwenAsr || genericAsr ||
-		sharedAsrFamily || teleSpeechAsr || xaiStt || elevenLabsScribe;
+		sharedAsrFamily || teleSpeechAsr || xaiStt || elevenLabsScribe ||
+		geminiTranscribe;
 
-	// 专用实时流式 ASR 模型可进入语音模型目录供 WebSocket 流式模式选择（catalogMember = dedicatedAsr），
-	// 但 usableForDictation 保持 false，以阻止显式 HTTP 协议误发短音频同步请求；
-	// 非专用 ASR 实时模型（如 -livetranslate / -s2s- / omni-realtime）继续排除在目录外。
+	// Dedicated realtime streaming ASR models may enter the speech model catalog for WebSocket streaming selection (catalogMember = dedicatedAsr),
+	// while usableForDictation stays false to prevent explicit HTTP protocols from sending synchronous short-audio requests by mistake;
+	// non-dedicated ASR realtime models (such as -livetranslate / -s2s- / omni-realtime) remain excluded from the catalog.
 	if (normalized.contains(QStringLiteral("-realtime")) ||
 		normalized.contains(QStringLiteral("_realtime")) ||
 		normalized.contains(QStringLiteral("-live-transcribe")) ||
 		normalized.contains(QStringLiteral("-stream")) ||
 		normalized.startsWith(QStringLiteral("stream-")) ||
 		elevenLabsScribeRealtime ||
+		geminiLiveTranscribe ||
 		(qwenAsr && normalized.endsWith(QStringLiteral("-message"))) ||
 		normalized.contains(QStringLiteral("-s2s-")) ||
 		normalized.contains(QStringLiteral("-livetranslate"))) {
@@ -1026,7 +1114,7 @@ bool isNonChatAgentModelId(const QString &modelId) {
 		return true;
 	}
 
-	// Image / video generation
+	// Image / video / music generation
 	if (normalized.endsWith(QStringLiteral("-image")) ||
 		normalized.contains(QStringLiteral("-image-")) ||
 		normalized.startsWith(QStringLiteral("wanx")) ||
@@ -1035,7 +1123,21 @@ bool isNonChatAgentModelId(const QString &modelId) {
 		normalized.startsWith(QStringLiteral("dall-e")) ||
 		normalized.startsWith(QStringLiteral("cogview")) ||
 		normalized.startsWith(QStringLiteral("seedream")) ||
-		normalized.startsWith(QStringLiteral("imagen"))) {
+		normalized.startsWith(QStringLiteral("imagen")) ||
+		normalized == QStringLiteral("veo") ||
+		normalized.startsWith(QStringLiteral("veo-")) ||
+		normalized == QStringLiteral("lyria") ||
+		normalized.startsWith(QStringLiteral("lyria-"))) {
+		return true;
+	}
+
+	// Gemini Live API / non-generateContent specialized models
+	if (normalized == QStringLiteral("aqa") ||
+		normalized.startsWith(QStringLiteral("gemini-live")) ||
+		(normalized.startsWith(QStringLiteral("gemini-")) &&
+			(normalized.endsWith(QStringLiteral("-live")) ||
+			 normalized.contains(QStringLiteral("-live-")))) ||
+		normalized.startsWith(QStringLiteral("deep-research-"))) {
 		return true;
 	}
 
@@ -1314,8 +1416,7 @@ AgentModelCapabilities inferModelCapabilitiesById(const QString &modelId) {
 		 normalized.contains(QStringLiteral("gemini-4")) ||
 		 normalized.contains(QStringLiteral("thinking")))) {
 		// Gemini 2.5+ / 3+ / 4+ / thinking variants
-		setSupported(normalized.contains(QStringLiteral("gemini-3")) ||
-			normalized.contains(QStringLiteral("gemini-4")));
+		setSupported(isGeminiXHighThinkingModelId(normalized));
 	} else if (normalized.startsWith(QStringLiteral("claude-")) &&
 		(normalized.contains(QStringLiteral("thinking")) ||
 		 normalized.contains(QStringLiteral("3-7")) ||

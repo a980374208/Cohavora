@@ -14,6 +14,7 @@
 #include <QtCore/QSet>
 #include <QtCore/QTimeZone>
 #include <QtCore/QTimer>
+#include <QtCore/QUrlQuery>
 #include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 
 namespace OpenMeeting {
 namespace {
@@ -358,6 +360,13 @@ QUrl resolveGeminiModelsUrl(const QUrl &baseUrl) {
 		}
 	}
 	url.setPath(path);
+	if (isGoogleGeminiAgentHost(url.host())) {
+		QUrlQuery query(url);
+		if (!query.hasQueryItem(QStringLiteral("pageSize"))) {
+			query.addQueryItem(QStringLiteral("pageSize"), QStringLiteral("1000"));
+			url.setQuery(query);
+		}
+	}
 	return url;
 }
 
@@ -672,8 +681,9 @@ bool isNonChatServerModelObject(
 	if (!capType.isEmpty() && capType != QStringLiteral("chat")) {
 		return true;
 	}
-	const QJsonArray genMethods = obj.value(QStringLiteral("supportedGenerationMethods")).toArray();
-	if (!genMethods.isEmpty()) {
+	const QJsonValue genMethodsVal = obj.value(QStringLiteral("supportedGenerationMethods"));
+	if (genMethodsVal.isArray()) {
+		const QJsonArray genMethods = genMethodsVal.toArray();
 		const bool supportsGenerateContent = std::any_of(
 			genMethods.cbegin(),
 			genMethods.cend(),
@@ -687,21 +697,30 @@ bool isNonChatServerModelObject(
 	return false;
 }
 
-QStringList extractModelsFromJson(
+struct ModelListAccumulator {
+	QSet<QString> seen;
+	QStringList chatModels;
+	QStringList nonChatModels;
+	QHash<QString, AgentModelCapabilities> capabilities;
+	QStringList speechModels;
+
+	void clear() {
+		seen.clear();
+		chatModels.clear();
+		nonChatModels.clear();
+		capabilities.clear();
+		speechModels.clear();
+	}
+};
+
+bool appendModelsPageFromJson(
 		const QByteArray &payload,
-		QString *errorOut = nullptr,
-		QHash<QString, AgentModelCapabilities> *capsOut = nullptr,
-		int *filteredNonChatOut = nullptr,
-		QStringList *speechModelsOut = nullptr,
-		const QString &endpointHost = QString()) {
-	if (capsOut) {
-		capsOut->clear();
-	}
-	if (filteredNonChatOut) {
-		*filteredNonChatOut = 0;
-	}
-	if (speechModelsOut) {
-		speechModelsOut->clear();
+		ModelListAccumulator &acc,
+		const QString &endpointHost = QString(),
+		QString *nextPageTokenOut = nullptr,
+		QString *errorOut = nullptr) {
+	if (nextPageTokenOut) {
+		nextPageTokenOut->clear();
 	}
 	QJsonParseError err{};
 	const auto doc = QJsonDocument::fromJson(payload, &err);
@@ -709,36 +728,36 @@ QStringList extractModelsFromJson(
 		if (errorOut) {
 			*errorOut = QStringLiteral("Invalid JSON response from models endpoint.");
 		}
-		return {};
+		return false;
 	}
 	const QJsonObject root = doc.object();
 	if (root.contains(QStringLiteral("error")) && !root.value(QStringLiteral("error")).isNull()) {
 		if (errorOut) {
 			*errorOut = sanitizeAgentErrorMessage(extractErrorTextFromJson(payload));
 		}
-		return {};
+		return false;
+	}
+	if (nextPageTokenOut) {
+		*nextPageTokenOut = root.value(QStringLiteral("nextPageToken")).toString().trimmed();
 	}
 
-	QStringList chatModels;
-	QStringList nonChatModels;
-	QSet<QString> seen;
 	const auto appendUnique = [&](const QString &id, const QJsonObject &obj) {
 		const QString clean = id.trimmed();
-		if (clean.isEmpty() || seen.contains(clean)) {
+		if (clean.isEmpty() || acc.seen.contains(clean)) {
 			return;
 		}
-		seen.insert(clean);
+		acc.seen.insert(clean);
 		const AgentModelCapabilities modelCaps = extractCapabilitiesForModelObject(clean, obj);
-		if (capsOut && !capsOut->contains(clean)) {
-			capsOut->insert(clean, modelCaps);
+		if (!acc.capabilities.contains(clean)) {
+			acc.capabilities.insert(clean, modelCaps);
 		}
-		if (speechModelsOut && classifySpeechModel(clean, endpointHost, modelCaps).catalogMember) {
-			speechModelsOut->push_back(clean);
+		if (classifySpeechModel(clean, endpointHost, modelCaps).catalogMember) {
+			acc.speechModels.push_back(clean);
 		}
 		if (isNonChatServerModelObject(clean, obj, modelCaps)) {
-			nonChatModels.push_back(clean);
+			acc.nonChatModels.push_back(clean);
 		} else {
-			chatModels.push_back(clean);
+			acc.chatModels.push_back(clean);
 		}
 	};
 
@@ -747,7 +766,7 @@ QStringList extractModelsFromJson(
 		const QJsonObject obj = val.toObject();
 		appendUnique(obj.value(QStringLiteral("id")).toString(), obj);
 	}
-	if (seen.isEmpty()) {
+	if (dataArr.isEmpty()) {
 		const QJsonArray modelsArr = root.value(QStringLiteral("models")).toArray();
 		for (const auto &val : modelsArr) {
 			if (val.isString()) {
@@ -765,14 +784,7 @@ QStringList extractModelsFromJson(
 			}
 		}
 	}
-
-	if (!chatModels.isEmpty()) {
-		if (filteredNonChatOut) {
-			*filteredNonChatOut = nonChatModels.size();
-		}
-		return chatModels;
-	}
-	return nonChatModels;
+	return true;
 }
 
 QString formatMeetingContextPrompt(const AgentMeetingContext &ctx) {
@@ -1550,17 +1562,21 @@ QByteArray buildGeminiPayload(const AgentChatRequest &req, const QString &combin
 		body.insert(QStringLiteral("systemInstruction"), sysInst);
 	}
 
+	QString normModel = req.profile.model.trimmed().toLower();
+	const int slash = normModel.lastIndexOf(QLatin1Char('/'));
+	if (slash >= 0 && slash + 1 < normModel.size()) {
+		normModel = normModel.mid(slash + 1);
+	}
+	const bool isGemini4 = normModel.startsWith(QStringLiteral("gemini-4"));
+
 	QJsonObject genConfig;
-	genConfig.insert(QStringLiteral("temperature"), qBound(0.0, req.profile.temperature, 2.0));
+	if (!isGemini4) {
+		genConfig.insert(QStringLiteral("temperature"), qBound(0.0, req.profile.temperature, 2.0));
+	}
 	if (req.profile.reasoningEffort != AgentReasoningEffort::Default) {
-		QString normModel = req.profile.model.trimmed().toLower();
-		const int slash = normModel.lastIndexOf(QLatin1Char('/'));
-		if (slash >= 0 && slash + 1 < normModel.size()) {
-			normModel = normModel.mid(slash + 1);
-		}
 		const bool useThinkingLevel =
 			normModel.startsWith(QStringLiteral("gemini-3")) ||
-			normModel.startsWith(QStringLiteral("gemini-4"));
+			isGemini4;
 		QJsonObject thinkingCfg;
 		thinkingCfg.insert(QStringLiteral("includeThoughts"), true);
 		if (useThinkingLevel) {
@@ -1573,8 +1589,12 @@ QByteArray buildGeminiPayload(const AgentChatRequest &req, const QString &combin
 				level = QStringLiteral("MEDIUM");
 				break;
 			case AgentReasoningEffort::High:
-			case AgentReasoningEffort::Extra:
 				level = QStringLiteral("HIGH");
+				break;
+			case AgentReasoningEffort::Extra:
+				level = isGeminiXHighThinkingModelId(normModel)
+					? QStringLiteral("XHIGH")
+					: QStringLiteral("HIGH");
 				break;
 			case AgentReasoningEffort::Default:
 				break;
@@ -1602,7 +1622,9 @@ QByteArray buildGeminiPayload(const AgentChatRequest &req, const QString &combin
 		}
 		genConfig.insert(QStringLiteral("thinkingConfig"), thinkingCfg);
 	}
-	body.insert(QStringLiteral("generationConfig"), genConfig);
+	if (!genConfig.isEmpty()) {
+		body.insert(QStringLiteral("generationConfig"), genConfig);
+	}
 
 	QHash<QString, AgentToolCall> callById;
 	for (const auto &msg : req.messages) {
@@ -1669,6 +1691,13 @@ QByteArray buildGeminiPayload(const AgentChatRequest &req, const QString &combin
 				sigPart.insert(QStringLiteral("thoughtSignature"), geminiSig);
 				parts.append(sigPart);
 			}
+			const bool anyToolCallHasSig = std::any_of(
+				msg.toolCalls.cbegin(),
+				msg.toolCalls.cend(),
+				[](const AgentToolCall &tc) {
+					return !tc.name.isEmpty() && !tc.thoughtSignature.isEmpty();
+				});
+			bool attachedFallbackSig = false;
 			for (const auto &tc : msg.toolCalls) {
 				if (tc.name.isEmpty()) {
 					continue;
@@ -1683,6 +1712,9 @@ QByteArray buildGeminiPayload(const AgentChatRequest &req, const QString &combin
 				partObj.insert(QStringLiteral("functionCall"), fcObj);
 				if (!tc.thoughtSignature.isEmpty()) {
 					partObj.insert(QStringLiteral("thoughtSignature"), tc.thoughtSignature);
+				} else if (!anyToolCallHasSig && !attachedFallbackSig && !geminiSig.isEmpty()) {
+					partObj.insert(QStringLiteral("thoughtSignature"), geminiSig);
+					attachedFallbackSig = true;
 				}
 				parts.append(partObj);
 			}
@@ -2953,28 +2985,31 @@ private:
 
 class NetworkModelListHandle final : public AgentModelListHandle {
 public:
+	using PageRequestFactory = std::function<QNetworkReply *(const QString &pageToken)>;
+	static constexpr int kMaxModelListPages = 10;
+
 	NetworkModelListHandle(
 		QNetworkReply *reply,
 		int connectTimeoutMs,
 		const QString &endpointHost = QString(),
 		QObject *parent = nullptr,
-		AgentKeyEndpointMismatch keyMismatch = AgentKeyEndpointMismatch::None)
+		AgentKeyEndpointMismatch keyMismatch = AgentKeyEndpointMismatch::None,
+		PageRequestFactory nextPageFactory = {})
 		: AgentModelListHandle(parent)
-		, _reply(reply)
 		, _endpointHost(endpointHost)
-		, _keyMismatch(keyMismatch) {
+		, _keyMismatch(keyMismatch)
+		, _nextPageFactory(std::move(nextPageFactory)) {
 		_timeoutTimer.setSingleShot(true);
 		_timeoutTimer.setInterval(qBound(2000, connectTimeoutMs, 60000));
 		connect(&_timeoutTimer, &QTimer::timeout, this, &NetworkModelListHandle::onTimeout);
 
-		if (_reply) {
-			connect(_reply, &QNetworkReply::readyRead, this, &NetworkModelListHandle::onReadyRead);
-			connect(_reply, &QNetworkReply::finished, this, &NetworkModelListHandle::onReplyFinished);
-			_timeoutTimer.start();
+		if (reply) {
+			attachReply(reply);
 		}
 	}
 
 	~NetworkModelListHandle() override {
+		_nextPageFactory = nullptr;
 		cancel();
 	}
 
@@ -2999,12 +3034,26 @@ public:
 	}
 
 private:
+	void attachReply(QNetworkReply *reply) {
+		_reply = reply;
+		_body.clear();
+		if (_reply) {
+			_reply->setParent(this);
+			connect(_reply, &QNetworkReply::readyRead, this, &NetworkModelListHandle::onReadyRead);
+			connect(_reply, &QNetworkReply::finished, this, &NetworkModelListHandle::onReplyFinished);
+			_timeoutTimer.start();
+		}
+	}
+
 	void abortAndFail(const QString &safeError) {
 		if (_finished) {
 			return;
 		}
 		_finished = true;
 		_timeoutTimer.stop();
+		_nextPageFactory = nullptr;
+		_acc.clear();
+		_seenPageTokens.clear();
 		if (_reply) {
 			_reply->disconnect(this);
 			if (_reply->isRunning()) {
@@ -3048,44 +3097,76 @@ private:
 
 		const int statusCode = _reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (statusCode >= 300 && statusCode < 400) {
+			_acc.clear();
 			finishOnce(false, {}, QStringLiteral("HTTP redirects are blocked for security (HTTP %1).").arg(statusCode));
 			return;
 		}
 		if (_reply->error() != QNetworkReply::NoError || statusCode >= 400 || statusCode == 0) {
+			_acc.clear();
 			finishOnce(false, {}, formatReplyErrorMessage(_body, _reply, statusCode, _keyMismatch));
 			return;
 		}
 
 		QString parseErr;
-		_capabilities.clear();
-		_speechModels.clear();
-		_filteredNonChatCount = 0;
-		const QStringList models = extractModelsFromJson(
-			_body, &parseErr, &_capabilities, &_filteredNonChatCount, &_speechModels, _endpointHost);
-		if (!parseErr.isEmpty()) {
+		QString nextPageToken;
+		if (!appendModelsPageFromJson(_body, _acc, _endpointHost, &nextPageToken, &parseErr)) {
+			_acc.clear();
 			_capabilities.clear();
 			_speechModels.clear();
 			_filteredNonChatCount = 0;
 			finishOnce(false, {}, parseErr);
 			return;
 		}
-		finishOnce(true, models, {});
+
+		if (!nextPageToken.isEmpty() &&
+			_nextPageFactory &&
+			_pageCount < kMaxModelListPages &&
+			!_seenPageTokens.contains(nextPageToken)) {
+			_seenPageTokens.insert(nextPageToken);
+			++_pageCount;
+			_reply->disconnect(this);
+			_reply->deleteLater();
+			_reply.clear();
+			if (QNetworkReply *nextReply = _nextPageFactory(nextPageToken)) {
+				attachReply(nextReply);
+				return;
+			}
+		}
+
+		_capabilities = std::move(_acc.capabilities);
+		_speechModels = std::move(_acc.speechModels);
+		QStringList models;
+		if (!_acc.chatModels.isEmpty()) {
+			_filteredNonChatCount = _acc.nonChatModels.size();
+			models = std::move(_acc.chatModels);
+		} else {
+			_filteredNonChatCount = 0;
+			models = std::move(_acc.nonChatModels);
+		}
+		finishOnce(true, std::move(models), {});
 	}
 
-	void finishOnce(bool success, const QStringList &models, const QString &safeError) {
+	void finishOnce(bool success, QStringList models, const QString &safeError) {
 		if (_finished) {
 			return;
 		}
 		_finished = true;
 		_timeoutTimer.stop();
+		_nextPageFactory = nullptr;
+		_acc.clear();
+		_seenPageTokens.clear();
 		emit finished(success, models, safeError);
 	}
 
 	QPointer<QNetworkReply> _reply;
 	QString _endpointHost;
 	AgentKeyEndpointMismatch _keyMismatch = AgentKeyEndpointMismatch::None;
+	PageRequestFactory _nextPageFactory;
 	QTimer _timeoutTimer;
 	QByteArray _body;
+	ModelListAccumulator _acc;
+	QSet<QString> _seenPageTokens;
+	int _pageCount = 1;
 	QHash<QString, AgentModelCapabilities> _capabilities;
 	QStringList _speechModels;
 	int _filteredNonChatCount = 0;
@@ -3379,8 +3460,32 @@ AgentModelListHandle *OpenAiCompatibleTransport::listModels(
 	netReq.setRawHeader("Accept", "application/json");
 	const bool loopback = isAgentLoopbackHost(endpoint.host());
 	const AgentKeyEndpointMismatch keyMismatch = evaluateKeyEndpointCompatibility(apiKey, endpoint.host());
-	QNetworkReply *reply = networkManagerFor(loopback).get(netReq);
-	return new NetworkModelListHandle(reply, profile.connectTimeoutMs, endpoint.host(), parent, keyMismatch);
+	auto &nam = networkManagerFor(loopback);
+	QPointer<QNetworkAccessManager> namPtr(&nam);
+	NetworkModelListHandle::PageRequestFactory nextPageFactory;
+	if (profile.protocol == AgentProtocolDialect::GoogleGeminiSse) {
+		nextPageFactory = [namPtr, endpoint, netReq](const QString &pageToken) -> QNetworkReply * {
+			if (!namPtr || pageToken.isEmpty()) {
+				return nullptr;
+			}
+			QUrl pageUrl = endpoint;
+			QUrlQuery query(pageUrl);
+			query.removeAllQueryItems(QStringLiteral("pageToken"));
+			query.addQueryItem(QStringLiteral("pageToken"), pageToken);
+			pageUrl.setQuery(query);
+			QNetworkRequest pageReq(netReq);
+			pageReq.setUrl(pageUrl);
+			return namPtr->get(pageReq);
+		};
+	}
+	QNetworkReply *reply = nam.get(netReq);
+	return new NetworkModelListHandle(
+		reply,
+		profile.connectTimeoutMs,
+		endpoint.host(),
+		parent,
+		keyMismatch,
+		std::move(nextPageFactory));
 }
 
 } // namespace OpenMeeting

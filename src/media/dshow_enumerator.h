@@ -9,16 +9,16 @@ namespace livekit {
 
 class DShowEnumerator {
 public:
-    // 枚举系统中所有 DirectShow 视频输入设备 (摄像头、USB采集卡、OBS虚拟摄像头等)
+    // Enumerate all DirectShow video input devices on the system (cameras, USB capture cards, OBS Virtual Camera, etc.)
     static std::vector<DShowDeviceInfo> EnumerateVideoDevices();
 
-    // 枚举指定视频设备支持的所有分辨率、帧率与格式能力
+    // Enumerate all resolutions, frame rates, and pixel formats supported by the specified video device
     static std::vector<DShowCapability> GetDeviceCapabilities(const std::string& device_path);
 
-    // 获取系统默认/第一个可用的视频捕获设备
+    // Get the system default / first available video capture device
     static DShowDeviceInfo GetDefaultVideoDevice();
 
-    // 格式化输出设备信息与能力表
+    // Format device info and capability table for display
     static std::string DumpDeviceInfo(const DShowDeviceInfo& info);
 };
 

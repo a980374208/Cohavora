@@ -9,19 +9,19 @@ namespace livekit {
 
 class WasapiEnumerator {
 public:
-    // 枚举所有当前启用的麦克风/音频输入设备
+    // Enumerate all currently enabled microphone / audio input devices
     static std::vector<WasapiDeviceInfo> EnumerateInputDevices();
 
-    // 枚举所有当前启用的扬声器/耳机输出设备 (用于桌面音频回环录制)
+    // Enumerate all currently enabled speaker / headphone output devices (for desktop audio loopback capture)
     static std::vector<WasapiDeviceInfo> EnumerateOutputDevices();
 
-    // 获取系统当前默认的音频输入设备
+    // Get the current system default audio input device
     static WasapiDeviceInfo GetDefaultInputDevice();
 
-    // 获取系统当前默认的音频输出设备
+    // Get the current system default audio output device
     static WasapiDeviceInfo GetDefaultOutputDevice();
 
-    // 根据设备 ID 查找设备信息
+    // Look up device info by device ID
     static bool GetDeviceInfo(const std::string& device_id, WasapiCaptureType type, WasapiDeviceInfo& out_info);
 };
 

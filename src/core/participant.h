@@ -366,14 +366,14 @@ public:
     asio::awaitable<std::shared_ptr<TrackPublication>> UnpublishTrackAsync(
         std::string track_sid);
 
-    // 模拟本地静音控制逻辑
+    // Simulate local mute control logic
     void SetMuted(const std::string& track_sid, bool muted);
 
-    // 发布自定义 Raw Data
+    // Publish custom raw data
     void PublishData(const std::vector<uint8_t>& payload, bool reliable = true,
                      const std::vector<std::string>& destination_identities = {}, const std::string& topic = "");
 
-    // 流式文本 / 字节发送便捷接口 (对齐 client-sdk-cpp)
+    // Convenience APIs for streaming text / bytes (aligned with client-sdk-cpp)
     std::shared_ptr<TextStreamWriter> StreamText(
         const std::string& topic = "",
         const std::map<std::string, std::string>& attributes = {},
@@ -402,7 +402,7 @@ public:
         const std::string& mime_type = "application/octet-stream",
         const std::vector<std::string>& destination_identities = {});
 
-    // 发布 2026 标准独立 DataTrack
+    // Publish 2026-spec dedicated DataTrack
     asio::awaitable<DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>
     PublishDataTrackAsync(DataTrackPublishOptions options);
     asio::awaitable<DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>
@@ -421,24 +421,24 @@ public:
         const DataTrackSchemaId& id,
         const std::string& participant_identity);
 
-    // 发送结构化 Chat 消息 (对齐 client-sdk-cpp / Rust SDK)
+    // Send structured chat message (aligned with client-sdk-cpp / Rust SDK)
     ChatMessage SendChatMessage(const std::string& text, const std::vector<std::string>& destination_identities = {});
 
-    // 编辑已有 Chat 消息 (对齐 client-sdk-cpp / Rust SDK)
+    // Edit an existing chat message (aligned with client-sdk-cpp / Rust SDK)
     ChatMessage EditChatMessage(const std::string& edit_text, const std::string& original_message_id);
 
-    // === 新增：设置与动态更新 Participant Attributes / Metadata / Name ===
+    // === Added: Set and dynamically update Participant Attributes / Metadata / Name ===
     void SetAttributes(const std::map<std::string, std::string>& attributes);
     void SetAttribute(const std::string& key, const std::string& value);
     void SetMetadata(const std::string& metadata);
     void SetName(const std::string& name);
 
-    // === 订阅权限下发 (setTrackSubscriptionPermissions) ===
+    // === Track subscription permissions (setTrackSubscriptionPermissions) ===
     void setTrackSubscriptionPermissions(
         bool allow_all_participants,
         const std::vector<ParticipantTrackPermission>& participant_permissions = {});
 
-    // === 新增：LiveKit RPC 远程过程调用 ===
+    // === Added: LiveKit RPC (Remote Procedure Call) ===
     void registerRpcMethod(const std::string& method_name, RpcHandler handler);
     void unregisterRpcMethod(const std::string& method_name);
     RpcHandler getRpcHandler(const std::string& method_name);

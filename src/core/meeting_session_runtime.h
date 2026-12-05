@@ -18,9 +18,11 @@
 #include "participant_event.h"
 #include "remote_control/remote_control.h"
 #include "publication_catalog.h"
+#include "remote_media_plan_builder.h"
 #include "video_demand_policy.h"
 #include "video_demand_types.h"
 #include "core/whiteboard/whiteboard_session_controller.h"
+#include "src/core/chat_attachment_core.h"
 #include "src/telemetry/session_telemetry.h"
 
 namespace livekit {
@@ -29,84 +31,11 @@ class ScreenShareSession;
 
 namespace OpenMeeting {
 
-struct InboundTransferKey {
-    uint64_t coordinatorSession = 0;
-    uint64_t nativeRoomGeneration = 0;
-    uint64_t participantIncarnation = 0;
-    uint64_t encryptionRevision = 0;
-    QString wireTransferId;
-
-    InboundTransferKey() = default;
-    InboundTransferKey(uint64_t coordinator_session,
-                       uint64_t native_room_generation,
-                       uint64_t participant_incarnation,
-                       QString wire_transfer_id,
-                       uint64_t encryption_revision = 0)
-        : coordinatorSession(coordinator_session),
-          nativeRoomGeneration(native_room_generation),
-          participantIncarnation(participant_incarnation),
-          encryptionRevision(encryption_revision),
-          wireTransferId(std::move(wire_transfer_id)) {}
-
-    // Preserves the narrow runtime injection API. Production callers always
-    // provide the full participant-instance key.
-    InboundTransferKey(QString wire_transfer_id)
-        : wireTransferId(std::move(wire_transfer_id)) {}
-
-    bool operator<(const InboundTransferKey &other) const {
-        return std::tie(coordinatorSession,
-                        nativeRoomGeneration,
-                        participantIncarnation,
-                        encryptionRevision,
-                        wireTransferId) <
-            std::tie(other.coordinatorSession,
-                     other.nativeRoomGeneration,
-                     other.participantIncarnation,
-                     other.encryptionRevision,
-                     other.wireTransferId);
-    }
-
-    QString uiTransferId() const {
-        return QString::number(coordinatorSession) + QLatin1Char(':') +
-            QString::number(nativeRoomGeneration) + QLatin1Char(':') +
-            QString::number(participantIncarnation) + QLatin1Char(':') +
-            QString::number(encryptionRevision) + QLatin1Char(':') +
-            QString::number(wireTransferId.size()) + QLatin1Char(':') + wireTransferId;
-    }
-};
+using InboundTransferKey = cohavora::chat::InboundTransferKey;
 
 // `MeetingCoordinator` keeps presentation state on the Qt thread. This class
 // owns only per-room callback state and is strictly affine to its ASIO strand.
-// Do not access transfersOnStrand() from Qt or WebRTC callback threads.
-struct InboundMediaTransfer {
-    // Presentation identity survives a local Room generation replacement.
-    QString uiTransferId;
-    QString mediaType;
-    QString fileName;
-    int totalChunks = 0;
-    qint64 totalSize = 0;
-    int64_t seq = 0;
-    qint64 lastActiveTimestamp = 0;
-    qint64 lastRecoveryTimestamp = 0;
-    bool supportsResume = false;
-    bool completionQueued = false;
-    QString senderIdentity;
-    QString senderName;
-    bool isPrivate = false;
-    QString recipientIdentity;
-    livekit::ParticipantKey senderKey;
-    livekit::ParticipantTicket senderTicket;
-    QString wireTransferId;
-    std::map<int, QString> receivedChunks;
-};
-
-struct InboundMediaTerminal {
-    livekit::ParticipantKey senderKey;
-    uint64_t encryptionRevision = 0;
-    QString wireTransferId;
-    qint64 expiresAt = 0;
-};
-
+// Do not access inboundAssemblerOnStrand() from Qt or WebRTC callback threads.
 class MeetingSessionRuntime final {
 public:
     using Strand = asio::strand<asio::io_context::executor_type>;
@@ -132,6 +61,7 @@ public:
               std::move(anonymousSessionId)))
         , _whiteboardController(std::make_shared<livekit::whiteboard::SessionController>(
               _strand, _executorLifetime)) {
+        _inboundAssembler.SetDeferCompletionCommit(true);
     }
 
     Strand &strand() { return _strand; }
@@ -233,14 +163,14 @@ public:
         _telemetry->StopOnStrand(std::move(onStopped));
     }
 
-    std::map<InboundTransferKey, InboundMediaTransfer> &transfersOnStrand() {
+    cohavora::chat::InboundAttachmentAssembler &inboundAssemblerOnStrand() {
         assertOnStrand();
-        return _inboundMediaTransfers;
+        return _inboundAssembler;
     }
 
-    std::map<QString, InboundMediaTerminal> &completedTransferIdsOnStrand() {
+    std::map<cohavora::chat::InboundTransferKey, livekit::ParticipantTicket> &inboundTransferTicketsOnStrand() {
         assertOnStrand();
-        return _completedTransferIds;
+        return _inboundTransferTickets;
     }
 
     std::shared_ptr<livekit::ScreenShareSession> &screenShareOnStrand() {
@@ -403,42 +333,8 @@ public:
             livekit::VideoDemandPolicy::Clock::now()) {
         assertOnStrand();
         const auto& demand = _videoDemandPolicy.Reconcile(now);
-        const auto& catalog = _publicationCatalog.snapshot();
-        livekit::RemoteMediaPlan result;
-        result.coordinator_session = _generation;
-        result.native_room_generation = catalog.native_room_generation;
-        result.catalog_revision = catalog.catalog_revision;
-        result.policy_revision = demand.policy_revision;
-        if (recovery) {
-            result.recovery_epoch = recovery->recovery_epoch;
-            result.recovery_token = recovery->recovery_token;
-        }
-        for (const auto& participant : catalog.participants) {
-            result.known_publications.reserve(
-                result.known_publications.size() + participant.publications.size());
-            for (const auto& publication : participant.publications) {
-                result.known_publications.push_back(publication.key);
-            }
-        }
-        result.audio = demand.selected_audio;
-        result.video.reserve(demand.selected_video.size());
-        for (const auto& key : demand.selected_video) {
-            const auto* seat = demand.FindMediaSeat(key);
-            if (!seat) continue;
-            livekit::RemoteTrackDemand track;
-            track.key = key;
-            track.policy_revision = demand.policy_revision;
-            track.subscribed = true;
-            track.enabled = true;
-            track.width = seat->subscription_width;
-            track.height = seat->subscription_height;
-            track.quality = seat->quality;
-            track.selected_layer_quality = seat->selected_layer_quality;
-            track.max_fps = livekit::VideoSubscriptionMaxFps(track.width, track.height);
-            track.priority = seat->priority;
-            result.video.push_back(std::move(track));
-        }
-        return result;
+        return livekit::BuildRemoteMediaPlan(
+            _generation, _publicationCatalog.snapshot(), demand, recovery);
     }
 
     using RemoteMediaRecoveryCompletion =
@@ -688,8 +584,8 @@ private:
     std::optional<PendingRemoteMediaRecovery> _pendingRemoteMediaRecovery;
     std::shared_ptr<livekit::telemetry::SessionTelemetry> _telemetry;
     bool _acceptingData = true;
-    std::map<InboundTransferKey, InboundMediaTransfer> _inboundMediaTransfers;
-    std::map<QString, InboundMediaTerminal> _completedTransferIds;
+    cohavora::chat::InboundAttachmentAssembler _inboundAssembler;
+    std::map<cohavora::chat::InboundTransferKey, livekit::ParticipantTicket> _inboundTransferTickets;
     std::shared_ptr<livekit::ScreenShareSession> _screenShare;
     std::shared_ptr<livekit::remote_control::Runtime> _remoteControl;
     const std::shared_ptr<livekit::whiteboard::SessionController> _whiteboardController;

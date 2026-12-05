@@ -710,6 +710,8 @@ void ContactCatalogController::applyOrgTreeUpdatedEvent(qint64 version) {
 }
 
 void ContactCatalogController::handleSyncResetRequired() {
+    _syncSeq = 0;
+    persistSnapshot();
     refreshAll();
 }
 

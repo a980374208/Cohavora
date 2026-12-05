@@ -50,6 +50,11 @@ public:
         toolbar->addWidget(persistent_);
         retained_=new QLabel(this);retained_->setObjectName(QStringLiteral("telemetryRetainedHistory"));toolbar->addWidget(retained_,1);
         auto *legacy=new QPushButton(QStringLiteral("完整指标、导出与历史…"),this);toolbar->addWidget(legacy);
+        auto *closeButton=new QPushButton(tr("Close"),this);
+        closeButton->setObjectName(QStringLiteral("telemetryLiveClose"));
+        closeButton->setAutoDefault(false);
+        connect(closeButton,&QPushButton::clicked,this,&QDialog::close);
+        toolbar->addWidget(closeButton);
         layout->addLayout(toolbar);
         tabs_=new QTabWidget(this);tabs_->setObjectName(QStringLiteral("telemetryLiveTabs"));layout->addWidget(tabs_,1);
         const QStringList names={QStringLiteral("网络"),QStringLiteral("声音"),QStringLiteral("资源"),QStringLiteral("视频诊断"),QStringLiteral("会话时间线")};

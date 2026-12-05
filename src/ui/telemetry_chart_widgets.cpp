@@ -319,7 +319,7 @@ void TelemetryStallWidget::RebuildData() {
         std::sort(row.intervals.begin(), row.intervals.end(), [](const IntervalEntry &a, const IntervalEntry &b) {
             return a.beginUs<b.beginUs;
         });
-        // 仅在单个绑定内部合并自身区间计算窗口内时长；跨绑定绝不相加。
+        // Merge intervals only within a single binding to compute in-window duration; never sum across bindings.
         std::uint64_t merged=0, curBegin=0, curEnd=0;
         bool hasCur=false;
         for(const auto &iv : row.intervals) {
@@ -380,7 +380,7 @@ void TelemetryStallWidget::RebuildData() {
 void TelemetryStallWidget::RebuildGeometry() {
     hits_.clear();
     toggleRect_=QRectF();
-    const int labelCol=176;
+    const int labelCol=188;
     const double plotLeft=double(labelCol);
     const double plotWidth=std::max(40.0, double(width()-labelCol-18));
     heatRect_=QRectF(plotLeft, 36.0, plotWidth, 24.0);
@@ -421,7 +421,7 @@ void TelemetryStallWidget::RebuildGeometry() {
             const double x0=x(iv.beginUs);
             const double x1=x(iv.endUs);
             const QRectF bar(x0, y+5.0, std::max(3.0, x1-x0), 16.0);
-            // 为极窄停顿条放宽命中区，支持悬停轻松读取 Tooltip。
+            // Expand hit area for very narrow stall bars so hover tooltips are easy to read.
             const QRectF hit=bar.adjusted(-7.0, -5.0, 7.0, 5.0);
             const auto durUs=iv.endUs>=iv.beginUs ? iv.endUs-iv.beginUs : 0;
             const auto text=QStringLiteral("%1\n%2 秒 → %3（时长 %4）\n房间代际 %5 · 绑定 %6 · 阈值 %7 ms")
@@ -490,16 +490,12 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
             p.fontMetrics().elidedText(summary, Qt::ElideRight, int(summaryW)));
     }
 
-    // 顶部「全局同步停顿热力带」
+    // Top global concurrent stall heatmap strip
     p.setPen(palette().text().color());
     p.drawText(QRectF(12, heatRect_.top(), 82, heatRect_.height()), Qt::AlignLeft|Qt::AlignVCenter, QStringLiteral("全局并发"));
     p.setPen(mutedText);
-    QFont smallFont=font();
-    smallFont.setPointSizeF(std::max(8.0, smallFont.pointSizeF()-1.5));
-    p.setFont(smallFont);
     p.drawText(QRectF(72, heatRect_.top(), heatRect_.left()-80, heatRect_.height()), Qt::AlignRight|Qt::AlignVCenter,
         peakConcurrent_>0 ? QStringLiteral("峰值 %1 路").arg(peakConcurrent_) : QStringLiteral("0 路"));
-    p.setFont(font());
 
     QColor trackBg=borderColor;
     trackBg.setAlpha(32);
@@ -530,13 +526,13 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
         }
     }
 
-    // 热力带与逐绑定列表之间的分隔线
+    // Divider between the heatmap strip and per-binding rows
     QColor divider=borderColor;
     divider.setAlpha(120);
     p.setPen(QPen(divider, 1.0));
     p.drawLine(QPointF(12.0, 67.0), QPointF(width()-18.0, 67.0));
 
-    // Top-K 排序逐绑定行
+    // Top-K sorted per-binding rows
     const auto rawBegin=std::max<std::int64_t>(0, micros(begin_));
     const auto rawEnd=std::max<std::int64_t>(rawBegin+1, micros(end_));
     const double span=double(rawEnd-rawBegin);
@@ -568,13 +564,11 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
         const double idWidth=std::max(24.0, 96.0-labelX);
         p.drawText(QRectF(labelX, y, idWidth, double(kRowStep)), Qt::AlignLeft|Qt::AlignVCenter,
             p.fontMetrics().elidedText(row.shortLabel, Qt::ElideRight, int(idWidth)));
-        p.setFont(smallFont);
         p.setPen(row.hasOpen ? dangerColor : mutedText);
         const QString statText=QStringLiteral("%1次·%2").arg(row.intervalCount).arg(FormatDurationCompact(row.totalDurationUs));
         const double statWidth=std::max(24.0, heatRect_.left()-106.0);
         p.drawText(QRectF(98.0, y, statWidth, double(kRowStep)), Qt::AlignRight|Qt::AlignVCenter,
             p.fontMetrics().elidedText(statText, Qt::ElideRight, int(statWidth)));
-        p.setFont(font());
 
         for(const auto &iv : row.intervals) {
             const double x0=x(iv.beginUs);
@@ -594,14 +588,14 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
         }
     }
 
-    // 悬停高亮外框
+    // Hover highlight outline
     if(hoveredHit_>=0 && size_t(hoveredHit_)<hits_.size()) {
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(palette().text().color(), 1.5));
         p.drawRoundedRect(hits_[size_t(hoveredHit_)].visualRect.adjusted(-1.0, -1.0, 1.0, 1.0), 2.5, 2.5);
     }
 
-    // Top-K 折叠 / 展开交互栏
+    // Top-K collapse / expand interactive bar
     if(!toggleRect_.isEmpty()) {
         QColor btnBg=borderColor;
         btnBg.setAlpha(toggleHovered_ ? 55 : 28);
@@ -712,9 +706,7 @@ void TelemetryTimelineWidget::RebuildLayout() {
     const double span=std::max(1.0, double(frame_.end-frame_.begin));
     const auto x=[&](std::uint64_t time){return left+(right-left)*std::clamp(double(time-frame_.begin)/span, 0.0, 1.0);};
 
-    QFont badgeFont=font();
-    badgeFont.setPointSizeF(std::max(8.5, badgeFont.pointSizeF()-1.0));
-    const QFontMetrics badgeFm(badgeFont);
+    const QFontMetrics badgeFm=fontMetrics();
 
     struct LaneRow {
         double endPx = -1e9;
@@ -762,7 +754,7 @@ void TelemetryTimelineWidget::RebuildLayout() {
             rowH=15;
         } else {
             vx1=std::max(vx0+6.0, sx1);
-            reserveEnd=vx1+((!item.hasBegin || !item.hasEnd) ? 12.0 : 0.0); // 为 → / ? 留出横向排布间距，不拉宽条形本身
+            reserveEnd=vx1+((!item.hasBegin || !item.hasEnd) ? 12.0 : 0.0); // Reserve horizontal spacing for -> / ? markers without widening the bar itself
             itemH=9;
             rowH=15;
         }
@@ -901,9 +893,6 @@ void TelemetryTimelineWidget::paintEvent(QPaintEvent*) {
     const QColor warnColor=AppTheme::color(AppTheme::ColorRole::Warning);
     const QColor dangerColor=AppTheme::color(AppTheme::ColorRole::Danger);
 
-    QFont badgeFont=font();
-    badgeFont.setPointSizeF(std::max(8.5, badgeFont.pointSizeF()-1.0));
-
     for(size_t idx=0; idx<boxes_.size(); ++idx) {
         const auto &box=boxes_[idx];
         const auto &item=frame_.items[box.itemIndex];
@@ -920,7 +909,7 @@ void TelemetryTimelineWidget::paintEvent(QPaintEvent*) {
         }
 
         if(item.isCluster) {
-            // 底部细刻度线标记该批次实际的首尾时间跨度
+            // Thin bottom tick bar marking the actual start-to-end span of this cluster
             QColor spanColor=color;
             spanColor.setAlpha(210);
             p.fillRect(box.spanRect, spanColor);
@@ -934,9 +923,7 @@ void TelemetryTimelineWidget::paintEvent(QPaintEvent*) {
             p.drawRoundedRect(box.visualRect, 9.0, 9.0);
             p.setBrush(Qt::NoBrush);
             p.setPen(palette().text().color());
-            p.setFont(badgeFont);
             p.drawText(box.visualRect, Qt::AlignCenter, box.label);
-            p.setFont(font());
         } else if(item.hasBegin && item.hasEnd) {
             p.setPen(isActive ? QPen(palette().text().color(), 1.5) : Qt::NoPen);
             p.setBrush(color);

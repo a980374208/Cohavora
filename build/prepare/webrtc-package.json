@@ -1,72 +1,54 @@
 {
-  "archive": "cohavora-webrtc-win-x64-aaeeee8-cohavora-bssl-dual-v3.zip",
+  "archive": "cohavora-webrtc-win-x64-7f7e8b6-cohavora-bssl-dual-v5.zip",
   "archive_prefix": "cohavora-webrtc-win-x64",
   "boringssl_prefix": "cohavora_bssl",
-  "download_url": "https://github.com/a980374208/Cohavora/releases/download/webrtc-51ef663-cohavora-bssl-dual-v3/cohavora-webrtc-win-x64-aaeeee8-cohavora-bssl-dual-v3.zip",
+  "compile_definitions": [
+    "RTC_ENABLE_H265"
+  ],
   "configurations": {
     "Debug": {
-      "args_gn_sha256": "90543ecb6eada83ac2319d1fa803541acbf1d3ea1661456e63e4907cdd91ad7d",
+      "args_gn_sha256": "3731afe6457188826b2a99ae44f6a0deff5cd3033390247ea1fceaa336d5fd53",
+      "external_static_libraries": {
+        "vpl": {
+          "relative_path": "lib/Debug/vpld.lib",
+          "sha256": "f8fd166c3f5947e6605f6012846e0fdc34f080548a4af838c6ea9d6ded42b6dc"
+        }
+      },
       "is_debug": true,
       "iterator_debug_level": 2,
-      "library_sha256": "a6502024b585ad604c18cc1071c26a8ef6d75a565b97da824a700c67888ca2d5",
-      "library_size": 731208718,
-      "license_sha256": "7b039d5e54336caa5bbb4d228ded62db5f686d9d3258def87c2146eeaa3cf5ef",
-      "prefix_headers": {
-        "boringssl_prefix_symbols.h": "0f27a5b02fc8cad3df3761ba572488f93e9956b704968492c5254be5a8a4afb1",
-        "boringssl_prefix_symbols_asm.h": "e0d76a30f1c0e2b8af38dfa23833f6364927781bc878714cdbb98e40020bec47",
-        "boringssl_prefix_symbols_nasm.inc": "1ecd9977ddbd8ea7e12cb56daf12ab31ff8beed483298430299d79837eafbaa4"
-      },
+      "library_sha256": "f1c3fc961524ed4621f90ab1696ed0ba59579897a299a3372f4e80fe8b684355",
+      "library_size": 742112580,
+      "original_args_gn_sha256": "8f2ac2551a8ee9b586027b2d1ba3c6b86328a97727782e791aa5eafc27a2a99c",
       "runtime_library": "MTd_StaticDebug",
-      "symbol_level": 2,
-      "verification": {
-        "new-webrtc-symbols.txt": "659add2d72f1390c1b16a711d1b419a724a34128fbcfa4b68f3b088e907cc775",
-        "symbols-excluded.txt": "ebe1c7d495f87155243ee26f618f01119d5b955470179329960f5ae210db77c0",
-        "symbols-raw.txt": "9e8e02ad589c87d4bf86b796a7e36afe440a8b859bb5597123b9168f20adb8e0",
-        "symbols-union.txt": "0b0fe12fc7c43886f941d3e92ec15458dfd0e918293af355bc8b066bf4380be4",
-        "symbols.txt": "0b0fe12fc7c43886f941d3e92ec15458dfd0e918293af355bc8b066bf4380be4",
-        "verification.json": "f73ade455d26f4e6a6de41574d335ee1eaf29812d0e60367cd30523c4e54d549"
-      }
+      "symbol_level": 2
     },
     "Release": {
-      "args_gn_sha256": "b7832d4226d1a2e9e9f9de1ca70c6e27fd3536766fab086880e4d1a015b55b19",
+      "args_gn_sha256": "2c3013ce3463305342dea34a084288167c12faac546932318926c20ae380b319",
+      "external_static_libraries": {
+        "vpl": {
+          "relative_path": "lib/Release/vpl.lib",
+          "sha256": "52be5c04855e5ed4bb8244bd4c396a450a8f558f9fca7e9e8c5df7b7c8d58601"
+        }
+      },
       "is_debug": false,
       "iterator_debug_level": 0,
-      "library_sha256": "5f0cf912e593c9a279ee61a7e41400e38d633d0a8921216bed76cfd00d8b9022",
-      "library_size": 86501170,
-      "license_sha256": "7b039d5e54336caa5bbb4d228ded62db5f686d9d3258def87c2146eeaa3cf5ef",
-      "prefix_headers": {
-        "boringssl_prefix_symbols.h": "7d6a0f20da03696129d9593eb25bd48ff1ba8d143080c64d7c694ef9db3997a7",
-        "boringssl_prefix_symbols_asm.h": "8a883817b61469529ecdccb1eab7b10de2fd139b0635d64e0205d7a4de96c2f1",
-        "boringssl_prefix_symbols_nasm.inc": "96c065c5219efa5345748c39926c4152f85b51c64a593d6af1a006744e05ba1c"
-      },
+      "library_sha256": "86fb139c202b0e6940751a26973c14f2c730efe3e210faa50705d94cf6e68716",
+      "library_size": 87675208,
+      "original_args_gn_sha256": "fb6f2b673ade0cf63353a83bdd1ad7cb8ca1b9f9d657e7ece33c75b0c782a24b",
       "runtime_library": "MT_StaticRelease",
-      "symbol_level": 0,
-      "verification": {
-        "new-webrtc-symbols.txt": "f3d93f9fedd4d3731a195e79032d1e8ca6ed2dde068c641f04dd90391e37b2f3",
-        "symbols-excluded.txt": "a434ae2b2ae64b3f8d256e0692a7f968a40983d9006b3f0e5ca3c491f51025ba",
-        "symbols-raw.txt": "3e489805feb0f0b5cbbca2f5e886fa183392732f94eca5ef47f57444026fc588",
-        "symbols.txt": "c7433bc8bd635f8be4f96b9d6daf475d2a1a39b22300f5f6ebce9d7de94a032e",
-        "verification-union.json": "a95a82b4425db2cd847fc47a195b12b04f0f8fd39bae3b58b5a822723ca58568",
-        "verification.json": "0af01f06f301da5d51d51aa6cea936f18bfc0491ad0b2ec66f8fa2b99230f89c"
-      }
+      "symbol_level": 0
     }
   },
-  "file_count": 36741,
-  "manifest_sha256": "dfe99082d9ecfd793e42a3bc4e348664ab8241056343d378cb5df6a7317eac8d",
-  "package_id": "webrtc-51ef663-cohavora-bssl-dual-v3",
+  "download_url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-win-x64-7f7e8b6-cohavora-bssl-dual-v5.zip",
+  "file_count": 36472,
+  "manifest_sha256": "4d2465e0aaf6f8f9c1bec58f906f1e24c6013e3126900840767bcfddabe27128",
+  "package_id": "webrtc-7f7e8b6-cohavora-bssl-dual-v5",
   "required_files": [
     "include/api/peer_connection_interface.h",
     "include/api/video/i420_buffer.h",
     "include/third_party/libyuv/include/libyuv.h",
     "include/third_party/boringssl/src/include/openssl/ssl.h",
-    "lib/Release/webrtc.lib",
-    "include/boringssl-prefix/Release/boringssl_prefix_symbols.h",
-    "include/boringssl-prefix/Release/boringssl_prefix_symbols_asm.h",
-    "include/boringssl-prefix/Release/boringssl_prefix_symbols_nasm.inc",
-    "include/out-x64-release/gen/build/chromeos_buildflags.h",
-    "licenses/Release/LICENSE.md",
-    "metadata/build/Release/args.gn",
-    "metadata/evidence/Release/verification.json",
+    "lib/Debug/vpld.lib",
     "lib/Debug/webrtc.lib",
     "include/boringssl-prefix/Debug/boringssl_prefix_symbols.h",
     "include/boringssl-prefix/Debug/boringssl_prefix_symbols_asm.h",
@@ -74,20 +56,28 @@
     "include/out-x64-debug/gen/build/chromeos_buildflags.h",
     "licenses/Debug/LICENSE.md",
     "metadata/build/Debug/args.gn",
-    "metadata/evidence/Debug/verification.json"
+    "metadata/evidence/Debug/verification.json",
+    "lib/Release/vpl.lib",
+    "lib/Release/webrtc.lib",
+    "include/boringssl-prefix/Release/boringssl_prefix_symbols.h",
+    "include/boringssl-prefix/Release/boringssl_prefix_symbols_asm.h",
+    "include/boringssl-prefix/Release/boringssl_prefix_symbols_nasm.inc",
+    "include/out-x64-release/gen/build/chromeos_buildflags.h",
+    "licenses/Release/LICENSE.md",
+    "metadata/build/Release/args.gn",
+    "metadata/evidence/Release/verification.json"
   ],
-  "required_files_sha256": "22e7a0e92a0474f155e0ef6c32c4ec6252a629135874762bb43a7ab0800bd532",
+  "required_files_sha256": "74b24da354aa3ec2a95d20d5d40bc3b9177b7ce66c23bf372d79bff1de8eaf67",
   "schema_version": 1,
-  "sha256": "c0ec7f93dcde340894041ab880933b286e654851bfea684fcc9590500afa4ce0",
-  "size": 278680190,
+  "sha256": "11a771ed5a5c972263ab4f90e2e838c762d1bb3220566d802de2e832a03e11ac",
+  "size": 288012607,
   "source": {
     "boringssl": "b94d71f87ff943a617d77f3ff029f9a01a1ec6bc",
+    "branch": "m_144_hard_encoder",
     "build": "be1a8f6dcd7df7e46320192c5e2f364e50d79bbf",
-    "livekit_patch_source": "client-sdk-rust@71e3a03e53205b65c6ca04f21339a58fc1a40eae",
-    "livekit_tag": "webrtc-51ef663",
-    "upstream_backports": [
-      "765f70d55483e2a5bafd11cbf9d8deb5f1a99b19"
-    ],
-    "webrtc": "aaeeee8077eb0a4cad1c9494e9c6433c751ef663"
+    "deps_sha256": "8f7895f3614c31e317e3298f040d7217220fc711655f3fbb0f5379333da08e3f",
+    "third_party": "a3b630c291f1cf3b711687b1c4be322d3015512e",
+    "url": "https://github.com/a980374208/webrtc_hardEncoder",
+    "webrtc": "7f7e8b66d86db9c4cca0f3d2f2709597c2f3e34c"
   }
 }

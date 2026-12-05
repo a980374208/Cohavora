@@ -282,6 +282,31 @@ private:
 	bool _readyMarked = false;
 };
 
+class GeminiLiveAsrSession final : public BaseWsStreamingAsrSession {
+public:
+	explicit GeminiLiveAsrSession(const StreamingAsrConfig &config);
+
+	[[nodiscard]] int requiredSampleRate() const override { return 16000; }
+
+protected:
+	[[nodiscard]] ResolvedConnection buildConnection() const override;
+	void onConnectedOnStrand() override;
+	void onTextMessageOnStrand(const std::string &payload) override;
+	void onBinaryMessageOnStrand(const std::vector<uint8_t> &payload) override;
+	void sendAudioChunkOnStrand(const std::vector<uint8_t> &pcmBytes) override;
+	void sendFinishOnStrand() override;
+	void onBeforeFinishOnStrand() override;
+	int finishTimeoutMs() const override { return 2000; }
+
+private:
+	void handleJsonMessageOnStrand(const QByteArray &rawBytes);
+
+	quint64 _segmentSeq = 1;
+	bool _readyMarked = false;
+	bool _hasAudioSent = false;
+	QString _lastInterimText;
+};
+
 class StreamingAsrSessionHandle final : public IStreamingAsrSession {
 public:
 	explicit StreamingAsrSessionHandle(std::shared_ptr<BaseWsStreamingAsrSession> inner)

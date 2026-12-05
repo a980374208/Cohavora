@@ -7,7 +7,7 @@
 
 namespace OpenMeeting::detail {
 
-// Compact 8 kHz mono ITU-T G.711 u-law spoken speech clip (~1.08 s, "你好测试")
+// Compact 8 kHz mono ITU-T G.711 u-law spoken speech clip (~1.08 s, "nihao ceshi", spoken Chinese test phrase)
 // decoded & linearly upsampled to 16 kHz mono 16-bit PCM for STT connection probing.
 // Real spoken speech satisfies server-side neural VAD and ASR speech validators
 // that reject digital silence or synthetic tones with HTTP 400.

@@ -103,6 +103,36 @@ Source: "{#AppBuildDir}\renderers\cohavora-render-dx11.dll"; DestDir: "{app}\ren
 Source: "{#AppBuildDir}\renderers\cohavora-render-opengl.dll"; DestDir: "{app}\renderers"; Flags: ignoreversion
 Source: "{#RepoRoot}src\ui\icons\cohavora.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef IncludeHevc
+Source: "{#AppBuildDir}\media-codecs\avcodec-61.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\avutil-59.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\swresample-5.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\libx264-164.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\zlib.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\licenses\ffmpeg\COPYING.GPLv2"; DestDir: "{app}\media-codecs\licenses\ffmpeg"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\licenses\ffmpeg\MAINTAINERS"; DestDir: "{app}\media-codecs\licenses\ffmpeg"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\licenses\x264\AUTHORS"; DestDir: "{app}\media-codecs\licenses\x264"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\licenses\x264\COPYING"; DestDir: "{app}\media-codecs\licenses\x264"; Flags: ignoreversion
+Source: "{#AppBuildDir}\media-codecs\licenses\zlib\README"; DestDir: "{app}\media-codecs\licenses\zlib"; Flags: ignoreversion
+#else
+[InstallDelete]
+; Retire the previously packaged decoder when upgrading to the standard package.
+Type: files; Name: "{app}\media-codecs\avcodec-61.dll"
+Type: files; Name: "{app}\media-codecs\avutil-59.dll"
+Type: files; Name: "{app}\media-codecs\swresample-5.dll"
+Type: files; Name: "{app}\media-codecs\libx264-164.dll"
+Type: files; Name: "{app}\media-codecs\zlib.dll"
+Type: files; Name: "{app}\media-codecs\licenses\ffmpeg\COPYING.GPLv2"
+Type: files; Name: "{app}\media-codecs\licenses\ffmpeg\MAINTAINERS"
+Type: files; Name: "{app}\media-codecs\licenses\x264\AUTHORS"
+Type: files; Name: "{app}\media-codecs\licenses\x264\COPYING"
+Type: files; Name: "{app}\media-codecs\licenses\zlib\README"
+Type: dirifempty; Name: "{app}\media-codecs\licenses\ffmpeg"
+Type: dirifempty; Name: "{app}\media-codecs\licenses\x264"
+Type: dirifempty; Name: "{app}\media-codecs\licenses\zlib"
+Type: dirifempty; Name: "{app}\media-codecs\licenses"
+Type: dirifempty; Name: "{app}\media-codecs"
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\cohavora.ico"

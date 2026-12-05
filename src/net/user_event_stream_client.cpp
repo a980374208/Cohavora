@@ -1,6 +1,7 @@
 #include "src/net/user_event_stream_client.h"
 
 #include "src/core/session_shutdown_service.h"
+#include "src/core/user_event_retry_policy.h"
 #include "src/net/session_manager.h"
 #include "src/signal/websocket_client.h"
 #include "src/telemetry/log_redaction.h"
@@ -9,6 +10,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QMetaObject>
+#include <QtCore/QPointer>
 #include <QtCore/QUrl>
 #include <QtCore/QUrlQuery>
 
@@ -28,8 +30,6 @@ namespace {
 constexpr uint16_t kWsCloseCodeSessionKicked = 4001;
 constexpr auto kWsConnectTimeout = std::chrono::milliseconds(10000);
 constexpr auto kHeartbeatInterval = std::chrono::seconds(20);
-constexpr int kInitialBackoffMs = 500;
-constexpr int kMaxBackoffMs = 30000;
 
 qint64 readFrameInt64(const QJsonObject &obj, const QString &key) {
     const QJsonValue v = obj.value(key);
@@ -156,9 +156,8 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
                     ws->Abort();
                     ws.reset();
                 }
+                workGuard.reset();
             });
-            workGuard.reset();
-            ioCtx.stop();
             if (worker.joinable()) worker.join();
             threadStarted.store(false);
         }
@@ -185,7 +184,7 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
             self->sinceSeq = initialSeq;
             self->allowInsecureWs = allowInsecure;
             self->manualStatusWire = std::move(manualStatus);
-            self->backoffMs = kInitialBackoffMs;
+            self->retryAttempt = 0;
             self->spawnConnectAttempt(serial);
         });
     }
@@ -203,15 +202,15 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
                 self->ws.reset();
             }
             self->token.clear();
-            self->postState(EventStreamState::Disconnected);
+            self->postState(serial, EventStreamState::Disconnected);
         });
     }
 
-    void updateSinceSeq(qint64 seq) {
+    void updateSinceSeq(qint64 seq, bool forceReset = false) {
         if (!threadStarted.load()) return;
         auto self = shared_from_this();
-        asio::post(strand, [self, seq]() {
-            if (seq > self->sinceSeq) self->sinceSeq = seq;
+        asio::post(strand, [self, seq, forceReset]() {
+            if (forceReset || seq > self->sinceSeq) self->sinceSeq = seq;
         });
     }
 
@@ -226,8 +225,9 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
     void sendText(std::string payload) {
         if (!threadStarted.load()) return;
         auto self = shared_from_this();
-        asio::post(strand, [self, payload = std::move(payload)]() mutable {
-            if (!self->ws || !self->ws->IsConnected()) return;
+        const auto serial = connectionSerial.load();
+        asio::post(strand, [self, serial, payload = std::move(payload)]() mutable {
+            if (serial != self->connectionSerial.load() || !self->ws || !self->ws->IsConnected()) return;
             auto wsRef = self->ws;
             livekit::safe_co_spawn(self->strand, [wsRef, payload = std::move(payload)]() -> asio::awaitable<void> {
                 try {
@@ -237,9 +237,11 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
         });
     }
 
-    void postState(EventStreamState state) {
-        uiGate->Post([state](UserEventStreamClient *owner) {
-            owner->setState(state);
+    void postState(uint64_t serial, EventStreamState state) {
+        uiGate->Post([transport = weak_from_this(), serial, state](UserEventStreamClient *owner) {
+            if (const auto self = transport.lock(); self && serial == self->connectionSerial.load()) {
+                owner->setState(state);
+            }
         });
     }
 
@@ -247,11 +249,11 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
         if (stopping.load(std::memory_order_acquire) || serial != connectionSerial.load()) return;
         const QString wsUrlQ = buildUserEventsWebSocketUrl(QString::fromStdString(baseUrl), sinceSeq);
         if (wsUrlQ.isEmpty() || token.empty()) {
-            postState(EventStreamState::Disconnected);
+            postState(serial, EventStreamState::Disconnected);
             return;
         }
         const std::string wsUrl = wsUrlQ.toStdString();
-        postState(backoffMs > kInitialBackoffMs ? EventStreamState::Reconnecting : EventStreamState::Connecting);
+        postState(serial, retryAttempt > 0 ? EventStreamState::Reconnecting : EventStreamState::Connecting);
 
         auto self = shared_from_this();
         livekit::safe_co_spawn(strand, [self, serial, wsUrl]() -> asio::awaitable<void> {
@@ -261,37 +263,54 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
             auto client = std::make_shared<livekit::WebSocketClient>(self->ioCtx, self->sslCtx);
             self->ws = client;
 
+            std::weak_ptr<TransportImpl> weakSelf = self;
             const quint64 authGen = self->activeAuthGen;
-            client->SetOnTextMessage([self, serial, authGen](const std::string &msg) {
-                if (serial != self->connectionSerial.load()) return;
+            client->SetOnTextMessage([weakSelf, serial, authGen](const std::string &msg) {
+                auto locked = weakSelf.lock();
+                if (!locked || locked->stopping.load(std::memory_order_acquire) ||
+                    serial != locked->connectionSerial.load()) {
+                    return;
+                }
                 const QString text = QString::fromUtf8(msg.data(), static_cast<int>(msg.size()));
-                self->uiGate->Post([text, authGen](UserEventStreamClient *owner) {
+                locked->uiGate->Post([text, authGen](UserEventStreamClient *owner) {
                     owner->dispatchFrameOnUiThread(text, authGen);
                 });
             });
-            client->SetOnClose([self, serial, authGen](uint16_t code, const std::string &) {
-                asio::post(self->strand, [self, serial, authGen, code]() {
-                    if (serial != self->connectionSerial.load()) return;
-                    self->heartbeatTimer.cancel();
+            client->SetOnClose([weakSelf, serial, authGen](uint16_t code, const std::string &) {
+                auto outer = weakSelf.lock();
+                if (!outer || outer->stopping.load(std::memory_order_acquire)) return;
+                asio::post(outer->strand, [weakSelf, serial, authGen, code]() {
+                    auto locked = weakSelf.lock();
+                    if (!locked || locked->stopping.load(std::memory_order_acquire) ||
+                        serial != locked->connectionSerial.load()) {
+                        return;
+                    }
+                    locked->heartbeatTimer.cancel();
                     if (code == kWsCloseCodeSessionKicked) {
-                        self->uiGate->Post([authGen](UserEventStreamClient *owner) {
+                        locked->uiGate->Post([authGen](UserEventStreamClient *owner) {
                             if (owner->_session.authGeneration() == authGen) {
                                 emit owner->sessionKicked(QStringLiteral("duplicated_login"));
                             }
                         });
-                        self->postState(EventStreamState::Disconnected);
+                        locked->postState(serial, EventStreamState::Disconnected);
                         return;
                     }
-                    self->scheduleReconnect(serial);
+                    locked->scheduleReconnect(serial);
                 });
             });
-            client->SetOnError([self, serial](const std::error_code &ec) {
-                asio::post(self->strand, [self, serial, ec]() {
-                    if (serial != self->connectionSerial.load()) return;
-                    self->heartbeatTimer.cancel();
+            client->SetOnError([weakSelf, serial](const std::error_code &ec) {
+                auto outer = weakSelf.lock();
+                if (!outer || outer->stopping.load(std::memory_order_acquire)) return;
+                asio::post(outer->strand, [weakSelf, serial, ec]() {
+                    auto locked = weakSelf.lock();
+                    if (!locked || locked->stopping.load(std::memory_order_acquire) ||
+                        serial != locked->connectionSerial.load()) {
+                        return;
+                    }
+                    locked->heartbeatTimer.cancel();
                     spdlog::warn("[EventStream] ws error {}",
                                  livekit::secure_log::ErrorCodeSummary("ws_read", ec.value(), ec.category().name()));
-                    self->scheduleReconnect(serial);
+                    locked->scheduleReconnect(serial);
                 });
             });
 
@@ -324,15 +343,15 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
                             emit owner->sessionAuthRejected(QStringLiteral("token_invalid"));
                         }
                     });
-                    self->postState(EventStreamState::Disconnected);
+                    self->postState(serial, EventStreamState::Disconnected);
                     co_return;
                 }
                 self->scheduleReconnect(serial);
                 co_return;
             }
 
-            self->backoffMs = kInitialBackoffMs;
-            self->postState(EventStreamState::Connected);
+            self->retryAttempt = 0;
+            self->postState(serial, EventStreamState::Connected);
             client->StartRead();
             self->startHeartbeat(serial);
         });
@@ -362,11 +381,12 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
             ws->Abort();
             ws.reset();
         }
-        postState(EventStreamState::Reconnecting);
+        postState(serial, EventStreamState::Reconnecting);
         static thread_local std::mt19937 rng{std::random_device{}()};
-        std::uniform_int_distribution<int> jitter(0, std::max(100, backoffMs / 4));
-        const int delayMs = std::min(kMaxBackoffMs, backoffMs + jitter(rng));
-        backoffMs = std::min(kMaxBackoffMs, backoffMs * 2);
+        const auto delayMs = cohavora::events::RetryDelayMs(
+            cohavora::events::kInitialRetryMs, cohavora::events::kMaximumRetryMs,
+            retryAttempt, std::uniform_int_distribution<int>(0, 999)(rng));
+        if (retryAttempt < 63) ++retryAttempt;
 
         reconnectTimer.expires_after(std::chrono::milliseconds(delayMs));
         auto self = shared_from_this();
@@ -396,7 +416,7 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
     qint64 sinceSeq = 0;
     bool allowInsecureWs = false;
     std::string manualStatusWire = "online";
-    int backoffMs = kInitialBackoffMs;
+    int retryAttempt = 0;
 };
 
 UserEventStreamClient::UserEventStreamClient(SessionManager &session, QObject *parent)
@@ -426,10 +446,10 @@ UserEventStreamClient::~UserEventStreamClient() {
     _transport->shutdownThread();
 }
 
-void UserEventStreamClient::setInitialSinceSeq(qint64 seq) {
+void UserEventStreamClient::setInitialSinceSeq(qint64 seq, bool forceReset) {
     if (seq >= 0) {
         _lastSeq = seq;
-        _transport->updateSinceSeq(seq);
+        _transport->updateSinceSeq(seq, forceReset);
     }
 }
 
@@ -509,6 +529,7 @@ void UserEventStreamClient::handleSessionReset() {
     _hasViewportWatch = false;
     _cachedFixedWatch.clear();
     _cachedViewportWatch.clear();
+    _transport->updateSinceSeq(0, /*forceReset=*/true);
     _transport->stopConnection();
     setState(EventStreamState::Disconnected);
 }
@@ -522,7 +543,10 @@ void UserEventStreamClient::handleSessionLoggedIn() {
 void UserEventStreamClient::setState(EventStreamState next) {
     if (_state == next) return;
     _state = next;
+    const QPointer<UserEventStreamClient> self(this);
+    const auto serial = _transport->connectionSerial.load();
     emit stateChanged(_state);
+    if (!self || serial != _transport->connectionSerial.load()) return;
     if (_state == EventStreamState::Connected && (_hasFixedWatch || _hasViewportWatch)) {
         sendPresenceWatch(
             _hasFixedWatch ? std::optional<QStringList>(_cachedFixedWatch) : std::nullopt,
@@ -541,48 +565,57 @@ void UserEventStreamClient::dispatchFrameOnUiThread(const QString &text, quint64
     }
     const auto parsed = parseEventStreamFrame(text);
     if (!parsed) return;
-    dispatchSingleEvent(*parsed);
+    dispatchSingleEvent(*parsed, authGen);
 }
 
-void UserEventStreamClient::dispatchSingleEvent(const ParsedEventFrame &frame) {
-    if (frame.seq > _lastSeq) {
-        _lastSeq = frame.seq;
-        _transport->updateSinceSeq(_lastSeq);
-        emit syncSeqAdvanced(_lastSeq);
-    }
-
-    const QString &t = frame.type;
-    if (t == QStringLiteral("hello_ok")) {
+void UserEventStreamClient::dispatchSingleEvent(const ParsedEventFrame &frame, quint64 authGen) {
+    const QPointer<UserEventStreamClient> self(this);
+    const auto current = [&] { return self && _session.isLoggedIn() && _session.authGeneration() == authGen; };
+    const auto confirm = [&](qint64 seq) {
+        if (current() && seq > _lastSeq) {
+            setInitialSinceSeq(seq);
+            emit syncSeqAdvanced(seq);
+        }
+    };
+    if (frame.type == QStringLiteral("hello_ok")) {
         const auto hello = parseEventStreamHelloPayload(frame.payload);
-        if (hello.latestSeq > _lastSeq) {
-            _lastSeq = hello.latestSeq;
-            _transport->updateSinceSeq(_lastSeq);
-            emit syncSeqAdvanced(_lastSeq);
+        if (hello.syncResetRequired) {
+            setInitialSinceSeq(0, /*forceReset=*/true);
+            emit syncResetRequired();
+            if (!current()) return;
         }
         emit helloReceived(hello);
-        if (hello.syncResetRequired) {
-            emit syncResetRequired();
-        }
-        for (const auto &missedObj : hello.missedEvents) {
-            ParsedEventFrame sub;
-            sub.type = missedObj.value(QStringLiteral("type")).toString();
-            sub.seq = readFrameInt64(missedObj, QStringLiteral("seq"));
-            sub.timestampMs = readFrameInt64(missedObj, QStringLiteral("timestampMs"));
-            if (missedObj.value(QStringLiteral("payload")).isObject()) {
+        if (!current()) return;
+        if (!hello.syncResetRequired) {
+            for (const auto &missedObj : hello.missedEvents) {
+                ParsedEventFrame sub;
+                sub.type = missedObj.value(QStringLiteral("type")).toString();
+                sub.seq = readFrameInt64(missedObj, QStringLiteral("seq"));
+                sub.timestampMs = readFrameInt64(missedObj, QStringLiteral("timestampMs"));
                 sub.payload = missedObj.value(QStringLiteral("payload")).toObject();
-            }
-            if (!sub.type.isEmpty() && sub.type != QStringLiteral("hello_ok")) {
-                dispatchSingleEvent(sub);
+                if (!sub.type.isEmpty() && sub.type != QStringLiteral("hello_ok")) {
+                    dispatchSingleEvent(sub, authGen);
+                    if (!current()) return;
+                }
             }
         }
         if (hello.selfPresence) {
             emit presenceBatchReceived({*hello.selfPresence});
+            if (!current()) return;
         }
         if (hello.activeIncomingCall) {
             emit callIncoming(*hello.activeIncomingCall);
         }
+        confirm(hello.syncResetRequired ? hello.latestSeq : std::max(frame.seq, hello.latestSeq));
         return;
     }
+    if (frame.seq > 0 && frame.seq <= _lastSeq) return;
+    deliverEvent(frame);
+    confirm(frame.seq);
+}
+
+void UserEventStreamClient::deliverEvent(const ParsedEventFrame &frame) {
+    const QString &t = frame.type;
     if (t == QStringLiteral("pong")) {
         if (frame.payload.value(QStringLiteral("selfPresence")).isObject()) {
             emit presenceBatchReceived({parseUserPresence(frame.payload.value(QStringLiteral("selfPresence")).toObject())});

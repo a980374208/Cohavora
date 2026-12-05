@@ -10,13 +10,13 @@
 
 namespace livekit {
 
-/// @brief 基础 WebRTC Stats 数据结构
+/// @brief Base WebRTC Stats data structure
 struct RtcStatsData {
     std::string id;
     std::int64_t timestamp_ms{0};
 };
 
-/// @brief 下行/接收 RTP 媒体流统计 (Inbound RTP)
+/// @brief Downstream/received RTP media stream statistics (Inbound RTP)
 struct InboundRtpStreamStats {
     std::string id;
     std::string kind; // "audio" or "video"
@@ -118,7 +118,7 @@ struct AudioPlayoutStats {
     bool total_samples_count_available{false};
 };
 
-/// @brief 上行/发送 RTP 媒体流统计 (Outbound RTP)
+/// @brief Upstream/sent RTP media stream statistics (Outbound RTP)
 struct OutboundRtpStreamStats {
     std::string id;
     std::string kind; // "audio" or "video"
@@ -176,13 +176,13 @@ struct OutboundRtpStreamStats {
     bool rid_available{false};
 };
 
-/// @brief 远端接收端反馈的 RTCP 统计 (Remote Inbound RTP)
+/// @brief RTCP feedback statistics from remote receiver (Remote Inbound RTP)
 struct RemoteInboundRtpStreamStats {
     std::string id;
     std::string ssrc;
     std::string local_id;
-    double round_trip_time{0.0}; // RTT 单位：秒
-    double fraction_lost{0.0};   // 丢包百分比 (0.0 - 1.0)
+    double round_trip_time{0.0}; // RTT in seconds
+    double fraction_lost{0.0};   // Packet loss fraction (0.0 - 1.0)
     double total_round_trip_time{0.0};
     std::uint64_t round_trip_time_measurements{0};
     bool local_id_available{false};
@@ -192,7 +192,7 @@ struct RemoteInboundRtpStreamStats {
     bool round_trip_time_measurements_available{false};
 };
 
-/// @brief ICE 候选者对与网络连接质量统计 (Candidate Pair)
+/// @brief ICE candidate pair and network connection quality statistics (Candidate Pair)
 struct CandidatePairStats {
     std::string id;
     std::string state;
@@ -201,9 +201,9 @@ struct CandidatePairStats {
     std::string remote_candidate_id;
     bool current_pair{false};
     bool selected_relationship_available{false};
-    double current_round_trip_time{0.0}; // RTT 单位：秒
-    double available_outgoing_bitrate{0.0}; // 可用上行估计码率 (bps)
-    double available_incoming_bitrate{0.0}; // 可用下行估计码率 (bps)
+    double current_round_trip_time{0.0}; // RTT in seconds
+    double available_outgoing_bitrate{0.0}; // Estimated available outgoing bitrate (bps)
+    double available_incoming_bitrate{0.0}; // Estimated available incoming bitrate (bps)
     std::uint64_t packets_sent{0};
     std::uint64_t packets_received{0};
     std::uint64_t bytes_sent{0};
@@ -282,7 +282,7 @@ struct RtpSenderDiagnostic {
     std::size_t active_encoding_count{0};
 };
 
-/// @brief 综合 WebRTC Stats 报表单据
+/// @brief Aggregated WebRTC Stats report
 struct StatsReport {
     std::int64_t timestamp_ms{0};
     std::vector<InboundRtpStreamStats> inbound_rtp;
@@ -297,7 +297,7 @@ struct StatsReport {
     bool senders_available{false};
 };
 
-/// @brief LiveKit 房间级汇总统计快照 (RoomStatsReport)
+/// @brief LiveKit room-level summary statistics snapshot (RoomStatsReport)
 struct RoomStatsReport {
     std::int64_t timestamp_ms{0};
     double publisher_rtt_ms{0.0};

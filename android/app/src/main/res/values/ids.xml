@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="cohavora_overlay_share_expanded" type="id" />
+    <item name="cohavora_overlay_share_collapsed" type="id" />
+    <item name="cohavora_overlay_share_stop_btn" type="id" />
+    <item name="cohavora_overlay_share_audio_btn" type="id" />
+    <item name="cohavora_overlay_share_return_btn" type="id" />
+    <item name="cohavora_overlay_share_collapse_btn" type="id" />
+</resources>

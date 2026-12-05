@@ -13,6 +13,9 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <initializer_list>
+#include <set>
 #include <vector>
 
 #include "jni_room.h"
@@ -28,41 +31,90 @@ void ClearPendingJavaException(JNIEnv* env) noexcept {
 }
 
 std::string JStringToUtf8(JNIEnv* env, jstring value) {
-    if (!env || !value) return {};
+    if (!env || !value || env->ExceptionCheck()) return {};
     jclass cls = env->GetObjectClass(value);
-    auto method = env->GetMethodID(cls, "getBytes", "(Ljava/lang/String;)[B");
-    auto charset = env->NewStringUTF("UTF-8");
-    auto bytes = charset && method ? static_cast<jbyteArray>(
-        env->CallObjectMethod(value, method, charset)) : nullptr;
+    jmethodID method = (cls && !env->ExceptionCheck())
+        ? env->GetMethodID(cls, "getBytes", "(Ljava/lang/String;)[B")
+        : nullptr;
+    jstring charset = (method && !env->ExceptionCheck()) ? env->NewStringUTF("UTF-8") : nullptr;
+    jbyteArray bytes = (charset && !env->ExceptionCheck())
+        ? static_cast<jbyteArray>(env->CallObjectMethod(value, method, charset))
+        : nullptr;
     std::string result;
     if (!env->ExceptionCheck() && bytes) {
-        result.resize(env->GetArrayLength(bytes));
-        env->GetByteArrayRegion(bytes, 0, result.size(), reinterpret_cast<jbyte*>(result.data()));
-        env->DeleteLocalRef(bytes);
+        const jsize len = env->GetArrayLength(bytes);
+        if (len > 0 && !env->ExceptionCheck()) {
+            result.resize(static_cast<size_t>(len));
+            env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(result.data()));
+            if (env->ExceptionCheck()) {
+                result.clear();
+            }
+        }
     }
-    env->DeleteLocalRef(charset);
-    env->DeleteLocalRef(cls);
+    ClearPendingJavaException(env);
+    if (bytes) env->DeleteLocalRef(bytes);
+    if (charset) env->DeleteLocalRef(charset);
+    if (cls) env->DeleteLocalRef(cls);
     return result;
 }
 
-jstring SafeNewStringUtf(JNIEnv* env, const char* value) {
-    if (!value) return env->NewStringUTF("");
-    const size_t size = std::strlen(value);
-    if (std::all_of(value, value + size, [](unsigned char c) { return c < 128; })) {
-        return env->NewStringUTF(value);
+jstring SafeNewStringUtf(JNIEnv* env, std::string_view value) {
+    if (!env || env->ExceptionCheck()) return nullptr;
+    if (value.empty()) {
+        jstring empty = env->NewStringUTF("");
+        if (!empty || env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            if (empty) env->DeleteLocalRef(empty);
+            return nullptr;
+        }
+        return empty;
     }
-    if (size > INT32_MAX) return nullptr;
-    auto bytes = env->NewByteArray(static_cast<jsize>(size));
-    if (!bytes) return nullptr;
-    if (size) env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte*>(value));
-    auto cls = env->FindClass("java/lang/String");
-    auto ctor = cls ? env->GetMethodID(cls, "<init>", "([BLjava/lang/String;)V") : nullptr;
-    auto charset = env->NewStringUTF("UTF-8");
-    auto result = ctor && charset ? env->NewObject(cls, ctor, bytes, charset) : nullptr;
-    env->DeleteLocalRef(charset);
-    env->DeleteLocalRef(cls);
+    if (value.size() < 256 &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) { return c > 0 && c < 128; })) {
+        char buf[256];
+        std::memcpy(buf, value.data(), value.size());
+        buf[value.size()] = '\0';
+        jstring ascii = env->NewStringUTF(buf);
+        if (!ascii || env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            if (ascii) env->DeleteLocalRef(ascii);
+            return nullptr;
+        }
+        return ascii;
+    }
+    if (value.size() > static_cast<size_t>(INT32_MAX)) return nullptr;
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(value.size()));
+    if (!bytes || env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        if (bytes) env->DeleteLocalRef(bytes);
+        return nullptr;
+    }
+    env->SetByteArrayRegion(
+        bytes, 0, static_cast<jsize>(value.size()), reinterpret_cast<const jbyte*>(value.data()));
+    jclass cls = !env->ExceptionCheck() ? env->FindClass("java/lang/String") : nullptr;
+    jmethodID ctor = (cls && !env->ExceptionCheck())
+        ? env->GetMethodID(cls, "<init>", "([BLjava/lang/String;)V")
+        : nullptr;
+    jstring charset = (ctor && !env->ExceptionCheck()) ? env->NewStringUTF("UTF-8") : nullptr;
+    jobject result = (charset && !env->ExceptionCheck())
+        ? env->NewObject(cls, ctor, bytes, charset)
+        : nullptr;
+    if (env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        if (result) env->DeleteLocalRef(result);
+        result = nullptr;
+    }
+    if (charset) env->DeleteLocalRef(charset);
+    if (cls) env->DeleteLocalRef(cls);
     env->DeleteLocalRef(bytes);
     return static_cast<jstring>(result);
+}
+
+jstring SafeNewStringUtf(JNIEnv* env, const char* value) {
+    if (!value) {
+        return SafeNewStringUtf(env, std::string_view{});
+    }
+    return SafeNewStringUtf(env, std::string_view(value));
 }
 
 struct TlsVerifierContext {
@@ -97,12 +149,12 @@ int32_t JniTlsVerifyCallback(
 
     int32_t result = 0;
     jstring j_host = SafeNewStringUtf(env, hostname);
-    jclass byte_array_cls = env->FindClass("[B");
-    if (j_host && byte_array_cls &&
+    jclass byte_array_cls = (j_host && !env->ExceptionCheck()) ? env->FindClass("[B") : nullptr;
+    if (j_host && byte_array_cls && !env->ExceptionCheck() &&
         cert_count <= static_cast<size_t>((std::numeric_limits<jsize>::max)())) {
         jobjectArray j_chain = env->NewObjectArray(
             static_cast<jsize>(cert_count), byte_array_cls, nullptr);
-        if (j_chain) {
+        if (j_chain && !env->ExceptionCheck()) {
             bool copy_ok = true;
             for (size_t i = 0; i < cert_count; ++i) {
                 if (!cert_ders[i] || cert_lens[i] == 0 ||
@@ -112,7 +164,8 @@ int32_t JniTlsVerifyCallback(
                 }
                 const jsize len = static_cast<jsize>(cert_lens[i]);
                 jbyteArray elem = env->NewByteArray(len);
-                if (!elem) {
+                if (!elem || env->ExceptionCheck()) {
+                    if (elem) env->DeleteLocalRef(elem);
                     copy_ok = false;
                     break;
                 }
@@ -120,6 +173,10 @@ int32_t JniTlsVerifyCallback(
                     elem, 0, len, reinterpret_cast<const jbyte*>(cert_ders[i]));
                 env->SetObjectArrayElement(j_chain, static_cast<jsize>(i), elem);
                 env->DeleteLocalRef(elem);
+                if (env->ExceptionCheck()) {
+                    copy_ok = false;
+                    break;
+                }
             }
             if (copy_ok && !env->ExceptionCheck()) {
                 const jboolean trusted = env->CallBooleanMethod(
@@ -176,8 +233,10 @@ void JniOnDisconnected(int32_t reason_code, const char* safe_detail, void* user_
     ScopedJniEnv jni;
     if (JNIEnv* env = jni.get(); env && env->PushLocalFrame(8) == 0) {
         jstring detail = SafeNewStringUtf(env, safe_detail);
-        env->CallVoidMethod(
-            ctx->listener_ref, ctx->on_disconnected, static_cast<jint>(reason_code), detail);
+        if (detail && !env->ExceptionCheck()) {
+            env->CallVoidMethod(
+                ctx->listener_ref, ctx->on_disconnected, static_cast<jint>(reason_code), detail);
+        }
         ClearPendingJavaException(env);
         env->PopLocalFrame(nullptr);
     }
@@ -209,8 +268,10 @@ void JniOnError(cohavora_status status, const char* safe_detail, void* user_data
     ScopedJniEnv jni;
     if (JNIEnv* env = jni.get(); env && env->PushLocalFrame(8) == 0) {
         jstring detail = SafeNewStringUtf(env, safe_detail);
-        env->CallVoidMethod(
-            ctx->listener_ref, ctx->on_error, static_cast<jint>(status), detail);
+        if (detail && !env->ExceptionCheck()) {
+            env->CallVoidMethod(
+                ctx->listener_ref, ctx->on_error, static_cast<jint>(status), detail);
+        }
         ClearPendingJavaException(env);
         env->PopLocalFrame(nullptr);
     }
@@ -223,8 +284,10 @@ void JniOnCompletion(cohavora_status status, const char* safe_detail, void* user
     JNIEnv* env = jni.get();
     if (env && ctx->callback_ref && ctx->on_complete && env->PushLocalFrame(8) == 0) {
         jstring detail = SafeNewStringUtf(env, safe_detail);
-        env->CallVoidMethod(
-            ctx->callback_ref, ctx->on_complete, static_cast<jint>(status), detail);
+        if (detail && !env->ExceptionCheck()) {
+            env->CallVoidMethod(
+                ctx->callback_ref, ctx->on_complete, static_cast<jint>(status), detail);
+        }
         ClearPendingJavaException(env);
         env->PopLocalFrame(nullptr);
     }
@@ -234,45 +297,142 @@ void JniOnCompletion(cohavora_status status, const char* safe_detail, void* user
 void JniOnWhiteboardProjection(
     const cohavora_whiteboard_projection* proj,
     void* user_data) {
-    auto* ctx = static_cast<WhiteboardListenerContext*>(user_data);
-    if (!ctx || !ctx->listener_ref || !ctx->on_projection || !proj) return;
+    auto* wrapper = static_cast<JniRoomWrapper*>(user_data);
+    if (!wrapper || !proj) return;
+    std::shared_ptr<WhiteboardListenerContext> ctx;
+    {
+        std::lock_guard lock(wrapper->wb_mutex);
+        ctx = wrapper->wb_listener;
+    }
+    if (!ctx || !ctx->listener_ref || !ctx->on_projection) return;
     ScopedJniEnv jni;
     if (JNIEnv* env = jni.get(); env && env->PushLocalFrame(16) == 0) {
         jstring doc_id = SafeNewStringUtf(env, proj->document_id);
         jstring local_id = SafeNewStringUtf(env, proj->local_identity);
         jstring auth_id = SafeNewStringUtf(env, proj->authority_identity);
         jstring page_id = SafeNewStringUtf(env, proj->active_page_id);
-        jstring snapshot = SafeNewStringUtf(env, proj->snapshot_json);
-        env->CallVoidMethod(
-            ctx->listener_ref,
-            ctx->on_projection,
-            static_cast<jlong>(proj->sequence),
-            static_cast<jint>(proj->state),
-            static_cast<jboolean>(proj->can_edit ? JNI_TRUE : JNI_FALSE),
-            static_cast<jboolean>(proj->can_admin ? JNI_TRUE : JNI_FALSE),
-            static_cast<jboolean>(proj->has_content ? JNI_TRUE : JNI_FALSE),
-            doc_id,
-            local_id,
-            auth_id,
-            page_id,
-            static_cast<jlong>(proj->active_page_epoch),
-            static_cast<jlong>(proj->interaction_epoch),
-            snapshot);
+        const std::string_view snapshot_view = (proj->snapshot_json && proj->snapshot_json_len > 0)
+            ? std::string_view(proj->snapshot_json, proj->snapshot_json_len)
+            : (proj->snapshot_json ? std::string_view(proj->snapshot_json) : std::string_view{});
+        jstring snapshot = SafeNewStringUtf(env, snapshot_view);
+        if (doc_id && local_id && auth_id && page_id && snapshot && !env->ExceptionCheck()) {
+            env->CallVoidMethod(
+                ctx->listener_ref,
+                ctx->on_projection,
+                static_cast<jlong>(proj->sequence),
+                static_cast<jint>(proj->state),
+                static_cast<jboolean>(proj->can_edit ? JNI_TRUE : JNI_FALSE),
+                static_cast<jboolean>(proj->can_admin ? JNI_TRUE : JNI_FALSE),
+                static_cast<jboolean>(proj->has_content ? JNI_TRUE : JNI_FALSE),
+                doc_id,
+                local_id,
+                auth_id,
+                page_id,
+                static_cast<jlong>(proj->active_page_epoch),
+                static_cast<jlong>(proj->interaction_epoch),
+                snapshot);
+        }
         ClearPendingJavaException(env);
         env->PopLocalFrame(nullptr);
     }
 }
 
 void JniOnCommandRejected(const char* command_id, void* user_data) {
-    auto* ctx = static_cast<WhiteboardListenerContext*>(user_data);
+    auto* wrapper = static_cast<JniRoomWrapper*>(user_data);
+    if (!wrapper) return;
+    std::shared_ptr<WhiteboardListenerContext> ctx;
+    {
+        std::lock_guard lock(wrapper->wb_mutex);
+        ctx = wrapper->wb_listener;
+    }
     if (!ctx || !ctx->listener_ref || !ctx->on_command_rejected) return;
     ScopedJniEnv jni;
     if (JNIEnv* env = jni.get(); env && env->PushLocalFrame(8) == 0) {
         jstring cmd_id = SafeNewStringUtf(env, command_id);
-        env->CallVoidMethod(ctx->listener_ref, ctx->on_command_rejected, cmd_id);
+        if (cmd_id && !env->ExceptionCheck()) {
+            env->CallVoidMethod(ctx->listener_ref, ctx->on_command_rejected, cmd_id);
+        }
         ClearPendingJavaException(env);
         env->PopLocalFrame(nullptr);
     }
+}
+
+std::vector<std::string> JStringArrayToVector(JNIEnv* env, jobjectArray arr) {
+    std::vector<std::string> out;
+    if (!env || !arr) return out;
+    if (env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        return out;
+    }
+    const jsize n = env->GetArrayLength(arr);
+    if (env->ExceptionCheck() || n <= 0) {
+        ClearPendingJavaException(env);
+        return out;
+    }
+    out.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        auto* elem = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+        if (env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            if (elem) env->DeleteLocalRef(elem);
+            break;
+        }
+        out.push_back(elem ? JStringToUtf8(env, elem) : std::string{});
+        if (elem) env->DeleteLocalRef(elem);
+    }
+    return out;
+}
+
+std::set<std::string> JStringArrayToSet(JNIEnv* env, jobjectArray arr) {
+    std::set<std::string> out;
+    std::vector<std::string> items = JStringArrayToVector(env, arr);
+    for (auto& item : items) {
+        if (!item.empty()) out.insert(std::move(item));
+    }
+    return out;
+}
+
+jobjectArray StdVectorToJStringArray(JNIEnv* env, const std::vector<std::string>& items) {
+    if (!env) return nullptr;
+    if (env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        return nullptr;
+    }
+    if (items.size() > static_cast<size_t>((std::numeric_limits<jsize>::max)())) {
+        return nullptr;
+    }
+    jclass str_cls = env->FindClass("java/lang/String");
+    if (!str_cls || env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        return nullptr;
+    }
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(items.size()), str_cls, nullptr);
+    env->DeleteLocalRef(str_cls);
+    if (!arr || env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        return nullptr;
+    }
+    for (jsize i = 0; i < static_cast<jsize>(items.size()); ++i) {
+        jstring s = SafeNewStringUtf(env, items[i]);
+        if (!s || env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            if (s) env->DeleteLocalRef(s);
+            env->DeleteLocalRef(arr);
+            return nullptr;
+        }
+        env->SetObjectArrayElement(arr, i, s);
+        env->DeleteLocalRef(s);
+        if (env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            env->DeleteLocalRef(arr);
+            return nullptr;
+        }
+    }
+    return arr;
+}
+
+jobjectArray PackStringArray(JNIEnv* env, std::initializer_list<std::string> vals) {
+    return StdVectorToJStringArray(env, std::vector<std::string>(vals));
 }
 
 } // namespace
@@ -288,7 +448,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
 
 JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_CohavoraKernelBridge_nativeAbiTag(JNIEnv* env, jclass /*cls*/) {
-    return SafeNewStringUtf(env, cohavora_kernel_abi_tag());
+    return JniBoundary<jstring>(env, nullptr, [&] {
+        return SafeNewStringUtf(env, cohavora_kernel_abi_tag());
+    });
 }
 
 JNIEXPORT jlong JNICALL
@@ -298,60 +460,66 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeInit(
     jstring os_version,
     jstring device_model,
     jobject tls_verifier) {
-    const std::string os_ver_str = JStringToUtf8(env, os_version);
-    const std::string device_str = JStringToUtf8(env, device_model);
+    return JniBoundary<jlong>(env, 0, [&]() -> jlong {
+        const std::string os_ver_str = JStringToUtf8(env, os_version);
+        const std::string device_str = JStringToUtf8(env, device_model);
 
-    std::shared_ptr<TlsVerifierContext> tls_ctx;
-    cohavora_kernel_config cfg{};
-    cfg.struct_size = sizeof(cfg);
+        std::shared_ptr<TlsVerifierContext> tls_ctx;
+        cohavora_kernel_config cfg{};
+        cfg.struct_size = sizeof(cfg);
 #if defined(__ANDROID__)
-    cfg.platform_identity.os = "android";
+        cfg.platform_identity.os = "android";
 #endif
-    if (!os_ver_str.empty()) cfg.platform_identity.os_version = os_ver_str.c_str();
-    if (!device_str.empty()) cfg.platform_identity.device_model = device_str.c_str();
+        if (!os_ver_str.empty()) cfg.platform_identity.os_version = os_ver_str.c_str();
+        if (!device_str.empty()) cfg.platform_identity.device_model = device_str.c_str();
 
-    if (tls_verifier) {
-        jclass cls = env->GetObjectClass(tls_verifier);
-        jmethodID mid = cls
-            ? env->GetMethodID(cls, "verifyServerChain", "(Ljava/lang/String;[[B)Z")
-            : nullptr;
-        if (cls) env->DeleteLocalRef(cls);
-        if (!mid) {
-            ClearPendingJavaException(env);
+        if (tls_verifier) {
+            jclass cls = env->GetObjectClass(tls_verifier);
+            jmethodID mid = (cls && !env->ExceptionCheck())
+                ? env->GetMethodID(cls, "verifyServerChain", "(Ljava/lang/String;[[B)Z")
+                : nullptr;
+            if (cls) env->DeleteLocalRef(cls);
+            if (!mid || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                return 0;
+            }
+            tls_ctx = std::make_shared<TlsVerifierContext>();
+            tls_ctx->verifier_ref = env->NewGlobalRef(tls_verifier);
+            tls_ctx->verify_mid = mid;
+            if (!tls_ctx->verifier_ref || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                tls_ctx->verifier_ref = nullptr;
+                return 0;
+            }
+            cfg.tls_trust.struct_size = sizeof(cfg.tls_trust);
+            cfg.tls_trust.mode = COHAVORA_TLS_TRUST_HOST_CALLBACK;
+            cfg.tls_trust.verify_fn = &JniTlsVerifyCallback;
+            cfg.tls_trust.verify_user_data = tls_ctx.get();
+        }
+
+        cohavora_kernel_runtime* runtime = nullptr;
+        if (cohavora_kernel_init(&cfg, &runtime) != COHAVORA_STATUS_OK || !runtime) {
             return 0;
         }
-        tls_ctx = std::make_shared<TlsVerifierContext>();
-        tls_ctx->verifier_ref = env->NewGlobalRef(tls_verifier);
-        tls_ctx->verify_mid = mid;
-        if (!tls_ctx->verifier_ref) {
-            return 0;
-        }
-        cfg.tls_trust.struct_size = sizeof(cfg.tls_trust);
-        cfg.tls_trust.mode = COHAVORA_TLS_TRUST_HOST_CALLBACK;
-        cfg.tls_trust.verify_fn = &JniTlsVerifyCallback;
-        cfg.tls_trust.verify_user_data = tls_ctx.get();
-    }
 
-    cohavora_kernel_runtime* runtime = nullptr;
-    if (cohavora_kernel_init(&cfg, &runtime) != COHAVORA_STATUS_OK || !runtime) {
-        return 0;
-    }
-
-    auto* wrapper = new JniRuntimeWrapper();
-    wrapper->runtime = runtime;
-    wrapper->tls_ctx = std::move(tls_ctx);
-    return static_cast<jlong>(reinterpret_cast<uintptr_t>(wrapper));
+        auto* wrapper = new JniRuntimeWrapper();
+        wrapper->runtime = runtime;
+        wrapper->tls_ctx = std::move(tls_ctx);
+        return static_cast<jlong>(reinterpret_cast<uintptr_t>(wrapper));
+    });
 }
 
 JNIEXPORT void JNICALL
 Java_com_cohavora_kernel_CohavoraKernelBridge_nativeShutdown(
-    JNIEnv* /*env*/,
+    JNIEnv* env,
     jclass /*cls*/,
     jlong runtime_handle) {
-    auto* wrapper = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(runtime_handle));
-    if (!wrapper) return;
-    cohavora_kernel_shutdown(wrapper->runtime);
-    delete wrapper;
+    JniBoundaryVoid(env, [&] {
+        auto* wrapper = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(runtime_handle));
+        if (!wrapper) return;
+        cohavora_kernel_shutdown(wrapper->runtime);
+        delete wrapper;
+    });
 }
 
 JNIEXPORT jlong JNICALL
@@ -360,57 +528,64 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeCreateRoom(
     jclass /*cls*/,
     jlong runtime_handle,
     jobject listener) {
-    auto* runtime_wrapper = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(runtime_handle));
-    if (!runtime_wrapper || !runtime_wrapper->runtime) return 0;
+    return JniBoundary<jlong>(env, 0, [&]() -> jlong {
+        auto* runtime_wrapper = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(runtime_handle));
+        if (!runtime_wrapper || !runtime_wrapper->runtime) return 0;
 
-    std::unique_ptr<RoomListenerContext> listener_ctx;
-    cohavora_room_callbacks cbs{};
-    if (listener) {
-        jclass cls = env->GetObjectClass(listener);
-        if (!cls) {
-            ClearPendingJavaException(env);
+        std::unique_ptr<RoomListenerContext> listener_ctx;
+        cohavora_room_callbacks cbs{};
+        if (listener) {
+            jclass cls = env->GetObjectClass(listener);
+            if (!cls || env->ExceptionCheck()) {
+                if (cls) env->DeleteLocalRef(cls);
+                ClearPendingJavaException(env);
+                return 0;
+            }
+            listener_ctx = std::make_unique<RoomListenerContext>();
+            listener_ctx->on_connection_state_changed = env->GetMethodID(cls, "onConnectionStateChanged", "(I)V");
+            listener_ctx->on_connected = !env->ExceptionCheck() ? env->GetMethodID(cls, "onConnected", "()V") : nullptr;
+            listener_ctx->on_disconnected = !env->ExceptionCheck() ? env->GetMethodID(cls, "onDisconnected", "(ILjava/lang/String;)V") : nullptr;
+            listener_ctx->on_reconnecting = !env->ExceptionCheck() ? env->GetMethodID(cls, "onReconnecting", "()V") : nullptr;
+            listener_ctx->on_reconnected = !env->ExceptionCheck() ? env->GetMethodID(cls, "onReconnected", "()V") : nullptr;
+            listener_ctx->on_error = !env->ExceptionCheck() ? env->GetMethodID(cls, "onError", "(ILjava/lang/String;)V") : nullptr;
+            env->DeleteLocalRef(cls);
+            if (env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                return 0;
+            }
+            listener_ctx->listener_ref = env->NewGlobalRef(listener);
+            if (!listener_ctx->listener_ref || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                listener_ctx->listener_ref = nullptr;
+                return 0;
+            }
+
+            cbs.struct_size = sizeof(cbs);
+            cbs.user_data = listener_ctx.get();
+            cbs.on_connection_state_changed = &JniOnConnectionStateChanged;
+            cbs.on_connected = &JniOnConnected;
+            cbs.on_disconnected = &JniOnDisconnected;
+            cbs.on_reconnecting = &JniOnReconnecting;
+            cbs.on_reconnected = &JniOnReconnected;
+            cbs.on_error = &JniOnError;
+        }
+
+        cohavora_room* room = nullptr;
+        const cohavora_status status = cohavora_room_create(
+            runtime_wrapper->runtime, listener ? &cbs : nullptr, &room);
+        if (status != COHAVORA_STATUS_OK || !room) {
+            if (listener_ctx && listener_ctx->listener_ref) {
+                env->DeleteGlobalRef(listener_ctx->listener_ref);
+            }
             return 0;
         }
-        listener_ctx = std::make_unique<RoomListenerContext>();
-        listener_ctx->on_connection_state_changed = env->GetMethodID(cls, "onConnectionStateChanged", "(I)V");
-        listener_ctx->on_connected = env->GetMethodID(cls, "onConnected", "()V");
-        listener_ctx->on_disconnected = env->GetMethodID(cls, "onDisconnected", "(ILjava/lang/String;)V");
-        listener_ctx->on_reconnecting = env->GetMethodID(cls, "onReconnecting", "()V");
-        listener_ctx->on_reconnected = env->GetMethodID(cls, "onReconnected", "()V");
-        listener_ctx->on_error = env->GetMethodID(cls, "onError", "(ILjava/lang/String;)V");
-        env->DeleteLocalRef(cls);
-        if (env->ExceptionCheck()) {
-            ClearPendingJavaException(env);
-            return 0;
-        }
-        listener_ctx->listener_ref = env->NewGlobalRef(listener);
-        if (!listener_ctx->listener_ref) return 0;
 
-        cbs.struct_size = sizeof(cbs);
-        cbs.user_data = listener_ctx.get();
-        cbs.on_connection_state_changed = &JniOnConnectionStateChanged;
-        cbs.on_connected = &JniOnConnected;
-        cbs.on_disconnected = &JniOnDisconnected;
-        cbs.on_reconnecting = &JniOnReconnecting;
-        cbs.on_reconnected = &JniOnReconnected;
-        cbs.on_error = &JniOnError;
-    }
-
-    cohavora_room* room = nullptr;
-    const cohavora_status status = cohavora_room_create(
-        runtime_wrapper->runtime, listener ? &cbs : nullptr, &room);
-    if (status != COHAVORA_STATUS_OK || !room) {
-        if (listener_ctx && listener_ctx->listener_ref) {
-            env->DeleteGlobalRef(listener_ctx->listener_ref);
-        }
-        return 0;
-    }
-
-    auto* wrapper = new JniRoomWrapper();
-    wrapper->room = room;
-    wrapper->tls_ctx = runtime_wrapper->tls_ctx;
-    wrapper->room_listener = listener_ctx.release();
-    return static_cast<jlong>(reinterpret_cast<uintptr_t>(wrapper));
+        auto* wrapper = new JniRoomWrapper();
+        wrapper->room.store(room, std::memory_order_release);
+        wrapper->tls_ctx = runtime_wrapper->tls_ctx;
+        wrapper->room_listener = listener_ctx.release();
+        return static_cast<jlong>(reinterpret_cast<uintptr_t>(wrapper));
+    });
 }
 
 JNIEXPORT jint JNICALL
@@ -424,49 +599,57 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeConnectAsync(
     jboolean allow_insecure,
     jboolean signaling_only,
     jobject completion) {
-    auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
-    if (!wrapper || !wrapper->room) return COHAVORA_STATUS_INVALID_ARGUMENT;
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
-    const std::string url_str = JStringToUtf8(env, url);
-    const std::string token_str = JStringToUtf8(env, token);
+        const std::string url_str = JStringToUtf8(env, url);
+        const std::string token_str = JStringToUtf8(env, token);
 
-    CompletionContext* comp_ctx = nullptr;
-    if (completion) {
-        jclass cls = env->GetObjectClass(completion);
-        jmethodID mid = cls
-            ? env->GetMethodID(cls, "onComplete", "(ILjava/lang/String;)V")
-            : nullptr;
-        if (cls) env->DeleteLocalRef(cls);
-        if (!mid) {
-            ClearPendingJavaException(env);
-            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        CompletionContext* comp_ctx = nullptr;
+        if (completion) {
+            jclass cls = env->GetObjectClass(completion);
+            jmethodID mid = (cls && !env->ExceptionCheck())
+                ? env->GetMethodID(cls, "onComplete", "(ILjava/lang/String;)V")
+                : nullptr;
+            if (cls) env->DeleteLocalRef(cls);
+            if (!mid || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            jobject cb_ref = env->NewGlobalRef(completion);
+            if (!cb_ref || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                return COHAVORA_STATUS_INTERNAL_ERROR;
+            }
+            comp_ctx = new CompletionContext();
+            comp_ctx->owner = wrapper;
+            comp_ctx->callback_ref = cb_ref;
+            comp_ctx->on_complete = mid;
+            std::lock_guard lock(wrapper->completions_mutex);
+            wrapper->pending_completions.push_back(comp_ctx);
         }
-        comp_ctx = new CompletionContext();
-        comp_ctx->owner = wrapper;
-        comp_ctx->callback_ref = env->NewGlobalRef(completion);
-        comp_ctx->on_complete = mid;
-        std::lock_guard lock(wrapper->completions_mutex);
-        wrapper->pending_completions.push_back(comp_ctx);
-    }
 
-    cohavora_connect_options opts{};
-    opts.struct_size = sizeof(opts);
-    opts.url = url_str.c_str();
-    opts.token = token_str.c_str();
-    opts.connect_timeout_ms = timeout_ms > 0 ? static_cast<uint32_t>(timeout_ms) : 0;
-    opts.auto_subscribe = 1;
-    opts.allow_insecure_transport = (allow_insecure == JNI_TRUE) ? 1 : 0;
-    opts.signaling_only = (signaling_only == JNI_TRUE) ? 1 : 0;
+        cohavora_connect_options opts{};
+        opts.struct_size = sizeof(opts);
+        opts.url = url_str.c_str();
+        opts.token = token_str.c_str();
+        opts.connect_timeout_ms = timeout_ms > 0 ? static_cast<uint32_t>(timeout_ms) : 0;
+        opts.auto_subscribe = 1;
+        opts.allow_insecure_transport = (allow_insecure == JNI_TRUE) ? 1 : 0;
+        opts.signaling_only = (signaling_only == JNI_TRUE) ? 1 : 0;
 
-    const cohavora_status status = cohavora_room_connect_async(
-        wrapper->room,
-        &opts,
-        comp_ctx ? &JniOnCompletion : nullptr,
-        comp_ctx);
-    if (status != COHAVORA_STATUS_OK && comp_ctx) {
-        ReleaseRoomCompletion(comp_ctx, env);
-    }
-    return static_cast<jint>(status);
+        const cohavora_status status = cohavora_room_connect_async(
+            raw_room,
+            &opts,
+            comp_ctx ? &JniOnCompletion : nullptr,
+            comp_ctx);
+        if (status != COHAVORA_STATUS_OK && comp_ctx) {
+            ReleaseRoomCompletion(comp_ctx, env);
+        }
+        return static_cast<jint>(status);
+    });
 }
 
 JNIEXPORT jint JNICALL
@@ -475,76 +658,90 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeDisconnectAsync(
     jclass /*cls*/,
     jlong room_handle,
     jobject completion) {
-    auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
-    if (!wrapper || !wrapper->room) return COHAVORA_STATUS_INVALID_ARGUMENT;
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
-    CompletionContext* comp_ctx = nullptr;
-    if (completion) {
-        jclass cls = env->GetObjectClass(completion);
-        jmethodID mid = cls
-            ? env->GetMethodID(cls, "onComplete", "(ILjava/lang/String;)V")
-            : nullptr;
-        if (cls) env->DeleteLocalRef(cls);
-        if (!mid) {
-            ClearPendingJavaException(env);
-            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        CompletionContext* comp_ctx = nullptr;
+        if (completion) {
+            jclass cls = env->GetObjectClass(completion);
+            jmethodID mid = (cls && !env->ExceptionCheck())
+                ? env->GetMethodID(cls, "onComplete", "(ILjava/lang/String;)V")
+                : nullptr;
+            if (cls) env->DeleteLocalRef(cls);
+            if (!mid || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            jobject cb_ref = env->NewGlobalRef(completion);
+            if (!cb_ref || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                return COHAVORA_STATUS_INTERNAL_ERROR;
+            }
+            comp_ctx = new CompletionContext();
+            comp_ctx->owner = wrapper;
+            comp_ctx->callback_ref = cb_ref;
+            comp_ctx->on_complete = mid;
+            std::lock_guard lock(wrapper->completions_mutex);
+            wrapper->pending_completions.push_back(comp_ctx);
         }
-        comp_ctx = new CompletionContext();
-        comp_ctx->owner = wrapper;
-        comp_ctx->callback_ref = env->NewGlobalRef(completion);
-        comp_ctx->on_complete = mid;
-        std::lock_guard lock(wrapper->completions_mutex);
-        wrapper->pending_completions.push_back(comp_ctx);
-    }
 
-    const cohavora_status status = cohavora_room_disconnect_async(
-        wrapper->room,
-        comp_ctx ? &JniOnCompletion : nullptr,
-        comp_ctx);
-    if (status != COHAVORA_STATUS_OK && comp_ctx) {
-        ReleaseRoomCompletion(comp_ctx, env);
-    }
-    return static_cast<jint>(status);
+        const cohavora_status status = cohavora_room_disconnect_async(
+            raw_room,
+            comp_ctx ? &JniOnCompletion : nullptr,
+            comp_ctx);
+        if (status != COHAVORA_STATUS_OK && comp_ctx) {
+            ReleaseRoomCompletion(comp_ctx, env);
+        }
+        return static_cast<jint>(status);
+    });
 }
 
 JNIEXPORT void JNICALL
 Java_com_cohavora_kernel_CohavoraKernelBridge_nativeDestroyRoom(
-    JNIEnv* /*env*/,
+    JNIEnv* env,
     jclass /*cls*/,
     jlong room_handle) {
-    auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
-    if (!wrapper) return;
+    JniBoundaryVoid(env, [&] {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        if (!wrapper) return;
+        cohavora_room* raw_room = wrapper->room.exchange(nullptr, std::memory_order_acq_rel);
+        if (!raw_room) return;
 
-    cohavora_room_destroy_with_completion(wrapper->room, [](void* context) {
-        ScopedJniEnv attached;
-        auto* env = attached.get();
-        auto* wrapper = static_cast<JniRoomWrapper*>(context);
+        cohavora_room_destroy_with_completion(raw_room, [](void* context) {
+            ScopedJniEnv attached;
+            auto* cb_env = attached.get();
+            auto* w = static_cast<JniRoomWrapper*>(context);
 
-        std::vector<CompletionContext*> leftover;
-        {
-            std::lock_guard lock(wrapper->completions_mutex);
-            leftover.swap(wrapper->pending_completions);
-        }
-        for (CompletionContext* ctx : leftover) {
-            if (env && ctx->callback_ref) env->DeleteGlobalRef(ctx->callback_ref);
-            delete ctx;
-        }
-
-        if (wrapper->wb_listener) {
-            if (env && wrapper->wb_listener->listener_ref) {
-                env->DeleteGlobalRef(wrapper->wb_listener->listener_ref);
+            std::vector<CompletionContext*> leftover;
+            {
+                std::lock_guard lock(w->completions_mutex);
+                leftover.swap(w->pending_completions);
             }
-            delete wrapper->wb_listener;
-        }
-        if (wrapper->room_listener) {
-            if (env && wrapper->room_listener->listener_ref) {
-                env->DeleteGlobalRef(wrapper->room_listener->listener_ref);
+            for (CompletionContext* ctx : leftover) {
+                if (cb_env && ctx->callback_ref) cb_env->DeleteGlobalRef(ctx->callback_ref);
+                delete ctx;
             }
-            delete wrapper->room_listener;
-        }
-        if (env && wrapper->events) env->DeleteGlobalRef(wrapper->events);
-        delete wrapper;
-    }, wrapper);
+
+            std::shared_ptr<WhiteboardListenerContext> old_wb;
+            {
+                std::lock_guard lock(w->wb_mutex);
+                old_wb = std::move(w->wb_listener);
+            }
+            old_wb.reset();
+            if (w->room_listener) {
+                if (cb_env && w->room_listener->listener_ref) {
+                    cb_env->DeleteGlobalRef(w->room_listener->listener_ref);
+                }
+                delete w->room_listener;
+            }
+            w->event_methods = {};
+            if (cb_env && w->events) cb_env->DeleteGlobalRef(w->events);
+            w->events = nullptr;
+            delete w;
+        }, wrapper);
+    });
 }
 
 JNIEXPORT jstring JNICALL
@@ -553,14 +750,16 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeDeriveDocumentId(
     jclass /*cls*/,
     jstring meeting_id,
     jstring room_sid) {
-    const std::string meeting_str = JStringToUtf8(env, meeting_id);
-    const std::string room_str = JStringToUtf8(env, room_sid);
-    char buf[128] = {};
-    if (cohavora_whiteboard_derive_document_id(
-            meeting_str.c_str(), room_str.c_str(), buf, sizeof(buf)) != COHAVORA_STATUS_OK) {
-        return nullptr;
-    }
-    return SafeNewStringUtf(env, buf);
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const std::string meeting_str = JStringToUtf8(env, meeting_id);
+        const std::string room_str = JStringToUtf8(env, room_sid);
+        char buf[128] = {};
+        if (cohavora_whiteboard_derive_document_id(
+                meeting_str.c_str(), room_str.c_str(), buf, sizeof(buf)) != COHAVORA_STATUS_OK) {
+            return nullptr;
+        }
+        return SafeNewStringUtf(env, buf);
+    });
 }
 
 JNIEXPORT jint JNICALL
@@ -573,68 +772,95 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeConfigureWhiteboard(
     jstring auth_id,
     jint tick_ms,
     jobject wb_listener) {
-    auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
-    if (!wrapper || !wrapper->room) return COHAVORA_STATUS_INVALID_ARGUMENT;
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
-    const std::string doc_str = JStringToUtf8(env, doc_id);
-    const std::string local_str = JStringToUtf8(env, local_id);
-    const std::string auth_str = JStringToUtf8(env, auth_id);
+        std::lock_guard cfg_lock(wrapper->wb_config_mutex);
+        raw_room = wrapper->room.load(std::memory_order_acquire);
+        if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
-    if (wrapper->wb_listener) {
-        cohavora_room_whiteboard_retire(wrapper->room);
-        if (wrapper->wb_listener->listener_ref) {
-            env->DeleteGlobalRef(wrapper->wb_listener->listener_ref);
+        const std::string doc_str = JStringToUtf8(env, doc_id);
+        const std::string local_str = JStringToUtf8(env, local_id);
+        const std::string auth_str = JStringToUtf8(env, auth_id);
+
+        std::shared_ptr<WhiteboardListenerContext> old_wb;
+        {
+            std::lock_guard lock(wrapper->wb_mutex);
+            old_wb = wrapper->wb_listener;
         }
-        delete wrapper->wb_listener;
-        wrapper->wb_listener = nullptr;
-    }
-
-    std::unique_ptr<WhiteboardListenerContext> wb_ctx;
-    cohavora_whiteboard_callbacks cbs{};
-    if (wb_listener) {
-        jclass cls = env->GetObjectClass(wb_listener);
-        if (!cls) {
-            ClearPendingJavaException(env);
-            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        if (old_wb) {
+            cohavora_room_whiteboard_retire(raw_room);
+            {
+                std::lock_guard lock(wrapper->wb_mutex);
+                old_wb = std::move(wrapper->wb_listener);
+            }
+            old_wb.reset();
         }
-        wb_ctx = std::make_unique<WhiteboardListenerContext>();
-        wb_ctx->on_projection = env->GetMethodID(
-            cls, "onProjection",
-            "(JIZZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJLjava/lang/String;)V");
-        wb_ctx->on_command_rejected = env->GetMethodID(
-            cls, "onCommandRejected", "(Ljava/lang/String;)V");
-        env->DeleteLocalRef(cls);
-        if (env->ExceptionCheck()) {
-            ClearPendingJavaException(env);
-            return COHAVORA_STATUS_INVALID_ARGUMENT;
+
+        std::shared_ptr<WhiteboardListenerContext> wb_ctx;
+        cohavora_whiteboard_callbacks cbs{};
+        if (wb_listener) {
+            jclass cls = env->GetObjectClass(wb_listener);
+            if (!cls || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                if (cls) env->DeleteLocalRef(cls);
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            wb_ctx = std::make_shared<WhiteboardListenerContext>();
+            wb_ctx->on_projection = env->GetMethodID(
+                cls, "onProjection",
+                "(JIZZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJLjava/lang/String;)V");
+            wb_ctx->on_command_rejected = !env->ExceptionCheck()
+                ? env->GetMethodID(cls, "onCommandRejected", "(Ljava/lang/String;)V")
+                : nullptr;
+            env->DeleteLocalRef(cls);
+            if (!wb_ctx->on_projection || !wb_ctx->on_command_rejected || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            wb_ctx->listener_ref = env->NewGlobalRef(wb_listener);
+            if (!wb_ctx->listener_ref || env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                wb_ctx->listener_ref = nullptr;
+                return COHAVORA_STATUS_INTERNAL_ERROR;
+            }
+
+            cbs.struct_size = sizeof(cbs);
+            cbs.user_data = wrapper;
+            cbs.on_projection = &JniOnWhiteboardProjection;
+            cbs.on_command_rejected = &JniOnCommandRejected;
         }
-        wb_ctx->listener_ref = env->NewGlobalRef(wb_listener);
-        if (!wb_ctx->listener_ref) return COHAVORA_STATUS_INTERNAL_ERROR;
 
-        cbs.struct_size = sizeof(cbs);
-        cbs.user_data = wb_ctx.get();
-        cbs.on_projection = &JniOnWhiteboardProjection;
-        cbs.on_command_rejected = &JniOnCommandRejected;
-    }
-
-    cohavora_whiteboard_config cfg{};
-    cfg.struct_size = sizeof(cfg);
-    cfg.document_id = doc_str.c_str();
-    cfg.local_identity = local_str.c_str();
-    cfg.authority_identity = auth_str.c_str();
-    cfg.tick_interval_ms = tick_ms > 0 ? static_cast<uint32_t>(tick_ms) : 0;
-
-    const cohavora_status status = cohavora_room_whiteboard_configure(
-        wrapper->room, &cfg, wb_ctx ? &cbs : nullptr);
-    if (status != COHAVORA_STATUS_OK) {
-        if (wb_ctx && wb_ctx->listener_ref) {
-            env->DeleteGlobalRef(wb_ctx->listener_ref);
+        {
+            std::lock_guard lock(wrapper->wb_mutex);
+            wrapper->wb_listener = wb_ctx;
         }
-        return static_cast<jint>(status);
-    }
 
-    wrapper->wb_listener = wb_ctx.release();
-    return static_cast<jint>(COHAVORA_STATUS_OK);
+        cohavora_whiteboard_config cfg{};
+        cfg.struct_size = sizeof(cfg);
+        cfg.document_id = doc_str.c_str();
+        cfg.local_identity = local_str.c_str();
+        cfg.authority_identity = auth_str.c_str();
+        cfg.tick_interval_ms = tick_ms > 0 ? static_cast<uint32_t>(tick_ms) : 0;
+
+        const cohavora_status status = cohavora_room_whiteboard_configure(
+            raw_room, &cfg, wb_ctx ? &cbs : nullptr);
+        if (status != COHAVORA_STATUS_OK) {
+            std::shared_ptr<WhiteboardListenerContext> failed_wb;
+            {
+                std::lock_guard lock(wrapper->wb_mutex);
+                if (wrapper->wb_listener == wb_ctx) {
+                    failed_wb = std::move(wrapper->wb_listener);
+                }
+            }
+            failed_wb.reset();
+            return static_cast<jint>(status);
+        }
+
+        return static_cast<jint>(COHAVORA_STATUS_OK);
+    });
 }
 
 JNIEXPORT jint JNICALL
@@ -650,44 +876,146 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSubmitWhiteboardStroke(
     jint color_argb,
     jdouble width,
     jdoubleArray points_xy) {
-    auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
-    if (!wrapper || !wrapper->room || !points_xy) return COHAVORA_STATUS_INVALID_ARGUMENT;
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room || !points_xy) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
-    const jsize total_coords = env->GetArrayLength(points_xy);
-    if (total_coords < 2 || (total_coords % 2) != 0) {
-        return COHAVORA_STATUS_INVALID_ARGUMENT;
-    }
+        const jsize total_coords = env->GetArrayLength(points_xy);
+        if (total_coords < 2 || (total_coords % 2) != 0) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
 
-    std::vector<jdouble> coords(static_cast<size_t>(total_coords));
-    env->GetDoubleArrayRegion(points_xy, 0, total_coords, coords.data());
-    if (env->ExceptionCheck()) {
-        ClearPendingJavaException(env);
-        return COHAVORA_STATUS_INVALID_ARGUMENT;
-    }
+        std::vector<jdouble> coords(static_cast<size_t>(total_coords));
+        env->GetDoubleArrayRegion(points_xy, 0, total_coords, coords.data());
+        if (env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
 
-    std::vector<cohavora_whiteboard_point> points(static_cast<size_t>(total_coords / 2));
-    for (size_t i = 0; i < points.size(); ++i) {
-        points[i].x = coords[i * 2];
-        points[i].y = coords[i * 2 + 1];
-    }
+        std::vector<cohavora_whiteboard_point> points(static_cast<size_t>(total_coords / 2));
+        for (size_t i = 0; i < points.size(); ++i) {
+            points[i].x = coords[i * 2];
+            points[i].y = coords[i * 2 + 1];
+        }
 
-    const std::string cmd_str = JStringToUtf8(env, cmd_id);
-    const std::string obj_str = JStringToUtf8(env, obj_id);
-    const std::string page_str = JStringToUtf8(env, page_id);
+        const std::string cmd_str = JStringToUtf8(env, cmd_id);
+        const std::string obj_str = JStringToUtf8(env, obj_id);
+        const std::string page_str = JStringToUtf8(env, page_id);
 
-    cohavora_whiteboard_stroke stroke{};
-    stroke.struct_size = sizeof(stroke);
-    stroke.command_id = cmd_str.c_str();
-    stroke.object_id = obj_str.c_str();
-    stroke.page_id = page_str.c_str();
-    stroke.page_epoch = static_cast<uint64_t>(page_epoch);
-    stroke.interaction_epoch = static_cast<uint64_t>(interaction_epoch);
-    stroke.color_argb = static_cast<uint32_t>(color_argb);
-    stroke.width = static_cast<double>(width);
-    stroke.points = points.data();
-    stroke.point_count = points.size();
+        cohavora_whiteboard_stroke stroke{};
+        stroke.struct_size = sizeof(stroke);
+        stroke.command_id = cmd_str.c_str();
+        stroke.object_id = obj_str.c_str();
+        stroke.page_id = page_str.c_str();
+        stroke.page_epoch = static_cast<uint64_t>(page_epoch);
+        stroke.interaction_epoch = static_cast<uint64_t>(interaction_epoch);
+        stroke.color_argb = static_cast<uint32_t>(color_argb);
+        stroke.width = static_cast<double>(width);
+        stroke.points = points.data();
+        stroke.point_count = points.size();
 
-    return static_cast<jint>(cohavora_room_whiteboard_submit_stroke(wrapper->room, &stroke));
+        return static_cast<jint>(cohavora_room_whiteboard_submit_stroke(raw_room, &stroke));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSubmitWhiteboardCommand(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jlong room_handle,
+    jint command_kind,
+    jstring cmd_id,
+    jstring page_id,
+    jlong page_epoch,
+    jlong interaction_epoch,
+    jstring target_id,
+    jstring obj_id,
+    jint obj_kind,
+    jint color_argb,
+    jdouble width,
+    jdouble font_size,
+    jstring text,
+    jdoubleArray points_xy) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
+
+        std::vector<cohavora_whiteboard_point> points;
+        if (points_xy) {
+            const jsize total_coords = env->GetArrayLength(points_xy);
+            if (total_coords < 0 || (total_coords % 2) != 0) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            if (total_coords > 0) {
+                std::vector<jdouble> coords(static_cast<size_t>(total_coords));
+                env->GetDoubleArrayRegion(points_xy, 0, total_coords, coords.data());
+                if (env->ExceptionCheck()) {
+                    ClearPendingJavaException(env);
+                    return COHAVORA_STATUS_INVALID_ARGUMENT;
+                }
+                points.resize(static_cast<size_t>(total_coords / 2));
+                for (size_t i = 0; i < points.size(); ++i) {
+                    points[i].x = coords[i * 2];
+                    points[i].y = coords[i * 2 + 1];
+                }
+            }
+        }
+
+        const std::string cmd_str = JStringToUtf8(env, cmd_id);
+        const std::string page_str = JStringToUtf8(env, page_id);
+        const std::string target_str = JStringToUtf8(env, target_id);
+        const std::string obj_str = JStringToUtf8(env, obj_id);
+        const std::string text_str = JStringToUtf8(env, text);
+
+        cohavora_whiteboard_command cmd{};
+        cmd.struct_size = sizeof(cmd);
+        cmd.command_kind = static_cast<int32_t>(command_kind);
+        cmd.command_id = cmd_str.c_str();
+        cmd.page_id = page_str.c_str();
+        cmd.page_epoch = static_cast<uint64_t>(page_epoch);
+        cmd.interaction_epoch = static_cast<uint64_t>(interaction_epoch);
+        cmd.target_id = target_str.empty() ? nullptr : target_str.c_str();
+        cmd.object_id = obj_str.empty() ? nullptr : obj_str.c_str();
+        cmd.object_kind = static_cast<int32_t>(obj_kind);
+        cmd.color_argb = static_cast<uint32_t>(color_argb);
+        cmd.width = static_cast<double>(width);
+        cmd.font_size = static_cast<double>(font_size);
+        cmd.text = text_str.empty() ? nullptr : text_str.c_str();
+        cmd.points = points.empty() ? nullptr : points.data();
+        cmd.point_count = points.size();
+
+        return static_cast<jint>(cohavora_room_whiteboard_submit_command(raw_room, &cmd));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSetWhiteboardLocked(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jlong room_handle,
+    jboolean locked) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        return static_cast<jint>(cohavora_room_whiteboard_set_locked(raw_room, locked ? 1 : 0));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSetWhiteboardWritersOpen(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jlong room_handle,
+    jboolean open) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        return static_cast<jint>(cohavora_room_whiteboard_set_writers_open(raw_room, open ? 1 : 0));
+    });
 }
 
 JNIEXPORT void JNICALL
@@ -695,16 +1023,21 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeRetireWhiteboard(
     JNIEnv* env,
     jclass /*cls*/,
     jlong room_handle) {
-    auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
-    if (!wrapper || !wrapper->room) return;
-    cohavora_room_whiteboard_retire(wrapper->room);
-    if (wrapper->wb_listener) {
-        if (wrapper->wb_listener->listener_ref) {
-            env->DeleteGlobalRef(wrapper->wb_listener->listener_ref);
+    JniBoundaryVoid(env, [&] {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return;
+        std::lock_guard cfg_lock(wrapper->wb_config_mutex);
+        raw_room = wrapper->room.load(std::memory_order_acquire);
+        if (!raw_room) return;
+        cohavora_room_whiteboard_retire(raw_room);
+        std::shared_ptr<WhiteboardListenerContext> old_wb;
+        {
+            std::lock_guard lock(wrapper->wb_mutex);
+            old_wb = std::move(wrapper->wb_listener);
         }
-        delete wrapper->wb_listener;
-        wrapper->wb_listener = nullptr;
-    }
+        old_wb.reset();
+    });
 }
 
 } // extern "C"

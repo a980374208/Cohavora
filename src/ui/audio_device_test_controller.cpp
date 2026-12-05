@@ -221,6 +221,7 @@ void FillToneBuffer(
 struct ToneResult {
 	bool success = false;
 	QString message;
+	QString endpoint;
 };
 
 class ScopedComInitialization final {
@@ -401,7 +402,13 @@ ToneResult PlayTone(
 	if (FAILED(result)) {
 		return { false, HResultMessage(QCoreApplication::translate("MeetingUI", "Play speaker test tone"), result) };
 	}
-	return { true, QString() };
+	LPWSTR rawEndpoint = nullptr;
+	QString endpoint;
+	if (SUCCEEDED(device->GetId(&rawEndpoint)) && rawEndpoint) {
+		endpoint = QString::fromWCharArray(rawEndpoint);
+	}
+	CoTaskMemFree(rawEndpoint);
+	return { true, QString(), endpoint };
 }
 
 } // namespace
@@ -529,10 +536,10 @@ void AudioDeviceTestController::startMicrophoneTest(const QString &deviceId) {
 		availableDevices.begin(),
 		availableDevices.end(),
 		[&](const livekit::WasapiDeviceInfo &device) {
-			return requestedId.empty() || device.id == requestedId;
+			return requestedId.empty() ? device.is_default : device.id == requestedId;
 		});
-	if (found == availableDevices.end()) {
-		emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "No microphone available"));
+	if (found == availableDevices.end() && (!requestedId.empty() || availableDevices.empty())) {
+		emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "No microphone available"), deviceId);
 		return;
 	}
 
@@ -543,8 +550,10 @@ void AudioDeviceTestController::startMicrophoneTest(const QString &deviceId) {
 	const auto source = std::make_shared<livekit::AudioSource>(48000, 1);
 	const auto capture = livekit::WasapiAudioCapture::Create();
 
-	source->addSink([this, generation](const livekit::AudioFrame &frame) {
-		if (_impl->shuttingDown.load(std::memory_order_acquire)
+	const auto endpoint = found == availableDevices.end() ? QString() : QString::fromStdString(found->id);
+	source->addSink([this, generation, endpoint](const livekit::AudioFrame &frame) {
+		if (frame.data().empty()
+			|| _impl->shuttingDown.load(std::memory_order_acquire)
 			|| !_impl->microphoneActive.load(std::memory_order_acquire)
 			|| _impl->microphoneGeneration.load(std::memory_order_acquire) != generation) {
 			return;
@@ -569,10 +578,11 @@ void AudioDeviceTestController::startMicrophoneTest(const QString &deviceId) {
 		const auto level = NormalizedLevel(frame);
 		QMetaObject::invokeMethod(
 			this,
-			[this, generation, level] {
+			[this, generation, level, first = previousNs == 0, endpoint] {
 				if (!_impl->shuttingDown.load(std::memory_order_acquire)
 					&& _impl->microphoneActive.load(std::memory_order_acquire)
 					&& _impl->microphoneGeneration.load(std::memory_order_acquire) == generation) {
+					if (first) emit microphoneSamplesReady(endpoint);
 					emit microphoneLevelChanged(level);
 				}
 			},
@@ -580,22 +590,22 @@ void AudioDeviceTestController::startMicrophoneTest(const QString &deviceId) {
 	});
 
 	livekit::WasapiCaptureConfig config;
-	config.device_id = requestedId;
+	config.device_id = endpoint.toStdString();
 	config.type = livekit::WasapiCaptureType::Microphone;
 	config.target_sample_rate = 48000;
 	config.target_channels = 1;
 	config.buffer_duration_ms = 20;
-	config.auto_reconnect = true;
+	config.auto_reconnect = false;
 
 	if (!capture->Init(config, source)) {
-		emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "Unable to initialize microphone test"));
+		emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "Unable to initialize microphone test"), endpoint);
 		return;
 	}
 	// WasapiAudioCapture creates a private APM by default. The level meter needs
 	// raw samples only and must not attach to the meeting's render reference.
 	capture->DisableApm();
 	if (!capture->Start()) {
-		emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "Unable to start microphone test"));
+		emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "Unable to start microphone test"), endpoint);
 		return;
 	}
 
@@ -658,14 +668,15 @@ void AudioDeviceTestController::playSpeakerTestTone(
 				}
 				QMetaObject::invokeMethod(
 					this,
-					[this, generation, result = std::move(result)]() mutable {
+					[this, generation, deviceId, result = std::move(result)]() mutable {
 						if (_impl->shuttingDown.load(std::memory_order_acquire)
 							|| _impl->speakerGeneration.load(std::memory_order_acquire) != generation) {
 							return;
 						}
 						_impl->speakerActive.store(false, std::memory_order_release);
 						emit speakerTestStateChanged(false);
-						emit speakerTestFinished(result.success, result.message);
+						if (result.success && !result.endpoint.isEmpty()) emit speakerTonePlayed(result.endpoint);
+						emit speakerTestFinished(result.success, result.message, deviceId);
 					},
 					Qt::QueuedConnection);
 			});
@@ -674,7 +685,7 @@ void AudioDeviceTestController::playSpeakerTestTone(
 			emit speakerTestStateChanged(false);
 			emit speakerTestFinished(
 				false,
-				QCoreApplication::translate("MeetingUI", "Unable to start the speaker test thread."));
+				QCoreApplication::translate("MeetingUI", "Unable to start the speaker test thread."), deviceId);
 			return;
 		}
 	}

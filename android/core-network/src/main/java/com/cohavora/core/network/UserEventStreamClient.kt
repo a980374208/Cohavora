@@ -1,0 +1,450 @@
+package com.cohavora.core.network
+
+import com.cohavora.core.model.CallAcceptedPayload
+import com.cohavora.core.model.CallSessionUi
+import com.cohavora.core.model.EventStreamConnectionState
+import com.cohavora.core.model.PresenceStatus
+import com.cohavora.core.model.UserPresenceItem
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
+import com.cohavora.kernel.UserEventRetryNative
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+
+sealed class UserStreamEvent {
+    data class Hello(
+        val latestSeq: Long,
+        val syncResetRequired: Boolean,
+        val selfPresence: UserPresenceItem?,
+        val activeIncomingCall: CallSessionUi?
+    ) : UserStreamEvent()
+
+    data class SyncSeqAdvanced(val seq: Long) : UserStreamEvent()
+    data class SessionKicked(val reason: String) : UserStreamEvent()
+    data class SessionAuthRejected(val reason: String) : UserStreamEvent()
+    data object ContactRelationUpdated : UserStreamEvent()
+    data object ContactRequestReceived : UserStreamEvent()
+    data object ContactRequestHandled : UserStreamEvent()
+    data class OrgTreeUpdated(val treeVersion: Long) : UserStreamEvent()
+    data object MeetingInvited : UserStreamEvent()
+    data class PresenceBatch(val items: List<UserPresenceItem>) : UserStreamEvent()
+    data class CallIncoming(val session: CallSessionUi) : UserStreamEvent()
+    data class CallAccepted(val payload: CallAcceptedPayload) : UserStreamEvent()
+    data class CallRejected(val session: CallSessionUi) : UserStreamEvent()
+    data class CallCancelled(val session: CallSessionUi) : UserStreamEvent()
+    data class CallTimeout(val session: CallSessionUi) : UserStreamEvent()
+}
+
+/**
+ * Native Kotlin UserEventStream WebSocket client (built on OkHttp WebSocket + Coroutines).
+ * 100% aligned with desktop src/net/user_event_stream_client.cpp:
+ * - /ws/events?since_seq=<N> incremental resume
+ * - Sends token and operationID exclusively via HTTP headers
+ * - 20s heartbeat ping + manualStatus
+ * - presence.watch subscription with automatic restore on reconnect
+ * - Immediately terminates without reconnect on 4001 / session.kicked / 401 / 403; retries normal failures with 500ms..30000ms jittered exponential backoff
+ */
+class UserEventStreamClient internal constructor(
+    baseClient: OkHttpClient?,
+    private val heartbeatIntervalMs: Long = 20_000L,
+    private val initialBackoffMs: Long = 0L,
+    private val maxBackoffMs: Long = 0L,
+    private val retryDelay: (Long, Long, Int, Int) -> Long = { initial, maximum, attempt, jitter ->
+        UserEventRetryNative.delayMs(initial, maximum, attempt, jitter)
+    }
+) {
+    constructor(
+        heartbeatIntervalMs: Long = 20_000L,
+        initialBackoffMs: Long = 0L,
+        maxBackoffMs: Long = 0L
+    ) : this(null, heartbeatIntervalMs, initialBackoffMs, maxBackoffMs)
+    private val client: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .proxy(Proxy.NO_PROXY)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private data class PendingDelivery(
+        val serial: Long,
+        val authGen: Long,
+        val event: UserStreamEvent,
+        val seq: Long
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectionSerial = AtomicLong(0L)
+    private val deliveryChannel = Channel<PendingDelivery>(Channel.UNLIMITED)
+
+    private val mutableState = MutableStateFlow(EventStreamConnectionState.Disconnected)
+    val state: StateFlow<EventStreamConnectionState> = mutableState.asStateFlow()
+
+    private val mutableLastSeq = MutableStateFlow(0L)
+    val lastSeq: StateFlow<Long> = mutableLastSeq.asStateFlow()
+
+    @Volatile var onSessionEvent: (suspend (Long, UserStreamEvent) -> Unit)? = null
+
+    private val mutableEvents = MutableSharedFlow<UserStreamEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<UserStreamEvent> = mutableEvents.asSharedFlow()
+
+    init {
+        scope.launch {
+            for (item in deliveryChannel) {
+                if (item.serial != connectionSerial.get() || item.authGen != activeAuthGen) {
+                    continue
+                }
+                if (item.seq > 0L && item.seq <= mutableLastSeq.value) continue
+                when (val event = item.event) {
+                    is UserStreamEvent.Hello -> if (event.syncResetRequired) mutableLastSeq.value = 0L
+                    is UserStreamEvent.SyncSeqAdvanced -> {
+                        if (event.seq <= mutableLastSeq.value) continue
+                        mutableLastSeq.value = event.seq
+                    }
+                    else -> Unit
+                }
+                try {
+                    val consume = onSessionEvent
+                    if (consume != null) {
+                        consume(item.authGen, item.event)
+                    } else {
+                        mutableEvents.emit(item.event)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Isolate subscriber exceptions so a single callback failure does not permanently terminate the consumer coroutine
+                }
+            }
+        }
+    }
+
+    @Volatile
+    private var activeAuthGen: Long = 0L
+
+    @Volatile
+    private var activeBaseUrl: String = ""
+
+    @Volatile
+    private var activeToken: String = ""
+
+    @Volatile
+    private var manualStatusWire: String = PresenceStatus.Online.wire
+
+    @Volatile
+    private var activeWs: WebSocket? = null
+
+    @Volatile
+    private var heartbeatJob: Job? = null
+
+    @Volatile
+    private var reconnectJob: Job? = null
+
+    @Volatile
+    private var retryAttempt = 0
+
+    @Volatile
+    private var cachedFixedWatch: List<String>? = null
+
+    @Volatile
+    private var cachedViewportWatch: List<String>? = null
+
+    fun setInitialSinceSeq(seq: Long) {
+        if (seq >= 0L) mutableLastSeq.value = seq
+    }
+
+    @Synchronized
+    fun start(
+        authGeneration: Long,
+        httpBaseUrl: String,
+        token: String,
+        sinceSeq: Long = mutableLastSeq.value
+    ) {
+        val wsUrl = OpenMeetingEndpoints.buildUserEventsWebSocketUrl(httpBaseUrl, sinceSeq)
+        if (wsUrl.isEmpty() || token.isBlank()) {
+            stop()
+            return
+        }
+        val serial = connectionSerial.incrementAndGet()
+        if (activeAuthGen != authGeneration || activeBaseUrl != httpBaseUrl || activeToken != token) {
+            cachedFixedWatch = null
+            cachedViewportWatch = null
+        }
+        cancelBackgroundJobs()
+        val prevWs = activeWs.also { activeWs = null }
+        prevWs?.cancel()
+
+        activeAuthGen = authGeneration
+        activeBaseUrl = httpBaseUrl
+        activeToken = token
+        if (sinceSeq >= 0L) mutableLastSeq.value = sinceSeq
+        retryAttempt = 0
+
+        openConnection(serial, authGeneration, initial = true)
+    }
+
+    @Synchronized
+    fun stop() {
+        connectionSerial.incrementAndGet()
+        cancelBackgroundJobs()
+        val prevWs = activeWs.also { activeWs = null }
+        prevWs?.close(1000, "client_stop")
+        cachedFixedWatch = null
+        cachedViewportWatch = null
+        activeToken = ""
+        mutableState.value = EventStreamConnectionState.Disconnected
+    }
+
+    fun setManualPresenceStatus(status: PresenceStatus) {
+        val normalized = if (status == PresenceStatus.Away) PresenceStatus.Away else PresenceStatus.Online
+        manualStatusWire = normalized.wire
+        if (mutableState.value == EventStreamConnectionState.Connected) {
+            sendPingFrame()
+        }
+    }
+
+    @Synchronized
+    fun sendPresenceWatch(fixedUserIds: List<String>? = null, viewportUserIds: List<String>? = null) {
+        if ((fixedUserIds == null || fixedUserIds == cachedFixedWatch) &&
+            (viewportUserIds == null || viewportUserIds == cachedViewportWatch)) return
+        if (fixedUserIds != null) cachedFixedWatch = fixedUserIds
+        if (viewportUserIds != null) cachedViewportWatch = viewportUserIds
+        if (mutableState.value != EventStreamConnectionState.Connected) return
+
+        writePresenceWatch(activeWs, fixedUserIds, viewportUserIds)
+    }
+
+    private fun writePresenceWatch(socket: WebSocket?, fixedUserIds: List<String>?, viewportUserIds: List<String>?) {
+        val frame = JSONObject().put("type", "presence.watch")
+        fixedUserIds?.let { ids ->
+            frame.put("fixedUserIDs", JSONArray().apply { ids.forEach { put(it) } })
+        }
+        viewportUserIds?.let { ids ->
+            frame.put("userIDs", JSONArray().apply { ids.forEach { put(it) } })
+        }
+        socket?.send(frame.toString())
+    }
+
+    fun ingestFrameForTesting(jsonText: String, expectedAuthGen: Long) {
+        if (expectedAuthGen != activeAuthGen || activeToken.isEmpty()) return
+        val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return
+        dispatchSingleFrame(obj, connectionSerial.get(), expectedAuthGen)
+    }
+
+    @Synchronized
+    private fun openConnection(serial: Long, authGen: Long, initial: Boolean) {
+        if (serial != connectionSerial.get()) return
+        val wsUrl = OpenMeetingEndpoints.buildUserEventsWebSocketUrl(activeBaseUrl, mutableLastSeq.value)
+        if (wsUrl.isEmpty() || activeToken.isBlank()) {
+            mutableState.value = EventStreamConnectionState.Disconnected
+            return
+        }
+        mutableState.value = if (initial) EventStreamConnectionState.Connecting else EventStreamConnectionState.Reconnecting
+
+        val request = Request.Builder()
+            .url(wsUrl)
+            .header("token", activeToken)
+            .header("operationID", "ws-${System.currentTimeMillis()}-$serial")
+            .build()
+
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                synchronized(this@UserEventStreamClient) {
+                    if (serial != connectionSerial.get() || activeWs !== webSocket) {
+                        webSocket.cancel()
+                        return
+                    }
+                    retryAttempt = 0
+                    if (cachedFixedWatch != null || cachedViewportWatch != null) {
+                        writePresenceWatch(webSocket, cachedFixedWatch, cachedViewportWatch)
+                    }
+                    mutableState.value = EventStreamConnectionState.Connected
+                    startHeartbeat(serial)
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (serial != connectionSerial.get() || authGen != activeAuthGen || activeWs !== webSocket) return
+                val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+                dispatchSingleFrame(obj, serial, authGen)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = synchronized(this@UserEventStreamClient) {
+                if (serial != connectionSerial.get() || activeWs !== webSocket) return
+                activeWs = null
+                heartbeatJob?.cancel()
+                if (code == WS_CLOSE_SESSION_KICKED) {
+                    mutableState.value = EventStreamConnectionState.Disconnected
+                    if (authGen == activeAuthGen) {
+                        deliver(serial, authGen, UserStreamEvent.SessionKicked("duplicated_login"))
+                    }
+                    return
+                }
+                scheduleReconnect(serial, authGen)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = synchronized(this@UserEventStreamClient) {
+                if (serial != connectionSerial.get() || activeWs !== webSocket) return
+                activeWs = null
+                heartbeatJob?.cancel()
+                val httpStatus = response?.code
+                if (httpStatus == 401 || httpStatus == 403) {
+                    val detail = (response.message + " " + runCatching { response.body?.string().orEmpty() }.getOrDefault("")).lowercase()
+                    mutableState.value = EventStreamConnectionState.Disconnected
+                    if (authGen == activeAuthGen) {
+                        if ("duplicated_login" in detail || "session_kicked" in detail || "kickoffmeeting" in detail) {
+                            deliver(serial, authGen, UserStreamEvent.SessionKicked("duplicated_login"))
+                        } else {
+                            deliver(serial, authGen, UserStreamEvent.SessionAuthRejected("token_invalid"))
+                        }
+                    }
+                    return
+                }
+                scheduleReconnect(serial, authGen)
+            }
+        })
+        activeWs = ws
+    }
+
+    private fun startHeartbeat(serial: Long) {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (serial == connectionSerial.get()) {
+                delay(heartbeatIntervalMs)
+                if (serial != connectionSerial.get()) break
+                sendPingFrame()
+            }
+        }
+    }
+
+    private fun sendPingFrame() {
+        val ping = JSONObject()
+            .put("type", "ping")
+            .put("manualStatus", manualStatusWire)
+        activeWs?.send(ping.toString())
+    }
+
+    private fun scheduleReconnect(serial: Long, authGen: Long) {
+        if (serial != connectionSerial.get()) return
+        mutableState.value = EventStreamConnectionState.Reconnecting
+        val delayMs = retryDelay(initialBackoffMs, maxBackoffMs, retryAttempt, Random.nextInt(1000))
+        if (retryAttempt < 63) ++retryAttempt
+
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (serial == connectionSerial.get() && authGen == activeAuthGen && activeToken.isNotBlank()) {
+                openConnection(serial, authGen, initial = false)
+            }
+        }
+    }
+
+    private fun cancelBackgroundJobs() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+    }
+
+    private fun deliver(serial: Long, authGen: Long, event: UserStreamEvent, seq: Long = 0L) {
+        if (serial != connectionSerial.get() || authGen != activeAuthGen) return
+        deliveryChannel.trySend(PendingDelivery(serial, authGen, event, seq))
+    }
+
+    private fun dispatchSingleFrame(root: JSONObject, serial: Long, authGen: Long) {
+        if (serial != connectionSerial.get() || authGen != activeAuthGen) return
+        val type = root.safeString("type").trim()
+        if (type.isEmpty()) return
+
+        val seq = root.safeLong("seq", 0L)
+        val payload = root.optJSONObject("payload") ?: JSONObject()
+        fun deliverFrame(event: UserStreamEvent) = deliver(serial, authGen, event, seq)
+        when (type) {
+            "hello_ok" -> {
+                val latestSeq = payload.safeLong("latestSeq", 0L)
+                val syncReset = payload.optBoolean("syncResetRequired", false)
+                val selfPresence = payload.optJSONObject("selfPresence")?.let { OpenMeetingJsonParsers.parseUserPresence(it) }
+                val activeCall = payload.optJSONObject("activeIncomingCall")?.let { OpenMeetingJsonParsers.parseCallSession(it) }
+                deliver(serial, authGen, UserStreamEvent.Hello(latestSeq, syncReset, selfPresence, activeCall))
+                selfPresence?.let { deliver(serial, authGen, UserStreamEvent.PresenceBatch(listOf(it))) }
+                activeCall?.let { deliver(serial, authGen, UserStreamEvent.CallIncoming(it)) }
+
+                val missed = if (syncReset) null else payload.optJSONArray("missedEvents")
+                if (missed != null) {
+                    for (i in 0 until missed.length()) {
+                        val sub = missed.optJSONObject(i) ?: continue
+                        if (sub.safeString("type") != "hello_ok") {
+                            dispatchSingleFrame(sub, serial, authGen)
+                        }
+                    }
+                }
+                val baseline = if (syncReset) latestSeq else maxOf(seq, latestSeq)
+                if (baseline > 0L) deliver(serial, authGen, UserStreamEvent.SyncSeqAdvanced(baseline))
+                return
+            }
+
+            "pong" -> {
+                payload.optJSONObject("selfPresence")?.let {
+                    deliverFrame(UserStreamEvent.PresenceBatch(listOf(OpenMeetingJsonParsers.parseUserPresence(it))))
+                }
+            }
+
+            "session.kicked" -> {
+                val reason = payload.safeString("reason", "duplicated_login")
+                deliver(serial, authGen, UserStreamEvent.SessionKicked(reason))
+            }
+
+            "contact.relation_updated" -> deliverFrame(UserStreamEvent.ContactRelationUpdated)
+            "contact.request_received" -> deliverFrame(UserStreamEvent.ContactRequestReceived)
+            "contact.request_handled" -> deliverFrame(UserStreamEvent.ContactRequestHandled)
+            "org.tree_updated" -> deliverFrame(UserStreamEvent.OrgTreeUpdated(payload.safeLong("treeVersion", 0L)))
+            "meeting.invited" -> deliverFrame(UserStreamEvent.MeetingInvited)
+            "presence.changed_batch" -> {
+                val arr = payload.optJSONArray("items") ?: return
+                val list = ArrayList<UserPresenceItem>(arr.length())
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { list.add(OpenMeetingJsonParsers.parseUserPresence(it)) }
+                }
+                if (list.isNotEmpty()) deliverFrame(UserStreamEvent.PresenceBatch(list))
+            }
+
+            "call.incoming" -> deliverFrame(UserStreamEvent.CallIncoming(OpenMeetingJsonParsers.parseCallSession(payload)))
+            "call.accepted" -> deliverFrame(UserStreamEvent.CallAccepted(OpenMeetingJsonParsers.parseAcceptCallResponse(payload)))
+            "call.rejected" -> deliverFrame(UserStreamEvent.CallRejected(OpenMeetingJsonParsers.parseCallSession(payload)))
+            "call.cancelled" -> deliverFrame(UserStreamEvent.CallCancelled(OpenMeetingJsonParsers.parseCallSession(payload)))
+            "call.timeout" -> deliverFrame(UserStreamEvent.CallTimeout(OpenMeetingJsonParsers.parseCallSession(payload)))
+        }
+        if (serial == connectionSerial.get() && authGen == activeAuthGen && seq > 0L) {
+            deliver(serial, authGen, UserStreamEvent.SyncSeqAdvanced(seq))
+        }
+    }
+
+    companion object {
+        const val WS_CLOSE_SESSION_KICKED = 4001
+    }
+}

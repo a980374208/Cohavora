@@ -3,7 +3,7 @@
 namespace OpenMeeting {
 
 // ----------------------------------------------------
-// ParticipantListModel 实现
+// ParticipantListModel implementation
 // ----------------------------------------------------
 
 ParticipantListModel::ParticipantListModel(QObject *parent)
@@ -95,7 +95,7 @@ ParticipantInfo ParticipantListModel::findParticipantById(const QString &identit
 }
 
 // ----------------------------------------------------
-// ParticipantFilterProxyModel 实现
+// ParticipantFilterProxyModel implementation
 // ----------------------------------------------------
 
 ParticipantFilterProxyModel::ParticipantFilterProxyModel(QObject *parent)
@@ -125,19 +125,19 @@ bool ParticipantFilterProxyModel::lessThan(const QModelIndex &source_left, const
     bool leftLocal = source_left.data(IsLocalRole).toBool();
     bool rightLocal = source_right.data(IsLocalRole).toBool();
     if (leftLocal != rightLocal) {
-        return leftLocal; // 本地用户置顶
+        return leftLocal; // Pin local user at top
     }
 
     bool leftHost = source_left.data(IsHostRole).toBool();
     bool rightHost = source_right.data(IsHostRole).toBool();
     if (leftHost != rightHost) {
-        return leftHost; // 主持人次顶
+        return leftHost; // Pin host right below local user
     }
 
     bool leftSpeaking = source_left.data(IsSpeakingRole).toBool();
     bool rightSpeaking = source_right.data(IsSpeakingRole).toBool();
     if (leftSpeaking != rightSpeaking) {
-        return leftSpeaking; // 正在发言优先
+        return leftSpeaking; // Prioritize active speaker
     }
 
     QString leftName = source_left.data(NameRole).toString();

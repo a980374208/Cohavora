@@ -49,6 +49,39 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
     case Qt::DisplayRole:
     case TextRole:
         return item.text;
+    case Qt::AccessibleTextRole: {
+        if (item.isRecalled) {
+            return QStringLiteral("[已撤回]");
+        }
+        const QString statusStr = [&]() {
+            switch (item.status) {
+            case MessageSendStatus::Sending:
+                return QStringLiteral("Sending %1%").arg(item.progress);
+            case MessageSendStatus::Receiving:
+                return QStringLiteral("Receiving %1%").arg(item.progress);
+            case MessageSendStatus::Failed:
+                return item.errorMessage.isEmpty()
+                    ? QStringLiteral("Failed")
+                    : QStringLiteral("Failed: %1").arg(item.errorMessage);
+            case MessageSendStatus::Sent:
+                return QStringLiteral("Sent");
+            }
+            return QStringLiteral("Sent");
+        }();
+        if (item.type == ChatMessageType::Image) {
+            return QStringLiteral("[Image] %1 (%2, %3 B, %4)")
+                .arg(item.fileName, statusStr)
+                .arg(item.fileSize)
+                .arg(item.fileData.size());
+        }
+        if (item.type == ChatMessageType::File) {
+            return QStringLiteral("[File] %1 (%2, %3 B, %4)")
+                .arg(item.fileName, statusStr)
+                .arg(item.fileSize)
+                .arg(item.fileData.size());
+        }
+        return item.text;
+    }
     case MessageIdRole:
         return item.id;
     case SenderIdentityRole:
@@ -210,7 +243,7 @@ bool MeetingChatModel::updateMessageStatus(
     item.progress = progress;
     item.errorMessage = errorMessage;
     const QModelIndex idx = index(row);
-    emit dataChanged(idx, idx, {StatusRole, ProgressRole, ErrorMessageRole, ItemRole});
+    emit dataChanged(idx, idx, {StatusRole, ProgressRole, ErrorMessageRole, ItemRole, Qt::AccessibleTextRole});
     return true;
 }
 
@@ -228,7 +261,7 @@ bool MeetingChatModel::updateReceivingProgress(const QString &transferId, int pr
     }
     item.progress = progress;
     const QModelIndex idx = index(row);
-    emit dataChanged(idx, idx, {ProgressRole, ItemRole});
+    emit dataChanged(idx, idx, {ProgressRole, ItemRole, Qt::AccessibleTextRole});
     return true;
 }
 
@@ -250,7 +283,7 @@ bool MeetingChatModel::completeReceivingMedia(const QString &transferId, const Q
     item.progress = 100;
     cacheThumbnailForItem(item);
     const QModelIndex idx = index(row);
-    emit dataChanged(idx, idx, {FileDataRole, FileSizeRole, StatusRole, ProgressRole, ThumbnailRole, ItemRole});
+    emit dataChanged(idx, idx, {FileDataRole, FileSizeRole, StatusRole, ProgressRole, ThumbnailRole, ItemRole, Qt::AccessibleTextRole});
     return true;
 }
 
@@ -269,7 +302,7 @@ bool MeetingChatModel::failReceivingMedia(const QString &transferId, const QStri
     item.status = MessageSendStatus::Failed;
     item.errorMessage = reason;
     const QModelIndex idx = index(row);
-    emit dataChanged(idx, idx, {StatusRole, ErrorMessageRole, ItemRole});
+    emit dataChanged(idx, idx, {StatusRole, ErrorMessageRole, ItemRole, Qt::AccessibleTextRole});
     return true;
 }
 

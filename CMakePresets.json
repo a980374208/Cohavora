@@ -40,7 +40,8 @@
       "displayName": "Windows VS 2026 - Development",
       "inherits": "windows-vs2026-base",
       "cacheVariables": {
-        "COHAVORA_BUILD_SAMPLES": "ON"
+        "COHAVORA_BUILD_SAMPLES": "ON",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
@@ -48,7 +49,8 @@
       "displayName": "Windows VS 2026 - Release",
       "inherits": "windows-vs2026-base",
       "cacheVariables": {
-        "COHAVORA_REQUIRE_UI_TRANSLATIONS": "ON"
+        "COHAVORA_REQUIRE_UI_TRANSLATIONS": "ON",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
     },
     {
@@ -69,7 +71,8 @@
       "displayName": "Windows CLion - Debug",
       "inherits": "windows-clion-ninja-base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
@@ -77,7 +80,8 @@
       "displayName": "Windows CLion - RelWithDebInfo",
       "inherits": "windows-clion-ninja-base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
@@ -86,7 +90,8 @@
       "inherits": "windows-clion-ninja-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "COHAVORA_REQUIRE_UI_TRANSLATIONS": "ON"
+        "COHAVORA_REQUIRE_UI_TRANSLATIONS": "ON",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
     },
     {
@@ -103,7 +108,8 @@
       "cacheVariables": {
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
@@ -112,7 +118,8 @@
       "inherits": "ubuntu-ninja-relwithdebinfo",
       "binaryDir": "${sourceDir}/out/build/ubuntu-product",
       "cacheVariables": {
-        "COHAVORA_LINUX_PRODUCT_UI": "ON"
+        "COHAVORA_LINUX_PRODUCT_UI": "ON",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "ON"
       }
     },
     {
@@ -121,7 +128,8 @@
       "inherits": "ubuntu-product",
       "binaryDir": "${sourceDir}/out/build/ubuntu-clion-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
     },
     {
@@ -179,6 +187,7 @@
         "COHAVORA_BUILD_MEETING_APP": "OFF",
         "COHAVORA_BUILD_SAMPLES": "OFF",
         "COHAVORA_BUILD_JNI": "ON",
+        "COHAVORA_ANDROID_NATIVE_H264": "ON",
         "CMAKE_SHARED_LINKER_FLAGS": "-Wl,-z,max-page-size=16384"
       }
     },
@@ -205,28 +214,6 @@
       }
     },
     {
-      "name": "macos-arm64-desktop-relwithdebinfo",
-      "displayName": "macOS arm64 - Full Desktop Meeting App",
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Darwin"
-      },
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/out/build/${presetName}",
-      "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_OSX_ARCHITECTURES": "arm64",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
-        "VCPKG_TARGET_TRIPLET": "arm64-osx",
-        "COHAVORA_BUILD_KERNEL_ONLY": "OFF",
-        "COHAVORA_BUILD_MEETING_APP": "ON",
-        "COHAVORA_BUILD_SAMPLES": "OFF",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
-      }
-    },
-    {
       "name": "kernel-ios-arm64",
       "displayName": "iOS arm64 device - Kernel and Objective-C++ host",
       "condition": {
@@ -248,6 +235,30 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_SYSTEM_NAME": "iOS",
         "CMAKE_OSX_SYSROOT": "iphoneos"
+      }
+    },
+    {
+      "name": "kernel-ios-arm64-simulator",
+      "displayName": "iOS arm64 simulator - Kernel and Objective-C++ host",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
+        "VCPKG_TARGET_TRIPLET": "arm64-ios-simulator",
+        "COHAVORA_BUILD_KERNEL_ONLY": "ON",
+        "COHAVORA_BUILD_MEETING_APP": "OFF",
+        "COHAVORA_BUILD_SAMPLES": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_SYSROOT": "iphonesimulator"
       }
     }
   ],
@@ -338,6 +349,7 @@
       "configuration": "RelWithDebInfo",
       "targets": [
         "cohavora_kernel_rtc",
+        "cohavora_business_c",
         "cohavora_kernel_c"
       ]
     },
@@ -346,6 +358,7 @@
       "configurePreset": "kernel-linux-x64-relwithdebinfo",
       "targets": [
         "cohavora_kernel_rtc",
+        "cohavora_business_c",
         "cohavora_kernel_c"
       ]
     },
@@ -354,6 +367,7 @@
       "configurePreset": "kernel-android-arm64",
       "targets": [
         "cohavora_kernel_rtc",
+        "cohavora_business_c",
         "cohavora_kernel_c",
         "cohavora_kernel_jni"
       ]
@@ -368,19 +382,8 @@
       "configurePreset": "kernel-macos-arm64-relwithdebinfo",
       "targets": [
         "cohavora_kernel_rtc",
+        "cohavora_business_c",
         "cohavora_kernel_c"
-      ]
-    },
-    {
-      "name": "macos-arm64-desktop-relwithdebinfo",
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Darwin"
-      },
-      "configurePreset": "macos-arm64-desktop-relwithdebinfo",
-      "targets": [
-        "cohavora_app"
       ]
     },
     {
@@ -393,6 +396,22 @@
       },
       "targets": [
         "cohavora_kernel_rtc",
+        "cohavora_business_c",
+        "cohavora_kernel_c",
+        "cohavora_ios_host"
+      ]
+    },
+    {
+      "name": "kernel-ios-arm64-simulator",
+      "configurePreset": "kernel-ios-arm64-simulator",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_business_c",
         "cohavora_kernel_c",
         "cohavora_ios_host"
       ]

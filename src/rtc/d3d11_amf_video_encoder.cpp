@@ -54,7 +54,7 @@
 #include "modules/video_coding/codecs/external/amf_video_encoder.h"
 #include "modules/video_coding/codecs/external/amf_video_encoder_backend.h"
 #include "modules/video_coding/codecs/external/hardware_encoder_probe.h"
-#if defined(COHAVORA_HAS_BACKEND_ENCODERS)
+#if defined(COHAVORA_HAS_X265_ENCODER)
 #include "modules/video_coding/codecs/external/x265_video_encoder.h"
 #endif
 #include "modules/video_coding/codecs/h264/include/h264.h"
@@ -2024,6 +2024,11 @@ public:
         }
         const std::size_t luma_bytes =
             static_cast<std::size_t>(stride_) * frame.height;
+        const std::size_t nv12_bytes = luma_bytes * 3 / 2;
+        if (slot->pixels.size() != nv12_bytes) {
+            slot->pixels.assign(nv12_bytes, 128);
+            std::memset(slot->pixels.data(), 16, luma_bytes);
+        }
         for (int row = 0; row < frame.height; ++row) {
             std::memcpy(
                 slot->pixels.data() + static_cast<std::size_t>(row) * stride_,
@@ -2088,7 +2093,7 @@ public:
         session_.ReleaseRuntime(!retirement_failed_);
         if (inputs_retired && slots_) {
             for (auto& slot : *slots_) {
-                slot.pixels.clear();
+                decltype(slot.pixels){}.swap(slot.pixels);
                 slot.dx11_texture.Reset();
             }
         }
@@ -2683,8 +2688,6 @@ private:
     void AllocateInputAndLog() {
         direct_input_rejected_ = false;
         stride_ = (config_.width + 15) & ~15;
-        const std::size_t luma_bytes =
-            static_cast<std::size_t>(stride_) * config_.height;
 
         D3D11_TEXTURE2D_DESC tex_desc{};
         tex_desc.Width = static_cast<UINT>(config_.width);
@@ -2700,8 +2703,6 @@ private:
         tex_desc.MiscFlags = 0;
 
         for (auto& slot : *slots_) {
-            slot.pixels.assign(luma_bytes * 3 / 2, 128);
-            std::memset(slot.pixels.data(), 16, luma_bytes);
             slot.dx11_texture.Reset();
             if (session_.device()) {
                 session_.device()->CreateTexture2D(
@@ -3528,6 +3529,7 @@ std::unique_ptr<webrtc::VideoEncoder> CreateD3d11AmfVideoEncoder(
     }
     if (webrtc::IsBackendH265FormatSupported(format)) {
 #if defined(RTC_ENABLE_H265)
+#if defined(COHAVORA_HAS_X265_ENCODER)
         auto hardware = CreateD3d11AmfHardwareEncoder(
             format,
             webrtc::BackendFailurePolicy::kSameCodecSoftwareFallback);
@@ -3545,6 +3547,20 @@ std::unique_ptr<webrtc::VideoEncoder> CreateD3d11AmfVideoEncoder(
         return webrtc::CreateVideoEncoderSoftwareFallbackWrapper(
             env, std::move(software), std::move(hardware),
             /*prefer_temporal_support=*/false);
+#else
+        auto hardware = CreateD3d11AmfHardwareEncoder(
+            format, webrtc::BackendFailurePolicy::kDefault);
+        if (!hardware) {
+            RTC_LOG(LS_WARNING)
+                << "H265 encoder requested=AMF effective=unavailable "
+                   "fallbackReason=adapter construction failed";
+            return nullptr;
+        }
+        RTC_LOG(LS_INFO) << "H265 encoder requested=AMF effective="
+                         << hardware->GetEncoderInfo().implementation_name
+                         << " runtimeFallback=none";
+        return hardware;
+#endif
 #else
         return nullptr;
 #endif

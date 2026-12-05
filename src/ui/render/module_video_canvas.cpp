@@ -106,6 +106,7 @@ struct ModuleVideoCanvas::Worker {
     uint32_t moduleVersion = 0;
     std::atomic<RenderGpuFailure> failure{RenderGpuFailure::None};
     std::atomic<bool> stop{false}, exposed{false};
+    bool clearUploaded = false;
     std::atomic<int64_t> busySince{0};
     std::atomic<uint64_t> presentedScene{0};
     const int64_t started = Now();
@@ -139,15 +140,32 @@ struct ModuleVideoCanvas::Worker {
                 busySince.store(0);
                 while (!stop.load()) {
                     std::shared_ptr<const Scene> scene;
+                    bool clear = false;
                     std::function<void(BackendDevice&)> task;
                     {
                         std::unique_lock lock(mutex);
-                        wake.wait(lock, [&] { return stop.load() || bool(pending); });
+                        wake.wait(lock, [&] { return stop.load() || bool(pending) || clearUploaded; });
                         if (stop.load()) break;
+                        clear = std::exchange(clearUploaded, false);
                         scene = std::exchange(pending, {});
                         task = std::exchange(testTask, {});
                     }
-                    if (!exposed.load()) continue;
+                    if (clear) {
+                        for (auto& [_, resource] : uploaded) device->Remove(resource.id);
+                        uploaded.clear();
+                    }
+                    if (!scene) continue;
+                    if (!exposed.load()) {
+                        if (scene->target.surface_generation == generation) {
+                            std::set<uint64_t> live;
+                            for (const auto& resource : scene->resources) live.insert(resource.id.value);
+                            for (auto it = uploaded.begin(); it != uploaded.end();) {
+                                if (!live.count(it->first)) { device->Remove(it->second.id); it = uploaded.erase(it); }
+                                else ++it;
+                            }
+                        }
+                        continue;
+                    }
                     if (scene->target.surface_generation != generation) continue;
                     busySince.store(Now());
                     result = device->Resize(scene->target);
@@ -165,6 +183,7 @@ struct ModuleVideoCanvas::Worker {
                         if (it != uploaded.end() && it->second.frame == resource.frame &&
                             it->second.image.cacheKey() == resource.image.cacheKey()) continue;
                         if (resource.frame) {
+                            if (!resource.frame->pixels) continue;
                             const auto upload_started_at = std::chrono::steady_clock::now();
                             result = UploadVideoFrame(*device, resource.id, *resource.frame->pixels, texture_api);
                             resource.frame->pixels->NotifyRenderStage(
@@ -390,7 +409,19 @@ void ModuleVideoCanvas::submitFrame(const std::string& key, VideoRenderFrame::Pt
 }
 void ModuleVideoCanvas::removeFrame(const std::string& key) { videos_.erase(key); }
 void ModuleVideoCanvas::removeDecorationTexture(const std::string& key) { overlays_.erase(key); }
-void ModuleVideoCanvas::clearBackend() { videos_.clear(); overlays_.clear(); building_.reset(); }
+void ModuleVideoCanvas::clearBackend() {
+    videos_.clear();
+    overlays_.clear();
+    building_.reset();
+    if (worker_) {
+        {
+            std::lock_guard lock(worker_->mutex);
+            worker_->pending.reset();
+            worker_->clearUploaded = true;
+        }
+        worker_->wake.notify_one();
+    }
+}
 VideoFrameGeometry ModuleVideoCanvas::frameGeometry(const std::string& key) const {
     const auto it = videos_.find(key);
     if (it == videos_.end() || !it->second.frame) return {};

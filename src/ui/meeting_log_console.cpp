@@ -26,6 +26,11 @@
 #include <QtCore/QStringList>
 #include <algorithm>
 #include <array>
+#include <ctime>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 #include <QtGui/QFont>
 #include <atomic>
@@ -148,6 +153,76 @@ QString ConsoleContext(const QString &sessionId, const QString &operationId) {
 void SetLabelTextIfChanged(QLabel *label, const QString &text) {
 	if (label && label->text() != text) label->setText(text);
 }
+struct TransparentStringHash final {
+	using is_transparent = void;
+	std::size_t operator()(std::string_view sv) const noexcept {
+		return std::hash<std::string_view>{}(sv);
+	}
+};
+
+QString InternMirrorLabel(std::string_view text) {
+	if (text.empty()) return {};
+	thread_local std::unordered_map<
+		std::string, QString, TransparentStringHash, std::equal_to<>> interned;
+	if (const auto it = interned.find(text); it != interned.end()) {
+		return it->second;
+	}
+	QString value = QString::fromLatin1(text.data(), static_cast<int>(text.size()));
+	if (interned.size() < 256) {
+		interned.emplace(std::string(text), value);
+	}
+	return value;
+}
+struct CachedMirrorText {
+	std::string raw;
+	QString value;
+};
+QString InternRecentMirrorText(CachedMirrorText &cached, std::string_view text) {
+	if (text.empty()) return {};
+	if (cached.raw != text) {
+		cached.raw.assign(text.data(), text.size());
+		cached.value = QString::fromLatin1(text.data(), static_cast<int>(text.size()));
+	}
+	return cached.value;
+}
+QString InternMirrorSessionId(std::string_view text) {
+	thread_local CachedMirrorText cached;
+	return InternRecentMirrorText(cached, text);
+}
+QString InternMirrorOperationId(std::string_view text) {
+	thread_local CachedMirrorText cached;
+	return InternRecentMirrorText(cached, text);
+}
+QString FormatMirrorTimeLocal(qint64 epochMs) {
+	const qint64 secFloor = epochMs >= 0 ? (epochMs / 1000) : ((epochMs - 999) / 1000);
+	const int msec = static_cast<int>(epochMs - secFloor * 1000);
+	const std::time_t tt = static_cast<std::time_t>(secFloor);
+	std::tm tmLocal{};
+#if defined(_WIN32)
+	const bool ok = (static_cast<qint64>(tt) == secFloor) && (::localtime_s(&tmLocal, &tt) == 0);
+#else
+	const bool ok = (static_cast<qint64>(tt) == secFloor) && (::localtime_r(&tt, &tmLocal) != nullptr);
+#endif
+	if (!ok || tmLocal.tm_hour < 0 || tmLocal.tm_min < 0 || tmLocal.tm_sec < 0) {
+		return QDateTime::fromMSecsSinceEpoch(epochMs).toString(QStringLiteral("hh:mm:ss.zzz"));
+	}
+	QString out(12, Qt::Uninitialized);
+	QChar *d = out.data();
+	const auto write2 = [](QChar *p, int value) {
+		p[0] = QChar(u'0' + (value / 10) % 10);
+		p[1] = QChar(u'0' + (value % 10));
+	};
+	write2(d + 0, tmLocal.tm_hour);
+	d[2] = QChar(u':');
+	write2(d + 3, tmLocal.tm_min);
+	d[5] = QChar(u':');
+	write2(d + 6, tmLocal.tm_sec);
+	d[8] = QChar(u'.');
+	d[9] = QChar(u'0' + (msec / 100) % 10);
+	d[10] = QChar(u'0' + (msec / 10) % 10);
+	d[11] = QChar(u'0' + (msec % 10));
+	return out;
+}
 } // namespace
 
 bool MeetingLogConsoleWindow::ConfigureStorageRoots(
@@ -262,7 +337,7 @@ void MeetingLogConsoleWindow::initUi() {
 	mainLayout->setContentsMargins(12, 12, 12, 12);
 	mainLayout->setSpacing(10);
 
-	// 顶部工具条
+	// Top toolbar
 	auto topLayout = new QHBoxLayout();
 	_statusLabel = new QLabel(QCoreApplication::translate("MeetingUI", "● Console Ready"), this);
 	_statusLabel->setObjectName(QStringLiteral("consoleLossStatus"));
@@ -452,7 +527,7 @@ void MeetingLogConsoleWindow::initUi() {
 					? std::chrono::minutes(10) : std::chrono::milliseconds::zero());
 		});
 
-	// 控制台文本区
+	// Console text area
 	_logView = new QPlainTextEdit(this);
 	_logView->setObjectName(QStringLiteral("consoleLogView"));
 	_logView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Debug Logs"));
@@ -546,22 +621,17 @@ MeetingLogConsoleWindow::diagnosticMirror() {
 		entry.category = level >= Severity::Error || event.kind == EventKind::SinkFailed
 			? LogCategory::Error : LogCategory::General;
 		const auto name = livekit::diagnostic::EventName(event.kind);
-		entry.tag = QString::fromLatin1(name.data(), static_cast<int>(name.size()));
+		entry.tag = InternMirrorLabel(name);
 		const auto component = livekit::diagnostic::ComponentName(event.kind);
-		entry.component = QString::fromLatin1(component.data(),
-			static_cast<int>(component.size()));
+		entry.component = InternMirrorLabel(component);
 		const auto severity = livekit::diagnostic::SeverityName(
 			livekit::diagnostic::EventSeverity(event));
-		entry.severity = QString::fromLatin1(severity.data(),
-			static_cast<int>(severity.size()));
+		entry.severity = InternMirrorLabel(severity);
 		const auto session = event.context.anonymous_session_id.View();
-		entry.sessionId = QString::fromLatin1(session.data(),
-			static_cast<int>(session.size()));
+		entry.sessionId = InternMirrorSessionId(session);
 		const auto operation = event.context.operation_id.View();
-		entry.operationId = QString::fromLatin1(operation.data(),
-			static_cast<int>(operation.size()));
-		entry.timeStr = QDateTime::fromMSecsSinceEpoch(event.occurred_at_utc_ms)
-			.toString("hh:mm:ss.zzz");
+		entry.operationId = InternMirrorOperationId(operation);
+		entry.timeStr = FormatMirrorTimeLocal(event.occurred_at_utc_ms);
 		switch (event.kind) {
 		case livekit::diagnostic::EventKind::ProcessStarted:
 			entry.message = QStringLiteral("build=%1").arg(event.build_id.data()); break;
@@ -677,29 +747,32 @@ MeetingLogConsoleWindow::diagnosticMirror() {
 		}
 		// Only closed, typed fields may enter the presentation. Never include raw
 		// HTTP bodies, exception strings, SDP, or arbitrary producer attributes.
-		auto addField = [&entry](const char *key, QString value) {
+		auto addField = [&entry](QLatin1String key, const QString &value) {
 			if (!entry.message.isEmpty()) entry.message += QLatin1Char(' ');
-			entry.message += QString::fromLatin1(key) + QLatin1Char('=') + value;
+			entry.message += key;
+			entry.message += QLatin1Char('=');
+			entry.message += value;
 		};
 		if (event.route != Route::Unknown)
-			addField("route", QString::fromLatin1(RouteName(event.route).data()));
+			addField(QLatin1String("route"), QString::fromLatin1(RouteName(event.route).data()));
 		if (event.outcome != Outcome::Unknown && event.kind != EventKind::ProcessTerminal)
-			addField("outcome", QString::fromLatin1(OutcomeName(event.outcome).data()));
+			addField(QLatin1String("outcome"), QString::fromLatin1(OutcomeName(event.outcome).data()));
 		if (event.stage != Stage::Unknown)
-			addField("stage", QString::fromLatin1(StageName(event.stage).data()));
+			addField(QLatin1String("stage"), QString::fromLatin1(StageName(event.stage).data()));
 		if (event.error_code != ErrorCode::None)
-			addField("error", QString::fromLatin1(ErrorCodeName(event.error_code).data()));
+			addField(QLatin1String("error"), QString::fromLatin1(ErrorCodeName(event.error_code).data()));
 		if (event.http_status != 0)
-			addField("http", QString::number(event.http_status));
+			addField(QLatin1String("http"), QString::number(event.http_status));
 		if (event.duration_ms != 0 || event.kind == EventKind::SettingsFirstPaint ||
 			event.kind == EventKind::SettingsDeviceProbe)
-			addField("duration_ms", QString::number(event.duration_ms));
+			addField(QLatin1String("duration_ms"), QString::number(event.duration_ms));
 		if (event.kind == livekit::diagnostic::EventKind::QueueSummary) {
 			std::lock_guard lock(queue->mutex);
 			const auto previousDropped = queue->pipelineDropped;
 			queue->pipelineDropped = event.dropped;
 			if (previousDropped == event.dropped) return;
 		}
+		entry.message.squeeze();
 		offer(queue, std::move(entry));
 	};
 }

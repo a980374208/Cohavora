@@ -114,18 +114,20 @@ struct DesktopCodecHooks {
 
 void RegisterDesktopCodecHooks(DesktopCodecHooks hooks);
 DesktopCodecHooks GetDesktopCodecHooks();
-ScreenShareQualityConstraint EvaluateH264ScreenShareConstraint(
-    webrtc::H264Level level, int fps, ScreenShareConstraintReason reason);
-ScreenShareQualityConstraint EvaluateH265ScreenShareConstraint(
-    std::uint8_t level, int fps);
-ScreenShareQualityConstraint RecomputeScreenShareConstraintForFps(
-    const ScreenShareQualityConstraint& active, int fps);
-std::unique_ptr<webrtc::VideoEncoderFactory::EncoderSelectorInterface>
-CreateAutoHardwareH264EncoderSelector(bool allow_vp8_fallback);
-// Process-wide creation preference. Existing encoder sessions keep their backend.
-// Accepted values: auto, software, amf, nvenc, qsv; unknown values select auto.
-void SetVideoEncoderPreference(const std::string& preference);
-std::string GetVideoEncoderPreference();
+
+struct PlatformAudioDeviceHooks {
+    std::function<webrtc::scoped_refptr<webrtc::AudioDeviceModule>(
+        const webrtc::Environment& env)>
+        create_adm;
+    // true indicates the OS audio session owns route selection (e.g. iOS AVAudioSession / Android).
+    bool os_managed_routing = false;
+    // Optional default-device selector for desktop ADM backends without Windows device-role overloads.
+    std::function<bool(webrtc::AudioDeviceModule& adm, bool recording)>
+        select_default_device;
+};
+
+void RegisterPlatformAudioDeviceHooks(PlatformAudioDeviceHooks hooks);
+PlatformAudioDeviceHooks GetPlatformAudioDeviceHooks();
 
 #if !defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 struct VideoEncoderBackendCapability {
@@ -138,8 +140,49 @@ struct VideoEncoderCapabilities {
     VideoEncoderBackendCapability amf;
     VideoEncoderBackendCapability nvenc;
     VideoEncoderBackendCapability qsv;
+    VideoEncoderBackendCapability videotoolbox;
 };
 #endif
+
+struct PlatformVideoCodecHooks {
+    std::string backend_name;
+    std::function<std::vector<webrtc::SdpVideoFormat>()> supported_encoder_formats;
+    std::function<std::unique_ptr<webrtc::VideoEncoder>(
+        const webrtc::Environment& env,
+        const webrtc::SdpVideoFormat& format,
+        int* out_retirement_failed)>
+        create_encoder;
+    std::function<std::vector<webrtc::SdpVideoFormat>()> supported_decoder_formats;
+    std::function<std::unique_ptr<webrtc::VideoDecoder>(
+        const webrtc::Environment& env,
+        const webrtc::SdpVideoFormat& format)>
+        create_decoder;
+    std::function<VideoEncoderBackendCapability()> query_encoder_capability;
+};
+
+void RegisterPlatformVideoCodecHooks(PlatformVideoCodecHooks hooks);
+PlatformVideoCodecHooks GetPlatformVideoCodecHooks();
+bool IsPlatformVideoEncoderBackendRegistered(const std::string& backend_name);
+
+enum class DesktopH265DecodeCapability {
+    Available,
+    ProviderNotRegistered,
+    DecoderUnavailable,
+};
+
+DesktopH265DecodeCapability QueryDesktopH265DecodeCapability();
+ScreenShareQualityConstraint EvaluateH264ScreenShareConstraint(
+    webrtc::H264Level level, int fps, ScreenShareConstraintReason reason);
+ScreenShareQualityConstraint EvaluateH265ScreenShareConstraint(
+    std::uint8_t level, int fps);
+ScreenShareQualityConstraint RecomputeScreenShareConstraintForFps(
+    const ScreenShareQualityConstraint& active, int fps);
+std::unique_ptr<webrtc::VideoEncoderFactory::EncoderSelectorInterface>
+CreateAutoHardwareH264EncoderSelector(bool allow_vp8_fallback);
+// Process-wide creation preference. Existing encoder sessions keep their backend.
+// Accepted values: auto, software, amf, nvenc, qsv, vaapi, videotoolbox; unknown values select auto.
+void SetVideoEncoderPreference(const std::string& preference);
+std::string GetVideoEncoderPreference();
 
 // Reads the current snapshot without running or waiting for a hardware probe.
 VideoEncoderCapabilities GetVideoEncoderCapabilities();
@@ -232,7 +275,8 @@ VideoEncoderPreflightResult CheckVideoEncoderPreflightFormat(
 
 bool IsVideoEncoderFormatSupported(
     const std::string& codec_name,
-    const std::string& scalability_mode = {});
+    const std::string& scalability_mode = {},
+    const std::string& encoder_preference = {});
 
 class WebRTCManager {
 public:
@@ -251,7 +295,7 @@ public:
     webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory() const { return factory_; }
     webrtc::scoped_refptr<webrtc::AudioDeviceModule> adm() const { return adm_; }
 
-    // APM 3A 扬声器下行渲染参考流对接
+    // Connect speaker downstream playout reference stream to APM 3A
     void SetApmProcessor(std::shared_ptr<AudioApmProcessor> processor);
     std::shared_ptr<AudioApmProcessor> apm_processor() const;
     void ResetApmProcessor();
@@ -266,6 +310,11 @@ public:
     // Reports the endpoint retained after a failed switch and whether the
     // native output stream is actually playing.
     PlayoutSwitchResult SwitchPlayoutDeviceById(const std::string& device_id);
+#if defined(_WIN32)
+    using WindowsPlayoutObserver = std::function<void(std::string, std::wstring, bool)>;
+    void ObserveWindowsPlayout(std::weak_ptr<WindowsPlayoutObserver> observer);
+    void ApplyWindowsPlayoutPreferenceOnJoin(const std::string& device_id);
+#endif
     std::vector<AudioDeviceInfo> ListRecordingDevices();
     std::vector<AudioDeviceInfo> ListPlayoutDevices();
     // Empty ID follows the Linux system default. On Windows native recording
@@ -280,7 +329,7 @@ public:
     // Reject startup until a PeerConnection has registered the audio callback.
     bool EnsurePlayout();
 
-    // 跨线程安全 SDP 协商辅助函数
+    // Thread-safe cross-thread SDP negotiation helper
     void CreateOffer(
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc,
         asio::any_io_executor executor,
@@ -330,6 +379,8 @@ private:
     // Called only on the ADM worker thread.
     bool RefreshDefaultPlayoutOnWorker();
 #if defined(_WIN32)
+    PlayoutSwitchResult SwitchWindowsPlayoutOnWorker(const std::string& device_id);
+    void PublishWindowsPlayoutOnWorker();
     void StartDefaultPlayoutWatcherOnWorker();
     void StopDefaultPlayoutWatcherOnWorker();
     std::wstring QueryDefaultPlayoutDeviceIdOnWorker() const;
@@ -353,8 +404,12 @@ private:
     bool playout_device_is_default_ = true;
     uint16_t recording_device_index_ = 0;
     bool recording_device_selected_ = false;
+    bool os_managed_audio_routing_ = false;
 #if defined(_WIN32)
     std::unique_ptr<WindowsDefaultPlayoutWatcher> default_playout_watcher_;
+    std::atomic<std::weak_ptr<WindowsPlayoutObserver>> windows_playout_observer_;
+    std::string windows_explicit_playout_preference_;
+    std::string windows_effective_explicit_playout_id_;
     std::wstring windows_default_playout_id_;
     bool windows_default_playout_should_resume_ = false;
 #else

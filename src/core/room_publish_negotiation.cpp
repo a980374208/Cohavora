@@ -1,4 +1,5 @@
 #include "detail/room_internal.h"
+#include "detail/bounded_idle_worker_pool.h"
 #include "kernel/kernel_runtime.h"
 #include "webrtc_manager.h"
 #include "rtc/h265_level_constraints.h"
@@ -24,6 +25,11 @@
 namespace livekit {
 
 namespace {
+
+detail::BoundedIdleWorkerPool& HardwarePreflightPool() {
+    static detail::BoundedIdleWorkerPool pool(2);
+    return pool;
+}
 
 std::vector<std::string> LocalVideoSenderCodecs() {
     std::vector<std::string> result;
@@ -589,7 +595,8 @@ void Room::ApplySimulcastParameters(webrtc::scoped_refptr<webrtc::RtpSenderInter
 
     for (const auto& layer : opts.layers) {
         for (auto& enc : parameters.encodings) {
-            if (enc.rid == layer.rid || (parameters.encodings.size() == 1 && layer.rid == "f")) {
+            if (enc.rid == layer.rid ||
+                (parameters.encodings.size() == 1 && (opts.layers.size() == 1 || layer.rid == "f"))) {
                 enc.active = true;
                 if (layer.scale_resolution_down_by > 0) {
                     enc.scale_resolution_down_by = layer.scale_resolution_down_by;
@@ -682,6 +689,13 @@ Room::AddTrackToPublisherAsync(
                              "install_sender",
                              "track is null");
     }
+    auto mutation_guard = std::make_shared<PublisherMutationGuard>(
+        co_await AcquirePublisherMutationGuardAsync(
+            operation_timeouts_.publish,
+            generation,
+            OperationKind::PublishTrack,
+            OperationErrorCode::TrackPublishTimeout,
+            "wait_publisher_negotiation_idle"));
 
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
     std::string stream_id;
@@ -788,6 +802,7 @@ Room::AddTrackToPublisherAsync(
         std::shared_ptr<E2eeManager> encryption;
         std::string encryption_identity;
         bool require_encryption = false;
+        std::shared_ptr<PublisherMutationGuard> mutation_guard;
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
         std::shared_ptr<webrtc::VideoEncoderFactory> linux_encoder_factory;
 #endif
@@ -796,7 +811,8 @@ Room::AddTrackToPublisherAsync(
         shared_from_this(), completion, pc, rtc_track, stream_id,
         std::move(publish_options), std::move(resolved_audio_policy),
         generation, track->source() == TrackSource::ScreenShareVideo,
-        encryption, encryption_identity, require_encryption
+        encryption, encryption_identity, require_encryption,
+        std::move(mutation_guard)
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
         , std::move(linux_encoder_factory)
 #endif
@@ -912,6 +928,7 @@ Room::AddTrackToPublisherAsync(
                         webrtc::MediaType::VIDEO);
                     std::vector<webrtc::RtpCodecCapability> preferences;
                     std::set<int> selected_payload_types;
+                    bool has_primary_codec = false;
                     for (const auto& codec : capabilities.codecs) {
                         std::string name = codec.name;
                         std::transform(name.begin(), name.end(), name.begin(),
@@ -930,11 +947,15 @@ Room::AddTrackToPublisherAsync(
                                     webrtc::SdpVideoFormat(codec.name, codec.parameters), task.screen_share)) {
                                 continue;
                             }
+                            has_primary_codec = true;
                             preferences.push_back(codec);
                             if (codec.preferred_payload_type) {
                                 selected_payload_types.insert(*codec.preferred_payload_type);
                             }
                         }
+                    }
+                    if (!has_primary_codec) {
+                        return preferences;
                     }
                     for (const auto& codec : capabilities.codecs) {
                         if (!codec.IsResiliencyCodec()) continue;
@@ -2304,9 +2325,10 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
     auto background_admission = AdmitOperation(OperationKind::PublishTrack, "hardware_preflight");
     VideoEncoderPreflightResult result;
     try {
-        // Only the supervisor runs here. The RTC preflight owns the bounded
-        // driver sequence, including retirement after cancellation/timeouts.
-        asio::post(asio::system_executor(),
+        // Only the supervisor runs here on a bounded, idle-retiring pool so
+        // first H.264 preflight never spawns asio::system_executor()'s permanent
+        // process-wide thread pool.
+        HardwarePreflightPool().Post(
             [room = shared_from_this(), gate, ticket = std::move(background_admission),
              completion, cancelled, request = std::move(request)]() mutable {
                 VideoEncoderPreflightResult result;
@@ -3179,7 +3201,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                 ));
         }
 
-        // 单次全量 SDP 重协商
+        // Single combined full SDP renegotiation
         co_await NegotiatePublisherAsync(operation_timeouts_.negotiation, generation);
         for (std::size_t index = 0; index < sender_bundles.size(); ++index) {
             co_await ApplyPublishedSenderScalabilityModesAsync(
@@ -3524,6 +3546,13 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
                              "remove_sender_validate",
                              "local track has no native WebRTC track");
     }
+    auto mutation_guard = std::make_shared<PublisherMutationGuard>(
+        co_await AcquirePublisherMutationGuardAsync(
+            operation_timeouts_.publish,
+            generation,
+            OperationKind::UnpublishTrack,
+            OperationErrorCode::TrackUnpublishTimeout,
+            "wait_publisher_negotiation_idle"));
 
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
     std::vector<std::string> sender_track_ids;
@@ -3566,11 +3595,13 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
         std::vector<std::string> sender_track_ids;
         uint64_t generation = 0;
         bool screen_share = false;
+        std::shared_ptr<PublisherMutationGuard> mutation_guard;
     };
     auto* params = new RemoveTrackTaskParams{
         shared_from_this(), completion, pc, track->rtc_track(),
         std::move(sender_track_ids), generation,
-        track->source() == TrackSource::ScreenShareVideo};
+        track->source() == TrackSource::ScreenShareVideo,
+        std::move(mutation_guard)};
     WebRTCManager::Instance().signaling_thread()->PostTask([params]() {
         std::unique_ptr<RemoveTrackTaskParams> owned(params);
         auto& task = *owned;
@@ -4102,6 +4133,97 @@ std::string MungePublisherOfferSdp(
     return munged;
 }
 
+Room::PublisherMutationGuard::PublisherMutationGuard(
+    std::weak_ptr<Room> room,
+    uint64_t generation)
+    : room_(std::move(room)), generation_(generation) {}
+
+Room::PublisherMutationGuard::~PublisherMutationGuard() {
+    if (auto room = room_.lock()) {
+        room->ReleasePublisherMutationGuard(generation_);
+    }
+}
+
+Room::PublisherMutationGuard::PublisherMutationGuard(
+    PublisherMutationGuard&& other) noexcept
+    : room_(std::move(other.room_)), generation_(other.generation_) {
+    other.room_.reset();
+    other.generation_ = 0;
+}
+
+Room::PublisherMutationGuard& Room::PublisherMutationGuard::operator=(
+    PublisherMutationGuard&& other) noexcept {
+    if (this == &other) return *this;
+    if (auto room = room_.lock()) {
+        room->ReleasePublisherMutationGuard(generation_);
+    }
+    room_ = std::move(other.room_);
+    generation_ = other.generation_;
+    other.room_.reset();
+    other.generation_ = 0;
+    return *this;
+}
+
+asio::awaitable<Room::PublisherMutationGuard> Room::AcquirePublisherMutationGuardAsync(
+    std::chrono::milliseconds timeout,
+    uint64_t generation,
+    OperationKind op_kind,
+    OperationErrorCode timeout_code,
+    const char* stage) {
+    for (;;) {
+        std::shared_ptr<AwaitableState<void>> waiter;
+        {
+            std::lock_guard lock(room_mutex_);
+            if (generation != session_generation_.load(std::memory_order_acquire) ||
+                connection_state_ != ConnectionState::Connected) {
+                throw OperationError(op_kind,
+                                     OperationErrorCode::Cancelled,
+                                     stage,
+                                     "room session changed before publisher update");
+            }
+            if (negotiation_state_ == NegotiationState::Idle) {
+                ++publisher_mutations_in_flight_;
+                co_return PublisherMutationGuard(weak_from_this(), generation);
+            }
+            waiter = std::make_shared<AwaitableState<void>>(executor_);
+            publisher_mutation_waiters_.push_back(waiter);
+        }
+        try {
+            co_await WaitAwaitable<void>(waiter, timeout, op_kind, timeout_code, stage);
+        } catch (...) {
+            std::lock_guard lock(room_mutex_);
+            publisher_mutation_waiters_.erase(
+                std::remove(publisher_mutation_waiters_.begin(),
+                            publisher_mutation_waiters_.end(),
+                            waiter),
+                publisher_mutation_waiters_.end());
+            throw;
+        }
+    }
+}
+
+void Room::ReleasePublisherMutationGuard(uint64_t generation) {
+    bool should_negotiate = false;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (publisher_mutations_in_flight_ > 0) {
+            --publisher_mutations_in_flight_;
+        }
+        if (publisher_mutations_in_flight_ == 0 &&
+            IsSignalGenerationCurrentLocked(generation) &&
+            connection_state_ == ConnectionState::Connected &&
+            publisher_pc_ &&
+            signal_client_ &&
+            negotiation_state_ == NegotiationState::PendingRetry) {
+            negotiation_state_ = NegotiationState::InProgress;
+            should_negotiate = true;
+        }
+    }
+    if (should_negotiate) {
+        ExecuteNegotiatePublisher(generation);
+    }
+}
+
 void Room::OnNegotiationFailed(uint64_t generation) {
     CompleteNegotiation("publisher negotiation failed", generation);
 }
@@ -4130,7 +4252,8 @@ asio::awaitable<void> Room::NegotiatePublisherAsync(
         completion = std::make_shared<AwaitableState<void>>(executor_);
         negotiation_waiters_.push_back(completion);
         negotiation_ice_restart_requested_ = negotiation_ice_restart_requested_ || ice_restart;
-        if (negotiation_state_ == NegotiationState::Idle) {
+        if (negotiation_state_ == NegotiationState::Idle &&
+            publisher_mutations_in_flight_ == 0) {
             negotiation_state_ = NegotiationState::InProgress;
             should_start = true;
         } else {
@@ -4168,12 +4291,17 @@ void Room::CompleteNegotiation(
     const std::string& error,
     uint64_t generation) {
     std::vector<std::shared_ptr<AwaitableState<void>>> waiters;
+    std::vector<std::shared_ptr<AwaitableState<void>>> mutation_waiters;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsSignalGenerationCurrentLocked(generation)) return;
         waiters.swap(negotiation_waiters_);
+        mutation_waiters.swap(publisher_mutation_waiters_);
         negotiation_state_ = NegotiationState::Idle;
         subscriber_negotiating_ = false;
+    }
+    for (const auto& completion : mutation_waiters) {
+        CompleteAwaitable(completion);
     }
     for (const auto& completion : waiters) {
         if (error.empty()) {
@@ -4189,7 +4317,9 @@ void Room::CompleteNegotiation(
     }
 }
 
-void Room::ExecuteNegotiatePublisher(uint64_t generation) {
+void Room::ExecuteNegotiatePublisher(
+    uint64_t generation,
+    bool allow_stale_offer_retry) {
     auto operation_admission = callback_gate_->Enter();
     if (!operation_admission) return;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
@@ -4207,6 +4337,7 @@ void Room::ExecuteNegotiatePublisher(uint64_t generation) {
         if (!pub_pc || !client) {
             unavailable = true;
         } else if (pub_pc->signaling_state() != webrtc::PeerConnectionInterface::SignalingState::kStable) {
+            negotiation_ice_restart_requested_ = negotiation_ice_restart_requested_ || ice_restart;
             negotiation_state_ = NegotiationState::PendingRetry;
             auto self = shared_from_this();
             auto retry_timer = std::make_shared<asio::steady_timer>(executor_, std::chrono::milliseconds(50));
@@ -4216,7 +4347,8 @@ void Room::ExecuteNegotiatePublisher(uint64_t generation) {
                     {
                         std::lock_guard lock(self->room_mutex_);
                         if (self->IsSignalGenerationCurrentLocked(generation) &&
-                            self->negotiation_state_ == NegotiationState::PendingRetry) {
+                            self->negotiation_state_ == NegotiationState::PendingRetry &&
+                            self->publisher_mutations_in_flight_ == 0) {
                             self->negotiation_state_ = NegotiationState::InProgress;
                             should_run = true;
                         }
@@ -4244,7 +4376,7 @@ void Room::ExecuteNegotiatePublisher(uint64_t generation) {
     }
     auto self = shared_from_this();
     WebRTCManager::Instance().CreateOffer(pub_pc, executor_,
-        [self, client, pub_pc, generation, trace](const std::string& sdp, const std::string& err) {
+        [self, client, pub_pc, generation, trace, allow_stale_offer_retry, ice_restart](const std::string& sdp, const std::string& err) {
             {
                 std::lock_guard lock(self->room_mutex_);
                 if (!self->IsSignalGenerationCurrentLocked(generation)) {
@@ -4279,7 +4411,7 @@ void Room::ExecuteNegotiatePublisher(uint64_t generation) {
             const std::string munged_sdp = MungePublisherOfferSdp(sdp, single_pc, recvonly_mids);
             self->TracePublisherSdpFormats(munged_sdp, false, generation, trace);
             WebRTCManager::Instance().SetLocalDescription(pub_pc, "offer", munged_sdp, self->executor_,
-                [self, client, pub_pc, sdp = munged_sdp, generation, trace](const std::string& set_local_err) {
+                [self, client, pub_pc, sdp = munged_sdp, generation, trace, allow_stale_offer_retry, ice_restart](const std::string& set_local_err) {
                     {
                         std::lock_guard lock(self->room_mutex_);
                         if (!self->IsSignalGenerationCurrentLocked(generation)) {
@@ -4290,6 +4422,36 @@ void Room::ExecuteNegotiatePublisher(uint64_t generation) {
                         }
                     }
                     if (!set_local_err.empty()) {
+                        bool retry_immediately = false;
+                        bool wait_for_mutation = false;
+                        if (allow_stale_offer_retry && pub_pc &&
+                            pub_pc->signaling_state() == webrtc::PeerConnectionInterface::SignalingState::kStable) {
+                            std::lock_guard lock(self->room_mutex_);
+                            if (self->IsSignalGenerationCurrentLocked(generation)) {
+                                self->negotiation_ice_restart_requested_ =
+                                    self->negotiation_ice_restart_requested_ || ice_restart;
+                                if (self->publisher_mutations_in_flight_ > 0) {
+                                    self->negotiation_state_ = NegotiationState::PendingRetry;
+                                    wait_for_mutation = true;
+                                } else {
+                                    self->negotiation_state_ = NegotiationState::InProgress;
+                                    retry_immediately = true;
+                                }
+                            }
+                        }
+                        if (wait_for_mutation) {
+                            self->Log("SIGNAL", "LOCAL_DESC_RETRY",
+                                      secure_log::OpaqueSummary("set_local_offer_defer"));
+                            return;
+                        }
+                        if (retry_immediately) {
+                            self->Log("SIGNAL", "LOCAL_DESC_RETRY",
+                                      secure_log::OpaqueSummary("set_local_offer_retry"));
+                            asio::post(self->executor_, [self, generation] {
+                                self->ExecuteNegotiatePublisher(generation, false);
+                            });
+                            return;
+                        }
                         self->Log("ERROR", "LOCAL_DESC_FAIL",
                                   secure_log::OpaqueSummary("set_local_offer"));
                         self->OnNegotiationFailed(generation);

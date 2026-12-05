@@ -28,6 +28,7 @@
 #include <QtCore/QUuid>
 #include <QtCore/qscopeguard.h>
 
+#include <algorithm>
 #include <exception>
 #include <future>
 #include <limits>
@@ -1519,8 +1520,9 @@ InitialMediaState MeetingCoordinator::resolveInitialMediaState(
 
 static std::vector<livekit::SystemAudioOutput> DiscoverScreenShareAudioOutputs() {
     std::vector<livekit::SystemAudioOutput> outputs;
-#if defined(WEBRTC_LINUX)
-    if (livekit::SystemAudioSharingAvailable()) {
+#if defined(WEBRTC_LINUX) || defined(WEBRTC_WIN)
+    const auto caps = livekit::QuerySystemAudioCapabilities();
+    if (caps.available && caps.supports_output_selection) {
         try { outputs = livekit::EnumerateSystemAudioOutputs(); } catch (...) {}
     }
 #endif
@@ -1528,7 +1530,7 @@ static std::vector<livekit::SystemAudioOutput> DiscoverScreenShareAudioOutputs()
 }
 
 // ----------------------------------------------------
-// MeetingCoordinator 实现
+// MeetingCoordinator implementation
 // ----------------------------------------------------
 
 std::shared_ptr<MeetingCoordinator> MeetingCoordinator::create(QObject *parent) {
@@ -1609,6 +1611,11 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     _uiGate = QtCallbackGate<MeetingCoordinator>::Create(this);
     _sessionUiGate = QtCallbackGate<MeetingCoordinator>::Create(this);
     (void)SessionShutdownService::Instance();
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+    (void)SessionShutdownService::Instance().Submit([] {
+        (void)livekit::QuerySystemAudioCapabilities();
+    });
+#endif
     qRegisterMetaType<livekit::RoomDisconnectReason>("livekit::RoomDisconnectReason");
     qRegisterMetaType<livekit::EncryptionState>("livekit::EncryptionState");
     qRegisterMetaType<livekit::TrackPublication::SubscriptionError>("livekit::TrackPublication::SubscriptionError");
@@ -1629,8 +1636,8 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     connect(_mediaRecoveryTimer, &QTimer::timeout, this, [this] { processMediaRecovery(); });
     _mediaRecoveryTimer->start();
 
-    // 全局账号状态由 SessionManager 统一裁决。这里不发 meetingLeft，避免
-    // MeetingRoomWindow 按普通离会逻辑继续调用业务 HTTP 接口。
+    // Global account state is adjudicated uniformly by SessionManager. Do not emit meetingLeft here
+    // so MeetingRoomWindow does not continue calling business HTTP APIs via the normal leave flow.
     connect(&_sessionManager, &SessionManager::sessionInvalidated,
             this, [this](SessionInvalidationReason reason) {
                 handleSessionInvalidated(reason);
@@ -1648,6 +1655,12 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
 MeetingCoordinator::~MeetingCoordinator() {
     _uiGate->Revoke();
     _sessionUiGate->Revoke();
+    _remoteAudioObserverList.clear();
+    _legacyRemoteAudioObserverId = 0;
+    if (_remoteAudioObservers) {
+        std::lock_guard<std::mutex> lock(_remoteAudioObservers->mutex);
+        _remoteAudioObservers->snapshot.reset();
+    }
     invalidateAdmission();
     stopRoomSession();
 }
@@ -1725,7 +1738,8 @@ uint64_t MeetingCoordinator::beginAdmission(AdmissionStage stage) {
 
 HttpRequestContext MeetingCoordinator::admissionHttpContext() const {
     return {_admissionTelemetry.anonymousSessionId,
-            _admissionTelemetry.diagnosticOperationId};
+            _admissionTelemetry.diagnosticOperationId,
+            _admissionEncryption.mode == livekit::MeetingEncryptionMode::Required};
 }
 
 livekit::diagnostic::Context MeetingCoordinator::diagnosticContext() const {
@@ -2048,7 +2062,7 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
         return;
     }
 
-    // 第一阶段：向后端鉴权校验密码与会议有效性
+    // Phase 1: Authenticate password and meeting validity with the backend
     ResultCallback<bool> joined =
                 [owner, generation, requestedMeetingId](bool ok, bool, const HttpError &err) {
         if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
@@ -2070,7 +2084,7 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
             return;
         }
 
-        // 第二阶段：换取 LiveKit 令牌与网关 URL
+        // Phase 2: Exchange for LiveKit access token and gateway URL
         owner->_admissionStage = AdmissionStage::FetchingToken;
         livekit::diagnostic::Event stageEvent;
         stageEvent.kind = livekit::diagnostic::EventKind::AdmissionStageChanged;
@@ -2109,7 +2123,14 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
                 return;
             }
 
-            // 第三阶段：启动 LiveKit 房间连接与媒体发布
+            if (!owner->_sessionManager.applyRoomEncryptionPolicy(auth.e2eeRequired, owner->_admissionEncryption)) {
+                owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
+                owner->_admissionStage = AdmissionStage::None;
+                owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
+                    "Unable to confirm encryption policy or obtain the required meeting key."));
+                return;
+            }
+            // Phase 3: Start LiveKit room connection and media publishing
             const QString url = auth.url;
             const QString token = auth.token;
             owner->_admissionStage = AdmissionStage::ReadyToStart;
@@ -2211,6 +2232,13 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
             return;
         }
 
+        if (!owner->_sessionManager.applyRoomEncryptionPolicy(auth.e2eeRequired, owner->_admissionEncryption)) {
+            owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
+            owner->_admissionStage = AdmissionStage::None;
+            owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
+                "Unable to confirm encryption policy or obtain the required meeting key."));
+            return;
+        }
         const QString meetingId = auth.meetingId;
         const QString url = auth.url;
         const QString token = auth.token;
@@ -2354,17 +2382,17 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
     // Stop UI-owned chunk production before the strand installs a new key.
     // No fragment from an already started transfer may be sent under that key.
     if (_mediaSendTimer) _mediaSendTimer->stop();
-    auto cancelledTransfers = std::move(_mediaSendQueue);
-    _mediaSendQueue.clear();
-    _mediaSendCache.clear();
-    _mediaReplayQueue.clear();
+    const auto cancelledTransfers = _outboundAttachmentQueue.ClearAll();
+    _outboundReplaySenders.clear();
     QPointer<MeetingCoordinator> recoveryOwner(this);
     for (const auto& task : cancelledTransfers) {
-        EmitTransferTerminal(diagnosticContext(), task.mediaType,
+        EmitTransferTerminal(diagnosticContext(), QString::fromStdString(task.media_type),
             livekit::diagnostic::TransferDirection::Send,
             livekit::diagnostic::Outcome::Cancelled,
-            static_cast<std::uint64_t>(task.totalSize));
-        emit chatMessageSendFailed(task.messageId, tr("Encryption changed; send the file again"));
+            static_cast<std::uint64_t>((std::max)(std::int64_t{0}, task.total_size)));
+        emit chatMessageSendFailed(
+            QString::fromStdString(task.message_id),
+            tr("Encryption changed; send the file again"));
         if (!recoveryOwner || _encryptionRecoveryOperation != operation ||
             _pendingEncryptionRecovery != secret || !_sessionRuntime) return;
     }
@@ -2383,10 +2411,12 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
         std::vector<QString> cancelledInbound;
         if (installed) {
             if (auto control = session->remoteControlOnStrand()) control->stop();
-            for (const auto& [key, transfer] : session->transfersOnStrand())
-                cancelledInbound.push_back(MediaPresentationId(key, transfer));
-            session->transfersOnStrand().clear();
-            session->completedTransferIdsOnStrand().clear();
+            const auto cancelled = session->inboundAssemblerOnStrand().OnEncryptionChanged();
+            session->inboundTransferTicketsOnStrand().clear();
+            cancelledInbound.reserve(cancelled.size());
+            for (const auto& item : cancelled) {
+                cancelledInbound.push_back(QString::fromStdString(item.ui_transfer_id));
+            }
             if (auto board = session->whiteboardController())
                 board->OnEncryptionChanged();
         }
@@ -2480,6 +2510,89 @@ void MeetingCoordinator::leaveMeetingAsync(bool endMeetingForAll, ResultCallback
         request(meetingId, std::move(completed));
     if (owner && owner->_admissionGeneration == generation &&
         owner->_nextSessionGeneration == sessionGeneration) owner->finishLeavingMeeting(true);
+}
+
+void MeetingCoordinator::syncLifecycleFlagsOnUiThread() {
+    const auto snap = _sessionLifecycle.snapshot();
+    _startupCommitted = snap.startup_committed;
+    _startupReconnectPending = snap.reconnect_pending;
+    _startupListenOnly = snap.listen_only && snap.startup_committed;
+}
+
+void MeetingCoordinator::ensureLifecycleInitializedForCurrentSessionOnUiThread() {
+    if (!_sessionRuntime || !_sessionRunning || _nextSessionGeneration == 0) {
+        return;
+    }
+    if (_sessionLifecycle.snapshot().session_generation == _nextSessionGeneration) {
+        return;
+    }
+    cohavora::session::SessionStartConfig cfg;
+    cfg.session_generation = _nextSessionGeneration;
+    cfg.startup_mode = cohavora::session::StartupMode::BatchAllOrNothing;
+    cfg.reconnect_policy = cohavora::session::ReconnectMediaPolicy::PreserveIntent;
+    cfg.encryption_required =
+        (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
+    cfg.audio_requirement = cohavora::session::TrackStartupRequirement::Optional;
+    cfg.video_requirement = cohavora::session::TrackStartupRequirement::Optional;
+
+    cohavora::session::SessionPhase phase = cohavora::session::SessionPhase::Idle;
+    switch (_state) {
+    case MeetingState::Idle: phase = cohavora::session::SessionPhase::Idle; break;
+    case MeetingState::ConnectingRoom: phase = cohavora::session::SessionPhase::ConnectingRoom; break;
+    case MeetingState::InMeeting:
+        phase = _startupCommitted
+            ? cohavora::session::SessionPhase::InMeeting
+            : cohavora::session::SessionPhase::StartingLocalMedia;
+        break;
+    case MeetingState::Reconnecting: phase = cohavora::session::SessionPhase::Reconnecting; break;
+    case MeetingState::Leaving: phase = cohavora::session::SessionPhase::Leaving; break;
+    case MeetingState::Failed: phase = cohavora::session::SessionPhase::Failed; break;
+    }
+    const auto outcome = _startupCommitted
+        ? (_startupListenOnly
+            ? cohavora::session::StartupOutcome::DegradedListenOnly
+            : cohavora::session::StartupOutcome::Committed)
+        : cohavora::session::StartupOutcome::Pending;
+    _sessionLifecycle.ForceSyncForHostTest(
+        cfg, phase, outcome, _startupReconnectPending, _startupListenOnly);
+}
+
+void MeetingCoordinator::syncSessionLifecycleForInspection(
+    bool connected,
+    bool committed,
+    bool reconnecting,
+    bool listenOnly) {
+    if (_nextSessionGeneration == 0) {
+        _sessionLifecycle.Reset();
+        return;
+    }
+    cohavora::session::SessionStartConfig cfg;
+    cfg.session_generation = _nextSessionGeneration;
+    cfg.startup_mode = cohavora::session::StartupMode::BatchAllOrNothing;
+    cfg.reconnect_policy = cohavora::session::ReconnectMediaPolicy::PreserveIntent;
+    cfg.encryption_required =
+        (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
+    cfg.audio_requirement = cohavora::session::TrackStartupRequirement::Optional;
+    cfg.video_requirement = cohavora::session::TrackStartupRequirement::Optional;
+
+    cohavora::session::SessionPhase phase = cohavora::session::SessionPhase::ConnectingRoom;
+    if (connected) {
+        if (reconnecting) {
+            phase = cohavora::session::SessionPhase::Reconnecting;
+        } else {
+            phase = committed
+                ? cohavora::session::SessionPhase::InMeeting
+                : cohavora::session::SessionPhase::StartingLocalMedia;
+        }
+    }
+    const auto outcome = committed
+        ? (listenOnly
+            ? cohavora::session::StartupOutcome::DegradedListenOnly
+            : cohavora::session::StartupOutcome::Committed)
+        : cohavora::session::StartupOutcome::Pending;
+    _sessionLifecycle.ForceSyncForHostTest(
+        cfg, phase, outcome, _startupReconnectPending, listenOnly);
+    syncLifecycleFlagsOnUiThread();
 }
 
 void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
@@ -2605,8 +2718,8 @@ void MeetingCoordinator::handleDuplicateIdentityKickOff(const QString &detail) {
     // invalidation alone must not suppress cleanup of the original resources.
     if (!owner || owner->_nextSessionGeneration != sessionGeneration) return;
 
-    // Room 已由服务端 LEAVE 流程断开；这里负责停止 Coordinator 所属的
-    // io 线程和媒体资源。不要发出 meetingLeft，否则 UI 会在提示前关闭。
+    // Room was already disconnected by the server LEAVE flow; stop the Coordinator's
+    // io thread and media resources here. Do not emit meetingLeft, or the UI will close before the prompt.
     owner->stopRoomSession([owner, generation, message] {
     if (!owner || owner->_admissionGeneration != generation ||
         owner->_admissionStage != AdmissionStage::None) {
@@ -2718,6 +2831,18 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
         _sessionManager.userId(), _ioContext,
         _admissionTelemetry.anonymousSessionId.toStdString());
     _sessionOwner->runtime = _sessionRuntime;
+    {
+        cohavora::session::SessionStartConfig lifecycleConfig;
+        lifecycleConfig.session_generation = _sessionRuntime->generation();
+        lifecycleConfig.startup_mode = cohavora::session::StartupMode::BatchAllOrNothing;
+        lifecycleConfig.reconnect_policy = cohavora::session::ReconnectMediaPolicy::PreserveIntent;
+        lifecycleConfig.encryption_required =
+            (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
+        lifecycleConfig.audio_requirement = cohavora::session::TrackStartupRequirement::Optional;
+        lifecycleConfig.video_requirement = cohavora::session::TrackStartupRequirement::Optional;
+        _sessionLifecycle.BeginSession(lifecycleConfig);
+        syncLifecycleFlagsOnUiThread();
+    }
     if (auto board = _sessionRuntime->whiteboardController()) {
         const auto generation = _sessionRuntime->generation();
         board->SetCommandRejectedCallback(
@@ -2877,7 +3002,7 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
     _room->AddListener(_roomListener);
     replayLatestViewportIntentForCurrentSession();
 
-    // 确保本地音频与视频源就绪（复用已有实例，避免重复创建断开外设采集绑定）
+    // Ensure local audio and video sources are ready (reuse existing instances to avoid recreating them and breaking device capture bindings)
     if (!_localAudioSource) {
         _localAudioSource = std::make_shared<livekit::AudioSource>(48000, 2);
     }
@@ -2978,12 +3103,12 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                     MeetingUI::LogToConsole(MeetingUI::LogCategory::Error, "STARTUP_TRANSACTION",
                                             QString("%1: %2").arg(title, diagnostic));
                     if (degradedJoin) {
-                        // 房间本身连接正常，仅本地媒体硬件发布异常：降级为无媒体参会，不强制断开会议
+                        // Room connection itself succeeded and only local media hardware publishing failed: degrade to media-free participation instead of forcing a disconnect
                         gate->Post([sessionGeneration, title, err](MeetingCoordinator* self) {
                             self->completeRoomStartupDegradedOnUiThread(sessionGeneration, title, err);
                         });
                     } else {
-                        // 连接房间本身失败：执行回滚并清理
+                        // Connecting to the room itself failed: roll back and clean up
                         gate->Post([sessionGeneration, title, err](MeetingCoordinator* self) {
                             self->failRoomStartupOnUiThread(sessionGeneration, title, err);
                         });
@@ -3027,8 +3152,15 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                         if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
                             return;
                         }
+                        self->ensureLifecycleInitializedForCurrentSessionOnUiThread();
+                        const auto tr = self->_sessionLifecycle.OnRoomConnected(
+                            sessionGeneration, self->_nativeRoomGeneration);
+                        if (!tr.accepted) {
+                            return;
+                        }
+                        self->syncLifecycleFlagsOnUiThread();
                         QPointer<MeetingCoordinator> owner(self);
-                        // 房间底层信令与下行通道已就绪，立即进入 InMeeting 状态以秒级呈现远端画面
+                        // Underlying room signaling and downstream channels are ready; enter InMeeting immediately for sub-second remote video presentation
                         self->setState(MeetingState::InMeeting,
                                  QCoreApplication::translate("MeetingUI", "Connected to the meeting room. Starting local audio and video..."));
                         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
@@ -3079,7 +3211,7 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                         "camera_video", videoSource, livekit::TrackSource::Camera, vopts);
                     videoTrack->set_muted(!effectiveVideoEnabled || !videoAvailable);
 
-                    // 【核心优化】：将本地音视频打包，发起批量发布与单次全量 SDP 协商
+                    // [Core optimization]: Bundle local audio and video for batch publishing with a single combined SDP negotiation
                     std::vector<std::shared_ptr<livekit::Track>> tracksToPublish;
                     tracksToPublish.push_back(audioTrack);
                     tracksToPublish.push_back(videoTrack);
@@ -3149,9 +3281,12 @@ void MeetingCoordinator::completeRoomStartupOnUiThread(
     if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
         return;
     }
-    if (_startupCommitted) {
+    ensureLifecycleInitializedForCurrentSessionOnUiThread();
+    const auto lifecycleResult = _sessionLifecycle.OnBatchMediaPublished(sessionGeneration);
+    if (!lifecycleResult.accepted) {
         return;
     }
+    syncLifecycleFlagsOnUiThread();
 
     QPointer<MeetingCoordinator> owner(this);
     if (_requestedAudioMuted == requestedAudioMuted) {
@@ -3170,8 +3305,6 @@ void MeetingCoordinator::completeRoomStartupOnUiThread(
     // have changed it while publication was pending; send the final state too.
     publishLocalTrackMute(_localAudioTrack, _audioMuted);
     publishLocalTrackMute(_localVideoTrack, !_videoEnabled);
-    _startupListenOnly = false;
-    _startupCommitted = true;
     finishStartupTelemetry(livekit::telemetry::OperationOutcome::Success);
     finishAdmissionTelemetry(
         _admissionGeneration, livekit::telemetry::OperationOutcome::Success);
@@ -3211,16 +3344,22 @@ void MeetingCoordinator::completeRoomStartupDegradedOnUiThread(
     uint64_t sessionGeneration,
     const QString &title,
     const QString &detail) {
-    if (!isCurrentSessionGenerationOnUiThread(sessionGeneration) || _startupCommitted) {
+    if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
         return;
     }
+    ensureLifecycleInitializedForCurrentSessionOnUiThread();
+    const auto lifecycleResult = _sessionLifecycle.OnBatchMediaFailed(sessionGeneration);
+    if (!lifecycleResult.accepted ||
+        (lifecycleResult.actions & cohavora::session::kActionNotifyDegraded) == 0u) {
+        return;
+    }
+    syncLifecycleFlagsOnUiThread();
 
     QPointer<MeetingCoordinator> owner(this);
     _localAudioTrack.reset();
     _localVideoTrack.reset();
     _audioMuted = true;
     _videoEnabled = false;
-    _startupListenOnly = true;
     ensureLocalParticipant();
     for (auto &[_, participant] : _participants) {
         if (!participant.isLocal) continue;
@@ -3228,7 +3367,6 @@ void MeetingCoordinator::completeRoomStartupDegradedOnUiThread(
         participant.isVideoEnabled = false;
         break;
     }
-    _startupCommitted = true;
     finishStartupTelemetry(
         livekit::telemetry::OperationOutcome::DegradedSuccess);
     finishAdmissionTelemetry(
@@ -3289,6 +3427,14 @@ void MeetingCoordinator::failRoomStartupOnUiThread(
         return;
     }
 
+    ensureLifecycleInitializedForCurrentSessionOnUiThread();
+    if (_sessionLifecycle.snapshot().phase == cohavora::session::SessionPhase::ConnectingRoom) {
+        _sessionLifecycle.OnConnectFailed(sessionGeneration);
+    } else {
+        _sessionLifecycle.OnBatchMediaFailed(sessionGeneration);
+    }
+    syncLifecycleFlagsOnUiThread();
+
     finishStartupTelemetry(livekit::telemetry::OperationOutcome::Failure);
     finishAdmissionTelemetry(
         _admissionGeneration, livekit::telemetry::OperationOutcome::Failure);
@@ -3325,6 +3471,9 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     finishStartupTelemetry(livekit::telemetry::OperationOutcome::Cancelled);
     ++_screenSourceRequest;
     _screenShareSnapshot = {};
+    ensureLifecycleInitializedForCurrentSessionOnUiThread();
+    _sessionLifecycle.OnCancelOrLeave(_nextSessionGeneration);
+    syncLifecycleFlagsOnUiThread();
     _startupCommitted = false;
     _startupReconnectPending = false;
     _startupListenOnly = false;
@@ -3338,16 +3487,18 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     std::vector<QString> failedOutbound;
     std::vector<QString> failedInbound;
     if (_mediaSendTimer) _mediaSendTimer->stop();
-    for (const auto& task : _mediaSendQueue) {
-        EmitTransferTerminal(diagnosticContext(), task.mediaType,
+    if (_postShareHeapTimer) _postShareHeapTimer->stop();
+    const auto cancelledOutbound = _outboundAttachmentQueue.ClearAll();
+    _outboundReplaySenders.clear();
+    for (const auto& task : cancelledOutbound) {
+        EmitTransferTerminal(diagnosticContext(), QString::fromStdString(task.media_type),
             livekit::diagnostic::TransferDirection::Send,
             livekit::diagnostic::Outcome::Cancelled,
-            static_cast<std::uint64_t>(task.totalSize));
-        if (!task.messageId.isEmpty()) failedOutbound.push_back(task.messageId);
+            static_cast<std::uint64_t>((std::max)(std::int64_t{0}, task.total_size)));
+        if (!task.message_id.empty()) {
+            failedOutbound.push_back(QString::fromStdString(task.message_id));
+        }
     }
-    _mediaSendQueue.clear();
-    _mediaSendCache.clear();
-    _mediaReplayQueue.clear();
     for (const auto& [id, entry] : _inboundTransferLedger) {
         if (!entry.second) {
             failedInbound.push_back(id);
@@ -3434,6 +3585,10 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
                 emit owner->chatMediaReceivingFailed(id, QCoreApplication::translate("MeetingUI", "You have left the meeting"));
                 if (!current()) return;
             }
+            if (current()) {
+                self->_sessionLifecycle.CompleteTeardown(generation);
+                self->syncLifecycleFlagsOnUiThread();
+            }
             if (hadSession) emit owner->sessionShutdownFinished();
             if (current() && continuation) continuation();
     };
@@ -3513,7 +3668,8 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
                 if (auto share = std::exchange(runtime->screenShareOnStrand(), {}))
                     capture = share->TakeCapturesForShutdown();
                 if (auto board = runtime->whiteboardController()) board->RetireOnStrand();
-                runtime->transfersOnStrand().clear();
+                runtime->inboundAssemblerOnStrand().ClearAll();
+                runtime->inboundTransferTicketsOnStrand().clear();
                 quiesced->set_value(std::move(capture));
                 } catch (...) {
                     quiesced->set_exception(std::current_exception());
@@ -3558,7 +3714,35 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
 void MeetingCoordinator::applyScreenShareSnapshotOnUiThread(uint64_t generation, livekit::ScreenShareSnapshot snapshot) {
     if (!isCurrentSessionGenerationOnUiThread(generation) ||
         (_state != MeetingState::InMeeting && _state != MeetingState::Reconnecting)) return;
+    const auto previousState = _screenShareSnapshot.state;
+    const bool wasSharing =
+        previousState == livekit::ScreenShareState::Starting ||
+        previousState == livekit::ScreenShareState::Active ||
+        previousState == livekit::ScreenShareState::Stopping ||
+        previousState == livekit::ScreenShareState::AwaitingPermission;
     _screenShareSnapshot = snapshot;
+    if (snapshot.state == livekit::ScreenShareState::Starting ||
+        snapshot.state == livekit::ScreenShareState::Active ||
+        snapshot.state == livekit::ScreenShareState::Stopping ||
+        snapshot.state == livekit::ScreenShareState::AwaitingPermission) {
+        if (_postShareHeapTimer) _postShareHeapTimer->stop();
+    } else if (wasSharing &&
+        (snapshot.state == livekit::ScreenShareState::Idle ||
+         snapshot.state == livekit::ScreenShareState::Failed)) {
+        if (!_postShareHeapTimer) {
+            _postShareHeapTimer = new QTimer(this);
+            _postShareHeapTimer->setSingleShot(true);
+            connect(_postShareHeapTimer, &QTimer::timeout, this, [this] {
+                if (_state != MeetingState::InMeeting) return;
+                if (_screenShareSnapshot.state != livekit::ScreenShareState::Idle &&
+                    _screenShareSnapshot.state != livekit::ScreenShareState::Failed) {
+                    return;
+                }
+                SessionShutdownService::Instance().RequestHeapMaintenance();
+            });
+        }
+        _postShareHeapTimer->start(2000);
+    }
     if (snapshot.state == livekit::ScreenShareState::Active && snapshot.applied_quality &&
         snapshot.quality_status == livekit::ScreenShareQualityStatus::Applied) {
         const auto quality = snapshot.requested_quality;
@@ -4005,7 +4189,7 @@ void MeetingCoordinator::ensureLocalParticipant() {
         CopyParticipantState(_room->local_participant(), &localInfo);
     }
 
-    // 清除旧的可能存在的本地项，避免重复
+    // Clear any pre-existing local entry to avoid duplicates
     for (auto it = _participants.begin(); it != _participants.end();) {
         if (it->second.isLocal) {
             it = _participants.erase(it);
@@ -4522,20 +4706,105 @@ void MeetingCoordinator::ingestLocalTranscriptItem(const MeetingTranscriptItem &
 }
 
 void MeetingCoordinator::bindRemoteAudioTrackSubscription(RemoteAudioTrackEntry &entry) {
-    entry.subscription.reset();
-    if (!_remoteAudioFrameCallback || !entry.track) {
+    const bool hasMatchingObserver = std::any_of(
+        _remoteAudioObserverList.begin(),
+        _remoteAudioObserverList.end(),
+        [&entry](const RemoteAudioObserverEntry &obs) {
+            return obs.callback && (!entry.isScreenShareAudio || obs.includeScreenShareAudio);
+        });
+    if (!hasMatchingObserver || !entry.track) {
+        entry.subscription.reset();
         return;
     }
-    auto cbPtr = _remoteAudioFrameCallback;
+    if (entry.subscription.active()) {
+        return;
+    }
+    auto registry = _remoteAudioObservers;
     const QString speakerId = entry.speakerIdentity;
     const QString speakerName = entry.speakerName;
     const QString trackSid = entry.trackSid;
+    const bool isScreenShareAudio = entry.isScreenShareAudio;
     entry.subscription = entry.track->subscribeAudioFrames(
-        [cbPtr, speakerId, speakerName, trackSid](const livekit::AudioFrame &frame) {
-            if (cbPtr && *cbPtr) {
-                (*cbPtr)(speakerId, speakerName, trackSid, frame);
+        [registry, speakerId, speakerName, trackSid, isScreenShareAudio](const livekit::AudioFrame &frame) {
+            std::shared_ptr<const std::vector<RemoteAudioObserverEntry>> snapshot;
+            {
+                std::lock_guard<std::mutex> lock(registry->mutex);
+                snapshot = registry->snapshot;
+            }
+            if (!snapshot) {
+                return;
+            }
+            for (const auto &obs : *snapshot) {
+                if (obs.callback && (!isScreenShareAudio || obs.includeScreenShareAudio)) {
+                    obs.callback(speakerId, speakerName, trackSid, frame);
+                }
             }
         });
+}
+
+void MeetingCoordinator::refreshRemoteAudioTrackSubscriptions() {
+    if (_remoteAudioObservers) {
+        std::lock_guard<std::mutex> lock(_remoteAudioObservers->mutex);
+        if (_remoteAudioObserverList.empty()) {
+            _remoteAudioObservers->snapshot.reset();
+        } else {
+            _remoteAudioObservers->snapshot =
+                std::make_shared<std::vector<RemoteAudioObserverEntry>>(_remoteAudioObserverList);
+        }
+    }
+    if (_remoteAudioObserverList.empty()) {
+        for (auto &[sid, entry] : _remoteAudioTracks) {
+            entry.subscription.reset();
+        }
+        return;
+    }
+    // Re-scan currently connected remote participants so tracks that arrived before
+    // adding a translator or local recorder observer are picked up immediately.
+    if (_room) {
+        for (const auto &[pSid, remote] : _room->remote_participants()) {
+            if (!remote) continue;
+            if (livekit::IsRoomAgentParticipant(remote->SnapshotState())) continue;
+            const QString identity = QString::fromStdString(remote->identity());
+            QString speakerName = QString::fromStdString(remote->name()).trimmed();
+            if (speakerName.isEmpty()) {
+                if (const auto pit = _participants.find(identity);
+                    pit != _participants.end() && !pit->second.name.trimmed().isEmpty()) {
+                    speakerName = pit->second.name.trimmed();
+                } else {
+                    speakerName = identity;
+                }
+            }
+            for (const auto &[tSid, pub] : remote->tracks()) {
+                if (!pub || !pub->track()) continue;
+                auto track = pub->track();
+                if (track->kind() != livekit::TrackKind::Audio) {
+                    continue;
+                }
+                const bool isMic = IsMicrophoneSource(track->source());
+                const bool isShareAudio = (track->source() == livekit::TrackSource::ScreenShareAudio);
+                if (!isMic && !isShareAudio) {
+                    continue;
+                }
+                const QString qTrackSid = QString::fromStdString(tSid);
+                auto &entry = _remoteAudioTracks[qTrackSid];
+                const bool trackChanged = (entry.track != track ||
+                    entry.speakerIdentity != identity ||
+                    entry.speakerName != speakerName ||
+                    entry.isScreenShareAudio != isShareAudio);
+                if (trackChanged) {
+                    entry.subscription.reset();
+                    entry.speakerIdentity = identity;
+                    entry.speakerName = speakerName;
+                    entry.trackSid = qTrackSid;
+                    entry.isScreenShareAudio = isShareAudio;
+                    entry.track = track;
+                }
+            }
+        }
+    }
+    for (auto &[sid, entry] : _remoteAudioTracks) {
+        bindRemoteAudioTrackSubscription(entry);
+    }
 }
 
 void MeetingCoordinator::clearRemoteAudioTracks() {
@@ -4556,50 +4825,71 @@ void MeetingCoordinator::removeRemoteAudioTracksForParticipant(const QString &id
     }
 }
 
-void MeetingCoordinator::setRemoteAudioFrameCallback(RemoteAudioFrameCallback callback) {
+MeetingCoordinator::RemoteAudioObserverId MeetingCoordinator::addRemoteAudioFrameObserver(
+    RemoteAudioFrameCallback callback,
+    bool includeScreenShareAudio) {
     if (!callback) {
-        _remoteAudioFrameCallback.reset();
-        for (auto &[sid, entry] : _remoteAudioTracks) {
-            entry.subscription.reset();
-        }
+        return 0;
+    }
+    RemoteAudioObserverId id = _nextRemoteAudioObserverId++;
+    if (id == 0) {
+        id = _nextRemoteAudioObserverId++;
+    }
+    _remoteAudioObserverList.push_back(RemoteAudioObserverEntry{
+        id,
+        includeScreenShareAudio,
+        std::move(callback),
+    });
+    refreshRemoteAudioTrackSubscriptions();
+    return id;
+}
+
+void MeetingCoordinator::removeRemoteAudioFrameObserver(RemoteAudioObserverId observerId) {
+    if (observerId == 0) {
         return;
     }
-    _remoteAudioFrameCallback = std::make_shared<RemoteAudioFrameCallback>(std::move(callback));
-    // Re-scan currently connected remote participants so tracks that arrived before
-    // enabling the translator are picked up immediately.
-    if (_room) {
-        for (const auto &[pSid, remote] : _room->remote_participants()) {
-            if (!remote) continue;
-            if (livekit::IsRoomAgentParticipant(remote->SnapshotState())) continue;
-            const QString identity = QString::fromStdString(remote->identity());
-            QString speakerName = QString::fromStdString(remote->name()).trimmed();
-            if (speakerName.isEmpty()) {
-                if (const auto pit = _participants.find(identity);
-                    pit != _participants.end() && !pit->second.name.trimmed().isEmpty()) {
-                    speakerName = pit->second.name.trimmed();
-                } else {
-                    speakerName = identity;
-                }
-            }
-            for (const auto &[tSid, pub] : remote->tracks()) {
-                if (!pub || !pub->track()) continue;
-                auto track = pub->track();
-                if (track->kind() != livekit::TrackKind::Audio ||
-                    !IsMicrophoneSource(track->source())) {
-                    continue;
-                }
-                const QString qTrackSid = QString::fromStdString(tSid);
-                auto &entry = _remoteAudioTracks[qTrackSid];
-                entry.speakerIdentity = identity;
-                entry.speakerName = speakerName;
-                entry.trackSid = qTrackSid;
-                entry.track = track;
-            }
+    const auto it = std::remove_if(
+        _remoteAudioObserverList.begin(),
+        _remoteAudioObserverList.end(),
+        [observerId](const RemoteAudioObserverEntry &entry) {
+            return entry.id == observerId;
+        });
+    if (it == _remoteAudioObserverList.end()) {
+        return;
+    }
+    _remoteAudioObserverList.erase(it, _remoteAudioObserverList.end());
+    if (_legacyRemoteAudioObserverId == observerId) {
+        _legacyRemoteAudioObserverId = 0;
+    }
+    refreshRemoteAudioTrackSubscriptions();
+}
+
+void MeetingCoordinator::setRemoteAudioFrameCallback(RemoteAudioFrameCallback callback) {
+    if (_legacyRemoteAudioObserverId != 0) {
+        const RemoteAudioObserverId oldId = _legacyRemoteAudioObserverId;
+        _legacyRemoteAudioObserverId = 0;
+        _remoteAudioObserverList.erase(
+            std::remove_if(
+                _remoteAudioObserverList.begin(),
+                _remoteAudioObserverList.end(),
+                [oldId](const RemoteAudioObserverEntry &entry) {
+                    return entry.id == oldId;
+                }),
+            _remoteAudioObserverList.end());
+    }
+    if (callback) {
+        RemoteAudioObserverId id = _nextRemoteAudioObserverId++;
+        if (id == 0) {
+            id = _nextRemoteAudioObserverId++;
         }
+        _legacyRemoteAudioObserverId = id;
+        _remoteAudioObserverList.push_back(RemoteAudioObserverEntry{
+            id,
+            false,
+            std::move(callback),
+        });
     }
-    for (auto &[sid, entry] : _remoteAudioTracks) {
-        bindRemoteAudioTrackSubscription(entry);
-    }
+    refreshRemoteAudioTrackSubscriptions();
 }
 
 } // namespace OpenMeeting

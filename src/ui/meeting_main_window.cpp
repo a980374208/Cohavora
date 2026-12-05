@@ -22,6 +22,7 @@
 #include "src/core/meeting_coordinator.h"
 #include "src/core/presence_watch_controller.h"
 #include "src/media/desktop_capture.h"
+#include "src/net/server_error_messages.h"
 #include "src/net/session_manager.h"
 #include "src/net/user_event_stream_client.h"
 #include "src/ui/call/incoming_call_window.h"
@@ -166,7 +167,7 @@ void repolishWidget(QWidget *w) {
 } // namespace
 
 // ----------------------------------------------------
-// WindowControlsWidget 窗口右上角控制按钮
+// WindowControlsWidget top-right window control buttons
 // ----------------------------------------------------
 
 WindowControlsWidget::WindowControlsWidget(QWidget *parent)
@@ -200,14 +201,14 @@ void WindowControlsWidget::paintEvent(QPaintEvent *e) {
 		p.fillPath(path, fill);
 	};
 
-	// 最小化按钮
+	// Minimize button
 	if (_hoverBtn == HoverBtn::Min) {
 		paintHover(_minRect, Theme::color(Theme::ColorRole::Hover));
 	}
 	p.setPen(QPen(Theme::color(Theme::ColorRole::TextSecondary), 1.3, Qt::SolidLine, Qt::RoundCap));
 	p.drawLine(_minRect.center().x() - 5, _minRect.center().y(), _minRect.center().x() + 5, _minRect.center().y());
 
-	// 最大化/还原按钮
+	// Maximize / restore button
 	if (_hoverBtn == HoverBtn::Max) {
 		paintHover(_maxRect, Theme::color(Theme::ColorRole::Hover));
 	}
@@ -227,7 +228,7 @@ void WindowControlsWidget::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(QRectF(mc.x() - 5.0, mc.y() - 5.0, 10.0, 10.0), 1.5, 1.5);
 	}
 
-	// 关闭按钮
+	// Close button
 	if (_hoverBtn == HoverBtn::Close) {
 		paintHover(_closeRect, Theme::color(Theme::ColorRole::Danger));
 		p.setPen(QPen(Theme::color(Theme::ColorRole::OnAccent), 1.4, Qt::SolidLine, Qt::RoundCap));
@@ -272,7 +273,7 @@ void WindowControlsWidget::leaveEventHook(QEvent *e) {
 }
 
 // ----------------------------------------------------
-// JoinMeetingDialog 加入会议对话框
+// JoinMeetingDialog join-meeting dialog
 // ----------------------------------------------------
 
 JoinMeetingDialog::JoinMeetingDialog(
@@ -302,7 +303,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	mainLayout->setContentsMargins(28, 24, 28, 24);
 	mainLayout->setSpacing(12);
 
-	// 标题栏
+	// Title bar
 	auto titleLayout = new QHBoxLayout();
 	auto titleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Join Meeting"), container);
 	QFont tf = titleLabel->font();
@@ -322,7 +323,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	titleLayout->addWidget(_closeBtn);
 	mainLayout->addLayout(titleLayout);
 
-	// 会议号输入框
+	// Meeting ID input field
 	auto idLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Meeting ID"), container);
 	MeetingUI::AppTheme::setStyleVariant(*idLabel, "meeting-main-window-idlabel");
 	mainLayout->addWidget(idLabel);
@@ -335,7 +336,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	_meetingIdInput->setReadOnly(!initialMeetingId.trimmed().isEmpty());
 	mainLayout->addWidget(_meetingIdInput);
 
-	// 入会密码输入框
+	// Meeting password input field
 	auto pwdLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Meeting Password (Optional)"), container);
 	MeetingUI::AppTheme::setStyleVariant(*pwdLabel, "meeting-main-window-pwdlabel");
 	mainLayout->addWidget(pwdLabel);
@@ -347,7 +348,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	_passwordInput->setEchoMode(QLineEdit::Password);
 	mainLayout->addWidget(_passwordInput);
 
-	// 参会昵称输入框
+	// Display name input field
 	auto nameLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Display Name"), container);
 	MeetingUI::AppTheme::setStyleVariant(*nameLabel, "meeting-main-window-namelabel");
 	mainLayout->addWidget(nameLabel);
@@ -359,7 +360,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	_displayNameInput->setText(_session->nickname());
 	mainLayout->addWidget(_displayNameInput);
 
-	// 入会音视频设置
+	// Pre-join audio/video settings
 	auto optLayout = new QHBoxLayout();
 	_audioMuteBox = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable microphone on joining"), container);
 	_audioMuteBox->setObjectName(QStringLiteral("joinMicrophone"));
@@ -448,7 +449,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	});
 	connect(_session, &OpenMeeting::SessionManager::authenticationReset, this, [this] { reject(); });
 
-	// 手动/高级直连设置折叠栏
+	// Collapsible manual/advanced direct connection settings
 	_manualToggleBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "⚙ Advanced LiveKit Connection ▾"), container);
 	_manualToggleBtn->setObjectName("linkBtn");
 	_manualToggleBtn->setAutoDefault(false);
@@ -479,7 +480,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	mainLayout->addWidget(_manualWidget);
 	updateEncryptionDefaults();
 
-	// 状态/错误提示
+	// Status / error message
 	_statusLabel = new QLabel(container);
 	_statusLabel->setObjectName(QStringLiteral("joinStatus"));
 	MeetingUI::AppTheme::setStyleVariant(*_statusLabel, "meeting-main-window-statuslabel");
@@ -489,7 +490,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	_statusLabel->setVisible(false);
 	mainLayout->addWidget(_statusLabel);
 
-	// 底部按钮栏
+	// Bottom button bar
 	auto btnLayout = new QHBoxLayout();
 	btnLayout->addStretch();
 	_cancelBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), container);
@@ -738,7 +739,7 @@ void JoinMeetingDialog::onJoinClicked() {
 	_pageTiming = std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
 		livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Meeting);
 
-	// 1. 检查是否启用了高级手动直连模式
+	// 1. Check whether advanced manual direct connection mode is enabled
 	_isManualConnection = _manualWidget && _manualWidget->isVisible()
 		&& _tokenInput && !_tokenInput->text().trimmed().isEmpty();
 	if (_isManualConnection) {
@@ -758,7 +759,7 @@ void JoinMeetingDialog::onJoinClicked() {
 		return;
 	}
 
-	// 2. 正常业务入会流程
+	// 2. Standard meeting join flow
 	QString rawId = _meetingIdInput ? _meetingIdInput->text().trimmed() : QString();
 	_cleanMeetingId = rawId;
 	_cleanMeetingId.remove('-').remove(' ');
@@ -777,7 +778,7 @@ void JoinMeetingDialog::onJoinClicked() {
 
 	QPointer<JoinMeetingDialog> self = this;
 
-	// 第一阶段：加入会议校验
+	// Phase 1: Join meeting validation
 	session.httpClient().joinMeeting(_cleanMeetingId, password, [self](bool ok, bool pass, const OpenMeeting::HttpError &err) {
 		if (!self || self->_isCancelled) {
 			return;
@@ -788,14 +789,14 @@ void JoinMeetingDialog::onJoinClicked() {
 			if (err.message.contains("user already in meeting", Qt::CaseInsensitive) || err.code == 200001) {
 				self->showError(QCoreApplication::translate("MeetingUI", "This account is already in the meeting. Use Guest Access or sign in with another account to join."));
 			} else {
-				self->showError(QCoreApplication::translate("MeetingUI", "Meeting access check failed: %1").arg(err.message.isEmpty() ? QCoreApplication::translate("MeetingUI", "The meeting does not exist or the network is unreachable") : err.message));
+				self->showError(QCoreApplication::translate("MeetingUI", "Meeting access check failed: %1").arg(OpenMeeting::localizedServerErrorMessage(err, QCoreApplication::translate("MeetingUI", "The meeting does not exist or the network is unreachable"))));
 			}
 			return;
 		}
 
 		self->setLoading(true, QCoreApplication::translate("MeetingUI", "Requesting LiveKit credentials..."));
 
-		// 第二阶段：换取 LiveKit Token 与 URL
+		// Phase 2: Exchange for LiveKit token and URL
 		auto &sess = *self->_session;
 		sess.httpClient().getMeetingToken(self->_cleanMeetingId, [self](bool tokenOk, const OpenMeeting::LiveKitAuthInfo &auth, const OpenMeeting::HttpError &tokenErr) {
 			if (!self || self->_isCancelled) {
@@ -804,10 +805,17 @@ void JoinMeetingDialog::onJoinClicked() {
 			self->setLoading(false);
 			if (!tokenOk || auth.url.isEmpty() || auth.token.isEmpty()) {
 				self->revokeEncryptionRequest();
-				self->showError(QCoreApplication::translate("MeetingUI", "Unable to obtain credentials: %1").arg(tokenErr.message.isEmpty() ? QCoreApplication::translate("MeetingUI", "Invalid credentials response") : tokenErr.message));
+				self->showError(QCoreApplication::translate("MeetingUI", "Unable to obtain credentials: %1").arg(OpenMeeting::localizedServerErrorMessage(tokenErr, QCoreApplication::translate("MeetingUI", "Invalid credentials response"))));
 				return;
 			}
 
+            if (!self->_encryptionRequest ||
+                !self->_session->applyRoomEncryptionPolicy(auth.e2eeRequired, *self->_encryptionRequest)) {
+                self->revokeEncryptionRequest();
+                self->showError(QCoreApplication::translate("MeetingUI",
+                    "Unable to confirm encryption policy or obtain the required meeting key."));
+                return;
+            }
 			self->_resolvedServerUrl = auth.url;
 			self->_resolvedToken = auth.token;
 
@@ -868,7 +876,7 @@ void JoinMeetingDialog::mouseMoveEvent(QMouseEvent *e) {
 }
 
 // ----------------------------------------------------
-// MeetingMainWindow 主界面 (基于 TDeskTop 原生 WindowHelper 架构)
+// MeetingMainWindow main window (based on TDeskTop native WindowHelper architecture)
 // ----------------------------------------------------
 
 MeetingMainWindow::MeetingMainWindow(QWidget *parent)
@@ -882,7 +890,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	}
 	setMouseTracking(true);
 
-	// 设置无边框但保留系统窗口特性
+	// Frameless window while preserving native system window behavior
 	setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint);
 
 	auto &session = OpenMeeting::SessionManager::instance();
@@ -1015,161 +1023,24 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 			const QString &meetingId,
 			const QString &password,
 			const QString &displayName) -> QJsonObject {
-		QJsonObject res;
 		if (!mainWinOwner) {
+			QJsonObject res;
 			res.insert(QStringLiteral("ok"), false);
 			res.insert(QStringLiteral("error"), QStringLiteral("Main window is no longer available."));
 			return res;
 		}
-		auto &sess = OpenMeeting::SessionManager::instance();
-		if (!sess.isLoggedIn()) {
-			res.insert(QStringLiteral("ok"), false);
-			res.insert(QStringLiteral("error"), QStringLiteral("Please sign in before joining a meeting."));
-			return res;
-		}
-		const QString cleanId = meetingId.trimmed();
-		if (cleanId.isEmpty()) {
-			res.insert(QStringLiteral("ok"), false);
-			res.insert(QStringLiteral("error"), QStringLiteral("Meeting ID is required."));
-			return res;
-		}
-		auto reservation = mainWinOwner->_meetingEntryGuard.tryAcquire();
-		if (!reservation) {
-			res.insert(QStringLiteral("ok"), false);
-			res.insert(QStringLiteral("error"), QStringLiteral("A meeting is already open or a request is in progress."));
-			return res;
-		}
-		livekit::MeetingEncryptionRequest encryption;
-		try {
-			encryption = sess.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::JoinMeeting);
-		} catch (const livekit::EncryptionRequestException &) {
-			res.insert(QStringLiteral("ok"), false);
-			res.insert(QStringLiteral("error"), QStringLiteral("Set an encryption key in Settings > Security before joining."));
-			return res;
-		}
-		auto preferences = sess.mediaPreferences();
-		if (mainWinOwner->_meetingCatalog) {
-			for (const auto &m : mainWinOwner->_meetingCatalog->upcomingState().meetings) {
-				if (m.meetingId == cleanId) {
-					preferences.enableMicrophone = preferences.enableMicrophone && !m.settings.disableMicrophoneOnJoin;
-					preferences.enableVideo = preferences.enableVideo && !m.settings.disableCameraOnJoin;
-					break;
-				}
-			}
-		}
-		const QString effectiveDisplayName = displayName.trimmed().isEmpty()
-			? sess.nickname()
-			: displayName.trimmed();
-		MeetingRoomWindow::Config config;
-		config.meetingId = cleanId;
-		config.displayName = effectiveDisplayName;
-		config.audioMuted = !preferences.enableMicrophone;
-		config.videoEnabled = preferences.enableVideo;
-		config.invitationMode = InvitationMode::BusinessMeetingId;
-		populateCopilotConfig(config, mainWinOwner.data(), mainWinOwner->_agentCoordinator,
-			mainWinOwner->_contactCatalog, mainWinOwner->_presenceWatch, mainWinOwner->_callInvite);
-
-		auto coordinator = OpenMeeting::MeetingCoordinator::create();
-		mainWinOwner->bindMeetingCatalog(coordinator.get());
-		if (!coordinator->pageTiming()) {
-			coordinator->observePageTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
-				livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Meeting));
-		}
-		auto *roomWindow = new MeetingRoomWindow(config, coordinator);
-		reservation->setParent(roomWindow);
-		reservation.release();
-		roomWindow->setAttribute(Qt::WA_DeleteOnClose);
-		roomWindow->show();
-		const auto authGeneration = sess.authGeneration();
-		roomWindow->prepareMediaAndJoin([coordinator, cleanId, password, effectiveDisplayName,
-			preferences, authGeneration, sessionManager = &sess,
-			window = QPointer<MeetingRoomWindow>(roomWindow), encryption = std::move(encryption)]() mutable {
-			if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != authGeneration) {
-				encryption.Revoke();
-				if (window) window->close();
-				return;
-			}
-			coordinator->joinMeetingAsync(cleanId, password, effectiveDisplayName,
-				preferences, std::move(encryption));
-		});
-		res.insert(QStringLiteral("ok"), true);
-		res.insert(QStringLiteral("mode"), QStringLiteral("join"));
-		res.insert(QStringLiteral("meetingId"), cleanId);
-		res.insert(QStringLiteral("joining"), true);
-		return res;
+		return mainWinOwner->startLobbyJoinMeeting(meetingId, password, displayName);
 	};
 	hostBridge.startQuickMeetingFromLobby = [mainWinOwner](
 			const QString &title,
 			int durationMinutes) -> QJsonObject {
-		QJsonObject res;
 		if (!mainWinOwner) {
+			QJsonObject res;
 			res.insert(QStringLiteral("ok"), false);
 			res.insert(QStringLiteral("error"), QStringLiteral("Main window is no longer available."));
 			return res;
 		}
-		auto &sess = OpenMeeting::SessionManager::instance();
-		if (!sess.isLoggedIn()) {
-			res.insert(QStringLiteral("ok"), false);
-			res.insert(QStringLiteral("error"), QStringLiteral("Please sign in before starting a quick meeting."));
-			return res;
-		}
-		auto reservation = mainWinOwner->_meetingEntryGuard.tryAcquire();
-		if (!reservation) {
-			res.insert(QStringLiteral("ok"), false);
-			res.insert(QStringLiteral("error"), QStringLiteral("A meeting is already open or a request is in progress."));
-			return res;
-		}
-		livekit::MeetingEncryptionRequest encryption;
-		try {
-			encryption = sess.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::QuickMeeting);
-		} catch (const livekit::EncryptionRequestException &) {
-			res.insert(QStringLiteral("ok"), false);
-			res.insert(QStringLiteral("error"), QStringLiteral("Set an encryption key in Settings > Security before joining."));
-			return res;
-		}
-		const auto preferences = sess.mediaPreferences();
-		const QString effectiveTitle = title.trimmed().isEmpty()
-			? QCoreApplication::translate("MeetingUI", "%1's Instant Meeting").arg(sess.nickname())
-			: title.trimmed().left(128);
-		const int clampedMins = qBound(15, durationMinutes, 480);
-
-		MeetingRoomWindow::Config config;
-		config.displayName = sess.nickname();
-		config.audioMuted = !preferences.enableMicrophone;
-		config.videoEnabled = preferences.enableVideo;
-		config.invitationMode = InvitationMode::BusinessMeetingId;
-		populateCopilotConfig(config, mainWinOwner.data(), mainWinOwner->_agentCoordinator,
-			mainWinOwner->_contactCatalog, mainWinOwner->_presenceWatch, mainWinOwner->_callInvite);
-
-		auto coordinator = OpenMeeting::MeetingCoordinator::create();
-		mainWinOwner->bindMeetingCatalog(coordinator.get());
-		if (!coordinator->pageTiming()) {
-			coordinator->observePageTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
-				livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Meeting));
-		}
-		auto *roomWindow = new MeetingRoomWindow(config, coordinator);
-		reservation->setParent(roomWindow);
-		reservation.release();
-		roomWindow->setAttribute(Qt::WA_DeleteOnClose);
-		roomWindow->show();
-		const auto authGeneration = sess.authGeneration();
-		roomWindow->prepareMediaAndJoin([coordinator, effectiveTitle, clampedMins, preferences,
-			authGeneration, sessionManager = &sess,
-			window = QPointer<MeetingRoomWindow>(roomWindow), encryption = std::move(encryption)]() mutable {
-			if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != authGeneration) {
-				encryption.Revoke();
-				if (window) window->close();
-				return;
-			}
-			coordinator->createAndJoinQuickMeetingAsync(effectiveTitle, clampedMins * 60,
-				preferences, std::move(encryption));
-		});
-		res.insert(QStringLiteral("ok"), true);
-		res.insert(QStringLiteral("mode"), QStringLiteral("quick_meeting"));
-		res.insert(QStringLiteral("title"), effectiveTitle);
-		res.insert(QStringLiteral("durationMinutes"), clampedMins);
-		res.insert(QStringLiteral("starting"), true);
-		return res;
+		return mainWinOwner->startLobbyQuickMeeting(title, durationMinutes);
 	};
 	_agentCoordinator->setHostSettingsBridge(std::move(hostBridge));
 	initLayout();
@@ -1341,6 +1212,168 @@ MeetingRoomWindow *MeetingMainWindow::findActiveMeetingRoomWindow() const {
 	return nullptr;
 }
 
+QJsonObject MeetingMainWindow::startLobbyJoinMeeting(
+		const QString &meetingId,
+		const QString &password,
+		const QString &displayName,
+		std::optional<livekit::MeetingEncryptionRequest> encryptionOverride) {
+	QJsonObject res;
+	auto &sess = OpenMeeting::SessionManager::instance();
+	if (!sess.isLoggedIn()) {
+		res.insert(QStringLiteral("ok"), false);
+		res.insert(QStringLiteral("error"), QStringLiteral("Please sign in before joining a meeting."));
+		return res;
+	}
+	const QString cleanId = meetingId.trimmed();
+	if (cleanId.isEmpty()) {
+		res.insert(QStringLiteral("ok"), false);
+		res.insert(QStringLiteral("error"), QStringLiteral("Meeting ID is required."));
+		return res;
+	}
+	auto reservation = _meetingEntryGuard.tryAcquire();
+	if (!reservation) {
+		res.insert(QStringLiteral("ok"), false);
+		res.insert(QStringLiteral("error"), QStringLiteral("A meeting is already open or a request is in progress."));
+		return res;
+	}
+	livekit::MeetingEncryptionRequest encryption;
+	if (encryptionOverride.has_value()) {
+		encryption = std::move(*encryptionOverride);
+	} else {
+		try {
+			encryption = sess.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::JoinMeeting);
+		} catch (const livekit::EncryptionRequestException &) {
+			res.insert(QStringLiteral("ok"), false);
+			res.insert(QStringLiteral("error"), QStringLiteral("Set an encryption key in Settings > Security before joining."));
+			return res;
+		}
+	}
+	auto preferences = sess.mediaPreferences();
+	if (_meetingCatalog) {
+		for (const auto &m : _meetingCatalog->upcomingState().meetings) {
+			if (m.meetingId == cleanId) {
+				preferences.enableMicrophone = preferences.enableMicrophone && !m.settings.disableMicrophoneOnJoin;
+				preferences.enableVideo = preferences.enableVideo && !m.settings.disableCameraOnJoin;
+				break;
+			}
+		}
+	}
+	const QString effectiveDisplayName = displayName.trimmed().isEmpty()
+		? sess.nickname()
+		: displayName.trimmed();
+	MeetingRoomWindow::Config config;
+	config.meetingId = cleanId;
+	config.displayName = effectiveDisplayName;
+	config.audioMuted = !preferences.enableMicrophone;
+	config.videoEnabled = preferences.enableVideo;
+	config.invitationMode = InvitationMode::BusinessMeetingId;
+	populateCopilotConfig(config, this, _agentCoordinator,
+		_contactCatalog, _presenceWatch, _callInvite);
+
+	auto coordinator = OpenMeeting::MeetingCoordinator::create();
+	bindMeetingCatalog(coordinator.get());
+	if (!coordinator->pageTiming()) {
+		coordinator->observePageTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
+			livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Meeting));
+	}
+	auto *roomWindow = new MeetingRoomWindow(config, coordinator);
+	reservation->setParent(roomWindow);
+	reservation.release();
+	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	roomWindow->show();
+	const auto authGeneration = sess.authGeneration();
+	roomWindow->prepareMediaAndJoin([coordinator, cleanId, password, effectiveDisplayName,
+		preferences, authGeneration, sessionManager = &sess,
+		window = QPointer<MeetingRoomWindow>(roomWindow), encryption = std::move(encryption)]() mutable {
+		if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != authGeneration) {
+			encryption.Revoke();
+			if (window) window->close();
+			return;
+		}
+		coordinator->joinMeetingAsync(cleanId, password, effectiveDisplayName,
+			preferences, std::move(encryption));
+	});
+	res.insert(QStringLiteral("ok"), true);
+	res.insert(QStringLiteral("mode"), QStringLiteral("join"));
+	res.insert(QStringLiteral("meetingId"), cleanId);
+	res.insert(QStringLiteral("joining"), true);
+	return res;
+}
+
+QJsonObject MeetingMainWindow::startLobbyQuickMeeting(
+		const QString &title,
+		int durationMinutes,
+		std::optional<livekit::MeetingEncryptionRequest> encryptionOverride) {
+	QJsonObject res;
+	auto &sess = OpenMeeting::SessionManager::instance();
+	if (!sess.isLoggedIn()) {
+		res.insert(QStringLiteral("ok"), false);
+		res.insert(QStringLiteral("error"), QStringLiteral("Please sign in before starting a quick meeting."));
+		return res;
+	}
+	auto reservation = _meetingEntryGuard.tryAcquire();
+	if (!reservation) {
+		res.insert(QStringLiteral("ok"), false);
+		res.insert(QStringLiteral("error"), QStringLiteral("A meeting is already open or a request is in progress."));
+		return res;
+	}
+	livekit::MeetingEncryptionRequest encryption;
+	if (encryptionOverride.has_value()) {
+		encryption = std::move(*encryptionOverride);
+	} else {
+		try {
+			encryption = sess.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::QuickMeeting);
+		} catch (const livekit::EncryptionRequestException &) {
+			res.insert(QStringLiteral("ok"), false);
+			res.insert(QStringLiteral("error"), QStringLiteral("Set an encryption key in Settings > Security before joining."));
+			return res;
+		}
+	}
+	const auto preferences = sess.mediaPreferences();
+	const QString effectiveTitle = title.trimmed().isEmpty()
+		? QCoreApplication::translate("MeetingUI", "%1's Instant Meeting").arg(sess.nickname())
+		: title.trimmed().left(128);
+	const int clampedMins = qBound(15, durationMinutes, 480);
+
+	MeetingRoomWindow::Config config;
+	config.displayName = sess.nickname();
+	config.audioMuted = !preferences.enableMicrophone;
+	config.videoEnabled = preferences.enableVideo;
+	config.invitationMode = InvitationMode::BusinessMeetingId;
+	populateCopilotConfig(config, this, _agentCoordinator,
+		_contactCatalog, _presenceWatch, _callInvite);
+
+	auto coordinator = OpenMeeting::MeetingCoordinator::create();
+	bindMeetingCatalog(coordinator.get());
+	if (!coordinator->pageTiming()) {
+		coordinator->observePageTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
+			livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Meeting));
+	}
+	auto *roomWindow = new MeetingRoomWindow(config, coordinator);
+	reservation->setParent(roomWindow);
+	reservation.release();
+	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	roomWindow->show();
+	const auto authGeneration = sess.authGeneration();
+	roomWindow->prepareMediaAndJoin([coordinator, effectiveTitle, clampedMins, preferences,
+		authGeneration, sessionManager = &sess,
+		window = QPointer<MeetingRoomWindow>(roomWindow), encryption = std::move(encryption)]() mutable {
+		if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != authGeneration) {
+			encryption.Revoke();
+			if (window) window->close();
+			return;
+		}
+		coordinator->createAndJoinQuickMeetingAsync(effectiveTitle, clampedMins * 60,
+			preferences, std::move(encryption));
+	});
+	res.insert(QStringLiteral("ok"), true);
+	res.insert(QStringLiteral("mode"), QStringLiteral("quick_meeting"));
+	res.insert(QStringLiteral("title"), effectiveTitle);
+	res.insert(QStringLiteral("durationMinutes"), clampedMins);
+	res.insert(QStringLiteral("starting"), true);
+	return res;
+}
+
 void MeetingMainWindow::showEvent(QShowEvent *e) {
 	Ui::RpWidget::showEvent(e);
 	_minimizedToTray = false;
@@ -1398,15 +1431,15 @@ void MeetingMainWindow::setupNativeWindow() {
 	}
 	if (!_handle) return;
 
-	// 1. 设置 WS_CAPTION | WS_THICKFRAME，让 Windows 系统内核开启 8 方向边缘拉伸与 Aero Snap
+	// 1. Set WS_CAPTION | WS_THICKFRAME so Windows enables 8-way edge resizing and Aero Snap
 	LONG_PTR style = GetWindowLongPtr(_handle, GWL_STYLE);
 	SetWindowLongPtr(_handle, GWL_STYLE, style | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
 
-	// 2. 启用 DWM 边框扩展，让 Windows 渲染系统级平滑高斯弥散阴影
+	// 2. Enable DWM frame extension for native Windows smooth shadow rendering
 	MARGINS margins = { 1, 1, 1, 1 };
 	DwmExtendFrameIntoClientArea(_handle, &margins);
 
-	// 3. 启用 Windows 11 DWM 原生抗锯齿圆角
+	// 3. Enable Windows 11 DWM native antialiased rounded corners
 	DWORD preference = 2; // DWMWCP_ROUND
 	DwmSetWindowAttribute(_handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &preference, sizeof(preference));
 
@@ -1416,7 +1449,7 @@ void MeetingMainWindow::setupNativeWindow() {
 }
 
 void MeetingMainWindow::initLayout() {
-	// 1. 顶部一体化标题栏
+	// 1. Integrated top title bar
 	_headerBar = new QWidget(this);
 	_headerBar->setObjectName(QStringLiteral("mainHeaderBar"));
 	auto *headerLayout = new QHBoxLayout(_headerBar);
@@ -1522,7 +1555,7 @@ void MeetingMainWindow::initLayout() {
 	_windowControls = new WindowControlsWidget(_headerBar);
 	headerLayout->addWidget(_windowControls);
 
-	// 窗口控制按钮事件
+	// Window control button events
 	_windowControls->minimizeClicked() | rpl::on_next([this] {
 		showMinimized();
 	}, lifetime());
@@ -1539,14 +1572,14 @@ void MeetingMainWindow::initLayout() {
 		close();
 	}, lifetime());
 
-	// 2. 居中工作台主列（指挥条 + 次动作行 + 宽幅日程卡 + 底部独立预设状态条）
+	// 2. Centered main workspace column (command row + secondary action row + wide schedule card + bottom preset status strip)
 	_centerColumn = new QWidget(this);
 	_centerColumn->setObjectName(QStringLiteral("mainCenterColumn"));
 	auto *centerLayout = new QVBoxLayout(_centerColumn);
 	centerLayout->setContentsMargins(0, 0, 0, 0);
 	centerLayout->setSpacing(12);
 
-	// Layer 1: 主指挥条（发起即时会议 + 内联会议号直达）
+	// Layer 1: Primary command row (start instant meeting + inline meeting ID quick join)
 	auto *commandRow = new QHBoxLayout();
 	commandRow->setContentsMargins(0, 0, 0, 0);
 	commandRow->setSpacing(10);
@@ -1595,7 +1628,7 @@ void MeetingMainWindow::initLayout() {
 	commandRow->addWidget(_joinInputBox, 1);
 	centerLayout->addLayout(commandRow);
 
-	// Layer 2: 次级动作行（预定会议 / 共享屏幕 + 全部会议）
+	// Layer 2: Secondary action row (schedule meeting / share screen + all meetings)
 	auto *secondaryRow = new QHBoxLayout();
 	secondaryRow->setContentsMargins(0, 0, 0, 0);
 	secondaryRow->setSpacing(8);
@@ -1648,12 +1681,12 @@ void MeetingMainWindow::initLayout() {
 
 	centerLayout->addLayout(secondaryRow);
 
-	// Layer 3: 宽幅日程卡片
+	// Layer 3: Wide schedule card
 	_scheduleWidget = new ScheduleWidget(_centerColumn);
 	_scheduleWidget->setShowAllMeetingsAction(false);
 	centerLayout->addWidget(_scheduleWidget, 1);
 
-	// Layer 4: 底部独立入会预设状态条（宽屏单行 / 窄屏自动切换双行，避免文字被裁断）
+	// Layer 4: Standalone bottom join-preset status strip (single row on wide screens / auto-switches to two rows on narrow screens to prevent text clipping)
 	_presetStrip = new QFrame(_centerColumn);
 	_presetStrip->setObjectName(QStringLiteral("mainPresetStrip"));
 	_presetStrip->setFixedHeight(44);
@@ -1731,7 +1764,7 @@ void MeetingMainWindow::initLayout() {
 
 	centerLayout->addWidget(_presetStrip);
 
-	// 2b. 通讯录工作区（与居中会议工作台互斥展示，兼容右侧 Copilot 抽屉）
+	// 2b. Contacts workspace (mutually exclusive with centered meeting workspace, compatible with right Copilot drawer)
 	_contactsPage = new ContactsPageWidget(
 		*_contactCatalog, *_presenceWatch, OpenMeeting::SessionManager::instance(), this);
 	_contactsPage->hide();
@@ -1749,7 +1782,7 @@ void MeetingMainWindow::initLayout() {
 		showBookingDialog({userId});
 	});
 
-	// 3. 右侧可选 AI Copilot 抽屉
+	// 3. Optional right-hand AI Copilot drawer
 	_copilotSidebar = new OpenMeeting::CopilotSidebarWidget(_agentCoordinator.get(), this);
 	_copilotSidebar->setLeftEdgeShadowEnabled(true);
 	_copilotSidebar->hide();
@@ -1774,7 +1807,7 @@ void MeetingMainWindow::initLayout() {
 		openSettingsAtPage(pageIndex, this, subTabIndex);
 	});
 
-	// 会议目录入口
+	// Meeting directory entry
 	_scheduleWidget->allMeetingsClicked() | rpl::on_next([this] {
 		showMeetingListDialog();
 	}, lifetime());
@@ -2140,9 +2173,9 @@ void MeetingMainWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	qWarning() << "[UI] Show session invalidation dialog, reason="
 	           << static_cast<int>(reason);
 
-	// sessionInvalidated 对象间使用 QueuedConnection，不能依赖投递顺序保证
-	// 会议窗口先于本窗口执行。这里在展示全局登录弹窗前同步关闭全部顶层会议，
-	// 使媒体和 Room 生命周期先收敛，且不会产生每个会议各自的重复弹窗。
+	// sessionInvalidated uses QueuedConnection across objects, so delivery order cannot be relied on
+	// to run meeting windows before this window. Synchronously close all top-level meeting windows
+	// before showing the global sign-in dialog so media and Room lifetimes converge first without duplicate per-meeting dialogs.
 	for (QWidget *widget : QApplication::topLevelWidgets()) {
 		auto *roomWindow = qobject_cast<MeetingRoomWindow *>(widget);
 		if (roomWindow) {
@@ -2158,8 +2191,8 @@ void MeetingMainWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	                         ? QCoreApplication::translate("MeetingUI", "Your account signed in on another device. This client has been signed out.")
 	                         : QCoreApplication::translate("MeetingUI", "Your session has expired. Please sign in again."));
 
-	// SessionManager 在发射 sessionInvalidated 前已复用 logout(false) 清理 token
-	// 和本地 user 设置；这里仅负责让用户回到可重新认证的界面。
+	// SessionManager already cleared the token and local user settings via logout(false) before emitting
+	// sessionInvalidated; this only returns the user to a UI where they can re-authenticate.
 	showLoginDialog();
 }
 
@@ -2825,6 +2858,18 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 		return;
 	}
 
+    if (!handoff.session.encryptionPolicyKnown && !handoff.session.e2eeRequired &&
+        encryption.mode != livekit::MeetingEncryptionMode::Required) {
+        QMessageBox::warning(
+            this,
+            QCoreApplication::translate("MeetingUI", "Meeting Encryption"),
+            QCoreApplication::translate("MeetingUI", "Unable to confirm the meeting encryption policy."));
+        return;
+    }
+    if (handoff.session.e2eeRequired && session.hasMeetingEncryptionKey() &&
+        encryption.mode != livekit::MeetingEncryptionMode::Required)
+        session.applyRoomEncryptionPolicy(true, encryption);
+
 	if (handoff.session.e2eeRequired && encryption.mode != livekit::MeetingEncryptionMode::Required) {
 		bool ok = false;
 		QString key = QInputDialog::getText(
@@ -3036,12 +3081,12 @@ void MeetingMainWindow::resizeEvent(QResizeEvent *e) {
 	const int w = width();
 	const int h = height();
 
-	// 顶部一体化标题栏
+	// Integrated top title bar
 	if (_headerBar) {
 		_headerBar->setGeometry(0, 0, w, kHeaderHeight);
 	}
 
-	// 右侧可选 Copilot 抽屉 + 左侧居中主工作台
+	// Optional right-hand Copilot drawer + left-side centered main workspace
 	const int bodyTop = kHeaderHeight;
 	const int bodyH = std::max(0, h - bodyTop);
 	const int copilotW = (_copilotVisible && _copilotSidebar) ? copilotDrawerWidth(w) : 0;
@@ -3083,7 +3128,7 @@ void MeetingMainWindow::paintEvent(QPaintEvent *e) {
 	const int h = height();
 	const int radius = isMaximized() || isFullScreen() ? 0 : kWindowCornerRadius;
 
-	// 1. 主体圆角窗口底色
+	// 1. Main rounded window background
 	QPainterPath windowPath;
 	if (radius > 0) {
 		windowPath.addRoundedRect(QRectF(0, 0, w, h), radius, radius);
@@ -3092,7 +3137,7 @@ void MeetingMainWindow::paintEvent(QPaintEvent *e) {
 		p.fillRect(rect(), Theme::color(Theme::ColorRole::Window));
 	}
 
-	// 2. 顶部一体化标题栏 Surface 顶盖与底部细分割线
+	// 2. Integrated top title bar Surface cap and thin bottom divider
 	p.save();
 	if (radius > 0) {
 		p.setClipPath(windowPath);
@@ -3102,7 +3147,7 @@ void MeetingMainWindow::paintEvent(QPaintEvent *e) {
 	p.drawLine(0, kHeaderHeight - 1, w, kHeaderHeight - 1);
 	p.restore();
 
-	// 3. 非最大化时的柔和 1px 窗口轮廓描边
+	// 3. Subtle 1px window outline stroke when not maximized
 	if (radius > 0) {
 		p.setPen(QPen(Theme::color(Theme::ColorRole::Border), 1.0));
 		p.setBrush(Qt::NoBrush);
@@ -3126,7 +3171,7 @@ bool MeetingMainWindow::nativeEvent(const QByteArray &eventType, void *message, 
 	switch (msg->message) {
 	case WM_NCCALCSIZE: {
 		if (msg->wParam == TRUE) {
-			// 消除 Windows 默认系统边框，使客户区占满整个窗口
+			// Remove default Windows system frame so the client area fills the entire window
 			*result = 0;
 			return true;
 		}
@@ -3145,7 +3190,7 @@ bool MeetingMainWindow::nativeEvent(const QByteArray &eventType, void *message, 
 
 		const int w = width();
 		const int h = height();
-		const int border = 8; // 边缘 8 像素为系统拉伸感应带
+		const int border = 8; // 8px edge border hit zone for system resize
 
 		if (!isMaximized() && !isFullScreen()) {
 			const bool left = (x < border);

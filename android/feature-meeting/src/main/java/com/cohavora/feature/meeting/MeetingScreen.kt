@@ -1,0 +1,3995 @@
+package com.cohavora.feature.meeting
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.StopScreenShare
+import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cohavora.core.designsystem.AvatarCircle
+import com.cohavora.core.designsystem.BadgeTone
+import com.cohavora.core.designsystem.CohavoraCard
+import com.cohavora.core.designsystem.CohavoraOutlineButton
+import com.cohavora.core.designsystem.CohavoraPrimaryButton
+import com.cohavora.core.designsystem.CohavoraTestTags
+import com.cohavora.core.designsystem.CohavoraThemeTokens
+import com.cohavora.core.designsystem.LocalAppLanguage
+import com.cohavora.core.designsystem.ShareInteractionMode
+import com.cohavora.core.designsystem.StatusBadgePill
+import com.cohavora.core.designsystem.ZoomableShareViewportContainer
+import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.tr
+import com.cohavora.core.media.AiModelCatalogClient
+import com.cohavora.core.media.AnnotationSyncBus
+import com.cohavora.core.media.MediaOperationCapabilities
+import com.cohavora.core.media.MediaOperationCapability
+import com.cohavora.core.media.NativeVideoSurfaceView
+import com.cohavora.core.model.AppStringRef
+import com.cohavora.core.model.AppStrings
+import com.cohavora.core.model.AudioRoute
+import com.cohavora.core.model.CameraPreviewGeometry
+import com.cohavora.core.model.ChatMessageKind
+import com.cohavora.core.model.ChatMessageUi
+import com.cohavora.core.model.ChatTransferStatus
+import com.cohavora.core.model.CopilotSummaryUi
+import com.cohavora.core.model.FloatingDockState
+import com.cohavora.core.model.MeetingLayoutMode
+import com.cohavora.core.model.MeetingLiveTickerUi
+import com.cohavora.core.model.MeetingQosMetrics
+import com.cohavora.core.model.MeetingRoomUiState
+import com.cohavora.core.model.MeetingStageSelector
+import com.cohavora.core.model.NetworkQualityTier
+import com.cohavora.core.model.NormalizedPoint
+import com.cohavora.core.model.ParticipantUi
+import com.cohavora.core.model.QosHistorySample
+import com.cohavora.core.model.RemoteControlPhase
+import com.cohavora.core.model.RoomAgentTranslationConfig
+import com.cohavora.core.model.RoomConnectionBannerState
+import com.cohavora.core.model.MeetingSpeechMode
+import com.cohavora.core.model.SystemNetworkHint
+import com.cohavora.core.model.ScreenShareSessionState
+import com.cohavora.core.model.ShareQualityMode
+import com.cohavora.core.model.StageSafeInsets
+import com.cohavora.core.model.VideoRendererMetrics
+import com.cohavora.core.model.ViewportIntentUi
+import com.cohavora.core.model.WhiteboardStrokeUi
+import com.cohavora.core.model.WhiteboardTool
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class MoreTileSpec(
+    val label: String,
+    val icon: ImageVector,
+    val testTag: String? = null,
+    val onClick: () -> Unit
+)
+
+private enum class MeetingSheet {
+    Participants,
+    Chat,
+    Copilot,
+    More,
+    AudioOutputPicker,
+    Telemetry,
+    LeaveConfirm,
+    ShareProtection,
+    ActiveShareControl,
+    EncryptionRecovery
+}
+private enum class TelemetryTab(val labelRef: AppStringRef) {
+    Network(S.meeting_telemetry_tab_network),
+    Video(S.meeting_telemetry_tab_video),
+    Audio(S.meeting_telemetry_tab_audio),
+    RendererDiag(S.meeting_telemetry_tab_renderer)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun MeetingScreen(
+    roomState: MeetingRoomUiState = MeetingRoomUiState(),
+    rendererMetrics: VideoRendererMetrics = roomState.rendererMetrics,
+    liveTickerFlow: StateFlow<MeetingLiveTickerUi>? = null,
+    rendererMetricsFlow: StateFlow<VideoRendererMetrics>? = null,
+    camMirror: Boolean = true,
+    suppressPrivacyBanners: Boolean = false,
+    isInPipMode: Boolean = false,
+    canEnterPip: Boolean = false,
+    onEnterPip: () -> Unit = {},
+    onToggleMic: (Boolean) -> Unit = {},
+    onToggleSpeakerMuted: (Boolean) -> Unit = {},
+    onToggleCam: (Boolean) -> Unit = {},
+    onSwitchCamera: () -> Unit = {},
+    onToggleHandRaised: () -> Unit = {},
+    onSendChatMessage: (String) -> Unit = {},
+    onPickChatAttachment: () -> Unit = {},
+    onCancelChatAttachment: (String) -> Unit = {},
+    onOpenChatAttachment: (ChatMessageUi) -> Unit = {},
+    onSaveChatAttachment: (ChatMessageUi) -> Unit = {},
+    onSelectAudioRoute: (AudioRoute) -> Unit = {},
+    onAttachSurface: (trackKey: String, surface: Surface, width: Int, height: Int) -> Unit = { _, _, _, _ -> },
+    onResizeSurface: (trackKey: String, width: Int, height: Int) -> Unit = { _, _, _ -> },
+    onDetachSurface: (trackKey: String, surface: Surface?, onDetached: () -> Unit) -> Unit = { _, _, done -> done() },
+    onClearBanner: () -> Unit = {},
+    onExportDiagnostics: () -> String? = { null },
+    copilotAutoCaptions: Boolean = true,
+    copilotTranslate: Boolean = false,
+    copilotAutoMinutes: Boolean = true,
+    onToggleLocalRecording: () -> Unit = {},
+    onExportLocalRecording: (String) -> Unit = {},
+    onExportMeetingMinutes: () -> String? = { null },
+    onGenerateAiMinutes: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onCancelAiMinutes: () -> Unit = {},
+    onStartDeviceCaptions: () -> Unit = {},
+    onStartRoomCaptionAgent: (Boolean, RoomAgentTranslationConfig?) -> Unit = { _, _ -> },
+    onStopMeetingSpeech: () -> Unit = {},
+    aiAssistantEndpoint: String = "",
+    aiAssistantModel: String = "",
+    aiAssistantApiKey: String = "",
+    aiAssistantAllowActions: Boolean = false,
+    aiAssistantAllowDirectory: Boolean = false,
+    onAskMeetingAssistant: (String, String, String, String, String, Boolean, Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onResolveAssistantAction: (Long, Boolean) -> Unit = { _, _ -> },
+    onCancelMeetingAssistant: () -> Unit = {},
+    canEndMeetingForAll: Boolean = false,
+    endingMeetingBusy: Boolean = false,
+    onEndMeetingForAll: () -> Unit = {},
+    onLeaveMeeting: () -> Unit,
+    onOpenShare: () -> Unit,
+    onOpenWhiteboard: () -> Unit,
+    onOpenAnnotation: () -> Unit,
+    onOpenSettings: () -> Unit,
+    shareState: ScreenShareSessionState = ScreenShareSessionState(),
+    shareSystemAudioDefault: Boolean = true,
+    sharePrivacyShield: Boolean = true,
+    shareCallProtection: Boolean = true,
+    shareFloatingBar: Boolean = true,
+    skipSharePreSheet: Boolean = false,
+    shareQualityMode: ShareQualityMode = shareState.qualityMode,
+    overlayPermissionGranted: Boolean = false,
+    annotationOverlayRunning: Boolean = false,
+    onProjectionDialogPendingChanged: (Boolean) -> Unit = {},
+    onStartScreenShare: (resultCode: Int, data: Intent, shareSystemAudio: Boolean, qualityMode: ShareQualityMode) -> Unit = { _, _, _, _ -> },
+    onStopScreenShare: () -> Unit = {},
+    onToggleShareAudio: (Boolean) -> Unit = {},
+    onTogglePauseShare: () -> Unit = {},
+    onUpdateShareQuality: (ShareQualityMode) -> Unit = {},
+    onUpdateShareSystemAudioDefault: (Boolean) -> Unit = {},
+    onUpdateSharePrivacyShield: (Boolean) -> Unit = {},
+    onUpdateShareCallProtection: (Boolean) -> Unit = {},
+    onUpdateShareFloatingBar: (Boolean) -> Unit = {},
+    onUpdateSkipSharePreSheet: (Boolean) -> Unit = {},
+    onRequestOverlayPermission: () -> Unit = {},
+    onToggleCrossAppAnnotation: () -> Unit = {},
+    shareFloatingDockState: FloatingDockState = FloatingDockState(collapsed = false, dockRight = false, yRatio = 0.04f),
+    onUpdateShareFloatingDockState: (FloatingDockState) -> Unit = {},
+    onToggleOrientation: () -> Unit = {},
+    onOrientationBackPressed: () -> Boolean = { false },
+    onShareViewingActiveChanged: (Boolean) -> Unit = {},
+    onRequestRemoteControl: () -> Unit = {},
+    onStopRemoteControl: () -> Unit = {},
+    onRemoteControlTap: (nx: Float, ny: Float) -> Unit = { _, _ -> },
+    onRemoteControlRightClick: (nx: Float, ny: Float) -> Unit = { _, _ -> },
+    onRemoteControlScroll: (nx: Float, ny: Float, delta: Int) -> Unit = { _, _, _ -> },
+    onRecoverEncryptionKey: (keyMaterial: String, onFinished: (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
+    onViewportIntentChanged: (ViewportIntentUi) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val p = CohavoraThemeTokens.palette
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val layoutDir = LocalLayoutDirection.current
+    val coroutineScope = rememberCoroutineScope()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val participants = roomState.participants
+    val chatMessages = roomState.chatMessages
+    val micEnabled = roomState.micEnabled
+    val camEnabled = roomState.camEnabled
+    val handRaised = roomState.handRaised
+
+    var layoutMode by rememberSaveable { mutableStateOf(MeetingLayoutMode.ImmersivePip) }
+    var pinnedParticipantId by rememberSaveable { mutableStateOf<String?>(null) }
+    var previousPrimaryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var captionsOn by rememberSaveable { mutableStateOf(copilotAutoCaptions) }
+    val recordingOn = roomState.localRecordingActive
+    var activeSheet by remember { mutableStateOf<MeetingSheet?>(null) }
+    var chatDraft by rememberSaveable { mutableStateOf("") }
+    var draftE2eeRecoveryKey by remember { mutableStateOf("") }
+    var e2eeRecoveryBusy by remember { mutableStateOf(false) }
+    var e2eeRecoveryError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeSheet) {
+        if (activeSheet != MeetingSheet.EncryptionRecovery) {
+            draftE2eeRecoveryKey = ""
+            e2eeRecoveryError = null
+            e2eeRecoveryBusy = false
+        }
+    }
+    var localBanner by rememberSaveable { mutableStateOf<String?>(null) }
+    var telemetryTab by rememberSaveable { mutableStateOf(TelemetryTab.Network) }
+    var diagExportResult by remember { mutableStateOf<String?>(null) }
+    var minutesExportResult by remember { mutableStateOf<String?>(null) }
+    var rootStageSize by remember { mutableStateOf(IntSize.Zero) }
+    var topOverlayTotalPx by remember { mutableIntStateOf(0) }
+    var bottomOverlayTotalPx by remember { mutableIntStateOf(0) }
+    var chromeVisible by rememberSaveable { mutableStateOf(true) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
+    var voiceOnlyMode by rememberSaveable { mutableStateOf(false) }
+    var annotatingOnShare by rememberSaveable { mutableStateOf(false) }
+    var shareSwappedWithSpeaker by rememberSaveable { mutableStateOf(false) }
+    var annoTool by rememberSaveable { mutableStateOf(WhiteboardTool.Pen) }
+    var annoColor by rememberSaveable { mutableLongStateOf(0xFFE11D48) }
+    var draftAnnoStroke by remember { mutableStateOf<WhiteboardStrokeUi?>(null) }
+    val draftAnnoPoints = remember { mutableListOf<NormalizedPoint>() }
+    var draftAnnoRevision by remember { mutableIntStateOf(0) }
+
+    var speakerPipCollapsed by rememberSaveable { mutableStateOf(false) }
+    var speakerPipDockRight by rememberSaveable { mutableStateOf(true) }
+    var speakerPipYRatio by remember { mutableStateOf(0.06f) }
+
+    var stickySpeakerId by remember { mutableStateOf<String?>(null) }
+    var lastSpeakerSwitchMs by remember { mutableLongStateOf(0L) }
+
+    var pendingShareAudio by remember { mutableStateOf(shareSystemAudioDefault) }
+    var pendingShareQuality by remember { mutableStateOf(shareQualityMode) }
+
+    val latestProjectionPendingCb by rememberUpdatedState(onProjectionDialogPendingChanged)
+    val latestStartScreenShareCb by rememberUpdatedState(onStartScreenShare)
+    val latestToggleShareAudioCb by rememberUpdatedState(onToggleShareAudio)
+    val latestShareViewingChangedCb by rememberUpdatedState(onShareViewingActiveChanged)
+    val latestOrientationBackCb by rememberUpdatedState(onOrientationBackPressed)
+    val latestViewportIntentChangedCb by rememberUpdatedState(onViewportIntentChanged)
+
+    val annoStrokes by AnnotationSyncBus.strokes.collectAsState()
+    val annoLaser by AnnotationSyncBus.laserPoint.collectAsState()
+    val annotationDataOnly by AnnotationSyncBus.captureDataOnly.collectAsState()
+
+    BackHandler(enabled = isLandscape && activeSheet == null && !isInPipMode) {
+        if (!latestOrientationBackCb()) {
+            chromeVisible = true
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { latestProjectionPendingCb(false) }
+    }
+
+    val projectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        latestProjectionPendingCb(false)
+        val data = res.data
+        if (res.resultCode == Activity.RESULT_OK && data != null) {
+            latestStartScreenShareCb(res.resultCode, data, pendingShareAudio, pendingShareQuality)
+            localBanner = null
+        } else {
+            localBanner = AppStrings.get(S.meeting_banner_share_cancelled)
+        }
+    }
+
+    fun launchMediaProjectionPicker() {
+        val mgr = MediaOperationCapabilities.projectionManager(context)
+        if (mgr == null) {
+            latestProjectionPendingCb(false)
+            localBanner = AppStrings.get(S.meeting_banner_share_unsupported)
+            return
+        }
+        latestProjectionPendingCb(true)
+        runCatching {
+            projectionLauncher.launch(MediaOperationCapabilities.createProjectionConsentIntent(mgr))
+        }.onFailure {
+            latestProjectionPendingCb(false)
+            localBanner = AppStrings.get(S.meeting_banner_share_picker_failed)
+        }
+    }
+
+    val startAudioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        pendingShareAudio = granted
+        if (!granted) {
+            localBanner = AppStrings.get(S.meeting_banner_share_no_audio_perm)
+        }
+        launchMediaProjectionPicker()
+    }
+
+    val toggleAudioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            latestToggleShareAudioCb(true)
+        } else {
+            localBanner = AppStrings.get(S.meeting_banner_share_audio_perm_denied)
+        }
+    }
+
+    fun launchScreenShareFlow(wantAudio: Boolean, quality: ShareQualityMode) {
+        pendingShareQuality = quality
+        val effectiveAudio = wantAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        if (effectiveAudio &&
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            latestProjectionPendingCb(true)
+            startAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            pendingShareAudio = effectiveAudio
+            launchMediaProjectionPicker()
+        }
+    }
+
+    fun handleToggleShareAudioClick(enable: Boolean) {
+        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            toggleAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            latestToggleShareAudioCb(enable)
+        }
+    }
+
+    LaunchedEffect(copilotAutoCaptions) {
+        captionsOn = copilotAutoCaptions
+    }
+
+    LaunchedEffect(participants) {
+        val ids = participants.map { it.identity }.toSet()
+        if (pinnedParticipantId != null && pinnedParticipantId !in ids) {
+            pinnedParticipantId = null
+        }
+        if (previousPrimaryId != null && previousPrimaryId !in ids) {
+            previousPrimaryId = null
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            onToggleMic(true)
+        } else {
+            localBanner = AppStrings.get(S.meeting_banner_mic_perm_denied)
+        }
+    }
+
+    val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            onToggleCam(true)
+        } else {
+            localBanner = AppStrings.get(S.meeting_banner_cam_perm_denied)
+        }
+    }
+
+    val shieldTint = when (roomState.connectionState) {
+        RoomConnectionBannerState.Connected -> Color(0xFF4ADE80)
+        RoomConnectionBannerState.Connecting, RoomConnectionBannerState.Reconnecting -> Color(0xFFFBBF24)
+        RoomConnectionBannerState.Idle, RoomConnectionBannerState.Leaving -> Color(0xFF94A3B8)
+    }
+
+    val stageSelection = remember(participants, pinnedParticipantId, previousPrimaryId) {
+        MeetingStageSelector.resolveStage(
+            participants = participants,
+            pinnedId = pinnedParticipantId,
+            previousPrimaryId = previousPrimaryId
+        )
+    }
+    val primaryParticipant = stageSelection.primary
+    val pipParticipant = stageSelection.pip
+    val secondaryParticipants = stageSelection.secondary
+
+    val handleTileDoubleTap: (ParticipantUi) -> Unit = { tapped ->
+        val res = MeetingStageSelector.onTileDoubleTap(
+            tapped = tapped,
+            layoutMode = layoutMode,
+            participants = participants,
+            currentPinnedId = pinnedParticipantId,
+            currentPreviousPrimaryId = previousPrimaryId
+        )
+        layoutMode = res.nextLayoutMode
+        pinnedParticipantId = res.nextPinnedId
+        previousPrimaryId = res.nextPreviousPrimaryId
+        if (res.switchedToName != null) {
+            localBanner = AppStrings.get(S.meeting_banner_switched_main, res.switchedToName!!)
+        }
+    }
+
+    val mirrorLocalFrontCamera = camMirror && roomState.frontCamera
+    val remoteShareTrackKey = roomState.activeScreenShareTrackKey?.takeIf { !shareState.active }
+    val configScreenWidthDp = LocalConfiguration.current.screenWidthDp
+    val configScreenHeightDp = LocalConfiguration.current.screenHeightDp
+    val stageWidthDpNow = if (rootStageSize.width > 0) {
+        (rootStageSize.width / density.density).toInt().coerceAtLeast(1)
+    } else {
+        configScreenWidthDp.coerceAtLeast(1)
+    }
+    val stageHeightDpNow = if (rootStageSize.height > 0) {
+        (rootStageSize.height / density.density).toInt().coerceAtLeast(1)
+    } else {
+        configScreenHeightDp.coerceAtLeast(1)
+    }
+    val dprNow = density.density.toDouble().coerceIn(1.0, 4.0)
+
+    if (isInPipMode) {
+        LaunchedEffect(
+            remoteShareTrackKey,
+            pinnedParticipantId,
+            voiceOnlyMode,
+            camEnabled,
+            shareState.active,
+            stageWidthDpNow,
+            stageHeightDpNow,
+            dprNow
+        ) {
+            latestViewportIntentChangedCb(
+                ViewportIntentUi(
+                    layoutMode = MeetingLayoutMode.ImmersivePip,
+                    page = 0,
+                    pageSize = 1,
+                    stageWidthDp = stageWidthDpNow.coerceAtLeast(160),
+                    stageHeightDp = stageHeightDpNow.coerceAtLeast(90),
+                    devicePixelRatio = dprNow,
+                    remoteVideoEnabled = !voiceOnlyMode,
+                    localParticipantPresent = camEnabled,
+                    localScreenSharePresent = shareState.active,
+                    pinnedParticipantId = if (remoteShareTrackKey == null) pinnedParticipantId else null,
+                    shareTrackKey = remoteShareTrackKey,
+                    detachedShareActive = false
+                )
+            )
+        }
+        val pipShareKey = roomState.activeScreenShareTrackKey
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(if (pipShareKey != null) Color.Black else p.stageBg)
+        ) {
+            if (pipShareKey != null) {
+                NativeVideoSurfaceView(
+                    trackKey = pipShareKey,
+                    onSurfaceAvailable = onAttachSurface,
+                    onSurfaceResized = onResizeSurface,
+                    onSurfaceDestroyed = onDetachSurface,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                val pipFocus = primaryParticipant ?: participants.firstOrNull()
+                if (pipFocus != null) {
+                    VideoTileCard(
+                        participant = pipFocus,
+                        trackKeyOverride = pipFocus.cameraTrackKey,
+                        attachSurface = pipFocus.cameraEnabled,
+                        compact = true,
+                        showParticipantBadge = false,
+                        localCameraGeometry = roomState.localCameraGeometry,
+                        mirrorLocalCamera = mirrorLocalFrontCamera,
+                        onAttachSurface = onAttachSurface,
+                        onResizeSurface = onResizeSurface,
+                        onDetachSurface = onDetachSurface,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = roomState.meetingTitle,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.Center).padding(8.dp)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xB30F172A))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                val statusWord = when {
+                    roomState.audioInterrupted -> tr(S.meeting_pip_status_interrupted)
+                    recordingOn -> tr(S.meeting_pip_status_recording)
+                    micEnabled -> tr(S.meeting_pip_status_in_call)
+                    else -> tr(S.meeting_mic_muted)
+                }
+                MeetingPipDurationText(
+                    fallbackElapsedSeconds = roomState.elapsedSeconds,
+                    statusWord = statusWord,
+                    liveTickerFlow = liveTickerFlow
+                )
+            }
+        }
+        return
+    }
+
+    val hasRemoteShare = roomState.activeScreenShareTrackKey != null && !shareState.active
+    var sawRemoteShareState by remember { mutableStateOf(hasRemoteShare) }
+    LaunchedEffect(hasRemoteShare) {
+        if (hasRemoteShare != sawRemoteShareState) {
+            sawRemoteShareState = hasRemoteShare
+            latestShareViewingChangedCb(hasRemoteShare)
+        }
+        if (!hasRemoteShare) {
+            annotatingOnShare = false
+            shareSwappedWithSpeaker = false
+            draftAnnoPoints.clear()
+            draftAnnoStroke = null
+            draftAnnoRevision++
+            chromeVisible = true
+        }
+    }
+
+    LaunchedEffect(participants) {
+        val nowMs = System.currentTimeMillis()
+        val remoteSpeaking = participants.firstOrNull { !it.isLocal && it.speaking }?.identity
+        val stickyStillPresent = stickySpeakerId != null && participants.any { it.identity == stickySpeakerId }
+        if (!stickyStillPresent) {
+            stickySpeakerId = remoteSpeaking
+            lastSpeakerSwitchMs = nowMs
+        } else if (remoteSpeaking != null && remoteSpeaking != stickySpeakerId &&
+            (nowMs - lastSpeakerSwitchMs) >= 2000L
+        ) {
+            stickySpeakerId = remoteSpeaking
+            lastSpeakerSwitchMs = nowMs
+        }
+    }
+
+    val remoteSharer = participants.firstOrNull { !it.isLocal && it.screenShareActive }
+    val overlaySpeaker = remember(participants, stickySpeakerId) {
+        MeetingStageSelector.resolveShareOverlaySpeaker(participants, stickySpeakerId)
+    }
+
+    val gridPages = remember(participants) {
+        participants.chunked(4).ifEmpty { listOf(emptyList()) }
+    }
+    val pagerPageCount = MeetingStageSelector.resolveSharePagerPageCount(
+        hasRemoteShare = hasRemoteShare,
+        layoutMode = layoutMode,
+        gridPageCount = gridPages.size
+    )
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagerPageCount })
+
+    LaunchedEffect(pagerPageCount) {
+        if (pagerState.currentPage >= pagerPageCount) {
+            pagerState.scrollToPage((pagerPageCount - 1).coerceAtLeast(0))
+        }
+    }
+
+    LaunchedEffect(roomState.activeScreenShareTrackKey) {
+        if (roomState.activeScreenShareTrackKey != null) {
+            annotatingOnShare = false
+            shareSwappedWithSpeaker = false
+            draftAnnoPoints.clear()
+            draftAnnoStroke = null
+            draftAnnoRevision++
+            if (pagerState.currentPage != 0) {
+                pagerState.animateScrollToPage(0)
+            }
+        }
+    }
+
+    val currentPagerPage = if (hasRemoteShare) pagerState.currentPage else 0
+    val allowAutoHideChrome = (hasRemoteShare && currentPagerPage == 0) || isLandscape
+    val isSharePageZero = hasRemoteShare && currentPagerPage == 0 && !shareSwappedWithSpeaker
+    val isShareDetached = hasRemoteShare && !isSharePageZero
+    val intentLayoutMode = if (isSharePageZero) MeetingLayoutMode.ImmersivePip else layoutMode
+    val intentPage = if (hasRemoteShare && currentPagerPage >= 1) currentPagerPage - 1 else 0
+    val intentShareKey = if (isSharePageZero) remoteShareTrackKey else null
+    val intentPinnedId = if (isSharePageZero) null else pinnedParticipantId
+    val intentDetachedActive = isShareDetached && !voiceOnlyMode && remoteShareTrackKey != null
+
+    LaunchedEffect(
+        pagerState.isScrollInProgress,
+        intentLayoutMode,
+        intentPage,
+        stageWidthDpNow,
+        stageHeightDpNow,
+        dprNow,
+        voiceOnlyMode,
+        camEnabled,
+        shareState.active,
+        intentPinnedId,
+        intentShareKey,
+        intentDetachedActive,
+        remoteShareTrackKey
+    ) {
+        if (!pagerState.isScrollInProgress) {
+            latestViewportIntentChangedCb(
+                ViewportIntentUi(
+                    layoutMode = intentLayoutMode,
+                    page = intentPage,
+                    pageSize = 4,
+                    stageWidthDp = stageWidthDpNow,
+                    stageHeightDp = stageHeightDpNow,
+                    devicePixelRatio = dprNow,
+                    remoteVideoEnabled = !voiceOnlyMode,
+                    localParticipantPresent = camEnabled,
+                    localScreenSharePresent = shareState.active,
+                    pinnedParticipantId = intentPinnedId,
+                    shareTrackKey = intentShareKey,
+                    detachedShareActive = intentDetachedActive,
+                    detachedShareWidthDp = if (intentDetachedActive) stageWidthDpNow else 0,
+                    detachedShareHeightDp = if (intentDetachedActive) stageHeightDpNow else 0,
+                    detachedShareTrackKey = if (intentDetachedActive) remoteShareTrackKey else null
+                )
+            )
+        }
+    }
+
+    LaunchedEffect(allowAutoHideChrome, chromeVisible, activeSheet, annotatingOnShare, roomState.remoteControl.isActive, interactionNonce) {
+        if (!allowAutoHideChrome) {
+            if (!chromeVisible) chromeVisible = true
+            return@LaunchedEffect
+        }
+        if (chromeVisible && activeSheet == null && !annotatingOnShare && !roomState.remoteControl.isActive) {
+            delay(5000L)
+            chromeVisible = false
+        }
+    }
+
+    val sysSafeInsets = WindowInsets.statusBars
+        .union(WindowInsets.navigationBars)
+        .union(WindowInsets.displayCutout)
+    val sysTopPx = sysSafeInsets.getTop(density).toFloat()
+    val sysBottomPx = sysSafeInsets.getBottom(density).toFloat()
+    val sysLeftPx = sysSafeInsets.getLeft(density, layoutDir).toFloat()
+    val sysRightPx = sysSafeInsets.getRight(density, layoutDir).toFloat()
+
+    val stageSafeInsets = StageSafeInsets(
+        topPx = if (chromeVisible && topOverlayTotalPx > 0) topOverlayTotalPx.toFloat() else sysTopPx,
+        bottomPx = if (chromeVisible && bottomOverlayTotalPx > 0) bottomOverlayTotalPx.toFloat() else sysBottomPx,
+        leftPx = sysLeftPx,
+        rightPx = sysRightPx
+    )
+    val padTopDp by animateDpAsState(
+        targetValue = with(density) { stageSafeInsets.topPx.toDp() },
+        label = "stagePadTop"
+    )
+    val padBottomDp by animateDpAsState(
+        targetValue = with(density) { stageSafeInsets.bottomPx.toDp() },
+        label = "stagePadBottom"
+    )
+    val padLeftDp = with(density) { sysLeftPx.toDp() }
+    val padRightDp = with(density) { sysRightPx.toDp() }
+    val sysTopDp = with(density) { sysTopPx.toDp() }
+    val sysBottomDp = with(density) { sysBottomPx.toDp() }
+
+    val speakerPipDockState = FloatingDockState(
+        collapsed = speakerPipCollapsed,
+        dockRight = speakerPipDockRight,
+        yRatio = speakerPipYRatio
+    )
+    val updateSpeakerPipDock: (FloatingDockState) -> Unit = { next ->
+        speakerPipCollapsed = next.collapsed
+        speakerPipDockRight = next.dockRight
+        speakerPipYRatio = next.yRatio
+    }
+
+    val shouldAttachCam: (ParticipantUi) -> Boolean = { member ->
+        val allowedByVoiceMode = !voiceOnlyMode || member.isLocal
+        allowedByVoiceMode && member.cameraEnabled
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag(CohavoraTestTags.MEETING_SCREEN)
+            .background(p.stageBg)
+            .onSizeChanged { rootStageSize = it }
+    ) {
+        // L1/L2 base stage (full-screen fill; measured size does not change with Chrome visibility)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(CohavoraTestTags.MEETING_STAGE)
+        ) {
+            if (hasRemoteShare) {
+                val remoteShareKey = roomState.activeScreenShareTrackKey!!
+                val shareAspect = roomState.activeScreenShareSize?.takeIf { it.isValid }?.aspectRatio ?: (16f / 9f)
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = !annotatingOnShare && !roomState.remoteControl.isActive && !shareSwappedWithSpeaker,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(CohavoraTestTags.MEETING_STAGE_PAGER)
+                ) { page ->
+                    if (page == 0) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (!shareSwappedWithSpeaker) {
+                                val interactionMode = when {
+                                    roomState.remoteControl.isActive -> ShareInteractionMode.RemoteControl
+                                    annotatingOnShare -> ShareInteractionMode.Annotating
+                                    else -> ShareInteractionMode.Viewing
+                                }
+                                ZoomableShareViewportContainer(
+                                    contentAspectRatio = shareAspect,
+                                    interactionMode = interactionMode,
+                                    resetKey = Triple(remoteShareKey, isLandscape, pagerState.settledPage != 0),
+                                    badgeTopPaddingDp = (with(density) { stageSafeInsets.topPx.toDp().value.toInt() } + 8),
+                                    onSingleTap = {
+                                        chromeVisible = !chromeVisible
+                                        interactionNonce += 1
+                                    },
+                                    onRemoteTap = onRemoteControlTap,
+                                    onRemoteRightClick = onRemoteControlRightClick,
+                                    onRemoteScroll = onRemoteControlScroll,
+                                    onAnnotateDown = { nx, ny ->
+                                        val pt = NormalizedPoint(nx, ny)
+                                        val id = "sa-${System.currentTimeMillis()}"
+                                        if (annoTool == WhiteboardTool.Laser) {
+                                            AnnotationSyncBus.emitLocalLaser(pt)
+                                        }
+                                        val isFreehand = annoTool == WhiteboardTool.Pen ||
+                                            annoTool == WhiteboardTool.Highlighter ||
+                                            annoTool == WhiteboardTool.Laser
+                                        draftAnnoPoints.clear()
+                                        if (isFreehand) draftAnnoPoints.add(pt)
+                                        draftAnnoStroke = if (isFreehand) {
+                                            WhiteboardStrokeUi(id, annoTool, annoColor, 3.2f, points = emptyList())
+                                        } else {
+                                            WhiteboardStrokeUi(id, annoTool, annoColor, 3.2f, start = pt, end = pt)
+                                        }
+                                        draftAnnoRevision++
+                                    },
+                                    onAnnotateMove = { nx, ny ->
+                                        val pt = NormalizedPoint(nx, ny)
+                                        val d = draftAnnoStroke ?: return@ZoomableShareViewportContainer
+                                        if (d.tool == WhiteboardTool.Laser) {
+                                            AnnotationSyncBus.emitLocalLaser(pt)
+                                        }
+                                        if (d.tool == WhiteboardTool.Pen ||
+                                            d.tool == WhiteboardTool.Highlighter ||
+                                            d.tool == WhiteboardTool.Laser
+                                        ) {
+                                            draftAnnoPoints.add(pt)
+                                            draftAnnoRevision++
+                                        } else {
+                                            draftAnnoStroke = d.copy(end = pt)
+                                        }
+                                    },
+                                    onAnnotateUp = {
+                                        val d = draftAnnoStroke
+                                        if (d != null) {
+                                            val isFreehand = d.tool == WhiteboardTool.Pen ||
+                                                d.tool == WhiteboardTool.Highlighter ||
+                                                d.tool == WhiteboardTool.Laser
+                                            if (d.tool == WhiteboardTool.Laser) {
+                                                AnnotationSyncBus.emitLocalLaser(null)
+                                            } else {
+                                                val finalized = if (isFreehand) d.copy(points = draftAnnoPoints.toList()) else d
+                                                AnnotationSyncBus.addLocalStroke(finalized)
+                                            }
+                                        }
+                                        draftAnnoPoints.clear()
+                                        draftAnnoStroke = null
+                                        draftAnnoRevision++
+                                    },
+                                    onAnnotateCancel = {
+                                        AnnotationSyncBus.emitLocalLaser(null)
+                                        draftAnnoPoints.clear()
+                                        draftAnnoStroke = null
+                                        draftAnnoRevision++
+                                    },
+                                    videoContent = {
+                                        NativeVideoSurfaceView(
+                                            trackKey = remoteShareKey,
+                                            onSurfaceAvailable = onAttachSurface,
+                                            onSurfaceResized = onResizeSurface,
+                                            onSurfaceDestroyed = onDetachSurface,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    },
+                                    transformedOverlay = { _, transform ->
+                                        if (!annotationDataOnly) {
+                                            ShareAnnotationCanvas(
+                                                strokes = annoStrokes,
+                                                draftStroke = draftAnnoStroke,
+                                                laserPoint = annoLaser,
+                                                contentAspectRatio = shareAspect,
+                                                transform = transform,
+                                                draftPointsOverride = draftAnnoPoints,
+                                                draftRevision = draftAnnoRevision
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (overlaySpeaker != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            detectTapGestures(
+                                                onTap = {
+                                                    chromeVisible = !chromeVisible
+                                                    interactionNonce += 1
+                                                },
+                                                onDoubleTap = { shareSwappedWithSpeaker = false }
+                                            )
+                                        }
+                                ) {
+                                    VideoTileCard(
+                                        participant = overlaySpeaker,
+                                        trackKeyOverride = overlaySpeaker.cameraTrackKey,
+                                        attachSurface = pagerState.currentPage == 0 &&
+                                            !pagerState.isScrollInProgress &&
+                                            shouldAttachCam(overlaySpeaker),
+                                        localCameraGeometry = roomState.localCameraGeometry,
+                                        mirrorLocalCamera = mirrorLocalFrontCamera && overlaySpeaker.isLocal,
+                                        onAttachSurface = onAttachSurface,
+                                        onResizeSurface = onResizeSurface,
+                                        onDetachSurface = onDetachSurface,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+
+                            // L4 persistent lightweight sharing indicator pill (kept visible even when control chrome is hidden)
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(
+                                        top = (if (chromeVisible) padTopDp else sysTopDp) + 6.dp,
+                                        start = padLeftDp + 12.dp
+                                    )
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xB80F172A))
+                                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        if (shareSwappedWithSpeaker) {
+                                            shareSwappedWithSpeaker = false
+                                        } else {
+                                            chromeVisible = !chromeVisible
+                                            interactionNonce += 1
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF4ADE80))
+                                )
+                                Text(
+                                    text = if (shareSwappedWithSpeaker) {
+                                        tr(S.meeting_share_pill_speaker_swapped)
+                                    } else {
+                                        val sharerName = remoteSharer?.displayName ?: tr(S.meeting_participant_fallback)
+                                        tr(S.meeting_share_pill_viewing, sharerName)
+                                    },
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                                if (voiceOnlyMode) {
+                                    Text(
+                                        text = tr(S.meeting_share_pill_voice_mode),
+                                        color = Color(0xFF7DD3FC),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            // Active remote-control banner
+                            if (roomState.remoteControl.isActive) {
+                                val rc = roomState.remoteControl
+                                val rcText = when (rc.phase) {
+                                    RemoteControlPhase.Requesting, RemoteControlPhase.AwaitingActivation ->
+                                        tr(S.meeting_rc_status_with_peer, rc.phase.label, rc.peerDisplayName)
+                                    RemoteControlPhase.Controlling -> if (rc.inputPaused) {
+                                        tr(S.meeting_rc_paused_waiting, rc.peerDisplayName)
+                                    } else {
+                                        tr(S.meeting_rc_controlling_hint, rc.peerDisplayName)
+                                    }
+                                    RemoteControlPhase.Idle -> ""
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(
+                                            top = (if (chromeVisible) padTopDp else sysTopDp) + 38.dp,
+                                            start = padLeftDp + 12.dp,
+                                            end = padRightDp + 12.dp
+                                        )
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (rc.inputPaused) Color(0xD978350F) else Color(0xD9064E3B))
+                                        .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(rcText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFDC2626))
+                                            .clickable(onClick = onStopRemoteControl)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(tr(S.meeting_stop), color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            // Annotation toolbar
+                            if (annotatingOnShare && !shareSwappedWithSpeaker) {
+                                ShareAnnotationToolbar(
+                                    activeTool = annoTool,
+                                    activeColor = annoColor,
+                                    onSelectTool = { annoTool = it },
+                                    onSelectColor = { annoColor = it },
+                                    onUndo = { AnnotationSyncBus.undoLocal() },
+                                    onClear = { AnnotationSyncBus.clearLocal() },
+                                    onExit = {
+                                        annotatingOnShare = false
+                                        draftAnnoPoints.clear()
+                                        draftAnnoStroke = null
+                                        draftAnnoRevision++
+                                        AnnotationSyncBus.emitLocalLaser(null)
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(
+                                            bottom = (if (chromeVisible) padBottomDp else sysBottomDp) + 12.dp,
+                                            start = 10.dp,
+                                            end = 10.dp
+                                        )
+                                )
+                            }
+                        }
+                    } else {
+                        val gridItems = gridPages[(page - 1).coerceIn(0, gridPages.lastIndex)]
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = padTopDp + 6.dp,
+                                    bottom = padBottomDp + 24.dp,
+                                    start = padLeftDp + 10.dp,
+                                    end = padRightDp + 10.dp
+                                )
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = {
+                                        chromeVisible = !chromeVisible
+                                        interactionNonce += 1
+                                    })
+                                }
+                        ) {
+                            MeetingParticipantLayoutStage(
+                                layoutMode = layoutMode,
+                                participants = participants,
+                                primaryParticipant = primaryParticipant,
+                                secondaryParticipants = secondaryParticipants,
+                                gridItems = gridItems,
+                                isLandscape = isLandscape,
+                                shouldAttachCam = { member ->
+                                    pagerState.currentPage == page &&
+                                        !pagerState.isScrollInProgress &&
+                                        shouldAttachCam(member)
+                                },
+                                localCameraGeometry = roomState.localCameraGeometry,
+                                mirrorLocalFrontCamera = mirrorLocalFrontCamera,
+                                onTileDoubleTap = handleTileDoubleTap,
+                                onAttachSurface = onAttachSurface,
+                                onResizeSurface = onResizeSurface,
+                                onDetachSurface = onDetachSurface
+                            )
+
+                            // Tap-to-return-to-share pill retained on the participant grid page
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .testTag(CohavoraTestTags.MEETING_REMOTE_SHARE_BANNER)
+                                    .background(Color(0xD90F172A))
+                                    .border(1.dp, Color(0x3858B4FF), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                val sharerName = remoteSharer?.displayName ?: tr(S.meeting_participant_fallback)
+                                Text(
+                                    text = tr(S.meeting_share_banner_returning, sharerName),
+                                    color = Color(0xFF7DD3FC),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // No remote screen share: keep standard layout mode rendered within safe insets
+                val showMinimalLocalShareStage = shareState.active && participants.size <= 1 && !camEnabled
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = padTopDp + 4.dp,
+                            bottom = padBottomDp + 4.dp,
+                            start = padLeftDp + 10.dp,
+                            end = padRightDp + 10.dp
+                        )
+                        .pointerInput(isLandscape) {
+                            if (!isLandscape) return@pointerInput
+                            detectTapGestures(onTap = {
+                                chromeVisible = !chromeVisible
+                                interactionNonce += 1
+                            })
+                        }
+                ) {
+                    if (showMinimalLocalShareStage) {
+                        val localMember = participants.firstOrNull { it.isLocal }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag(CohavoraTestTags.MEETING_LOCAL_SHARE_STAGE)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF21242B)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                val meLabel = tr(S.meeting_me_short)
+                                AvatarCircle(
+                                    initials = localMember?.shortName ?: meLabel,
+                                    backgroundColor = Color(localMember?.accentHex ?: 0xFFE67E22),
+                                    size = 38.dp
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        if (micEnabled) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                        contentDescription = null,
+                                        tint = if (micEnabled) Color.White else Color(0xFFFF6B78),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        // Strip localized local-participant suffix across live language switches.
+                                        text = localMember?.displayName
+                                            ?.removeSuffix(" ($meLabel)")
+                                            ?.removeSuffix(" (Me)")
+                                            ?.removeSuffix(" (\u6211)")
+                                            ?: meLabel,
+                                        color = Color(0xFFE5E7EB),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Text(
+                                    text = tr(if (shareState.paused) S.meeting_local_share_paused else S.meeting_local_share_active),
+                                    color = Color(0xFF9CA3AF),
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+                    } else if (participants.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(roomState.connectionState.label, color = Color(0xB3FFFFFF), fontSize = 14.sp)
+                        }
+                    } else {
+                        MeetingParticipantLayoutStage(
+                            layoutMode = layoutMode,
+                            participants = participants,
+                            primaryParticipant = primaryParticipant,
+                            secondaryParticipants = secondaryParticipants,
+                            gridItems = participants.take(4),
+                            isLandscape = isLandscape,
+                            shouldAttachCam = { shouldAttachCam(it) },
+                            localCameraGeometry = roomState.localCameraGeometry,
+                            mirrorLocalFrontCamera = mirrorLocalFrontCamera,
+                            onTileDoubleTap = handleTileDoubleTap,
+                            onAttachSurface = onAttachSurface,
+                            onResizeSurface = onResizeSurface,
+                            onDetachSurface = onDetachSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        // L3 in-meeting floating overlay layer: speaker PiP + local screen-share control bar (subscribing uniformly to stageSafeInsets)
+        if (hasRemoteShare && currentPagerPage == 0) {
+            val remoteShareKey = roomState.activeScreenShareTrackKey
+            if (shareSwappedWithSpeaker && remoteShareKey != null) {
+                val sharerName = remoteSharer?.displayName ?: tr(S.meeting_participant_fallback)
+                DraggableSpeakerPip(
+                    title = tr(S.meeting_share_pip_title, sharerName),
+                    shortName = remoteSharer?.shortName ?: tr(S.meeting_share_pip_short),
+                    accentHex = remoteSharer?.accentHex ?: 0xFF0969DA,
+                    audioMuted = remoteSharer?.audioMuted ?: false,
+                    speaking = remoteSharer?.speaking ?: false,
+                    videoTrackKey = remoteShareKey,
+                    attachSurface = pagerState.currentPage == 0 && !pagerState.isScrollInProgress,
+                    isLandscape = isLandscape,
+                    dockState = speakerPipDockState,
+                    stageSize = rootStageSize,
+                    safeInsets = stageSafeInsets,
+                    onDockStateChanged = updateSpeakerPipDock,
+                    onDoubleTap = { shareSwappedWithSpeaker = false },
+                    onAttachSurface = onAttachSurface,
+                    onResizeSurface = onResizeSurface,
+                    onDetachSurface = onDetachSurface
+                )
+            } else if (!voiceOnlyMode && overlaySpeaker != null) {
+                DraggableSpeakerPip(
+                    title = overlaySpeaker.displayName,
+                    shortName = overlaySpeaker.shortName,
+                    accentHex = overlaySpeaker.accentHex,
+                    audioMuted = overlaySpeaker.audioMuted,
+                    speaking = overlaySpeaker.speaking,
+                    videoTrackKey = overlaySpeaker.cameraTrackKey,
+                    attachSurface = pagerState.currentPage == 0 &&
+                        !pagerState.isScrollInProgress &&
+                        shouldAttachCam(overlaySpeaker),
+                    isLandscape = isLandscape,
+                    dockState = speakerPipDockState,
+                    stageSize = rootStageSize,
+                    safeInsets = stageSafeInsets,
+                    onDockStateChanged = updateSpeakerPipDock,
+                    cameraPreviewGeometry = if (overlaySpeaker.isLocal) roomState.localCameraGeometry else null,
+                    mirrorHorizontal = overlaySpeaker.isLocal && mirrorLocalFrontCamera,
+                    onDoubleTap = {
+                        shareSwappedWithSpeaker = true
+                        annotatingOnShare = false
+                        chromeVisible = true
+                    },
+                    onAttachSurface = onAttachSurface,
+                    onResizeSurface = onResizeSurface,
+                    onDetachSurface = onDetachSurface
+                )
+            }
+        } else if ((!hasRemoteShare || currentPagerPage > 0) &&
+            !(shareState.active && participants.size <= 1 && !camEnabled) &&
+            layoutMode == MeetingLayoutMode.ImmersivePip &&
+            pipParticipant != null &&
+            pipParticipant.identity != primaryParticipant?.identity &&
+            !voiceOnlyMode
+        ) {
+            DraggableSpeakerPip(
+                title = pipParticipant.displayName,
+                shortName = pipParticipant.shortName,
+                accentHex = pipParticipant.accentHex,
+                audioMuted = pipParticipant.audioMuted,
+                speaking = pipParticipant.speaking,
+                videoTrackKey = pipParticipant.cameraTrackKey,
+                attachSurface = (!hasRemoteShare || (pagerState.currentPage > 0 && !pagerState.isScrollInProgress)) &&
+                    shouldAttachCam(pipParticipant),
+                isLandscape = isLandscape,
+                dockState = speakerPipDockState,
+                stageSize = rootStageSize,
+                safeInsets = stageSafeInsets,
+                onDockStateChanged = updateSpeakerPipDock,
+                cameraPreviewGeometry = if (pipParticipant.isLocal) roomState.localCameraGeometry else null,
+                mirrorHorizontal = pipParticipant.isLocal && mirrorLocalFrontCamera,
+                onDoubleTap = { handleTileDoubleTap(pipParticipant) },
+                onAttachSurface = onAttachSurface,
+                onResizeSurface = onResizeSurface,
+                onDetachSurface = onDetachSurface
+            )
+        }
+
+        if (shareState.active) {
+            ScreenShareFloatingControlBar(
+                shareState = shareState,
+                stageSize = rootStageSize,
+                onStopShare = onStopScreenShare,
+                onToggleShareAudio = ::handleToggleShareAudioClick,
+                dockState = shareFloatingDockState,
+                safeInsets = stageSafeInsets,
+                onDockStateChanged = onUpdateShareFloatingDockState
+            )
+            if (shareState.paused) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = padBottomDp + 14.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .testTag(CohavoraTestTags.MEETING_SHARE_PAUSED_BANNER)
+                        .background(Color(0xD978350F))
+                        .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(999.dp))
+                        .clickable(onClick = onTogglePauseShare)
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = tr(
+                            if (shareState.pausedBySystemCall) {
+                                S.meeting_share_paused_call_banner
+                            } else {
+                                S.meeting_share_paused_banner
+                            }
+                        ),
+                        color = Color(0xFFFEF3C7),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Bottom-right quick action FAB group (Annotation / Remote Control / Orientation Toggle)
+        AnimatedVisibility(
+            visible = chromeVisible && (hasRemoteShare || isLandscape) && !annotatingOnShare,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = padRightDp + 12.dp, bottom = padBottomDp + 14.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hasRemoteShare && currentPagerPage == 0 && !shareSwappedWithSpeaker) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val rcActive = roomState.remoteControl.isActive
+                        Surface(
+                            shape = CircleShape,
+                            color = if (rcActive) Color(0xFF059669) else Color(0xD9121924),
+                            border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    interactionNonce += 1
+                                    if (rcActive) onStopRemoteControl() else onRequestRemoteControl()
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (rcActive) Icons.Rounded.Close else Icons.Rounded.OpenWith,
+                                    contentDescription = tr(if (rcActive) S.meeting_rc_stop_desc else S.meeting_rc_request_desc),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xD9121924),
+                            border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    interactionNonce += 1
+                                    if (roomState.remoteControl.isActive) onStopRemoteControl()
+                                    annotatingOnShare = true
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = tr(S.meeting_anno_on_share_desc),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xD9121924),
+                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .testTag(CohavoraTestTags.MEETING_ROTATE_BTN)
+                        .clickable {
+                            interactionNonce += 1
+                            onToggleOrientation()
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenRotation,
+                            contentDescription = tr(if (isLandscape) S.meeting_switch_portrait_desc else S.meeting_switch_landscape_desc),
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // L5 collapsible top Overlay Chrome
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    )
+                    .onSizeChanged { topOverlayTotalPx = it.height }
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag(CohavoraTestTags.MEETING_TOP_BAR),
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xD9121924),
+                    border = BorderStroke(1.dp, Color(0x1FFFFFFF))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = shieldTint, modifier = Modifier.size(14.dp))
+                                Text(
+                                    roomState.meetingTitle,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag(CohavoraTestTags.MEETING_TITLE)
+                                )
+                            }
+                            MeetingSubtitleText(
+                                meetingCode = roomState.meetingCode,
+                                connectionLabel = roomState.connectionState.label,
+                                fallbackElapsedSeconds = roomState.elapsedSeconds,
+                                liveTickerFlow = liveTickerFlow,
+                                modifier = Modifier.testTag(CohavoraTestTags.MEETING_SUBTITLE)
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (shareState.active) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .testTag(CohavoraTestTags.MEETING_SHARE_STATUS_PILL)
+                                        .semantics {
+                                            stateDescription = if (shareState.paused) "paused" else "active"
+                                        }
+                                        .background(if (shareState.paused) Color(0xCC92400E) else Color(0xCC065F46))
+                                        .clickable { activeSheet = MeetingSheet.ActiveShareControl }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (shareState.paused) Color(0xFFFCD34D) else Color(0xFF34D399))
+                                    )
+                                    Text(
+                                        text = tr(if (shareState.paused) S.meeting_top_share_paused else S.meeting_top_share_active),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            if (recordingOn) {
+                                MeetingTopRecordingBadge(
+                                    fallbackSeconds = roomState.localRecordingSeconds,
+                                    liveTickerFlow = liveTickerFlow,
+                                    onClick = onToggleLocalRecording
+                                )
+                            }
+                            MeetingTopQosPill(
+                                fallbackQos = roomState.qosMetrics,
+                                liveTickerFlow = liveTickerFlow,
+                                onClick = { activeSheet = MeetingSheet.Telemetry }
+                            )
+                            if (canEnterPip) {
+                                TopBarIconPill(
+                                    icon = Icons.Rounded.PictureInPictureAlt,
+                                    desc = tr(S.meeting_pip_desc),
+                                    onClick = onEnterPip
+                                )
+                            }
+                            if (camEnabled) {
+                                TopBarIconPill(
+                                    icon = Icons.Rounded.Cameraswitch,
+                                    desc = tr(S.meeting_switch_camera_desc),
+                                    onClick = onSwitchCamera
+                                )
+                            }
+                            TopBarIconPill(
+                                icon = if (hasRemoteShare && currentPagerPage == 0) {
+                                    Icons.Rounded.GridView
+                                } else if (layoutMode == MeetingLayoutMode.Grid2x2) {
+                                    Icons.AutoMirrored.Rounded.ViewQuilt
+                                } else {
+                                    Icons.Rounded.GridView
+                                },
+                                desc = tr(S.meeting_switch_layout_desc)
+                            ) {
+                                interactionNonce += 1
+                                if (hasRemoteShare && currentPagerPage == 0) {
+                                    localBanner = AppStrings.get(S.meeting_banner_member_view, layoutMode.label)
+                                    coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                                } else {
+                                    val next = MeetingStageSelector.nextLayoutMode(layoutMode)
+                                    layoutMode = next
+                                    localBanner = AppStrings.get(S.meeting_banner_switched_layout, next.label)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .testTag(CohavoraTestTags.MEETING_LEAVE_BTN)
+                                    .background(Color(0xFFDC2626))
+                                    .clickable(enabled = !endingMeetingBusy) {
+                                        if (canEndMeetingForAll) {
+                                            activeSheet = MeetingSheet.LeaveConfirm
+                                        } else {
+                                            onLeaveMeeting()
+                                        }
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(tr(if (endingMeetingBusy) S.meeting_ending else S.meeting_leave), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (roomState.audioInterrupted && !suppressPrivacyBanners) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 3.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xD978350F))
+                            .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = roomState.audioInterruptionLabel ?: tr(S.meeting_audio_interrupted_fallback),
+                            color = Color(0xFFFEF3C7),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0x33FFFFFF))
+                                .clickable { onToggleMic(true) }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(tr(S.meeting_restore_mic), color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                val networkHint = if (roomState.connectionState == RoomConnectionBannerState.Connected) {
+                    when (roomState.systemNetworkHint) {
+                        SystemNetworkHint.None -> null
+                        SystemNetworkHint.Missing -> tr(S.meeting_network_missing)
+                        SystemNetworkHint.Changed -> tr(S.meeting_network_changed)
+                        SystemNetworkHint.AvailableAgain -> tr(S.meeting_network_available)
+                    }
+                } else null
+                val roomBanner = roomState.bannerMessage ?: localBanner
+                val visibleBanner = if (suppressPrivacyBanners) null else (roomBanner ?: networkHint)
+                visibleBanner?.let { tip ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xCC1E293B))
+                            .then(if (roomBanner == null) Modifier else Modifier.clickable {
+                                localBanner = null
+                                onClearBanner()
+                            })
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(tip, color = Color(0xFF7DD3FC), fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
+        // L5 collapsible bottom Overlay Chrome (page indicator dots + caption bar + control Dock)
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    )
+                    .onSizeChanged { bottomOverlayTotalPx = it.height },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (hasRemoteShare && pagerPageCount > 1) {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x88000000))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        repeat(pagerPageCount) { idx ->
+                            val selected = pagerState.currentPage == idx
+                            Box(
+                                modifier = Modifier
+                                    .size(width = if (selected) 16.dp else 6.dp, height = 6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selected) {
+                                            if (idx == 0) Color(0xFF4ADE80) else Color.White
+                                        } else {
+                                            Color(0x66FFFFFF)
+                                        }
+                                    )
+                                    .clickable {
+                                        interactionNonce += 1
+                                        coroutineScope.launch { pagerState.animateScrollToPage(idx) }
+                                    }
+                            )
+                        }
+                    }
+                }
+
+                if (captionsOn) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xCC0A0E14),
+                        border = BorderStroke(1.dp, Color(0x1FFFFFFF))
+                    ) {
+                        val recentCaptions = roomState.captions.takeLast(2)
+                        if (recentCaptions.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                recentCaptions.forEach { entry ->
+                                    val suffix = if (entry.isFinal) "" else "…"
+                                    Text(
+                                        text = tr(S.meeting_caption_line, entry.speakerName, "${entry.text}$suffix"),
+                                        color = Color(0xFFF1F5F9),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (copilotTranslate && entry.translatedText.isNotBlank()) {
+                                        Text(
+                                            text = tr(S.meeting_caption_translated, entry.translatedText),
+                                            color = Color(0xFF7DD3FC),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            MeetingIdleRendererStatusText(
+                                audioLabel = roomState.activeAudioDeviceLabel.ifBlank { roomState.audioRoute.label },
+                                e2eeStatusLabel = roomState.e2eeStatusLabel,
+                                fallbackMetrics = rendererMetrics,
+                                rendererMetricsFlow = rendererMetricsFlow
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag(CohavoraTestTags.MEETING_DOCK),
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xE0111721),
+                    border = BorderStroke(1.dp, Color(0x24FFFFFF))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DockActionItem(
+                            label = tr(
+                                when {
+                                    roomState.micBusy -> S.meeting_switching
+                                    micEnabled -> S.meeting_mic_on
+                                    else -> S.meeting_mic_muted
+                                }
+                            ),
+                            icon = if (micEnabled) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                            danger = !micEnabled,
+                            testTag = CohavoraTestTags.MEETING_MIC_BTN,
+                            isSelected = micEnabled
+                        ) {
+                            interactionNonce += 1
+                            if (!micEnabled &&
+                                MediaOperationCapabilities.microphone(context) ==
+                                    MediaOperationCapability.NeedsMicrophonePermission
+                            ) {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                onToggleMic(!micEnabled)
+                            }
+                        }
+
+                        DockActionItem(
+                            label = tr(if (roomState.speakerMuted) S.meeting_speaker_muted else S.meeting_speaker_on),
+                            icon = if (roomState.speakerMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            danger = roomState.speakerMuted,
+                            testTag = CohavoraTestTags.MEETING_SPEAKER_BTN,
+                            isSelected = !roomState.speakerMuted
+                        ) {
+                            interactionNonce += 1
+                            onToggleSpeakerMuted(!roomState.speakerMuted)
+                        }
+
+                        DockActionItem(
+                            label = tr(
+                                when {
+                                    roomState.camBusy -> S.meeting_switching
+                                    camEnabled -> S.meeting_cam_on
+                                    else -> S.meeting_cam_off
+                                }
+                            ),
+                            icon = if (camEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            danger = !camEnabled,
+                            testTag = CohavoraTestTags.MEETING_CAM_BTN,
+                            isSelected = camEnabled
+                        ) {
+                            interactionNonce += 1
+                            if (!camEnabled &&
+                                context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                camPermLauncher.launch(Manifest.permission.CAMERA)
+                            } else {
+                                onToggleCam(!camEnabled)
+                            }
+                        }
+
+                        DockActionItem(
+                            label = tr(
+                                when {
+                                    shareState.starting -> S.meeting_share_starting
+                                    shareState.active -> S.meeting_share_stop
+                                    else -> S.meeting_share_screen
+                                }
+                            ),
+                            icon = if (shareState.active) Icons.AutoMirrored.Rounded.StopScreenShare else Icons.AutoMirrored.Rounded.ScreenShare,
+                            active = false,
+                            danger = shareState.active,
+                            testTag = CohavoraTestTags.MEETING_SHARE_BTN,
+                            isSelected = shareState.active
+                        ) {
+                            interactionNonce += 1
+                            if (shareState.active || shareState.starting) {
+                                onStopScreenShare()
+                            } else if (skipSharePreSheet) {
+                                launchScreenShareFlow(shareSystemAudioDefault, shareQualityMode)
+                            } else {
+                                activeSheet = MeetingSheet.ShareProtection
+                            }
+                        }
+
+                        DockActionItem(
+                            label = tr(S.meeting_chat),
+                            icon = Icons.AutoMirrored.Rounded.Chat,
+                            badgeCount = chatMessages.size,
+                            testTag = CohavoraTestTags.MEETING_CHAT_BTN
+                        ) {
+                            interactionNonce += 1
+                            activeSheet = MeetingSheet.Chat
+                        }
+
+                        DockActionItem(
+                            label = tr(S.meeting_more),
+                            icon = Icons.Rounded.MoreHoriz,
+                            testTag = CohavoraTestTags.MEETING_MORE_BTN
+                        ) {
+                            interactionNonce += 1
+                            activeSheet = MeetingSheet.More
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    activeSheet?.let { sheet ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { activeSheet = null },
+            sheetState = sheetState,
+            windowInsets = WindowInsets.statusBars,
+            containerColor = p.surface,
+            contentColor = p.text
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .cohavoraSemanticsRoot()
+                    .then(
+                        when (sheet) {
+                            MeetingSheet.More -> Modifier.testTag(CohavoraTestTags.MEETING_MORE_SHEET)
+                            MeetingSheet.AudioOutputPicker -> Modifier.testTag(CohavoraTestTags.MEETING_AUDIO_ROUTE_SHEET)
+                            MeetingSheet.LeaveConfirm -> Modifier.testTag(CohavoraTestTags.MEETING_LEAVE_CONFIRM_SHEET)
+                            else -> Modifier
+                        }
+                    )
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (sheet) {
+                    MeetingSheet.Participants -> {
+                        Text(tr(S.meeting_participants_title, participants.size), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(240.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(participants, key = { it.identity }) { member ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AvatarCircle(member.shortName, Color(member.accentHex), size = 34.dp)
+                                        Column {
+                                            Text(member.displayName, color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text("${member.roleLabel} · ${member.deviceType}", color = p.textSub, fontSize = 11.5.sp)
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (member.handRaised) StatusBadgePill(tr(S.meeting_hand_raised_badge), BadgeTone.Warning)
+                                        Icon(
+                                            if (member.audioMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                            contentDescription = null,
+                                            tint = if (member.audioMuted) p.danger else p.success,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Icon(
+                                            if (member.videoEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                            contentDescription = null,
+                                            tint = if (member.videoEnabled) p.accent else p.textMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = p.border)
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CohavoraOutlineButton(tr(S.meeting_mute_self), onClick = {
+                                onToggleMic(false)
+                                activeSheet = null
+                            }, modifier = Modifier.weight(1f))
+                            CohavoraPrimaryButton(tr(S.meeting_close_panel), onClick = {
+                                activeSheet = null
+                            }, modifier = Modifier.weight(1f))
+                        }
+                    }
+
+                    MeetingSheet.Chat -> {
+                        val chatListState = rememberLazyListState()
+                        val lastMsg = chatMessages.lastOrNull()
+                        LaunchedEffect(chatMessages.size, lastMsg?.transferStatus, lastMsg?.localFilePath) {
+                            if (chatMessages.isNotEmpty()) {
+                                chatListState.animateScrollToItem(chatMessages.lastIndex, 1024)
+                            }
+                        }
+                        val submitChat = {
+                            val txt = chatDraft.trim()
+                            if (txt.isNotEmpty()) {
+                                onSendChatMessage(txt)
+                                chatDraft = ""
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(tr(S.meeting_chat_title, chatMessages.size), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            StatusBadgePill(
+                                text = tr(if (roomState.chatAttachmentsSupported) S.meeting_chat_attachments_supported else S.meeting_chat_text_only),
+                                tone = if (roomState.chatAttachmentsSupported) BadgeTone.Success else BadgeTone.Warning
+                            )
+                        }
+                        LazyColumn(
+                            state = chatListState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(min = 140.dp, max = 340.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(chatMessages, key = { it.id }) { msg ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = if (msg.isMine) Alignment.End else Alignment.Start
+                                ) {
+                                    Text("${msg.senderName} · ${msg.timeLabel}", color = p.textMuted, fontSize = 11.sp)
+                                    Spacer(Modifier.height(2.dp))
+                                    if (msg.kind == ChatMessageKind.Text) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (msg.isMine) p.accent else p.surfaceAlt)
+                                                .padding(horizontal = 11.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(msg.content, color = if (msg.isMine) p.onAccent else p.text, fontSize = 12.5.sp)
+                                        }
+                                    } else {
+                                        ChatAttachmentCard(
+                                            msg = msg,
+                                            onCancel = { onCancelChatAttachment(msg.id) },
+                                            onOpen = { onOpenChatAttachment(msg) },
+                                            onSave = { onSaveChatAttachment(msg) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (roomState.chatAttachmentsSupported) {
+                                IconButton(onClick = onPickChatAttachment) {
+                                    Icon(Icons.Rounded.AttachFile, contentDescription = tr(S.meeting_chat_attach_desc), tint = p.accent)
+                                }
+                            }
+                            OutlinedTextField(
+                                value = chatDraft,
+                                onValueChange = { chatDraft = it },
+                                modifier = Modifier.weight(1f),
+                                placeholder = { Text(tr(S.meeting_chat_placeholder), fontSize = 12.5.sp) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { submitChat() }),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            IconButton(onClick = submitChat) {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = tr(S.meeting_chat_send_desc), tint = p.accent)
+                            }
+                        }
+                    }
+
+                    MeetingSheet.Copilot -> {
+                        val activeCopilot: CopilotSummaryUi? =
+                            roomState.copilotAiSummary?.takeUnless { roomState.e2eeEnabled } ?: roomState.copilotSummary
+                        var configureAi by remember(roomState.meetingId) { mutableStateOf(false) }
+                        var askAssistant by remember(roomState.meetingId) { mutableStateOf(false) }
+                        var confirmRoomAgent by remember(roomState.meetingId, roomState.speechMode) { mutableStateOf(false) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 500.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(tr(S.meeting_copilot_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                StatusBadgePill(
+                                    text = tr(
+                                        when {
+                                            activeCopilot?.isAiGenerated == true -> S.meeting_copilot_badge_ai
+                                            copilotAutoMinutes -> S.meeting_copilot_badge_local
+                                            else -> S.meeting_copilot_badge_manual
+                                        }
+                                    ),
+                                    tone = if (copilotAutoMinutes) BadgeTone.Success else BadgeTone.Accent
+                                )
+                            }
+                            activeCopilot?.overview?.takeIf(String::isNotBlank)?.let {
+                                Text(it, color = p.text, fontSize = 13.sp)
+                            }
+                            if (roomState.connectionState == RoomConnectionBannerState.Connected) {
+                                roomState.speechStatus?.let { Text(it, color = p.textSub, fontSize = 12.sp) }
+                                when (roomState.speechMode) {
+                                    MeetingSpeechMode.Starting, MeetingSpeechMode.Device, MeetingSpeechMode.RoomAgent -> {
+                                        val mode = when (roomState.speechMode) {
+                                            MeetingSpeechMode.Starting -> tr(S.meeting_speech_starting)
+                                            MeetingSpeechMode.RoomAgent -> if (roomState.speechTargetLanguage.isNotBlank()) {
+                                                tr(S.meeting_speech_room_agent_translated, roomState.speechTargetLanguage)
+                                            } else {
+                                                tr(S.meeting_speech_room_agent)
+                                            }
+                                            else -> tr(S.meeting_speech_device)
+                                        }
+                                        Text(mode, color = p.textSub, fontSize = 12.sp)
+                                        CohavoraPrimaryButton(tr(S.meeting_speech_stop), onStopMeetingSpeech)
+                                    }
+                                    else -> {
+                                        CohavoraPrimaryButton(tr(S.meeting_speech_start_device), onStartDeviceCaptions)
+                                        if (!roomState.e2eeEnabled) {
+                                            val takeover = roomState.speechMode == MeetingSpeechMode.Conflict
+                                            if (confirmRoomAgent) {
+                                                var enableAgentTranslate by remember(roomState.meetingId) { mutableStateOf(false) }
+                                                var targetLang by remember(roomState.meetingId) { mutableStateOf("en") }
+                                                var transEndpoint by remember(roomState.meetingId) { mutableStateOf("") }
+                                                var transModel by remember(roomState.meetingId) { mutableStateOf("") }
+                                                var transKey by remember(roomState.meetingId) { mutableStateOf("") }
+                                                val languageOptions = listOf("zh" to tr(S.meeting_lang_opt_zh), "en" to "English", "ja" to "日本語", "ko" to "한국어", "fr" to "Français", "de" to "Deutsch", "es" to "Español")
+                                                Text(
+                                                    tr(if (takeover) S.meeting_room_agent_takeover_hint else S.meeting_room_agent_local_hint),
+                                                    color = p.textSub, fontSize = 12.sp,
+                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    androidx.compose.material3.Checkbox(enableAgentTranslate, { enableAgentTranslate = it })
+                                                    Text(tr(S.meeting_room_agent_translate_toggle), fontSize = 12.sp)
+                                                }
+                                                if (enableAgentTranslate) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        languageOptions.forEach { (code, label) ->
+                                                            val selected = targetLang == code
+                                                            Surface(
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                color = if (selected) p.accent else p.surfaceAlt,
+                                                                modifier = Modifier.clickable { targetLang = code },
+                                                            ) {
+                                                                Text(
+                                                                    label,
+                                                                    color = if (selected) p.onAccent else p.text,
+                                                                    fontSize = 11.5.sp,
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    OutlinedTextField(transEndpoint, { if (it.length <= 2048) transEndpoint = it },
+                                                        label = { Text(tr(S.meeting_room_agent_trans_endpoint)) }, singleLine = true)
+                                                    OutlinedTextField(transModel, { if (it.length <= 160) transModel = it },
+                                                        label = { Text(tr(S.meeting_room_agent_trans_model)) }, singleLine = true)
+                                                    OutlinedTextField(transKey, { if (it.length <= 4096) transKey = it },
+                                                        label = { Text(tr(S.meeting_room_agent_trans_key)) }, singleLine = true,
+                                                        visualTransformation = PasswordVisualTransformation())
+                                                }
+                                                CohavoraPrimaryButton(
+                                                    text = tr(if (takeover) S.meeting_room_agent_confirm_takeover else S.meeting_room_agent_confirm_publish),
+                                                    enabled = !enableAgentTranslate ||
+                                                        (transEndpoint.isNotBlank() && transModel.isNotBlank() && transKey.isNotBlank()),
+                                                    onClick = {
+                                                        val config = if (enableAgentTranslate) {
+                                                            RoomAgentTranslationConfig(
+                                                                endpoint = transEndpoint.trim(),
+                                                                model = transModel.trim(),
+                                                                key = transKey.trim(),
+                                                                targetLanguage = targetLang,
+                                                            )
+                                                        } else null
+                                                        transKey = ""
+                                                        confirmRoomAgent = false
+                                                        onStartRoomCaptionAgent(takeover, config)
+                                                    },
+                                                )
+                                            } else {
+                                                CohavoraPrimaryButton(tr(if (takeover) S.meeting_room_agent_takeover else S.meeting_room_agent_serve),
+                                                    { confirmRoomAgent = true })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            CohavoraCard(containerColor = p.accentSoft, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                                Text(tr(S.meeting_copilot_highlights_title), color = p.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Spacer(Modifier.height(6.dp))
+                                if (activeCopilot == null || activeCopilot.highlights.isEmpty()) {
+                                    Text(
+                                        tr(if (copilotAutoMinutes) S.meeting_copilot_waiting else S.meeting_copilot_auto_off),
+                                        color = p.textSub,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                } else {
+                                    activeCopilot.highlights.forEach { h ->
+                                        Text("• $h", color = p.text, fontSize = 12.sp, lineHeight = 18.sp)
+                                        Spacer(Modifier.height(4.dp))
+                                    }
+                                }
+                            }
+                            activeCopilot?.decisions?.takeIf { it.isNotEmpty() }?.let { decisions ->
+                                Text(tr(S.meeting_copilot_decisions_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                decisions.forEach { Text("• $it", color = p.text, fontSize = 12.sp) }
+                            }
+                            if (activeCopilot != null && activeCopilot.actionItems.isNotEmpty()) {
+                                Text(tr(S.meeting_copilot_actions_title, activeCopilot.actionItems.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                activeCopilot.actionItems.forEach { todo ->
+                                    CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
+                                        Text(tr(S.meeting_copilot_action_item, todo.owner, todo.task), color = p.text, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            if (roomState.captions.isNotEmpty()) {
+                                Text(tr(S.meeting_copilot_transcript_title, roomState.captions.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
+                                    roomState.captions.takeLast(6).forEachIndexed { idx, entry ->
+                                        if (idx > 0) Spacer(Modifier.height(5.dp))
+                                        Text(
+                                            text = tr(S.meeting_caption_line, entry.speakerName, "${entry.text}${if (entry.isFinal) "" else "…"}"),
+                                            color = p.text,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 16.sp
+                                        )
+                                        if (copilotTranslate && entry.translatedText.isNotBlank()) {
+                                            Text(
+                                                text = tr(S.meeting_caption_translated, entry.translatedText),
+                                                color = p.accent,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (!roomState.e2eeEnabled) {
+                                val assistant = roomState.assistant
+                                assistant.answer?.let { Text(it, color = p.text, fontSize = 13.sp) }
+                                assistant.pending?.let { pending ->
+                                    Text(pending, color = p.text, fontSize = 13.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        CohavoraPrimaryButton(tr(S.meeting_assistant_confirm_action), { onResolveAssistantAction(assistant.pendingId, true) })
+                                        CohavoraPrimaryButton(tr(S.meeting_assistant_reject_action), { onResolveAssistantAction(assistant.pendingId, false) })
+                                    }
+                                }
+                                roomState.copilotAiMessage?.let { Text(it, color = p.textSub, fontSize = 12.sp) }
+                                if (assistant.busy) {
+                                    CohavoraPrimaryButton(tr(S.meeting_assistant_cancel), onCancelMeetingAssistant)
+                                } else if (roomState.copilotAiBusy) {
+                                    CohavoraPrimaryButton(text = tr(S.meeting_ai_cancel), onClick = onCancelAiMinutes)
+                                } else if (configureAi) {
+                                    var endpoint by remember(roomState.meetingId, aiAssistantEndpoint) {
+                                        mutableStateOf(aiAssistantEndpoint)
+                                    }
+                                    var model by remember(roomState.meetingId, aiAssistantModel) {
+                                        mutableStateOf(aiAssistantModel)
+                                    }
+                                    var key by remember(roomState.meetingId, aiAssistantApiKey) {
+                                        mutableStateOf(aiAssistantApiKey)
+                                    }
+                                    var question by remember { mutableStateOf("") }
+                                    var allowActions by remember(roomState.meetingId, aiAssistantAllowActions) {
+                                        mutableStateOf(aiAssistantAllowActions)
+                                    }
+                                    var allowDirectory by remember(roomState.meetingId, aiAssistantAllowDirectory) {
+                                        mutableStateOf(aiAssistantAllowDirectory)
+                                    }
+                                    var fetchedModels by remember(roomState.meetingId) {
+                                        mutableStateOf<List<String>>(emptyList())
+                                    }
+                                    var filteredNonChatCount by remember(roomState.meetingId) {
+                                        mutableIntStateOf(0)
+                                    }
+                                    var fetchingModels by remember(roomState.meetingId) {
+                                        mutableStateOf(false)
+                                    }
+                                    var modelFetchError by remember(roomState.meetingId) {
+                                        mutableStateOf<String?>(null)
+                                    }
+                                    var hasFetchedModels by remember(roomState.meetingId) {
+                                        mutableStateOf(false)
+                                    }
+                                    var showModelPicker by remember(roomState.meetingId) {
+                                        mutableStateOf(false)
+                                    }
+                                    var modelFilterQuery by remember(roomState.meetingId) {
+                                        mutableStateOf("")
+                                    }
+                                    var fetchEpoch by remember(roomState.meetingId) {
+                                        mutableIntStateOf(0)
+                                    }
+                                    var activeFetchCancel by remember(roomState.meetingId) {
+                                        mutableStateOf<(() -> Unit)?>(null)
+                                    }
+                                    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+                                    val cancelModelFetch: () -> Unit = {
+                                        fetchEpoch++
+                                        activeFetchCancel?.invoke()
+                                        activeFetchCancel = null
+                                        fetchingModels = false
+                                    }
+                                    val startFetchModels: () -> Unit = {
+                                        val ep = endpoint.trim()
+                                        if (ep.isEmpty()) {
+                                            modelFetchError = AppStrings.get(S.meeting_ai_err_missing_endpoint)
+                                        } else {
+                                            val resolved = runCatching { AiModelCatalogClient.resolveModelsUrl(ep) }
+                                            if (resolved.isFailure) {
+                                                modelFetchError = resolved.exceptionOrNull()?.message
+                                                    ?.takeIf { it.isNotBlank() }
+                                                    ?: AppStrings.get(S.meeting_ai_err_invalid_endpoint)
+                                            } else {
+                                                fetchEpoch++
+                                                val reqEpoch = fetchEpoch
+                                                activeFetchCancel?.invoke()
+                                                activeFetchCancel = null
+                                                fetchingModels = true
+                                                modelFetchError = null
+                                                val cancelFn = AiModelCatalogClient.fetchModels(
+                                                    endpoint = ep,
+                                                    apiKey = key.trim(),
+                                                    onComplete = { result ->
+                                                        mainHandler.post {
+                                                            if (reqEpoch != fetchEpoch) return@post
+                                                            fetchingModels = false
+                                                            activeFetchCancel = null
+                                                            result.onSuccess { catalog ->
+                                                                fetchedModels = catalog.models
+                                                                filteredNonChatCount = catalog.filteredNonChatCount
+                                                                hasFetchedModels = true
+                                                                modelFetchError = null
+                                                                if (catalog.models.isNotEmpty()) {
+                                                                    modelFilterQuery = ""
+                                                                    showModelPicker = true
+                                                                }
+                                                            }.onFailure { err ->
+                                                                modelFetchError = err.message
+                                                                    ?.takeIf { it.isNotBlank() }
+                                                                    ?: AppStrings.get(S.meeting_ai_err_fetch_models)
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                                if (reqEpoch == fetchEpoch && fetchingModels) {
+                                                    activeFetchCancel = cancelFn
+                                                }
+                                            }
+                                        }
+                                    }
+                                    DisposableEffect(Unit) {
+                                        onDispose { cancelModelFetch() }
+                                    }
+                                    Text(
+                                        tr(if (askAssistant) S.meeting_ai_assistant_privacy_hint else S.meeting_ai_minutes_privacy_hint),
+                                        color = p.textSub, fontSize = 12.sp,
+                                    )
+                                    OutlinedTextField(
+                                        value = endpoint,
+                                        onValueChange = { raw ->
+                                            val clean = raw.take(2048)
+                                            if (clean != endpoint) {
+                                                endpoint = clean
+                                                cancelModelFetch()
+                                                fetchedModels = emptyList()
+                                                filteredNonChatCount = 0
+                                                hasFetchedModels = false
+                                                modelFetchError = null
+                                                showModelPicker = false
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text(tr(S.meeting_ai_endpoint_label)) },
+                                        singleLine = true
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = model,
+                                            onValueChange = { if (it.length <= 160) model = it },
+                                            modifier = Modifier.weight(1f),
+                                            label = { Text(tr(S.meeting_ai_model_label)) },
+                                            singleLine = true
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 6.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (fetchingModels) p.surfaceAlt else p.accent)
+                                                .clickable(enabled = !fetchingModels, onClick = startFetchModels)
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = tr(if (fetchingModels) S.meeting_ai_fetching_models else S.meeting_ai_fetch_models),
+                                                color = if (fetchingModels) p.textMuted else p.onAccent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        if (fetchedModels.isNotEmpty()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 6.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(p.accentSoft)
+                                                    .border(1.dp, p.accent, RoundedCornerShape(999.dp))
+                                                    .clickable { showModelPicker = !showModelPicker }
+                                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (showModelPicker) tr(S.meeting_collapse) else tr(S.meeting_ai_select_model, fetchedModels.size),
+                                                    color = p.accent,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (fetchingModels) {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(3.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            color = p.accent,
+                                            trackColor = p.surfaceAlt
+                                        )
+                                        Text(tr(S.meeting_ai_fetching_models_hint), color = p.accent, fontSize = 11.5.sp)
+                                    } else if (!modelFetchError.isNullOrBlank()) {
+                                        Text(
+                                            text = modelFetchError.orEmpty(),
+                                            color = p.danger,
+                                            fontSize = 11.5.sp
+                                        )
+                                    } else if (hasFetchedModels) {
+                                        val fetchSummary = when {
+                                            fetchedModels.isEmpty() -> tr(S.meeting_ai_models_empty)
+                                            filteredNonChatCount > 0 ->
+                                                tr(S.meeting_ai_models_fetched_filtered, fetchedModels.size, filteredNonChatCount)
+                                            else -> tr(S.meeting_ai_models_fetched, fetchedModels.size)
+                                        }
+                                        Text(
+                                            text = fetchSummary,
+                                            color = if (fetchedModels.isEmpty()) p.warning else p.success,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                    if (showModelPicker && fetchedModels.isNotEmpty()) {
+                                        val needle = modelFilterQuery.trim().lowercase()
+                                        val filteredModels = remember(fetchedModels, needle) {
+                                            if (needle.isEmpty()) fetchedModels
+                                            else fetchedModels.filter { it.lowercase().contains(needle) }
+                                        }
+                                        CohavoraCard(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            containerColor = p.surfaceAlt,
+                                            cornerRadius = 12.dp,
+                                            contentPadding = PaddingValues(10.dp)
+                                        ) {
+                                            if (fetchedModels.size > 5) {
+                                                OutlinedTextField(
+                                                    value = modelFilterQuery,
+                                                    onValueChange = { modelFilterQuery = it },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    label = { Text(tr(S.meeting_ai_filter_models)) },
+                                                    singleLine = true
+                                                )
+                                                Spacer(Modifier.height(6.dp))
+                                            }
+                                            if (filteredModels.isEmpty()) {
+                                                Text(
+                                                    text = tr(S.meeting_ai_no_matching_model, modelFilterQuery),
+                                                    color = p.textMuted,
+                                                    fontSize = 12.sp
+                                                )
+                                            } else {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 180.dp)
+                                                        .verticalScroll(rememberScrollState()),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    filteredModels.forEach { modelId ->
+                                                        val picked = model.trim() == modelId
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(if (picked) p.accentSoft else p.surface)
+                                                                .border(
+                                                                    1.dp,
+                                                                    if (picked) p.accent else p.border,
+                                                                    RoundedCornerShape(10.dp)
+                                                                )
+                                                                .clickable {
+                                                                    model = modelId
+                                                                    showModelPicker = false
+                                                                }
+                                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = modelId,
+                                                                color = if (picked) p.accent else p.text,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontFamily = FontFamily.Monospace,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            if (picked) {
+                                                                Spacer(Modifier.width(6.dp))
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Check,
+                                                                    contentDescription = tr(S.meeting_selected_desc),
+                                                                    tint = p.accent,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = key,
+                                        onValueChange = { if (it.length <= 4096) key = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text(tr(S.meeting_ai_api_key_label)) },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation()
+                                    )
+                                    if (askAssistant) {
+                                        OutlinedTextField(question, { if (it.length <= 2000) question = it },
+                                            label = { Text(tr(S.meeting_ai_question_label)) }, maxLines = 3)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            androidx.compose.material3.Checkbox(allowActions, { allowActions = it })
+                                            Text(tr(S.meeting_ai_allow_actions))
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            androidx.compose.material3.Checkbox(allowDirectory, { allowDirectory = it })
+                                            Text(tr(S.meeting_ai_allow_directory))
+                                        }
+                                    }
+                                    CohavoraPrimaryButton(
+                                        text = tr(if (askAssistant) S.meeting_ai_send_question else S.meeting_ai_generate_minutes),
+                                        enabled = roomState.connectionState == RoomConnectionBannerState.Connected &&
+                                            endpoint.isNotBlank() && model.isNotBlank() && key.isNotBlank() &&
+                                            (!askAssistant || question.isNotBlank()),
+                                        onClick = {
+                                            cancelModelFetch()
+                                            if (askAssistant) {
+                                                onAskMeetingAssistant(roomState.meetingId, endpoint.trim(), model.trim(),
+                                                    key.trim(), question, allowActions, allowDirectory)
+                                            } else {
+                                                onGenerateAiMinutes(roomState.meetingId, endpoint.trim(), model.trim(), key.trim())
+                                            }
+                                            key = ""
+                                            configureAi = false
+                                        },
+                                    )
+                                } else if (assistant.pending == null &&
+                                    roomState.connectionState == RoomConnectionBannerState.Connected) {
+                                    CohavoraPrimaryButton(tr(S.meeting_ai_ask_assistant), {
+                                        askAssistant = true
+                                        configureAi = true
+                                    })
+                                    if (roomState.captions.any { it.isFinal }) {
+                                        CohavoraPrimaryButton(tr(S.meeting_ai_generate_with_ai), {
+                                            askAssistant = false
+                                            configureAi = true
+                                        })
+                                    }
+                                }
+                            }
+                            CohavoraPrimaryButton(
+                                text = tr(S.meeting_copilot_export_md),
+                                onClick = {
+                                    minutesExportResult = onExportMeetingMinutes() ?: AppStrings.get(S.meeting_copilot_export_failed)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            minutesExportResult?.let { tip ->
+                                Text(tip, color = p.accent, fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+
+                    MeetingSheet.More -> {
+                        val sheetRendererMetrics =
+                            rendererMetricsFlow?.collectAsState()?.value ?: rendererMetrics
+                        val sheetRecordingSec = if (recordingOn) {
+                            liveTickerFlow?.collectAsState()?.value?.localRecordingSeconds
+                                ?: roomState.localRecordingSeconds
+                        } else {
+                            0L
+                        }
+                        Text(tr(S.meeting_more_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
+                            Text(
+                                tr(S.meeting_more_renderer_summary, sheetRendererMetrics.rendererModeLabel, sheetRendererMetrics.activeSurfaces),
+                                color = p.text,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                tr(
+                                    S.meeting_more_renderer_frames,
+                                    sheetRendererMetrics.hwZeroCopyFrames,
+                                    sheetRendererMetrics.i420GpuFrames,
+                                    sheetRendererMetrics.droppedFrames
+                                ),
+                                color = p.textSub,
+                                fontSize = 11.sp
+                            )
+                            roomState.localRecordingSummary?.let { recInfo ->
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    recInfo,
+                                    color = if (recordingOn) Color(0xFFEF4444) else p.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val recPath = roomState.localRecordingFilePath
+                                if (!recordingOn && !recPath.isNullOrBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    CohavoraPrimaryButton(
+                                        text = tr(S.meeting_more_export_recording),
+                                        onClick = { onExportLocalRecording(recPath) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                        val moreLowerHandLabel = tr(S.meeting_more_lower_hand)
+                        val moreRaiseHandLabel = tr(S.meeting_more_raise_hand)
+                        val moreHideCaptionsLabel = tr(S.meeting_more_hide_captions)
+                        val moreShowCaptionsLabel = tr(S.meeting_more_show_captions)
+                        val moreParticipantsLabel = tr(S.meeting_more_participants, participants.size)
+                        val moreCopilotLabel = tr(S.meeting_copilot_title)
+                        val moreWhiteboardLabel = tr(S.meeting_more_whiteboard)
+                        val moreAnnotationLabel = tr(S.meeting_more_annotation)
+                        val moreRecLabel = if (recordingOn) {
+                            tr(S.meeting_more_stop_recording, formatElapsed(sheetRecordingSec))
+                        } else {
+                            tr(S.meeting_more_local_recording)
+                        }
+                        val moreAudioLabel = tr(S.meeting_more_audio_output, roomState.audioRoute.label)
+                        val moreTelemetryLabel = tr(S.meeting_more_telemetry)
+                        val moreShareLabel = tr(if (shareState.active) S.meeting_more_share_manage else S.meeting_more_share_protect)
+                        val moreVoiceLabel = tr(if (voiceOnlyMode) S.meeting_more_voice_mode_on else S.meeting_more_voice_mode_off)
+                        val moreShareConsoleLabel = tr(S.meeting_more_share_console)
+                        val morePipLabel = tr(S.meeting_more_pip)
+                        val moreE2eeRecoverLabel = tr(S.meeting_more_e2ee_recover)
+                        val moreSettingsLabel = tr(S.meeting_more_settings)
+                        val tiles = buildList {
+                            add(
+                                MoreTileSpec(if (handRaised) moreLowerHandLabel else moreRaiseHandLabel, Icons.Rounded.PanTool) {
+                                    onToggleHandRaised()
+                                    activeSheet = null
+                                }
+                            )
+                            add(
+                                MoreTileSpec(if (captionsOn) moreHideCaptionsLabel else moreShowCaptionsLabel, Icons.Rounded.ClosedCaption) {
+                                    captionsOn = !captionsOn
+                                    activeSheet = null
+                                }
+                            )
+                            add(
+                                MoreTileSpec(moreParticipantsLabel, Icons.Rounded.Group) {
+                                    activeSheet = MeetingSheet.Participants
+                                }
+                            )
+                            add(
+                                MoreTileSpec(moreCopilotLabel, Icons.Rounded.AutoAwesome) {
+                                    activeSheet = MeetingSheet.Copilot
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    label = moreWhiteboardLabel,
+                                    icon = Icons.Rounded.Brush,
+                                    testTag = CohavoraTestTags.MEETING_WHITEBOARD_BTN
+                                ) {
+                                    activeSheet = null
+                                    onOpenWhiteboard()
+                                }
+                            )
+                            add(
+                                MoreTileSpec(moreAnnotationLabel, Icons.Rounded.Edit) {
+                                    activeSheet = null
+                                    onOpenAnnotation()
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    moreRecLabel,
+                                    Icons.Rounded.FiberManualRecord
+                                ) {
+                                    activeSheet = null
+                                    onToggleLocalRecording()
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    label = moreAudioLabel,
+                                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                    testTag = CohavoraTestTags.MEETING_MORE_AUDIO_ROUTE_TILE
+                                ) {
+                                    activeSheet = MeetingSheet.AudioOutputPicker
+                                }
+                            )
+                            add(
+                                MoreTileSpec(moreTelemetryLabel, Icons.Rounded.ShowChart) {
+                                    activeSheet = MeetingSheet.Telemetry
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    label = moreShareLabel,
+                                    icon = Icons.Rounded.Tune,
+                                    testTag = CohavoraTestTags.MEETING_MORE_SHARE_PROTECTION_TILE
+                                ) {
+                                    activeSheet = if (shareState.active) {
+                                        MeetingSheet.ActiveShareControl
+                                    } else {
+                                        MeetingSheet.ShareProtection
+                                    }
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    label = moreVoiceLabel,
+                                    icon = Icons.Rounded.GraphicEq,
+                                    testTag = CohavoraTestTags.MEETING_VOICE_MODE_TILE
+                                ) {
+                                    voiceOnlyMode = !voiceOnlyMode
+                                    localBanner = AppStrings.get(
+                                        if (voiceOnlyMode) S.meeting_banner_voice_mode_on else S.meeting_banner_voice_mode_off
+                                    )
+                                    activeSheet = null
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    label = moreShareConsoleLabel,
+                                    icon = Icons.AutoMirrored.Rounded.ScreenShare,
+                                    testTag = CohavoraTestTags.MEETING_MORE_SHARE_CONSOLE_TILE
+                                ) {
+                                    activeSheet = null
+                                    onOpenShare()
+                                }
+                            )
+                            if (canEnterPip) {
+                                add(
+                                    MoreTileSpec(morePipLabel, Icons.Rounded.PictureInPictureAlt) {
+                                        activeSheet = null
+                                        onEnterPip()
+                                    }
+                                )
+                            }
+                            if (roomState.e2eeEnabled) {
+                                add(
+                                    MoreTileSpec(
+                                        label = moreE2eeRecoverLabel,
+                                        icon = Icons.Rounded.Shield,
+                                        testTag = CohavoraTestTags.MEETING_MORE_E2EE_RECOVER_TILE
+                                    ) {
+                                        e2eeRecoveryError = null
+                                        draftE2eeRecoveryKey = ""
+                                        activeSheet = MeetingSheet.EncryptionRecovery
+                                    }
+                                )
+                            }
+                            add(
+                                MoreTileSpec(moreSettingsLabel, Icons.Rounded.Settings) {
+                                    activeSheet = null
+                                    onOpenSettings()
+                                }
+                            )
+                        }
+                        tiles.chunked(3).forEach { rowItems ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowItems.forEach { tile ->
+                                    CohavoraCard(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(
+                                                if (!tile.testTag.isNullOrBlank()) Modifier.testTag(tile.testTag)
+                                                else Modifier
+                                            ),
+                                        cornerRadius = 14.dp,
+                                        onClick = tile.onClick,
+                                        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 6.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            val iconTint = if (tile.icon == Icons.Rounded.FiberManualRecord && recordingOn) {
+                                                Color(0xFFEF4444)
+                                            } else {
+                                                p.accent
+                                            }
+                                            Icon(tile.icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+                                            Text(
+                                                tile.label,
+                                                color = p.text,
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+
+                    MeetingSheet.AudioOutputPicker -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(tr(S.meeting_audio_picker_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            TextButton(onClick = { activeSheet = MeetingSheet.More }) {
+                                Text(tr(S.meeting_back), fontSize = 12.sp, color = p.textSub)
+                            }
+                        }
+                        CohavoraCard(
+                            containerColor = p.surfaceAlt,
+                            cornerRadius = 12.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = tr(
+                                    S.meeting_audio_picker_current,
+                                    roomState.activeAudioDeviceLabel.ifBlank { roomState.audioRoute.label }
+                                ),
+                                color = p.text,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tr(S.meeting_audio_picker_session_only),
+                                color = p.textSub,
+                                fontSize = 11.sp
+                            )
+                        }
+                        AudioRoute.entries.forEach { route ->
+                            val selected = roomState.audioRoute == route
+                            val desc = tr(
+                                when (route) {
+                                    AudioRoute.SystemDefault -> S.meeting_audio_route_system_desc
+                                    AudioRoute.Speaker -> S.meeting_audio_route_speaker_desc
+                                    AudioRoute.BluetoothSco -> S.meeting_audio_route_bt_desc
+                                    AudioRoute.Earpiece -> S.meeting_audio_route_earpiece_desc
+                                }
+                            )
+                            CohavoraCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                containerColor = if (selected) p.accentSoft else p.surfaceAlt,
+                                borderColor = if (selected) p.accent else p.border,
+                                cornerRadius = 14.dp,
+                                onClick = {
+                                    onSelectAudioRoute(route)
+                                    activeSheet = null
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = route.label,
+                                            color = if (selected) p.accent else p.text,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = desc,
+                                            color = p.textSub,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                    if (selected) {
+                                        Spacer(Modifier.width(10.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = tr(S.meeting_selected_desc),
+                                            tint = p.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MeetingSheet.LeaveConfirm -> {
+                        Text(tr(S.meeting_leave_confirm_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            tr(S.meeting_leave_confirm_host_hint),
+                            color = p.textSub,
+                            fontSize = 12.5.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                activeSheet = null
+                                onEndMeetingForAll()
+                            },
+                            enabled = !endingMeetingBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag(CohavoraTestTags.MEETING_END_ALL_BTN),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFDC2626),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(
+                                tr(if (endingMeetingBusy) S.meeting_ending_all else S.meeting_end_all),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                        CohavoraOutlineButton(
+                            text = tr(S.meeting_leave_only),
+                            onClick = {
+                                activeSheet = null
+                                onLeaveMeeting()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(CohavoraTestTags.MEETING_LEAVE_ONLY_BTN)
+                        )
+                        TextButton(
+                            onClick = { activeSheet = null },
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text(tr(S.meeting_cancel), color = p.textSub)
+                        }
+                    }
+
+                    MeetingSheet.Telemetry -> {
+                        TelemetrySheetContent(
+                            roomState = roomState,
+                            rendererMetrics = rendererMetrics,
+                            liveTickerFlow = liveTickerFlow,
+                            rendererMetricsFlow = rendererMetricsFlow,
+                            activeTab = telemetryTab,
+                            exportResult = diagExportResult,
+                            onSelectTab = { telemetryTab = it },
+                            onExportDiagnostics = {
+                                diagExportResult = onExportDiagnostics() ?: AppStrings.get(S.meeting_diag_export_failed)
+                            }
+                        )
+                    }
+
+                    MeetingSheet.ShareProtection -> {
+                        ScreenShareProtectionSheetContent(
+                            shareSystemAudio = shareSystemAudioDefault,
+                            systemAudioSupported = shareState.systemAudioSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+                            sharePrivacyShield = sharePrivacyShield,
+                            shareCallProtection = shareCallProtection,
+                            shareFloatingBar = shareFloatingBar,
+                            overlayPermissionGranted = overlayPermissionGranted,
+                            qualityMode = shareQualityMode,
+                            initialSkipPrompt = skipSharePreSheet,
+                            onToggleSystemAudio = onUpdateShareSystemAudioDefault,
+                            onTogglePrivacyShield = onUpdateSharePrivacyShield,
+                            onToggleCallProtection = onUpdateShareCallProtection,
+                            onToggleFloatingBar = onUpdateShareFloatingBar,
+                            onRequestOverlayPermission = onRequestOverlayPermission,
+                            onChangeQualityMode = onUpdateShareQuality,
+                            onDismiss = { activeSheet = null },
+                            onStartShare = { dontShowAgain ->
+                                onUpdateSkipSharePreSheet(dontShowAgain)
+                                activeSheet = null
+                                launchScreenShareFlow(shareSystemAudioDefault, shareQualityMode)
+                            }
+                        )
+                    }
+
+                    MeetingSheet.ActiveShareControl -> {
+                        ActiveShareSettingsSheetContent(
+                            shareState = shareState,
+                            sharePrivacyShield = sharePrivacyShield,
+                            shareCallProtection = shareCallProtection,
+                            shareFloatingBar = shareFloatingBar,
+                            overlayPermissionGranted = overlayPermissionGranted,
+                            annotationOverlayRunning = annotationOverlayRunning,
+                            onTogglePause = onTogglePauseShare,
+                            onToggleShareAudio = ::handleToggleShareAudioClick,
+                            onChangeQualityMode = onUpdateShareQuality,
+                            onTogglePrivacyShield = onUpdateSharePrivacyShield,
+                            onToggleCallProtection = onUpdateShareCallProtection,
+                            onToggleFloatingBar = onUpdateShareFloatingBar,
+                            onRequestOverlayPermission = onRequestOverlayPermission,
+                            onToggleCrossAppAnnotation = onToggleCrossAppAnnotation,
+                            onOpenShareConsole = {
+                                activeSheet = null
+                                onOpenShare()
+                            },
+                            onStopShare = {
+                                activeSheet = null
+                                onStopScreenShare()
+                            }
+                        )
+                    }
+
+                    MeetingSheet.EncryptionRecovery -> {
+                        val recoveryModifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(CohavoraTestTags.MEETING_E2EE_RECOVER_SHEET)
+                        Column(
+                            modifier = recoveryModifier,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(tr(S.meeting_e2ee_recover_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(
+                                tr(S.meeting_e2ee_recover_desc),
+                                color = p.textSub,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                tr(S.meeting_e2ee_recover_status, roomState.e2eeStatusLabel),
+                                color = p.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            OutlinedTextField(
+                                value = draftE2eeRecoveryKey,
+                                onValueChange = {
+                                    draftE2eeRecoveryKey = it.take(4097)
+                                    e2eeRecoveryError = null
+                                },
+                                label = { Text(tr(S.meeting_e2ee_key_label)) },
+                                singleLine = true,
+                                enabled = roomState.canRecoverE2eeKey && !e2eeRecoveryBusy,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(CohavoraTestTags.MEETING_E2EE_KEY_INPUT)
+                            )
+                            e2eeRecoveryError?.let { err ->
+                                Text(err, color = p.danger, fontSize = 12.sp)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CohavoraOutlineButton(
+                                    text = tr(S.meeting_cancel),
+                                    onClick = {
+                                        draftE2eeRecoveryKey = ""
+                                        e2eeRecoveryError = null
+                                        activeSheet = null
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CohavoraPrimaryButton(
+                                    text = tr(if (e2eeRecoveryBusy) S.meeting_e2ee_installing else S.meeting_e2ee_install),
+                                    enabled = roomState.canRecoverE2eeKey && !e2eeRecoveryBusy,
+                                    onClick = {
+                                        val candidate = draftE2eeRecoveryKey
+                                        draftE2eeRecoveryKey = ""
+                                        if (candidate.isEmpty() || candidate.length > 4096 ||
+                                            candidate.any { it.code !in 0x20..0x7e }
+                                        ) {
+                                            e2eeRecoveryError = AppStrings.get(S.meeting_e2ee_err_ascii)
+                                            return@CohavoraPrimaryButton
+                                        }
+                                        e2eeRecoveryBusy = true
+                                        e2eeRecoveryError = null
+                                        onRecoverEncryptionKey(candidate) { ok ->
+                                            e2eeRecoveryBusy = false
+                                            if (ok) {
+                                                localBanner = AppStrings.get(S.meeting_banner_e2ee_recovered)
+                                                activeSheet = null
+                                            } else {
+                                                e2eeRecoveryError = AppStrings.get(S.meeting_e2ee_err_generation)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(CohavoraTestTags.MEETING_E2EE_SUBMIT_BTN)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetingSubtitleText(
+    meetingCode: String,
+    connectionLabel: String,
+    fallbackElapsedSeconds: Long,
+    liveTickerFlow: StateFlow<MeetingLiveTickerUi>?,
+    modifier: Modifier = Modifier
+) {
+    val elapsed = liveTickerFlow?.collectAsState()?.value?.elapsedSeconds ?: fallbackElapsedSeconds
+    val text = buildString {
+        append(meetingCode.ifBlank { "LiveKit" })
+        append("·")
+        append(formatElapsed(elapsed))
+        append("·")
+        append(connectionLabel)
+    }
+    Text(
+        text = text,
+        color = Color(0xB3FFFFFF),
+        fontSize = 9.5.sp,
+        letterSpacing = (-0.25).sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun MeetingPipDurationText(
+    fallbackElapsedSeconds: Long,
+    statusWord: String,
+    liveTickerFlow: StateFlow<MeetingLiveTickerUi>?
+) {
+    val elapsed = liveTickerFlow?.collectAsState()?.value?.elapsedSeconds ?: fallbackElapsedSeconds
+    Text(
+        text = "${formatElapsed(elapsed)} · $statusWord",
+        color = Color.White,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold
+    )
+}
+
+@Composable
+private fun MeetingTopRecordingBadge(
+    fallbackSeconds: Long,
+    liveTickerFlow: StateFlow<MeetingLiveTickerUi>?,
+    onClick: () -> Unit
+) {
+    val recordingSec = liveTickerFlow?.collectAsState()?.value?.localRecordingSeconds ?: fallbackSeconds
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xD9991B1B))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(Color(0xFFFCA5A5))
+        )
+        Text(
+            text = "REC ${formatElapsed(recordingSec)}",
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun MeetingTopQosPill(
+    fallbackQos: MeetingQosMetrics,
+    liveTickerFlow: StateFlow<MeetingLiveTickerUi>?,
+    onClick: () -> Unit
+) {
+    LocalAppLanguage.current
+    val qos = liveTickerFlow?.collectAsState()?.value?.qosMetrics ?: fallbackQos
+    val qosDotColor = when (qos.qualityTier) {
+        NetworkQualityTier.Excellent -> Color(0xFF4ADE80)
+        NetworkQualityTier.Good -> Color(0xFF38BDF8)
+        NetworkQualityTier.Fair -> Color(0xFFFBBF24)
+        NetworkQualityTier.Poor -> Color(0xFFEF4444)
+        NetworkQualityTier.Unknown -> Color(0xFF94A3B8)
+    }
+    val qosLabel = if (qos.available && qos.rttMs >= 0.0) {
+        "${qos.rttMs.toInt()}ms"
+    } else {
+        qos.qualityTier.label
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0x1FFFFFFF))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(qosDotColor)
+        )
+        Text(qosLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun MeetingIdleRendererStatusText(
+    audioLabel: String,
+    e2eeStatusLabel: String,
+    fallbackMetrics: VideoRendererMetrics,
+    rendererMetricsFlow: StateFlow<VideoRendererMetrics>?
+) {
+    val metrics = rendererMetricsFlow?.collectAsState()?.value ?: fallbackMetrics
+    Text(
+        text = "$audioLabel · $e2eeStatusLabel · ${metrics.rendererModeLabel}",
+        color = Color(0xFFF1F5F9),
+        fontSize = 10.5.sp,
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun TelemetrySheetContent(
+    roomState: MeetingRoomUiState,
+    rendererMetrics: VideoRendererMetrics,
+    activeTab: TelemetryTab,
+    exportResult: String?,
+    onSelectTab: (TelemetryTab) -> Unit,
+    onExportDiagnostics: () -> Unit,
+    liveTickerFlow: StateFlow<MeetingLiveTickerUi>? = null,
+    rendererMetricsFlow: StateFlow<VideoRendererMetrics>? = null
+) {
+    val p = CohavoraThemeTokens.palette
+    val qos = liveTickerFlow?.collectAsState()?.value?.qosMetrics ?: roomState.qosMetrics
+    val liveRendererMetrics = rendererMetricsFlow?.collectAsState()?.value ?: rendererMetrics
+    val tierTone = when (qos.qualityTier) {
+        NetworkQualityTier.Excellent -> BadgeTone.Success
+        NetworkQualityTier.Good -> BadgeTone.Accent
+        NetworkQualityTier.Fair -> BadgeTone.Warning
+        NetworkQualityTier.Poor -> BadgeTone.Danger
+        NetworkQualityTier.Unknown -> BadgeTone.Accent
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 520.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(tr(S.meeting_telemetry_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(
+                    tr(if (qos.available) S.meeting_telemetry_sub_active else S.meeting_telemetry_sub_waiting),
+                    color = p.textSub,
+                    fontSize = 11.sp
+                )
+            }
+            StatusBadgePill(qos.qualityTier.label, tierTone)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TelemetryTab.entries.forEach { tab ->
+                val selected = activeTab == tab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) p.accent else p.surfaceAlt)
+                        .border(1.dp, if (selected) p.accent else p.border, RoundedCornerShape(999.dp))
+                        .clickable { onSelectTab(tab) }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tr(tab.labelRef),
+                        color = if (selected) p.onAccent else p.textSub,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QosStatMiniCard("RTT", if (qos.rttMs >= 0.0) "${qos.rttMs.toInt()} ms" else "-", Modifier.weight(1f))
+            QosStatMiniCard(tr(S.meeting_telemetry_jitter), if (qos.jitterMs >= 0.0) String.format(Locale.US, "%.1f ms", qos.jitterMs) else "-", Modifier.weight(1f))
+            QosStatMiniCard(tr(S.meeting_telemetry_loss), if (qos.packetLossPercent >= 0.0) String.format(Locale.US, "%.1f%%", qos.packetLossPercent) else "-", Modifier.weight(1f))
+            QosStatMiniCard(tr(S.meeting_telemetry_throughput), "${qos.uplinkKbps}/${qos.downlinkKbps}k", Modifier.weight(1f))
+        }
+
+        when (activeTab) {
+            TelemetryTab.Network -> {
+                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                    Text(tr(S.meeting_telemetry_bitrate_trend), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    QosSparklineChart(
+                        history = qos.history,
+                        primaryExtractor = { it.uplinkKbps.toFloat() },
+                        secondaryExtractor = { it.downlinkKbps.toFloat() },
+                        primaryColor = Color(0xFF22C55E),
+                        secondaryColor = Color(0xFF38BDF8),
+                        unit = "kbps",
+                        modifier = Modifier.fillMaxWidth().height(92.dp)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(tr(S.meeting_telemetry_bitrate_legend, qos.uplinkKbps, qos.downlinkKbps), color = p.textSub, fontSize = 10.5.sp)
+                }
+                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                    Text(tr(S.meeting_telemetry_rtt_trend), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    QosSparklineChart(
+                        history = qos.history,
+                        primaryExtractor = { it.rttMs.toFloat().coerceAtLeast(0f) },
+                        secondaryExtractor = null,
+                        primaryColor = Color(0xFFF59E0B),
+                        secondaryColor = Color.Transparent,
+                        unit = "ms",
+                        modifier = Modifier.fillMaxWidth().height(76.dp)
+                    )
+                }
+                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                    QosKeyValueRow(tr(S.meeting_telemetry_transport), qos.transportProtocol.uppercase(Locale.US).ifBlank { "-" })
+                    QosKeyValueRow(tr(S.meeting_telemetry_avail_bw), if (qos.availableOutgoingKbps >= 0) "${qos.availableOutgoingKbps} kbps" else "-")
+                    QosKeyValueRow(tr(S.meeting_telemetry_retransmits), "${qos.retransmittedPacketsSent}")
+                    QosKeyValueRow(tr(S.meeting_telemetry_peer_conns), "${qos.peerConnectionCount}")
+                }
+            }
+
+            TelemetryTab.Video -> {
+                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(S.meeting_telemetry_local_enc), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        StatusBadgePill(tr(if (qos.hardwareEncoder) S.meeting_telemetry_hw_enc else S.meeting_telemetry_sw_auto), if (qos.hardwareEncoder) BadgeTone.Success else BadgeTone.Accent)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    QosKeyValueRow(tr(S.meeting_telemetry_res_fps), "${qos.videoSendResolution.ifBlank { "-" }} @ ${qos.videoSendFps.toInt()} fps")
+                    QosKeyValueRow(tr(S.meeting_telemetry_enc_impl), "${qos.videoSendCodec.ifBlank { "-" }} (${qos.videoEncoderImpl.ifBlank { "-" }})")
+                    QosKeyValueRow(tr(S.meeting_telemetry_limit_reason), qos.qualityLimitationReason.ifBlank { "none" })
+                }
+                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(S.meeting_telemetry_remote_dec), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        StatusBadgePill(tr(if (qos.hardwareDecoder) S.meeting_telemetry_hw_dec else S.meeting_telemetry_sw_auto), if (qos.hardwareDecoder) BadgeTone.Success else BadgeTone.Accent)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    QosKeyValueRow(tr(S.meeting_telemetry_res_fps), "${qos.videoRecvResolution.ifBlank { "-" }} @ ${qos.videoRecvFps.toInt()} fps")
+                    QosKeyValueRow(tr(S.meeting_telemetry_dec_impl), "${qos.videoRecvCodec.ifBlank { "-" }} (${qos.videoDecoderImpl.ifBlank { "-" }})")
+                    QosKeyValueRow(tr(S.meeting_telemetry_freeze_drop), tr(S.meeting_telemetry_freeze_drop_val, qos.videoFreezeCount, qos.videoDroppedFrames))
+                }
+            }
+
+            TelemetryTab.Audio -> {
+                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                    QosKeyValueRow(tr(S.meeting_telemetry_audio_codec), qos.audioCodec.ifBlank { "opus" })
+                    QosKeyValueRow(
+                        tr(S.meeting_telemetry_jitter_buffer),
+                        if (qos.audioJitterBufferMs >= 0.0) String.format(Locale.US, "%.1f ms", qos.audioJitterBufferMs) else "-"
+                    )
+                    QosKeyValueRow(
+                        tr(S.meeting_telemetry_plc_rate),
+                        if (qos.audioConcealmentPercent >= 0.0) String.format(Locale.US, "%.2f%%", qos.audioConcealmentPercent) else "-"
+                    )
+                    QosKeyValueRow(tr(S.meeting_telemetry_audio_device), roomState.activeAudioDeviceLabel.ifBlank { roomState.audioRoute.label })
+                }
+            }
+
+            TelemetryTab.RendererDiag -> {
+                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                    Text(tr(S.meeting_telemetry_pipeline, liveRendererMetrics.rendererModeLabel), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    Spacer(Modifier.height(6.dp))
+                    QosKeyValueRow(tr(S.meeting_telemetry_active_surfaces), "${liveRendererMetrics.activeSurfaces}")
+                    QosKeyValueRow(tr(S.meeting_telemetry_hw_zero_copy), "${liveRendererMetrics.hwZeroCopyFrames}")
+                    QosKeyValueRow(tr(S.meeting_telemetry_gpu_i420), "${liveRendererMetrics.i420GpuFrames}")
+                    QosKeyValueRow(tr(S.meeting_telemetry_drop_cpu), "${liveRendererMetrics.droppedFrames} / ${liveRendererMetrics.cpuSyncFallbacks}")
+                }
+                CohavoraPrimaryButton(
+                    text = tr(S.meeting_telemetry_export_json),
+                    onClick = onExportDiagnostics,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                exportResult?.let { msg ->
+                    Text(msg, color = p.accent, fontSize = 11.5.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QosStatMiniCard(label: String, value: String, modifier: Modifier = Modifier) {
+    val p = CohavoraThemeTokens.palette
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.surfaceAlt)
+            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+    ) {
+        Text(label, color = p.textMuted, fontSize = 10.sp)
+        Spacer(Modifier.height(2.dp))
+        Text(value, color = p.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun QosKeyValueRow(label: String, value: String) {
+    val p = CohavoraThemeTokens.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = p.textSub, fontSize = 11.5.sp)
+        Text(value, color = p.text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun QosSparklineChart(
+    history: List<QosHistorySample>,
+    primaryExtractor: (QosHistorySample) -> Float,
+    secondaryExtractor: ((QosHistorySample) -> Float)?,
+    primaryColor: Color,
+    secondaryColor: Color,
+    unit: String,
+    modifier: Modifier = Modifier
+) {
+    val p = CohavoraThemeTokens.palette
+    if (history.size < 2) {
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(p.bg.copy(alpha = 0.55f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(tr(S.meeting_telemetry_chart_waiting), color = p.textMuted, fontSize = 11.sp)
+        }
+        return
+    }
+    val values1 = history.map(primaryExtractor)
+    val values2 = secondaryExtractor?.let { ext -> history.map(ext) } ?: emptyList()
+    val maxVal = maxOf(1f, values1.maxOrNull() ?: 1f, values2.maxOrNull() ?: 1f)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(p.bg.copy(alpha = 0.55f))
+            .padding(8.dp)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            drawLine(p.border, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), strokeWidth = 1.dp.toPx())
+            fun buildSeriesPath(vals: List<Float>): Path = Path().apply {
+                vals.forEachIndexed { idx, v ->
+                    val x = if (vals.size <= 1) 0f else (idx.toFloat() / (vals.size - 1)) * w
+                    val y = h - ((v / maxVal).coerceIn(0f, 1f) * (h - 4.dp.toPx())) - 2.dp.toPx()
+                    if (idx == 0) moveTo(x, y) else lineTo(x, y)
+                }
+            }
+            if (values2.isNotEmpty()) {
+                drawPath(buildSeriesPath(values2), color = secondaryColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+            }
+            drawPath(buildSeriesPath(values1), color = primaryColor, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+        }
+        Text(
+            text = tr(S.meeting_telemetry_chart_peak, maxVal.toInt(), unit),
+            color = p.textMuted,
+            fontSize = 9.5.sp,
+            modifier = Modifier.align(Alignment.TopEnd)
+        )
+    }
+}
+
+private fun formatElapsed(seconds: Long): String {
+    val safe = maxOf(0L, seconds)
+    val h = safe / 3600L
+    val m = (safe % 3600L) / 60L
+    val s = safe % 60L
+    return if (h > 0L) "%02d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+@Composable
+private fun TopBarIconPill(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(Color(0x1FFFFFFF))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = desc, tint = Color.White, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun MeetingParticipantLayoutStage(
+    layoutMode: MeetingLayoutMode,
+    participants: List<ParticipantUi>,
+    primaryParticipant: ParticipantUi?,
+    secondaryParticipants: List<ParticipantUi>,
+    gridItems: List<ParticipantUi>,
+    isLandscape: Boolean,
+    shouldAttachCam: (ParticipantUi) -> Boolean,
+    localCameraGeometry: CameraPreviewGeometry,
+    mirrorLocalFrontCamera: Boolean,
+    onTileDoubleTap: (ParticipantUi) -> Unit,
+    onAttachSurface: (trackKey: String, surface: Surface, width: Int, height: Int) -> Unit,
+    onResizeSurface: (trackKey: String, width: Int, height: Int) -> Unit,
+    onDetachSurface: (trackKey: String, surface: Surface?, onDetached: () -> Unit) -> Unit
+) {
+    when (layoutMode) {
+        MeetingLayoutMode.ImmersivePip -> {
+            if (primaryParticipant != null) {
+                VideoTileCard(
+                    participant = primaryParticipant,
+                    trackKeyOverride = primaryParticipant.cameraTrackKey,
+                    attachSurface = shouldAttachCam(primaryParticipant),
+                    localCameraGeometry = localCameraGeometry,
+                    mirrorLocalCamera = mirrorLocalFrontCamera,
+                    onAttachSurface = onAttachSurface,
+                    onResizeSurface = onResizeSurface,
+                    onDetachSurface = onDetachSurface,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        MeetingLayoutMode.SpeakerFocus -> {
+            val strip = secondaryParticipants.take(3)
+            if (isLandscape) {
+                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (primaryParticipant != null) {
+                        VideoTileCard(
+                            participant = primaryParticipant,
+                            trackKeyOverride = primaryParticipant.cameraTrackKey,
+                            attachSurface = shouldAttachCam(primaryParticipant),
+                            localCameraGeometry = localCameraGeometry,
+                            mirrorLocalCamera = mirrorLocalFrontCamera,
+                            onAttachSurface = onAttachSurface,
+                            onResizeSurface = onResizeSurface,
+                            onDetachSurface = onDetachSurface,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                    if (strip.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.width(156.dp).fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            strip.forEach { member ->
+                                VideoTileCard(
+                                    participant = member,
+                                    trackKeyOverride = member.cameraTrackKey,
+                                    attachSurface = shouldAttachCam(member),
+                                    compact = true,
+                                    localCameraGeometry = localCameraGeometry,
+                                    mirrorLocalCamera = mirrorLocalFrontCamera,
+                                    onDoubleTap = { onTileDoubleTap(member) },
+                                    onAttachSurface = onAttachSurface,
+                                    onResizeSurface = onResizeSurface,
+                                    onDetachSurface = onDetachSurface,
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (primaryParticipant != null) {
+                        VideoTileCard(
+                            participant = primaryParticipant,
+                            trackKeyOverride = primaryParticipant.cameraTrackKey,
+                            attachSurface = shouldAttachCam(primaryParticipant),
+                            localCameraGeometry = localCameraGeometry,
+                            mirrorLocalCamera = mirrorLocalFrontCamera,
+                            onAttachSurface = onAttachSurface,
+                            onResizeSurface = onResizeSurface,
+                            onDetachSurface = onDetachSurface,
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    }
+                    if (strip.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.height(114.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            strip.forEach { member ->
+                                VideoTileCard(
+                                    participant = member,
+                                    trackKeyOverride = member.cameraTrackKey,
+                                    attachSurface = shouldAttachCam(member),
+                                    compact = true,
+                                    localCameraGeometry = localCameraGeometry,
+                                    mirrorLocalCamera = mirrorLocalFrontCamera,
+                                    onDoubleTap = { onTileDoubleTap(member) },
+                                    onAttachSurface = onAttachSurface,
+                                    onResizeSurface = onResizeSurface,
+                                    onDetachSurface = onDetachSurface,
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        MeetingLayoutMode.Grid2x2 -> {
+            val items = gridItems.ifEmpty { participants.take(4) }
+            if (isLandscape) {
+                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items.forEach { member ->
+                        VideoTileCard(
+                            participant = member,
+                            trackKeyOverride = member.cameraTrackKey,
+                            attachSurface = shouldAttachCam(member),
+                            localCameraGeometry = localCameraGeometry,
+                            mirrorLocalCamera = mirrorLocalFrontCamera,
+                            onDoubleTap = { onTileDoubleTap(member) },
+                            onAttachSurface = onAttachSurface,
+                            onResizeSurface = onResizeSurface,
+                            onDetachSurface = onDetachSurface,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
+            } else {
+                val rows = items.chunked(2)
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { member ->
+                                VideoTileCard(
+                                    participant = member,
+                                    trackKeyOverride = member.cameraTrackKey,
+                                    attachSurface = shouldAttachCam(member),
+                                    localCameraGeometry = localCameraGeometry,
+                                    mirrorLocalCamera = mirrorLocalFrontCamera,
+                                    onDoubleTap = { onTileDoubleTap(member) },
+                                    onAttachSurface = onAttachSurface,
+                                    onResizeSurface = onResizeSurface,
+                                    onDetachSurface = onDetachSurface,
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoTileCard(
+    participant: ParticipantUi,
+    modifier: Modifier = Modifier,
+    trackKeyOverride: String? = null,
+    compact: Boolean = false,
+    showParticipantBadge: Boolean = true,
+    attachSurface: Boolean = false,
+    isZOrderMediaOverlay: Boolean = false,
+    localCameraGeometry: CameraPreviewGeometry? = null,
+    mirrorLocalCamera: Boolean = false,
+    onDoubleTap: (() -> Unit)? = null,
+    onAttachSurface: (trackKey: String, surface: Surface, width: Int, height: Int) -> Unit = { _, _, _, _ -> },
+    onResizeSurface: (trackKey: String, width: Int, height: Int) -> Unit = { _, _, _ -> },
+    onDetachSurface: (trackKey: String, surface: Surface?, onDetached: () -> Unit) -> Unit = { _, _, done -> done() }
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val accentCol = Color(participant.accentHex)
+    val effectiveTrackKey = trackKeyOverride ?: participant.cameraTrackKey ?: participant.videoTrackKey
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    if (attachSurface) listOf(accentCol.copy(alpha = 0.35f), Color(0xFF101722))
+                    else listOf(Color(0xFF1B222E), Color(0xFF11161F))
+                )
+            )
+            .border(
+                width = if (participant.speaking) 2.dp else 1.dp,
+                color = if (participant.speaking) Color(0xFF2DD4BF) else Color(0x1AFFFFFF),
+                shape = shape
+            )
+    ) {
+        if (attachSurface) {
+            NativeVideoSurfaceView(
+                trackKey = effectiveTrackKey,
+                isZOrderMediaOverlay = isZOrderMediaOverlay,
+                cameraPreviewGeometry = if (participant.isLocal) localCameraGeometry else null,
+                mirrorHorizontal = participant.isLocal && mirrorLocalCamera,
+                onSurfaceAvailable = onAttachSurface,
+                onSurfaceResized = onResizeSurface,
+                onSurfaceDestroyed = onDetachSurface,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AvatarCircle(
+                initials = participant.shortName,
+                backgroundColor = accentCol,
+                size = if (compact) 42.dp else 66.dp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        if (onDoubleTap != null) {
+            val latestDoubleTap by rememberUpdatedState(onDoubleTap)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(participant.identity) {
+                        detectTapGestures(onDoubleTap = { latestDoubleTap() })
+                    }
+            )
+        }
+
+        if (showParticipantBadge) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x94000000))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    if (participant.audioMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    contentDescription = null,
+                    tint = if (participant.speaking) Color(0xFF2DD4BF) else if (participant.audioMuted) Color(0xFFFF6B78) else Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(participant.displayName, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockActionItem(
+    label: String,
+    icon: ImageVector,
+    active: Boolean = false,
+    danger: Boolean = false,
+    badgeCount: Int = 0,
+    testTag: String? = null,
+    isSelected: Boolean = false,
+    onClick: () -> Unit
+) {
+    val p = CohavoraThemeTokens.palette
+    val circleBg = when {
+        danger -> Color(0xFFDC2626)
+        active -> p.accent
+        else -> Color(0x1FFFFFFF)
+    }
+    val circleFg = when {
+        danger -> Color.White
+        active -> p.onAccent
+        else -> Color.White
+    }
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
+            .semantics { selected = isSelected }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(circleBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = label, tint = circleFg, modifier = Modifier.size(18.dp))
+            }
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text("$badgeCount", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(label, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ChatAttachmentCard(
+    msg: ChatMessageUi,
+    onCancel: () -> Unit,
+    onOpen: () -> Unit,
+    onSave: () -> Unit
+) {
+    val p = CohavoraThemeTokens.palette
+    val inProgress = msg.transferStatus == ChatTransferStatus.Sending ||
+        msg.transferStatus == ChatTransferStatus.Receiving
+    val isCompleted = msg.transferStatus == ChatTransferStatus.Completed
+    val isFailed = msg.transferStatus == ChatTransferStatus.Failed ||
+        msg.transferStatus == ChatTransferStatus.Cancelled
+    val previewBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        msg.localFilePath,
+        msg.kind,
+        msg.transferStatus
+    ) {
+        value = if (msg.kind == ChatMessageKind.Image &&
+            isCompleted &&
+            msg.localFilePath.isNotBlank()
+        ) {
+            withContext(Dispatchers.IO) {
+                decodeScaledImageBitmap(msg.localFilePath, maxDimPx = 320)
+            }
+        } else {
+            null
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth(0.86f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (msg.isMine) p.accentSoft else p.surfaceAlt)
+            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                if (msg.kind == ChatMessageKind.Image) Icons.Rounded.Image else Icons.Rounded.Description,
+                contentDescription = null,
+                tint = p.accent,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = msg.fileName.ifBlank { msg.content },
+                    color = p.text,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val metaParts = buildList {
+                    if (msg.fileSizeBytes > 0L) add(formatAttachmentSize(msg.fileSizeBytes))
+                    if (msg.fileHashHex.length >= 10) add("SHA-256:${msg.fileHashHex.take(10)}")
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        color = p.textMuted,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        previewBitmap?.let { bmp ->
+            Image(
+                bitmap = bmp,
+                contentDescription = msg.fileName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp, max = 120.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpen)
+            )
+        }
+
+        if (inProgress) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { msg.progress.coerceIn(0, 100) / 100f },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = p.accent,
+                    trackColor = p.surface
+                )
+                Text("${msg.progress.coerceIn(0, 100)}%", color = p.textSub, fontSize = 11.sp)
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text(tr(S.meeting_cancel), fontSize = 11.sp, color = p.danger)
+                }
+            }
+        } else if (isFailed) {
+            Text(
+                text = msg.failureReason.ifBlank { tr(S.meeting_chat_transfer_stopped) },
+                color = p.danger,
+                fontSize = 11.sp
+            )
+        } else if (isCompleted && msg.localFilePath.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextButton(
+                    onClick = onOpen,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(tr(S.meeting_open), fontSize = 11.5.sp, color = p.accent)
+                }
+                TextButton(
+                    onClick = onSave,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(tr(S.meeting_save), fontSize = 11.5.sp, color = p.accent)
+                }
+            }
+        }
+    }
+}
+
+private fun decodeScaledImageBitmap(path: String, maxDimPx: Int): ImageBitmap? {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        var sample = 1
+        while ((w / sample) > maxDimPx || (h / sample) > maxDimPx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+    }.getOrNull()
+}
+
+private fun formatAttachmentSize(bytes: Long): String {
+    if (bytes < 1024L) return "${bytes}B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.getDefault(), "%.1fKB", kb)
+    val mb = kb / 1024.0
+    return String.format(Locale.getDefault(), "%.2fMB", mb)
+}

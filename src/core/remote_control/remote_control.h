@@ -33,7 +33,7 @@ enum class Reason { None, Declined, Cancelled, Timeout, Unavailable, PeerChanged
 // contract, not the mere presence of a portal method or an input device.
 enum class CapabilityStatus { Available, UnsupportedPlatform, UnsupportedWindowSystem,
                               UnsupportedKeyboardMapping, HostSafetyUnavailable };
-enum class NativeKeyEncoding { Unavailable, WindowsSet1, LinuxEvdevOffset8 };
+enum class NativeKeyEncoding { Unavailable, WindowsSet1, LinuxEvdevOffset8, PointerOnly };
 struct DirectionCapability {
     CapabilityStatus status = CapabilityStatus::UnsupportedPlatform;
     bool available() const { return status == CapabilityStatus::Available; }
@@ -44,7 +44,8 @@ struct Capabilities {
     NativeKeyEncoding controllerKeys = NativeKeyEncoding::Unavailable;
     bool canControl() const {
         return controller.available() && (controllerKeys == NativeKeyEncoding::WindowsSet1 ||
-            controllerKeys == NativeKeyEncoding::LinuxEvdevOffset8);
+            controllerKeys == NativeKeyEncoding::LinuxEvdevOffset8 ||
+            controllerKeys == NativeKeyEncoding::PointerOnly);
     }
     bool operator==(const Capabilities&) const = default;
 };
@@ -67,7 +68,27 @@ struct Message {
     uint64_t inputEpoch = 0;
     bool paused = true;
 };
+inline bool AcceptsGrant(const Message& grant) {
+    return !grant.grant.empty() && !grant.share.empty() && grant.epoch != 0 &&
+        grant.sequence == 0 && grant.width >= 2 && grant.height >= 2;
+}
+inline bool MatchesGrantedSurface(const Message& scope, const Message& incoming) {
+    return !incoming.grant.empty() && incoming.grant == scope.grant &&
+        incoming.share == scope.share && incoming.epoch == scope.epoch;
+}
+enum class InputAdmissionResult { Ignore, Apply, Revoke };
+constexpr InputAdmissionResult ClassifyInputAdmission(uint64_t expectedFocus, uint64_t incomingFocus,
+        uint64_t previousEpoch, uint64_t incomingEpoch) {
+    if (incomingFocus != expectedFocus) return InputAdmissionResult::Ignore;
+    if (incomingEpoch < previousEpoch) return InputAdmissionResult::Revoke;
+    return InputAdmissionResult::Apply;
+}
 std::string Encode(const Message&);
+enum class SequenceResult { Ignore, Accept, Gap };
+constexpr SequenceResult ClassifySequence(uint64_t previous, uint64_t incoming) {
+    if (incoming <= previous) return SequenceResult::Ignore;
+    return incoming - previous == 1 ? SequenceResult::Accept : SequenceResult::Gap;
+}
 std::optional<Message> Decode(std::string_view);
 
 struct Projection {

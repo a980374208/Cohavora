@@ -50,7 +50,7 @@ void CrashHandler::TriggerPanic(const std::string& message, bool raise_sigterm) 
         try {
             cb_copy(safe_message);
         } catch (...) {
-            // 防止回调再次崩溃
+            // Prevent callback from crashing again
         }
     }
 

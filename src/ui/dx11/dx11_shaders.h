@@ -12,7 +12,7 @@ namespace dx11 {
 using Microsoft::WRL::ComPtr;
 
 // ----------------------------------------------------
-// HLSL 源码常量
+// HLSL source constants
 // ----------------------------------------------------
 
 inline const char* kVertexShaderSource = R"(
@@ -47,7 +47,7 @@ PS_INPUT main(VS_INPUT input) {
 }
 )";
 
-// I420 (YUV420P: 3 张单通道灰度 R8 纹理)
+// I420 (YUV420P: 3 single-channel R8 grayscale textures)
 inline const char* kPixelShaderI420Source = R"(
 Texture2D    g_texY       : register(t0);
 Texture2D    g_texU       : register(t1);
@@ -78,7 +78,7 @@ float4 main(PS_INPUT input) : SV_TARGET {
 }
 )";
 
-// NV12 (Y 为 R8, UV 为交织 R8G8)
+// NV12 (Y as R8, UV as interleaved R8G8)
 inline const char* kPixelShaderNV12Source = R"(
 Texture2D    g_texY       : register(t0);
 Texture2D    g_texUV      : register(t1);
@@ -107,7 +107,7 @@ float4 main(PS_INPUT input) : SV_TARGET {
 }
 )";
 
-// RGBA 单纹理直采
+// Direct single-texture RGBA sampling
 inline const char* kPixelShaderRGBASource = R"(
 Texture2D    g_texRGBA    : register(t0);
 SamplerState g_sampler    : register(s0);
@@ -143,7 +143,7 @@ float4 main(PS_INPUT input) : SV_TARGET {
 )";
 
 // ----------------------------------------------------
-// 编译辅助函数
+// Compilation helper function
 // ----------------------------------------------------
 inline bool CompileShader(const char* source, const char* entryPoint, const char* target, ID3DBlob** blobOut) {
     ComPtr<ID3DBlob> errorBlob;

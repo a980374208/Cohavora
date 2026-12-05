@@ -1,5 +1,6 @@
 #pragma once
 
+#include "src/core/meeting_catalog_policy.h"
 #include "src/net/http_types.h"
 #include "src/net/meeting_types.h"
 
@@ -134,6 +135,7 @@ private:
     quint64 _operationGeneration = 0;
     std::optional<quint64> _bookingGeneration;
     QHash<QString, quint64> _meetingWriteGenerations;
+    cohavora::catalog::MeetingCatalogCoordinator _catalogCore;
     bool _upcomingRefreshPending = false;
 };
 

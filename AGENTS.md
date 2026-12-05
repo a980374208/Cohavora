@@ -23,8 +23,23 @@
 - State：相关修改必须贯通 `LiveKit SDK -> native/business -> Qt/UI`；API、event 或 UI 单独存在不等于功能完整。
 - Video：首选 `I420 -> bounded latest-frame router -> DX11`，回退 `I420 -> SIMD/libyuv -> QImage -> Qt`。GPU/CPU backend 互斥；callback thread 不访问 QWidget、D3D immediate context 或等待 UI/GPU；正常路径不做 GPU readback。
 - Security：`raw detail -> business/network/state/callback` 与 `raw detail -> typed safe summary -> diagnostics` 分离。不得为日志安全改写业务语义；关注 URL、WebSocket、close/exception、SDP/ICE、Qt cache/clipboard、panic、proxy、region、refresh/reconnect。
+- 单一真源与禁回退约束：凡归属共享 C++ 核心（`cohavora_business_core` / `cohavora_kernel`）的会话生命周期、媒体意图、附件传输、本地录制、远端控制、通话/日程/在线状态编排、纪要提取、重试与鉴权策略、网络路径判定等逻辑，Android/移动端 `src/main/` **禁止**新增或保留等价 Kotlin/JVM 回退状态机、影子编解码器或静默捕获 `LinkageError`/`UnsatisfiedLinkError` 的降级路径；新增跨端核心能力统一按 `C++ Core -> src/kernel_jni/ JNI -> fail-fast 极薄桥接 -> 宿主机 cohavora_kernel_jni + Gradle JVM 真测` 落地，并受 Gradle `verifyNoKotlinKernelFallbacks` 门禁约束。
 - UI：默认复用 `AppTheme` 和当前统一控件规范；提示框、菜单和选择控件不得定义冲突样式或回退到原生尖角控件。所有新增或重构的树、列表、表格均须采用 `View + Delegate + Model` 架构（`QTreeView`/`QListView`/`QTableView` + `QAbstractItemModel` + `QStyledItemDelegate`），禁止使用 `QTreeWidget`/`QListWidget`/`QTableWidget`、布局堆叠行控件或对常规展示项滥用 `setIndexWidget`/常驻编辑器；局部修复历史非 MVD 代码时不擅自大改，但须主动提示是否重构。
-- Cross-Platform：修改代码或新增功能涉及 Linux / macOS / Windows 三端时，(1) 若三端无法统一且存在 2 种及以上可行方案，或 (2) 三端虽可统一但在性能方面（渲染/硬件加速、零拷贝、延迟、音视频/外设 I/O 等）部分端存在明显更优的原生或专属实现方案，均不得擅自选型或默认采用最低公分母实现，须先暂停编码，列出三端覆盖、性能差距、维护成本、兼容性与风险对比及推荐方案交由人工决断（仅存在唯一标准写法或完全沿用既有明确架构约定的除外）；决断后的平台差异须隔离在清晰抽象层与独立平台文件（`*_win.*` / `*_mac.*` / `*_linux.*`）内，并明确 Fallback 路径。
+
+## 跨平台实现与选型
+
+修改代码或新增功能涉及 Linux、macOS、Windows、Android、iOS 五端时，先核对各端的功能覆盖、现有实现和平台约束。只有一种符合要求的标准实现，或可直接沿用仓库已有的明确架构约定时，可直接实施。
+
+遇到以下任一情形，须在开始编写相关实现前提交方案对比，等待人工决策：
+
+1. 五端无法共用同一实现，且存在两种及以上可行方案。
+2. 五端可以共用同一实现，但一个或多个平台有明显更优的原生或专属方案，例如在渲染、硬件加速、零拷贝、延迟、音视频或外设 I/O 方面有显著收益。
+
+等待决策期间，可以查阅现有代码和平台资料、核对能力并收集已有测量证据。不得擅自选型，也不得仅因统一实现更容易而默认采用最低公分母方案。
+
+方案对比应逐端说明功能覆盖、兼容条件和回退后的能力，并比较各方案的性能差距、实现与维护成本及主要风险。给出推荐方案及理由，标明哪些性能结论有实测依据、哪些仍待验证。
+
+方案确认后，复用现有跨平台接口。将平台差异隔离到清晰的抽象层和独立的平台文件中，按仓库约定命名，例如 `*_win.*`、`*_mac.*`、`*_linux.*`、`*_android.*`、`*_ios.*`。明确回退的触发条件、执行路径和可用能力。没有可行回退时，明确调用方可观察到的不支持状态或错误行为。
 
 ## 执行与构建
 

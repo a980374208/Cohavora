@@ -9,7 +9,7 @@
 #include <optional>
 #include <algorithm>
 
-// 前置声明项目中的类
+// Forward-declare project classes
 namespace livekit {
 class WebSocketClient;
 class SignalClient;
@@ -29,7 +29,7 @@ public:
     }
 };
 
-// 辅助 Promise 类通用版本
+// Generic helper Promise template
 template <typename T, typename Executor>
 struct CustomPromise : public asio::detail::awaitable_frame<T, Executor> {
     using asio::detail::awaitable_frame<T, Executor>::awaitable_frame;
@@ -43,7 +43,7 @@ struct CustomPromise : public asio::detail::awaitable_frame<T, Executor> {
         livekit::CoroArena::Deallocate(ptr, size);
     }
 
-    // 嵌套 awaiter 规避 Local Class 不能包含模板的限制
+    // Nested awaiter avoids the restriction against templates inside local classes
     template <typename U>
     struct awaiter {
         asio::awaitable<U, Executor> a_;
@@ -70,7 +70,7 @@ struct CustomPromise : public asio::detail::awaitable_frame<T, Executor> {
     }
 };
 
-// 针对 void 特化版本的 CustomPromise
+// CustomPromise specialization for void
 template <typename Executor>
 struct CustomPromise<void, Executor> : public asio::detail::awaitable_frame<void, Executor> {
     using asio::detail::awaitable_frame<void, Executor>::awaitable_frame;
@@ -112,10 +112,10 @@ struct CustomPromise<void, Executor> : public asio::detail::awaitable_frame<void
 
 } // namespace livekit
 
-// 特化 std::coroutine_traits。通过更具象的首参数，避开与 Asio 自身万能特化冲突的重定义问题。
+// Specialize std::coroutine_traits using a more specific first parameter to avoid redefinition conflicts with Asio's catch-all specialization.
 namespace std {
 
-// 1. 针对 WebSocketClient 成员函数的特化
+// 1. Specialization for WebSocketClient member functions
 template <typename T, typename Executor, typename... Args>
 struct coroutine_traits<asio::awaitable<T, Executor>, livekit::WebSocketClient&, Args...> {
     using promise_type = livekit::CustomPromise<T, Executor>;
@@ -125,7 +125,7 @@ struct coroutine_traits<asio::awaitable<T, Executor>, const livekit::WebSocketCl
     using promise_type = livekit::CustomPromise<T, Executor>;
 };
 
-// 2. 针对 SignalClient 成员函数的特化
+// 2. Specialization for SignalClient member functions
 template <typename T, typename Executor, typename... Args>
 struct coroutine_traits<asio::awaitable<T, Executor>, livekit::SignalClient&, Args...> {
     using promise_type = livekit::CustomPromise<T, Executor>;
@@ -135,13 +135,13 @@ struct coroutine_traits<asio::awaitable<T, Executor>, const livekit::SignalClien
     using promise_type = livekit::CustomPromise<T, Executor>;
 };
 
-// 3. 针对 SignalStream 成员函数的特化
+// 3. Specialization for SignalStream member functions
 template <typename T, typename Executor, typename... Args>
 struct coroutine_traits<asio::awaitable<T, Executor>, livekit::SignalStream&, Args...> {
     using promise_type = livekit::CustomPromise<T, Executor>;
 };
 
-// 4. 针对静态方法/独立函数中以 url(string) 开始的协程进行特化 (如 Connect)
+// 4. Specialization for static/free coroutine functions starting with url (std::string) (e.g., Connect)
 template <typename T, typename Executor, typename... Args>
 struct coroutine_traits<asio::awaitable<T, Executor>, const std::string&, Args...> {
     using promise_type = livekit::CustomPromise<T, Executor>;
@@ -151,7 +151,7 @@ struct coroutine_traits<asio::awaitable<T, Executor>, std::string, Args...> {
     using promise_type = livekit::CustomPromise<T, Executor>;
 };
 
-// 5. 针对静态方法中以 ssl::context& 开始的协程进行特化 (如 SignalStream::Connect)
+// 5. Specialization for static coroutine functions starting with ssl::context& (e.g., SignalStream::Connect)
 template <typename T, typename Executor, typename... Args>
 struct coroutine_traits<asio::awaitable<T, Executor>, asio::ssl::context&, Args...> {
     using promise_type = livekit::CustomPromise<T, Executor>;

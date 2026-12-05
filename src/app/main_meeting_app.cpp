@@ -38,6 +38,9 @@
 #endif
 #include "src/platform/system_hardware_info.h"
 #include "src/platform/openssl_thread_cleanup.h"
+#include "src/platform/uia_window_cleanup.h"
+#include "src/app/automation_host_bridge.h"
+#include "src/app/automation_ws_options.h"
 #include "src/app/debug_login_options.h"
 #include "src/app/debug_storage_paths.h"
 #include "src/app/pilot_diagnostics_probe.h"
@@ -68,7 +71,7 @@
 #include <windows.h>
 #endif
 
-// 静态链接 Qt 必须显式导入平台与图像插件
+// Statically linked Qt must explicitly import platform and image plugins
 // Linux plugins are selected by qt5_import_plugins in CMake.
 #ifdef Q_OS_WIN
 Q_IMPORT_PLUGIN(QWindowsIntegrationPlugin)
@@ -112,11 +115,13 @@ bool IsHeadlessPlatformName(const QString &name) {
 		name.compare(QStringLiteral("minimalegl"), Qt::CaseInsensitive) == 0;
 }
 
-bool IsAutomatedOrHeadlessLaunch(bool debugEnabled) {
+bool IsAutomatedOrHeadlessLaunch(bool debugEnabled, bool automationWsEnabled = false) {
 	if (debugEnabled ||
+		automationWsEnabled ||
 		HasNonEmptyEnv("LIVEKIT_UIA_DATA_ROOT") ||
 		HasNonEmptyEnv("LIVEKIT_UIA_SETTINGS_ROOT") ||
-		HasNonEmptyEnv("LIVEKIT_UIA_PILOT_PROBE")) {
+		HasNonEmptyEnv("LIVEKIT_UIA_PILOT_PROBE") ||
+		HasNonEmptyEnv("COHAVORA_AUTOMATION_WS_PORT")) {
 		return true;
 	}
 	if (IsHeadlessPlatformName(qEnvironmentVariable("QT_QPA_PLATFORM"))) {
@@ -242,12 +247,13 @@ int RunMeetingApp(int argc, char *argv[]) {
 	livekit::RegisterDesktopMediaProviders();
 	livekit::platform::EnsureOpenSslThreadCleanupRegistered();
 	const bool nativeDebugRequested = MeetingApp::NativeDebugOptionEnabled(argc, argv);
+	const bool nativeAutomationWsRequested = MeetingApp::NativeAutomationWsOptionEnabled(argc, argv);
 	const auto debugStorage = MeetingApp::ResolveDebugStoragePaths(
 		nativeDebugRequested,
 		qEnvironmentVariable("LIVEKIT_UIA_DATA_ROOT"));
 	if (!debugStorage.valid) {
 		ShowStartupFailureNotice(
-			!IsAutomatedOrHeadlessLaunch(nativeDebugRequested),
+			!IsAutomatedOrHeadlessLaunch(nativeDebugRequested, nativeAutomationWsRequested),
 			QCoreApplication::translate("MeetingUI", "Startup Failed"),
 			QCoreApplication::translate("MeetingUI", "Invalid or inaccessible local storage directory configuration."));
 		return 2;
@@ -291,7 +297,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 	// Native GPU surfaces must not turn the surrounding raster UI into HWNDs.
 	QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 
-	// 初始化 CRL (Concurrency & Reactive Library)
+	// Initialize CRL (Concurrency & Reactive Library)
 	crl::details::init();
 
 #ifdef Q_OS_LINUX
@@ -303,7 +309,8 @@ int RunMeetingApp(int argc, char *argv[]) {
     }
 #endif
 	SafeApplication app(argc, argv, diagnostics,
-		!IsAutomatedOrHeadlessLaunch(nativeDebugRequested));
+		!IsAutomatedOrHeadlessLaunch(nativeDebugRequested, nativeAutomationWsRequested));
+	MeetingUI::Platform::ScopedUiaWindowCleanup uiaWindowCleanup(app);
 
 #ifdef Q_OS_WIN
 	// Capture can be the first WinRT caller on a worker thread; initialize the
@@ -349,15 +356,21 @@ int RunMeetingApp(int argc, char *argv[]) {
 #endif
 
 	auto debugLogin = MeetingApp::ParseDebugLoginOptions(app.arguments());
+	auto automationWs = MeetingApp::ParseAutomationWsOptions(
+		app.arguments(), debugLogin.debugEnabled);
 	if (debugLogin.status == MeetingApp::DebugLoginOptionStatus::Invalid ||
+		automationWs.status == MeetingApp::AutomationWsOptionStatus::Invalid ||
 		!MeetingApp::ConfigureDebugSettingsRoot(debugLogin.debugEnabled,
 			qEnvironmentVariable("LIVEKIT_UIA_SETTINGS_ROOT"))) {
-		qCritical() << "Invalid debug options or settings root.";
+		automationWs.clearSecret();
+		qCritical() << "Invalid debug options, automation WS options, or settings root.";
 		diagnosticClose.reason = livekit::diagnostic::ShutdownReason::LoginRejected;
 		ShowStartupFailureNotice(
-			!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled),
+			!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested),
 			QCoreApplication::translate("MeetingUI", "Startup Failed"),
-			QCoreApplication::translate("MeetingUI", "Invalid startup options or configuration root. Cohavora will now exit."));
+			automationWs.status == MeetingApp::AutomationWsOptionStatus::Invalid
+				? automationWs.error
+				: QCoreApplication::translate("MeetingUI", "Invalid startup options or configuration root. Cohavora will now exit."));
 		return 2;
 	}
 	MeetingUI::DiagnosticQtBridge diagnosticQtBridge(diagnostics);
@@ -482,12 +495,12 @@ int RunMeetingApp(int argc, char *argv[]) {
 	OpenMeeting::initializeServiceEndpointPolicy(
 		debugLogin.debugEnabled);
 
-	// 设置 UI 抽象层 Integration
+	// Set UI abstraction layer Integration
 	MeetingUI::MeetingUiIntegration integration(debugStorage.enabled
 		? cohavora::platform::QStringFromPath(debugStorage.emojiCache) : QString());
 	Ui::Integration::Set(&integration);
 
-	// 初始化 Telegram Desktop lib_ui 样式与 Emoji 查表系统
+	// Initialize Telegram Desktop lib_ui styles and Emoji lookup system
 	style::StartManager(100);
 	Ui::Emoji::Init();
 	struct DesktopUiLifecycleGuard {
@@ -506,8 +519,30 @@ int RunMeetingApp(int argc, char *argv[]) {
 	}
 	MeetingUI::AppTheme::install(app);
 
-	// 初始化会话与用户认证
+	// Initialize session and user authentication
 	auto &session = OpenMeeting::SessionManager::instance();
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+	std::unique_ptr<MeetingApp::AutomationHostBridge> automationBridge;
+	if (automationWs.status == MeetingApp::AutomationWsOptionStatus::Enabled) {
+		automationBridge = std::make_unique<MeetingApp::AutomationHostBridge>(
+			app,
+			diagnostics,
+			telemetryHistory,
+			[&shutdownService] { return shutdownService.pending(); },
+			IsHeadlessPlatformName(QGuiApplication::platformName()));
+		QString wsError;
+		if (!automationBridge->Start(automationWs, &wsError)) {
+			automationWs.clearSecret();
+			qCritical() << "Failed to start automation WS server:" << wsError;
+			ShowStartupFailureNotice(
+				!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested),
+				QCoreApplication::translate("MeetingUI", "Startup Failed"),
+				wsError.isEmpty() ? QStringLiteral("Failed to start automation WS server.") : wsError);
+			return 2;
+		}
+	}
+#endif
+	automationWs.clearSecret();
 #if defined(__linux__)
     int startupExitCode = 0;
 #endif
@@ -537,14 +572,30 @@ int RunMeetingApp(int argc, char *argv[]) {
 		(debugLogin.status != MeetingApp::DebugLoginOptionStatus::Enabled &&
 		 !session.isAutoLogin())) {
 		MeetingUI::LoginDialog loginDlg;
-		if (loginDlg.exec() != QDialog::Accepted) {
-			// 用户主动退出登录对话框，直接退出程序
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+		if (automationBridge) {
+			automationBridge->setLoginDialog(&loginDlg);
+		}
+#endif
+		const int loginExecResult = loginDlg.exec();
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+		if (automationBridge) {
+			automationBridge->setLoginDialog(nullptr);
+		}
+#endif
+		if (loginExecResult != QDialog::Accepted) {
+			// User explicitly dismissed the login dialog; exit the application directly
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+			if (automationBridge) {
+				automationBridge->Stop();
+			}
+#endif
 			return !pilotProbe || pilotProbe->Finish() ? 0 : 5;
 		}
 		if (session.isLoggedIn()) {
 			break;
 		}
-		if (!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled)) {
+		if (!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
 			QMessageBox::warning(
 				nullptr,
 				QCoreApplication::translate("MeetingUI", "Sign-In Incomplete"),
@@ -561,8 +612,13 @@ int RunMeetingApp(int argc, char *argv[]) {
 		pilotParticipant->store(std::make_shared<const std::string>(fingerprint),
 			std::memory_order_release);
 	}
-	// 创建并展示现代会议主界面
+	// Create and show the modern meeting main window
 	auto mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+	if (automationBridge) {
+		automationBridge->setMainWindow(mainWindow.get());
+	}
+#endif
 	mainWindow->show();
 #else
     std::unique_ptr<MeetingUI::MeetingMainWindow> mainWindow;
@@ -573,6 +629,11 @@ int RunMeetingApp(int argc, char *argv[]) {
 	app.setQuitOnLastWindowClosed(false);
 	MeetingApp::AsyncShutdownGuard shutdownGuard(app,
 		[&](std::function<void()> finished) {
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+			if (automationBridge) {
+				automationBridge->Stop();
+			}
+#endif
 #if defined(__linux__)
             startupStopped = true;
             if (startupLogin) startupLogin->reject();
@@ -636,6 +697,11 @@ int RunMeetingApp(int argc, char *argv[]) {
 		mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
 	}
 #endif
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+	if (automationBridge) {
+		automationBridge->setQuitHandler([&] { shutdownGuard.Request(); });
+	}
+#endif
 	QObject::connect(&app, &QGuiApplication::lastWindowClosed,
 		&shutdownGuard, [&] {
             shutdownGuard.RequestIfStillNeeded([&] {
@@ -662,12 +728,22 @@ int RunMeetingApp(int argc, char *argv[]) {
         }
         mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
         mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+        if (automationBridge) {
+            automationBridge->setMainWindow(mainWindow.get());
+        }
+#endif
         mainWindow->show();
     };
     std::function<void()> showStartupLogin;
     showStartupLogin = [&] {
         if (startupStopped || startupFinished || startupLogin) return;
         startupLogin = new MeetingUI::LoginDialog(session);
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+        if (automationBridge) {
+            automationBridge->setLoginDialog(startupLogin);
+        }
+#endif
         startupLogin->setAttribute(Qt::WA_DeleteOnClose);
         QObject::connect(startupLogin, &QDialog::accepted, &app, [&] {
             if (session.isLoggedIn()) {

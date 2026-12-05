@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -44,6 +45,7 @@ public:
 		auto subscription = std::make_shared<Subscription>(Subscription{std::move(completed)});
 		const auto state = _state;
 		Result cached;
+		std::uint64_t scanGen = 0;
 		{
 			std::lock_guard lock(state->mutex);
 			if (!forceRefresh && !state->scanning && state->snapshot
@@ -51,9 +53,24 @@ public:
 				cached = {state->snapshot, true, true};
 			} else {
 				std::erase_if(state->subscribers, [](const auto &weak) { return weak.expired(); });
+				std::erase_if(state->pendingRescanSubscribers, [](const auto &weak) { return weak.expired(); });
+				if (forceRefresh) {
+					++state->generation;
+					state->snapshot.reset();
+					state->capturedAt = {};
+				}
+				if (state->scanning) {
+					if (state->generation != state->activeGeneration) {
+						state->pendingRescanSubscribers.push_back(subscription);
+					} else {
+						state->subscribers.push_back(subscription);
+					}
+					return subscription;
+				}
 				state->subscribers.push_back(subscription);
-				if (state->scanning) return subscription;
 				state->scanning = true;
+				state->activeGeneration = state->generation;
+				scanGen = state->generation;
 				state->snapshot.reset();
 			}
 		}
@@ -62,31 +79,15 @@ public:
 			subscription->completed(cached);
 			return subscription;
 		}
-		bool accepted = false;
-		try {
-			accepted = state->submit([state] {
-				const auto started = Clock::now();
-				Result result;
-				try {
-					result.devices = std::make_shared<const Devices>(state->enumerate());
-					result.succeeded = true;
-				} catch (...) {
-					// A failure is distinct from an empty successful snapshot.
-				}
-				if (state->report) state->report(result,
-					std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count());
-				state->finish(result);
-			});
-		} catch (...) {
-			// Executor rejection must release every subscriber and allow retry.
-		}
-		if (!accepted) {
-			Result cancelled;
-			cancelled.cancelled = true;
-			if (state->report) state->report(cancelled, 0);
-			state->finish(cancelled);
-		}
+		State::launchScan(state, scanGen);
 		return subscription;
+	}
+
+	void invalidate() {
+		std::lock_guard lock(_state->mutex);
+		++_state->generation;
+		_state->snapshot.reset();
+		_state->capturedAt = {};
 	}
 
 private:
@@ -97,23 +98,73 @@ private:
 		Report report;
 		std::mutex mutex;
 		bool scanning = false;
+		std::uint64_t generation = 0;
+		std::uint64_t activeGeneration = 0;
 		std::shared_ptr<const Devices> snapshot;
 		Clock::time_point capturedAt{};
 		std::vector<std::weak_ptr<Subscription>> subscribers;
+		std::vector<std::weak_ptr<Subscription>> pendingRescanSubscribers;
 
-		void finish(const Result &result) {
+		std::optional<std::uint64_t> finish(std::uint64_t scanGen, const Result &result, bool allowRescan) {
 			std::vector<std::weak_ptr<Subscription>> pending;
+			std::vector<std::weak_ptr<Subscription>> cancelledPending;
+			std::optional<std::uint64_t> nextScanGen;
 			{
 				std::lock_guard lock(mutex);
-				scanning = false;
-				if (result.succeeded) {
+				const bool stale = (scanGen != generation);
+				if (result.succeeded && !stale) {
 					snapshot = result.devices;
 					capturedAt = now();
 				}
 				pending.swap(subscribers);
+				std::erase_if(pendingRescanSubscribers, [](const auto &weak) { return weak.expired(); });
+				if (allowRescan && !pendingRescanSubscribers.empty()) {
+					subscribers.swap(pendingRescanSubscribers);
+					activeGeneration = generation;
+					scanning = true;
+					nextScanGen = generation;
+				} else {
+					cancelledPending.swap(pendingRescanSubscribers);
+					scanning = false;
+				}
 			}
 			for (const auto &weak : pending) {
 				if (const auto subscription = weak.lock()) subscription->completed(result);
+			}
+			for (const auto &weak : cancelledPending) {
+				if (const auto subscription = weak.lock()) subscription->completed(result);
+			}
+			return nextScanGen;
+		}
+
+		static void launchScan(const std::shared_ptr<State> &state, std::uint64_t scanGen) {
+			bool accepted = false;
+			try {
+				accepted = state->submit([state, scanGen] {
+					const auto started = Clock::now();
+					Result result;
+					try {
+						result.devices = std::make_shared<const Devices>(state->enumerate());
+						result.succeeded = true;
+					} catch (...) {
+						// A failure is distinct from an empty successful snapshot.
+					}
+					if (state->report) {
+						state->report(result,
+							std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count());
+					}
+					if (const auto nextGen = state->finish(scanGen, result, /*allowRescan=*/true)) {
+						launchScan(state, *nextGen);
+					}
+				});
+			} catch (...) {
+				// Executor rejection must release every subscriber and allow retry.
+			}
+			if (!accepted) {
+				Result cancelled;
+				cancelled.cancelled = true;
+				if (state->report) state->report(cancelled, 0);
+				state->finish(scanGen, cancelled, /*allowRescan=*/false);
 			}
 		}
 	};

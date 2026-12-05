@@ -9,7 +9,7 @@
 namespace OpenMeeting {
 
 /**
- * @brief 多人实时转写 MVD 行委托：纯绘制说话人头像、标签、时间戳、双语原译文，不创建行控件。
+ * @brief Real-time multi-party transcript MVD item delegate: purely paints speaker avatar, badge, timestamp, and bilingual source/translated text without creating row widgets.
  */
 class MeetingTranscriptItemDelegate final : public QStyledItemDelegate {
     Q_OBJECT

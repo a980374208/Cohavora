@@ -84,6 +84,7 @@ struct MeetingBookingRequest {
     MeetingRepeatRule repeatRule;
     std::vector<QString> inviteeUserIds;
     bool allowCustomRepeatRule = false;
+    std::optional<bool> e2eeRequired;
 };
 
 struct MeetingUpdateRequest {

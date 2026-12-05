@@ -30,44 +30,44 @@ public:
     WasapiAudioCapture(const WasapiAudioCapture&) = delete;
     WasapiAudioCapture& operator=(const WasapiAudioCapture&) = delete;
 
-    // 初始化捕获器
+    // Initialize capturer
     bool Init(const WasapiCaptureConfig& config, std::shared_ptr<AudioSource> audio_source);
 
-    // 等待初次设备启动结果；无设备时返回 false，但保留热插拔监听。
+    // Wait for initial device startup result; returns false when no device is present while keeping hotplug monitoring active.
     bool Start();
 
-    // 停止音频捕获
+    // Stop audio capture
     void Stop();
 
-    // 是否已成功启动设备（后台监听线程存在不代表设备可用）。
+    // Whether the device has started successfully (an active background watcher thread alone does not imply device availability).
     bool IsRunning() const noexcept { return is_running_.load(); }
 
-    // 捕获线程通知实际设备状态；回调不得阻塞或直接调用 Start/Stop。
-    // Qt 调用方须排队回到会话/UI owner，并校验会话是否仍有效。
+    // Capture thread notifies actual device state; callback must not block or invoke Start/Stop directly.
+    // Qt callers must queue back to the session/UI owner and verify that the session is still valid.
     void SetCaptureStateCallback(std::function<void(bool)> callback);
     // Fires once for the first real 10 ms PCM frame produced by each selected
     // device generation. Synthetic loopback keepalive frames do not qualify.
     void SetDeviceFrameCallback(std::function<void(std::uint64_t)> callback);
 
-    // 静音与音量调节
+    // Mute and volume control
     void SetMute(bool mute) noexcept { is_muted_.store(mute); }
     bool IsMuted() const noexcept { return is_muted_.load(); }
 
     void SetVolume(float volume) noexcept;
     float GetVolume() const noexcept { return volume_.load(); }
 
-    // APM 3A (AEC/ANS/AGC) 音频处理控制
+    // APM 3A (AEC/ANS/AGC) audio processing control
     void EnableApm(const ApmConfig& config = {}) { apm_processor_ = AudioApmProcessor::Create(config); }
     void DisableApm() { apm_processor_ = nullptr; }
     std::shared_ptr<AudioApmProcessor> apm_processor() const { return apm_processor_; }
 
-    // 获取当前捕获配置
+    // Get current capture configuration
     WasapiCaptureConfig GetConfig() const;
 
-    // 设备拔插或默认设备切换时的重启通知接口
+    // Restart notification entry point on device hotplug or default device switch
     void OnDeviceChangedNotification();
 
-    // 动态热切换输入音频设备 (空字符串表示使用系统默认麦克风)
+    // Dynamically hot-switch input audio device (empty string selects system default microphone)
     bool SwitchDevice(const std::string& device_id);
     std::uint64_t SwitchDeviceTracked(const std::string& device_id);
     std::uint64_t activeDeviceGeneration() const noexcept {
@@ -103,7 +103,7 @@ private:
     std::atomic<std::uint64_t> active_device_generation_{0};
     std::atomic<std::uint64_t> notified_device_generation_{0};
 
-    // Windows Core Audio COM 接口
+    // Windows Core Audio COM interfaces
     Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator_;
     Microsoft::WRL::ComPtr<IMMDevice> device_;
     Microsoft::WRL::ComPtr<IAudioClient> audio_client_;
@@ -113,10 +113,10 @@ private:
     HANDLE audio_event_{nullptr};
     HANDLE stop_event_{nullptr};
 
-    // 热插拔监听
+    // Hotplug listener
     Microsoft::WRL::ComPtr<WasapiNotificationClient> notify_client_;
 
-    // WebRTC APM 3A 处理模块
+    // WebRTC APM 3A processing module
     std::shared_ptr<AudioApmProcessor> apm_processor_;
 };
 

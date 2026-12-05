@@ -45,7 +45,6 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
-#include <QtWidgets/QListWidget>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QTextEdit>
 #include <QtWidgets/QMessageBox>
@@ -57,10 +56,18 @@
 #include "src/ui/native_child_geometry.h"
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QTabWidget>
-#include <QtWidgets/QTableWidget>
 #include <QtWidgets/QToolTip>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonArray>
+#include <QtCore/QDir>
+#include <QtCore/QStandardPaths>
+#include <ctime>
+#include <QtCore/QJsonObject>
+#include <QtCore/QUuid>
+#include "src/core/remote_control/share_annotation.h"
+#include "src/platform/os_network_monitor.h"
 #include <QtGui/QIcon>
 #include <QtGui/QPainterPath>
 #include <QtGui/QFont>
@@ -216,7 +223,7 @@ bool IsTextInputWidget(const QWidget *widget) {
 } // namespace
 
 // ----------------------------------------------------
-// MeetingRoomWindow 实现
+// MeetingRoomWindow implementation
 // ----------------------------------------------------
 
 
@@ -281,6 +288,11 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 			break;
 		}
 	}
+	_savedVideoLayout = _viewMode == VideoViewMode::Grid
+		? QStringLiteral("grid") : speakerLayouts[static_cast<size_t>(_speakerLayout)];
+	_savedGridCapacity = _videoPageSize;
+	_savedSpeakingOnly = _speakingOnly;
+	_hasSavedVideoLayoutPreferences = true;
 	_preparingMedia = true;
 	initLayout();
 	if (auto sample = _coordinator->pageTiming())
@@ -309,7 +321,7 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 	connect(_remoteRenderTimer, &QTimer::timeout, this, &MeetingRoomWindow::onRemoteRenderTick);
 	_remoteRenderTimer->start(33);
 
-	// 3. 复用 Coordinator 的本地音频与视频数据源，确保外设采集与 WebRTC 发送通道打通
+	// 3. Reuse Coordinator's local audio and video sources to ensure device capture connects through to WebRTC send channels
 	bindLocalMediaSources();
 
 	const auto captureUiCallbacks = _captureUiCallbacks;
@@ -430,9 +442,25 @@ MeetingRoomWindow::MeetingRoomWindow(
 }
 
 MeetingRoomWindow::~MeetingRoomWindow() {
+	_osNetworkMonitor.reset();
 	endPushToTalk();
 	if (_screenLockMonitor) {
 		_screenLockMonitor->stop();
+	}
+	if (_systemPowerMonitor) {
+		_systemPowerMonitor->stop();
+	}
+	if (_cameraDeviceMonitor) {
+		_cameraDeviceMonitor->stop();
+	}
+	if (_hotplugCallbacks) {
+		_hotplugCallbacks->Revoke();
+		_hotplugCallbacks.reset();
+	}
+	_hotplugCameraDiscoveryToken.reset();
+	if (_mediaIntentGeneration != 0) {
+		_mediaIntent.EndSession(_mediaIntentGeneration);
+		_mediaIntentGeneration = 0;
 	}
 	if (_appEventFilterInstalled && qApp) {
 		qApp->removeEventFilter(this);
@@ -450,6 +478,7 @@ MeetingRoomWindow::~MeetingRoomWindow() {
 	dismissDepartureNotice();
 	invalidateCameraCompletion();
 	stopLiveKitSession();
+	_localRecorder.reset();
 }
 
 void MeetingRoomWindow::showEvent(QShowEvent *e) {
@@ -812,9 +841,30 @@ void MeetingRoomWindow::initLayout() {
 	_bottomBar->setAudioMuted(_config.audioMuted);
 	_bottomBar->setVideoEnabled(_config.videoEnabled);
 	_bottomBar->setParticipantCount(1);
+	if (_localRecorderMicMuted) {
+		_localRecorderMicMuted->store(_config.audioMuted, std::memory_order_release);
+	}
 
 	_localTile->setAudioMuted(_config.audioMuted);
 	_localTile->setVideoActive(_config.videoEnabled);
+
+	_localRecordingBanner = new QLabel(this);
+	_localRecordingBanner->setObjectName(QStringLiteral("meetingLocalRecordingBanner"));
+	_localRecordingBanner->setAlignment(Qt::AlignCenter);
+	_localRecordingBanner->setWordWrap(true);
+	_localRecordingBanner->setTextFormat(Qt::PlainText);
+	_localRecordingBanner->hide();
+
+	_localRecordingToastTimer = new QTimer(this);
+	_localRecordingToastTimer->setSingleShot(true);
+	connect(_localRecordingToastTimer, &QTimer::timeout, this, [this]() {
+		_localRecordingToastActive = false;
+		if (_localRecorder && _localRecorder->is_active()) {
+			syncLocalRecordingUi();
+		} else {
+			hideLocalRecordingBanner();
+		}
+	});
 
 	_inviteHintBanner = new QLabel(QCoreApplication::translate("MeetingUI", "Waiting for more participants..."), _stageContainer);
 	_inviteHintBanner->setAlignment(Qt::AlignCenter);
@@ -831,7 +881,14 @@ void MeetingRoomWindow::initLayout() {
 	connect(_recoveryBannerFadeTimer, &QTimer::timeout, this, [this]() {
 		if (_recoveryBanner) {
 			_recoveryBanner->hide();
+			renderOsNetworkHint();
 		}
+	});
+	_osNetworkHintTimer = new QTimer(this);
+	_osNetworkHintTimer->setSingleShot(true);
+	connect(_osNetworkHintTimer, &QTimer::timeout, this, [this] {
+		_osNetworkHint = cohavora::network::PathHint::None;
+		renderOsNetworkHint();
 	});
 
 	_meetingTimer = new QTimer(this);
@@ -886,6 +943,18 @@ void MeetingRoomWindow::initLayout() {
 
 	_topBar->simulateScenarioRequested() | rpl::on_next(handleSimulate, lifetime());
 	_bottomBar->simulateScenarioRequested() | rpl::on_next(handleSimulate, lifetime());
+	_bottomBar->startLocalRecordingRequested() | rpl::on_next([this] {
+		startLocalMeetingRecording();
+	}, lifetime());
+	_bottomBar->pauseLocalRecordingRequested() | rpl::on_next([this] {
+		pauseLocalMeetingRecording();
+	}, lifetime());
+	_bottomBar->resumeLocalRecordingRequested() | rpl::on_next([this] {
+		resumeLocalMeetingRecording();
+	}, lifetime());
+	_bottomBar->stopLocalRecordingRequested() | rpl::on_next([this] {
+		stopLocalMeetingRecording(true);
+	}, lifetime());
 
 	_bottomBar->toggleAudioRequested() | rpl::on_next([this](bool muted) {
 		requestLocalMicrophone(muted);
@@ -1130,6 +1199,9 @@ void MeetingRoomWindow::onTimerTick() {
 		_room->e2ee_manager()->encryption_type() != livekit::EncryptionType::NONE;
 	_topBar->setEncrypted(encrypted);
 	if (_sharePresentationController) _sharePresentationController->setEncrypted(encrypted);
+	if (_localRecorder && _localRecorder->is_active()) {
+		syncLocalRecordingUi();
+	}
 }
 
 void MeetingRoomWindow::onRemoteRenderTick() {
@@ -1280,6 +1352,9 @@ void MeetingRoomWindow::setupSharePresentationController() {
 		if (_bottomBar) _bottomBar->showVideoDeviceMenu(globalPos);
 	};
 	hooks.onPauseToggled = [this](bool paused) {
+		if (_mediaIntentGeneration != 0 && _mediaIntent.snapshot().share_active) {
+			_mediaIntent.SetUserSharePaused(_mediaIntentGeneration, paused);
+		}
 		if (_coordinator) _coordinator->setScreenSharePaused(paused);
 	};
 	hooks.onSwitchShare = [this] {
@@ -1305,8 +1380,12 @@ void MeetingRoomWindow::setupSharePresentationController() {
 		if (snap.state == livekit::ScreenShareState::Active &&
 			(snap.audio_state == AudioState::Disabled || snap.audio_state == AudioState::Failed)) {
 			openScreenShareAudioPicker(snap.run_id, snap.audio_epoch);
-		} else if (_screenAudioButton) {
-			_screenAudioButton->click();
+		} else {
+			showScreenShareAudioMenu(
+				(_screenAudioButton && _screenAudioButton->isVisible())
+					? _screenAudioButton->mapToGlobal(QPoint(0, _screenAudioButton->height()))
+					: QCursor::pos(),
+				shareOverlayDialogParent());
 		}
 	};
 	hooks.onShareQualityRequested = [this] {
@@ -1514,6 +1593,21 @@ void MeetingRoomWindow::openCopilotSettingsDialog() {
 }
 
 void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, const QString &detail) {
+	const bool inRoom = state == OpenMeeting::MeetingState::InMeeting ||
+		state == OpenMeeting::MeetingState::Reconnecting;
+	if (!inRoom || _closeRequested) {
+		_osNetworkMonitor.reset();
+		_osNetworkHint = cohavora::network::PathHint::None;
+		if (_osNetworkHintTimer) _osNetworkHintTimer->stop();
+	}
+	else if (_coordinator && _coordinator->room() && _osNetworkHintTimer && !_osNetworkMonitor) {
+		_osNetworkMonitor = Platform::ObserveDefaultNetworkPath([this](auto hint) {
+			_osNetworkHint = hint;
+			_osNetworkHintTimer->stop();
+			if (hint != cohavora::network::PathHint::Missing) _osNetworkHintTimer->start(3000);
+			renderOsNetworkHint();
+		});
+	}
 	if (state == OpenMeeting::MeetingState::Reconnecting) {
 		setAnnotationInteractionEnabled(false);
 	} else if (state == OpenMeeting::MeetingState::InMeeting) {
@@ -1522,11 +1616,15 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 		closeAnnotationOverlay();
 	}
 	if (!_recoveryBanner) return;
+	_showingOsNetworkHint = false;
 
 	const int stageW = _stageContainer ? _stageContainer->width() : width();
 
 
 	if (_preparingMedia) {
+		if (state == OpenMeeting::MeetingState::Reconnecting) {
+			_wasReconnecting = true;
+		}
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
 		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Preparing audio and video devices..."));
@@ -1598,12 +1696,134 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	}
 	}
 	syncShareToolbarMediaState();
- const auto size = bannerSize(*_recoveryBanner, stageW, 420);
- _recoveryBanner->setGeometry(QRect(QPoint((stageW - size.width()) / 2, 16), size));
-    if (_videoCanvas) _videoCanvas->setStageOverlay(_recoveryBanner);
+	if (_bottomBar) {
+		const bool canRecord = !_preparingMedia && !_closeRequested &&
+			state == OpenMeeting::MeetingState::InMeeting;
+		_bottomBar->setLocalRecordingAvailable(canRecord);
+	}
+	if (!_recoveryBanner->isHidden()) {
+		const auto size = bannerSize(*_recoveryBanner, stageW, 420);
+		_recoveryBanner->setGeometry(QRect(QPoint((stageW - size.width()) / 2, 16), size));
+	}
+	if (_videoCanvas) _videoCanvas->setStageOverlay(_recoveryBanner);
+	renderOsNetworkHint();
+}
+
+void MeetingRoomWindow::renderOsNetworkHint() {
+	using cohavora::network::PathHint;
+	if (!_recoveryBanner || !_coordinator || _closeRequested || _preparingMedia ||
+		_coordinator->state() != OpenMeeting::MeetingState::InMeeting) return;
+	if (!_recoveryBanner->isHidden() && !_showingOsNetworkHint) return;
+	QString text;
+	switch (_osNetworkHint) {
+	case PathHint::Missing:
+		text = QCoreApplication::translate("MeetingUI", "No default system network detected.");
+		break;
+	case PathHint::Changed:
+		text = QCoreApplication::translate("MeetingUI", "The system network changed.");
+		break;
+	case PathHint::AvailableAgain:
+		text = QCoreApplication::translate("MeetingUI", "A system network is available again.");
+		break;
+	case PathHint::None:
+		if (_showingOsNetworkHint) _recoveryBanner->hide();
+		_showingOsNetworkHint = false;
+		return;
+	}
+	_showingOsNetworkHint = true;
+	MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
+	_recoveryBanner->setText(text);
+	const int stageW = _stageContainer ? _stageContainer->width() : width();
+	const auto size = bannerSize(*_recoveryBanner, stageW, 420);
+	_recoveryBanner->setGeometry(QRect(QPoint((stageW - size.width()) / 2, 16), size));
+	_recoveryBanner->show();
+	_recoveryBanner->raise();
+	if (_videoCanvas) _videoCanvas->setStageOverlay(_recoveryBanner);
+}
+
+bool MeetingRoomWindow::handleRemoteAnnotationGesture(QObject *watched, QEvent *event) {
+	const auto cancel = [this] {
+		_remoteAnnotationTarget.reset();
+		_remoteAnnotationPoints.clear();
+	};
+	if (!_coordinator || _coordinator->state() != OpenMeeting::MeetingState::InMeeting ||
+		_closeRequested || (_remoteControlUi && _remoteControlUi->active()) ||
+		event->type() == QEvent::ApplicationDeactivate ||
+		(event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape)) {
+		cancel();
+		return false;
+	}
+	const auto type = event->type();
+	if (type != QEvent::MouseButtonPress && type != QEvent::MouseMove && type != QEvent::MouseButtonRelease)
+		return false;
+	auto *tile = remoteVideoTile(*_remoteAnnotationTarget);
+	if (!tile) { cancel(); return false; }
+	const bool gpu = watched == _videoCanvas && _videoCanvas && _videoCanvas->isVisible();
+	if (!gpu && watched != tile) return false;
+	auto *mouse = static_cast<QMouseEvent *>(event);
+	const auto area = gpu ? _videoCanvas->videoContentRect(tile->renderKey().toStdString()) :
+		tile->remoteControlContentRect();
+	if (type == QEvent::MouseButtonPress) {
+		if (mouse->button() != Qt::LeftButton || !area.contains(mouse->localPos())) {
+			cancel();
+			return false;
+		}
+		_remoteAnnotationPoints.clear();
+	} else if (_remoteAnnotationPoints.empty()) {
+		return false;
+	}
+	if (area.isEmpty()) { cancel(); return false; }
+	const auto position = mouse->localPos();
+	if (_remoteAnnotationPoints.size() < 512) {
+		_remoteAnnotationPoints.emplace_back(
+			std::clamp((position.x() - area.left()) / area.width(), 0.0, 1.0),
+			std::clamp((position.y() - area.top()) / area.height(), 0.0, 1.0));
+	}
+	if (type == QEvent::MouseButtonRelease && mouse->button() == Qt::LeftButton) {
+		publishRemoteAnnotation(*_remoteAnnotationTarget, QStringLiteral("add"));
+		cancel();
+	}
+	return true;
+}
+
+void MeetingRoomWindow::publishRemoteAnnotation(const livekit::TrackKey &key, const QString &action) {
+	if (!_coordinator || (_remoteControlUi && _remoteControlUi->active())) return;
+	const auto sid = QString::fromStdString(key.publication_sid);
+	const auto binding = _remoteVideoBindings.find(sid);
+	auto *tile = remoteVideoTile(key);
+	if (!tile || binding == _remoteVideoBindings.end() || binding->second.key != key ||
+		!binding->second.screen || binding->second.muted || binding->second.paused) return;
+	const auto local = (_cameraSessionManager ? *_cameraSessionManager :
+		OpenMeeting::SessionManager::instance()).userId();
+	if (local.isEmpty()) return;
+	QJsonObject packet{
+		{QStringLiteral("action"), action},
+		{QStringLiteral("shareOwner"), QString::fromStdString(key.participant.identity)},
+		{QStringLiteral("shareTrackSid"), sid},
+		{QStringLiteral("revision"), qint64(++_remoteAnnotationRevision)},
+		{QStringLiteral("inVideo"), false},
+	};
+	if (action == QStringLiteral("add")) {
+		QJsonArray points;
+		for (const auto &pt : _remoteAnnotationPoints) points.append(QJsonArray{pt.x(), pt.y()});
+		packet.insert(QStringLiteral("stroke"), QJsonObject{
+			{QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
+			{QStringLiteral("tool"), QStringLiteral("Pen")},
+			{QStringLiteral("width"), 3.5},
+			{QStringLiteral("color"), qint64(0xffe11d48)},
+			{QStringLiteral("points"), points},
+		});
+	}
+	if (!_coordinator->sendShareAnnotation(key, binding->second.ticket,
+			QJsonDocument(packet).toJson(QJsonDocument::Compact))) return;
+	if (tile->applyShareAnnotation(local, packet)) {
+		if (_videoCanvas) _videoCanvas->updateTilePresentation(tile->renderKey().toStdString(), true);
+		if (_sharedWindow && isDetachedShareFrame(sid)) _sharedWindow->refreshAnnotations();
+	}
 }
 
 bool MeetingRoomWindow::eventFilter(QObject *watched, QEvent *event) {
+	if (_remoteAnnotationTarget && handleRemoteAnnotationGesture(watched, event)) return true;
 	if (watched == _encryptionPanel &&
 		(event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
 		QResizeEvent layoutEvent(size(), size());
@@ -1661,6 +1881,24 @@ void MeetingRoomWindow::setupDesktopShellHooks(bool startOsLockMonitor) {
 			_screenLockMonitor->start();
 		}
 	}
+	if (startOsLockMonitor && !_systemPowerMonitor) {
+		_systemPowerMonitor = Platform::CreateSystemPowerMonitor(this);
+		if (_systemPowerMonitor) {
+			connect(_systemPowerMonitor.get(), &Platform::SystemPowerMonitor::systemSuspending,
+				this, &MeetingRoomWindow::handleSystemPowerSuspending);
+			connect(_systemPowerMonitor.get(), &Platform::SystemPowerMonitor::systemResumed,
+				this, &MeetingRoomWindow::handleSystemPowerResumed);
+			_systemPowerMonitor->start();
+		}
+	}
+	if (startOsLockMonitor && !_cameraDeviceMonitor) {
+		_cameraDeviceMonitor = Platform::CreateCameraDeviceMonitor(this);
+		if (_cameraDeviceMonitor) {
+			connect(_cameraDeviceMonitor.get(), &Platform::CameraDeviceMonitor::devicesChanged,
+				this, &MeetingRoomWindow::handleCameraDevicesChanged);
+			_cameraDeviceMonitor->start();
+		}
+	}
 }
 
 void MeetingRoomWindow::toggleLocalAudioMute() {
@@ -1694,6 +1932,9 @@ bool MeetingRoomWindow::isPushToTalkEnabled() const {
 void MeetingRoomWindow::applyPushToTalkMuted(bool muted) {
 	if (_pushToTalkDirectMute) {
 		_config.audioMuted = muted;
+		if (_localRecorderMicMuted) {
+			_localRecorderMicMuted->store(muted, std::memory_order_release);
+		}
 		if (_bottomBar) _bottomBar->setAudioMuted(muted);
 		if (_localTile) _localTile->setAudioMuted(muted);
 		syncShareToolbarMediaState();
@@ -1742,6 +1983,126 @@ void MeetingRoomWindow::handleSystemScreenLockChanged(bool locked) {
 		stopLiveKitSession(true);
 	}
 	close();
+}
+
+void MeetingRoomWindow::handleSystemPowerSuspending() {
+	endPushToTalk();
+	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) {
+		return;
+	}
+	if (_mediaIntentGeneration == 0) {
+		beginMediaIntentSession();
+	}
+	const auto tr = _mediaIntent.OnSystemInterrupt(
+		_mediaIntentGeneration,
+		cohavora::media::kInterruptSystemSuspend,
+		/*pause_share_on_interrupt=*/true);
+	if (!tr.accepted) {
+		return;
+	}
+	++_powerSuspendCount;
+	ScopedSystemMediaIntentApply scoped(this);
+
+	if ((tr.actions & cohavora::media::kMediaActionSuspendMic) != 0) {
+		if (_coordinator) {
+			_coordinator->setLocalAudioMuted(true);
+		} else {
+			_config.audioMuted = true;
+			if (_localRecorderMicMuted) {
+				_localRecorderMicMuted->store(true, std::memory_order_release);
+			}
+			if (_bottomBar) _bottomBar->setAudioMuted(true);
+			if (_localTile) _localTile->setAudioMuted(true);
+			syncShareToolbarMediaState();
+			if (_wasapiCap) queueMicrophoneMute(true);
+		}
+	}
+	if ((tr.actions & cohavora::media::kMediaActionSuspendCam) != 0) {
+		if (!_currentCameraPath.isEmpty()) {
+			_preferredRecoveryCameraPath = _currentCameraPath;
+		}
+		retireCameraCaptureAsync();
+		_currentCameraPath.clear();
+		if (_coordinator) {
+			_coordinator->setLocalVideoEnabled(false);
+		} else {
+			_config.videoEnabled = false;
+			if (_bottomBar) _bottomBar->setVideoEnabled(false);
+			if (_localTile) _localTile->setVideoActive(false);
+			syncShareToolbarMediaState();
+		}
+	}
+	if ((tr.actions & cohavora::media::kMediaActionPauseShare) != 0) {
+		if (_coordinator &&
+			_coordinator->screenShareSnapshot().state == livekit::ScreenShareState::Active &&
+			!_coordinator->screenShareSnapshot().paused) {
+			_coordinator->setScreenSharePaused(true);
+		}
+	}
+	LogToConsole(LogCategory::Media, "POWER_SUSPEND",
+		QStringLiteral("System suspending; mic_desired=%1 cam_desired=%2 share_paused=%3")
+			.arg(tr.snapshot.mic_desired)
+			.arg(tr.snapshot.cam_desired)
+			.arg(tr.snapshot.share_effective_paused));
+}
+
+void MeetingRoomWindow::handleSystemPowerResumed() {
+	effectiveCameraDiscovery().invalidate();
+	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) {
+		return;
+	}
+	if (_mediaIntentGeneration == 0) {
+		beginMediaIntentSession();
+	}
+	const auto tr = _mediaIntent.OnSystemResume(
+		_mediaIntentGeneration,
+		cohavora::media::kInterruptSystemSuspend);
+	if (!tr.accepted) {
+		return;
+	}
+	++_powerResumeCount;
+	ScopedSystemMediaIntentApply scoped(this);
+
+	if ((tr.actions & cohavora::media::kMediaActionResumeMic) != 0) {
+		if (_pushToTalkDirectMute) {
+			if (_coordinator) {
+				_coordinator->setLocalAudioMuted(false);
+			} else {
+				_config.audioMuted = false;
+				if (_localRecorderMicMuted) {
+					_localRecorderMicMuted->store(false, std::memory_order_release);
+				}
+				if (_bottomBar) _bottomBar->setAudioMuted(false);
+				if (_localTile) _localTile->setAudioMuted(false);
+				syncShareToolbarMediaState();
+			}
+		} else {
+			requestLocalMicrophone(false);
+		}
+	}
+	if ((tr.actions & cohavora::media::kMediaActionResumeCam) != 0) {
+		const auto targetPath = !tr.snapshot.selected_camera_id.empty()
+			? QString::fromStdString(tr.snapshot.selected_camera_id)
+			: _preferredRecoveryCameraPath;
+		if (_pushToTalkDirectMute && !_cameraDiscoveryOverride && !_mediaPreparationOverride) {
+			recoverCameraAfterInterruptOrHotplug(targetPath);
+		} else {
+			// Re-verify camera availability on wake in case USB camera detached during sleep.
+			_mediaIntent.OnSystemInterrupt(
+				_mediaIntentGeneration,
+				cohavora::media::kInterruptCameraUnavailable);
+			handleCameraDevicesChanged();
+		}
+	}
+	if ((tr.actions & cohavora::media::kMediaActionResumeShare) != 0) {
+		if (_coordinator &&
+			_coordinator->screenShareSnapshot().state == livekit::ScreenShareState::Active &&
+			_coordinator->screenShareSnapshot().paused) {
+			_coordinator->setScreenSharePaused(false);
+		}
+	}
+	LogToConsole(LogCategory::Media, "POWER_RESUME",
+		QStringLiteral("System resumed; actions=0x%1").arg(tr.actions, 0, 16));
 }
 
 void MeetingRoomWindow::dispatchIncomingChatNotification(
@@ -1812,8 +2173,11 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 	const int shareBannerH = _screenShareBanner && !_screenShareBanner->isHidden() ? std::max(44, _screenShareBanner->heightForWidth(w)) : 0;
 	const int encryptionH = _encryptionPanel && !_encryptionPanel->isHidden()
 		? std::max(44, _encryptionPanel->sizeHint().height()) : 0;
+	const int recordingH = _localRecordingBanner && !_localRecordingBanner->isHidden()
+		? std::max(34, _localRecordingBanner->heightForWidth(w)) : 0;
 	if (_encryptionPanel) _encryptionPanel->setGeometry(0, topBarH + shareBannerH, w, encryptionH);
-	const int stageTop = topBarH + shareBannerH + encryptionH;
+	if (_localRecordingBanner) _localRecordingBanner->setGeometry(0, topBarH + shareBannerH + encryptionH, w, recordingH);
+	const int stageTop = topBarH + shareBannerH + encryptionH + recordingH;
 	const int stageH = std::max(0, h - stageTop - bottomBarH);
 	if (_screenShareBanner) _screenShareBanner->setGeometry(0, topBarH, w, shareBannerH);
     if (_screenQualityButton && shareBannerH > 0) {
@@ -2097,13 +2461,13 @@ void MeetingRoomWindow::updateActiveSpeakers(const std::vector<livekit::ActiveSp
 		}
 	}
 
-	// 1. 顶部状态栏提示更新
+	// 1. Update top status bar indicator
 	if (_topBar) {
 		const auto &preferences = OpenMeeting::SessionManager::instance().mediaPreferences();
 		_topBar->setActiveSpeaker(preferences.showActiveSpeaker ? primarySpeakerName : QString());
 	}
 
-	// 2. 本端画框发光光圈联动
+	// 2. Sync local tile speaking glow halo
 	if (_localTile) {
 		if (_config.audioMuted) {
 			localSpeaking = false;
@@ -2111,7 +2475,7 @@ void MeetingRoomWindow::updateActiveSpeakers(const std::vector<livekit::ActiveSp
 		_localTile->setSpeaking(localSpeaking, localLevel);
 	}
 
-	// 3. 所有远端画框发光光圈联动
+	// 3. Sync speaking glow halos for all remote tiles
 	for (auto &[id, tile] : _remoteTiles) {
 		if (tile) {
 			bool remoteSpeaking = false;
@@ -2225,9 +2589,14 @@ void MeetingRoomWindow::syncVideoCanvasLayout(const std::vector<VideoTileWidget*
 			livekit::render::VideoClipRect{visible.x(), visible.y(), visible.width(), visible.height()}
 		});
 		QPointer<VideoTileWidget> guarded(tile);
+		QPointer<livekit::render::VideoCanvas> canvas(_videoCanvas);
 		_videoCanvas->setTileDecoration(tile->renderKey().toStdString(),
-			[guarded](const QSize &pixels, bool hasFrame, bool hovered) {
-				return guarded ? guarded->hardwareDecoration(pixels, hasFrame, hovered) : QImage();
+			[guarded, canvas](const QSize &pixels, bool hasFrame, bool hovered) {
+				if (!guarded) return QImage();
+				const auto area = canvas && hasFrame
+					? canvas->videoContentRect(guarded->renderKey().toStdString()).translated(-guarded->pos())
+					: QRectF();
+				return guarded->hardwareDecoration(pixels, hasFrame, hovered, area);
 			}, tile->pinButtonRect(), [guarded] {
 				return guarded ? guarded->toolTip() : QString();
 			});
@@ -2432,11 +2801,22 @@ void MeetingRoomWindow::saveVideoLayoutPreferences() {
 	if (!_persistVideoLayoutPreferences) return;
 	const std::array<QString, 5> layouts = {QStringLiteral("right"), QStringLiteral("top"),
 		QStringLiteral("top-left"), QStringLiteral("bottom-left"), QStringLiteral("floating")};
+	const QString nextLayout = _viewMode == VideoViewMode::Grid
+		? QStringLiteral("grid") : layouts[static_cast<size_t>(_speakerLayout)];
+	if (_hasSavedVideoLayoutPreferences &&
+		_savedVideoLayout == nextLayout &&
+		_savedGridCapacity == _videoPageSize &&
+		_savedSpeakingOnly == _speakingOnly) {
+		return;
+	}
 	QSettings preferences;
-	preferences.setValue(QStringLiteral("meeting/videoLayout"), _viewMode == VideoViewMode::Grid
-		? QStringLiteral("grid") : layouts[static_cast<size_t>(_speakerLayout)]);
+	preferences.setValue(QStringLiteral("meeting/videoLayout"), nextLayout);
 	preferences.setValue(QStringLiteral("meeting/gridCapacity"), _videoPageSize);
 	preferences.setValue(QStringLiteral("meeting/speakingOnly"), _speakingOnly);
+	_savedVideoLayout = nextLayout;
+	_savedGridCapacity = _videoPageSize;
+	_savedSpeakingOnly = _speakingOnly;
+	_hasSavedVideoLayoutPreferences = true;
 }
 
 void MeetingRoomWindow::setupLiveCaptionBanner() {
@@ -2565,7 +2945,8 @@ void MeetingRoomWindow::updateStageGeometry() {
 	if (!_stageContainer || !_topBar || !_bottomBar) return;
 	const int stageTop = _topBar->geometry().bottom() + 1
 		+ (_screenShareBanner && !_screenShareBanner->isHidden() ? _screenShareBanner->height() : 0)
-		+ (_encryptionPanel && !_encryptionPanel->isHidden() ? _encryptionPanel->height() : 0);
+		+ (_encryptionPanel && !_encryptionPanel->isHidden() ? _encryptionPanel->height() : 0)
+		+ (_localRecordingBanner && !_localRecordingBanner->isHidden() ? _localRecordingBanner->height() : 0);
 	const int contentHeight = std::max(0, height() - stageTop - _bottomBar->height());
 	const bool pagingOnStage = _videoPagingControls && _logicalWindowVisible && !isMinimized()
 		&& !_whiteboardVisible && !isFloatingStripModeActive() && _acceptedVideoPlan.page_count > 1;
@@ -2818,6 +3199,20 @@ void MeetingRoomWindow::showVideoTileMenu(const QString& renderKey, const QPoint
     };
     const bool permittedShare = local || (mayReceive() && key && remoteVideoSubscriptionError(*key) ==
         livekit::TrackPublication::SubscriptionError::None);
+	if (screenShare && permittedShare && !local && key && (!_remoteControlUi || !_remoteControlUi->active())) {
+		add(QCoreApplication::translate("MeetingUI", "Draw on shared screen"), "tileDrawAnnotation", [this, key, guarded] {
+			_remoteAnnotationTarget = key;
+			_remoteAnnotationPoints.clear();
+			if (guarded) guarded->installEventFilter(this);
+			if (_videoCanvas) _videoCanvas->installEventFilter(this);
+		});
+		add(QCoreApplication::translate("MeetingUI", "Undo my annotation"), "tileUndoAnnotation", [this, key] {
+			publishRemoteAnnotation(*key, QStringLiteral("undo"));
+		});
+		add(QCoreApplication::translate("MeetingUI", "Clear my annotations"), "tileClearAnnotation", [this, key] {
+			publishRemoteAnnotation(*key, QStringLiteral("clear"));
+		});
+	}
     if (screenShare && supported && permittedShare && !_sharedReturnPending &&
         (!_remoteControlUi || !_remoteControlUi->active())) {
         add(tr("Open in separate window"), "tilePopout", [this, key, local, mayReceive] {
@@ -2967,14 +3362,34 @@ bool MeetingRoomWindow::isDetachedShareFrame(const QString& key) const {
         key.toStdString() == _acceptedVideoPlan.detached_share->key.publication_sid;
 }
 
+void MeetingRoomWindow::retireSharedScreenWindow() {
+    _displayedSharedSurfaceId = 0;
+    _sharedReturnPending = false;
+    if (!_sharedWindow) return;
+    auto retired = std::move(_sharedWindow);
+    disconnect(retired.get(), nullptr, this, nullptr);
+    retired->setAnnotationTile(nullptr);
+    retired->clearFrame();
+    if (retired->isVisible()) {
+        retired->hide();
+    }
+    retired->shutdownRenderer();
+    if (QCoreApplication::closingDown()) {
+        retired.reset();
+    } else {
+        retired.release()->deleteLater();
+    }
+}
+
 void MeetingRoomWindow::syncSharedScreenPlan() {
     if (!_sharedWindow) return;
     const auto& plan = _acceptedVideoPlan;
     if (!plan.detached_surface_id) {
-        _displayedSharedSurfaceId = 0;
         if (_sharedReturnPending) {
-            _sharedReturnPending = false;
-            _sharedWindow->hide();
+            retireSharedScreenWindow();
+        } else {
+            _sharedWindow->setAnnotationTile(nullptr);
+            _displayedSharedSurfaceId = 0;
         }
         return;
     }
@@ -2982,6 +3397,8 @@ void MeetingRoomWindow::syncSharedScreenPlan() {
         _sharedWindow->clearFrame();
         _displayedSharedSurfaceId = plan.detached_surface_id;
     }
+    _sharedWindow->setAnnotationTile(plan.detached_share ? remoteVideoTile(plan.detached_share->key) :
+        (plan.detached_local ? _localScreenTile.get() : nullptr));
     if (!plan.detached_share && !plan.detached_local) {
         _sharedWindow->setStatus(tr("Screen sharing has ended."), true);
     } else if (plan.detached_share && std::find(plan.selected_video.begin(), plan.selected_video.end(),
@@ -3025,6 +3442,21 @@ void MeetingRoomWindow::dockFloatingMemberList() {
     updateVideoLayout();
 }
 
+void MeetingRoomWindow::retireFloatingListWindow() {
+    if (!_floatingListWindow) return;
+    auto retired = std::move(_floatingListWindow);
+    disconnect(retired.get(), nullptr, this, nullptr);
+    retired->setShareSessionMode(false);
+    retired->setExcludeFromCapture(false);
+    if (retired->isVisible()) {
+        retired->hide();
+    }
+    retired->shutdownRenderer();
+    _lastFloatingCollapsed = false;
+    _lastFloatingMinimized = false;
+    retired.release()->deleteLater();
+}
+
 void MeetingRoomWindow::syncFloatingListWindowVisibility() {
     const bool hostAlive = !_closeRequested && !_closingForSessionInvalidation &&
         (!isHidden() || isMinimized());
@@ -3040,13 +3472,7 @@ void MeetingRoomWindow::syncFloatingListWindowVisibility() {
         (shareSessionActive ? shareFloatingVideo : normalFloatingAllowed);
 
     if (!shouldShow) {
-        if (_floatingListWindow) {
-            _floatingListWindow->setShareSessionMode(false);
-            _floatingListWindow->setExcludeFromCapture(false);
-            if (_floatingListWindow->isVisible()) {
-                _floatingListWindow->hide();
-            }
-        }
+        retireFloatingListWindow();
         return;
     }
 
@@ -3701,13 +4127,14 @@ void MeetingRoomWindow::showScreenSharePicker(bool switchExistingSource) {
 	_coordinator->requestScreenShareSources();
 }
 
-void MeetingRoomWindow::requestDefaultScreenShare() {
+void MeetingRoomWindow::requestDefaultScreenShare(bool shareAudio) {
 	if (!_coordinator) return;
 	using State = livekit::ScreenShareState;
 	const auto state = _coordinator->screenShareSnapshot().state;
 	if (state != State::Idle && state != State::Failed) return;
 	_pendingSwitchRun = 0;
 	_defaultScreenSharePending = true;
+	_defaultScreenShareAudioPending = shareAudio;
 	_coordinator->requestScreenShareSources();
 }
 
@@ -3718,19 +4145,25 @@ void MeetingRoomWindow::handleScreenShareSources(
 		_coordinator->screenShareSnapshot().state != livekit::ScreenShareState::Active)) return;
 	if (sources.empty()) {
 		_defaultScreenSharePending = false;
+		_defaultScreenShareAudioPending = false;
 		QMessageBox::warning(shareOverlayDialogParent(), QCoreApplication::translate("MeetingUI", "Screen Sharing"),
 			QCoreApplication::translate("MeetingUI", "No screens or windows available to share"));
 		return;
 	}
 	if (_defaultScreenSharePending) {
 		_defaultScreenSharePending = false;
+		const bool shareAudio = std::exchange(_defaultScreenShareAudioPending, false);
 		auto source = std::find_if(sources.begin(), sources.end(), [](const auto &candidate) {
 			return candidate.kind == livekit::DesktopSourceKind::Screen;
 		});
 		if (source == sources.end()) source = sources.begin();
+		livekit::ScreenShareAudioOptions audio;
+		if (shareAudio && _coordinator && _coordinator->systemAudioSharingAvailable()) {
+			audio.enabled = true;
+		}
 		if (_coordinator) _coordinator->startScreenShare(*source, livekit::ScreenShareQuality{
 			livekit::ScreenShareResolution::Auto,
-			OpenMeeting::SessionManager::instance().mediaPreferences().screenShareFps});
+			OpenMeeting::SessionManager::instance().mediaPreferences().screenShareFps}, std::move(audio));
 		return;
 	}
 
@@ -3746,6 +4179,10 @@ void MeetingRoomWindow::handleScreenShareSources(
 #ifdef Q_OS_LINUX
 	sourceLabel->setText(QCoreApplication::translate("MeetingUI",
 		"Choose screen or window, then allow sharing in the system picker."));
+#else
+	if (_coordinator && _coordinator->systemAudioSharingAvailable()) {
+		sourceLabel->setText(QCoreApplication::translate("MeetingUI", "Select a screen or window:"));
+	}
 #endif
 	layout->addWidget(sourceLabel);
 	auto *sourceCombo = createElidedAccessibleComboBox(dialog);
@@ -3828,30 +4265,51 @@ void MeetingRoomWindow::handleScreenShareSources(
 
     QCheckBox *shareAudio = nullptr;
     QComboBox *audioOutput = nullptr;
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+    const auto audioCaps = _coordinator->systemAudioCapabilities();
+    shareAudio = new QCheckBox(
 #ifdef Q_OS_LINUX
-    shareAudio = new QCheckBox(QCoreApplication::translate("MeetingUI", "Share system audio (preview)"), dialog);
+        QCoreApplication::translate("MeetingUI", "Share system audio (preview)"),
+#else
+        QCoreApplication::translate("MeetingUI", "Share system audio"),
+#endif
+        dialog);
     shareAudio->setObjectName(QStringLiteral("screenShareSystemAudio"));
     shareAudio->setChecked(false);
     layout->addWidget(shareAudio);
-    audioOutput = createElidedAccessibleComboBox(dialog);
-    audioOutput->setObjectName(QStringLiteral("screenShareAudioOutput"));
-    audioOutput->setAccessibleName(QCoreApplication::translate("MeetingUI", "System audio output to share"));
-    audioOutput->addItem(QCoreApplication::translate("MeetingUI", "System default output (follow changes)"), QString());
-    for (const auto &output : _coordinator->screenShareAudioOutputs()) {
-        if (output.id.empty()) continue;
-        audioOutput->addItem(QString::fromStdString(output.name), QString::fromStdString(output.id));
+    QString audioHintText;
+    if (audioCaps.supports_output_selection) {
+        audioOutput = createElidedAccessibleComboBox(dialog);
+        audioOutput->setObjectName(QStringLiteral("screenShareAudioOutput"));
+        audioOutput->setAccessibleName(QCoreApplication::translate("MeetingUI", "System audio output to share"));
+        audioOutput->addItem(QCoreApplication::translate("MeetingUI", "System default output (follow changes)"), QString());
+        for (const auto &output : _coordinator->screenShareAudioOutputs()) {
+            if (output.id.empty()) continue;
+            audioOutput->addItem(QString::fromStdString(output.name), QString::fromStdString(output.id));
+        }
+        const bool audioAvailable = audioCaps.available && audioOutput->count() > 1;
+        shareAudio->setEnabled(audioAvailable);
+        audioOutput->setEnabled(false);
+        connect(shareAudio, &QCheckBox::toggled, audioOutput, &QWidget::setEnabled);
+        layout->addWidget(audioOutput);
+        audioHintText = audioAvailable
+            ? QCoreApplication::translate("MeetingUI",
+                "Shares other applications playing through the selected output. Cohavora and streams with no known application are excluded. Audio is independent of the selected screen or window.")
+            : (audioCaps.available
+                ? QCoreApplication::translate("MeetingUI", "No supported audio outputs are available. Video sharing is available.")
+                : QCoreApplication::translate("MeetingUI", "System audio sharing is unavailable in this build. Video sharing is available."));
+    } else {
+        const bool audioAvailable = audioCaps.available;
+        shareAudio->setEnabled(audioAvailable);
+        audioHintText = audioAvailable
+            ? QCoreApplication::translate("MeetingUI",
+                "Shares audio from other applications across playback devices. Cohavora meeting audio is excluded. Audio is independent of the selected screen or window.")
+            : QCoreApplication::translate("MeetingUI",
+                "System audio sharing requires Windows 10 (Build 20348) or Windows 11 with Windows Audio service available. Video sharing is available.");
     }
-    const bool audioAvailable = _coordinator->systemAudioSharingAvailable() && audioOutput->count() > 1;
-    shareAudio->setEnabled(audioAvailable);
-    audioOutput->setEnabled(false);
-    connect(shareAudio, &QCheckBox::toggled, audioOutput, &QWidget::setEnabled);
-    layout->addWidget(audioOutput);
-    auto *audioHint = new QLabel(QCoreApplication::translate("MeetingUI",
-        "Shares other applications playing through the selected output. Cohavora and streams with no known application are excluded. Audio is independent of the selected screen or window."), dialog);
+    auto *audioHint = new QLabel(audioHintText, dialog);
+    audioHint->setObjectName(QStringLiteral("screenShareAudioHint"));
     audioHint->setWordWrap(true);
-    if (!audioAvailable) audioHint->setText(_coordinator->systemAudioSharingAvailable()
-        ? QCoreApplication::translate("MeetingUI", "No supported audio outputs are available. Video sharing is available.")
-        : QCoreApplication::translate("MeetingUI", "System audio sharing is unavailable in this build. Video sharing is available."));
     layout->addWidget(audioHint);
 #endif
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
@@ -3859,7 +4317,7 @@ void MeetingRoomWindow::handleScreenShareSources(
 	buttons->button(QDialogButtonBox::Ok)->setObjectName(QStringLiteral("screenShareAccept"));
 	buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("screenShareCancel"));
 	AppTheme::setStyleVariant(*dialog, "screen-share-picker");
-	AppTheme::makeDialogAdaptive(*dialog, QSize(520, shareAudio ? 500 : 360));
+	AppTheme::makeDialogAdaptive(*dialog, QSize(520, shareAudio ? (audioOutput ? 500 : 450) : 360));
 	dialog->setMaximumWidth(560);
 	connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
@@ -3869,11 +4327,16 @@ void MeetingRoomWindow::handleScreenShareSources(
 		[coordinator, room, sources, sourceCombo, resolutionCombo, fpsCombo, shareAudio, audioOutput, switchRun] {
 			const int index = sourceCombo->currentIndex();
 			livekit::ScreenShareAudioOptions audio;
-            if (shareAudio && shareAudio->isEnabled() && shareAudio->isChecked() && audioOutput &&
-                audioOutput->currentIndex() >= 0) {
-                audio.enabled = true;
-                audio.output_id = audioOutput->currentData().toString().toStdString();
-                audio.output_name = audioOutput->currentText().toStdString();
+            if (shareAudio && shareAudio->isEnabled() && shareAudio->isChecked()) {
+                if (audioOutput) {
+                    if (audioOutput->currentIndex() >= 0) {
+                        audio.enabled = true;
+                        audio.output_id = audioOutput->currentData().toString().toStdString();
+                        audio.output_name = audioOutput->currentText().toStdString();
+                    }
+                } else {
+                    audio.enabled = true;
+                }
             }
 			if (coordinator && !room.expired() && coordinator->room() == room.lock() &&
 				index >= 0 && index < static_cast<int>(sources.size())) {
@@ -3931,29 +4394,43 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
     AppTheme::setTone(*dialog, AppTheme::Tone::Dark);
     AppTheme::setStyleVariant(*dialog, "screen-share-picker");
     auto *layout = new QVBoxLayout(dialog);
-    auto *label = new QLabel(QCoreApplication::translate("MeetingUI", "System audio output to share"), dialog);
-    layout->addWidget(label);
-    auto *output = createElidedAccessibleComboBox(dialog);
-    output->setObjectName(QStringLiteral("screenShareAudioRestartOutput"));
-    output->setAccessibleName(label->text());
-    label->setBuddy(output);
-    layout->addWidget(output);
-    auto *status = new QLabel(dialog);
-    status->setObjectName(QStringLiteral("screenShareAudioOutputStatus"));
-    status->setWordWrap(true);
-    layout->addWidget(status);
-    auto *hint = new QLabel(QCoreApplication::translate("MeetingUI",
-        "Shares other applications playing through the selected output. Cohavora and streams with no known application are excluded. Audio is independent of the selected screen or window."), dialog);
+    const bool supportsOutputSelection = _coordinator->systemAudioSupportsOutputSelection();
+    QComboBox *output = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *refresh = nullptr;
+    if (supportsOutputSelection) {
+        auto *label = new QLabel(QCoreApplication::translate("MeetingUI", "System audio output to share"), dialog);
+        layout->addWidget(label);
+        output = createElidedAccessibleComboBox(dialog);
+        output->setObjectName(QStringLiteral("screenShareAudioRestartOutput"));
+        output->setAccessibleName(label->text());
+        label->setBuddy(output);
+        layout->addWidget(output);
+        status = new QLabel(dialog);
+        status->setObjectName(QStringLiteral("screenShareAudioOutputStatus"));
+        status->setWordWrap(true);
+        layout->addWidget(status);
+    }
+    auto *hint = new QLabel(
+        supportsOutputSelection
+            ? QCoreApplication::translate("MeetingUI",
+                "Shares other applications playing through the selected output. Cohavora and streams with no known application are excluded. Audio is independent of the selected screen or window.")
+            : QCoreApplication::translate("MeetingUI",
+                "Shares audio from other applications across playback devices. Cohavora meeting audio is excluded. Audio is independent of the selected screen or window."),
+        dialog);
+    hint->setObjectName(QStringLiteral("screenShareAudioHint"));
     hint->setWordWrap(true);
     layout->addWidget(hint);
-    auto *refresh = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh audio outputs"), dialog);
-    refresh->setObjectName(QStringLiteral("screenShareAudioRefresh"));
-    layout->addWidget(refresh);
+    if (supportsOutputSelection) {
+        refresh = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh audio outputs"), dialog);
+        refresh->setObjectName(QStringLiteral("screenShareAudioRefresh"));
+        layout->addWidget(refresh);
+    }
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
     auto *start = buttons->button(QDialogButtonBox::Ok);
     start->setObjectName(QStringLiteral("screenShareAudioStart"));
     start->setText(QCoreApplication::translate("MeetingUI", "Start sharing audio"));
-    start->setEnabled(false);
+    start->setEnabled(!supportsOutputSelection);
     buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("screenShareAudioCancel"));
     layout->addWidget(buttons);
     QPointer<OpenMeeting::MeetingCoordinator> coordinator(_coordinator.get());
@@ -3966,51 +4443,56 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
             value.audio_epoch == audioEpoch &&
             (value.audio_state == AudioState::Disabled || value.audio_state == AudioState::Failed);
     };
-    const auto refreshOutputs = [coordinator, dialog, output, status, start, refresh, request, run, audioEpoch, isCurrent] {
-        if (!isCurrent()) { dialog->reject(); return; }
-        output->clear();
-        output->setEnabled(false);
-        start->setEnabled(false);
-        refresh->setEnabled(false);
-        status->setText(QCoreApplication::translate("MeetingUI", "Loading audio outputs…"));
-        *request = coordinator->requestScreenShareAudioOutputs(run, audioEpoch);
-        if (!*request) dialog->reject();
-    };
-    connect(coordinator.data(), &OpenMeeting::MeetingCoordinator::screenShareAudioOutputsReady, dialog,
-        [dialog, output, status, start, refresh, request, run, audioEpoch,
-         previousOutput = snapshot.audio_output_id, isCurrent](OpenMeeting::ScreenShareAudioOutputsSnapshot value) {
-            if (value.request_id != *request || value.run_id != run || value.audio_epoch != audioEpoch) return;
+    if (supportsOutputSelection) {
+        const auto refreshOutputs = [coordinator, dialog, output, status, start, refresh, request, run, audioEpoch, isCurrent] {
             if (!isCurrent()) { dialog->reject(); return; }
             output->clear();
-            output->addItem(QCoreApplication::translate("MeetingUI", "System default output (follow changes)"), QString());
-            for (const auto &device : value.outputs) {
-                if (!device.id.empty())
-                    output->addItem(QString::fromStdString(device.name), QString::fromStdString(device.id));
-            }
-            const bool available = output->count() > 1;
-            const int previous = output->findData(QString::fromStdString(previousOutput));
-            output->setCurrentIndex(available ? previous : -1);
-            output->setEnabled(available);
-            start->setEnabled(available && previous >= 0);
-            refresh->setEnabled(true);
-            status->setText(!available
-                ? QCoreApplication::translate("MeetingUI", "No supported audio outputs are available. Video sharing is available.")
-                : previous < 0
-                ? QCoreApplication::translate("MeetingUI", "The previous audio output is unavailable. Select another output.")
-                : QString());
-        }, Qt::QueuedConnection);
-    connect(output, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, [output, start](int index) {
-        start->setEnabled(output->isEnabled() && output->count() > 1 && index >= 0);
-    });
-    connect(refresh, &QPushButton::clicked, dialog, refreshOutputs);
+            output->setEnabled(false);
+            start->setEnabled(false);
+            refresh->setEnabled(false);
+            status->setText(QCoreApplication::translate("MeetingUI", "Loading audio outputs…"));
+            *request = coordinator->requestScreenShareAudioOutputs(run, audioEpoch);
+            if (!*request) dialog->reject();
+        };
+        connect(coordinator.data(), &OpenMeeting::MeetingCoordinator::screenShareAudioOutputsReady, dialog,
+            [dialog, output, status, start, refresh, request, run, audioEpoch,
+             previousOutput = snapshot.audio_output_id, isCurrent](OpenMeeting::ScreenShareAudioOutputsSnapshot value) {
+                if (value.request_id != *request || value.run_id != run || value.audio_epoch != audioEpoch) return;
+                if (!isCurrent()) { dialog->reject(); return; }
+                output->clear();
+                output->addItem(QCoreApplication::translate("MeetingUI", "System default output (follow changes)"), QString());
+                for (const auto &device : value.outputs) {
+                    if (!device.id.empty())
+                        output->addItem(QString::fromStdString(device.name), QString::fromStdString(device.id));
+                }
+                const bool available = output->count() > 1;
+                const int previous = output->findData(QString::fromStdString(previousOutput));
+                output->setCurrentIndex(available ? previous : -1);
+                output->setEnabled(available);
+                start->setEnabled(available && previous >= 0);
+                refresh->setEnabled(true);
+                status->setText(!available
+                    ? QCoreApplication::translate("MeetingUI", "No supported audio outputs are available. Video sharing is available.")
+                    : previous < 0
+                    ? QCoreApplication::translate("MeetingUI", "The previous audio output is unavailable. Select another output.")
+                    : QString());
+            }, Qt::QueuedConnection);
+        connect(output, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, [output, start](int index) {
+            start->setEnabled(output->isEnabled() && output->count() > 1 && index >= 0);
+        });
+        connect(refresh, &QPushButton::clicked, dialog, refreshOutputs);
+    }
     connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-    connect(dialog, &QDialog::accepted, this, [coordinator, output, run, audioEpoch, isCurrent] {
-        if (!isCurrent() || !output->isEnabled() || output->currentIndex() < 0) return;
+    connect(dialog, &QDialog::accepted, this, [coordinator, supportsOutputSelection, output, run, audioEpoch, isCurrent] {
+        if (!isCurrent()) return;
         livekit::ScreenShareAudioOptions options;
         options.enabled = true;
-        options.output_id = output->currentData().toString().toStdString();
-        options.output_name = output->currentText().toStdString();
+        if (supportsOutputSelection) {
+            if (!output || !output->isEnabled() || output->currentIndex() < 0) return;
+            options.output_id = output->currentData().toString().toStdString();
+            options.output_name = output->currentText().toStdString();
+        }
         coordinator->startScreenShareAudio(std::move(options), run, audioEpoch);
     });
     connect(coordinator.data(), &OpenMeeting::MeetingCoordinator::screenShareChanged, dialog,
@@ -4019,7 +4501,7 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
         [dialog](OpenMeeting::MeetingState state, const QString&) {
             if (state != OpenMeeting::MeetingState::InMeeting) dialog->reject();
         });
-    AppTheme::makeDialogAdaptive(*dialog, QSize(520, 330));
+    AppTheme::makeDialogAdaptive(*dialog, QSize(520, supportsOutputSelection ? 330 : 220));
     dialog->setMaximumWidth(560);
     if (!prepareSharePopup(*dialog, _screenShareActive && _sharePresentationController &&
         _sharePresentationController->shouldExcludeSelfWindows())) {
@@ -4027,7 +4509,9 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
         return;
     }
     dialog->open();
-    refreshOutputs();
+    if (refresh) {
+        refresh->click();
+    }
 }
 
 bool MeetingRoomWindow::isTrackVisible(const livekit::TrackKey &key) const {
@@ -4400,6 +4884,7 @@ bool MeetingRoomWindow::attachRemoteVideo(const OpenMeeting::ParticipantPresenta
 		_activeRemoteRenderLeases.erase(sid);
         if (isDetachedShareFrame(sid)) _sharedWindow->setStatus(tr("Waiting for shared screen…"), true);
 		if (tile) {
+			if (screen) tile->clearShareAnnotations();
 			removeUserFromCanvases(tile->renderKey().toStdString());
 			tile->setFrame({});
 		}
@@ -4587,6 +5072,56 @@ void MeetingRoomWindow::syncScreenShareControls() {
     }
 }
 
+void MeetingRoomWindow::showScreenShareAudioMenu(const QPoint &globalPos, QWidget *anchor) {
+    if (!_coordinator) return;
+    const auto state = _coordinator->screenShareSnapshot();
+    const std::weak_ptr<livekit::Room> room = _coordinator->room();
+    using AudioState = livekit::ScreenShareAudioState;
+    auto *menu = new QMenu(anchor ? anchor : _screenAudioButton);
+    menu->setObjectName(QStringLiteral("screenShareAudioMenu"));
+    AppTheme::styleMenu(*menu, AppTheme::Tone::Dark);
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    connect(this, &QObject::destroyed, menu, &QObject::deleteLater);
+    if (state.state == livekit::ScreenShareState::Active &&
+        (state.audio_state == AudioState::Disabled || state.audio_state == AudioState::Failed)) {
+        auto *start = menu->addAction(QCoreApplication::translate("MeetingUI",
+            state.audio_state == AudioState::Failed ? "Retry shared audio…" : "Share system audio…"));
+        start->setObjectName(QStringLiteral("screenShareAudioEnable"));
+        start->setEnabled(_coordinator->isMeetingReady() && _coordinator->systemAudioSharingAvailable());
+        connect(start, &QAction::triggered, this, [this, room, run = state.run_id, epoch = state.audio_epoch] {
+            if (_coordinator && !room.expired() && _coordinator->room() == room.lock())
+                openScreenShareAudioPicker(run, epoch);
+        });
+    }
+    if (state.audio_state == AudioState::Active) {
+        auto *mute = menu->addAction(QCoreApplication::translate("MeetingUI",
+            state.audio_muted ? "Unmute shared audio" : "Mute shared audio"));
+        mute->setObjectName(QStringLiteral("screenShareAudioMute"));
+        mute->setEnabled(_coordinator->state() == OpenMeeting::MeetingState::InMeeting);
+        connect(mute, &QAction::triggered, this, [this, room, run = state.run_id,
+                epoch = state.audio_epoch, muted = !state.audio_muted] {
+            if (_coordinator && !room.expired() && _coordinator->room() == room.lock())
+                _coordinator->setScreenShareAudioMuted(muted, run, epoch);
+        });
+    }
+    if (state.audio_state != AudioState::Disabled && state.audio_state != AudioState::Failed) {
+        auto *stop = menu->addAction(QCoreApplication::translate("MeetingUI",
+            state.audio_state == AudioState::StopFailed ? "Retry stopping shared audio" : "Stop sharing audio"));
+        stop->setObjectName(QStringLiteral("screenShareAudioStop"));
+        stop->setEnabled(state.audio_state != AudioState::Stopping);
+        connect(stop, &QAction::triggered, this, [this, room, run = state.run_id, epoch = state.audio_epoch] {
+            if (_coordinator && !room.expired() && _coordinator->room() == room.lock())
+                _coordinator->stopScreenShareAudio(run, epoch);
+        });
+    }
+    if (!prepareSharePopup(*menu, _screenShareActive && _sharePresentationController &&
+        _sharePresentationController->shouldExcludeSelfWindows())) {
+        menu->deleteLater();
+        return;
+    }
+    menu->popup(globalPos);
+}
+
 void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot snapshot) {
 	using State = livekit::ScreenShareState;
 	_bottomBar->setScreenShareState(snapshot.state);
@@ -4604,7 +5139,11 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
         _screenPauseButton->setObjectName(QStringLiteral("screenSharePause"));
         connect(_screenPauseButton, &QPushButton::clicked, this, [this] {
             if (!_coordinator || _coordinator->state() != OpenMeeting::MeetingState::InMeeting) return;
-            _coordinator->setScreenSharePaused(!_coordinator->screenShareSnapshot().paused);
+            const bool nextPaused = !_coordinator->screenShareSnapshot().paused;
+            if (_mediaIntentGeneration != 0 && _mediaIntent.snapshot().share_active) {
+                _mediaIntent.SetUserSharePaused(_mediaIntentGeneration, nextPaused);
+            }
+            _coordinator->setScreenSharePaused(nextPaused);
         });
 		MeetingUI::AppTheme::setStyleVariant(*_screenShareBanner, "meeting-room-window-screensharebanner");
 		_annotationButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Annotate"), _screenShareBanner);
@@ -4619,56 +5158,27 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
         _screenAudioButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Shared audio"), _screenShareBanner);
         _screenAudioButton->setObjectName(QStringLiteral("screenShareAudioControls"));
         connect(_screenAudioButton, &QPushButton::clicked, this, [this] {
-            if (!_coordinator) return;
-            const auto state = _coordinator->screenShareSnapshot();
-            const std::weak_ptr<livekit::Room> room = _coordinator->room();
-            using AudioState = livekit::ScreenShareAudioState;
-            auto *menu = new QMenu(_screenAudioButton);
-            menu->setObjectName(QStringLiteral("screenShareAudioMenu"));
-            AppTheme::styleMenu(*menu, AppTheme::Tone::Dark);
-            connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
-            if (state.state == livekit::ScreenShareState::Active &&
-                (state.audio_state == AudioState::Disabled || state.audio_state == AudioState::Failed)) {
-                auto *start = menu->addAction(QCoreApplication::translate("MeetingUI",
-                    state.audio_state == AudioState::Failed ? "Retry shared audio…" : "Share system audio…"));
-                start->setObjectName(QStringLiteral("screenShareAudioEnable"));
-                start->setEnabled(_coordinator->isMeetingReady() && _coordinator->systemAudioSharingAvailable());
-                connect(start, &QAction::triggered, this, [this, room, run = state.run_id, epoch = state.audio_epoch] {
-                    if (_coordinator && !room.expired() && _coordinator->room() == room.lock())
-                        openScreenShareAudioPicker(run, epoch);
-                });
-            }
-            if (state.audio_state == AudioState::Active) {
-                auto *mute = menu->addAction(QCoreApplication::translate("MeetingUI",
-                    state.audio_muted ? "Unmute shared audio" : "Mute shared audio"));
-                mute->setObjectName(QStringLiteral("screenShareAudioMute"));
-                mute->setEnabled(_coordinator->state() == OpenMeeting::MeetingState::InMeeting);
-                connect(mute, &QAction::triggered, this, [this, room, run = state.run_id,
-                        epoch = state.audio_epoch, muted = !state.audio_muted] {
-                    if (_coordinator && !room.expired() && _coordinator->room() == room.lock())
-                        _coordinator->setScreenShareAudioMuted(muted, run, epoch);
-                });
-            }
-            if (state.audio_state != AudioState::Disabled && state.audio_state != AudioState::Failed) {
-                auto *stop = menu->addAction(QCoreApplication::translate("MeetingUI",
-                    state.audio_state == AudioState::StopFailed ? "Retry stopping shared audio" : "Stop sharing audio"));
-                stop->setObjectName(QStringLiteral("screenShareAudioStop"));
-                stop->setEnabled(state.audio_state != AudioState::Stopping);
-                connect(stop, &QAction::triggered, this, [this, room, run = state.run_id, epoch = state.audio_epoch] {
-                    if (_coordinator && !room.expired() && _coordinator->room() == room.lock())
-                        _coordinator->stopScreenShareAudio(run, epoch);
-                });
-            }
-            if (!prepareSharePopup(*menu, _screenShareActive && _sharePresentationController &&
-                _sharePresentationController->shouldExcludeSelfWindows())) {
-                menu->deleteLater();
-                return;
-            }
-            menu->popup(_screenAudioButton->mapToGlobal(QPoint(0, _screenAudioButton->height())));
+            if (!_screenAudioButton) return;
+            showScreenShareAudioMenu(
+                _screenAudioButton->mapToGlobal(QPoint(0, _screenAudioButton->height())),
+                _screenAudioButton);
         });
 	}
 	const bool active = snapshot.state == State::Active;
     _screenShareActive = active;
+    if (_mediaIntentGeneration != 0) {
+        if (active && !_mediaIntentShareActive) {
+            _mediaIntentShareActive = true;
+            _mediaIntent.OnShareStarted(
+                _mediaIntentGeneration,
+                static_cast<std::int32_t>(snapshot.requested_quality.resolution));
+        } else if (!active &&
+                   (snapshot.state == State::Idle || snapshot.state == State::Failed) &&
+                   _mediaIntentShareActive) {
+            _mediaIntentShareActive = false;
+            _mediaIntent.OnShareStopped(_mediaIntentGeneration);
+        }
+    }
     _screenShareBannerNeeded = active || snapshot.state == State::AwaitingPermission ||
         snapshot.state == State::Starting ||
         snapshot.state == State::Stopping || snapshot.state == State::StopFailed;
@@ -4736,7 +5246,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
     _screenShareAudioStatus.clear();
     switch (snapshot.audio_state) {
     case AudioState::Disabled:
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
         if (active) _screenShareAudioStatus = QCoreApplication::translate("MeetingUI", "System audio off");
 #endif
         break;
@@ -4761,7 +5271,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
     _screenShareAudioControlNeeded = snapshot.audio_state == AudioState::Starting ||
         snapshot.audio_state == AudioState::Active || snapshot.audio_state == AudioState::Stopping ||
         snapshot.audio_state == AudioState::StopFailed;
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     _screenShareAudioControlNeeded = _screenShareAudioControlNeeded || active;
 #endif
     const bool canStartAudio = active && _coordinator && _coordinator->systemAudioSharingAvailable() &&
@@ -4770,7 +5280,9 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
         snapshot.audio_state == AudioState::Active || snapshot.audio_state == AudioState::StopFailed;
     _screenAudioButton->setEnabled(canStartAudio || canStopAudio);
     _screenAudioButton->setToolTip(active && _coordinator && !_coordinator->systemAudioSharingAvailable()
-        ? QCoreApplication::translate("MeetingUI", "System audio sharing is unavailable in this build. Video sharing is available.")
+        ? (_coordinator->systemAudioSupportsOutputSelection()
+            ? QCoreApplication::translate("MeetingUI", "System audio sharing is unavailable in this build. Video sharing is available.")
+            : QCoreApplication::translate("MeetingUI", "System audio sharing requires Windows 10 (Build 20348) or Windows 11 with Windows Audio service available. Video sharing is available."))
         : _screenShareAudioStatus);
     _screenShareBanner->setText(_screenShareText + (_remoteControlStatus.isEmpty() ? QString() : "\n" + _remoteControlStatus));
     _remoteControlStopButton->setVisible(active && !_remoteControlStatus.isEmpty());
@@ -4797,6 +5309,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
     auto nextPreview = active ? snapshot.preview : nullptr;
     if (_localScreenPreview && _localScreenPreview != nextPreview) {
         _localScreenPreview->DiscardLatest("screen", _localScreenPreview->generation());
+        if (_localScreenTile) _localScreenTile->clearShareAnnotations();
     }
     _localScreenPreview = std::move(nextPreview);
 	if (active && !_localScreenTile) {
@@ -4807,8 +5320,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 	} else if (!active && _localScreenTile) {
         if (_detachedShareIntent && _detachedShareIntent->local) {
             _detachedShareIntent.reset();
-            _displayedSharedSurfaceId = 0;
-            _sharedWindow->hide();
+            retireSharedScreenWindow();
         }
 		removeUserFromCanvases(_localScreenTile->renderKey().toStdString());
 		if (_pinnedLocalTarget == livekit::LocalVideoTarget::ScreenShare) {
@@ -4818,6 +5330,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 		_localScreenTile.reset();
 	}
     if (_sharePresentationController) {
+        syncShareToolbarMediaState();
         _sharePresentationController->onScreenShareSnapshot(snapshot);
         _sharePresentationController->setAnnotationAvailable(active && _annotationBinding.has_value());
         _sharePresentationController->setAnnotationActive(_annotationOverlay != nullptr);
@@ -4932,6 +5445,43 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::screenShareAvailabilityChanged,
 		_bottomBar, &RoomBottomBarWidget::setScreenShareAvailable);
 	applyScreenShareSnapshot(_coordinator->screenShareSnapshot());
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::shareAnnotationReceived,
+		this, [this](const QString &sender, const QByteArray &packet) {
+			const auto object = QJsonDocument::fromJson(packet).object();
+			const auto owner = object.value(QStringLiteral("shareOwner")).toString();
+			const auto track = object.value(QStringLiteral("shareTrackSid")).toString();
+			const auto revVal = object.value(QStringLiteral("revision"));
+			const qint64 revision = revVal.isDouble() ? static_cast<qint64>(revVal.toDouble()) : 0;
+			const auto inVideo = object.value(QStringLiteral("inVideo"));
+			if (revision <= 0 || !inVideo.isBool() ||
+				!cohavora::annotation::validEnvelope(sender.toStdString(), owner.toStdString(),
+					track.toStdString(), quint64(revision), inVideo.toBool())) return;
+			const auto share = _coordinator->screenShareSnapshot();
+			const auto localOwner = (_cameraSessionManager ? *_cameraSessionManager :
+				OpenMeeting::SessionManager::instance()).userId();
+			if (_localScreenTile && share.state == livekit::ScreenShareState::Active && !share.paused &&
+				cohavora::annotation::shouldProject(localOwner.toStdString(), share.track_sid,
+					owner.toStdString(), track.toStdString(), 0, quint64(revision), inVideo.toBool())) {
+				if (_localScreenTile->applyShareAnnotation(sender, object)) {
+					if (_videoCanvas) _videoCanvas->updateTilePresentation(_localScreenTile->renderKey().toStdString(), true);
+					if (_sharedWindow && _acceptedVideoPlan.detached_local) _sharedWindow->refreshAnnotations();
+				}
+				return;
+			}
+			const auto binding = _remoteVideoBindings.find(track);
+			if (binding == _remoteVideoBindings.end() || !binding->second.screen ||
+				binding->second.paused || binding->second.muted ||
+				!livekit::IsTrackTicketActive(binding->second.ticket, binding->second.key)) return;
+			if (!cohavora::annotation::shouldProject(binding->second.key.participant.identity,
+				binding->second.key.publication_sid, owner.toStdString(), track.toStdString(),
+				0, quint64(revision), inVideo.toBool())) return;
+			const auto tile = _remoteScreenTiles.find(track);
+			if (tile != _remoteScreenTiles.end() && tile->second->applyShareAnnotation(sender, object)) {
+				if (_videoCanvas && tile->second->isVideoActive())
+					_videoCanvas->updateTilePresentation(tile->second->renderKey().toStdString(), true);
+				if (_sharedWindow && isDetachedShareFrame(track)) _sharedWindow->refreshAnnotations();
+			}
+		});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::screenShareChanged,
 		this, [this](livekit::ScreenShareSnapshot snapshot) {
 			applyScreenShareSnapshot(snapshot);
@@ -5149,11 +5699,17 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::localAudioMuteChanged,
 	        this, [this](bool muted) {
 		_config.audioMuted = muted;
+		if (_localRecorderMicMuted) {
+			_localRecorderMicMuted->store(muted, std::memory_order_release);
+		}
 		_bottomBar->setAudioMuted(muted);
 		_localTile->setAudioMuted(muted);
 		syncShareToolbarMediaState();
 		if (_wasapiCap) {
 			queueMicrophoneMute(muted);
+		}
+		if (!_applyingSystemMediaIntent && !_pushToTalkActive && _mediaIntentGeneration != 0) {
+			_mediaIntent.SetUserMicDesired(_mediaIntentGeneration, !muted);
 		}
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::localVideoEnableChanged,
@@ -5163,6 +5719,12 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		_localTile->setVideoActive(enabled && _usingRealCamera);
 		syncShareToolbarMediaState();
 		updateVideoLayout();
+		if (!_applyingSystemMediaIntent && _mediaIntentGeneration != 0) {
+			const auto camPref = _currentCameraPath.isEmpty()
+				? std::optional<std::string>{}
+				: std::optional<std::string>(_currentCameraPath.toStdString());
+			_mediaIntent.SetUserCamDesired(_mediaIntentGeneration, enabled, camPref);
+		}
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::kickedOff,
 	        this, &MeetingRoomWindow::onKickedOff);
@@ -5186,9 +5748,34 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 			applyScreenShareSnapshot({});
 		}
 		QPointer<MeetingRoomWindow> guard(this);
+		const bool wasReconnectingBeforeUi = _wasReconnecting;
 		updateRecoveryStateUi(state, detail);
 		if (!guard) {
 			return;
+		}
+		if (_mediaIntentGeneration != 0) {
+			if (state == OpenMeeting::MeetingState::Reconnecting) {
+				_mediaIntent.OnReconnectStarted(_mediaIntentGeneration);
+			} else if (state == OpenMeeting::MeetingState::InMeeting &&
+				(wasReconnectingBeforeUi ||
+				 (_mediaIntent.snapshot().active_interrupts & cohavora::media::kInterruptNetworkReconnect) != 0)) {
+				const auto tr = _mediaIntent.OnReconnected(_mediaIntentGeneration);
+				if (tr.accepted && tr.actions != cohavora::media::kMediaActionNone) {
+					ScopedSystemMediaIntentApply scoped(this);
+					if ((tr.actions & cohavora::media::kMediaActionResumeMic) != 0 && _config.audioMuted) {
+						requestLocalMicrophone(false);
+					}
+					if ((tr.actions & cohavora::media::kMediaActionResumeCam) != 0 && !_config.videoEnabled) {
+						requestLocalCamera(true);
+					}
+					if ((tr.actions & cohavora::media::kMediaActionResumeShare) != 0 &&
+						_coordinator &&
+						_coordinator->screenShareSnapshot().state == livekit::ScreenShareState::Active &&
+						_coordinator->screenShareSnapshot().paused) {
+						_coordinator->setScreenSharePaused(false);
+					}
+				}
+			}
 		}
 		if (state == OpenMeeting::MeetingState::InMeeting) {
 			_room = _coordinator->room();
@@ -5205,6 +5792,8 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 				_speakerConfiguredRoom = _room;
 #ifdef Q_OS_LINUX
 				requestSpeakerDevice(preferences.speakerDeviceId, true);
+#elif defined(Q_OS_WIN)
+				observeWindowsSpeakerEndpoint(preferences.speakerDeviceId);
 #else
 				if (!selectSpeakerDevice(preferences.speakerDeviceId)
 					&& !preferences.speakerDeviceId.isEmpty()) {
@@ -5506,7 +6095,7 @@ void MeetingRoomWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	             QString("[UI] Close meeting window for invalidated account session, reason=%1")
 	                 .arg(static_cast<int>(reason)));
 
-	// 不在会议窗口重复弹窗；全局提示和重新登录由 MeetingMainWindow 统一负责。
+	// Do not show duplicate dialogs in the meeting window; MeetingMainWindow handles global prompts and re-authentication.
 	if (guard) {
 		guard->close();
 	}
@@ -5520,23 +6109,49 @@ void MeetingRoomWindow::onRemoteMuteRequested(bool isVideo, bool mute, const QSt
 			updateVideoLayout();
 			LogToConsole(LogCategory::Media, "VIDEO", QCoreApplication::translate("MeetingUI", "Host [%1] turned off your camera").arg(operatorName));
 		} else {
-			if (QMessageBox::question(this, QCoreApplication::translate("MeetingUI", "Request to Enable Camera"),
-				QCoreApplication::translate("MeetingUI", "Host [%1] would like you to turn on your camera. Allow?").arg(operatorName),
-				QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-				requestLocalCamera(true);
-				updateVideoLayout();
+			if (auto *existing = findChild<QMessageBox *>(QStringLiteral("remoteCameraEnablePrompt"))) {
+				existing->raise();
+				existing->activateWindow();
+				return;
 			}
+			auto *box = new QMessageBox(QMessageBox::Question,
+				QCoreApplication::translate("MeetingUI", "Request to Enable Camera"),
+				QCoreApplication::translate("MeetingUI", "Host [%1] would like you to turn on your camera. Allow?").arg(operatorName),
+				QMessageBox::Yes | QMessageBox::No, this);
+			box->setObjectName(QStringLiteral("remoteCameraEnablePrompt"));
+			box->setAttribute(Qt::WA_DeleteOnClose);
+			box->setWindowModality(Qt::WindowModal);
+			connect(box, &QMessageBox::finished, this, [this](int result) {
+				if (result == QMessageBox::Yes) {
+					requestLocalCamera(true);
+					updateVideoLayout();
+				}
+			});
+			box->open();
 		}
 	} else {
 		if (mute) {
 			requestLocalMicrophone(true);
 			LogToConsole(LogCategory::Media, "AUDIO", QCoreApplication::translate("MeetingUI", "Host [%1] muted you").arg(operatorName));
 		} else {
-			if (QMessageBox::question(this, QCoreApplication::translate("MeetingUI", "Request to Unmute"),
-				QCoreApplication::translate("MeetingUI", "Host [%1] would like you to unmute your microphone. Allow?").arg(operatorName),
-				QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-				requestLocalMicrophone(false);
+			if (auto *existing = findChild<QMessageBox *>(QStringLiteral("remoteMicUnmutePrompt"))) {
+				existing->raise();
+				existing->activateWindow();
+				return;
 			}
+			auto *box = new QMessageBox(QMessageBox::Question,
+				QCoreApplication::translate("MeetingUI", "Request to Unmute"),
+				QCoreApplication::translate("MeetingUI", "Host [%1] would like you to unmute your microphone. Allow?").arg(operatorName),
+				QMessageBox::Yes | QMessageBox::No, this);
+			box->setObjectName(QStringLiteral("remoteMicUnmutePrompt"));
+			box->setAttribute(Qt::WA_DeleteOnClose);
+			box->setWindowModality(Qt::WindowModal);
+			connect(box, &QMessageBox::finished, this, [this](int result) {
+				if (result == QMessageBox::Yes) {
+					requestLocalMicrophone(false);
+				}
+			});
+			box->open();
 		}
 	}
 }
@@ -5563,8 +6178,17 @@ void MeetingRoomWindow::onMeetingDetailUpdated(const OpenMeeting::MeetingDetail 
 
 void MeetingRoomWindow::onHostRoleChanged(const QString &newHostId, const QString &operatorName) {
 	LogToConsole(LogCategory::Participant, "HOST", QCoreApplication::translate("MeetingUI", "Host transferred to: %1 (by: %2)").arg(newHostId).arg(operatorName));
-	QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Host Changed"),
-	                         QCoreApplication::translate("MeetingUI", "Participant [%1] is now the host").arg(newHostId));
+	if (auto *existing = findChild<QMessageBox *>(QStringLiteral("hostRoleChangedNotice"))) {
+		existing->close();
+	}
+	auto *box = new QMessageBox(QMessageBox::Information,
+		QCoreApplication::translate("MeetingUI", "Host Changed"),
+		QCoreApplication::translate("MeetingUI", "Participant [%1] is now the host").arg(newHostId),
+		QMessageBox::Ok, this);
+	box->setObjectName(QStringLiteral("hostRoleChangedNotice"));
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setWindowModality(Qt::NonModal);
+	box->show();
 }
 
 void MeetingRoomWindow::beginLeaveTimingObservation() {
@@ -5582,76 +6206,88 @@ void MeetingRoomWindow::beginLeaveTimingObservation() {
 
 void MeetingRoomWindow::handleEndMeetingClicked() {
 	if (_preparingMedia) { close(); return; }
+	if (auto *existing = findChild<QMessageBox *>(QStringLiteral("meetingLeaveConfirmation"))) {
+		existing->raise();
+		existing->activateWindow();
+		return;
+	}
+	auto leaveOnly = [this]() {
+		beginLeaveTimingObservation();
+		QPointer<MeetingRoomWindow> guard(this);
+		stopLiveKitSession(false);
+		if (!guard) return;
+		if (_coordinator) {
+			_coordinator->leaveMeetingAsync(false);
+		}
+		if (guard) guard->close();
+	};
 	if (_coordinator && _coordinator->isHost()) {
-		QMessageBox box(this);
-		box.setObjectName(QStringLiteral("meetingLeaveConfirmation"));
-		box.setWindowTitle(QCoreApplication::translate("MeetingUI", "End Meeting"));
-		box.setText(QCoreApplication::translate("MeetingUI", "You are the host. How would you like to leave?"));
-		auto *leaveBtn = box.addButton(QCoreApplication::translate("MeetingUI", "Leave Only"), QMessageBox::ActionRole);
-		auto *endBtn = box.addButton(QCoreApplication::translate("MeetingUI", "End for Everyone"), QMessageBox::DestructiveRole);
-		auto *cancelBtn = box.addButton(QCoreApplication::translate("MeetingUI", "Cancel"), QMessageBox::RejectRole);
+		auto *box = new QMessageBox(this);
+		box->setObjectName(QStringLiteral("meetingLeaveConfirmation"));
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->setWindowModality(Qt::WindowModal);
+		box->setWindowTitle(QCoreApplication::translate("MeetingUI", "End Meeting"));
+		box->setText(QCoreApplication::translate("MeetingUI", "You are the host. How would you like to leave?"));
+		auto *leaveBtn = box->addButton(QCoreApplication::translate("MeetingUI", "Leave Only"), QMessageBox::ActionRole);
+		auto *endBtn = box->addButton(QCoreApplication::translate("MeetingUI", "End for Everyone"), QMessageBox::DestructiveRole);
+		auto *cancelBtn = box->addButton(QCoreApplication::translate("MeetingUI", "Cancel"), QMessageBox::RejectRole);
 		leaveBtn->setObjectName(QStringLiteral("meetingLeaveConfirm"));
 		endBtn->setObjectName(QStringLiteral("meetingEndForEveryone"));
 		cancelBtn->setObjectName(QStringLiteral("meetingLeaveCancel"));
-		box.exec();
-		if (box.clickedButton() == leaveBtn) {
-			beginLeaveTimingObservation();
-			QPointer<MeetingRoomWindow> guard(this);
-			stopLiveKitSession(false);
-			if (!guard) return;
-			_coordinator->leaveMeetingAsync(false);
-			if (guard) guard->close();
-		} else if (box.clickedButton() == endBtn) {
-			beginLeaveTimingObservation();
-			auto coordinator = _coordinator;
-			QPointer<MeetingRoomWindow> guard(this);
-			// Hide before retiring presentation; neither HTTP nor native cleanup
-			// should keep the host on an empty meeting window.
-			hide();
-			stopLiveKitSession(false);
-			if (!guard) return;
-			coordinator->leaveMeetingAsync(true,
-				[owner = QPointer<OpenMeeting::MeetingCoordinator>(coordinator.get())](
-					bool ok, bool, const OpenMeeting::HttpError &) {
-				if (ok) return;
-				// A host transfer can reject the end request before it starts.
-				if (owner && (owner->state() == OpenMeeting::MeetingState::InMeeting ||
-					owner->state() == OpenMeeting::MeetingState::Reconnecting))
-					owner->leaveMeetingAsync(false);
-				auto *notice = new QMessageBox(QMessageBox::Warning,
-					QCoreApplication::translate("MeetingUI", "End Meeting"),
-					QCoreApplication::translate("MeetingUI", "Could not end the meeting. Please try again."),
-					QMessageBox::Ok, nullptr);
-				notice->setObjectName(QStringLiteral("meetingEndError"));
-				notice->setProperty("meetingStandaloneNotice", true);
-				notice->setAttribute(Qt::WA_DeleteOnClose);
-				notice->setAttribute(Qt::WA_QuitOnClose, false);
-				notice->setWindowModality(Qt::NonModal);
-				AppTheme::setTone(*notice, AppTheme::Tone::Light);
-				notice->show();
-				notice->raise();
-				notice->activateWindow();
-			});
-			if (guard) guard->close();
-		}
+		connect(box, &QMessageBox::finished, this, [this, box, leaveBtn, endBtn, leaveOnly](int) {
+			if (box->clickedButton() == leaveBtn) {
+				leaveOnly();
+			} else if (box->clickedButton() == endBtn) {
+				beginLeaveTimingObservation();
+				auto coordinator = _coordinator;
+				QPointer<MeetingRoomWindow> guard(this);
+				// Hide before retiring presentation; neither HTTP nor native cleanup
+				// should keep the host on an empty meeting window.
+				hide();
+				stopLiveKitSession(false);
+				if (!guard || !coordinator) return;
+				coordinator->leaveMeetingAsync(true,
+					[owner = QPointer<OpenMeeting::MeetingCoordinator>(coordinator.get())](
+						bool ok, bool, const OpenMeeting::HttpError &) {
+					if (ok) return;
+					// A host transfer can reject the end request before it starts.
+					if (owner && (owner->state() == OpenMeeting::MeetingState::InMeeting ||
+						owner->state() == OpenMeeting::MeetingState::Reconnecting))
+						owner->leaveMeetingAsync(false);
+					auto *notice = new QMessageBox(QMessageBox::Warning,
+						QCoreApplication::translate("MeetingUI", "End Meeting"),
+						QCoreApplication::translate("MeetingUI", "Could not end the meeting. Please try again."),
+						QMessageBox::Ok, nullptr);
+					notice->setObjectName(QStringLiteral("meetingEndError"));
+					notice->setProperty("meetingStandaloneNotice", true);
+					notice->setAttribute(Qt::WA_DeleteOnClose);
+					notice->setAttribute(Qt::WA_QuitOnClose, false);
+					notice->setWindowModality(Qt::NonModal);
+					AppTheme::setTone(*notice, AppTheme::Tone::Light);
+					notice->show();
+					notice->raise();
+					notice->activateWindow();
+				});
+				if (guard) guard->close();
+			}
+		});
+		box->open();
 	} else {
-		QMessageBox box(QMessageBox::Question,
+		auto *box = new QMessageBox(QMessageBox::Question,
 			QCoreApplication::translate("MeetingUI", "Leave Meeting"),
 			QCoreApplication::translate("MeetingUI", "Are you sure you want to leave this meeting?"),
 			QMessageBox::Yes | QMessageBox::No, this);
-		box.setObjectName(QStringLiteral("meetingLeaveConfirmation"));
-		box.button(QMessageBox::Yes)->setObjectName(QStringLiteral("meetingLeaveConfirm"));
-		box.button(QMessageBox::No)->setObjectName(QStringLiteral("meetingLeaveCancel"));
-		if (box.exec() == QMessageBox::Yes) {
-			beginLeaveTimingObservation();
-			QPointer<MeetingRoomWindow> guard(this);
-			stopLiveKitSession(false);
-			if (!guard) return;
-			if (_coordinator) {
-				_coordinator->leaveMeetingAsync(false);
+		box->setObjectName(QStringLiteral("meetingLeaveConfirmation"));
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->setWindowModality(Qt::WindowModal);
+		box->button(QMessageBox::Yes)->setObjectName(QStringLiteral("meetingLeaveConfirm"));
+		box->button(QMessageBox::No)->setObjectName(QStringLiteral("meetingLeaveCancel"));
+		connect(box, &QMessageBox::finished, this, [leaveOnly](int result) {
+			if (result == QMessageBox::Yes) {
+				leaveOnly();
 			}
-			if (guard) guard->close();
-		}
+		});
+		box->open();
 	}
 }
 
@@ -5739,6 +6375,11 @@ void MeetingRoomWindow::handleInviteClicked() {
 
 void MeetingRoomWindow::openInMeetingContactInviteDialog() {
 	if (!_config.contacts || !_config.callInvite || !_coordinator) return;
+	if (auto *existing = findChild<ContactPickerDialog *>(QStringLiteral("inMeetingInviteDialog"))) {
+		existing->raise();
+		existing->activateWindow();
+		return;
+	}
 	QSet<QString> excluded;
 	const auto selfId = OpenMeeting::SessionManager::instance().userId();
 	if (!selfId.isEmpty()) excluded.insert(selfId);
@@ -5746,7 +6387,7 @@ void MeetingRoomWindow::openInMeetingContactInviteDialog() {
 		if (!p.identity.isEmpty()) excluded.insert(p.identity);
 	}
 
-	ContactPickerDialog picker(
+	auto *picker = new ContactPickerDialog(
 		*_config.contacts,
 		_config.presence,
 		QCoreApplication::translate("MeetingUI", "Invite Contacts to Meeting"),
@@ -5754,25 +6395,30 @@ void MeetingRoomWindow::openInMeetingContactInviteDialog() {
 		{},
 		excluded,
 		this);
-	if (picker.exec() != QDialog::Accepted) return;
+	picker->setObjectName(QStringLiteral("inMeetingInviteDialog"));
+	picker->setAttribute(Qt::WA_DeleteOnClose);
+	picker->setWindowModality(Qt::WindowModal);
+	connect(picker, &QDialog::accepted, this, [this, picker]() {
+		if (!_config.callInvite) return;
+		const auto selected = picker->selectedUserIds();
+		if (selected.isEmpty()) return;
 
-	const auto selected = picker.selectedUserIds();
-	if (selected.isEmpty()) return;
-
-	int sentCount = 0;
-	for (const auto &uid : selected) {
-		if (_config.callInvite->inviteToActiveMeeting(uid)) {
-			++sentCount;
+		int sentCount = 0;
+		for (const auto &uid : selected) {
+			if (_config.callInvite->inviteToActiveMeeting(uid)) {
+				++sentCount;
+			}
 		}
-	}
-	if (sentCount > 0) {
-		LogToConsole(LogCategory::General, "INVITE",
-			QStringLiteral("in_meeting_contact_invites_dispatched=%1").arg(sentCount));
-		showInvitationNotice(
-			true,
-			QCoreApplication::translate("MeetingUI", "Invitations Sent"),
-			QCoreApplication::translate("MeetingUI", "Sent real-time meeting invitations to %1 contact(s).").arg(sentCount));
-	}
+		if (sentCount > 0) {
+			LogToConsole(LogCategory::General, "INVITE",
+				QStringLiteral("in_meeting_contact_invites_dispatched=%1").arg(sentCount));
+			showInvitationNotice(
+				true,
+				QCoreApplication::translate("MeetingUI", "Invitations Sent"),
+				QCoreApplication::translate("MeetingUI", "Sent real-time meeting invitations to %1 contact(s).").arg(sentCount));
+		}
+	});
+	picker->open();
 }
 
 void MeetingRoomWindow::copyMeetingIdInvitation() {
@@ -5848,6 +6494,9 @@ void MeetingRoomWindow::bindLocalMediaSources() {
 	if (_meetingTranslator) {
 		_meetingTranslator->setLocalAudioSource(_localAudioSource);
 	}
+	if (_localRecorder && _localRecorder->is_active()) {
+		bindLocalRecorderMicSubscription();
+	}
 	if (!_localVideoSource) {
 		_localVideoSource = std::make_shared<livekit::VideoSource>(1280, 720);
 	}
@@ -5901,6 +6550,7 @@ void MeetingRoomWindow::attachCoordinatorSession() {
 	// and leave the capture devices feeding only this window's old sources.
 	// Arm cleanup before asynchronous preparation or admission begins.
 	_sessionRunning = true;
+	beginMediaIntentSession();
 	_room = _coordinator->room();
 	if (_coordinator->state() == OpenMeeting::MeetingState::InMeeting) {
 		restoreParticipantPresentations();
@@ -5912,6 +6562,23 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	endPushToTalk();
 	if (_screenLockMonitor) {
 		_screenLockMonitor->stop();
+	}
+	if (_systemPowerMonitor) {
+		_systemPowerMonitor->stop();
+	}
+	if (_cameraDeviceMonitor) {
+		_cameraDeviceMonitor->stop();
+	}
+	if (_hotplugCallbacks) {
+		_hotplugCallbacks->Revoke();
+		_hotplugCallbacks.reset();
+	}
+	_hotplugCameraDiscoveryToken.reset();
+	_preferredRecoveryCameraPath.clear();
+	_mediaIntentShareActive = false;
+	if (_mediaIntentGeneration != 0) {
+		_mediaIntent.EndSession(_mediaIntentGeneration);
+		_mediaIntentGeneration = 0;
 	}
 	flushPersistedMeetingChat();
 	if (_minutesService) {
@@ -5941,12 +6608,7 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 		_sharePresentationController->shutdown(false);
 	}
     _detachedShareIntent.reset();
-    _displayedSharedSurfaceId = 0;
-    _sharedReturnPending = false;
-    if (_sharedWindow) {
-        disconnect(_sharedWindow.get(), nullptr, this, nullptr);
-        _sharedWindow.reset();
-    }
+    retireSharedScreenWindow();
     _floatingStripRenderKeys.clear();
     _floatingSurfaceId = 0;
     if (_floatingListWindow) {
@@ -5958,6 +6620,11 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	_room.reset();
 	CloseLiveTelemetryDialog(_telemetryDialog);
 	const bool wasRunning = _sessionRunning.exchange(false);
+#ifdef Q_OS_WIN
+	if (_speakerEndpointCallbacks) _speakerEndpointCallbacks->Revoke();
+	_speakerEndpointCallbacks.reset();
+	_speakerEndpointObserver.reset();
+#endif
 	if (_whiteboardPanel) _whiteboardPanel->canvas()->setEditingEnabled(false);
 	cancelMediaPreparation();
 	if (_captureUiCallbacks) _captureUiCallbacks->Revoke();
@@ -5974,6 +6641,9 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	if (_remoteRenderTimer) _remoteRenderTimer->stop();
 	if (_localGenTimer) _localGenTimer->stop();
 	if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
+	if (_localRecordingToastTimer) _localRecordingToastTimer->stop();
+	if (_localRecorderUiGate) _localRecorderUiGate->Revoke();
+	stopLocalMeetingRecording(false);
 	if (_roomAgentPublisher) _roomAgentPublisher->disableAgentRole();
 	if (_meetingTranslator) _meetingTranslator->stop();
 	_hasRemoteRoomAgent = false;
@@ -6404,7 +7074,12 @@ void MeetingRoomWindow::enableRoomAgentRoleInteractive(bool forceTakeover) {
 		return;
 	}
 	if (_coordinator->requiresEncryption() && !_e2eeAgentBroadcastAuthorized) {
-		QMessageBox box(
+		if (auto *existing = findChild<QMessageBox *>(QStringLiteral("e2eeAgentBroadcastConfirm"))) {
+			existing->raise();
+			existing->activateWindow();
+			return;
+		}
+		auto *box = new QMessageBox(
 			QMessageBox::Warning,
 			QCoreApplication::translate("MeetingUI", "Confirm Plaintext Caption Broadcast (E2EE)"),
 			QCoreApplication::translate(
@@ -6415,11 +7090,18 @@ void MeetingRoomWindow::enableRoomAgentRoleInteractive(bool forceTakeover) {
 				"Do you confirm broadcasting captions to the room?"),
 			QMessageBox::Yes | QMessageBox::No,
 			this);
-		AppTheme::setTone(box, AppTheme::Tone::Dark);
-		if (box.exec() != QMessageBox::Yes) {
-			return;
-		}
-		_e2eeAgentBroadcastAuthorized = true;
+		box->setObjectName(QStringLiteral("e2eeAgentBroadcastConfirm"));
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->setWindowModality(Qt::WindowModal);
+		AppTheme::setTone(*box, AppTheme::Tone::Dark);
+		connect(box, &QMessageBox::finished, this, [this, forceTakeover](int result) {
+			if (result == QMessageBox::Yes) {
+				_e2eeAgentBroadcastAuthorized = true;
+				enableRoomAgentRoleInteractive(forceTakeover);
+			}
+		});
+		box->open();
+		return;
 	}
 
 	if (!_meetingTranslator || !_meetingTranslator->isRunning()) {
@@ -6460,9 +7142,14 @@ void MeetingRoomWindow::disableRoomAgentRole() {
 }
 
 void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
-	QMenu menu(this);
+	if (auto *existing = findChild<QMenu *>(QStringLiteral("agentControlMenu"))) {
+		existing->close();
+	}
+	auto *menu = new QMenu(this);
+	menu->setObjectName(QStringLiteral("agentControlMenu"));
+	menu->setAttribute(Qt::WA_DeleteOnClose);
 	AppTheme::styleMenu(
-		menu,
+		*menu,
 		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 			? AppTheme::Tone::Dark
 			: AppTheme::Tone::Light);
@@ -6483,11 +7170,11 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 	} else {
 		statusLine = QCoreApplication::translate("MeetingUI", "Room Agent: Offline");
 	}
-	QAction *header = menu.addAction(statusLine);
+	QAction *header = menu->addAction(statusLine);
 	header->setEnabled(false);
-	menu.addSeparator();
+	menu->addSeparator();
 
-	QAction *openTranscriptAct = menu.addAction(
+	QAction *openTranscriptAct = menu->addAction(
 		QCoreApplication::translate("MeetingUI", "Open Transcript && Minutes"));
 	connect(openTranscriptAct, &QAction::triggered, this, [this] {
 		if (_transcriptSidebar) {
@@ -6497,10 +7184,10 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 			_transcriptSidebar->switchToTranscriptTab();
 		}
 	});
-	menu.addSeparator();
+	menu->addSeparator();
 
 	// 1. Toggle local meeting translation on/off anytime
-	QAction *toggleTranslatorAct = menu.addAction(
+	QAction *toggleTranslatorAct = menu->addAction(
 		localRunning
 			? QCoreApplication::translate("MeetingUI", "Stop Live Translation")
 			: QCoreApplication::translate("MeetingUI", "Start Live Translation (Local)"));
@@ -6515,18 +7202,23 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 
 	// 2. Claim / release room Agent role anytime
 	if (localAgentActive) {
-		QAction *releaseAgentAct = menu.addAction(
+		QAction *releaseAgentAct = menu->addAction(
 			QCoreApplication::translate("MeetingUI", "Release Room Agent Role (Keep Local Only)"));
 		connect(releaseAgentAct, &QAction::triggered, this, [this] {
 			disableRoomAgentRole();
 		});
 	} else if (_hasRemoteRoomAgent) {
 		if (isCurrentUserMeetingHost()) {
-			QAction *takeoverAct = menu.addAction(
+			QAction *takeoverAct = menu->addAction(
 				QCoreApplication::translate("MeetingUI", "Take Over as Room Agent (Host)"));
 			takeoverAct->setEnabled(inMeeting);
 			connect(takeoverAct, &QAction::triggered, this, [this] {
-				QMessageBox box(
+				if (auto *existing = findChild<QMessageBox *>(QStringLiteral("takeOverAgentConfirm"))) {
+					existing->raise();
+					existing->activateWindow();
+					return;
+				}
+				auto *box = new QMessageBox(
 					QMessageBox::Question,
 					QCoreApplication::translate("MeetingUI", "Take Over Room Agent"),
 					QCoreApplication::translate(
@@ -6537,18 +7229,24 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 							: _remoteRoomAgentName),
 					QMessageBox::Yes | QMessageBox::No,
 					this);
-				AppTheme::setTone(box, AppTheme::Tone::Dark);
-				if (box.exec() == QMessageBox::Yes) {
-					enableRoomAgentRoleInteractive(true);
-				}
+				box->setObjectName(QStringLiteral("takeOverAgentConfirm"));
+				box->setAttribute(Qt::WA_DeleteOnClose);
+				box->setWindowModality(Qt::WindowModal);
+				AppTheme::setTone(*box, AppTheme::Tone::Dark);
+				connect(box, &QMessageBox::finished, this, [this](int result) {
+					if (result == QMessageBox::Yes) {
+						enableRoomAgentRoleInteractive(true);
+					}
+				});
+				box->open();
 			});
 		} else {
-			QAction *occupiedAct = menu.addAction(
+			QAction *occupiedAct = menu->addAction(
 				QCoreApplication::translate("MeetingUI", "Room Agent Occupied (Host Can Take Over)"));
 			occupiedAct->setEnabled(false);
 		}
 	} else {
-		QAction *claimAgentAct = menu.addAction(
+		QAction *claimAgentAct = menu->addAction(
 			QCoreApplication::translate("MeetingUI", "Act as Room Agent (Broadcast Captions)"));
 		claimAgentAct->setEnabled(inMeeting);
 		connect(claimAgentAct, &QAction::triggered, this, [this] {
@@ -6556,13 +7254,13 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 		});
 	}
 
-	menu.addSeparator();
+	menu->addSeparator();
 
 	// 3. Target language quick submenu
 	auto &session = _cameraSessionManager ? *_cameraSessionManager : OpenMeeting::SessionManager::instance();
 	const auto prefs = session.mediaPreferences();
 
-	QMenu *langMenu = menu.addMenu(QCoreApplication::translate("MeetingUI", "Translation Target"));
+	QMenu *langMenu = menu->addMenu(QCoreApplication::translate("MeetingUI", "Translation Target"));
 	AppTheme::styleMenu(
 		*langMenu,
 		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
@@ -6594,13 +7292,16 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 			matchedPreset = true;
 		}
 		a->setChecked(checked);
-		connect(a, &QAction::triggered, this, [this, &session, choice] {
-			auto updated = session.mediaPreferences();
+		connect(a, &QAction::triggered, this, [this, choice] {
+			auto &targetSession = _cameraSessionManager
+				? *_cameraSessionManager
+				: OpenMeeting::SessionManager::instance();
+			auto updated = targetSession.mediaPreferences();
 			updated.enableTranslationOutput = choice.enableTranslate;
 			if (choice.enableTranslate && !choice.code.isEmpty()) {
 				updated.translationTargetLanguage = choice.code;
 			}
-			session.setMediaPreferences(updated);
+			targetSession.setMediaPreferences(updated);
 		});
 	}
 	if (prefs.enableTranslationOutput && !prefs.translationTargetLanguage.trimmed().isEmpty() && !matchedPreset) {
@@ -6612,22 +7313,440 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 	}
 
 	// 4. Quick toggle for showing live captions
-	QAction *captionToggleAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Show live captions"));
+	QAction *captionToggleAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Show live captions"));
 	captionToggleAct->setCheckable(true);
 	captionToggleAct->setChecked(prefs.showLiveCaptions);
-	connect(captionToggleAct, &QAction::toggled, this, [&session](bool checked) {
-		auto updated = session.mediaPreferences();
+	connect(captionToggleAct, &QAction::toggled, this, [this](bool checked) {
+		auto &targetSession = _cameraSessionManager
+			? *_cameraSessionManager
+			: OpenMeeting::SessionManager::instance();
+		auto updated = targetSession.mediaPreferences();
 		updated.showLiveCaptions = checked;
-		session.setMediaPreferences(updated);
+		targetSession.setMediaPreferences(updated);
 	});
 
-	menu.addSeparator();
-	QAction *settingsAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Translation & Copilot Settings..."));
+	menu->addSeparator();
+	QAction *settingsAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Translation & Copilot Settings..."));
 	connect(settingsAct, &QAction::triggered, this, [this] {
 		openCopilotSettingsDialog();
 	});
 
-	menu.exec(globalPos);
+	menu->popup(globalPos);
+}
+
+namespace {
+
+QString formatRecordingTimerText(std::uint64_t durationMs) {
+	const auto totalSec = static_cast<int>(durationMs / 1000u);
+	const int hours = totalSec / 3600;
+	const int mins = (totalSec % 3600) / 60;
+	const int secs = totalSec % 60;
+	if (hours > 0) {
+		return QStringLiteral("%1:%2:%3")
+			.arg(hours, 2, 10, QLatin1Char('0'))
+			.arg(mins, 2, 10, QLatin1Char('0'))
+			.arg(secs, 2, 10, QLatin1Char('0'));
+	}
+	return QStringLiteral("%1:%2")
+		.arg(mins, 2, 10, QLatin1Char('0'))
+		.arg(secs, 2, 10, QLatin1Char('0'));
+}
+
+std::string buildLocalTimestampToken() {
+	const std::time_t now = std::time(nullptr);
+	std::tm localTm{};
+#if defined(_WIN32)
+	const bool ok = (localtime_s(&localTm, &now) == 0);
+#else
+	const bool ok = (localtime_r(&now, &localTm) != nullptr);
+#endif
+	if (!ok) {
+		return "recording";
+	}
+	char buf[32] = {};
+	const std::size_t n = std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", &localTm);
+	return n > 0 ? std::string(buf, n) : std::string("recording");
+}
+
+} // namespace
+
+std::filesystem::path MeetingRoomWindow::buildDefaultLocalRecordingPath() const {
+	QString baseDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+	if (baseDir.trimmed().isEmpty()) {
+		baseDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+	}
+	const QDir recordingsDir(QDir(baseDir).filePath(QStringLiteral("Cohavora/Recordings")));
+	const std::string meetingId = effectiveMeetingId().toUtf8().toStdString();
+	const std::string stamp = buildLocalTimestampToken();
+	const std::string defaultName =
+		cohavora::media::LocalMeetingRecorder::BuildDefaultFileName(meetingId, stamp);
+
+	std::filesystem::path dirPath = cohavora::platform::PathFromQString(recordingsDir.absolutePath());
+	std::filesystem::path candidate = dirPath / defaultName;
+	std::error_code ec;
+	if (!std::filesystem::exists(candidate, ec)) {
+		return candidate;
+	}
+	const std::string safeId = cohavora::media::LocalMeetingRecorder::SanitizeMeetingId(meetingId);
+	for (int seq = 1; seq < 1000; ++seq) {
+		candidate = dirPath / ("meeting_" + safeId + "_" + stamp + "_" + std::to_string(seq) + ".wav");
+		ec.clear();
+		if (!std::filesystem::exists(candidate, ec)) {
+			return candidate;
+		}
+	}
+	return candidate;
+}
+
+void MeetingRoomWindow::bindLocalRecorderMicSubscription() {
+	if (_localRecorderMicSub) {
+		_localRecorderMicSub->disconnect();
+		_localRecorderMicSub.reset();
+	}
+	if (!_localAudioSource || !_localRecorder || !_localRecorder->is_active()) {
+		return;
+	}
+	auto weakRecorder = std::weak_ptr<cohavora::media::LocalMeetingRecorder>(_localRecorder);
+	auto micMuted = _localRecorderMicMuted;
+	_localRecorderMicSub = _localAudioSource->subscribe(
+		[weakRecorder, micMuted](const livekit::AudioFrame &frame) {
+			if (micMuted && micMuted->load(std::memory_order_acquire)) {
+				return;
+			}
+			const auto recorder = weakRecorder.lock();
+			if (!recorder) {
+				return;
+			}
+			const int sr = frame.sampleRate();
+			const int ch = frame.numChannels();
+			const int spc = frame.samplesPerChannel();
+			if (sr <= 0 || ch <= 0 || spc <= 0) {
+				return;
+			}
+			const std::size_t needed = static_cast<std::size_t>(spc) * static_cast<std::size_t>(ch);
+			if (frame.data().size() < needed) {
+				return;
+			}
+			recorder->FeedLocalPcm(frame.data().data(), static_cast<std::size_t>(spc), sr, ch);
+		});
+}
+
+void MeetingRoomWindow::bindLocalRecorderAudioSources() {
+	unbindLocalRecorderAudioSources();
+	if (!_localRecorder || !_localRecorder->is_active()) {
+		return;
+	}
+	bindLocalRecorderMicSubscription();
+	if (_coordinator) {
+		auto weakRecorder = std::weak_ptr<cohavora::media::LocalMeetingRecorder>(_localRecorder);
+		_localRecorderRemoteObserverId = _coordinator->addRemoteAudioFrameObserver(
+			[weakRecorder](
+				const QString &speakerIdentity,
+				const QString &,
+				const QString &trackSid,
+				const livekit::AudioFrame &frame) {
+				const auto recorder = weakRecorder.lock();
+				if (!recorder) {
+					return;
+				}
+				const int sr = frame.sampleRate();
+				const int ch = frame.numChannels();
+				const int spc = frame.samplesPerChannel();
+				if (sr <= 0 || ch <= 0 || spc <= 0) {
+					return;
+				}
+				const std::size_t needed = static_cast<std::size_t>(spc) * static_cast<std::size_t>(ch);
+				if (frame.data().size() < needed) {
+					return;
+				}
+				const std::string key = !trackSid.isEmpty()
+					? trackSid.toStdString()
+					: speakerIdentity.toStdString();
+				recorder->FeedRemotePcm(key, frame.data().data(), static_cast<std::size_t>(spc), sr, ch);
+			},
+			/*includeScreenShareAudio=*/true);
+	}
+}
+
+void MeetingRoomWindow::unbindLocalRecorderAudioSources() {
+	if (_localRecorderMicSub) {
+		_localRecorderMicSub->disconnect();
+		_localRecorderMicSub.reset();
+	}
+	if (_localRecorderRemoteObserverId != 0) {
+		const auto id = _localRecorderRemoteObserverId;
+		_localRecorderRemoteObserverId = 0;
+		if (_coordinator) {
+			_coordinator->removeRemoteAudioFrameObserver(id);
+		}
+	}
+}
+
+void MeetingRoomWindow::showLocalRecordingBanner(
+		const QString &text,
+		const char *styleVariant,
+		int autoHideMs) {
+	if (!_localRecordingBanner || _closeRequested) {
+		return;
+	}
+	if (_localRecordingToastTimer) {
+		_localRecordingToastTimer->stop();
+	}
+	_localRecordingToastActive = (autoHideMs > 0);
+	const bool relayout = _localRecordingBanner->isHidden();
+	if (styleVariant) {
+		const QString nextVariant = QString::fromLatin1(styleVariant);
+		if (_localRecordingBannerVariant != nextVariant) {
+			_localRecordingBannerVariant = nextVariant;
+			MeetingUI::AppTheme::setStyleVariant(*_localRecordingBanner, styleVariant);
+		}
+	}
+	if (_localRecordingBanner->text() != text) {
+		_localRecordingBanner->setText(text);
+	}
+	_localRecordingBanner->show();
+	_localRecordingBanner->raise();
+	if (relayout) {
+		QResizeEvent layout(size(), size());
+		resizeEvent(&layout);
+	}
+	if (autoHideMs > 0 && _localRecordingToastTimer) {
+		_localRecordingToastTimer->start(autoHideMs);
+	}
+}
+
+void MeetingRoomWindow::hideLocalRecordingBanner() {
+	_localRecordingToastActive = false;
+	if (_localRecordingToastTimer) {
+		_localRecordingToastTimer->stop();
+	}
+	if (!_localRecordingBanner || _localRecordingBanner->isHidden()) {
+		return;
+	}
+	_localRecordingBanner->hide();
+	QResizeEvent layout(size(), size());
+	resizeEvent(&layout);
+}
+
+void MeetingRoomWindow::syncLocalRecordingUi() {
+	using RecState = cohavora::media::LocalRecordingState;
+	if (!_localRecorder) {
+		if (_bottomBar) {
+			_bottomBar->setLocalRecordingState(RecState::Idle, 0);
+		}
+		if (!_localRecordingToastActive) {
+			hideLocalRecordingBanner();
+		}
+		return;
+	}
+	const auto snap = _localRecorder->Snapshot();
+	const int elapsedSec = static_cast<int>(snap.duration_ms / 1000u);
+	if (_bottomBar) {
+		_bottomBar->setLocalRecordingState(snap.state, elapsedSec);
+	}
+	if (_localRecordingToastActive) {
+		return;
+	}
+	if (snap.state == RecState::Recording) {
+		showLocalRecordingBanner(
+			QCoreApplication::translate("MeetingUI", "REC %1 - Local meeting audio recording")
+				.arg(formatRecordingTimerText(snap.duration_ms)),
+			"meeting-room-window-recoverybanner-4");
+	} else if (snap.state == RecState::Paused) {
+		showLocalRecordingBanner(
+			QCoreApplication::translate("MeetingUI", "PAUSED %1 - Local meeting audio recording paused")
+				.arg(formatRecordingTimerText(snap.duration_ms)),
+			"meeting-room-window-recoverybanner-2");
+	} else {
+		hideLocalRecordingBanner();
+	}
+}
+
+void MeetingRoomWindow::handleLocalRecordingStateChanged(
+		const cohavora::media::LocalRecordingSnapshot &snapshot) {
+	if (_closeRequested) {
+		return;
+	}
+	if (snapshot.state == cohavora::media::LocalRecordingState::Error) {
+		unbindLocalRecorderAudioSources();
+		if (_bottomBar) {
+			_bottomBar->setLocalRecordingState(cohavora::media::LocalRecordingState::Error, 0);
+		}
+		const QString errText = snapshot.last_error.empty()
+			? QCoreApplication::translate("MeetingUI", "Write failed")
+			: QString::fromStdString(snapshot.last_error);
+		LogToConsole(LogCategory::Error, "LOCAL_RECORDING",
+			QCoreApplication::translate("MeetingUI", "Local recording error: %1").arg(errText));
+		showLocalRecordingBanner(
+			QCoreApplication::translate("MeetingUI", "Local recording failed: %1").arg(errText),
+			"meeting-room-window-recoverybanner-4",
+			6000);
+	}
+}
+
+void MeetingRoomWindow::startLocalMeetingRecording() {
+	if (!_coordinator || _coordinator->state() != OpenMeeting::MeetingState::InMeeting || _closeRequested) {
+		showLocalRecordingBanner(
+			QCoreApplication::translate("MeetingUI", "Join the meeting before starting local recording."),
+			"meeting-room-window-recoverybanner-2",
+			3500);
+		return;
+	}
+	if (_localRecorder && _localRecorder->is_active()) {
+		return;
+	}
+	if (!_localRecorder) {
+		_localRecorder = std::make_shared<cohavora::media::LocalMeetingRecorder>();
+	}
+	if (!_localRecorderUiGate || !_localRecorderUiGate->active()) {
+		_localRecorderUiGate = OpenMeeting::QtCallbackGate<MeetingRoomWindow>::Create(this);
+	}
+	_localRecorder->SetStateCallback({});
+
+	if (_localRecorderMicMuted) {
+		_localRecorderMicMuted->store(_config.audioMuted, std::memory_order_release);
+	}
+
+	const std::filesystem::path outputPath = buildDefaultLocalRecordingPath();
+	cohavora::media::LocalMeetingRecorder::Options opts;
+	opts.enable_background_thread = true;
+	opts.frame_ms = cohavora::media::LocalMeetingRecorder::kDefaultFrameMs;
+
+	if (!_localRecorder->Start(outputPath, opts)) {
+		const auto snap = _localRecorder->Snapshot();
+		const QString errText = snap.last_error.empty()
+			? QCoreApplication::translate("MeetingUI", "Unable to start recording")
+			: QString::fromStdString(snap.last_error);
+		LogToConsole(LogCategory::Error, "LOCAL_RECORDING",
+			QCoreApplication::translate("MeetingUI", "Failed to start local recording: %1").arg(errText));
+		if (_bottomBar) {
+			_bottomBar->setLocalRecordingState(cohavora::media::LocalRecordingState::Error, 0);
+		}
+		showLocalRecordingBanner(
+			QCoreApplication::translate("MeetingUI", "Local recording failed: %1").arg(errText),
+			"meeting-room-window-recoverybanner-4",
+			6000);
+		return;
+	}
+
+	auto gate = _localRecorderUiGate;
+	_localRecorder->SetStateCallback([gate](const cohavora::media::LocalRecordingSnapshot &snap) {
+		if (!gate || !gate->active()) {
+			return;
+		}
+		if (snap.state == cohavora::media::LocalRecordingState::Error) {
+			gate->Post([snap](MeetingRoomWindow *self) {
+				self->handleLocalRecordingStateChanged(snap);
+			});
+		}
+	});
+
+	_localRecordingToastActive = false;
+	bindLocalRecorderAudioSources();
+	syncLocalRecordingUi();
+	LogToConsole(LogCategory::Media, "LOCAL_RECORDING",
+		QCoreApplication::translate("MeetingUI", "Local recording started: %1")
+			.arg(cohavora::platform::QStringFromPath(outputPath.filename())));
+}
+
+void MeetingRoomWindow::pauseLocalMeetingRecording() {
+	if (!_localRecorder || !_localRecorder->Pause()) {
+		return;
+	}
+	_localRecordingToastActive = false;
+	syncLocalRecordingUi();
+	LogToConsole(LogCategory::Media, "LOCAL_RECORDING",
+		QCoreApplication::translate("MeetingUI", "Local recording paused"));
+}
+
+void MeetingRoomWindow::resumeLocalMeetingRecording() {
+	if (!_localRecorder || !_localRecorder->Resume()) {
+		return;
+	}
+	_localRecordingToastActive = false;
+	syncLocalRecordingUi();
+	LogToConsole(LogCategory::Media, "LOCAL_RECORDING",
+		QCoreApplication::translate("MeetingUI", "Local recording resumed"));
+}
+
+void MeetingRoomWindow::handleLocalRecordingStopped(
+		const cohavora::media::LocalRecordingSnapshot &snap,
+		bool showSavedToast) {
+	const QString savedPath = cohavora::platform::QStringFromPath(snap.file_path);
+	const bool newRecordingActive = (_localRecorder && _localRecorder->is_active());
+	if (snap.state == cohavora::media::LocalRecordingState::Error) {
+		const QString errText = snap.last_error.empty()
+			? QCoreApplication::translate("MeetingUI", "Write failed")
+			: QString::fromStdString(snap.last_error);
+		LogToConsole(LogCategory::Error, "LOCAL_RECORDING",
+			QCoreApplication::translate("MeetingUI", "Local recording stopped with error: %1").arg(errText));
+		if (!newRecordingActive && showSavedToast && !_closeRequested) {
+			showLocalRecordingBanner(
+				QCoreApplication::translate("MeetingUI", "Local recording failed: %1").arg(errText),
+				"meeting-room-window-recoverybanner-4",
+				6000);
+		} else if (!newRecordingActive) {
+			hideLocalRecordingBanner();
+		}
+		return;
+	}
+
+	LogToConsole(LogCategory::Media, "LOCAL_RECORDING",
+		QCoreApplication::translate("MeetingUI", "Local recording saved (%1 bytes): %2")
+			.arg(snap.data_bytes_written)
+			.arg(savedPath));
+	if (!newRecordingActive && showSavedToast && !_closeRequested) {
+		showLocalRecordingBanner(
+			QCoreApplication::translate("MeetingUI", "Local recording saved: %1").arg(savedPath),
+			"meeting-room-window-recoverybanner-3",
+			5000);
+	} else if (!newRecordingActive) {
+		hideLocalRecordingBanner();
+	}
+}
+
+void MeetingRoomWindow::stopLocalMeetingRecording(bool showSavedToast) {
+	unbindLocalRecorderAudioSources();
+	auto recorder = std::move(_localRecorder);
+	if (!recorder) {
+		if (_bottomBar) {
+			_bottomBar->setLocalRecordingState(cohavora::media::LocalRecordingState::Idle, 0);
+		}
+		if (!showSavedToast) {
+			hideLocalRecordingBanner();
+		}
+		return;
+	}
+	const bool wasActive = recorder->is_active();
+	recorder->SetStateCallback({});
+	if (_bottomBar) {
+		_bottomBar->setLocalRecordingState(cohavora::media::LocalRecordingState::Idle, 0);
+	}
+	if (!wasActive) {
+		if (!showSavedToast) {
+			hideLocalRecordingBanner();
+		}
+		return;
+	}
+	if (!showSavedToast || _closeRequested) {
+		hideLocalRecordingBanner();
+	}
+	auto gate = _localRecorderUiGate;
+	const bool notifyUi = showSavedToast && !_closeRequested && gate && gate->active();
+	if (!OpenMeeting::SessionShutdownService::Instance().SubmitCleanup(
+			[recorder, gate, notifyUi]() mutable {
+				const auto snap = recorder->Stop();
+				recorder.reset();
+				if (notifyUi && gate && gate->active()) {
+					gate->Post([snap](MeetingRoomWindow *self) {
+						self->handleLocalRecordingStopped(snap, true);
+					});
+				}
+			})) {
+		const auto snap = recorder->Stop();
+		recorder.reset();
+		handleLocalRecordingStopped(snap, showSavedToast);
+	}
 }
 
 } // namespace MeetingUI

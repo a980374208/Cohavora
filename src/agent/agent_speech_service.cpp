@@ -308,6 +308,7 @@ bool isReservedMultipartHeader(const QString &name) {
 		lower == QStringLiteral("content-length") ||
 		lower == QStringLiteral("authorization") ||
 		lower == QStringLiteral("xi-api-key") ||
+		lower == QStringLiteral("x-goog-api-key") ||
 		lower == QStringLiteral("host") ||
 		lower == QStringLiteral("connection") ||
 		lower == QStringLiteral("transfer-encoding");
@@ -1230,6 +1231,78 @@ QUrl OpenAiCompatibleSpeechTransport::resolveDashScopeMultimodalGenerationEndpoi
 	return url;
 }
 
+QUrl OpenAiCompatibleSpeechTransport::resolveGeminiGenerateContentEndpointUrl(
+		const QUrl &baseUrl,
+		const QString &modelId) {
+	QUrl url = baseUrl;
+	if (url.hasQuery()) {
+		QUrlQuery query(url);
+		if (query.hasQueryItem(QStringLiteral("alt"))) {
+			query.removeAllQueryItems(QStringLiteral("alt"));
+			url.setQuery(query);
+		}
+	}
+	QString path = url.path();
+	if (path.isEmpty()) {
+		path = QStringLiteral("/");
+	}
+	for (const char *suffix : { "/audio/transcriptions", "/transcriptions", "/chat/completions", "/responses", "/messages" }) {
+		const QString s = QLatin1String(suffix);
+		if (path.endsWith(s, Qt::CaseInsensitive)) {
+			path.chop(s.size());
+			if (path.isEmpty()) {
+				path = QStringLiteral("/");
+			}
+			break;
+		}
+	}
+	for (const char *action : { ":streamGenerateContent", ":generateContent" }) {
+		const QString a = QLatin1String(action);
+		if (path.endsWith(a, Qt::CaseInsensitive)) {
+			const int modelsIdx = path.lastIndexOf(QStringLiteral("/models/"), Qt::CaseInsensitive);
+			if (modelsIdx >= 0) {
+				path.truncate(modelsIdx + 7); // keep up to ".../models"
+			} else {
+				const int lastSlash = path.lastIndexOf(QLatin1Char('/'));
+				path = (lastSlash > 0) ? path.left(lastSlash) : QStringLiteral("/");
+			}
+			break;
+		}
+	}
+
+	QString cleanModel = modelId.trimmed();
+	if (cleanModel.startsWith(QStringLiteral("models/"), Qt::CaseInsensitive)) {
+		cleanModel = cleanModel.mid(7);
+	}
+	const int qIdx = cleanModel.indexOf(QLatin1Char('?'));
+	if (qIdx >= 0) {
+		cleanModel.truncate(qIdx);
+	}
+	const int hIdx = cleanModel.indexOf(QLatin1Char('#'));
+	if (hIdx >= 0) {
+		cleanModel.truncate(hIdx);
+	}
+	if (cleanModel.isEmpty()) {
+		cleanModel = QStringLiteral("gemini-3.5-transcribe");
+	}
+	const QString encodedModel = QString::fromLatin1(
+		QUrl::toPercentEncoding(cleanModel, QByteArray("-._~")));
+
+	if (path == QStringLiteral("/")) {
+		path = QStringLiteral("/v1beta/models/") + encodedModel + QStringLiteral(":generateContent");
+	} else if (path.endsWith(QStringLiteral("/models/"), Qt::CaseInsensitive)) {
+		path += encodedModel + QStringLiteral(":generateContent");
+	} else if (path.endsWith(QStringLiteral("/models"), Qt::CaseInsensitive)) {
+		path += QLatin1Char('/') + encodedModel + QStringLiteral(":generateContent");
+	} else if (path.endsWith(QLatin1Char('/'))) {
+		path += QStringLiteral("models/") + encodedModel + QStringLiteral(":generateContent");
+	} else {
+		path += QStringLiteral("/models/") + encodedModel + QStringLiteral(":generateContent");
+	}
+	url.setPath(path);
+	return url;
+}
+
 bool OpenAiCompatibleSpeechTransport::usesChatCompletionsProtocol(
 		const QString &modelId,
 		const QUrl &endpointBaseUrl,
@@ -1257,7 +1330,9 @@ bool OpenAiCompatibleSpeechTransport::supportsMultipartTranscriptionSse(
 		isXaiAgentHost(endpointHost) ||
 		isXaiSttModelId(modelId) ||
 		isElevenLabsAgentHost(endpointHost) ||
-		isElevenLabsScribeModelId(modelId)) {
+		isElevenLabsScribeModelId(modelId) ||
+		isGoogleGeminiAgentHost(endpointHost) ||
+		isGeminiTranscribeModelId(modelId)) {
 		return false;
 	}
 	return normalized.contains(QStringLiteral("-transcribe")) &&
@@ -1375,6 +1450,29 @@ QString OpenAiCompatibleSpeechTransport::parseTranscriptionResponseJson(
 				return stripSenseVoiceControlTags(t);
 			}
 		}
+		if (root.contains(QStringLiteral("candidates")) && root.value(QStringLiteral("candidates")).isArray()) {
+			const QJsonArray candidates = root.value(QStringLiteral("candidates")).toArray();
+			if (!candidates.isEmpty()) {
+				const QJsonArray parts = candidates.first().toObject()
+					.value(QStringLiteral("content")).toObject()
+					.value(QStringLiteral("parts")).toArray();
+				QStringList textParts;
+				for (const QJsonValue &partVal : parts) {
+					const QJsonObject partObj = partVal.toObject();
+					if (partObj.value(QStringLiteral("thought")).toBool(false)) {
+						continue;
+					}
+					const QString t = partObj.value(QStringLiteral("text")).toString();
+					if (!t.isEmpty()) {
+						textParts.push_back(t);
+					}
+				}
+				const QString joined = textParts.join(QString()).trimmed();
+				if (!joined.isEmpty()) {
+					return stripSenseVoiceControlTags(joined);
+				}
+			}
+		}
 		if (root.contains(QStringLiteral("output")) && root.value(QStringLiteral("output")).isArray()) {
 			const QString t = extractResponsesOutputArrayText(root.value(QStringLiteral("output")).toArray());
 			if (!t.isEmpty()) {
@@ -1439,9 +1537,11 @@ AgentSpeechRequestHandle *OpenAiCompatibleSpeechTransport::transcribeWav(
 						? QStringLiteral("grok-voice-transcribe-2.0")
 						: (isElevenLabsAgentHost(hostLower)
 							? QStringLiteral("scribe_v3")
-							: (isOpenAiAgentHost(hostLower)
-								? QStringLiteral("gpt-transcribe")
-								: QStringLiteral("whisper-1")))))));
+							: (isGoogleGeminiAgentHost(hostLower)
+								? QStringLiteral("gemini-3.5-transcribe")
+								: (isOpenAiAgentHost(hostLower)
+									? QStringLiteral("gpt-transcribe")
+									: QStringLiteral("whisper-1"))))))));
 	const QString effectiveModel = request.sttModel.trimmed().isEmpty()
 		? hostDefaultModel
 		: request.sttModel.trimmed();
@@ -1452,7 +1552,9 @@ AgentSpeechRequestHandle *OpenAiCompatibleSpeechTransport::transcribeWav(
 		MultipartTranscriptions,
 		ChatCompletionsInputAudio,
 		DashScopeMultimodalGeneration,
+		GeminiGenerateContentAudio,
 	};
+	const bool isCustom = !request.customSttBaseUrl.trimmed().isEmpty();
 	ResolvedSpeechWireProtocol wireProtocol = ResolvedSpeechWireProtocol::MultipartTranscriptions;
 	switch (request.protocolMode) {
 	case AgentSpeechProtocolMode::OpenAiTranscriptions:
@@ -1501,18 +1603,26 @@ AgentSpeechRequestHandle *OpenAiCompatibleSpeechTransport::transcribeWav(
 				+ QStringLiteral(" [") + agentSpeechModelKindToken(modelInfo.kind) + QStringLiteral("]");
 			return new NetworkSpeechRequestHandle(unsupportedMsg, parent);
 		}
-		wireProtocol = (modelInfo.kind == AgentSpeechModelKind::SyncChatInputAudio)
-			? ResolvedSpeechWireProtocol::ChatCompletionsInputAudio
-			: ResolvedSpeechWireProtocol::MultipartTranscriptions;
+		const bool isGoogleGeminiEndpoint =
+			isGoogleGeminiAgentHost(hostLower) ||
+			(!isCustom && request.profile.protocol == AgentProtocolDialect::GoogleGeminiSse);
+		if (isGoogleGeminiEndpoint) {
+			wireProtocol = ResolvedSpeechWireProtocol::GeminiGenerateContentAudio;
+		} else if (modelInfo.kind == AgentSpeechModelKind::SyncChatInputAudio) {
+			wireProtocol = ResolvedSpeechWireProtocol::ChatCompletionsInputAudio;
+		} else {
+			wireProtocol = ResolvedSpeechWireProtocol::MultipartTranscriptions;
+		}
 		break;
 	}
 
-	const bool isCustom = !request.customSttBaseUrl.trimmed().isEmpty();
 	const QUrl endpoint = (wireProtocol == ResolvedSpeechWireProtocol::ChatCompletionsInputAudio)
 		? resolveChatCompletionsEndpointUrl(decision.normalizedUrl)
 		: ((wireProtocol == ResolvedSpeechWireProtocol::DashScopeMultimodalGeneration)
 			? resolveDashScopeMultimodalGenerationEndpointUrl(decision.normalizedUrl)
-			: resolveTranscriptionEndpointUrl(decision.normalizedUrl, isCustom));
+			: ((wireProtocol == ResolvedSpeechWireProtocol::GeminiGenerateContentAudio)
+				? resolveGeminiGenerateContentEndpointUrl(decision.normalizedUrl, effectiveModel)
+				: resolveTranscriptionEndpointUrl(decision.normalizedUrl, isCustom)));
 
 	QNetworkRequest netReq(endpoint);
 	netReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -1538,6 +1648,8 @@ AgentSpeechRequestHandle *OpenAiCompatibleSpeechTransport::transcribeWav(
 			netReq.setUrl(authEndpoint);
 		} else if (elevenLabsMultipart) {
 			netReq.setRawHeader("xi-api-key", cleanApiKey.toUtf8());
+		} else if (wireProtocol == ResolvedSpeechWireProtocol::GeminiGenerateContentAudio) {
+			netReq.setRawHeader("x-goog-api-key", cleanApiKey.toUtf8());
 		} else {
 			netReq.setRawHeader("Authorization", QByteArray("Bearer ") + cleanApiKey.toUtf8());
 		}
@@ -1605,6 +1717,77 @@ AgentSpeechRequestHandle *OpenAiCompatibleSpeechTransport::transcribeWav(
 			<< "model=" << effectiveModel
 			<< "endpoint=" << QString::fromStdString(safeEndpoint);
 		QNetworkReply *reply = nam.post(netReq, nativeJsonBytes);
+		return new NetworkSpeechRequestHandle(
+			reply,
+			request.profile.connectTimeoutMs + 25000,
+			parent,
+			keyMismatch,
+			true);
+	}
+
+	if (wireProtocol == ResolvedSpeechWireProtocol::GeminiGenerateContentAudio) {
+		netReq.setRawHeader("Content-Type", "application/json");
+		netReq.setRawHeader("Accept", "application/json");
+		QJsonObject inlineDataObj;
+		inlineDataObj.insert(QStringLiteral("mimeType"), QStringLiteral("audio/wav"));
+		inlineDataObj.insert(
+			QStringLiteral("data"),
+			QString::fromLatin1(request.wavAudioBytes.toBase64()));
+		QJsonObject audioPart;
+		audioPart.insert(QStringLiteral("inlineData"), inlineDataObj);
+
+		QJsonArray partsArr;
+		partsArr.append(audioPart);
+
+		const QString cleanLang = request.language.trimmed();
+		const QString cleanPrompt = request.prompt.trimmed();
+		QJsonObject payload;
+		if (!modelInfo.dedicatedAsr) {
+			QJsonObject sysPart;
+			sysPart.insert(
+				QStringLiteral("text"),
+				QStringLiteral(
+					"You are a strict speech-to-text transcriber. Transcribe the user's audio verbatim "
+					"and output ONLY the recognized speech text. Do not reply conversationally, do not add "
+					"explanations, prefixes, or commentary. If the audio contains no intelligible speech, "
+					"output an empty string."));
+			QJsonObject sysInst;
+			sysInst.insert(QStringLiteral("parts"), QJsonArray{ sysPart });
+			payload.insert(QStringLiteral("systemInstruction"), sysInst);
+
+			QString instruction = QStringLiteral("Transcribe this audio verbatim.");
+			if (!cleanLang.isEmpty()) {
+				instruction += QStringLiteral(" Primary language: %1.").arg(cleanLang);
+			}
+			if (!cleanPrompt.isEmpty()) {
+				instruction += QStringLiteral(" Context / vocabulary hint: ") + cleanPrompt;
+			}
+			QJsonObject textPart;
+			textPart.insert(QStringLiteral("text"), instruction);
+			partsArr.append(textPart);
+		} else if (!cleanLang.isEmpty() || !cleanPrompt.isEmpty()) {
+			QStringList hints;
+			if (!cleanLang.isEmpty()) {
+				hints.push_back(QStringLiteral("Primary language: %1.").arg(cleanLang));
+			}
+			if (!cleanPrompt.isEmpty()) {
+				hints.push_back(QStringLiteral("Vocabulary hint: %1").arg(cleanPrompt));
+			}
+			QJsonObject textPart;
+			textPart.insert(QStringLiteral("text"), hints.join(QLatin1Char(' ')));
+			partsArr.append(textPart);
+		}
+
+		QJsonObject userContent;
+		userContent.insert(QStringLiteral("role"), QStringLiteral("user"));
+		userContent.insert(QStringLiteral("parts"), partsArr);
+		payload.insert(QStringLiteral("contents"), QJsonArray{ userContent });
+
+		const QByteArray geminiJsonBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+		qInfo() << "[AgentSpeech] Posting Gemini generateContent utterance wavBytes=" << request.wavAudioBytes.size()
+			<< "model=" << effectiveModel
+			<< "endpoint=" << QString::fromStdString(safeEndpoint);
+		QNetworkReply *reply = nam.post(netReq, geminiJsonBytes);
 		return new NetworkSpeechRequestHandle(
 			reply,
 			request.profile.connectTimeoutMs + 25000,

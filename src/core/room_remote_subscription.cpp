@@ -17,6 +17,10 @@
 #include <atomic>
 #include <limits>
 
+#if defined(COHAVORA_ANDROID_NATIVE_H264)
+#include "rtc/android/h264_surface_decoder.h"
+#endif
+
 namespace livekit {
 
 namespace {
@@ -660,9 +664,9 @@ public:
         //    sum += static_cast<double>(pcm_data[i]) * pcm_data[i];
         //}
         //double rms = std::sqrt(sum / num_samples);
-        //// 打印音量诊断（大于 300 说明有明显说话声）
+        //// Print audio level diagnostics (RMS > 300 indicates clear speech)
         //if (rms > 300.0) {
-        //    std::cout << "[AUDIO ACTIVE VOICE] 正在说话! 音量 RMS = " << rms << std::endl;
+        //    std::cout << "[AUDIO ACTIVE VOICE] Speaking! Volume RMS = " << rms << std::endl;
         //}
         ///*********/
 
@@ -734,6 +738,15 @@ public:
         Clock::time_point copied_at{};
         const bool retained = endpoint_ && endpoint_->Offer(rtc_frame, metadata, activity_probe_);
         auto delivery = callback_(source_time, rtc_frame.width(), rtc_frame.height(), retained);
+#if defined(COHAVORA_ANDROID_NATIVE_H264)
+        if (android::GetAndroidImageLease(rtc_frame)) delivery.DeliverNative(rtc_frame);
+#else
+        if (HasNativeVideoFrameExtractor() &&
+            rtc_frame.video_frame_buffer() &&
+            rtc_frame.video_frame_buffer()->type() == webrtc::VideoFrameBuffer::Type::kNative) {
+            delivery.DeliverNative(rtc_frame);
+        }
+#endif
         activity_probe_->admission_rejected_rate.fetch_add(delivery.rejected_rate, std::memory_order_relaxed);
         activity_probe_->admission_rejected_inactive.fetch_add(delivery.rejected_inactive, std::memory_order_relaxed);
         activity_probe_->admission_rejected_busy.fetch_add(delivery.rejected_busy, std::memory_order_relaxed);
@@ -1801,7 +1814,7 @@ void Room::AttachRemoteTrackToParticipant(
 
     TrackKind kind = (track->kind() == webrtc::MediaStreamTrackInterface::kAudioKind) ? TrackKind::Audio : TrackKind::Video;
 
-    // 优先使用传入的有效 track_sid (以 TR_ 开头)，若不是以 TR_ 开头，尝试从 participant 已有的 publications 中查找对应类型的有效 SID
+    // Prefer the passed valid track_sid (starting with TR_); otherwise search participant's existing publications of matching kind for a valid SID
     std::string track_id = track_sid;
     if (track_id.rfind("TR_", 0) != 0) {
         for (const auto& [sid, p] : participant->tracks()) {
@@ -1846,10 +1859,10 @@ void Room::AttachRemoteTrackToParticipant(
             !membership->active.load(std::memory_order_acquire)) {
             return;
         }
-        // 查找已有 publication
+        // Look up existing publication
         pub = participant->get_publication(track_id);
         if (!pub && track_id.rfind("TR_", 0) != 0) {
-            // 尝试按类型查找未绑定 rtc_track 的已有 publication
+            // Try finding an existing publication of matching kind without a bound rtc_track
             for (const auto& [sid, p] : participant->tracks()) {
                 if (p && p->track() && p->track()->kind() == kind && !p->track()->rtc_track()) {
                     pub = p;
@@ -2280,7 +2293,7 @@ void Room::AttachRemoteTrackToParticipant(
                     room->Log("WEBRTC", "AUDIO_FRAME", "First remote audio frame received (sample rate: " + std::to_string(frame.sampleRate()) + "Hz, channels: " + std::to_string(frame.numChannels()) + ", samples per frame: " + std::to_string(frame.totalSamples()) + ")");
                 }
             }
-            // 计算音频能量 RMS 并进行周期性语音诊断
+            // Compute audio RMS energy and emit periodic speech diagnostics
             const auto& samples = frame.data();
             if (!samples.empty()) {
                 double sum = 0.0;
@@ -2439,7 +2452,15 @@ void Room::AttachRemoteTrackToParticipant(
             }
             if (!has_logged->exchange(true)) {
                 if (auto room = weak_room.lock()) {
-                    room->Log("WEBRTC", "VIDEO_FRAME", "WebRTC decoder started producing remote video (" + std::to_string(width) + "x" + std::to_string(height) + ")");
+                    // WebRTC can hold its broadcaster lock while delivering a frame.
+                    // Log takes the Room lock, so run it after leaving that callback.
+                    room->callback_gate_->Post([weak_room, width, height] {
+                        if (auto owner = weak_room.lock()) {
+                            owner->Log("WEBRTC", "VIDEO_FRAME",
+                                "WebRTC decoder started producing remote video (" +
+                                std::to_string(width) + "x" + std::to_string(height) + ")");
+                        }
+                    });
                 }
             }
             auto delivery = r_track ? r_track->prepareI420VideoDelivery(source_time, retained)
@@ -2520,7 +2541,7 @@ void Room::AttachRemoteTrackToParticipant(
         }
     }
 
-    // 触发 RoomListener 回调 (OnTrackPublished 已在 UpdateParticipants 中派发，此处仅派发 OnTrackSubscribed)
+    // Trigger RoomListener callbacks (OnTrackPublished was already dispatched in UpdateParticipants; dispatch only OnTrackSubscribed here)
     std::vector<std::shared_ptr<RoomListener>> listeners;
     bool still_current = false;
     {
@@ -2591,7 +2612,7 @@ void Room::FlushPendingTracks(const std::string& participant_sid, uint64_t gener
         if (pit == remote_participants_.end()) return;
         participant = pit->second;
 
-        // 仅精确匹配该参会人的暂存队列
+        // Match only the pending track queue for this exact participant
         auto qit = pending_track_queue_.find(participant_sid);
         if (qit != pending_track_queue_.end()) {
             pending_to_flush = std::move(qit->second);
@@ -2646,7 +2667,7 @@ void Room::OnRemoteTrackAdded(webrtc::scoped_refptr<webrtc::RtpReceiverInterface
         // binding below so a replacement receiver can take over its gate.
     }
 
-    // 从 receiver 的 stream_ids 解包 (msid: <participantSid>|<trackSid>)
+    // Unpack from receiver stream_ids (msid: <participantSid>|<trackSid>)
     std::string stream_id;
     if (receiver) {
         auto streams = receiver->stream_ids();
@@ -2657,7 +2678,7 @@ void Room::OnRemoteTrackAdded(webrtc::scoped_refptr<webrtc::RtpReceiverInterface
 
     auto [participant_sid, track_sid] = UnpackStreamId(stream_id);
     
-    // 如果解出来的 participant_sid 为空 (说明是本地预分配的无主临时虚拟轨，尚未绑定远端 SSRC/MSID)，直接忽略
+    // Ignore if unpacked participant_sid is empty (pre-allocated unowned local placeholder track before remote SSRC/MSID binding)
     if (participant_sid.empty()) {
         Log("WEBRTC", "ON_TRACK_IGNORE", "Ignoring local virtual track without remote SSRC/MSID: TrackID=" + track_id + ", StreamID=" + stream_id + ", Kind=" + std::string(track->kind()));
         return;
@@ -2732,7 +2753,7 @@ void Room::OnRemoteTrackResolved(
         }
 
         if (!participant) {
-            // 参会人尚未建立（信令在路上）：放入以 participant_sid 为精确 Key 的 PendingTrackQueue 暂存！
+            // Participant not created yet (signaling in flight): stage in PendingTrackQueue keyed strictly by participant_sid
             RemoveExpiredPendingTracks();
             PendingTrack pt;
             pt.generation = generation;
@@ -2749,7 +2770,7 @@ void Room::OnRemoteTrackResolved(
         return;
     }
 
-    // 参会人已就绪，立即绑定挂载
+    // Participant is ready; bind and attach immediately
     AttachRemoteTrackToParticipant(participant, track, receiver, track_sid, generation);
 }
 

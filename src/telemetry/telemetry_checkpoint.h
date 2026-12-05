@@ -2,6 +2,7 @@
 
 #include "telemetry_report.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -103,7 +104,8 @@ struct TelemetryCheckpointVerifiedSegment {
 struct TelemetryCheckpointVerifiedState {
     std::string anonymous_session_id;
     std::string process_run_id;
-    std::string manifest_bytes;
+    std::array<std::uint8_t, 32> manifest_sha256{};
+    std::size_t manifest_size = 0;
     std::vector<TelemetryCheckpointVerifiedSegment> segments;
     TelemetryCheckpointStatus status;
 };

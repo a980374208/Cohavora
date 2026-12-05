@@ -80,23 +80,12 @@ livekit::diagnostic::ErrorLayer DiagnosticLayer(HttpFailureLayer layer) noexcept
     }
 }
 
-bool isRetryablePostPath(const QString &path) noexcept {
-    return path == QStringLiteral("/user/login") ||
-           path == QStringLiteral("/user/logout") ||
-           path == QStringLiteral("/meeting/join_meeting") ||
-           path == QStringLiteral("/meeting/get_meeting_token") ||
-           path == QStringLiteral("/meeting/get_meetings") ||
-           path == QStringLiteral("/meeting/get_meeting") ||
-           path == QStringLiteral("/meeting/cancel_meeting") ||
-           path == QStringLiteral("/meeting/end_meeting") ||
-           path == QStringLiteral("/meeting/leave_meeting") ||
-           path == QStringLiteral("/meeting/set_meeting_host") ||
-           path == QStringLiteral("/user/get_profile") ||
-           path == QStringLiteral("/directory/search") ||
-           path == QStringLiteral("/directory/get_org_tree") ||
-           path == QStringLiteral("/directory/get_dept_members") ||
-           path == QStringLiteral("/contact/sync_snapshot") ||
-           path == QStringLiteral("/contact/list_requests");
+HttpError supersededRequest() {
+    HttpError error;
+    error.code = static_cast<int>(ErrorCode::RequestSuperseded);
+    error.failureLayer = HttpFailureLayer::Policy;
+    error.message = QCoreApplication::translate("MeetingUI", "The request was superseded by a session change.");
+    return error;
 }
 
 bool isTransientTransportError(QNetworkReply::NetworkError error) noexcept {
@@ -119,9 +108,12 @@ struct OpenMeetingHttpClient::PostAttemptContext {
     QString opId;
     QByteArray postData;
     QByteArray authToken;
+    std::optional<bool> creationEncryption;
     bool authenticated = true;
     bool retryable = false;
+    bool allowStaleResponse = false;
     quint64 revision = 0;
+    quint64 stateRevision = 0;
     QString service;
     std::function<void(bool ok, const QJsonValue &data, HttpError error)> finish;
 };
@@ -136,7 +128,7 @@ OpenMeetingHttpClient::OpenMeetingHttpClient(
     , _nam(std::move(networkManager)) {
     Q_ASSERT(_nam);
     _nam->setParent(this);
-    // 针对音视频会议服务直连，避免本地 HTTP 代理软件（如 Clash 127.0.0.1:7890）误拦截非标端口造成 502 错误
+    // Connect directly to audio/video meeting services to avoid 502 errors caused by local HTTP proxy tools (e.g., Clash 127.0.0.1:7890) intercepting non-standard ports
     _nam->setProxy(QNetworkProxy::NoProxy);
 }
 
@@ -152,12 +144,18 @@ void OpenMeetingHttpClient::setBaseUrl(const QString &url) {
         ? QString() : policy.canonicalUrl;
     if (_baseUrl == effectiveUrl) return;
     _baseUrl = effectiveUrl;
+    _lastRejectedStateRevision.reset();
+    _lastRejectedService.clear();
     setCurrentUser(UserInfo{});
 }
 
 void OpenMeetingHttpClient::setToken(const QString &token) {
     ++_authRevision;
     ++_authStateRevision;
+    if (!token.isEmpty()) {
+        _lastRejectedStateRevision.reset();
+        _lastRejectedService.clear();
+    }
     _token = token;
     _currentUser.token = token;
 }
@@ -169,6 +167,10 @@ void OpenMeetingHttpClient::setCurrentUser(const UserInfo &user) {
 
 void OpenMeetingHttpClient::commitCurrentUser(const UserInfo &user) {
     ++_authStateRevision;
+    if (!user.token.isEmpty()) {
+        _lastRejectedStateRevision.reset();
+        _lastRejectedService.clear();
+    }
     _currentUser = user;
     _token = user.token;
 }
@@ -262,14 +264,19 @@ void OpenMeetingHttpClient::sendPostToEndpoint(
 
     auto attemptContext = std::make_shared<PostAttemptContext>();
     attemptContext->targetUrl = targetUrl;
+    if (path == QStringLiteral("/meeting/create_immediate_meeting")
+            || path == QStringLiteral("/meeting/book_meeting"))
+        attemptContext->creationEncryption = context.creationEncryption;
     attemptContext->opId = opId;
     attemptContext->postData = QJsonDocument(body).toJson(QJsonDocument::Compact);
     if (authenticated && !_token.isEmpty()) {
         attemptContext->authToken = _token.toUtf8();
     }
     attemptContext->authenticated = authenticated;
-    attemptContext->retryable = isRetryablePostPath(path);
+    attemptContext->retryable = cohavora::auth::CanRetryWithoutResponse(path.toStdString());
+    attemptContext->allowStaleResponse = (path == QStringLiteral("/user/logout"));
     attemptContext->revision = _authRevision;
+    attemptContext->stateRevision = _authStateRevision;
     attemptContext->service = _baseUrl;
     attemptContext->finish = std::move(finish);
     sendPostAttempt(attemptContext, 1);
@@ -297,10 +304,12 @@ void OpenMeetingHttpClient::sendPostAttempt(
         request.setSslConfiguration(ssl);
     }
 
-    // 注入全链路追踪 operationID (毫秒时间戳)
+    // Inject end-to-end tracing operationID (millisecond timestamp)
+    if (attemptContext->creationEncryption.has_value())
+        request.setRawHeader("X-Meeting-E2EE-Required", *attemptContext->creationEncryption ? "true" : "false");
     request.setRawHeader("operationID", attemptContext->opId.toUtf8());
 
-    // 注入身份 Token
+    // Inject auth token
     if (attemptContext->authenticated && !attemptContext->authToken.isEmpty()) {
         request.setRawHeader("token", attemptContext->authToken);
     }
@@ -311,29 +320,82 @@ void OpenMeetingHttpClient::sendPostAttempt(
 
     ++_inFlightRequests;
     QNetworkReply *reply = _nam->post(request, attemptContext->postData);
-    const QPointer<OpenMeetingHttpClient> self(this);
-    auto expireCurrent = [self, authenticated = attemptContext->authenticated,
-                          revision = attemptContext->revision,
-                          service = attemptContext->service]() {
-        if (self && authenticated && self->_authRevision == revision &&
-            self->_baseUrl == service && !self->_token.isEmpty()) {
-            emit self->tokenExpired();
+    constexpr qint64 kMaxHttpResponseBytes = 4 * 1024 * 1024;
+    auto responseBuffer = std::make_shared<QByteArray>();
+    auto responseTooLarge = std::make_shared<bool>(false);
+    const auto drainBounded = [reply, responseBuffer, responseTooLarge]() {
+        if (*responseTooLarge) {
+            return;
+        }
+        while (reply->bytesAvailable() > 0) {
+            const qint64 remaining = kMaxHttpResponseBytes - responseBuffer->size();
+            if (remaining <= 0) {
+                *responseTooLarge = true;
+                responseBuffer->clear();
+                responseBuffer->squeeze();
+                reply->abort();
+                return;
+            }
+            const QByteArray chunk = reply->read(remaining + 1);
+            if (chunk.isEmpty()) {
+                break;
+            }
+            if (chunk.size() > remaining) {
+                *responseTooLarge = true;
+                responseBuffer->clear();
+                responseBuffer->squeeze();
+                reply->abort();
+                return;
+            }
+            responseBuffer->append(chunk);
         }
     };
+    connect(reply, &QNetworkReply::readyRead, this, drainBounded);
+    const QPointer<OpenMeetingHttpClient> self(this);
+    const auto isCurrent = [self, attemptContext] {
+        return self && self->_authRevision == attemptContext->revision &&
+            self->_baseUrl == attemptContext->service &&
+            (!attemptContext->authenticated || self->_authStateRevision == attemptContext->stateRevision);
+    };
+    const auto rejectCredential = [self, attemptContext, isCurrent](const HttpError &error) {
+        if (!isCurrent() || !attemptContext->authenticated || attemptContext->authToken.isEmpty() ||
+            error.failureLayer != HttpFailureLayer::Business || !error.isTokenExpired()) return;
+        self->_lastRejectedStateRevision = attemptContext->stateRevision;
+        self->_lastRejectedService = attemptContext->service;
+        emit self->credentialRejected(error.code);
+        if (self) emit self->tokenExpired();
+    };
     connect(reply, &QNetworkReply::finished, this,
-            [this, self, reply, attemptContext, attempt, expireCurrent]() {
+            [this, reply, attemptContext, attempt, isCurrent, rejectCredential, drainBounded, responseBuffer, responseTooLarge]() {
         reply->deleteLater();
         if (_inFlightRequests > 0) {
             --_inFlightRequests;
         }
         _lastNetworkActivityAt = std::chrono::steady_clock::now();
         _hasNetworkActivity = true;
+        drainBounded();
+        const bool sameRejectedSession = attemptContext->authenticated &&
+            _token.isEmpty() &&
+            _lastRejectedStateRevision.has_value() &&
+            *_lastRejectedStateRevision == attemptContext->stateRevision &&
+            _lastRejectedService == attemptContext->service;
+        if (!attemptContext->allowStaleResponse && !isCurrent() && !sameRejectedSession) {
+            attemptContext->finish(false, QJsonValue(), supersededRequest());
+            return;
+        }
 
         HttpError err;
         int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         err.httpStatus = httpStatus;
         err.networkError = static_cast<int>(reply->error());
-        QByteArray responseData = reply->readAll();
+        if (*responseTooLarge) {
+            err.code = static_cast<int>(ErrorCode::NetworkError);
+            err.failureLayer = HttpFailureLayer::Http;
+            err.message = QCoreApplication::translate("MeetingUI", "The server response exceeded the maximum allowed size.");
+            attemptContext->finish(false, QJsonValue(), err);
+            return;
+        }
+        QByteArray responseData = std::move(*responseBuffer);
 
         if (httpStatus >= 300 && httpStatus < 400) {
             err.code = static_cast<int>(ErrorCode::RedirectRejected);
@@ -343,38 +405,44 @@ void OpenMeetingHttpClient::sendPostAttempt(
             return;
         }
 
-        // 优先检查响应体中是否含有服务端返回的 JSON 业务错误信息 (即使 HTTP 状态码非 200)
+        // Check first whether the response body contains a JSON business error from the server (even when HTTP status != 200)
         QJsonParseError parseErr;
         QJsonDocument doc = QJsonDocument::fromJson(responseData, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject root = doc.object();
-            int errCode = root.value("errCode").toInt(-1);
-            err.businessCode = errCode;
+            const QJsonValue errCodeVal = root.value(QStringLiteral("errCode"));
+            const bool hasErrCode = errCodeVal.isDouble();
+            const int errCode = hasErrCode ? errCodeVal.toInt(-1) : -1;
+            if (hasErrCode) {
+                err.businessCode = errCode;
+            }
             QString errMsg = root.value("errMsg").toString();
             QJsonValue dataVal = root.value("data");
 
-            if (errCode == 0 && reply->error() == QNetworkReply::NoError) {
+            if (hasErrCode && errCode == 0 && reply->error() == QNetworkReply::NoError) {
+                if (!attemptContext->allowStaleResponse && !isCurrent()) {
+                    attemptContext->finish(false, QJsonValue(), supersededRequest());
+                    return;
+                }
                 err.code = 0;
                 attemptContext->finish(true, dataVal, err);
                 return;
-            } else if (!errMsg.isEmpty() || errCode != -1) {
-                err.code = (errCode != -1) ? errCode : static_cast<int>(ErrorCode::NetworkError);
+            } else if (hasErrCode || !errMsg.isEmpty()) {
+                err.code = hasErrCode ? errCode : static_cast<int>(ErrorCode::NetworkError);
                 err.message = errMsg;
-                err.failureLayer = errCode != -1
+                err.failureLayer = hasErrCode
                     ? HttpFailureLayer::Business : HttpFailureLayer::Network;
-                if (err.isTokenExpired()) {
-                    expireCurrent();
-                }
+                rejectCredential(err);
                 attemptContext->finish(false, dataVal, err);
                 return;
             }
         }
 
-        // 处理网络/网关/协议层错误
+        // Handle network/gateway/protocol layer errors
         if (reply->error() != QNetworkReply::NoError) {
             err.code = static_cast<int>(ErrorCode::NetworkError);
             err.failureLayer = HttpFailureLayer::Network;
-            QString rawErr = reply->errorString();
+            const QString rawErr = reply->errorString();
             if (httpStatus == 502 || rawErr.contains("Bad Gateway", Qt::CaseInsensitive)) {
                 err.message = QCoreApplication::translate("MeetingUI", "502 Bad Gateway: The OpenMeeting server is not running. Run mage start on the server.");
             } else if (httpStatus == 504 || rawErr.contains("Gateway Timeout", Qt::CaseInsensitive)) {
@@ -388,8 +456,21 @@ void OpenMeetingHttpClient::sendPostAttempt(
                 err.message = QCoreApplication::translate("MeetingUI", "Connection timed out. Check your network and firewall or security group settings.");
             } else if (reply->error() == QNetworkReply::RemoteHostClosedError || rawErr.contains("Connection closed", Qt::CaseInsensitive)) {
                 err.message = QCoreApplication::translate("MeetingUI", "The server connection was interrupted. Check the HTTPS service.");
+            } else if (reply->error() == QNetworkReply::HostNotFoundError) {
+                err.message = QCoreApplication::translate("MeetingUI", "Server hostname could not be resolved. Check the server address.");
+            } else if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
+                err.message = QCoreApplication::translate("MeetingUI", "TLS handshake failed. Check the server certificate configuration.");
+            } else if (reply->error() == QNetworkReply::ProxyConnectionRefusedError ||
+                       reply->error() == QNetworkReply::ProxyConnectionClosedError ||
+                       reply->error() == QNetworkReply::ProxyNotFoundError ||
+                       reply->error() == QNetworkReply::ProxyTimeoutError ||
+                       reply->error() == QNetworkReply::ProxyAuthenticationRequiredError ||
+                       reply->error() == QNetworkReply::UnknownProxyError) {
+                err.message = QCoreApplication::translate("MeetingUI", "Proxy connection failed. Check your network proxy settings.");
+            } else if (httpStatus >= 400) {
+                err.message = QCoreApplication::translate("MeetingUI", "Server returned HTTP %1.").arg(httpStatus);
             } else {
-                err.message = rawErr;
+                err.message = QCoreApplication::translate("MeetingUI", "Network request failed (code %1).").arg(static_cast<int>(reply->error()));
             }
 
             constexpr int kMaxAttempts = 2;
@@ -397,21 +478,17 @@ void OpenMeetingHttpClient::sendPostAttempt(
                                   attemptContext->retryable &&
                                   httpStatus == 0 &&
                                   isTransientTransportError(reply->error()) &&
-                                  self &&
-                                  self->_baseUrl == attemptContext->service &&
-                                  self->_authRevision == attemptContext->revision;
+                                  isCurrent();
             if (canRetry) {
                 // Purge idle/dead pooled sockets so the retry establishes a clean connection.
                 _nam->clearConnectionCache();
                 const int delayMs = _retryDelayMs > 0 ? _retryDelayMs : 0;
-                QTimer::singleShot(delayMs, this, [self, attemptContext, attempt, err]() {
-                    if (!self ||
-                        self->_baseUrl != attemptContext->service ||
-                        self->_authRevision != attemptContext->revision) {
-                        attemptContext->finish(false, QJsonValue(), err);
+                QTimer::singleShot(delayMs, this, [this, attemptContext, attempt, isCurrent]() {
+                    if (!isCurrent()) {
+                        attemptContext->finish(false, QJsonValue(), supersededRequest());
                         return;
                     }
-                    self->sendPostAttempt(attemptContext, attempt + 1);
+                    sendPostAttempt(attemptContext, attempt + 1);
                 });
                 return;
             }
@@ -428,29 +505,15 @@ void OpenMeetingHttpClient::sendPostAttempt(
             return;
         }
 
-        QJsonObject root = doc.object();
-        int errCode = root.value("errCode").toInt(-1);
-        err.businessCode = errCode;
-        QString errMsg = root.value("errMsg").toString();
-        QJsonValue dataVal = root.value("data");
-
-        if (errCode == 0) {
-            err.code = 0;
-            attemptContext->finish(true, dataVal, err);
-        } else {
-            err.code = errCode;
-            err.message = errMsg;
-            err.failureLayer = HttpFailureLayer::Business;
-            if (err.isTokenExpired()) {
-                expireCurrent();
-            }
-            attemptContext->finish(false, dataVal, err);
-        }
+        err.code = static_cast<int>(ErrorCode::ParseError);
+        err.failureLayer = HttpFailureLayer::Parse;
+        err.message = QCoreApplication::translate("MeetingUI", "The server response is missing the status code.");
+        attemptContext->finish(false, QJsonValue(), err);
     });
 }
 
 // -------------------------------------------------------------
-// 业务 API 具体实现
+// Business API implementations
 // -------------------------------------------------------------
 
 void OpenMeetingHttpClient::login(const QString &account, const QString &password, ResultCallback<UserInfo> callback) {
@@ -596,6 +659,8 @@ void OpenMeetingHttpClient::createImmediateMeeting(
         QJsonObject root = data.toObject();
         QJsonObject liveKit = root.value("liveKit").toObject();
         LiveKitAuthInfo auth;
+        const auto policy = root.value(QStringLiteral("e2eeRequired"));
+        if (policy.isBool()) auth.e2eeRequired = policy.toBool();
         auth.url = liveKit.value("url").toString();
         auth.token = liveKit.value("token").toString();
 
@@ -640,6 +705,8 @@ void OpenMeetingHttpClient::getMeetingToken(const QString &meetingId,
         QJsonObject root = data.toObject();
         QJsonObject liveKit = root.value("liveKit").toObject();
         LiveKitAuthInfo auth;
+        const auto policy = root.value(QStringLiteral("e2eeRequired"));
+        if (policy.isBool()) auth.e2eeRequired = policy.toBool();
         auth.url = liveKit.value("url").toString();
         auth.token = liveKit.value("token").toString();
         auth.meetingId = root.value("meetingID").toString();
@@ -722,6 +789,8 @@ void OpenMeetingHttpClient::bookMeeting(
         });
         return;
     }
+    HttpRequestContext context;
+    context.creationEncryption = request.e2eeRequired;
     const auto body = meetingBookingToJson(request, _currentUser.userId);
     sendPost("/meeting/book_meeting", body,
         [callback](bool ok, const QJsonValue &data, const HttpError &err) {
@@ -742,7 +811,9 @@ void OpenMeetingHttpClient::bookMeeting(
                 return;
             }
             if (callback) callback(true, detail, err);
-        });
+        },
+        true,
+        context);
 }
 
 void OpenMeetingHttpClient::updateMeeting(

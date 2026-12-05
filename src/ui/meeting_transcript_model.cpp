@@ -68,6 +68,8 @@ void MeetingTranscriptModel::upsertEntry(const MeetingTranscriptItem &item) {
     }
 
     MeetingTranscriptItem normalized = item;
+    normalized.segmentId = normalized.segmentId.trimmed();
+    normalized.speakerIdentity = normalized.speakerIdentity.trimmed();
     normalized.speakerName = resolveSpeakerDisplayName(normalized);
     if (normalized.timestampMs <= 0) {
         normalized.timestampMs = QDateTime::currentMSecsSinceEpoch();
@@ -79,9 +81,7 @@ void MeetingTranscriptModel::upsertEntry(const MeetingTranscriptItem &item) {
         for (int i = _entries.size() - 1; i >= 0; --i) {
             const auto &cand = _entries.at(i);
             if (cand.segmentId == segId) {
-                const bool speakerMatch = normalized.speakerIdentity.isEmpty() ||
-                    cand.speakerIdentity.isEmpty() ||
-                    cand.speakerIdentity == normalized.speakerIdentity;
+                const bool speakerMatch = cand.speakerIdentity == normalized.speakerIdentity;
                 if (speakerMatch) {
                     existingIdx = i;
                     break;
@@ -91,6 +91,8 @@ void MeetingTranscriptModel::upsertEntry(const MeetingTranscriptItem &item) {
     }
 
     if (existingIdx >= 0) {
+        if (_entries[existingIdx].isFinal && !normalized.isFinal) return;
+        normalized.timestampMs = _entries[existingIdx].timestampMs;
         _entries[existingIdx] = std::move(normalized);
         const QModelIndex idx = index(existingIdx, 0);
         emit dataChanged(idx, idx);
@@ -121,6 +123,8 @@ void MeetingTranscriptModel::setEntries(const QVector<MeetingTranscriptItem> &en
             continue;
         }
         MeetingTranscriptItem item = raw;
+        item.segmentId = item.segmentId.trimmed();
+        item.speakerIdentity = item.speakerIdentity.trimmed();
         item.speakerName = resolveSpeakerDisplayName(item);
         if (item.timestampMs <= 0) {
             item.timestampMs = QDateTime::currentMSecsSinceEpoch();
@@ -129,15 +133,15 @@ void MeetingTranscriptModel::setEntries(const QVector<MeetingTranscriptItem> &en
         const QString segId = item.segmentId.trimmed();
         if (!segId.isEmpty()) {
             for (int i = _entries.size() - 1; i >= 0; --i) {
-                if (_entries.at(i).segmentId == segId &&
-                    (item.speakerIdentity.isEmpty() || _entries.at(i).speakerIdentity.isEmpty() ||
-                     _entries.at(i).speakerIdentity == item.speakerIdentity)) {
+                if (_entries.at(i).segmentId == segId && _entries.at(i).speakerIdentity == item.speakerIdentity) {
                     existingIdx = i;
                     break;
                 }
             }
         }
         if (existingIdx >= 0) {
+            if (_entries[existingIdx].isFinal && !item.isFinal) continue;
+            item.timestampMs = _entries[existingIdx].timestampMs;
             _entries[existingIdx] = std::move(item);
         } else {
             _entries.push_back(std::move(item));

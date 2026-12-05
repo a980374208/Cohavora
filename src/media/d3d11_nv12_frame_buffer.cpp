@@ -1059,6 +1059,22 @@ webrtc::scoped_refptr<D3d11Nv12FrameBuffer> D3d11VideoProcessorConverter::Conver
 // D3d11TextureDesktopFrame & D3d11DesktopFrameTexturePool
 // ============================================================================
 
+namespace {
+
+std::size_t CpuMirrorBytes(webrtc::DesktopSize size) noexcept {
+    constexpr std::size_t kBgraBytesPerPixel = 4;
+    return static_cast<std::size_t>(std::max(1, size.width())) *
+        static_cast<std::size_t>(std::max(1, size.height())) * kBgraBytesPerPixel;
+}
+
+std::uint8_t* ReserveCpuMirrorBuffer(std::size_t bytes) noexcept {
+    if (bytes == 0) return nullptr;
+    return static_cast<std::uint8_t*>(
+        ::VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS));
+}
+
+} // namespace
+
 D3d11TextureDesktopFrame::D3d11TextureDesktopFrame(
     webrtc::DesktopSize size,
     Microsoft::WRL::ComPtr<ID3D11Device> device,
@@ -1072,9 +1088,7 @@ D3d11TextureDesktopFrame::D3d11TextureDesktopFrame(
           size,
           size.width() * kBytesPerPixel,
           webrtc::FOURCC_ARGB,
-          new std::uint8_t[
-              static_cast<std::size_t>(std::max(1, size.width())) *
-              static_cast<std::size_t>(std::max(1, size.height())) * kBytesPerPixel],
+          ReserveCpuMirrorBuffer(CpuMirrorBytes(size)),
           nullptr),
       device_(std::move(device)),
       texture_(std::move(texture)),
@@ -1084,22 +1098,31 @@ D3d11TextureDesktopFrame::D3d11TextureDesktopFrame(
                                                         : D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY),
       texture_width_(texture_ ? (texture_width > 0 ? texture_width : size.width()) : 0),
       texture_height_(texture_ ? (texture_height > 0 ? texture_height : size.height()) : 0),
-      cpu_data_(data_) {
+      cpu_buffer_(data_),
+      cpu_bytes_(CpuMirrorBytes(size)) {
     set_capturer_id(kD3d11TextureDesktopFrameCapturerIdBit);
-    auto& registry = FrameRegistry();
-    std::lock_guard lock(registry.mutex);
-    registry.desktop.emplace(data_, this);
+    if (data_) {
+        auto& registry = FrameRegistry();
+        std::lock_guard lock(registry.mutex);
+        registry.desktop.emplace(data_, this);
+    }
 }
 
 D3d11TextureDesktopFrame::~D3d11TextureDesktopFrame() {
-    auto& registry = FrameRegistry();
-    std::lock_guard lock(registry.mutex);
-    registry.desktop.erase(data_);
+    if (data_) {
+        auto& registry = FrameRegistry();
+        std::lock_guard lock(registry.mutex);
+        registry.desktop.erase(data_);
+    }
+    if (cpu_buffer_) {
+        ::VirtualFree(cpu_buffer_, 0, MEM_RELEASE);
+    }
 }
 
 const D3d11TextureDesktopFrame* D3d11TextureDesktopFrame::FromDesktopFrame(
     webrtc::DesktopFrame* frame) noexcept {
-    if (!frame || (frame->capturer_id() & kD3d11TextureDesktopFrameCapturerIdBit) == 0) {
+    if (!frame || !frame->data() ||
+        (frame->capturer_id() & kD3d11TextureDesktopFrameCapturerIdBit) == 0) {
         return nullptr;
     }
     auto& registry = FrameRegistry();
@@ -1112,13 +1135,34 @@ const D3d11TextureDesktopFrame* D3d11TextureDesktopFrame::FromDesktopFrame(
     return candidate;
 }
 
+void D3d11TextureDesktopFrame::ResetCpuPopulated(bool decommit) noexcept {
+    std::lock_guard<std::mutex> lock(cpu_mutex_);
+    cpu_populated_ = false;
+    if (decommit && cpu_committed_ && cpu_buffer_ && cpu_bytes_ > 0) {
+        if (::VirtualFree(cpu_buffer_, cpu_bytes_, MEM_DECOMMIT)) {
+            cpu_committed_ = false;
+        }
+    }
+}
+
 const std::uint8_t* D3d11TextureDesktopFrame::EnsureCpuData() const {
     std::lock_guard<std::mutex> lock(cpu_mutex_);
+    auto ensure_committed = [&]() noexcept -> bool {
+        if (!cpu_buffer_ || cpu_bytes_ == 0) return false;
+        if (!cpu_committed_) {
+            if (!::VirtualAlloc(cpu_buffer_, cpu_bytes_, MEM_COMMIT, PAGE_READWRITE)) {
+                return false;
+            }
+            cpu_committed_ = true;
+        }
+        return true;
+    };
     if (!cpu_populated_ && prepared_) {
         const auto pixels = prepared_->ToNV12();
-        cpu_populated_ = pixels && libyuv::NV12ToARGBMatrix(pixels->DataY(), pixels->StrideY(),
-            pixels->DataUV(), pixels->StrideUV(), cpu_data_.get(), stride(),
-            &libyuv::kYuvH709Constants, size().width(), size().height()) == 0;
+        cpu_populated_ = pixels && ensure_committed() &&
+            libyuv::NV12ToARGBMatrix(pixels->DataY(), pixels->StrideY(),
+                pixels->DataUV(), pixels->StrideUV(), cpu_buffer_, stride(),
+                &libyuv::kYuvH709Constants, size().width(), size().height()) == 0;
         return cpu_populated_ ? data_ : nullptr;
     }
     if (cpu_populated_) {
@@ -1162,22 +1206,24 @@ const std::uint8_t* D3d11TextureDesktopFrame::EnsureCpuData() const {
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
                 g_bgra_readbacks.fetch_add(1, std::memory_order_relaxed);
-                if (rotation_ == D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY) {
-                    for (int r = 0; r < raw_h; ++r) {
-                        std::memcpy(cpu_data_.get() + r * stride(),
-                                    static_cast<const std::uint8_t*>(mapped.pData) + r * mapped.RowPitch,
-                                    static_cast<std::size_t>(raw_w) * kBytesPerPixel);
+                if (ensure_committed()) {
+                    if (rotation_ == D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY) {
+                        for (int r = 0; r < raw_h; ++r) {
+                            std::memcpy(cpu_buffer_ + r * stride(),
+                                        static_cast<const std::uint8_t*>(mapped.pData) + r * mapped.RowPitch,
+                                        static_cast<std::size_t>(raw_w) * kBytesPerPixel);
+                        }
+                        cpu_populated_ = true;
+                    } else {
+                        cpu_populated_ = libyuv::ARGBRotate(
+                            static_cast<const std::uint8_t*>(mapped.pData),
+                            static_cast<int>(mapped.RowPitch),
+                            cpu_buffer_,
+                            stride(),
+                            raw_w,
+                            raw_h,
+                            libyuv_rotation) == 0;
                     }
-                    cpu_populated_ = true;
-                } else {
-                    cpu_populated_ = libyuv::ARGBRotate(
-                        static_cast<const std::uint8_t*>(mapped.pData),
-                        static_cast<int>(mapped.RowPitch),
-                        cpu_data_.get(),
-                        stride(),
-                        raw_w,
-                        raw_h,
-                        libyuv_rotation) == 0;
                 }
                 ctx->Unmap(staging.Get(), 0);
             }
@@ -1235,7 +1281,7 @@ std::unique_ptr<webrtc::SharedDesktopFrame> D3d11DesktopFrameTexturePool::Captur
                 tex_frame->texture_height_ = 0;
                 tex_frame->rotation_ = D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY;
                 tex_frame->prepared_ = std::move(native);
-                tex_frame->ResetCpuPopulated();
+                tex_frame->ResetCpuPopulated(!populate_cpu_mirror);
                 if (populate_cpu_mirror && !tex_frame->EnsureCpuData()) return nullptr;
                 auto shared = slot.frame->Share();
                 shared->set_capturer_id(slot.frame->capturer_id() | kD3d11TextureDesktopFrameCapturerIdBit);
@@ -1280,7 +1326,7 @@ std::unique_ptr<webrtc::SharedDesktopFrame> D3d11DesktopFrameTexturePool::Captur
             context->CopySubresourceRegion(
                 tex_frame->texture(), 0, 0, 0, 0, source_texture, 0, &box);
         }
-        tex_frame->ResetCpuPopulated();
+        tex_frame->ResetCpuPopulated(!populate_cpu_mirror);
         if (populate_cpu_mirror && (!tex_frame->EnsureCpuData() || !tex_frame->cpu_populated())) {
             return nullptr;
         }

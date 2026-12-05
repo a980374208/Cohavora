@@ -1,10 +1,13 @@
 #pragma once
 
+#include "src/core/auth_request_policy.h"
+
 #include <QtCore/QString>
 #include <QtCore/QDateTime>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonDocument>
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace OpenMeeting {
@@ -17,6 +20,7 @@ enum class ErrorCode {
     InsecureTransport = -4,
     RedirectRejected = -5,
     InvalidCredentials = -6,
+    RequestSuperseded = -7,
     // OpenMeeting uses openimsdk/tools/errs for token validation errors.
     // Its application codes 100002/100010 mean password error/session replaced.
     TokenExpired = 1501,
@@ -36,6 +40,7 @@ enum class HttpFailureLayer { None, Policy, Http, Network, Business, Parse };
 struct HttpRequestContext {
     QString anonymousSessionId;
     QString parentOperationId;
+    std::optional<bool> creationEncryption;
 };
 
 struct HttpError {
@@ -51,20 +56,8 @@ struct HttpError {
     HttpFailureLayer failureLayer = HttpFailureLayer::None;
 
     bool isTokenExpired() const {
-        switch (static_cast<ErrorCode>(code)) {
-        case ErrorCode::TokenExpired:
-        case ErrorCode::TokenInvalid:
-        case ErrorCode::TokenMalformed:
-        case ErrorCode::TokenNotValidYet:
-        case ErrorCode::TokenUnknown:
-        case ErrorCode::TokenKicked:
-        case ErrorCode::TokenNotExist:
-        case ErrorCode::TokenNotFound:
-        case ErrorCode::SessionReplaced:
-            return true;
-        default:
-            return false;
-        }
+        return cohavora::auth::ClassifyCredentialRejection(code) !=
+            cohavora::auth::CredentialRejection::None;
     }
 };
 
@@ -97,9 +90,10 @@ struct LiveKitAuthInfo {
     QString url;
     QString token;
     QString meetingId;
+    std::optional<bool> e2eeRequired;
 };
 
-// 通用异步回调函数模板
+// Generic asynchronous callback template
 template <typename T>
 using ResultCallback = std::function<void(bool success, const T &result, const HttpError &error)>;
 

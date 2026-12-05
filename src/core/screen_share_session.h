@@ -13,6 +13,10 @@
 namespace livekit {
 class Room;
 
+namespace detail {
+void DispatchDefaultScreenShareCleanup(std::function<void()> job);
+} // namespace detail
+
 enum class ScreenShareState { Idle, Starting, Active, Stopping, Failed, StopFailed, AwaitingPermission };
 enum class ScreenShareError { None, Capture, Publish, Unpublish, PermissionDenied };
 enum class ScreenShareQualityStatus { Applied, Pending, Rejected, MetadataPending, Degraded };
@@ -74,14 +78,14 @@ public:
         std::function<asio::awaitable<void>(std::shared_ptr<LocalVideoTrack>)> publish;
         std::function<asio::awaitable<void>(std::shared_ptr<LocalVideoTrack>)> unpublish;
         std::function<bool()> audio_available = [] {
-#if defined(WEBRTC_LINUX)
+#if defined(WEBRTC_LINUX) || defined(WEBRTC_WIN)
             return SystemAudioSharingAvailable();
 #else
             return false;
 #endif
         };
         std::function<std::unique_ptr<ISystemAudioCapture>()> audio_capture = []() -> std::unique_ptr<ISystemAudioCapture> {
-#if defined(WEBRTC_LINUX)
+#if defined(WEBRTC_LINUX) || defined(WEBRTC_WIN)
             return CreateSystemAudioCapture();
 #else
             return {};
@@ -104,10 +108,10 @@ public:
         std::function<ScreenBindingStatus(const ScreenBinding &)> validate_screen_binding =
             CheckScreenBinding;
         // The application injects its native-cleanup queue so capture stop/join
-        // precedes later Room/SDK retirement. The process-owned Asio executor
-        // is the non-Qt fallback for standalone users.
+        // precedes later Room/SDK retirement. Standalone users fall back to a
+        // serialized idle-retiring cleanup thread instead of asio::system_executor().
         std::function<void(std::function<void()>)> dispatch_cleanup = [](std::function<void()> job) {
-            asio::post(asio::system_executor(), std::move(job));
+            detail::DispatchDefaultScreenShareCleanup(std::move(job));
         };
         std::chrono::milliseconds first_frame_timeout{5000};
         std::chrono::milliseconds geometry_check_interval{500};

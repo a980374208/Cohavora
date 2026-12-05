@@ -1,0 +1,1053 @@
+#include "src/automation/automation_ws_server.h"
+
+#include <asio.hpp>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <utility>
+
+#if defined(_WIN32)
+#include <process.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace cohavora::automation {
+namespace {
+
+unsigned long CurrentProcessId() noexcept {
+#if defined(_WIN32)
+    return static_cast<unsigned long>(_getpid());
+#else
+    return static_cast<unsigned long>(::getpid());
+#endif
+}
+
+bool WriteReadyFileAtomically(
+    const std::string& path_utf8,
+    std::uint16_t port,
+    std::string* error_out) {
+    if (path_utf8.empty()) {
+        return true;
+    }
+    std::error_code ec;
+    const auto* u8_ptr = reinterpret_cast<const char8_t*>(path_utf8.data());
+    const std::filesystem::path target(std::u8string_view(u8_ptr, path_utf8.size()));
+    if (!target.is_absolute()) {
+        if (error_out) {
+            *error_out = "Automation WS ready file path must be absolute.";
+        }
+        return false;
+    }
+    const std::filesystem::path parent = target.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            if (error_out) {
+                *error_out = "Failed to create ready file directory.";
+            }
+            return false;
+        }
+    }
+    const std::filesystem::path temp_path =
+        parent / (target.filename().native() +
+                  std::filesystem::path(".tmp." + std::to_string(CurrentProcessId())).native());
+
+    const nlohmann::json content{
+        {"port", port},
+        {"pid", CurrentProcessId()},
+        {"rpcVersion", kProtocolRpcVersion}
+    };
+    {
+        std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) {
+            if (error_out) {
+                *error_out = "Failed to open temporary ready file for writing.";
+            }
+            return false;
+        }
+        const std::string dumped = content.dump(2) + "\n";
+        out.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            std::filesystem::remove(temp_path, ec);
+            if (error_out) {
+                *error_out = "Failed while writing temporary ready file.";
+            }
+            return false;
+        }
+    }
+
+#if defined(_WIN32)
+    if (!::MoveFileExW(
+            temp_path.c_str(),
+            target.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::remove(temp_path, ec);
+        if (error_out) {
+            *error_out = "Failed to atomically replace ready file.";
+        }
+        return false;
+    }
+#else
+    std::filesystem::rename(temp_path, target, ec);
+    if (ec) {
+        std::filesystem::remove(temp_path, ec);
+        if (error_out) {
+            *error_out = "Failed to atomically rename ready file.";
+        }
+        return false;
+    }
+#endif
+    return true;
+}
+
+class CompletionGuard final {
+public:
+    explicit CompletionGuard(std::function<void(RequestOutcome)> fn)
+        : fn_(std::move(fn)) {}
+
+    ~CompletionGuard() {
+        if (!completed_.exchange(true, std::memory_order_acq_rel) && fn_) {
+            fn_(RequestOutcome::Failure(
+                RequestStatusCode::InternalError,
+                "Request handler exited without completing."));
+        }
+    }
+
+    void Complete(RequestOutcome outcome) {
+        if (!completed_.exchange(true, std::memory_order_acq_rel) && fn_) {
+            auto cb = std::move(fn_);
+            cb(std::move(outcome));
+        }
+    }
+
+private:
+    std::atomic<bool> completed_{false};
+    std::function<void(RequestOutcome)> fn_;
+};
+
+} // namespace
+
+struct AutomationWsServer::Impl {
+    asio::io_context io_ctx;
+    asio::ip::tcp::acceptor acceptor{io_ctx};
+    asio::steady_timer shutdown_timer{io_ctx};
+    asio::executor_work_guard<asio::io_context::executor_type> work_guard{io_ctx.get_executor()};
+};
+
+class AutomationWsServer::ClientSession final
+    : public std::enable_shared_from_this<AutomationWsServer::ClientSession> {
+public:
+    ClientSession(
+        AutomationWsServer& owner,
+        asio::ip::tcp::socket socket,
+        std::string secret,
+        std::uint32_t auth_timeout_ms)
+        : owner_(owner)
+        , socket_(std::move(socket))
+        , strand_(asio::make_strand(socket_.get_executor()))
+        , auth_timer_(strand_)
+        , secret_(std::move(secret))
+        , auth_timeout_ms_(auth_timeout_ms) {}
+
+    ~ClientSession() {
+        ScrubString(secret_);
+        ScrubString(expected_auth_);
+        ScrubString(http_buffer_);
+        ClearOutboundQueue();
+        decoder_.ReleaseMemory();
+    }
+
+    void Start() {
+        auto self = shared_from_this();
+        asio::dispatch(strand_, [self] {
+            if (self->closed_) {
+                return;
+            }
+            self->auth_timer_.expires_after(std::chrono::milliseconds(self->auth_timeout_ms_));
+            self->auth_timer_.async_wait([weak = std::weak_ptr<ClientSession>(self)](const asio::error_code& ec) {
+                if (ec) {
+                    return;
+                }
+                if (auto s = weak.lock()) {
+                    if (!s->closed_ && !s->identified_) {
+                        s->CloseWithCode(kObsCloseAuthFailed, "Authentication timeout.");
+                    }
+                }
+            });
+            self->ReadHttpHandshake();
+        });
+    }
+
+    void CloseFromServer(std::uint16_t code, std::string reason) {
+        auto self = shared_from_this();
+        asio::post(strand_, [self, code, reason = std::move(reason)] {
+            self->CloseWithCode(code, reason);
+        });
+    }
+
+    void ForceTerminateFromServer() {
+        auto self = shared_from_this();
+        asio::post(strand_, [self] {
+            self->TerminateNow();
+        });
+    }
+
+    void QueuePreencodedEvent(EventSubscription category, const std::string& wire_frame) {
+        auto self = shared_from_this();
+        asio::post(strand_, [self, category, wire_frame] {
+            if (self->closed_ || !self->upgraded_ || !self->identified_) {
+                return;
+            }
+            if ((self->subscriptions_ & static_cast<std::uint32_t>(category)) == 0) {
+                return;
+            }
+            self->EnqueueFrame(wire_frame);
+        });
+    }
+
+    [[nodiscard]] bool IsIdentifiedAndSubscribed(std::uint32_t* out_mask = nullptr) const noexcept {
+        if (out_mask) {
+            *out_mask = identified_.load(std::memory_order_acquire)
+                ? subscriptions_atomic_.load(std::memory_order_acquire)
+                : 0u;
+        }
+        return identified_.load(std::memory_order_acquire);
+    }
+
+private:
+    struct OutboundRing {
+        std::vector<std::string> slots;
+        std::size_t head = 0;
+        std::size_t count = 0;
+        std::size_t total_bytes = 0;
+    };
+
+    void ClearOutboundQueue() noexcept {
+        std::vector<std::string>{}.swap(outbound_.slots);
+        outbound_.head = 0;
+        outbound_.count = 0;
+        outbound_.total_bytes = 0;
+    }
+
+    void ReadHttpHandshake() {
+        if (closed_) {
+            return;
+        }
+        auto self = shared_from_this();
+        socket_.async_read_some(
+            asio::buffer(read_scratch_),
+            asio::bind_executor(strand_, [self](const asio::error_code& ec, std::size_t bytes_transferred) {
+                if (ec || self->closed_) {
+                    self->TerminateNow();
+                    return;
+                }
+                if (self->http_buffer_.size() + bytes_transferred > kMaxInboundHttpHeaderBytes) {
+                    self->SendRawHttpAndClose(BuildHttpErrorResponse(431, "HTTP headers too large."));
+                    return;
+                }
+                self->http_buffer_.append(
+                    reinterpret_cast<const char*>(self->read_scratch_.data()),
+                    bytes_transferred);
+
+                const std::size_t header_end = self->http_buffer_.find("\r\n\r\n");
+                if (header_end == std::string::npos) {
+                    self->ReadHttpHandshake();
+                    return;
+                }
+
+                const std::string_view raw_headers(self->http_buffer_.data(), header_end + 4);
+                const HttpUpgradeRequest req = ParseHttpUpgradeRequest(raw_headers);
+                if (!req.valid) {
+                    self->SendRawHttpAndClose(BuildHttpErrorResponse(400, req.error_reason));
+                    return;
+                }
+
+                std::string leftover;
+                if (header_end + 4 < self->http_buffer_.size()) {
+                    leftover = self->http_buffer_.substr(header_end + 4);
+                }
+                ScrubString(self->http_buffer_);
+
+                const std::string salt = GenerateRandomBase64(16);
+                const std::string challenge = GenerateRandomBase64(16);
+                self->expected_auth_ = ComputeObsAuthResponse(self->secret_, salt, challenge);
+                ScrubString(self->secret_);
+                if (salt.empty() || challenge.empty() || self->expected_auth_.empty()) {
+                    self->SendRawHttpAndClose(BuildHttpErrorResponse(503, "Entropy unavailable."));
+                    return;
+                }
+
+                self->upgraded_ = true;
+                const std::string http_resp = BuildHttpUpgradeResponse(req.sec_websocket_key);
+                const std::string hello_frame = EncodeServerFrame(
+                    0x1u,
+                    MakeHelloEnvelope(salt, challenge).dump());
+
+                self->EnqueueRawBytes(http_resp);
+                self->EnqueueFrame(hello_frame);
+
+                if (!leftover.empty()) {
+                    self->ProcessIncomingWebSocketBytes(
+                        reinterpret_cast<const std::uint8_t*>(leftover.data()),
+                        leftover.size());
+                }
+                if (!self->closed_) {
+                    self->ReadWebSocketFrames();
+                }
+            }));
+    }
+
+    void SendRawHttpAndClose(std::string response) {
+        if (closed_) {
+            return;
+        }
+        closing_ = true;
+        auto buf = std::make_shared<std::string>(std::move(response));
+        auto self = shared_from_this();
+        asio::async_write(
+            socket_,
+            asio::buffer(*buf),
+            asio::bind_executor(strand_, [self, buf](const asio::error_code&, std::size_t) {
+                self->TerminateNow();
+            }));
+    }
+
+    void ReadWebSocketFrames() {
+        if (closed_ || closing_) {
+            return;
+        }
+        auto self = shared_from_this();
+        socket_.async_read_some(
+            asio::buffer(read_scratch_),
+            asio::bind_executor(strand_, [self](const asio::error_code& ec, std::size_t bytes_transferred) {
+                if (ec || self->closed_) {
+                    self->TerminateNow();
+                    return;
+                }
+                self->ProcessIncomingWebSocketBytes(self->read_scratch_.data(), bytes_transferred);
+                if (!self->closed_ && !self->closing_) {
+                    self->ReadWebSocketFrames();
+                }
+            }));
+    }
+
+    void ProcessIncomingWebSocketBytes(const std::uint8_t* data, std::size_t size) {
+        std::vector<DecodedWsMessage> messages;
+        const FrameFeedStatus feed_status = decoder_.Feed(data, size, messages, true, kMaxInboundFrameBytes);
+        if (feed_status == FrameFeedStatus::MessageTooBig) {
+            CloseWithCode(kWsCloseMessageTooBig, "Frame exceeds 64 KiB limit.");
+            return;
+        }
+        if (feed_status == FrameFeedStatus::ProtocolError) {
+            CloseWithCode(kWsCloseProtocolError, "Invalid WebSocket frame.");
+            return;
+        }
+        for (const auto& msg : messages) {
+            if (closed_ || closing_) {
+                break;
+            }
+            if (msg.opcode == 0x8u) {
+                CloseWithCode(kWsCloseNormal, {});
+                return;
+            }
+            if (msg.opcode == 0x9u) {
+                EnqueueFrame(EncodeServerFrame(0xAu, msg.payload));
+                continue;
+            }
+            if (msg.opcode == 0xAu) {
+                continue;
+            }
+            if (msg.opcode != 0x1u) {
+                CloseWithCode(kWsCloseUnsupportedData, "Only text JSON frames are supported.");
+                return;
+            }
+            HandleTextMessage(msg.payload);
+        }
+    }
+
+    void HandleTextMessage(const std::string& payload) {
+        nlohmann::json doc = nlohmann::json::parse(payload, nullptr, false);
+        if (doc.is_discarded() || !doc.is_object()) {
+            CloseWithCode(kWsCloseProtocolError, "Expected JSON object.");
+            return;
+        }
+        if (!doc.contains("op") || !doc["op"].is_number_integer()) {
+            CloseWithCode(kWsCloseProtocolError, "Missing integer op field.");
+            return;
+        }
+        const int op = doc["op"].get<int>();
+        const nlohmann::json data =
+            (doc.contains("d") && doc["d"].is_object()) ? doc["d"] : nlohmann::json::object();
+
+        switch (op) {
+        case static_cast<int>(OpCode::Identify):
+            HandleIdentify(data);
+            break;
+        case static_cast<int>(OpCode::Reidentify):
+            HandleReidentify(data);
+            break;
+        case static_cast<int>(OpCode::Request):
+            HandleRequest(data);
+            break;
+        case static_cast<int>(OpCode::RequestBatch):
+            HandleRequestBatch(data);
+            break;
+        default:
+            CloseWithCode(kWsCloseProtocolError, "Unsupported op code.");
+            break;
+        }
+    }
+
+    void HandleIdentify(const nlohmann::json& data) {
+        if (identified_.load(std::memory_order_acquire)) {
+            CloseWithCode(kObsCloseAlreadyIdentified, "Client already identified.");
+            return;
+        }
+        if (!data.contains("rpcVersion") || !data["rpcVersion"].is_number_integer() ||
+            data["rpcVersion"].get<int>() != kProtocolRpcVersion) {
+            CloseWithCode(kObsCloseUnsupportedRpc, "Unsupported rpcVersion.");
+            return;
+        }
+        if (!data.contains("authentication") || !data["authentication"].is_string()) {
+            CloseWithCode(kObsCloseAuthFailed, "Missing authentication string.");
+            return;
+        }
+        const std::string supplied = data["authentication"].get<std::string>();
+        const bool auth_ok = !expected_auth_.empty() && ConstantTimeEquals(supplied, expected_auth_);
+        ScrubString(expected_auth_);
+        if (!auth_ok) {
+            CloseWithCode(kObsCloseAuthFailed, "Authentication failed.");
+            return;
+        }
+
+        auth_timer_.cancel();
+        std::uint32_t subs = static_cast<std::uint32_t>(EventSubscription::DefaultLowVolume);
+        if (data.contains("eventSubscriptions") && data["eventSubscriptions"].is_number_unsigned()) {
+            subs = data["eventSubscriptions"].get<std::uint32_t>();
+        } else if (data.contains("eventSubscriptions") && data["eventSubscriptions"].is_number_integer()) {
+            const auto signed_val = data["eventSubscriptions"].get<std::int64_t>();
+            if (signed_val >= 0) {
+                subs = static_cast<std::uint32_t>(signed_val);
+            }
+        }
+        subscriptions_ = subs;
+        subscriptions_atomic_.store(subs, std::memory_order_release);
+        identified_.store(true, std::memory_order_release);
+        owner_.RecomputeSubscriptionMask();
+
+        EnqueueFrame(EncodeServerFrame(0x1u, MakeIdentifiedEnvelope(kProtocolRpcVersion).dump()));
+    }
+
+    void HandleReidentify(const nlohmann::json& data) {
+        if (!identified_.load(std::memory_order_acquire)) {
+            CloseWithCode(kObsCloseNotIdentified, "Client not identified.");
+            return;
+        }
+        if (data.contains("eventSubscriptions") && data["eventSubscriptions"].is_number_unsigned()) {
+            subscriptions_ = data["eventSubscriptions"].get<std::uint32_t>();
+        } else if (data.contains("eventSubscriptions") && data["eventSubscriptions"].is_number_integer()) {
+            const auto signed_val = data["eventSubscriptions"].get<std::int64_t>();
+            if (signed_val >= 0) {
+                subscriptions_ = static_cast<std::uint32_t>(signed_val);
+            }
+        }
+        subscriptions_atomic_.store(subscriptions_, std::memory_order_release);
+        owner_.RecomputeSubscriptionMask();
+        EnqueueFrame(EncodeServerFrame(0x1u, MakeIdentifiedEnvelope(kProtocolRpcVersion).dump()));
+    }
+
+    void HandleRequest(const nlohmann::json& data) {
+        if (!identified_.load(std::memory_order_acquire)) {
+            CloseWithCode(kObsCloseNotIdentified, "Client not identified.");
+            return;
+        }
+        const std::string request_id =
+            (data.contains("requestId") && data["requestId"].is_string())
+            ? data["requestId"].get<std::string>()
+            : std::string{};
+        const std::string request_type =
+            (data.contains("requestType") && data["requestType"].is_string())
+            ? data["requestType"].get<std::string>()
+            : std::string{};
+        if (request_type.empty()) {
+            EnqueueFrame(EncodeServerFrame(
+                0x1u,
+                MakeRequestResponseEnvelope(
+                    request_type,
+                    request_id,
+                    RequestStatusCode::MissingRequestType,
+                    false,
+                    "Missing requestType.",
+                    nlohmann::json::object())
+                    .dump()));
+            return;
+        }
+
+        const nlohmann::json request_data =
+            (data.contains("requestData") && data["requestData"].is_object())
+            ? data["requestData"]
+            : nlohmann::json::object();
+
+        DispatchSingleRequest(
+            request_type,
+            request_data,
+            [weak = std::weak_ptr<ClientSession>(shared_from_this()),
+             request_type,
+             request_id](RequestOutcome outcome) {
+                auto self = weak.lock();
+                if (!self) {
+                    return;
+                }
+                asio::post(self->strand_, [self, request_type, request_id, outcome = std::move(outcome)] {
+                    if (self->closed_ || self->closing_) {
+                        return;
+                    }
+                    self->EnqueueFrame(EncodeServerFrame(
+                        0x1u,
+                        MakeRequestResponseEnvelope(
+                            request_type,
+                            request_id,
+                            outcome.code,
+                            outcome.ok,
+                            outcome.comment,
+                            outcome.data)
+                            .dump()));
+                });
+            });
+    }
+
+    void HandleRequestBatch(const nlohmann::json& data) {
+        if (!identified_.load(std::memory_order_acquire)) {
+            CloseWithCode(kObsCloseNotIdentified, "Client not identified.");
+            return;
+        }
+        const std::string batch_id =
+            (data.contains("requestId") && data["requestId"].is_string())
+            ? data["requestId"].get<std::string>()
+            : std::string{};
+        const bool halt_on_failure =
+            data.contains("haltOnFailure") && data["haltOnFailure"].is_boolean() &&
+            data["haltOnFailure"].get<bool>();
+
+        if (!data.contains("requests") || !data["requests"].is_array() ||
+            data["requests"].size() > kMaxBatchRequests) {
+            nlohmann::json err = nlohmann::json::array();
+            err.push_back(nlohmann::json{
+                {"requestType", ""},
+                {"requestStatus", {
+                    {"result", false},
+                    {"code", static_cast<int>(RequestStatusCode::InvalidRequestField)},
+                    {"comment", "Invalid or oversized batch requests array."}
+                }},
+                {"responseData", nlohmann::json::object()}
+            });
+            EnqueueFrame(EncodeServerFrame(
+                0x1u,
+                MakeRequestBatchResponseEnvelope(batch_id, err).dump()));
+            return;
+        }
+
+        struct BatchState {
+            std::string batch_id;
+            bool halt_on_failure = false;
+            std::vector<nlohmann::json> items;
+            nlohmann::json results = nlohmann::json::array();
+            std::size_t index = 0;
+        };
+
+        auto state = std::make_shared<BatchState>();
+        state->batch_id = batch_id;
+        state->halt_on_failure = halt_on_failure;
+        state->items.reserve(data["requests"].size());
+        for (const auto& item : data["requests"]) {
+            state->items.push_back(item);
+        }
+
+        if (state->items.empty()) {
+            EnqueueFrame(EncodeServerFrame(
+                0x1u,
+                MakeRequestBatchResponseEnvelope(batch_id, state->results).dump()));
+            return;
+        }
+
+        auto step_fn = std::make_shared<std::function<void()>>();
+        *step_fn = [weak = std::weak_ptr<ClientSession>(shared_from_this()), state, step_fn]() {
+            auto self = weak.lock();
+            if (!self || self->closed_ || self->closing_) {
+                return;
+            }
+            if (state->index >= state->items.size()) {
+                self->EnqueueFrame(EncodeServerFrame(
+                    0x1u,
+                    MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
+                return;
+            }
+            const auto& item = state->items[state->index];
+            const std::string req_type =
+                (item.is_object() && item.contains("requestType") && item["requestType"].is_string())
+                ? item["requestType"].get<std::string>()
+                : std::string{};
+            const nlohmann::json req_data =
+                (item.is_object() && item.contains("requestData") && item["requestData"].is_object())
+                ? item["requestData"]
+                : nlohmann::json::object();
+
+            auto finish_item = [weak, state, step_fn, req_type](RequestOutcome outcome) {
+                auto s = weak.lock();
+                if (!s) {
+                    return;
+                }
+                asio::post(s->strand_, [s, state, step_fn, req_type, outcome = std::move(outcome)] {
+                    if (s->closed_ || s->closing_) {
+                        return;
+                    }
+                    nlohmann::json status{
+                        {"result", outcome.ok},
+                        {"code", static_cast<int>(outcome.code)}
+                    };
+                    if (!outcome.comment.empty()) {
+                        status["comment"] = outcome.comment;
+                    }
+                    nlohmann::json item_result{
+                        {"requestType", req_type},
+                        {"requestStatus", std::move(status)},
+                        {"responseData", outcome.data.is_null() ? nlohmann::json::object() : outcome.data}
+                    };
+                    state->results.push_back(std::move(item_result));
+                    if (!outcome.ok && state->halt_on_failure) {
+                        s->EnqueueFrame(EncodeServerFrame(
+                            0x1u,
+                            MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
+                        return;
+                    }
+                    ++state->index;
+                    (*step_fn)();
+                });
+            };
+
+            if (req_type.empty()) {
+                finish_item(RequestOutcome::Failure(
+                    RequestStatusCode::MissingRequestType,
+                    "Missing requestType."));
+                return;
+            }
+            self->DispatchSingleRequest(req_type, req_data, std::move(finish_item));
+        };
+
+        (*step_fn)();
+    }
+
+    void DispatchSingleRequest(
+        std::string_view request_type,
+        const nlohmann::json& request_data,
+        CompleteFn complete) {
+        if (!owner_.handler_) {
+            complete(RequestOutcome::Failure(
+                RequestStatusCode::UnsupportedRequestType,
+                "No request handler registered."));
+            return;
+        }
+        auto guard = std::make_shared<CompletionGuard>(std::move(complete));
+        try {
+            owner_.handler_(request_type, request_data, [guard](RequestOutcome outcome) {
+                guard->Complete(std::move(outcome));
+            });
+        } catch (...) {
+            guard->Complete(RequestOutcome::Failure(
+                RequestStatusCode::InternalError,
+                "Unhandled exception in request handler."));
+        }
+    }
+
+    void EnqueueFrame(std::string frame) {
+        EnqueueRawBytes(std::move(frame));
+    }
+
+    void EnqueueRawBytes(std::string bytes) {
+        if (closed_) {
+            return;
+        }
+        if (outbound_.count >= kMaxOutboundQueueMessages ||
+            outbound_.total_bytes + bytes.size() > kMaxOutboundQueueBytes) {
+            CloseWithCode(kWsClosePolicyViolation, "Outbound queue overflow.");
+            return;
+        }
+        if (outbound_.slots.empty()) {
+            outbound_.slots.resize(kMaxOutboundQueueMessages);
+        }
+        const std::size_t idx = (outbound_.head + outbound_.count) % outbound_.slots.size();
+        outbound_.total_bytes += bytes.size();
+        outbound_.slots[idx] = std::move(bytes);
+        ++outbound_.count;
+        if (!writing_) {
+            StartNextWrite();
+        }
+    }
+
+    void StartNextWrite() {
+        if (closed_ || outbound_.count == 0) {
+            writing_ = false;
+            return;
+        }
+        writing_ = true;
+        auto buf = std::make_shared<std::string>(std::move(outbound_.slots[outbound_.head]));
+        outbound_.total_bytes -= buf->size();
+        outbound_.head = (outbound_.head + 1) % outbound_.slots.size();
+        --outbound_.count;
+        auto self = shared_from_this();
+        asio::async_write(
+            socket_,
+            asio::buffer(*buf),
+            asio::bind_executor(strand_, [self, buf](const asio::error_code& ec, std::size_t) {
+                if (ec || self->closed_) {
+                    self->TerminateNow();
+                    return;
+                }
+                if (self->outbound_.count > 0) {
+                    self->StartNextWrite();
+                } else {
+                    self->writing_ = false;
+                    if (self->closing_) {
+                        self->TerminateNow();
+                    }
+                }
+            }));
+    }
+
+    void CloseWithCode(std::uint16_t code, std::string_view reason) {
+        if (closed_ || closing_) {
+            return;
+        }
+        closing_ = true;
+        auth_timer_.cancel();
+        if (!upgraded_) {
+            TerminateNow();
+            return;
+        }
+        std::string close_frame = EncodeCloseFrame(code, reason);
+        // Bypass normal queue limit if overflowing so close frame can flush or drop immediately.
+        if (outbound_.count >= kMaxOutboundQueueMessages ||
+            outbound_.total_bytes + close_frame.size() > kMaxOutboundQueueBytes) {
+            TerminateNow();
+            return;
+        }
+        EnqueueRawBytes(std::move(close_frame));
+    }
+
+    void TerminateNow() {
+        if (closed_) {
+            return;
+        }
+        closed_ = true;
+        closing_ = true;
+        identified_.store(false, std::memory_order_release);
+        subscriptions_ = 0;
+        subscriptions_atomic_.store(0, std::memory_order_release);
+        auth_timer_.cancel();
+        asio::error_code ec;
+        socket_.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+        socket_.close(ec);
+        ClearOutboundQueue();
+        decoder_.ReleaseMemory();
+        owner_.UnregisterSession(this);
+    }
+
+    AutomationWsServer& owner_;
+    asio::ip::tcp::socket socket_;
+    asio::strand<asio::any_io_executor> strand_;
+    asio::steady_timer auth_timer_;
+    std::string secret_;
+    std::string expected_auth_;
+    std::uint32_t auth_timeout_ms_ = kDefaultAuthTimeoutMs;
+
+    std::array<std::uint8_t, 8192> read_scratch_{};
+    std::string http_buffer_;
+    WsFrameDecoder decoder_;
+
+    OutboundRing outbound_;
+    bool upgraded_ = false;
+    bool writing_ = false;
+    bool closing_ = false;
+    bool closed_ = false;
+    std::atomic<bool> identified_{false};
+    std::uint32_t subscriptions_ = 0;
+    std::atomic<std::uint32_t> subscriptions_atomic_{0};
+};
+
+AutomationWsServer::AutomationWsServer() = default;
+
+AutomationWsServer::~AutomationWsServer() {
+    Stop();
+}
+
+bool AutomationWsServer::Start(
+    ServerConfig config,
+    RequestHandler handler,
+    std::string* error_out) {
+    if (running_.load(std::memory_order_acquire)) {
+        if (error_out) {
+            *error_out = "Automation WS server is already running.";
+        }
+        return false;
+    }
+    if (!ValidateLoopbackBindAddress(config.bind_address)) {
+        if (error_out) {
+            *error_out = "Automation WS server only permits loopback 127.0.0.1 bind.";
+        }
+        return false;
+    }
+    if (config.secret.empty()) {
+        if (error_out) {
+            *error_out = "Automation WS server requires a non-empty secret.";
+        }
+        return false;
+    }
+    if (config.max_clients == 0 || config.max_clients > 16) {
+        if (error_out) {
+            *error_out = "Invalid max_clients configuration.";
+        }
+        return false;
+    }
+
+    auto impl = std::make_unique<Impl>();
+    asio::error_code ec;
+    const asio::ip::address_v4 addr = asio::ip::make_address_v4(config.bind_address, ec);
+    if (ec) {
+        if (error_out) {
+            *error_out = "Invalid loopback IPv4 address.";
+        }
+        return false;
+    }
+    const asio::ip::tcp::endpoint endpoint(addr, config.port);
+    impl->acceptor.open(endpoint.protocol(), ec);
+    if (ec) {
+        if (error_out) {
+            *error_out = "Failed to open TCP acceptor: " + ec.message();
+        }
+        return false;
+    }
+#if !defined(_WIN32)
+    impl->acceptor.set_option(asio::ip::tcp::acceptor::reuse_address(true), ec);
+#endif
+    impl->acceptor.bind(endpoint, ec);
+    if (ec) {
+        if (error_out) {
+            *error_out = "Failed to bind loopback port: " + ec.message();
+        }
+        return false;
+    }
+    impl->acceptor.listen(asio::socket_base::max_listen_connections, ec);
+    if (ec) {
+        if (error_out) {
+            *error_out = "Failed to listen on loopback port: " + ec.message();
+        }
+        return false;
+    }
+    const auto local_ep = impl->acceptor.local_endpoint(ec);
+    if (ec || local_ep.port() == 0) {
+        if (error_out) {
+            *error_out = "Failed to resolve bound port.";
+        }
+        return false;
+    }
+
+    if (!WriteReadyFileAtomically(config.ready_file_path, local_ep.port(), error_out)) {
+        return false;
+    }
+
+    config_ = std::move(config);
+    handler_ = std::move(handler);
+    impl_ = std::move(impl);
+    bound_port_.store(local_ep.port(), std::memory_order_release);
+    subscription_mask_.store(0, std::memory_order_release);
+    running_.store(true, std::memory_order_release);
+
+    DoAccept();
+    io_thread_ = std::thread([this] {
+        impl_->io_ctx.run();
+    });
+    return true;
+}
+
+void AutomationWsServer::Stop() {
+    if (!running_.exchange(false, std::memory_order_acq_rel)) {
+        ScrubString(config_.secret);
+        return;
+    }
+    bound_port_.store(0, std::memory_order_release);
+    subscription_mask_.store(0, std::memory_order_release);
+
+    if (impl_) {
+        asio::post(impl_->io_ctx, [this] {
+            asio::error_code ec;
+            impl_->acceptor.close(ec);
+
+            std::vector<std::shared_ptr<ClientSession>> active;
+            {
+                std::lock_guard<std::mutex> lock(sessions_mutex_);
+                active = sessions_;
+            }
+            if (active.empty()) {
+                impl_->work_guard.reset();
+                return;
+            }
+            impl_->shutdown_timer.expires_after(std::chrono::milliseconds(150));
+            impl_->shutdown_timer.async_wait([this](const asio::error_code& timer_ec) {
+                if (timer_ec) {
+                    return;
+                }
+                std::vector<std::shared_ptr<ClientSession>> remaining;
+                {
+                    std::lock_guard<std::mutex> lock(sessions_mutex_);
+                    remaining = sessions_;
+                }
+                for (const auto& s : remaining) {
+                    s->ForceTerminateFromServer();
+                }
+                impl_->work_guard.reset();
+            });
+        });
+    }
+
+    std::vector<std::shared_ptr<ClientSession>> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        snapshot = sessions_;
+    }
+    for (const auto& session : snapshot) {
+        session->CloseFromServer(kWsCloseGoingAway, "Server stopping.");
+    }
+    snapshot.clear();
+
+    if (io_thread_.joinable()) {
+        io_thread_.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        std::vector<std::shared_ptr<ClientSession>>{}.swap(sessions_);
+    }
+
+    impl_.reset();
+    handler_ = {};
+    ScrubString(config_.secret);
+}
+
+void AutomationWsServer::PublishEvent(
+    EventSubscription category,
+    std::string_view event_type,
+    const EventDataBuilder& builder) {
+    if (!running_.load(std::memory_order_acquire) || !HasSubscribers(category) || !builder) {
+        return;
+    }
+
+    std::vector<std::shared_ptr<ClientSession>> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        if (sessions_.empty()) {
+            return;
+        }
+        snapshot = sessions_;
+    }
+
+    const nlohmann::json event_data = builder();
+    const std::string frame = EncodeServerFrame(
+        0x1u,
+        MakeEventEnvelope(event_type, static_cast<std::uint32_t>(category), event_data).dump());
+
+    for (const auto& session : snapshot) {
+        session->QueuePreencodedEvent(category, frame);
+    }
+}
+
+void AutomationWsServer::RecomputeSubscriptionMask() {
+    std::uint32_t mask = 0;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        for (const auto& session : sessions_) {
+            std::uint32_t session_mask = 0;
+            if (session->IsIdentifiedAndSubscribed(&session_mask)) {
+                mask |= session_mask;
+            }
+        }
+    }
+    subscription_mask_.store(mask, std::memory_order_release);
+}
+
+void AutomationWsServer::RegisterSession(const std::shared_ptr<ClientSession>& session) {
+    std::lock_guard<std::mutex> lock(sessions_mutex_);
+    sessions_.push_back(session);
+}
+
+void AutomationWsServer::UnregisterSession(const ClientSession* session) {
+    bool became_empty = false;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        sessions_.erase(
+            std::remove_if(sessions_.begin(), sessions_.end(),
+                [session](const std::shared_ptr<ClientSession>& item) {
+                    return item.get() == session;
+                }),
+            sessions_.end());
+        became_empty = sessions_.empty();
+    }
+    RecomputeSubscriptionMask();
+    if (became_empty && !running_.load(std::memory_order_acquire) && impl_) {
+        asio::post(impl_->io_ctx, [this] {
+            impl_->shutdown_timer.cancel();
+            impl_->work_guard.reset();
+        });
+    }
+}
+
+void AutomationWsServer::DoAccept() {
+    if (!running_.load(std::memory_order_acquire) || !impl_) {
+        return;
+    }
+    impl_->acceptor.async_accept([this](const asio::error_code& ec, asio::ip::tcp::socket socket) {
+        if (!running_.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (!ec) {
+            bool allow = false;
+            {
+                std::lock_guard<std::mutex> lock(sessions_mutex_);
+                allow = sessions_.size() < config_.max_clients;
+            }
+            if (!allow) {
+                auto sock_ptr = std::make_shared<asio::ip::tcp::socket>(std::move(socket));
+                auto resp = std::make_shared<std::string>(
+                    BuildHttpErrorResponse(503, "Maximum concurrent automation clients reached."));
+                asio::async_write(
+                    *sock_ptr,
+                    asio::buffer(*resp),
+                    [sock_ptr, resp](const asio::error_code&, std::size_t) {
+                        asio::error_code close_ec;
+                        sock_ptr->close(close_ec);
+                    });
+            } else {
+                auto session = std::make_shared<ClientSession>(
+                    *this,
+                    std::move(socket),
+                    config_.secret,
+                    config_.auth_timeout_ms);
+                RegisterSession(session);
+                session->Start();
+            }
+        }
+        if (running_.load(std::memory_order_acquire)) {
+            DoAccept();
+        }
+    });
+}
+
+} // namespace cohavora::automation

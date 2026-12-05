@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_lang_follow_system">Follow system</string>
+    <string name="model_lang_zh_cn">Simplified Chinese</string>
+    <string name="model_lang_en_us">English</string>
+    <string name="model_error_format">%1$s: %2$s</string>
+
+    <!-- Appearance modes -->
+    <string name="model_appearance_obsidian">Obsidian Dark</string>
+    <string name="model_appearance_teal">Qinglan Teal</string>
+    <string name="model_appearance_business_light">Business Light</string>
+
+    <!-- Settings options -->
+    <string name="model_audio_route_system_default">Follow system</string>
+    <string name="model_audio_route_speaker">Speaker</string>
+    <string name="model_audio_route_bluetooth_sco">Bluetooth headset first</string>
+    <string name="model_audio_route_earpiece">Earpiece</string>
+    <string name="model_video_codec_h264_hw">MediaCodec H.264 (Hardware first)</string>
+    <string name="model_video_codec_hevc_power_save">HEVC (H.265) (Power saving)</string>
+    <string name="model_video_codec_av1_fallback">AV1 / Software self-healing fallback</string>
+    <string name="model_share_quality_smooth">Smooth first · 1080p 30fps</string>
+    <string name="model_share_quality_clarity">Text clarity first · 2K 20fps</string>
+
+    <!-- Presence and event stream states -->
+    <string name="model_presence_online">Online</string>
+    <string name="model_presence_away">Away</string>
+    <string name="model_presence_in_meeting">In Meeting</string>
+    <string name="model_presence_busy">Busy</string>
+    <string name="model_presence_offline">Offline</string>
+    <string name="model_stream_disconnected">Offline</string>
+    <string name="model_stream_connecting">Connecting</string>
+    <string name="model_stream_connected">Live Online</string>
+    <string name="model_stream_reconnecting">Reconnecting</string>
+
+    <!-- Meeting state and layout -->
+    <string name="model_layout_immersive_pip">Immersive PiP</string>
+    <string name="model_layout_speaker_focus">Speaker View</string>
+    <string name="model_layout_grid_2x2">Grid View</string>
+    <string name="model_repeat_none">Does not repeat</string>
+    <string name="model_repeat_daily">Daily</string>
+    <string name="model_repeat_weekly">Weekly</string>
+    <string name="model_repeat_monthly">Monthly</string>
+    <string name="model_room_conn_idle">Not in meeting</string>
+    <string name="model_room_conn_connecting">Joining room…</string>
+    <string name="model_room_conn_connected">Connected</string>
+    <string name="model_room_conn_reconnecting">Reconnecting…</string>
+    <string name="model_room_conn_leaving">Leaving…</string>
+    <string name="model_renderer_gles2_ready">GLES2 Ready</string>
+    <string name="model_default_meeting_title">Cohavora Meeting</string>
+
+    <!-- QoS tiers -->
+    <string name="model_qos_excellent">Excellent</string>
+    <string name="model_qos_good">Good</string>
+    <string name="model_qos_fair">Fair</string>
+    <string name="model_qos_poor">Poor</string>
+    <string name="model_qos_unknown">Sampling</string>
+
+    <!-- Remote control phases -->
+    <string name="model_rc_idle">Not controlling</string>
+    <string name="model_rc_requesting">Waiting for approval…</string>
+    <string name="model_rc_awaiting_activation">Establishing control…</string>
+    <string name="model_rc_controlling">Remote controlling</string>
+
+    <!-- Whiteboard and screen share tools/defaults -->
+    <string name="model_wb_tool_pen">Pen</string>
+    <string name="model_wb_tool_highlighter">Highlighter</string>
+    <string name="model_wb_tool_line">Line</string>
+    <string name="model_wb_tool_rectangle">Rectangle</string>
+    <string name="model_wb_tool_ellipse">Ellipse</string>
+    <string name="model_wb_tool_arrow">Arrow</string>
+    <string name="model_wb_tool_text">Text</string>
+    <string name="model_wb_tool_eraser">Eraser</string>
+    <string name="model_wb_tool_laser">Laser</string>
+    <string name="model_wb_tool_pan">Pan</string>
+    <string name="model_wb_local_board">Local Board</string>
+    <string name="model_share_pipeline_idle">Not Sharing</string>
+
+    <!-- Organization tree -->
+    <string name="model_org_member_count">%1$d members</string>
+    <string name="model_org_member_count_one">%1$d member</string>
+    <string name="model_org_restricted_badge">Restricted</string>
+    <string name="model_org_child_dept_count">%1$d sub-depts</string>
+    <string name="model_org_child_dept_count_one">%1$d sub-dept</string>
+    <string name="model_org_loading_members">Loading members…</string>
+    <string name="model_org_restricted_notice">Only members of your department are visible</string>
+    <string name="model_org_empty_notice">No direct members in this department</string>
+
+    <!-- Meeting disconnect notices -->
+    <string name="model_disconnect_meeting_ended_title">Meeting Ended</string>
+    <string name="model_disconnect_room_deleted_msg">The host ended the meeting. You have returned to the home screen.</string>
+    <string name="model_disconnect_room_closed_msg">This meeting has closed. You have returned to the home screen.</string>
+    <string name="model_disconnect_removed_title">Removed from Meeting</string>
+    <string name="model_disconnect_removed_msg">You have been removed from this meeting by the host.</string>
+    <string name="model_disconnect_duplicate_title">Signed In Elsewhere</string>
+    <string name="model_disconnect_duplicate_msg">This account joined the meeting on another device, so this session was disconnected.</string>
+    <string name="model_disconnect_server_shutdown_title">Server Disconnected</string>
+    <string name="model_disconnect_server_shutdown_msg">The meeting server closed this connection. Please try again later.</string>
+    <string name="model_disconnect_network_title">Connection Lost</string>
+    <string name="model_disconnect_network_msg">The connection to the meeting server was lost and could not be restored. Check your network and rejoin.</string>
+    <string name="model_disconnect_fallback_title">Left Meeting</string>
+    <string name="model_disconnect_fallback_msg">You were disconnected from the meeting unexpectedly. Please try rejoining.</string>
+
+    <!-- OpenMeeting error formatter -->
+    <string name="model_err_account_already_registered">This account is already registered</string>
+    <string name="model_err_wrong_credentials">Incorrect account or password</string>
+    <string name="model_err_account_not_found">Account not found</string>
+    <string name="model_err_kicked_other_device">Your account signed in on another device. Please sign in again</string>
+    <string name="model_err_session_expired">Your sign-in session has expired. Please sign in again</string>
+    <string name="model_err_already_in_meeting_elsewhere">This account is already in the meeting on another device. Please leave that session first</string>
+    <string name="model_err_wrong_meeting_password">Incorrect meeting password</string>
+    <string name="model_err_no_meeting_permission">You do not have permission to access or manage this meeting</string>
+    <string name="model_err_meeting_ended_or_unavailable">This meeting has ended or is unavailable on the current server. Verify that mobile and desktop use the same server</string>
+    <string name="model_err_ai_already_online">An AI assistant is already active in this meeting</string>
+    <string name="model_err_ai_busy">AI assistant is busy. Please try again later</string>
+    <string name="model_err_contact_blocked">Unable to contact this user right now</string>
+    <string name="model_err_contact_request_not_found">Contact request not found</string>
+    <string name="model_err_contact_request_handled">This contact request has already been handled</string>
+    <string name="model_err_contact_not_found">Contact not found</string>
+    <string name="model_err_department_not_found">Department not found</string>
+    <string name="model_err_call_busy">The user is busy or in a meeting</string>
+    <string name="model_err_call_not_found">The call does not exist or has expired</string>
+    <string name="model_err_call_ended">The call has already ended</string>
+    <string name="model_err_call_permission_denied">You do not have permission for this call action</string>
+    <string name="model_err_record_or_meeting_not_found">No matching record or meeting was found on this server. Check the meeting ID and server URL</string>
+    <string name="model_err_internal_server">Internal server error. Please try again later</string>
+    <string name="model_err_server_database">Server database error. Please try again later</string>
+    <string name="model_err_server_network">Server network error. Please try again later</string>
+    <string name="model_err_server_data">Server data error. Please try again later</string>
+    <string name="model_err_invalid_args">Invalid request parameters</string>
+    <string name="model_err_parse_failed">Unable to parse server response data</string>
+    <string name="model_err_code_fallback">Error code %1$d</string>
+</resources>

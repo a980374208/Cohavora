@@ -70,6 +70,9 @@ std::unique_ptr<IStreamingAsrSession> createStreamingAsrSession(const StreamingA
 	case AgentSpeechProtocolMode::XaiSttWs:
 		inner = std::make_shared<XaiSttAsrSession>(config);
 		break;
+	case AgentSpeechProtocolMode::GeminiLiveWs:
+		inner = std::make_shared<GeminiLiveAsrSession>(config);
+		break;
 	default:
 		return nullptr;
 	}

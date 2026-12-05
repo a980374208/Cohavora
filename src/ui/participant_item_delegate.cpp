@@ -10,12 +10,12 @@ namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
 
 static const QColor AVATAR_COLORS[] = {
-    QColor("#2563EB"), // 蓝
-    QColor("#059669"), // 绿
-    QColor("#7C3AED"), // 紫
-    QColor("#DB2777"), // 粉
-    QColor("#D97706"), // 橙
-    QColor("#0891B2")  // 青
+    QColor("#2563EB"), // Blue
+    QColor("#059669"), // Green
+    QColor("#7C3AED"), // Purple
+    QColor("#DB2777"), // Pink
+    QColor("#D97706"), // Orange
+    QColor("#0891B2")  // Cyan
 };
 
 ParticipantItemDelegate::ParticipantItemDelegate(QObject *parent)
@@ -54,14 +54,14 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
 
     const QRect rect = option.rect;
 
-    // 1. 悬浮与选中背景绘制
+    // 1. Paint hover and selection background
     if (option.state & QStyle::State_Selected) {
         painter->fillRect(rect, Theme::color(Theme::ColorRole::AccentSoft));
     } else if (option.state & QStyle::State_MouseOver) {
         painter->fillRect(rect, Theme::color(Theme::ColorRole::Hover));
     }
 
-    // 获取数据属性
+    // Fetch item data properties
     QString name = index.data(NameRole).toString();
     QString identity = index.data(IdentityRole).toString();
     bool isLocal = index.data(IsLocalRole).toBool();
@@ -70,14 +70,14 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     bool isVideoEnabled = index.data(IsVideoEnabledRole).toBool();
     bool isSpeaking = index.data(IsSpeakingRole).toBool();
 
-    // 2. 绘制左侧圆形头像 (直径 32px)
+    // 2. Draw left circular avatar (32px diameter)
     int avatarSize = 32;
     QRect avatarRect(rect.left() + 10, rect.top() + (rect.height() - avatarSize) / 2, avatarSize, avatarSize);
     drawAvatar(painter, avatarRect, name.isEmpty() ? identity : name, isSpeaking);
 
-    // 3. 计算文字区域并绘制用户名与身份标签
+    // 3. Compute text area and draw display name and role badges
     int textStartX = avatarRect.right() + 10;
-    int rightControlsWidth = 84; // 为右侧麦克风、摄像头、更多按钮预留宽度
+    int rightControlsWidth = 84; // Reserve width for right-side mic, camera, and more buttons
     int maxTextWidth = rect.width() - textStartX - rightControlsWidth - 10;
 
     QFont nameFont = option.font;
@@ -85,7 +85,7 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     painter->setFont(nameFont);
     QFontMetrics fm(nameFont);
 
-    // 拼接补充文字 (我) 与 主持人
+    // Build suffix text: "(Me)" and Host
     QString suffix = "";
     if (isLocal) {
         suffix += QCoreApplication::translate("MeetingUI", " (Me)");
@@ -100,19 +100,19 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
 
     int textY = rect.top() + (rect.height() + fm.ascent() - fm.descent()) / 2;
 
-    // 绘制姓名 (白色)
+    // Draw name (primary text)
     painter->setPen(Theme::color(Theme::ColorRole::Text));
     painter->drawText(textStartX, textY, elidedName);
     int currentX = textStartX + fm.horizontalAdvance(elidedName);
 
-    // 绘制 (我)
+    // Draw "(Me)"
     if (isLocal) {
         painter->setPen(Theme::color(Theme::ColorRole::TextMuted));
         painter->drawText(currentX, textY, suffix);
         currentX += suffixWidth;
     }
 
-    // 绘制主持人胶囊标签
+    // Draw Host pill badge
     if (isHost) {
         currentX += 6;
         int tagH = 16;
@@ -136,7 +136,7 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
         painter->drawText(tagRect, Qt::AlignCenter, QCoreApplication::translate("MeetingUI", "Host"));
     }
 
-    // 4. 绘制右侧操作图标
+    // 4. Draw right-side action icons
     drawMicIcon(painter, getMicRect(rect), isAudioMuted, isSpeaking);
     drawCameraIcon(painter, getCameraRect(rect), isVideoEnabled);
     drawMoreIcon(painter, getMoreRect(rect));
@@ -147,14 +147,14 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
 void ParticipantItemDelegate::drawAvatar(QPainter *painter, const QRect &rect, const QString &name, bool isSpeaking) const {
     painter->save();
 
-    // 发言发光环
+    // Speaking glow ring
     if (isSpeaking) {
         painter->setPen(QPen(Theme::color(Theme::ColorRole::Success), 2.0));
         painter->setBrush(Qt::NoBrush);
         painter->drawEllipse(rect.adjusted(-1, -1, 1, 1));
     }
 
-    // 背景圆底色
+    // Circular background fill color
     uint hashVal = qHash(name);
     QColor bgColor = AVATAR_COLORS[hashVal % (sizeof(AVATAR_COLORS) / sizeof(AVATAR_COLORS[0]))];
 
@@ -162,13 +162,13 @@ void ParticipantItemDelegate::drawAvatar(QPainter *painter, const QRect &rect, c
     painter->setBrush(bgColor);
     painter->drawEllipse(rect);
 
-    // 取文字缩写
+    // Extract name initials
     QString initials = "?";
     if (!name.isEmpty()) {
         if (name.at(0).isLetter() && name.at(0).toLatin1() != 0) {
             initials = QString(name.at(0).toUpper());
         } else {
-            // 中文等非拉丁字符取最后 1-2 字
+            // For CJK and other non-Latin scripts, take the last 1-2 characters
             initials = name.right(name.length() > 2 ? 2 : 1);
         }
     }
@@ -194,17 +194,17 @@ void ParticipantItemDelegate::drawMicIcon(QPainter *painter, const QRect &rect, 
     int cx = rect.center().x();
     int cy = rect.center().y();
 
-    // 麦克风筒
+    // Microphone capsule
     QRect capsuleRect(cx - 3, cy - 6, 6, 9);
     painter->drawRoundedRect(capsuleRect, 3, 3);
 
-    // 麦克风下支架弧线与底部立柱
+    // Microphone cradle arc and base stand
     painter->setBrush(Qt::NoBrush);
     painter->drawArc(cx - 5, cy - 4, 10, 8, 0, -180 * 16);
     painter->drawLine(cx, cy + 4, cx, cy + 7);
     painter->drawLine(cx - 3, cy + 7, cx + 3, cy + 7);
 
-    // 若静音，画红色贯穿斜杠
+    // If muted, draw red diagonal strike-through
     if (isMuted) {
         painter->setPen(QPen(Theme::color(Theme::ColorRole::Danger), 1.8, Qt::SolidLine, Qt::RoundCap));
         painter->drawLine(rect.left() + 3, rect.bottom() - 3, rect.right() - 3, rect.top() + 3);
@@ -224,11 +224,11 @@ void ParticipantItemDelegate::drawCameraIcon(QPainter *painter, const QRect &rec
     int cx = rect.center().x();
     int cy = rect.center().y();
 
-    // 摄像机机身
+    // Camera body
     QRect bodyRect(cx - 6, cy - 4, 8, 8);
     painter->drawRoundedRect(bodyRect, 1.5, 1.5);
 
-    // 镜头三角形
+    // Lens triangle
     QPainterPath lensPath;
     lensPath.moveTo(cx + 3, cy - 3);
     lensPath.lineTo(cx + 6, cy - 5);
@@ -237,7 +237,7 @@ void ParticipantItemDelegate::drawCameraIcon(QPainter *painter, const QRect &rec
     lensPath.closeSubpath();
     painter->drawPath(lensPath);
 
-    // 若关摄，画红色贯穿斜杠
+    // If camera is off, draw red diagonal strike-through
     if (!isVideoEnabled) {
         painter->setPen(QPen(Theme::color(Theme::ColorRole::Danger), 1.8, Qt::SolidLine, Qt::RoundCap));
         painter->drawLine(rect.left() + 3, rect.bottom() - 3, rect.right() - 3, rect.top() + 3);

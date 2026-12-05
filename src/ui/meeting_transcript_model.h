@@ -29,7 +29,7 @@ enum TranscriptItemRoles {
 };
 
 /**
- * @brief 多人实时转写记录数据模型（MVD 架构，支持按 segmentId 增量合并中间结果与 5000 条上限裁剪）。
+ * @brief Real-time multi-party transcript record data model (MVD architecture; supports incremental merging of interim results by segmentId and 5000-entry cap pruning).
  */
 class MeetingTranscriptModel final : public QAbstractListModel {
     Q_OBJECT
@@ -65,7 +65,7 @@ private:
 };
 
 /**
- * @brief 多人转写搜索与说话人过滤代理模型。
+ * @brief Multi-party transcript search and speaker filter proxy model.
  */
 class MeetingTranscriptFilterProxyModel final : public QSortFilterProxyModel {
     Q_OBJECT

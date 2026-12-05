@@ -9,11 +9,11 @@ namespace {
 webrtc::AudioProcessing::Config BuildWebRtcApmConfig(const ApmConfig& config, bool use_ai_plugin) {
     webrtc::AudioProcessing::Config apm_cfg;
 
-    // 1. AEC (Acoustic Echo Cancellation) 回声消除
+    // 1. AEC (Acoustic Echo Cancellation)
     apm_cfg.echo_canceller.enabled = config.enable_aec;
     apm_cfg.echo_canceller.mobile_mode = false;
 
-    // 2. ANS (Audio Noise Suppression) 噪声抑制
+    // 2. ANS (Audio Noise Suppression)
     // When an AI filter plugin is active for uplink capture, disable built-in
     // WebRTC ANS to prevent double-suppression artifacts while keeping AEC3/HPF/AGC active;
     // when AI is requested without a working plugin (or after circuit breaker), fall back to kVeryHigh.
@@ -44,7 +44,7 @@ webrtc::AudioProcessing::Config BuildWebRtcApmConfig(const ApmConfig& config, bo
         }
     }
 
-    // 3. AGC (Automatic Gain Control) 自动增益控制
+    // 3. AGC (Automatic Gain Control)
     apm_cfg.gain_controller1.enabled = config.enable_agc;
     switch (config.agc_mode) {
         case GainControlMode::AdaptiveAnalog:
@@ -60,7 +60,7 @@ webrtc::AudioProcessing::Config BuildWebRtcApmConfig(const ApmConfig& config, bo
     apm_cfg.gain_controller1.target_level_dbfs = config.target_gain_dbfs;
     apm_cfg.gain_controller1.compression_gain_db = config.compression_gain_db;
 
-    // 4. HPF (High Pass Filter) 高通滤波器 (过滤 80Hz 以下杂音)
+    // 4. HPF (High Pass Filter; attenuates noise below 80Hz)
     apm_cfg.high_pass_filter.enabled = config.enable_hpf;
 
     return apm_cfg;
@@ -143,7 +143,7 @@ void AudioApmProcessor::ProcessRenderFrame(const AudioFrame& render_frame) {
 
     webrtc::StreamConfig stream_cfg(rate, channels);
 
-    // Fast-path: 刚好是单个 10ms 块且 FIFO 为空
+    // Fast-path: exact single 10ms block with an empty FIFO
     if (samples_per_channel == samples_per_10ms_per_channel &&
         render_frame.data().size() >= total_samples_per_10ms &&
         render_buffer_.empty()) {
@@ -157,7 +157,7 @@ void AudioApmProcessor::ProcessRenderFrame(const AudioFrame& render_frame) {
         return;
     }
 
-    // 分帧处理: 将数据存入 FIFO，按 10ms 连续切片投递
+    // Frame buffering: push samples into FIFO and feed contiguous 10ms slices
     render_buffer_.insert(render_buffer_.end(), render_frame.data().begin(), render_frame.data().end());
     while (render_buffer_.size() >= total_samples_per_10ms) {
         int16_t* src_pcm = render_buffer_.data();
@@ -181,7 +181,7 @@ AudioFrame AudioApmProcessor::ProcessCaptureFrame(const AudioFrame& capture_fram
     int channels = capture_frame.numChannels();
     int samples_per_channel = capture_frame.samplesPerChannel();
 
-    // APM 严格要求 10ms 帧长 (如 48kHz 下为 480 采样点)，若不是 10ms 则跳过 APM 避免越界写
+    // APM strictly requires 10ms frames (e.g., 480 samples at 48kHz); bypass APM otherwise to avoid out-of-bounds writes
     if (rate <= 0 || channels <= 0 || samples_per_channel != (rate / 100)) {
         return capture_frame;
     }

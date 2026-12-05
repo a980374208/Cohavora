@@ -1,0 +1,529 @@
+package com.cohavora.feature.settings
+
+import com.cohavora.core.model.AppStringRef
+import com.cohavora.core.model.AppStrings
+
+enum class SettingsPage(val titleRef: AppStringRef) {
+    Root(S.settings_page_root),
+    General(S.settings_page_general),
+    AudioVideo(S.settings_page_av),
+    ShareSecurity(S.settings_page_share_security),
+    AiAssistant(S.settings_page_ai),
+    About(S.settings_page_about);
+
+    val title: String
+        get() = AppStrings.get(titleRef)
+}
+
+enum class AvSubTab(val labelRef: AppStringRef) {
+    Audio(S.settings_tab_av_audio),
+    Video(S.settings_tab_av_video);
+
+    val label: String
+        get() = AppStrings.get(labelRef)
+}
+
+enum class ShareSecuritySubTab(val labelRef: AppStringRef) {
+    Share(S.settings_tab_share),
+    E2ee(S.settings_tab_e2ee);
+
+    val label: String
+        get() = AppStrings.get(labelRef)
+}
+
+enum class AiSubTab(val labelRef: AppStringRef) {
+    Config(S.settings_tab_ai_config),
+    Copilot(S.settings_tab_ai_copilot);
+
+    val label: String
+        get() = AppStrings.get(labelRef)
+}
+
+enum class AboutSubTab(val labelRef: AppStringRef) {
+    Update(S.settings_tab_about_update),
+    Diagnostics(S.settings_tab_about_diag);
+
+    val label: String
+        get() = AppStrings.get(labelRef)
+}
+
+data class SettingsNavRequest(
+    val page: SettingsPage,
+    val aiSubTab: AiSubTab? = null,
+    val nonce: Long = 0L
+)
+
+data class SettingsSearchEntry(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val page: SettingsPage,
+    val avSubTab: AvSubTab? = null,
+    val shareSecuritySubTab: ShareSecuritySubTab? = null,
+    val aiSubTab: AiSubTab? = null,
+    val aboutSubTab: AboutSubTab? = null,
+    val keywords: List<String> = emptyList(),
+    val opensProfileSheet: Boolean = false
+) {
+    val subTabLabel: String?
+        get() = avSubTab?.label
+            ?: shareSecuritySubTab?.label
+            ?: aiSubTab?.label
+            ?: aboutSubTab?.label
+
+    val categoryPath: String
+        get() = if (subTabLabel != null) "${page.title} · $subTabLabel" else page.title
+}
+
+object SettingsSearchIndex {
+
+    private data class EntrySpec(
+        val id: String,
+        val titleRef: AppStringRef,
+        val subtitleRef: AppStringRef,
+        val page: SettingsPage,
+        val avSubTab: AvSubTab? = null,
+        val shareSecuritySubTab: ShareSecuritySubTab? = null,
+        val aiSubTab: AiSubTab? = null,
+        val aboutSubTab: AboutSubTab? = null,
+        val keywords: List<String> = emptyList(),
+        val opensProfileSheet: Boolean = false
+    ) {
+        fun toEntry(): SettingsSearchEntry = SettingsSearchEntry(
+            id = id,
+            title = AppStrings.get(titleRef),
+            subtitle = AppStrings.get(subtitleRef),
+            page = page,
+            avSubTab = avSubTab,
+            shareSecuritySubTab = shareSecuritySubTab,
+            aiSubTab = aiSubTab,
+            aboutSubTab = aboutSubTab,
+            keywords = keywords,
+            opensProfileSheet = opensProfileSheet
+        )
+    }
+
+    private val WHITESPACE_REGEX = Regex("[\\s\\u3000]+")
+
+    private val hotKeywordRefs: List<AppStringRef> = listOf(
+        S.settings_hot_kw_ai_model,
+        S.settings_hot_kw_e2ee,
+        S.settings_hot_kw_audio_route,
+        S.settings_hot_kw_appearance,
+        S.settings_hot_kw_screen_share,
+        S.settings_hot_kw_kernel_diag
+    )
+
+    val hotKeywords: List<String>
+        get() = hotKeywordRefs.map { AppStrings.get(it) }
+
+    private val entrySpecs: List<EntrySpec> = listOf(
+        EntrySpec(
+            id = "profile_edit",
+            titleRef = S.settings_search_profile_edit_title,
+            subtitleRef = S.settings_search_profile_edit_sub,
+            page = SettingsPage.Root,
+            keywords = listOf(
+                "profile", "account", "user", "nickname", "signature", "email", "phone", "avatar",
+                "个人资料", "资料", "昵称", "签名", "邮箱", "手机", "头像", "账号"
+            ),
+            opensProfileSheet = true
+        ),
+        EntrySpec(
+            id = "logout",
+            titleRef = S.settings_search_logout_title,
+            subtitleRef = S.settings_search_logout_sub,
+            page = SettingsPage.Root,
+            keywords = listOf(
+                "logout", "signout", "sign out", "exit", "credential", "account",
+                "退出", "退出登录", "注销", "登出", "凭据", "账号"
+            )
+        ),
+        EntrySpec(
+            id = "appearance_mode",
+            titleRef = S.settings_search_appearance_title,
+            subtitleRef = S.settings_search_appearance_sub,
+            page = SettingsPage.General,
+            keywords = listOf(
+                "theme", "appearance", "dark", "light", "obsidian", "teal", "color", "general",
+                "外观", "主题", "深色", "暗夜", "浅色", "亮色", "青岚", "皮肤", "常规"
+            )
+        ),
+        EntrySpec(
+            id = "app_language",
+            titleRef = S.settings_search_language_title,
+            subtitleRef = S.settings_search_language_sub,
+            page = SettingsPage.General,
+            keywords = listOf(
+                "language", "locale", "chinese", "english", "system", "general", "i18n",
+                "语言", "界面语言", "中文", "英文", "简体中文", "跟随系统", "切换语言", "常规"
+            )
+        ),
+        EntrySpec(
+            id = "auto_mic",
+            titleRef = S.settings_auto_mic_title,
+            subtitleRef = S.settings_auto_mic_sub,
+            page = SettingsPage.General,
+            keywords = listOf(
+                "mic", "microphone", "mute", "unmute", "join", "auto", "general",
+                "入会", "默认", "麦克风", "开麦", "静音", "自动开麦", "常规"
+            )
+        ),
+        EntrySpec(
+            id = "auto_cam",
+            titleRef = S.settings_auto_cam_title,
+            subtitleRef = S.settings_auto_cam_sub,
+            page = SettingsPage.General,
+            keywords = listOf(
+                "cam", "camera", "video", "join", "auto", "general",
+                "入会", "默认", "摄像头", "相机", "视频", "自动开画", "常规"
+            )
+        ),
+        EntrySpec(
+            id = "keep_screen_on",
+            titleRef = S.settings_keep_screen_on_title,
+            subtitleRef = S.settings_keep_screen_on_sub,
+            page = SettingsPage.General,
+            keywords = listOf(
+                "screen", "wakelock", "keep", "display", "sleep", "general",
+                "常亮", "息屏", "屏幕", "防休眠", "亮屏", "常规"
+            )
+        ),
+        EntrySpec(
+            id = "audio_route",
+            titleRef = S.settings_audio_route_title,
+            subtitleRef = S.settings_search_audio_route_sub,
+            page = SettingsPage.AudioVideo,
+            avSubTab = AvSubTab.Audio,
+            keywords = listOf(
+                "audio", "route", "speaker", "bluetooth", "sco", "earpiece", "headset", "system",
+                "音频", "路由", "扬声器", "外放", "蓝牙", "耳机", "听筒", "跟随系统", "音视频"
+            )
+        ),
+        EntrySpec(
+            id = "mic_test",
+            titleRef = S.settings_search_mic_test_title,
+            subtitleRef = S.settings_search_mic_test_sub,
+            page = SettingsPage.AudioVideo,
+            avSubTab = AvSubTab.Audio,
+            keywords = listOf(
+                "mic", "microphone", "audiorecord", "level", "input", "test", "audio",
+                "麦克风", "测试", "电平", "音量", "拾音", "采集", "设备自检", "音视频"
+            )
+        ),
+        EntrySpec(
+            id = "speaker_test",
+            titleRef = S.settings_search_speaker_test_title,
+            subtitleRef = S.settings_search_speaker_test_sub,
+            page = SettingsPage.AudioVideo,
+            avSubTab = AvSubTab.Audio,
+            keywords = listOf(
+                "speaker", "audiotrack", "playback", "output", "test", "tone", "audio",
+                "扬声器", "试听", "测试音", "播放", "外放", "输出", "音视频"
+            )
+        ),
+        EntrySpec(
+            id = "camera_preview",
+            titleRef = S.settings_camera_preview_title,
+            subtitleRef = S.settings_search_camera_preview_sub,
+            page = SettingsPage.AudioVideo,
+            avSubTab = AvSubTab.Video,
+            keywords = listOf(
+                "camera", "camera2", "preview", "selfie", "video", "test", "check",
+                "摄像头", "相机", "预览", "自检", "视频", "音视频"
+            )
+        ),
+        EntrySpec(
+            id = "camera_lens",
+            titleRef = S.settings_search_camera_lens_title,
+            subtitleRef = S.settings_camera_lens_sub,
+            page = SettingsPage.AudioVideo,
+            avSubTab = AvSubTab.Video,
+            keywords = listOf(
+                "camera", "front", "rear", "back", "lens", "switch", "video",
+                "前置", "后置", "镜头", "摄像头", "切换", "视频", "音视频"
+            )
+        ),
+        EntrySpec(
+            id = "cam_mirror",
+            titleRef = S.settings_cam_mirror_title,
+            subtitleRef = S.settings_cam_mirror_sub,
+            page = SettingsPage.AudioVideo,
+            avSubTab = AvSubTab.Video,
+            keywords = listOf(
+                "mirror", "flip", "camera", "preview", "selfie", "video",
+                "镜像", "翻转", "自拍", "摄像头", "视频", "音视频"
+            )
+        ),
+        EntrySpec(
+            id = "video_codec",
+            titleRef = S.settings_video_codec_title,
+            subtitleRef = S.settings_search_video_codec_sub,
+            page = SettingsPage.AudioVideo,
+            avSubTab = AvSubTab.Video,
+            keywords = listOf(
+                "codec", "encoder", "hardware", "mediacodec", "h264", "h.264", "h265", "h.265", "hevc", "av1", "video",
+                "编码", "硬件编码", "编解码", "视频", "音视频"
+            )
+        ),
+        EntrySpec(
+            id = "share_privacy_shield",
+            titleRef = S.settings_share_privacy_shield_title,
+            subtitleRef = S.settings_share_privacy_shield_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.Share,
+            keywords = listOf(
+                "share", "screen", "privacy", "shield", "notification", "banner",
+                "屏幕共享", "共享", "隐私", "保护盾", "隐私护盾", "通知", "屏蔽"
+            )
+        ),
+        EntrySpec(
+            id = "share_system_audio",
+            titleRef = S.settings_share_system_audio_title,
+            subtitleRef = S.settings_search_share_system_audio_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.Share,
+            keywords = listOf(
+                "share", "screen", "audio", "system", "playback", "sound",
+                "屏幕共享", "共享音频", "设备音频", "系统声音", "媒体声音"
+            )
+        ),
+        EntrySpec(
+            id = "share_call_protection",
+            titleRef = S.settings_share_call_protection_title,
+            subtitleRef = S.settings_share_call_protection_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.Share,
+            keywords = listOf(
+                "share", "screen", "call", "protection", "focus", "pause",
+                "屏幕共享", "通话保护", "来电", "暂停共享", "音频焦点"
+            )
+        ),
+        EntrySpec(
+            id = "share_floating_bar",
+            titleRef = S.settings_share_floating_bar_title,
+            subtitleRef = S.settings_share_floating_bar_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.Share,
+            keywords = listOf(
+                "share", "floating", "overlay", "bar", "window", "pip",
+                "屏幕共享", "悬浮", "悬浮窗", "控制栏", "跨应用", "浮窗"
+            )
+        ),
+        EntrySpec(
+            id = "share_pre_sheet",
+            titleRef = S.settings_share_pre_sheet_title,
+            subtitleRef = S.settings_share_pre_sheet_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.Share,
+            keywords = listOf(
+                "share", "prompt", "confirm", "sheet", "dialog", "privacy",
+                "屏幕共享", "保护提示", "确认", "弹窗", "提示"
+            )
+        ),
+        EntrySpec(
+            id = "e2ee_default",
+            titleRef = S.settings_e2ee_default_title,
+            subtitleRef = S.settings_search_e2ee_default_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.E2ee,
+            keywords = listOf(
+                "e2ee", "encrypt", "encryption", "security", "aes", "gcm", "framecryptor",
+                "端到端", "加密", "安全", "默认加密", "端到端加密"
+            )
+        ),
+        EntrySpec(
+            id = "e2ee_key",
+            titleRef = S.settings_search_e2ee_key_title,
+            subtitleRef = S.settings_search_e2ee_key_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.E2ee,
+            keywords = listOf(
+                "e2ee", "key", "secret", "passphrase", "password", "ascii", "security",
+                "密钥", "共享密钥", "密码", "端到端", "加密", "安全"
+            )
+        ),
+        EntrySpec(
+            id = "e2ee_status",
+            titleRef = S.settings_e2ee_status_title,
+            subtitleRef = S.settings_search_e2ee_status_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.E2ee,
+            keywords = listOf(
+                "e2ee", "status", "framecryptor", "aes", "gcm", "security",
+                "加密状态", "安全状态", "端到端", "密钥状态"
+            )
+        ),
+        EntrySpec(
+            id = "ai_endpoint",
+            titleRef = S.settings_search_ai_endpoint_title,
+            subtitleRef = S.settings_search_ai_endpoint_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "assistant", "copilot", "endpoint", "url", "https", "openai", "baseurl", "api",
+                "助手", "地址", "接口", "端点", "服务端点", "大模型"
+            )
+        ),
+        EntrySpec(
+            id = "ai_api_key",
+            titleRef = S.settings_search_ai_api_key_title,
+            subtitleRef = S.settings_search_ai_api_key_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "assistant", "api", "key", "token", "bearer", "secret", "memory",
+                "助手", "密钥", "令牌", "内存", "密码"
+            )
+        ),
+        EntrySpec(
+            id = "ai_model",
+            titleRef = S.settings_search_ai_model_title,
+            subtitleRef = S.settings_search_ai_model_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "assistant", "model", "models", "fetch", "catalog", "llm", "gpt", "qwen", "claude", "deepseek",
+                "模型", "获取模型", "拉取模型", "选择模型", "模型选择", "对话模型", "助手"
+            )
+        ),
+        EntrySpec(
+            id = "ai_allow_actions",
+            titleRef = S.settings_search_ai_allow_actions_title,
+            subtitleRef = S.settings_search_ai_allow_actions_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "assistant", "action", "actions", "tool", "tools", "write", "permission",
+                "助手", "执行操作", "操作权限", "工具调用", "权限"
+            )
+        ),
+        EntrySpec(
+            id = "ai_allow_directory",
+            titleRef = S.settings_search_ai_allow_directory_title,
+            subtitleRef = S.settings_search_ai_allow_directory_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "assistant", "directory", "contacts", "org", "schedule", "context", "permission",
+                "助手", "账号目录", "通讯录", "联系人", "组织架构", "日程", "权限"
+            )
+        ),
+        EntrySpec(
+            id = "copilot_captions",
+            titleRef = S.settings_copilot_captions_title,
+            subtitleRef = S.settings_search_copilot_captions_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Copilot,
+            keywords = listOf(
+                "copilot", "caption", "captions", "subtitle", "asr", "stt", "speech", "transcript",
+                "字幕", "语音字幕", "实时字幕", "转写", "语音识别", "智能协作"
+            )
+        ),
+        EntrySpec(
+            id = "copilot_translate",
+            titleRef = S.settings_copilot_translate_title,
+            subtitleRef = S.settings_search_copilot_translate_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Copilot,
+            keywords = listOf(
+                "copilot", "translate", "translation", "bilingual", "language", "caption",
+                "翻译", "双语", "实时翻译", "字幕", "中英"
+            )
+        ),
+        EntrySpec(
+            id = "copilot_minutes",
+            titleRef = S.settings_copilot_minutes_title,
+            subtitleRef = S.settings_search_copilot_minutes_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Copilot,
+            keywords = listOf(
+                "copilot", "minutes", "summary", "todo", "action", "markdown",
+                "纪要", "会议纪要", "待办", "摘要", "总结"
+            )
+        ),
+        EntrySpec(
+            id = "app_update",
+            titleRef = S.settings_search_app_update_title,
+            subtitleRef = S.settings_search_app_update_sub,
+            page = SettingsPage.About,
+            aboutSubTab = AboutSubTab.Update,
+            keywords = listOf(
+                "update", "version", "upgrade", "check", "download", "install", "apk", "about",
+                "更新", "检查更新", "版本", "升级", "下载", "安装", "关于"
+            )
+        ),
+        EntrySpec(
+            id = "kernel_diag",
+            titleRef = S.settings_diag_section,
+            subtitleRef = S.settings_search_kernel_diag_sub,
+            page = SettingsPage.About,
+            aboutSubTab = AboutSubTab.Diagnostics,
+            keywords = listOf(
+                "kernel", "abi", "gles", "gles2", "mediacodec", "probe", "hardware", "diagnostics", "about",
+                "内核", "内核诊断", "网络诊断", "硬件", "自检", "重新自检", "渲染", "诊断", "关于"
+            )
+        ),
+        EntrySpec(
+            id = "export_diag",
+            titleRef = S.settings_search_export_diag_title,
+            subtitleRef = S.settings_search_export_diag_sub,
+            page = SettingsPage.About,
+            aboutSubTab = AboutSubTab.Diagnostics,
+            keywords = listOf(
+                "diagnostics", "export", "copy", "summary", "log", "events", "redact", "debug", "about",
+                "诊断", "诊断包", "导出", "安全摘要", "日志", "事件", "脱敏", "网络诊断", "内核诊断"
+            )
+        )
+    )
+
+    val entries: List<SettingsSearchEntry>
+        get() = entrySpecs.map { it.toEntry() }
+
+    fun entryById(id: String): SettingsSearchEntry? =
+        entrySpecs.firstOrNull { it.id == id }?.toEntry()
+
+    fun search(query: String): List<SettingsSearchEntry> {
+        val normalized = query.trim().lowercase()
+        if (normalized.isEmpty()) return emptyList()
+        val tokens = normalized.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+
+        return entries.mapNotNull { entry ->
+            val score = scoreEntry(entry, normalized, tokens)
+            if (score > 0) entry to score else null
+        }.sortedByDescending { it.second }
+            .map { it.first }
+    }
+
+    private fun scoreEntry(
+        entry: SettingsSearchEntry,
+        fullQuery: String,
+        tokens: List<String>
+    ): Int {
+        val title = entry.title.lowercase()
+        val subtitle = entry.subtitle.lowercase()
+        val path = entry.categoryPath.lowercase()
+        val keywords = entry.keywords.map { it.lowercase() }
+
+        var total = 0
+        for (token in tokens) {
+            val tokenScore = when {
+                title == token -> 100
+                title.startsWith(token) -> 60
+                token in title -> 40
+                keywords.any { it == token } -> 35
+                keywords.any { token in it } -> 25
+                token in path -> 15
+                token in subtitle -> 10
+                else -> 0
+            }
+            if (tokenScore == 0) return 0
+            total += tokenScore
+        }
+
+        if (fullQuery in title) total += 50
+        if (keywords.any { it == fullQuery }) total += 30
+        return total
+    }
+}

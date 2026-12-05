@@ -1,5 +1,6 @@
 #pragma once
 
+#include "src/core/presence_watch_policy.h"
 #include "src/net/contact_types.h"
 
 #include <QtCore/QHash>
@@ -58,7 +59,7 @@ private:
         QStringList users;
     };
     std::vector<ViewportSource> _viewports;
-    QStringList _lastSentViewportUsers;
+    cohavora::presence::PresenceWatchCoordinator _watchCore;
     QTimer _viewportThrottleTimer;
     bool _localInMeeting = false;
     QString _localMeetingId;

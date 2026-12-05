@@ -735,12 +735,12 @@ void CameraSourceManager::HandleProbeFrameReceived(uint64_t generation,
         out_src = output_source_;
     }
 
-    // 交付首帧到真实推流与预览
+    // Deliver the first frame to live streaming and preview
     if (out_src) {
         out_src->captureFrame(frame, options);
     }
 
-    // 异步安全释放旧设备
+    // Asynchronously and safely release the old device
     if (old_active) {
         ScheduleCleanup([old_active, old_initial]() {
             if (old_initial) RetireInitialCapture(old_initial);
@@ -763,7 +763,7 @@ void CameraSourceManager::HandleProbeTimeout(uint64_t generation,
         if (switch_generation_.load() != generation || switch_state_ != CameraSwitchState::Probing) {
             switch_span->Finish(diagnostic::Outcome::Cancelled,
                 diagnostic::DeviceSwitchReason::Superseded);
-            return; // 已经完成提交或已被新代际取代
+            return; // Already committed or superseded by a newer generation
         }
 
 

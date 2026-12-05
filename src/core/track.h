@@ -24,6 +24,10 @@
 #include "video_frame_admission.h"
 #include "telemetry/stats.h"
 
+namespace webrtc {
+class VideoFrame;
+}
+
 namespace livekit {
 
 namespace render {
@@ -215,6 +219,7 @@ public:
     using AudioFrameSink = std::function<void(const AudioFrame&)>;
     using VideoFrameSink = std::function<void(const VideoFrame&, const VideoCaptureOptions&)>;
     using I420VideoFrameSink = std::function<void(std::shared_ptr<const render::OwnedI420Frame>)>;
+    using NativeVideoFrameSink = std::function<void(const webrtc::VideoFrame&)>;
     using StatsProvider = std::function<std::optional<StatsReport>(std::chrono::milliseconds timeout)>;
 
 private:
@@ -223,6 +228,7 @@ private:
         std::shared_ptr<VideoFrameAdmission> admission;
         std::function<bool()> valid;
         std::function<bool()> uses_retained;
+        NativeVideoFrameSink native_sink;
     };
 
 public:
@@ -234,7 +240,9 @@ public:
         I420VideoFrameDelivery(I420VideoFrameDelivery&&) = default;
         I420VideoFrameDelivery& operator=(I420VideoFrameDelivery&&) = default;
         I420VideoFrameDelivery(const I420VideoFrameDelivery&) = delete;
-        bool empty() const { return recipients_.empty(); }
+        bool empty() const {
+            return std::none_of(recipients_.begin(), recipients_.end(), [](const auto& r) { return bool(r.entry); });
+        }
         uint64_t rejected_rate = 0;
         uint64_t rejected_inactive = 0;
         uint64_t rejected_busy = 0;
@@ -243,12 +251,23 @@ public:
             if (!frame) return;
             for (auto& recipient : recipients_) {
                 const auto& entry = recipient.entry;
+                if (!entry) continue;
                 if ((!binding_valid || binding_valid()) &&
                     (!entry->valid || entry->valid()) && recipient.permit.Commit()) {
                     entry->sink(frame);
                 }
             }
             recipients_.clear();
+        }
+        void DeliverNative(const webrtc::VideoFrame& frame) {
+            for (auto& recipient : recipients_) {
+                if (!recipient.entry || !recipient.entry->native_sink) continue;
+                const auto entry = std::move(recipient.entry);
+                if ((!binding_valid || binding_valid()) &&
+                    (!entry->valid || entry->valid()) && recipient.permit.Commit()) {
+                    entry->native_sink(frame);
+                }
+            }
         }
     private:
         friend class Track;
@@ -499,7 +518,8 @@ public:
     I420VideoFrameSubscription subscribeI420VideoFrames(
             I420VideoFrameSink sink,
             std::shared_ptr<VideoFrameAdmission> admission = {},
-            std::function<bool()> valid = {}, std::function<bool()> uses_retained = {}) {
+            std::function<bool()> valid = {}, std::function<bool()> uses_retained = {},
+            NativeVideoFrameSink native_sink = {}) {
         if (!sink) return {};
 
         auto registry = i420_video_sink_registry_;
@@ -507,7 +527,8 @@ public:
         const uint64_t id = registry->next_id++;
         if (!admission) admission = std::make_shared<VideoFrameAdmission>();
         registry->sinks.emplace(id, std::make_shared<I420VideoSinkEntry>(
-            I420VideoSinkEntry{std::move(sink), std::move(admission), std::move(valid), std::move(uses_retained)}));
+            I420VideoSinkEntry{std::move(sink), std::move(admission), std::move(valid), std::move(uses_retained),
+                std::move(native_sink)}));
         return I420VideoFrameSubscription(registry, id);
     }
 

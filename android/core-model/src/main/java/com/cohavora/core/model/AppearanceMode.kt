@@ -1,0 +1,25 @@
+package com.cohavora.core.model
+
+/**
+ * Three client appearance modes supporting instant hot switching. Plan C (Obsidian dark spatial fluid style) is enabled by default.
+ */
+enum class AppearanceMode(val key: String) {
+    Obsidian("obsidian"),
+    Teal("teal"),
+    BusinessLight("business_light");
+
+    val displayNameRef: AppStringRef
+        get() = when (this) {
+            Obsidian -> S.model_appearance_obsidian
+            Teal -> S.model_appearance_teal
+            BusinessLight -> S.model_appearance_business_light
+        }
+
+    val displayName: String
+        get() = AppStrings.get(displayNameRef)
+
+    companion object {
+        fun fromKey(key: String?): AppearanceMode =
+            entries.firstOrNull { it.key == key } ?: Obsidian
+    }
+}

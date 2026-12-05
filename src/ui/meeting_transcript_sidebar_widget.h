@@ -22,7 +22,7 @@ class MeetingTranscriptItemDelegate;
 class MeetingTranscriptModel;
 
 /**
- * @brief 多人实时转写与会后结构化纪要侧边栏（严格采用 View + Delegate + Model 架构）。
+ * @brief Real-time multi-party transcription and post-meeting structured minutes sidebar (strictly follows View + Delegate + Model architecture).
  */
 class MeetingTranscriptSidebarWidget final : public QWidget {
     Q_OBJECT

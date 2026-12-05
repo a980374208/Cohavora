@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Service endpoint policy -->
+    <string name="net_endpoint_unconfigured">OpenMeeting server URL is not configured</string>
+    <string name="net_endpoint_invalid_url">Invalid server URL format (only http/https without credentials is supported)</string>
+    <string name="net_endpoint_insecure_blocked">Non-HTTPS URL blocked by security policy (enable debug override in Advanced Settings)</string>
+
+    <!-- HTTP client validation and error messages -->
+    <string name="net_err_missing_credentials">Please enter account and password</string>
+    <string name="net_err_login_missing_credentials">Login response is missing valid credentials</string>
+    <string name="net_err_register_invalid_credentials">Account cannot be empty and password must be at least 6 characters</string>
+    <string name="net_instant_meeting_title_format">%1$s\'s Instant Meeting</string>
+    <string name="net_err_instant_meeting_missing_livekit">Instant meeting response is missing LiveKit credentials</string>
+    <string name="net_err_invalid_meeting_id">Please enter a valid meeting ID</string>
+    <string name="net_err_parse_room_credentials">Unable to parse room join credentials</string>
+    <string name="net_agent_translator_name">Cohavora Android Translator</string>
+    <string name="net_agent_transcriber_name">Cohavora Android Captions</string>
+    <string name="net_err_parse_meeting_detail">Failed to parse meeting details</string>
+    <string name="net_err_parse_booking_response">Failed to parse meeting booking response</string>
+    <string name="net_err_invalid_meeting_or_host">Invalid meeting ID or host identifier</string>
+    <string name="net_err_missing_remove_targets">No valid participants specified to remove</string>
+    <string name="net_err_server_remove_participants_failed">Server failed to remove the specified participants</string>
+    <string name="net_err_not_logged_in">Please sign in to Cohavora first</string>
+    <string name="net_err_request_superseded">Request cancelled due to session change</string>
+    <string name="net_err_invalid_server_url">Invalid server URL</string>
+    <string name="net_err_redirect_rejected">Server returned a forbidden redirect (%1$d)</string>
+    <string name="net_err_request_failed_code">Request failed (%1$d)</string>
+    <string name="net_err_http_service_error">HTTP %1$d service error</string>
+    <string name="net_err_parse_json_response">Unable to parse server JSON response</string>
+    <string name="net_err_network_connect_failed">Network connection failed</string>
+    <string name="net_err_network_request_failed">Network request failed</string>
+
+    <!-- JSON parser fallbacks -->
+    <string name="net_default_video_meeting_title">Video Meeting %1$s</string>
+    <string name="net_default_host_name">Host</string>
+    <string name="net_default_department_name">Organization Member</string>
+    <string name="net_default_job_title">Member</string>
+    <string name="net_default_external_contact">External Contact</string>
+    <string name="net_default_contact_request_greeting">Requested to add you as a contact</string>
+    <string name="net_time_range_instant">Instant Meeting</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d min</string>
+</resources>

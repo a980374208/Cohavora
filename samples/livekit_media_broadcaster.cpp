@@ -33,7 +33,7 @@
 #include "audio_vad.h"
 #include "media/desktop_media_providers.h"
 
-// 房间事件监听器
+// Room event listener
 class BroadcasterRoomListener : public livekit::RoomListener {
 public:
     void OnConnected() override {
@@ -202,7 +202,7 @@ void ListAllDevices() {
 
 int main(int argc, char* argv[]) {
     livekit::RegisterDesktopMediaProviders();
-    // 保护 COM 生命周期
+    // Guard COM lifetime
     struct ScopedCom {
         HRESULT hr;
         ScopedCom() : hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {}
@@ -221,11 +221,11 @@ int main(int argc, char* argv[]) {
     int video_height = 0;
     int video_fps = 0;
 
-    // 1. 读取环境变量
+    // 1. Read environment variables
     if (const char* env_url = std::getenv("LIVEKIT_URL")) url = env_url;
     if (const char* env_token = std::getenv("LIVEKIT_TOKEN")) token = env_token;
 
-    // 2. 解析命令行参数
+    // 2. Parse command-line arguments
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "-h" || arg == "--help") {
@@ -283,7 +283,7 @@ int main(int argc, char* argv[]) {
     room->AddListener(listener);
 
     // ------------------------------------------------------------------
-    // Step 1: 创建本地音视频源与 Track
+    // Step 1: Create local audio/video sources and tracks
     // ------------------------------------------------------------------
     std::shared_ptr<livekit::AudioSource> audio_source;
     std::shared_ptr<livekit::LocalAudioTrack> local_audio_track;
@@ -333,7 +333,7 @@ int main(int argc, char* argv[]) {
                 uint8_t* data = frame.data();
                 
                 int shift = (frame_count * 4) % w;
-                // SMPTE 类似彩色横条与动态方块
+                // SMPTE-like color bars and animated block
                 for (int y = 0; y < h; ++y) {
                     for (int x = 0; x < w; ++x) {
                         int idx = (y * w + x) * 4;
@@ -348,7 +348,7 @@ int main(int argc, char* argv[]) {
                             case 5: r = 255; g = 0;   b = 0;   break; // Red
                             case 6: r = 0;   g = 0;   b = 255; break; // Blue
                         }
-                        // 底部画动态时间指示条
+                        // Draw animated time indicator bar at the bottom
                         if (y > h * 4 / 5) {
                             int bar_x = (frame_count * 8) % w;
                             if (std::abs(x - bar_x) < 20) {
@@ -415,7 +415,7 @@ int main(int argc, char* argv[]) {
     std::condition_variable telemetry_cv;
 
     // ------------------------------------------------------------------
-    // Step 2: 监听 Ctrl+C 信号以优雅退出
+    // Step 2: Listen for Ctrl+C signals for graceful shutdown
     // ------------------------------------------------------------------
     asio::signal_set signals(io_ctx, SIGINT, SIGTERM);
     signals.async_wait([&](const std::error_code& error, int signal_number) {
@@ -432,7 +432,7 @@ int main(int argc, char* argv[]) {
     });
 
     // ------------------------------------------------------------------
-    // Step 3: 连接 LiveKit 房间并发布 Track
+    // Step 3: Connect to the LiveKit room and publish tracks
     // ------------------------------------------------------------------
     livekit::SignalOptions opts;
     opts.auto_subscribe = true;
@@ -445,7 +445,7 @@ int main(int argc, char* argv[]) {
 
             auto local = room->local_participant();
             if (local) {
-                // 设置并测试 Participant Attributes (自定义属性下发)
+                // Set and test Participant Attributes (custom attribute propagation)
                 local->SetAttribute("broadcaster_version", "v2.0_cpp");
                 local->SetAttribute("device_os", "Windows_Native");
                 std::cout << "[ATTRIBUTES] Set Local Participant Attributes: broadcaster_version='v2.0_cpp', device_os='Windows_Native'" << std::endl;
@@ -471,13 +471,13 @@ int main(int argc, char* argv[]) {
         }
     }, asio::detached);
 
-    // 启动 3 分钟全量媒体遥测与质量监控线程
+    // Start the 3-minute full media telemetry and quality monitoring thread
     std::thread telemetry_thread([&, room]() {
         uint64_t last_bytes_sent = 0;
         auto last_time = std::chrono::steady_clock::now();
 
         std::unique_lock<std::mutex> lock(telemetry_mutex);
-        // 首次推流成功后等待 5 秒建立连接基线
+        // Wait 5 seconds after initial stream publish to establish connection baseline
         telemetry_cv.wait_for(lock, std::chrono::seconds(5), [&]() { return !broadcaster_running.load(); });
 
         while (broadcaster_running.load()) {
@@ -502,12 +502,12 @@ int main(int argc, char* argv[]) {
                           << std::endl;
             } catch (...) {}
 
-            // 每 3 分钟自动刷新打印一次遥测面板
+            // Refresh and print telemetry dashboard automatically every 3 minutes
             telemetry_cv.wait_for(lock, std::chrono::minutes(3), [&]() { return !broadcaster_running.load(); });
         }
     });
 
-    // 运行主事件循环
+    // Run main event loop
     io_ctx.run();
 
     broadcaster_running.store(false);

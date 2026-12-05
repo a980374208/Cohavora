@@ -35,7 +35,8 @@ std::int64_t MillisecondsBetween(
     SessionTelemetry::Clock::time_point begin,
     SessionTelemetry::Clock::time_point end) {
     return (std::max)(std::int64_t{0},
-        std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count());
+        static_cast<std::int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count()));
 }
 
 std::string JoinValues(const std::set<std::string>& values) {
@@ -742,8 +743,9 @@ bool SessionTelemetry::RecordRemoteVideoRenderSubmit(
             (*probe->fine_interval_histogram)[fine_bucket].fetch_add(1, std::memory_order_relaxed);
         if (probe->continuous_video) {
             const auto threshold = (std::max)(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::milliseconds(500)).count(),
+                static_cast<std::int64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::milliseconds(500)).count()),
                 probe->target_interval_ns * 3);
             if (interval > threshold) {
                 const auto stall = interval - threshold;
@@ -765,8 +767,9 @@ bool SessionTelemetry::RecordRemoteVideoRenderSubmit(
         }
     }
     if (decoded_at != Clock::time_point{} && source_time >= decoded_at) {
-        const auto age_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            source_time - decoded_at).count();
+        const auto age_ns = static_cast<std::int64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                source_time - decoded_at).count());
         probe->frame_age_sum_ns.fetch_add(age_ns, std::memory_order_relaxed);
         probe->frame_age_count.fetch_add(1, std::memory_order_relaxed);
         AtomicMaximum(probe->maximum_frame_age_ns, age_ns);
@@ -1235,8 +1238,9 @@ SessionTelemetry::SnapshotPtr SessionTelemetry::SnapshotOnStrand(Clock::time_poi
     diagnostic_snapshot.Point(callback_diagnostic::SnapshotPoint::BuildBegin);
     auto snapshot = BuildSnapshotOnStrand(now);
     diagnostic_snapshot.Point(callback_diagnostic::SnapshotPoint::BuildEnd);
-    const auto build_us = std::chrono::duration_cast<std::chrono::microseconds>(
-        Clock::now() - build_started_at).count();
+    const auto build_us = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - build_started_at).count());
     ++state_.telemetry_snapshot_publications;
     state_.last_snapshot_build_us = build_us;
     state_.maximum_snapshot_build_us = (std::max)(
@@ -2814,8 +2818,9 @@ void SessionTelemetry::UpdateRenderAvailabilityOnStrand(Clock::time_point now) {
         const auto last_ns = probe.last_submit_ns.load(std::memory_order_acquire);
         if (last_ns <= 0) continue;
         const auto threshold_ns = (std::max)(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::milliseconds(500)).count(),
+            static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::milliseconds(500)).count()),
             probe.target_interval_ns * 3);
         const auto now_ns = ToNanoseconds(now);
         if (now_ns > last_ns + threshold_ns) {
@@ -5596,7 +5601,7 @@ void SessionTelemetry::UpdateResourceTrendOnStrand(
         resource_trend_.front().captured_at,
         resource_trend_.back().captured_at);
     const auto expected_interval_ms = (std::max)(
-        std::int64_t{1}, runtime_interval_.count());
+        std::int64_t{1}, static_cast<std::int64_t>(runtime_interval_.count()));
     const auto expected_samples = (std::max)(
         std::uint64_t{1},
         static_cast<std::uint64_t>(state_.resource_trend_span_ms /
@@ -5822,8 +5827,9 @@ void SessionTelemetry::PublishSnapshotOnStrand(Clock::time_point now) {
     diagnostic_snapshot.Point(callback_diagnostic::SnapshotPoint::BuildBegin);
     auto snapshot = BuildSnapshotOnStrand(now);
     diagnostic_snapshot.Point(callback_diagnostic::SnapshotPoint::BuildEnd);
-    const auto build_us = std::chrono::duration_cast<std::chrono::microseconds>(
-        Clock::now() - build_started_at).count();
+    const auto build_us = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - build_started_at).count());
     ++state_.telemetry_snapshot_publications;
     state_.last_snapshot_build_us = build_us;
     state_.maximum_snapshot_build_us = (std::max)(
@@ -5837,8 +5843,9 @@ void SessionTelemetry::PublishSnapshotOnStrand(Clock::time_point now) {
         diagnostic_snapshot.Point(callback_diagnostic::SnapshotPoint::CallbackBegin);
         snapshot_callback_(latest_snapshot_);
         diagnostic_snapshot.Point(callback_diagnostic::SnapshotPoint::CallbackEnd);
-        const auto callback_us = std::chrono::duration_cast<std::chrono::microseconds>(
-            Clock::now() - callback_started_at).count();
+        const auto callback_us = static_cast<std::int64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                Clock::now() - callback_started_at).count());
         state_.last_snapshot_callback_us = callback_us;
         state_.maximum_snapshot_callback_us = (std::max)(
             state_.maximum_snapshot_callback_us, callback_us);
@@ -6031,8 +6038,9 @@ Snapshot SessionTelemetry::BuildSnapshotOnStrand(Clock::time_point now) const {
     snapshot.active_local_media_streams = snapshot.active_local_publications;
     if (snapshot.last_resource_sample_at != Clock::time_point{}) {
         snapshot.resource_sample_age_ms = (std::max)(std::int64_t{0},
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                now - snapshot.last_resource_sample_at).count());
+            static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - snapshot.last_resource_sample_at).count()));
         if (snapshot.resource_sample_age_ms > runtime_stale_after_.count()) {
             snapshot.resource_availability = Availability::Stale;
             snapshot.resource_reason = "process_resource_sample_stale";
@@ -6065,8 +6073,9 @@ Snapshot SessionTelemetry::BuildSnapshotOnStrand(Clock::time_point now) const {
     }
     if (snapshot.last_sample_at != Clock::time_point{}) {
         snapshot.sample_age_ms = (std::max)(std::int64_t{0},
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                now - snapshot.last_sample_at).count());
+            static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - snapshot.last_sample_at).count()));
         if (snapshot.sample_age_ms > stale_after_.count() &&
             snapshot.availability != Availability::NotExpected &&
             snapshot.availability != Availability::Unsupported) {

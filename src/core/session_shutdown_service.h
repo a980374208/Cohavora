@@ -228,6 +228,23 @@ public:
         return EnqueueCleanup(std::move(job), std::move(completed), true);
     }
 
+    // Requests optional default-heap maintenance once current cleanup jobs drain
+    // (for example, after heavy screen-share encoding stops).
+    bool RequestHeapMaintenance() {
+        auto state = state_;
+        {
+            std::lock_guard lock(state->mutex);
+            if (!state->accepting || !state->heapMaintenanceAccepting ||
+                state->stopping || state->workerExiting) {
+                return false;
+            }
+            state->jobs.push_back({[] {}, {}, false, true});
+            ++state->pending;
+        }
+        state->wake.notify_one();
+        return true;
+    }
+
     // Quit closes this before retiring session producers. Cleanup admission
     // remains open; an already claimed maintenance call finishes normally.
     void CloseHeapMaintenanceAdmission() {

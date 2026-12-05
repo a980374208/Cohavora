@@ -1,6 +1,7 @@
 #include "src/agent/room_agent_publisher.h"
 
 #include "src/core/data_stream.h"
+#include "src/core/room_agent_caption_attributes.h"
 #include "src/net/openmeeting_http_client.h"
 #include "src/telemetry/log_redaction.h"
 
@@ -359,27 +360,11 @@ void RoomAgentPublisher::publishTranscript(const MeetingTranscriptItem &item) {
 		return;
 	}
 
-	std::map<std::string, std::string> attrs;
-	if (!item.segmentId.isEmpty()) {
-		attrs["lk.segment_id"] = item.segmentId.toStdString();
-	}
-	if (!item.trackSid.isEmpty()) {
-		attrs["lk.transcribed_track_id"] = item.trackSid.toStdString();
-	}
-	if (!item.speakerIdentity.isEmpty()) {
-		attrs["lk.participant_identity"] = item.speakerIdentity.toStdString();
-	}
-	attrs["lk.transcription_final"] = item.isFinal ? "true" : "false";
-	if (!item.language.trimmed().isEmpty()) {
-		attrs["lk.language"] = item.language.trimmed().toStdString();
-	}
-	attrs["cohavora.translated"] = item.isTranslated ? "true" : "false";
-	if (item.isTranslated && !item.sourceText.trimmed().isEmpty()) {
-		attrs["cohavora.source_text"] = item.sourceText.trimmed().left(512).toStdString();
-	}
-	if (!item.sourceLanguage.trimmed().isEmpty()) {
-		attrs["cohavora.source_language"] = item.sourceLanguage.trimmed().toStdString();
-	}
+	auto attrs = cohavora::caption::RoomAgentAttributes(
+		item.segmentId.toStdString(), item.speakerIdentity.toStdString(),
+		item.language.trimmed().toStdString(), item.trackSid.toStdString(),
+		item.isFinal, item.isTranslated, item.sourceText.trimmed().left(512).toStdString(),
+		item.sourceLanguage.trimmed().toStdString());
 
 	const std::string utf8Text = cleanText.toUtf8().toStdString();
 	auto room = _connection->room;

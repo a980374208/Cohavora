@@ -324,7 +324,7 @@ void LoginDialog::initUI() {
     _bodyLayout->setContentsMargins(36, 26, 36, 22);
     _bodyLayout->setSpacing(18);
 
-    // 顶部居中品牌头（右侧保留关闭按钮）
+    // Top centered brand header (with close button kept on the right)
     auto *headerLayout = new QVBoxLayout();
     headerLayout->setContentsMargins(0, 0, 0, 2);
     headerLayout->setSpacing(8);
@@ -373,7 +373,7 @@ void LoginDialog::initUI() {
     headerLayout->addLayout(titleBox);
     _bodyLayout->addLayout(headerLayout);
 
-    // 胶囊分段切换栏（驱动隐藏 TabBar 的 CurrentPageTabWidget）
+    // Pill segmented switcher bar (drives CurrentPageTabWidget with hidden TabBar)
     _segmentBar = new QFrame(body);
     _segmentBar->setObjectName(QStringLiteral("loginSegmentBar"));
     auto segLayout = new QHBoxLayout(_segmentBar);
@@ -399,18 +399,18 @@ void LoginDialog::initUI() {
     }
     _bodyLayout->addWidget(_segmentBar);
 
-    // 选项卡内容区：账号登录 vs 用户注册 vs 访客体验
+    // Tab content area: Account Sign-In vs User Registration vs Guest Trial
     _tabWidget = new CurrentPageTabWidget(body);
     _tabWidget->setDocumentMode(true);
     _tabWidget->tabBar()->hide();
 
-    // --- Tab 1: 账号登录 ---
+    // --- Tab 1: Account Sign-In ---
     auto accountTab = new QWidget(_tabWidget);
     auto accLayout = new QVBoxLayout(accountTab);
     accLayout->setContentsMargins(0, 2, 0, 0);
     accLayout->setSpacing(14);
 
-    // 已保存会话快速继续卡片
+    // Saved session quick-continue card
     _savedSessionCard = new QFrame(accountTab);
     _savedSessionCard->setObjectName(QStringLiteral("loginSavedSessionCard"));
     auto savedLayout = new QHBoxLayout(_savedSessionCard);
@@ -520,7 +520,7 @@ void LoginDialog::initUI() {
     accLayout->addLayout(makeFieldGroup(
         QCoreApplication::translate("MeetingUI", "Sign-in Password"), _pwdBox, accountTab));
 
-    // 记住登录状态与自动登录
+    // Remember sign-in state and auto sign-in
     auto optLayout = new QHBoxLayout();
     optLayout->setContentsMargins(0, 2, 0, 2);
     optLayout->setSpacing(10);
@@ -549,7 +549,7 @@ void LoginDialog::initUI() {
 
     _tabWidget->addTab(accountTab, tabLabels[0]);
 
-    // --- Tab 2: 新用户注册 ---
+    // --- Tab 2: New User Registration ---
     auto regTab = new QWidget(_tabWidget);
     auto regLayout = new QVBoxLayout(regTab);
     regLayout->setContentsMargins(0, 2, 0, 0);
@@ -623,7 +623,7 @@ void LoginDialog::initUI() {
 
     _tabWidget->addTab(regTab, tabLabels[1]);
 
-    // --- Tab 3: 访客/调试体验 ---
+    // --- Tab 3: Guest / Debug Trial ---
     auto guestTab = new QWidget(_tabWidget);
     auto guestLayout = new QVBoxLayout(guestTab);
     guestLayout->setContentsMargins(0, 2, 0, 0);
@@ -654,7 +654,7 @@ void LoginDialog::initUI() {
 
     _bodyLayout->addWidget(_tabWidget);
 
-    // 错误/成功提示 Label（自适应换行，确保不会被卡片边缘截断）
+    // Error/success status label (auto-wraps to prevent clipping by card edges)
     _errorLabel = new QLabel(body);
     _errorLabel->setObjectName("loginStatus");
     MeetingUI::AppTheme::setStyleVariant(*_errorLabel, "login-dialog-errorlabel");
@@ -666,7 +666,7 @@ void LoginDialog::initUI() {
 
     cardLayout->addWidget(body);
 
-    // 独立页脚带（服务节点配置 + 传输安全状态胶囊）
+    // Dedicated footer strip (service endpoint config + transport security status pill)
     _footerBar = new QFrame(card);
     _footerBar->setObjectName(QStringLiteral("loginFooterBar"));
     _footerLayout = new QVBoxLayout(_footerBar);

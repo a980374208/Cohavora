@@ -494,7 +494,7 @@ void CopilotSettingsPage::buildUi() {
 	rootLayout->setContentsMargins(0, 0, 0, 0);
 	rootLayout->setSpacing(0);
 
-	// 顶部固定 3 段式子页签切换栏
+	// Fixed top 3-segment sub-tab switcher bar
 	auto *tabBarWrap = new QWidget(page);
 	tabBarWrap->setObjectName(QStringLiteral("settingsCopilotTabBarWrap"));
 	auto *tabBarWrapLayout = new QVBoxLayout(tabBarWrap);
@@ -650,7 +650,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotTestStatus->hide();
 	chatLayout->addWidget(_copilotTestStatus);
 
-	// 2 列行: Display Name (5) + Protocol Dialect (7)
+	// 2-column row: Display Name (5) + Protocol Dialect (7)
 	auto *nameProtoRow = new QHBoxLayout();
 	nameProtoRow->setSpacing(10);
 
@@ -799,7 +799,7 @@ void CopilotSettingsPage::buildUi() {
 	promptLabel->setBuddy(_copilotSystemPrompt);
 	chatLayout->addWidget(makeFieldBlock(promptLabel, _copilotSystemPrompt, chatCard));
 
-	// 唯一高级折叠区：Advanced Runtime & Privacy
+	// Single advanced collapsible section: Advanced Runtime & Privacy
 	_copilotChatAdvSection = new SettingsCollapsibleSection(
 		QCoreApplication::translate("MeetingUI", "Advanced Runtime & Privacy"),
 		QStringLiteral("settingsCopilotChatAdvToggle"),
@@ -1032,7 +1032,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttTestStatus->hide();
 	sttLayout->addWidget(_copilotSttTestStatus);
 
-	// 复用模式下显示当前对话配置摘要
+	// Show current chat profile summary in follow/reuse mode
 	_copilotSttFollowBanner = new QFrame(sttCard);
 	_copilotSttFollowBanner->setObjectName(QStringLiteral("settingsInlineBanner"));
 	auto *followBannerLayout = new QHBoxLayout(_copilotSttFollowBanner);
@@ -1051,7 +1051,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttKeyWarningBanner->hide();
 	sttLayout->addWidget(_copilotSttKeyWarningBanner);
 
-	// 2 列行: 配置名称 (5, 仅自定义模式显示) + 识别协议 (7, 复用模式下占满整行)
+	// 2-column row: Profile Name (5, custom mode only) + Recognition Protocol (7, full row in reuse mode)
 	auto *sttNameProtoRow = new QHBoxLayout();
 	sttNameProtoRow->setSpacing(10);
 
@@ -1119,6 +1119,9 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttProtocolCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "xAI Grok STT (WebSocket)"),
 		static_cast<int>(OpenMeeting::AgentSpeechProtocolMode::XaiSttWs));
+	_copilotSttProtocolCombo->addItem(
+		QCoreApplication::translate("MeetingUI", "Google Gemini Live (WebSocket)"),
+		static_cast<int>(OpenMeeting::AgentSpeechProtocolMode::GeminiLiveWs));
 	AppTheme::styleChoiceControls(*_copilotSttProtocolCombo, AppTheme::Tone::Light);
 	sttProtoLabel->setBuddy(_copilotSttProtocolCombo);
 	sttProtoBlockLayout->addLayout(makeTitleWithHintRow(sttProtoLabel, sttProtoHintIcon));
@@ -1126,7 +1129,7 @@ void CopilotSettingsPage::buildUi() {
 	sttNameProtoRow->addWidget(sttProtoBlock, 7);
 	sttLayout->addLayout(sttNameProtoRow);
 
-	// 自定义语音端点与密钥容器（仅自定义语音配置模式显示）
+	// Custom speech endpoint and API key container (shown only in custom speech profile mode)
 	_copilotSttEndpointContainer = new QWidget(sttCard);
 	auto *sttEpLayout = new QVBoxLayout(_copilotSttEndpointContainer);
 	sttEpLayout->setContentsMargins(0, 0, 0, 0);
@@ -1263,7 +1266,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttEndpointContainer->hide();
 	sttLayout->addWidget(_copilotSttEndpointContainer);
 
-	// 识别模型整行
+	// Full-width row for speech recognition model
 	auto *sttModelLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Speech Model"), sttCard);
 	sttModelLabel->setWordWrap(false);
 	sttModelLabel->setProperty("keepSingleLine", true);
@@ -1281,7 +1284,7 @@ void CopilotSettingsPage::buildUi() {
 	sttModelLabel->setBuddy(_copilotSttModelCombo);
 	sttLayout->addWidget(makeFieldBlock(sttModelLabel, _copilotSttModelCombo, sttCard));
 
-	// 2 列行: Recognition Language + Auto-Send Pause
+	// 2-column row: Recognition Language + Auto-Send Pause
 	auto *dictGrid = new QGridLayout();
 	dictGrid->setHorizontalSpacing(10);
 	dictGrid->setVerticalSpacing(6);
@@ -1322,7 +1325,7 @@ void CopilotSettingsPage::buildUi() {
 	dictGrid->setColumnStretch(1, 1);
 	sttLayout->addLayout(dictGrid);
 
-	// 唯一高级折叠区: Advanced Acoustic & Recognition
+	// Single advanced collapsible section: Advanced Acoustic & Recognition
 	_copilotSttAdvSection = new SettingsCollapsibleSection(
 		QCoreApplication::translate("MeetingUI", "Advanced Acoustic & Recognition"),
 		QStringLiteral("settingsCopilotSttAdvToggle"),
@@ -1437,7 +1440,7 @@ void CopilotSettingsPage::buildUi() {
 	trRoleLabel->setBuddy(_translationRoleModeCombo);
 	trLayout->addWidget(makeFieldBlock(trRoleLabel, _translationRoleModeCombo, trCard));
 
-	// 字幕样式常驻外露（不随翻译开关收起）
+	// Keep caption style permanently visible (not collapsed with translation toggle)
 	auto *captionHeaderRow = new QHBoxLayout();
 	captionHeaderRow->setContentsMargins(0, 0, 0, 0);
 	captionHeaderRow->setSpacing(8);
@@ -1484,7 +1487,7 @@ void CopilotSettingsPage::buildUi() {
 	_translationIncludeLocalMic->setObjectName(QStringLiteral("settingsTranslationIncludeLocalMic"));
 	trLayout->addWidget(_translationIncludeLocalMic);
 
-	// 翻译开关动态联动容器
+	// Dynamic container linked to translation toggle
 	auto *translatePanel = new QFrame(trCard);
 	translatePanel->setObjectName(QStringLiteral("settingsSubPanel"));
 	auto *translatePanelLayout = new QVBoxLayout(translatePanel);
@@ -1525,7 +1528,7 @@ void CopilotSettingsPage::buildUi() {
 	translatePanelLayout->addWidget(_translationTargetContainer);
 	trLayout->addWidget(translatePanel);
 
-	// 唯一平级高级折叠区: Advanced Translation & Streaming
+	// Single sibling advanced collapsible section: Advanced Translation & Streaming
 	_copilotTrAdvSection = new SettingsCollapsibleSection(
 		QCoreApplication::translate("MeetingUI", "Advanced Translation & Streaming"),
 		QStringLiteral("settingsTranslationAdvToggle"),
@@ -1533,7 +1536,7 @@ void CopilotSettingsPage::buildUi() {
 	trLayout->addWidget(_copilotTrAdvSection);
 	auto *trAdvLayout = _copilotTrAdvSection->bodyLayout();
 
-	// 组 1: Dedicated Translation Override
+	// Group 1: Dedicated Translation Override
 	auto *overrideHeaderRow = new QHBoxLayout();
 	overrideHeaderRow->setContentsMargins(0, 0, 0, 0);
 	overrideHeaderRow->setSpacing(8);
@@ -1607,7 +1610,7 @@ void CopilotSettingsPage::buildUi() {
 	trDivider->setFixedHeight(1);
 	trAdvLayout->addWidget(trDivider);
 
-	// 组 2: Streaming Concurrency & Idle Release
+	// Group 2: Streaming Concurrency & Idle Release
 	auto *streamGroupTitle = new QLabel(
 		QCoreApplication::translate("MeetingUI", "Streaming Concurrency & Idle Release"),
 		_copilotTrAdvSection->bodyWidget());
@@ -2026,6 +2029,13 @@ bool CopilotSettingsPage::copilotSttReusesChatHost() const {
 		if (effectiveProto == OpenMeeting::AgentSpeechProtocolMode::XaiSttWs) {
 			return OpenMeeting::isXaiAgentHost(QUrl(chatUrl));
 		}
+		if (effectiveProto == OpenMeeting::AgentSpeechProtocolMode::GeminiLiveWs) {
+			const auto chatDialect = _copilotProtocolCombo
+				? OpenMeeting::agentProtocolDialectFromInt(_copilotProtocolCombo->currentData().toInt())
+				: coord.profile().protocol;
+			return OpenMeeting::isGoogleGeminiAgentHost(QUrl(chatUrl)) ||
+				(chatDialect == OpenMeeting::AgentProtocolDialect::GoogleGeminiSse && !chatUrl.isEmpty());
+		}
 		return true;
 	}
 	return OpenMeeting::AgentCoordinator::isSameSpeechOrigin(sttUrl, chatUrl) ||
@@ -2314,14 +2324,27 @@ void CopilotSettingsPage::updateCopilotBaseUrlPlaceholder() {
 	}
 	const auto protocol = OpenMeeting::agentProtocolDialectFromInt(
 		_copilotProtocolCombo ? _copilotProtocolCombo->currentData().toInt() : 0);
+	QLineEdit *modelEdit = _copilotModelCombo ? _copilotModelCombo->lineEdit() : nullptr;
 	if (protocol == OpenMeeting::AgentProtocolDialect::AnthropicMessagesSse) {
 		_copilotBaseUrl->setPlaceholderText(QStringLiteral("https://api.anthropic.com/v1"));
+		if (modelEdit) {
+			modelEdit->setPlaceholderText(QStringLiteral("claude-sonnet-4-5 / claude-opus-4-1"));
+		}
 	} else if (protocol == OpenMeeting::AgentProtocolDialect::GoogleGeminiSse) {
 		_copilotBaseUrl->setPlaceholderText(QStringLiteral("https://generativelanguage.googleapis.com/v1beta"));
+		if (modelEdit) {
+			modelEdit->setPlaceholderText(QStringLiteral("gemini-3.5-flash-lite / gemini-3.8-flash / gemini-4-hydrogen"));
+		}
 	} else if (protocol == OpenMeeting::AgentProtocolDialect::CustomWebhookJson) {
 		_copilotBaseUrl->setPlaceholderText(QStringLiteral("https://your-agent-webhook.example.com/chat"));
+		if (modelEdit) {
+			modelEdit->setPlaceholderText(QStringLiteral("custom-agent"));
+		}
 	} else {
 		_copilotBaseUrl->setPlaceholderText(QStringLiteral("https://api.openai.com/v1 or http://127.0.0.1:11434/v1"));
+		if (modelEdit) {
+			modelEdit->setPlaceholderText(QStringLiteral("gpt-4o-mini / qwen-plus"));
+		}
 	}
 }
 
@@ -3566,6 +3589,8 @@ void CopilotSettingsPage::updateCopilotSttProtocolUi(bool refreshModelChoices) {
 		const QUrl effectiveEndpointUrl(sttUrl.isEmpty() ? chatUrl : sttUrl, QUrl::StrictMode);
 		const bool isElevenLabsEndpoint = effectiveEndpointUrl.isValid() &&
 			OpenMeeting::isElevenLabsAgentHost(effectiveEndpointUrl);
+		const bool isGeminiEndpoint = effectiveEndpointUrl.isValid() &&
+			OpenMeeting::isGoogleGeminiAgentHost(effectiveEndpointUrl);
 		switch (effectiveProto) {
 		case OpenMeeting::AgentSpeechProtocolMode::VolcengineBigModelWs:
 			_copilotSttKeyLabel->setText(QCoreApplication::translate("MeetingUI", "Volcengine API Key / Access Key (X-Api-Key)"));
@@ -3582,6 +3607,10 @@ void CopilotSettingsPage::updateCopilotSttProtocolUi(bool refreshModelChoices) {
 		case OpenMeeting::AgentSpeechProtocolMode::ElevenLabsScribeWs:
 			_copilotSttKeyLabel->setText(QCoreApplication::translate("MeetingUI", "Speech API Key (xi-api-key)"));
 			_copilotSttApiKey->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter ElevenLabs API Key"));
+			break;
+		case OpenMeeting::AgentSpeechProtocolMode::GeminiLiveWs:
+			_copilotSttKeyLabel->setText(QCoreApplication::translate("MeetingUI", "Speech API Key (x-goog-api-key)"));
+			_copilotSttApiKey->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter Google Gemini API Key"));
 			break;
 		case OpenMeeting::AgentSpeechProtocolMode::OpenAiRealtimeWs:
 		case OpenMeeting::AgentSpeechProtocolMode::DashScopeInferenceWs:
@@ -3605,6 +3634,9 @@ void CopilotSettingsPage::updateCopilotSttProtocolUi(bool refreshModelChoices) {
 			if (isElevenLabsEndpoint) {
 				_copilotSttKeyLabel->setText(QCoreApplication::translate("MeetingUI", "Speech API Key (xi-api-key)"));
 				_copilotSttApiKey->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter ElevenLabs API Key"));
+			} else if (isGeminiEndpoint) {
+				_copilotSttKeyLabel->setText(QCoreApplication::translate("MeetingUI", "Speech API Key (x-goog-api-key)"));
+				_copilotSttApiKey->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter Google Gemini API Key"));
 			} else {
 				_copilotSttKeyLabel->setText(QCoreApplication::translate("MeetingUI", "Speech API Key"));
 				_copilotSttApiKey->setPlaceholderText(QCoreApplication::translate(
@@ -3751,6 +3783,12 @@ void CopilotSettingsPage::updateCopilotSttKeyStatus() {
 				!OpenMeeting::isBailianPlanAgentHost(QUrl(chatUrl));
 		} else if (effectiveProto == OpenMeeting::AgentSpeechProtocolMode::XaiSttWs) {
 			followsChatOrigin = OpenMeeting::isXaiAgentHost(QUrl(chatUrl));
+		} else if (effectiveProto == OpenMeeting::AgentSpeechProtocolMode::GeminiLiveWs) {
+			const auto chatDialect = _copilotProtocolCombo
+				? OpenMeeting::agentProtocolDialectFromInt(_copilotProtocolCombo->currentData().toInt())
+				: coord.profile().protocol;
+			followsChatOrigin = OpenMeeting::isGoogleGeminiAgentHost(QUrl(chatUrl)) ||
+				(chatDialect == OpenMeeting::AgentProtocolDialect::GoogleGeminiSse && !chatUrl.isEmpty());
 		}
 
 		QStringList bannerLines;
@@ -3996,7 +4034,7 @@ void CopilotSettingsPage::refreshCopilotSpeechModels(bool autoTriggered) {
 	QString typedSttKey = _copilotSttApiKey ? _copilotSttApiKey->text().trimmed() : QString();
 	const bool loopbackStt = OpenMeeting::isAgentLoopbackHost(sttDecision.normalizedUrl.host());
 	if (typedSttKey.isEmpty() && !coord.hasDictationApiKey() && !loopbackStt) {
-		// 尚未填写或保存独立 STT 密钥时不预先发起无鉴权 /models 请求；保存密钥后再拉取。
+		// Skip unauthenticated /models request until a standalone STT key is entered or saved; fetch after saving.
 		return;
 	}
 	_copilotLastSttModelFetchUrl = canonicalKey;

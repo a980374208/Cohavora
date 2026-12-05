@@ -28,28 +28,28 @@ public:
     DShowVideoCapture(const DShowVideoCapture&) = delete;
     DShowVideoCapture& operator=(const DShowVideoCapture&) = delete;
 
-    // 初始化视频捕获配置
+    // Initialize video capture configuration
     bool Init(const DShowCaptureConfig& config, std::shared_ptr<VideoSource> video_source);
 
-    // 启动摄像头捕获
+    // Start camera capture
     bool Start();
 
-    // 停止视频捕获
+    // Stop video capture
     void Stop();
 
-    // 检查运行状态
+    // Check running state
     bool IsRunning() const noexcept { return is_running_.load(); }
 
-    // 帧率与抓帧统计
+    // Frame rate and captured frame statistics
     uint64_t GetCapturedFramesCount() const noexcept { return captured_frames_count_.load(); }
     double GetActualFps() const noexcept;
 
-    // 获取实际协商的分辨率与格式
+    // Get actual negotiated resolution and pixel format
     int GetNegotiatedWidth() const noexcept { return actual_width_; }
     int GetNegotiatedHeight() const noexcept { return actual_height_; }
     DShowPixelFormat GetNegotiatedFormat() const noexcept { return negotiated_format_; }
 
-    // 供 SampleGrabber 回调交付原始缓冲帧
+    // Deliver raw buffer frames from the SampleGrabber callback
     void OnRawFrameReceived(double sample_time, const uint8_t* buffer, long buffer_len);
 
     DShowCaptureConfig GetConfig() const;
@@ -73,7 +73,7 @@ private:
 
     std::mutex state_mutex_;
 
-    // DirectShow COM 接口
+    // DirectShow COM interfaces
     Microsoft::WRL::ComPtr<ICaptureGraphBuilder2> capture_graph_builder_;
     Microsoft::WRL::ComPtr<IGraphBuilder> graph_builder_;
     Microsoft::WRL::ComPtr<IMediaControl> media_control_;
@@ -82,7 +82,7 @@ private:
     Microsoft::WRL::ComPtr<IBaseFilter> grabber_filter_;
     Microsoft::WRL::ComPtr<IBaseFilter> null_renderer_;
 
-    // 协商后的实际视频参数
+    // Actual negotiated video parameters
     int actual_width_{0};
     int actual_height_{0};
     bool flip_vertically_{false};

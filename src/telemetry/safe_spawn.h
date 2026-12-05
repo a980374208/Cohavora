@@ -9,9 +9,9 @@
 
 namespace livekit {
 
-// 包装 asio::co_spawn，确保协程内部发生的未捕获异常会被拦截，
-// 通过 CrashHandler/回调触发 Panic 防护，
-// 避免直接导致 std::terminate() 崩溃。
+// Wraps asio::co_spawn to ensure uncaught exceptions inside coroutines are intercepted,
+// triggering Panic protection via CrashHandler/callbacks
+// instead of directly causing a std::terminate() crash.
 
 template <typename Executor, typename F>
 void safe_co_spawn(Executor&& exec, F&& factor_coro, 

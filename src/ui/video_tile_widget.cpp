@@ -6,6 +6,7 @@
 #include "src/core/video_layout_geometry.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QJsonArray>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -23,7 +24,7 @@ using ColorRole = AppTheme::ColorRole;
 using detail::themeColor;
 
 // ----------------------------------------------------
-// VideoTileWidget 实现
+// VideoTileWidget implementation
 // ----------------------------------------------------
 
 VideoTileWidget::VideoTileWidget(const QString &displayName, bool isLocal, QWidget *parent, bool isScreenShare)
@@ -396,21 +397,24 @@ QRect VideoTileWidget::pinButtonRect() const {
 	return QRect(width() - 36, 10, 28, 28);
 }
 
-QImage VideoTileWidget::hardwareDecoration(const QSize &pixels, bool hasFrame, bool hovered) {
+QImage VideoTileWidget::hardwareDecoration(const QSize &pixels, bool hasFrame, bool hovered, const QRectF &content) {
 	if (pixels.isEmpty() || size().isEmpty()) return {};
 	const auto themeRevision = AppTheme::revision();
 	if (!_hardwareDecoration.isNull() && _hardwareDecoration.size() == pixels &&
 		_decorationLogicalSize == size() && _decorationHasFrame == hasFrame &&
-		_decorationHovered == hovered && _decorationThemeRevision == themeRevision) return _hardwareDecoration;
+		_decorationHovered == hovered && _decorationThemeRevision == themeRevision &&
+		_decorationContent == content) return _hardwareDecoration;
 	_hardwareDecoration = QImage(pixels, QImage::Format_RGBA8888_Premultiplied);
 	_hardwareDecoration.fill(Qt::transparent);
 	_decorationLogicalSize = size();
+	_decorationContent = content;
 	_decorationHasFrame = hasFrame;
 	_decorationHovered = hovered;
 	_decorationThemeRevision = themeRevision;
 	QPainter painter(&_hardwareDecoration);
 	painter.scale(double(pixels.width()) / width(), double(pixels.height()) / height());
 	paintCard(painter, true, hasFrame, hovered);
+	if (hasFrame && !content.isEmpty() && hasVisibleShareInk()) paintShareAnnotations(painter, content);
 	painter.end();
 	return _hardwareDecoration;
 }
@@ -552,6 +556,10 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 	} else {
 		drawAvatarPlaceholder(p, r, showName);
 	}
+	if (!decorationOnly && _isScreenShare && _isVideoActive && !_isVideoStreamPaused && hasVisibleShareInk()) {
+		const auto content = remoteControlContentRect();
+		if (!content.isEmpty()) paintShareAnnotations(p, content);
+	}
 
 	if (_remoteInputEnabled && !decorationOnly) return;
 	if (showName) drawBottomNameTag(p, r);
@@ -568,7 +576,7 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 		p.restore();
 	}
 
-	// 画中画模式下的基础边框
+	// Base border in picture-in-picture mode
 	if (_isPip) {
 		p.setClipping(false);
 		p.setPen(QPen(_isSpeaking ? themeColor(ColorRole::Success) : themeColor(ColorRole::TextMuted), _isSpeaking ? 3.0 : 2.0));
@@ -576,7 +584,7 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 		p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 10, 10);
 	}
 
-	// 说话中：绘制高质感双层绿色呼吸发光光圈 (Active Speaker Halo)
+	// Speaking: draw dual-layer green breathing glow ring (Active Speaker Halo)
 	if (_isSpeaking && !_isAudioMuted) {
 		p.save();
 		p.setClipping(false);
@@ -593,6 +601,135 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 
 		p.restore();
 	}
+}
+
+bool VideoTileWidget::applyShareAnnotation(const QString &sender, const QJsonObject &packet) {
+	const auto revVal = packet.value(QStringLiteral("revision"));
+	const qint64 revision = revVal.isDouble() ? static_cast<qint64>(revVal.toDouble()) : 0;
+	const auto action = packet.value(QStringLiteral("action")).toString();
+	const bool isLaser = action == QStringLiteral("laser");
+	auto it = _shareInk.find(sender);
+	if (revision <= 0 || (it != _shareInk.end() &&
+		quint64(revision) <= (isLaser ? it->second.laserRevision : it->second.revision))) return false;
+	if (it == _shareInk.end() && _shareInk.size() >= 16) return false;
+	const auto point = [](const QJsonValue &value) -> std::optional<QPointF> {
+		const auto a = value.toArray();
+		if (a.size() != 2) return {};
+		const auto x = a[0].toDouble(-1), y = a[1].toDouble(-1);
+		if (x < 0 || x > 1 || y < 0 || y > 1) return {};
+		return QPointF(x, y);
+	};
+	ShareInk stroke;
+	std::optional<QPointF> laser;
+	if (action == QStringLiteral("add")) {
+		const auto wire = packet.value(QStringLiteral("stroke")).toObject();
+		stroke.id = wire.value(QStringLiteral("id")).toString();
+		stroke.tool = wire.value(QStringLiteral("tool")).toString();
+		stroke.text = wire.value(QStringLiteral("text")).toString().left(512);
+		const auto colorVal = wire.value(QStringLiteral("color"));
+		stroke.color = QColor::fromRgba(QRgb(colorVal.isDouble() ? static_cast<quint32>(colorVal.toDouble()) : 0xffe11d48u));
+		stroke.width = std::clamp(wire.value(QStringLiteral("width")).toDouble(3.5), 1.0, 32.0);
+		const auto points = wire.value(QStringLiteral("points")).toArray();
+		if (stroke.id.isEmpty() || stroke.id.size() > 128 || points.size() > 512) return false;
+		for (const auto &value : points) {
+			const auto p = point(value);
+			if (!p) return false;
+			stroke.points << *p;
+		}
+		if (stroke.points.isEmpty()) {
+			const auto start = point(wire.value(QStringLiteral("start")));
+			const auto end = point(wire.value(QStringLiteral("end")));
+			if (!start) return false;
+			stroke.points << *start << end.value_or(*start);
+		}
+	} else if (action == QStringLiteral("laser")) {
+		const auto value = packet.value(QStringLiteral("laser"));
+		laser = point(value);
+		if (!value.isUndefined() && !value.isNull() && !laser) return false;
+	} else if (action != QStringLiteral("undo") && action != QStringLiteral("clear")) {
+		return false;
+	}
+	auto &ink = _shareInk[sender];
+	(isLaser ? ink.laserRevision : ink.revision) = quint64(revision);
+	if (action == QStringLiteral("add")) {
+		const auto duplicate = std::any_of(ink.strokes.begin(), ink.strokes.end(),
+			[&](const ShareInk &old) { return old.id == stroke.id; });
+		if (!duplicate && ink.strokes.size() < 128) ink.strokes.push_back(std::move(stroke));
+	} else if (action == QStringLiteral("undo")) {
+		if (!ink.strokes.empty()) ink.strokes.pop_back();
+	} else if (action == QStringLiteral("clear")) {
+		ink.strokes.clear();
+		ink.laser.reset();
+	} else {
+		ink.laser = laser;
+	}
+	_hardwareDecoration = {};
+	_detachedShareInk = {};
+	update();
+	return true;
+}
+
+void VideoTileWidget::clearShareAnnotations() {
+	if (_shareInk.empty()) return;
+	_shareInk.clear();
+	_hardwareDecoration = {};
+	_detachedShareInk = {};
+	update();
+}
+
+bool VideoTileWidget::hasVisibleShareInk() const noexcept {
+	for (const auto &[_, ink] : _shareInk) {
+		if (!ink.strokes.empty() || ink.laser.has_value()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+QImage VideoTileWidget::shareAnnotationDecoration(const QSize &pixels, const QRectF &content) {
+	if (!hasVisibleShareInk() || pixels.isEmpty() || content.isEmpty()) return {};
+	if (_detachedShareInk.size() != pixels || _detachedShareInkRect != content) {
+		_detachedShareInk = QImage(pixels, QImage::Format_RGBA8888_Premultiplied);
+		_detachedShareInk.fill(Qt::transparent);
+		_detachedShareInkRect = content;
+		QPainter p(&_detachedShareInk);
+		p.setRenderHint(QPainter::Antialiasing);
+		paintShareAnnotations(p, content);
+	}
+	return _detachedShareInk;
+}
+
+void VideoTileWidget::paintShareAnnotations(QPainter &p, const QRectF &content) {
+	const auto map = [&](QPointF pt) {
+		return QPointF(content.left() + pt.x() * content.width(),
+			content.top() + pt.y() * content.height());
+	};
+	p.save();
+	p.setClipRect(content, Qt::IntersectClip);
+	for (const auto &[sender, ink] : _shareInk) {
+		for (const auto &stroke : ink.strokes) {
+			p.setPen(QPen(stroke.color, stroke.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.setBrush(Qt::NoBrush);
+			const auto start = map(stroke.points.front());
+			const auto end = map(stroke.points.back());
+			const auto box = QRectF(start, end).normalized();
+			if (stroke.tool == QStringLiteral("Text")) p.drawText(start, stroke.text);
+			else if (stroke.tool == QStringLiteral("Rectangle")) p.drawRect(box);
+			else if (stroke.tool == QStringLiteral("Ellipse")) p.drawEllipse(box);
+			else if (stroke.points.size() == 1) p.drawPoint(start);
+			else {
+				QPainterPath line(start);
+				for (qsizetype i = 1; i < stroke.points.size(); ++i) line.lineTo(map(stroke.points[i]));
+				p.drawPath(line);
+			}
+		}
+		if (ink.laser) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(240, 45, 55));
+			p.drawEllipse(map(*ink.laser), 5, 5);
+		}
+	}
+	p.restore();
 }
 
 static std::pair<QColor, QColor> GenerateAvatarGradient(const QString &str) {
@@ -628,7 +765,7 @@ void VideoTileWidget::drawAvatarPlaceholder(QPainter &p, const QRect &r, bool sh
 		? r.y() + std::max(0, nameTag.rect.y() - r.y() - 6) / 2
 		: cy - 14;
 
-	// 正在说话时：在头像外围绘制随音量动态扩散的声波涟漪光环
+	// While speaking: draw expanding audio-level ripple rings around the avatar
 	if (_isSpeaking && !_isAudioMuted) {
 		p.save();
 		const int auraRadius = outerRadius + static_cast<int>(std::clamp(_audioLevel, 0.1f, 1.0f) * 14.0f);
@@ -638,7 +775,7 @@ void VideoTileWidget::drawAvatarPlaceholder(QPainter &p, const QRect &r, bool sh
 		p.restore();
 	}
 
-	// 质感色彩哈希渐变圆形头像
+	// Circular avatar with hash-derived color gradient
 	p.save();
 	auto [col1, col2] = GenerateAvatarGradient(_displayName.isEmpty() ? _identity : _displayName);
 	QLinearGradient grad(cx - outerRadius, avatarY - outerRadius, cx + outerRadius, avatarY + outerRadius);
@@ -667,7 +804,7 @@ void VideoTileWidget::drawAvatarPlaceholder(QPainter &p, const QRect &r, bool sh
 	// Small avatar and video cards share the compact bottom tag.
 	if (nameTag.compact || !showName) return;
 
-	// 昵称与麦克风指示
+	// Display name and microphone indicator
 	QFont font("Microsoft YaHei", std::clamp(minDim * 6 / 100, 9, 12), QFont::Bold);
 	p.setFont(font);
 	QFontMetrics fm(font);
@@ -888,7 +1025,7 @@ void VideoTileWidget::mouseDoubleClickEvent(QMouseEvent *e) {
 }
 
 // ----------------------------------------------------
-// RoomTopBarWidget 实现
+// RoomTopBarWidget implementation
 // ----------------------------------------------------
 
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -256,6 +257,9 @@ private:
 
 // DesktopFrame subclass carrying a captured GPU BGRA texture alongside a lazy
 // CPU staging fallback for callers that inspect DesktopFrame::data().
+// Contract: DesktopFrame::data_ points to a MEM_RESERVE (PAGE_NOACCESS) range
+// until EnsureCpuData() populates and commits pages; never read or write data()
+// before calling EnsureCpuData().
 class D3d11TextureDesktopFrame final : public webrtc::DesktopFrame {
 public:
     D3d11TextureDesktopFrame(
@@ -286,10 +290,7 @@ public:
         return cpu_populated_;
     }
 
-    void ResetCpuPopulated() noexcept {
-        std::lock_guard<std::mutex> lock(cpu_mutex_);
-        cpu_populated_ = false;
-    }
+    void ResetCpuPopulated(bool decommit = false) noexcept;
 
     // Populates the CPU buffer from the GPU texture if a caller explicitly
     // requests CPU BGRA pixels (e.g. GDI/CPU fallback or diagnostic pixel check).
@@ -313,7 +314,9 @@ private:
     friend class D3d11DesktopFrameTexturePool;
     webrtc::scoped_refptr<D3d11Nv12FrameBuffer> prepared_;
     mutable std::mutex cpu_mutex_;
-    mutable std::unique_ptr<std::uint8_t[]> cpu_data_;
+    std::uint8_t* cpu_buffer_ = nullptr;
+    std::size_t cpu_bytes_ = 0;
+    mutable bool cpu_committed_ = false;
     mutable bool cpu_populated_ = false;
 };
 

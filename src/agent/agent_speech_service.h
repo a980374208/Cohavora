@@ -199,6 +199,9 @@ public:
 		const QUrl &baseUrl);
 	[[nodiscard]] static QUrl resolveDashScopeMultimodalGenerationEndpointUrl(
 		const QUrl &baseUrl);
+	[[nodiscard]] static QUrl resolveGeminiGenerateContentEndpointUrl(
+		const QUrl &baseUrl,
+		const QString &modelId);
 	[[nodiscard]] static bool usesChatCompletionsProtocol(
 		const QString &modelId,
 		const QUrl &endpointBaseUrl,

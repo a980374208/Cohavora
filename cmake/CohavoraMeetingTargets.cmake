@@ -41,7 +41,6 @@ set_target_properties(cohavora_meeting_network PROPERTIES
 
 add_library(cohavora_remote_control STATIC
     ${PROJECT_SOURCE_DIR}/src/core/remote_control/remote_control.h
-    ${PROJECT_SOURCE_DIR}/src/core/remote_control/remote_control.cpp
     ${PROJECT_SOURCE_DIR}/src/platform/remote_input.cpp)
 if(WIN32)
     target_sources(cohavora_remote_control PRIVATE
@@ -49,7 +48,7 @@ if(WIN32)
     target_link_libraries(cohavora_remote_control PRIVATE user32)
 endif()
 target_include_directories(cohavora_remote_control PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(cohavora_remote_control PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(cohavora_remote_control PUBLIC cohavora_business_core)
 if(WIN32)
     target_compile_definitions(cohavora_remote_control PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
@@ -101,6 +100,7 @@ target_include_directories(cohavora_meeting_runtime PUBLIC
     ${PROJECT_SOURCE_DIR}
     ${GEN_DIR})
 target_link_libraries(cohavora_meeting_runtime PUBLIC
+    cohavora_business_core
     cohavora_core
     cohavora_meeting_network
     cohavora_whiteboard_model

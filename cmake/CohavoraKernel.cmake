@@ -99,6 +99,7 @@ set(COHAVORA_KERNEL_RTC_HEADERS
     src/core/local_video_track.h
     src/core/remote_track_publication.h
     src/core/publication_catalog.h
+    src/core/remote_media_plan_builder.h
     src/core/video_demand_policy.h
     src/core/video_demand_types.h
     src/core/data_stream_assembler.h
@@ -180,8 +181,10 @@ if(WIN32)
         src/media/wgc_window_capture.cpp
         src/media/camera_source_manager.cpp
         src/media/camera_enumerator.cpp
-        src/media/audio_device_enumerator.cpp)
+        src/media/audio_device_enumerator.cpp
+        src/media/win/system_audio_capture_win.cpp)
     list(APPEND COHAVORA_DESKTOP_MEDIA_HEADERS
+        src/media/system_audio_capture.h
         src/media/media_converters.h
         src/media/wasapi_types.h
         src/media/wasapi_enumerator.h
@@ -202,6 +205,14 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_PRODUCT_UI)
         src/media/linux/wayland_screencast.cpp
         src/media/linux/pipewire_capture.cpp
         src/media/linux/system_audio_capture.cpp)
+endif()
+
+if(WIN32 AND NOT COHAVORA_BUILD_KERNEL_ONLY)
+    # Process Loopback headers (audioclientactivationparams.h) require
+    # NTDDI_VERSION >= NTDDI_WIN10_FE (0x0A00000A); runtime OS build detection
+    # guards older Windows releases cleanly without affecting other TUs.
+    set_source_files_properties(src/media/win/system_audio_capture_win.cpp PROPERTIES
+        COMPILE_DEFINITIONS "NTDDI_VERSION=0x0A00000A")
 endif()
 
 if(MSVC)

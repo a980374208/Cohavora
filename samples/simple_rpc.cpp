@@ -16,7 +16,7 @@
 #include "log_redaction.h"
 #include "media/desktop_media_providers.h"
 
-// SimpleRpc 事件监听器
+// SimpleRpc event listener
 class SimpleRpcListener : public livekit::RoomListener {
 public:
     void OnConnected() override {
@@ -123,13 +123,13 @@ int main(int argc, char* argv[]) {
     std::string payload_text = "LiveKit C++ User";
     double timeout_sec = 15.0;
 
-    // 1. 从环境变量读取
+    // 1. Read from environment variables
     const char* env_url = std::getenv("LIVEKIT_URL");
     const char* env_token = std::getenv("LIVEKIT_TOKEN");
     if (env_url) url = env_url;
     if (env_token) token = env_token;
 
-    // 2. 解析命令行参数
+    // 2. Parse command-line arguments
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if ((arg == "-u" || arg == "--url") && i + 1 < argc) {
@@ -176,7 +176,7 @@ int main(int argc, char* argv[]) {
 
     asio::io_context io_ctx;
 
-    // 捕获 Ctrl+C 信号量
+    // Capture Ctrl+C signal
     asio::signal_set signals(io_ctx, SIGINT, SIGTERM);
 
     auto room = livekit::Room::Create(io_ctx.get_executor());
@@ -205,21 +205,21 @@ int main(int argc, char* argv[]) {
                 std::cout << "[State] Connected! Identity: " << (lp ? lp->identity() : "N/A")
                           << ", SID: " << (lp ? lp->sid() : "N/A") << std::endl;
 
-                // 注册标准 RPC 处理方法
+                // Register standard RPC handler methods
                 if (lp) {
                     RegisterDefaultRpcMethods(lp);
                 }
 
-                // 若为 caller 模式或指定了 destination 的 auto 模式，发起 RPC 请求
+                // Initiate RPC request in caller mode or auto mode with destination specified
                 if ((role == "caller" || (role == "auto" && !dest_identity.empty())) && lp) {
                     std::string target_dest = dest_identity;
                     if (target_dest.empty()) {
-                        // 寻找第一个远程 Participant
+                        // Find the first remote Participant
                         auto remotes = room->remote_participants();
                         if (!remotes.empty()) {
                             target_dest = remotes.begin()->second->identity();
                         } else {
-                            target_dest = lp->identity(); // 自环回逻辑测试
+                            target_dest = lp->identity(); // Self-loopback logic test
                         }
                     }
 

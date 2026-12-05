@@ -365,18 +365,18 @@ public:
         return executor_;
     }
 
-    // === 场景模拟 (Simulate Scenario - 对标 Flutter sendSimulateScenario) ===
+    // === Simulate Scenario (aligned with Flutter sendSimulateScenario) ===
     void SimulateScenario(SimulateScenarioType scenario);
     asio::awaitable<void> SimulateScenarioAsync(SimulateScenarioType scenario);
 
-    // === 高级通信与 DataChannel 背压流控 ===
+    // === Advanced messaging and DataChannel backpressure flow control ===
     bool PublishData(const std::vector<uint8_t>& payload, bool reliable = true,
                      const std::vector<std::string>& destination_identities = {}, const std::string& topic = "");
     bool PublishDataPacket(const proto::DataPacket& packet, bool reliable = true);
     void SetDataChannelBufferedAmountLowThreshold(uint64_t threshold, bool reliable = true);
     uint64_t GetDataChannelBufferedAmount(bool reliable = true) const;
 
-    // === 现代流式数据发送与工厂 (Text / Byte Streams) ===
+    // === Modern streaming data senders and factories (Text / Byte Streams) ===
     std::shared_ptr<TextStreamWriter> CreateTextStreamWriter(
         const std::string& topic = "",
         const std::map<std::string, std::string>& attributes = {},
@@ -399,11 +399,11 @@ public:
     bool RegisterByteStreamHandler(const std::string& topic, ByteStreamHandler handler);
     void UnregisterByteStreamHandler(const std::string& topic);
 
-    // === 新增：RPC 消息解包与发包管理 ===
+    // === Added: RPC message unpacking and dispatch management ===
     asio::awaitable<std::string> SendRpcRequest(const RpcPacket& packet);
     void OnIncomingRpcPacket(const RpcPacket& packet);
 
-    // === 新增：RTCStats 实时质量与统计报表采集 ===
+    // === Added: RTCStats real-time quality and statistics collection ===
     asio::awaitable<RoomStatsReport> GetStats(
         std::function<void()> late_completion = {});
     RoomStatsReport GetStatsSync();
@@ -415,14 +415,15 @@ public:
     // Object-lifetime diagnostics; sampled on the WebRTC signaling thread.
     PublisherMediaObjectCounts GetPublisherMediaObjectCounts() const;
 
-    // === 远端参会人独立音量与静音管理 ===
+    // === Per-remote-participant volume and mute management ===
     void SetParticipantVolume(const std::string& identity_or_sid, double volume);
     void SetParticipantMuted(const std::string& identity_or_sid, bool muted);
     void SetAudioOutputMuted(bool muted);
     bool IsAudioOutputMuted() const;
 
-    // === 新增：E2EE 端到端加密管理器 ===
+    // === Added: E2EE end-to-end encryption manager ===
     void EnableE2ee(const E2eeOptions& options);
+    uint64_t session_generation() const;
     bool RecoverE2eeSharedKey(const std::shared_ptr<MeetingSecretHandle>& secret,
                               uint64_t expected_generation);
     std::shared_ptr<E2eeManager> e2ee_manager() const { return e2ee_manager_; }
@@ -462,10 +463,12 @@ public:
         std::chrono::milliseconds timeout,
         uint64_t generation,
         bool ice_restart = false);
-    void ExecuteNegotiatePublisher(uint64_t generation = 0);
+    void ExecuteNegotiatePublisher(
+        uint64_t generation = 0,
+        bool allow_stale_offer_retry = true);
     void OnNegotiationFailed(uint64_t generation = 0);
 
-    // 内部 WebRTC 观察者回调接口
+    // Internal WebRTC observer callbacks
     void OnLocalIceCandidate(const std::string& sdp, const std::string& sdp_mid, int sdp_mline_index, int pc_type);
     void OnIceConnected();
     void OnPeerConnectionStateChanged(
@@ -951,7 +954,7 @@ private:
         std::shared_ptr<Track> track,
         uint64_t generation);
 
-    // 协商和 Trickle 信令分发
+    // Negotiation and Trickle signaling dispatch
     void SendTrickleCandidate(const std::string& sdp, const std::string& sdp_mid, int sdp_mline_index, int pc_type, uint64_t generation);
     void HandleOfferSignal(
         const proto::SessionDescription& offer,
@@ -990,8 +993,28 @@ private:
     void CompleteNegotiation(
         const std::string& error,
         uint64_t generation = 0);
+    class PublisherMutationGuard {
+    public:
+        PublisherMutationGuard() = default;
+        PublisherMutationGuard(std::weak_ptr<Room> room, uint64_t generation);
+        ~PublisherMutationGuard();
+        PublisherMutationGuard(PublisherMutationGuard&& other) noexcept;
+        PublisherMutationGuard& operator=(PublisherMutationGuard&& other) noexcept;
+        PublisherMutationGuard(const PublisherMutationGuard&) = delete;
+        PublisherMutationGuard& operator=(const PublisherMutationGuard&) = delete;
+    private:
+        std::weak_ptr<Room> room_;
+        uint64_t generation_ = 0;
+    };
+    asio::awaitable<PublisherMutationGuard> AcquirePublisherMutationGuardAsync(
+        std::chrono::milliseconds timeout,
+        uint64_t generation,
+        OperationKind op_kind,
+        OperationErrorCode timeout_code,
+        const char* stage);
+    void ReleasePublisherMutationGuard(uint64_t generation);
 
-    // === 2026 Dedicated DataTrack 生命周期与传输调度 ===
+    // === 2026 Dedicated DataTrack lifecycle and transport scheduling ===
     static constexpr uint64_t kDataTrackLowBufferThresholdBytes = 8 * 1024;
     static constexpr size_t kDefaultDataTrackStreamBufferSize = 16;
 
@@ -1116,7 +1139,7 @@ private:
     std::shared_ptr<E2eeManager> e2ee_manager_;
     std::shared_ptr<void> native_e2ee_policy_;
 
-    // WebRTC PeerConnection 资源
+    // WebRTC PeerConnection resources
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> publisher_pc_;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> subscriber_pc_;
     std::shared_ptr<webrtc::PeerConnectionObserver> publisher_observer_;
@@ -1134,12 +1157,14 @@ private:
         bool ice_restart = false);
     // The negotiation round is shared, while each caller owns its own timeout.
     std::vector<std::shared_ptr<AwaitableState<void>>> negotiation_waiters_;
+    std::size_t publisher_mutations_in_flight_ = 0;
+    std::vector<std::shared_ptr<AwaitableState<void>>> publisher_mutation_waiters_;
     bool negotiation_ice_restart_requested_ = false;
 
     // Subscriber PC negotiation state used by the legacy dual-PC answer router.
     bool subscriber_negotiating_ = false;
 
-    // Early ICE Candidate 暂存队列结构
+    // Early ICE Candidate staging queue entry
     struct PendingIceCandidate {
         std::string sdp_mid;
         int sdp_mline_index = 0;
@@ -1148,7 +1173,7 @@ private:
     std::vector<PendingIceCandidate> pending_sub_ice_candidates_;
     std::vector<PendingIceCandidate> pending_pub_ice_candidates_;
 
-    // DataChannel 句柄与背压控制水线
+    // DataChannel handles and backpressure watermarks
     webrtc::scoped_refptr<webrtc::DataChannelInterface> reliable_dc_;
     webrtc::scoped_refptr<webrtc::DataChannelInterface> lossy_dc_;
     webrtc::scoped_refptr<webrtc::DataChannelInterface> data_track_dc_;
@@ -1203,7 +1228,7 @@ private:
     bool pending_reliable_retransmit_ = false;
     uint32_t pending_reliable_retransmit_from_seq_ = 0;
 
-    // === RPC Pending 跟踪数据结构 ===
+    // === Pending RPC tracking data structures ===
     struct PendingRpcCall {
         std::string destination;
         RpcWireFormat wire_format = RpcWireFormat::ProtobufV1;
@@ -1217,7 +1242,7 @@ private:
     mutable std::mutex pending_rpc_mutex_;
     std::unordered_map<std::string, std::shared_ptr<PendingRpcCall>> pending_rpc_calls_;
 
-    // 线程安全锁
+    // Thread-safety lock
     mutable std::recursive_mutex room_mutex_;
     diagnostic::Context diagnostic_context_;
     std::array<std::atomic<std::uint32_t>, 4> signal_message_counts_{};
@@ -1235,7 +1260,7 @@ private:
     std::vector<PendingDataChannelWait> pending_reliable_dc_waits_;
     std::vector<PendingDataChannelWait> pending_data_track_dc_waits_;
 
-    // === 2026 Dedicated DataTrack 状态 ===
+    // === 2026 Dedicated DataTrack state ===
     uint16_t next_data_track_pub_handle_ = 1;
     bool data_track_drain_scheduled_ = false;
     std::shared_ptr<DataTrackInstrumentation> data_track_instrumentation_;
@@ -1364,12 +1389,12 @@ private:
     bool require_media_connection_ = true;
     bool suppress_next_connected_event_ = false;
 
-    // 媒体分发专用轻量锁（与信令/状态机大锁 room_mutex_ 完全解耦，防止 60FPS 回调产生 AB-BA 死锁）
+    // Lightweight lock dedicated to media dispatch (decoupled from room_mutex_ to avoid AB-BA deadlocks in 60FPS callbacks)
     mutable std::mutex remote_media_mutex_;
     std::vector<std::weak_ptr<Track>> remote_video_tracks_;
     std::vector<std::weak_ptr<Track>> remote_audio_tracks_;
 
-    // 重连控制
+    // Reconnect control
     int reconnect_attempts_ = 0;
     static constexpr int kMaxReconnectAttempts = 5;
     static constexpr std::chrono::milliseconds kBaseReconnectDelay{100};
@@ -1385,17 +1410,17 @@ private:
     bool server_disconnect_finalizing_ = false;
     RoomDisconnectReason disconnect_reason_ = RoomDisconnectReason::Unknown;
 
-    // Track 恢复记录
+    // Track recovery records
     struct PublishedTrackRecord {
         std::shared_ptr<Track> track;
         std::string previous_sid;
     };
     std::vector<PublishedTrackRecord> published_track_records_;
 
-    // 下行 Track 防重挂载
+    // Downstream Track duplicate-attachment guard
     std::set<std::string> processed_remote_track_ids_;
 
-    // === 对齐 Flutter: PendingTrackQueue 暂存队列与 Stream ID 解包 ===
+    // === Aligned with Flutter: PendingTrackQueue staging queue and Stream ID unpacking ===
     struct PendingTrack {
         uint64_t generation = 0;
         webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track;
@@ -1415,10 +1440,10 @@ private:
     void FlushPendingTracks(const std::string& participant_sid, uint64_t generation);
     void RemoveExpiredPendingTracks();
 
-    // Simulcast 参数下发同步
+    // Simulcast parameter configuration and synchronization
     static void ApplySimulcastParameters(webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender, const VideoPublishOptions& opts);
 
-    // 内部私有方法
+    // Internal private methods
     asio::awaitable<void> AttemptReconnect(
         uint64_t owner_generation,
         std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner,

@@ -1,0 +1,63 @@
+{
+  "archive": "cohavora-webrtc-android-arm64-7f7e8b6-cohavora-bssl-dual-v5.zip",
+  "archive_prefix": "cohavora-webrtc-android-arm64",
+  "boringssl_prefix": "cohavora_bssl",
+  "compile_definitions": [],
+  "configurations": {
+    "Debug": {
+      "args_gn_sha256": "321909d2252a397ad3074dd9b5d9098e953fe87f9c4757d5a1d86ca6963a0321",
+      "is_debug": true,
+      "library_sha256": "b5755a2f87aaf417defbf2605054ca95b141fa52b53dfb02f47c1efe5b8d29b8",
+      "library_size": 63756600,
+      "original_args_gn_sha256": "321909d2252a397ad3074dd9b5d9098e953fe87f9c4757d5a1d86ca6963a0321",
+      "symbol_level": 0
+    },
+    "Release": {
+      "args_gn_sha256": "9c8cf7e44c11b3a3d16ffb0be01ee55b941cfb5a568fce0bd8541f9370857cab",
+      "is_debug": false,
+      "library_sha256": "47633900dc1c61cf014b832e0d4db43198a1bae8a0afd7c7c7a0b3a40b47b277",
+      "library_size": 52212312,
+      "original_args_gn_sha256": "9c8cf7e44c11b3a3d16ffb0be01ee55b941cfb5a568fce0bd8541f9370857cab",
+      "symbol_level": 0
+    }
+  },
+  "download_url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-android-arm64-7f7e8b6-cohavora-bssl-dual-v5.zip",
+  "file_count": 52803,
+  "manifest_sha256": "c8fb6bc2b729db96045f154158c626337c8f93e8be64958f26df4ccfb99e7f47",
+  "package_id": "webrtc-7f7e8b66d8-552c84798f9bfd2f",
+  "platform": "android-arm64",
+  "required_files": [
+    "include/api/peer_connection_interface.h",
+    "include/api/video/i420_buffer.h",
+    "include/third_party/libyuv/include/libyuv.h",
+    "include/third_party/boringssl/src/include/openssl/ssl.h",
+    "licenses/webrtc/LICENSE",
+    "lib/Debug/libwebrtc.a",
+    "prefix/Debug/boringssl_prefix_symbols.h",
+    "prefix/Debug/boringssl_prefix_symbols_asm.h",
+    "prefix/Debug/boringssl_prefix_symbols_nasm.inc",
+    "generated/Debug/build/chromeos_buildflags.h",
+    "metadata/build/Debug/args.gn",
+    "metadata/evidence/Debug/verification.json",
+    "lib/Release/libwebrtc.a",
+    "prefix/Release/boringssl_prefix_symbols.h",
+    "prefix/Release/boringssl_prefix_symbols_asm.h",
+    "prefix/Release/boringssl_prefix_symbols_nasm.inc",
+    "generated/Release/build/chromeos_buildflags.h",
+    "metadata/build/Release/args.gn",
+    "metadata/evidence/Release/verification.json"
+  ],
+  "required_files_sha256": "f34632985120cd96dbae9b4de5e83996448a0540e1007fad97ebbc8ed3154734",
+  "schema_version": 1,
+  "sha256": "acf2f48a128de6e342d5922809191a440cb4b31d7a70f74d43af586a1a299504",
+  "size": 168118807,
+  "source": {
+    "boringssl": "b94d71f87ff943a617d77f3ff029f9a01a1ec6bc",
+    "branch": "m_144_hard_encoder",
+    "build": "be1a8f6dcd7df7e46320192c5e2f364e50d79bbf",
+    "deps_sha256": "8f7895f3614c31e317e3298f040d7217220fc711655f3fbb0f5379333da08e3f",
+    "third_party": "a3b630c291f1cf3b711687b1c4be322d3015512e",
+    "url": "https://github.com/a980374208/webrtc_hardEncoder",
+    "webrtc": "7f7e8b66d86db9c4cca0f3d2f2709597c2f3e34c"
+  }
+}

@@ -4,7 +4,12 @@
 
 #include "base/basic_types.h"
 #include "ui/widgets/rp_window.h"
+#include "src/core/meeting_media_intent.h"
+#include "src/core/local_meeting_recorder.h"
+#include "src/core/os_network_hint.h"
+#include "src/platform/camera_device_monitor.h"
 #include "src/platform/screen_lock_monitor.h"
+#include "src/platform/system_power_monitor.h"
 #include "src/rtc/video_frame.h"
 #include "src/core/room.h"
 #include "src/core/local_audio_track.h"
@@ -42,6 +47,7 @@
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
 #include <QtCore/QPointer>
+#include <QtCore/QPointF>
 #include <QtCore/QAbstractNativeEventFilter>
 #include "media/camera_source_manager.h"
 #include <QtWidgets/QSlider>
@@ -72,6 +78,10 @@ class ContactCatalogController;
 class PresenceWatchController;
 }
 
+namespace MeetingApp {
+class AutomationHostBridge;
+}
+
 namespace MeetingUI {
 class MeetingEncryptionPanel;
 class RemoteControlUi;
@@ -88,11 +98,11 @@ class AnnotationOverlayWindow;
 
 
 enum class ActiveSidebar {
-	None,          // 侧边栏折叠，视频舞台全宽
-	Participants,  // 仅显示参会人列表
-	Chat,          // 仅显示会议聊天记录
-	Transcript,    // 多人实时转写与会议纪要
-	Copilot        // AI Copilot 侧边栏
+	None,          // Sidebar collapsed, video stage full-width
+	Participants,  // Show participants list only
+	Chat,          // Show meeting chat history only
+	Transcript,    // Real-time multi-party transcription and meeting minutes
+	Copilot        // AI Copilot sidebar
 };
 
 enum class InvitationMode {
@@ -102,10 +112,11 @@ enum class InvitationMode {
 
 
 // ----------------------------------------------------
-// MeetingRoomWindow: 现代化会议室主视窗
+// MeetingRoomWindow: Modern meeting room main window
 // ----------------------------------------------------
 class MeetingRoomWindow : public Ui::RpWidget, private QAbstractNativeEventFilter {
 	Q_OBJECT
+	friend class MeetingApp::AutomationHostBridge;
 public:
 	struct Config {
 		QString serverUrl;
@@ -134,7 +145,7 @@ public:
 	// Call after show(). Admission is invoked once, only after device preparation.
 	void prepareMediaAndJoin(std::function<void()> admission);
 	void requestScreenShare();
-	void requestDefaultScreenShare();
+	void requestDefaultScreenShare(bool shareAudio = false);
 	void setScreenShareFloatingPresentationEnabled(bool enabled);
 	static void closeStandaloneNotices();
 	static void showStandaloneNotice(const QString &objectName, QMessageBox::Icon icon,
@@ -165,6 +176,9 @@ public:
 	void toggleLocalAudioMute();
 	void openChatSidebar();
 	void handleSystemScreenLockChanged(bool locked);
+	void handleSystemPowerSuspending();
+	void handleSystemPowerResumed();
+	void handleCameraDevicesChanged();
 	[[nodiscard]] bool isPushToTalkActive() const { return _pushToTalkActive; }
 	[[nodiscard]] bool isLocalAudioMuted() const { return _config.audioMuted; }
 	livekit::render::RenderDiagnostics renderDiagnostics() const { return _renderDiagnostics; }
@@ -231,8 +245,10 @@ private:
     void showVideoTileMenu(const QString& renderKey, const QPoint& globalAnchor = {});
     void detachSharedScreen(std::optional<livekit::TrackKey> key, bool local);
     void returnSharedScreen();
+    void retireSharedScreenWindow();
     void syncSharedScreenPlan();
     void syncFloatingListWindowVisibility();
+    void retireFloatingListWindow();
     void dockFloatingMemberList();
     bool isFloatingStripModeActive() const;
     bool isFloatingListVisible() const;
@@ -257,6 +273,10 @@ private:
 	void onMeetingTranscriptionReceived(const OpenMeeting::MeetingTranscriptItem &item);
 	void clearLiveCaption();
 	void saveVideoLayoutPreferences();
+	QString _savedVideoLayout;
+	uint32_t _savedGridCapacity = 9;
+	bool _savedSpeakingOnly = false;
+	bool _hasSavedVideoLayoutPreferences = false;
 	void updateStageGeometry();
 	void setWhiteboardVisible(bool visible);
 	void scheduleViewportIntent(bool immediate = false);
@@ -275,6 +295,11 @@ private:
 	VideoTileWidget *remoteVideoTile(const livekit::TrackKey &key) const;
 	void openAnnotationOverlay();
 	void closeAnnotationOverlay();
+	bool handleRemoteAnnotationGesture(QObject *watched, QEvent *event);
+	void publishRemoteAnnotation(const livekit::TrackKey &key, const QString &action);
+	std::optional<livekit::TrackKey> _remoteAnnotationTarget;
+	std::vector<QPointF> _remoteAnnotationPoints;
+	quint64 _remoteAnnotationRevision = 0;
 	void setAnnotationInteractionEnabled(bool enabled);
 	void tryActivateGpuBackend();
 	void receiveRenderedVideoFrame(
@@ -320,11 +345,15 @@ private:
     void openScreenShareQualityDialog();
 	void handleScreenShareSources(const std::vector<livekit::DesktopSource> &sources);
     void openScreenShareAudioPicker(uint64_t run, uint64_t audioEpoch);
+    void showScreenShareAudioMenu(const QPoint &globalPos, QWidget *anchor = nullptr);
 	void applyRemoteParticipantJoined(const QString &identity, const QString &name,
 		const OpenMeeting::ParticipantPresentation *presentation, bool relayout = true);
 	void setupCameraCompletionOwner(OpenMeeting::SessionManager &sessionManager);
 	void applyParticipantNameDisplayPreferences(const OpenMeeting::MediaPreferences &preferences);
 	void setupAudioPreferencesBinding(OpenMeeting::SessionManager &sessionManager);
+#ifdef Q_OS_WIN
+	void observeWindowsSpeakerEndpoint(const QString &preferredDeviceId);
+#endif
 	void applyAudioProcessingPreferences(const OpenMeeting::MediaPreferences &preferences);
 #ifdef Q_OS_LINUX
 	void requestSpeakerDevice(const QString &deviceId, bool fallbackToDefault = false,
@@ -346,6 +375,24 @@ private:
 		bool success,
 		const std::string &error);
 	void invalidateCameraCompletion();
+	CameraDeviceDiscovery &effectiveCameraDiscovery() const;
+	void beginMediaIntentSession();
+	void applyCameraDevicesHotplugSnapshot(
+		std::uint64_t generation,
+		const CameraDeviceDiscovery::Devices &devices);
+	void retireCameraCaptureAsync();
+	void recoverCameraAfterInterruptOrHotplug(const QString &targetDevicePath);
+	struct ScopedSystemMediaIntentApply {
+		QPointer<MeetingRoomWindow> owner;
+		bool previous = false;
+		explicit ScopedSystemMediaIntentApply(MeetingRoomWindow *w)
+			: owner(w), previous(w ? w->_applyingSystemMediaIntent : false) {
+			if (owner) owner->_applyingSystemMediaIntent = true;
+		}
+		~ScopedSystemMediaIntentApply() {
+			if (owner) owner->_applyingSystemMediaIntent = previous;
+		}
+	};
 	void setupDesktopShellHooks(bool startOsLockMonitor);
 	[[nodiscard]] bool isStayInMeetingWhenLockedEnabled() const;
 	[[nodiscard]] bool isPushToTalkEnabled() const;
@@ -427,13 +474,13 @@ private:
 	MeetingVideoPager *_videoPagingControls = nullptr;
 	MeetingLayoutPopup *_layoutPopup = nullptr;
 
-	// 参会状态
+	// Participation state
 	int _participantCount = 1;
 	QString _pinnedRenderKey;
 	std::optional<livekit::TrackKey> _pinnedTrackKey;
 	std::optional<livekit::LocalVideoTarget> _pinnedLocalTarget;
 
-	// UI 组件
+	// UI components
 	QPointer<QDialog> _telemetryDialog;
 	RoomTopBarWidget *_topBar = nullptr;
 	QWidget *_stageContainer = nullptr;
@@ -484,9 +531,23 @@ private:
 	QPointer<QDialog> _screenShareQualityDialog;
 	bool _annotationOffscreenForDiagnostics = false;
 	bool _defaultScreenSharePending = false;
+	bool _defaultScreenShareAudioPending = false;
 	QLabel *_inviteHintBanner = nullptr;
 	QLabel *_recoveryBanner = nullptr;
 	QTimer *_recoveryBannerFadeTimer = nullptr;
+	QLabel *_localRecordingBanner = nullptr;
+	QTimer *_localRecordingToastTimer = nullptr;
+	QString _localRecordingBannerVariant;
+	bool _localRecordingToastActive = false;
+	std::shared_ptr<cohavora::media::LocalMeetingRecorder> _localRecorder;
+	std::shared_ptr<OpenMeeting::QtCallbackGate<MeetingRoomWindow>> _localRecorderUiGate;
+	std::shared_ptr<std::atomic<bool>> _localRecorderMicMuted = std::make_shared<std::atomic<bool>>(false);
+	std::shared_ptr<livekit::AudioSource::Subscription> _localRecorderMicSub;
+	OpenMeeting::MeetingCoordinator::RemoteAudioObserverId _localRecorderRemoteObserverId = 0;
+	QTimer *_osNetworkHintTimer = nullptr;
+	std::unique_ptr<QObject> _osNetworkMonitor;
+	cohavora::network::PathHint _osNetworkHint = cohavora::network::PathHint::None;
+	bool _showingOsNetworkHint = false;
 	QLabel *_missedCallBanner = nullptr;
 	QTimer *_missedCallBannerTimer = nullptr;
 	QLabel *_liveCaptionBanner = nullptr;
@@ -544,19 +605,46 @@ private:
 	void disableRoomAgentRole();
 	bool isCurrentUserMeetingHost() const;
 	void updateRecoveryStateUi(OpenMeeting::MeetingState state, const QString &detail = QString());
+	void renderOsNetworkHint();
+	void startLocalMeetingRecording();
+	void pauseLocalMeetingRecording();
+	void resumeLocalMeetingRecording();
+	void stopLocalMeetingRecording(bool showSavedToast);
+	void handleLocalRecordingStopped(const cohavora::media::LocalRecordingSnapshot &snapshot, bool showSavedToast);
+	void bindLocalRecorderAudioSources();
+	void bindLocalRecorderMicSubscription();
+	void unbindLocalRecorderAudioSources();
+	void handleLocalRecordingStateChanged(const cohavora::media::LocalRecordingSnapshot &snapshot);
+	void showLocalRecordingBanner(const QString &text, const char *styleVariant, int autoHideMs = 0);
+	void hideLocalRecordingBanner();
+	void syncLocalRecordingUi();
+	std::filesystem::path buildDefaultLocalRecordingPath() const;
 
-	// 本地摄像头采集与模拟流
+	// Local camera capture and simulated stream
 	std::shared_ptr<livekit::CameraSourceManager> _cameraManager;
 	std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
 	std::unique_ptr<CameraSwitchCompletionOwner> _cameraCompletionOwner;
 	OpenMeeting::SessionManager *_cameraSessionManager = nullptr;
 	std::unique_ptr<Platform::ScreenLockMonitor> _screenLockMonitor;
+	std::unique_ptr<Platform::CameraDeviceMonitor> _cameraDeviceMonitor;
+	std::unique_ptr<Platform::SystemPowerMonitor> _systemPowerMonitor;
+	CameraDeviceDiscovery *_cameraDiscoveryOverride = nullptr;
+	CameraDeviceDiscovery::Request _hotplugCameraDiscoveryToken;
+	std::shared_ptr<OpenMeeting::QtCallbackGate<MeetingRoomWindow>> _hotplugCallbacks;
+	cohavora::media::MeetingMediaIntentController _mediaIntent;
+	std::uint64_t _mediaIntentGeneration = 0;
+	QString _preferredRecoveryCameraPath;
+	bool _applyingSystemMediaIntent = false;
+	bool _mediaIntentShareActive = false;
 	bool _appEventFilterInstalled = false;
 	bool _pushToTalkActive = false;
 	bool _pushToTalkDirectMute = false;
 	std::optional<bool> _stayWhenLockedOverride;
 	std::optional<bool> _pushToTalkOverride;
 	int _screenLockExitCount = 0;
+	int _powerSuspendCount = 0;
+	int _powerResumeCount = 0;
+	int _cameraHotplugRecoverCount = 0;
 	CameraLogEffect _cameraLogEffect;
 	CameraWarningEffect _cameraWarningEffect;
 	InvitationNoticeEffect _invitationNoticeEffect;
@@ -586,13 +674,17 @@ private:
 	QTimer *_localGenTimer = nullptr;
 	int _localFrameStep = 0;
 
-	// 本地麦克风采集
+	// Local microphone capture
 	std::shared_ptr<livekit::MicrophoneCapture> _wasapiCap;
 	std::shared_ptr<OpenMeeting::QtCallbackGate<MeetingRoomWindow>> _captureUiCallbacks;
+#ifdef Q_OS_WIN
+	std::shared_ptr<OpenMeeting::QtCallbackGate<MeetingRoomWindow>> _speakerEndpointCallbacks;
+	std::shared_ptr<void> _speakerEndpointObserver;
+#endif
 	bool _microphoneAvailable = false;
 	bool _speakerAvailable = false;
 
-	// LiveKit 异步通信核心
+	// LiveKit async communication core
 	std::unique_ptr<asio::io_context> _ioContext;
 	std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> _workGuard;
 	std::shared_ptr<livekit::Room> _room;
@@ -605,7 +697,7 @@ private:
 	std::shared_ptr<livekit::VideoSource> _localVideoSource;
 	std::shared_ptr<livekit::AudioSource> _localAudioSource;
 
-	// 远端参会者独立音量与静音管理
+	// Per-remote-participant volume and mute management
 	std::unordered_map<QString, float> _remoteVolumes;
 	std::unordered_set<QString> _locallyMutedUsers;
 

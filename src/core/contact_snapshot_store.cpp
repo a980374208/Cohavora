@@ -11,6 +11,8 @@
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
 
+#include <cmath>
+
 namespace OpenMeeting {
 namespace {
 
@@ -37,7 +39,8 @@ qint64 readSnapshotInt64(const QJsonObject &obj, const QString &key) {
         const qint64 n = v.toString().toLongLong(&ok);
         return ok ? n : 0;
     }
-    return static_cast<qint64>(v.toDouble(0.0));
+    const double n = v.toDouble(0.0);
+    return n >= -0x1p63 && n < 0x1p63 && std::trunc(n) == n ? static_cast<qint64>(n) : 0;
 }
 
 } // namespace
@@ -82,17 +85,24 @@ ContactCacheSnapshot ContactSnapshotStore::load(const QString &accountKey) const
     if (root.value(QStringLiteral("version")).toInt(0) != kSnapshotSchemaVersion) {
         return snap;
     }
+    const auto contacts = root.value(QStringLiteral("contacts"));
+    const auto groups = root.value(QStringLiteral("groups"));
+    const auto departments = root.value(QStringLiteral("departments"));
+    if (!contacts.isArray() || !groups.isArray() || !departments.isArray()) return snap;
     snap.syncSeq = readSnapshotInt64(root, QStringLiteral("syncSeq"));
     snap.treeVersion = readSnapshotInt64(root, QStringLiteral("treeVersion"));
     snap.serverTimeMs = readSnapshotInt64(root, QStringLiteral("serverTimeMs"));
-    for (const auto &v : root.value(QStringLiteral("contacts")).toArray()) {
-        if (v.isObject()) snap.contacts.push_back(parseContactRelation(v.toObject()));
+    for (const auto &v : contacts.toArray()) {
+        if (!v.isObject()) return {};
+        snap.contacts.push_back(parseContactRelation(v.toObject()));
     }
-    for (const auto &v : root.value(QStringLiteral("groups")).toArray()) {
-        if (v.isObject()) snap.groups.push_back(parseContactGroup(v.toObject()));
+    for (const auto &v : groups.toArray()) {
+        if (!v.isObject()) return {};
+        snap.groups.push_back(parseContactGroup(v.toObject()));
     }
-    for (const auto &v : root.value(QStringLiteral("departments")).toArray()) {
-        if (v.isObject()) snap.departments.push_back(parseOrgDepartment(v.toObject()));
+    for (const auto &v : departments.toArray()) {
+        if (!v.isObject()) return {};
+        snap.departments.push_back(parseOrgDepartment(v.toObject()));
     }
     return snap;
 }
@@ -112,9 +122,10 @@ bool ContactSnapshotStore::save(const QString &accountKey, const ContactCacheSna
 
     QJsonObject root;
     root.insert(QStringLiteral("version"), kSnapshotSchemaVersion);
-    root.insert(QStringLiteral("syncSeq"), static_cast<double>(snapshot.syncSeq));
-    root.insert(QStringLiteral("treeVersion"), static_cast<double>(snapshot.treeVersion));
-    root.insert(QStringLiteral("serverTimeMs"), static_cast<double>(snapshot.serverTimeMs));
+    // Qt 5 stores JSON numbers as doubles, so use the existing decimal string format.
+    root.insert(QStringLiteral("syncSeq"), QString::number(snapshot.syncSeq));
+    root.insert(QStringLiteral("treeVersion"), QString::number(snapshot.treeVersion));
+    root.insert(QStringLiteral("serverTimeMs"), QString::number(snapshot.serverTimeMs));
     root.insert(QStringLiteral("contacts"), contactsArr);
     root.insert(QStringLiteral("groups"), groupsArr);
     root.insert(QStringLiteral("departments"), deptsArr);
@@ -123,7 +134,11 @@ bool ContactSnapshotStore::save(const QString &accountKey, const ContactCacheSna
     if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
-    saveFile.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (data.size() > kMaxSnapshotBytes || saveFile.write(data) != data.size()) {
+        saveFile.cancelWriting();
+        return false;
+    }
     return saveFile.commit();
 }
 

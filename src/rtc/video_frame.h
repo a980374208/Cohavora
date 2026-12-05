@@ -7,10 +7,18 @@
 #include <string>
 #include <optional>
 #ifndef LK_RENDER_MODULE_BUILD
+#include <functional>
 #include <mutex>
 #include "api/scoped_refptr.h"
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame_buffer.h"
+#include "render/api/render_native_frame_contract.h"
+#endif
+
+#ifndef LK_RENDER_MODULE_BUILD
+namespace webrtc {
+class VideoFrame;
+}
 #endif
 
 namespace livekit {
@@ -109,6 +117,21 @@ using NativeNv12FrameMapperFn =
         const webrtc::VideoFrameBuffer* buffer);
 void RegisterNativeNv12FrameMapper(NativeNv12FrameMapperFn mapper) noexcept;
 NativeNv12FrameMapperFn GetNativeNv12FrameMapper() noexcept;
+
+using NativeVideoBufferFactoryFn =
+    std::function<webrtc::scoped_refptr<webrtc::VideoFrameBuffer>(
+        const lk_native_frame_descriptor& descriptor)>;
+void RegisterNativeVideoBufferFactory(
+    std::uint32_t frame_kind, NativeVideoBufferFactoryFn factory);
+NativeVideoBufferFactoryFn GetNativeVideoBufferFactory(
+    std::uint32_t frame_kind);
+
+using NativeVideoFrameExtractorFn =
+    std::function<bool(const webrtc::VideoFrame& frame,
+                       lk_native_frame_descriptor* out_descriptor)>;
+void RegisterNativeVideoFrameExtractor(NativeVideoFrameExtractorFn extractor);
+NativeVideoFrameExtractorFn GetNativeVideoFrameExtractor();
+bool HasNativeVideoFrameExtractor() noexcept;
 #endif
 
 } // namespace livekit
