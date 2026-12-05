@@ -488,6 +488,8 @@ def main():
                           help="Complete extracted Ubuntu Qt installation")
     parser.add_argument("--webrtc-archive", type=Path,
                         help="Local copy of the pinned Ubuntu WebRTC tar.gz")
+    parser.add_argument("--webrtc-only", action="store_true",
+                        help="Prepare only the pinned Ubuntu WebRTC SDK without downloading Qt/Libraries")
     parser.add_argument("--deps-dir", type=Path, default=PROJECT_ROOT / "deps",
                         help="Dependency installation directory (default: ./deps)")
     parser.add_argument("--verify-full", action="store_true",
@@ -495,6 +497,8 @@ def main():
     parser.add_argument("--no-repair", "--norepair", dest="no_repair", action="store_true",
                         help="Preserve an existing mismatched dependency tree and fail instead of replacing it")
     args = parser.parse_args()
+    if args.webrtc_only and (args.qt_archive or args.libraries_src):
+        parser.error("--webrtc-only cannot be combined with --qt-archive or --libraries-src")
     try:
         packages = load_metadata()
         deps_dir = args.deps_dir.expanduser()
@@ -506,19 +510,21 @@ def main():
         webrtc_archive = (args.webrtc_archive.expanduser().resolve()
                           if args.webrtc_archive else None)
         qt_source = args.libraries_src.expanduser().resolve() if args.libraries_src else None
-        if qt_archive:
+        if not args.webrtc_only and qt_archive:
             validate_archive(qt_archive, packages["qt"])
         if webrtc_archive:
             validate_archive(webrtc_archive, packages["webrtc"])
-        if qt_source:
+        if not args.webrtc_only and qt_source:
             validate_install(find_qt_source(qt_source), packages["qt"], "qt",
                              deps_dir / ".prepare-cache", args.verify_full)
         print(f"[INFO] Ubuntu dependency directory: {deps_dir}")
-        prepare_one(deps_dir, "qt", packages["qt"], qt_archive, qt_source,
-                    args.verify_full, args.no_repair)
+        if not args.webrtc_only:
+            prepare_one(deps_dir, "qt", packages["qt"], qt_archive, qt_source,
+                        args.verify_full, args.no_repair)
         prepare_one(deps_dir, "webrtc", packages["webrtc"], webrtc_archive,
                     verify_full=args.verify_full, no_repair=args.no_repair)
-        print("[SUCCESS] Ubuntu Qt and WebRTC are ready")
+        print("[SUCCESS] Ubuntu WebRTC is ready" if args.webrtc_only
+              else "[SUCCESS] Ubuntu Qt and WebRTC are ready")
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile,
             tarfile.TarError, urllib.error.URLError, PrepareError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)

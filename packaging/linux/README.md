@@ -11,7 +11,7 @@ WebRTC SDKs described in the repository README. Then, from the repository root:
 ```sh
 python3 packaging/linux/package.py --build-dir out/build/ubuntu-product \
     --qt-source-root /path/to/matching/qt5 \
-    --qt-source-root /path/to/matching/qtwayland --parallel 2
+    --qt-source-root /path/to/matching/qtwayland --parallel "$(nproc)"
 ```
 
 The source roots must belong to the Qt SDK used by this build. They supply

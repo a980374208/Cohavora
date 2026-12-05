@@ -240,6 +240,8 @@ add_library(cohavora_kernel_rtc STATIC
     ${COHAVORA_KERNEL_RTC_SOURCES}
     ${COHAVORA_KERNEL_RTC_HEADERS}
 )
+set_target_properties(cohavora_kernel_rtc PROPERTIES
+    POSITION_INDEPENDENT_CODE ON)
 
 target_link_libraries(cohavora_kernel_rtc PUBLIC
     cohavora_media_diagnostics

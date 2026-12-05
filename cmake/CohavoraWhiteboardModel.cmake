@@ -21,6 +21,7 @@ if(WIN32)
 endif()
 set_target_properties(cohavora_whiteboard_model PROPERTIES
     AUTOMOC OFF
+    POSITION_INDEPENDENT_CODE ON
     FOLDER "whiteboard")
 if(MSVC)
     target_compile_options(cohavora_whiteboard_model PRIVATE /utf-8)
