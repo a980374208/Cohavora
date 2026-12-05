@@ -411,7 +411,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED)
        AND NOT retained_vp8_sdk_hash STREQUAL
             "35c7a45caf749d1825ee3b4019e6a2ab1afb4d16fe5b96bb029b7a230280d8a2"
        AND NOT retained_vp8_sdk_hash STREQUAL
-            "ed2603a8f1b150f4445120046884a1671098f8bc20a45e1dbdd75a0f04f30a64")
+            "ed2603a8f1b150f4445120046884a1671098f8bc20a45e1dbdd75a0f04f30a64"
+       AND NOT retained_vp8_sdk_hash STREQUAL
+            "dd1fd38aa911fdf949b309f21e23fd522f7530b791e9b29572f1d66b11a5f601")
         message(FATAL_ERROR
             "Linux system audio requires a validated audio-isolation Release SDK. "
             "Use that SDK or set COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED=OFF.")
@@ -572,15 +574,14 @@ if(WIN32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_compile_definitions(WEBRTC_POSIX WEBRTC_LINUX)
     find_package(Threads REQUIRED)
+    find_package(X11 REQUIRED)
     target_link_libraries(cohavora_webrtc_sdk INTERFACE
-        Threads::Threads ${CMAKE_DL_LIBS} rt)
+        Threads::Threads ${CMAKE_DL_LIBS} rt X11::X11)
     if(NOT COHAVORA_BUILD_KERNEL_ONLY)
-        find_package(X11 REQUIRED)
         find_library(COHAVORA_GIO_LIBRARY NAMES gio-2.0 libgio-2.0.so.0 REQUIRED)
         find_library(COHAVORA_GOBJECT_LIBRARY NAMES gobject-2.0 libgobject-2.0.so.0 REQUIRED)
         find_library(COHAVORA_GLIB_LIBRARY NAMES glib-2.0 libglib-2.0.so.0 REQUIRED)
         target_link_libraries(cohavora_webrtc_sdk INTERFACE
-            X11::X11
             "${COHAVORA_GIO_LIBRARY}"
             "${COHAVORA_GOBJECT_LIBRARY}"
             "${COHAVORA_GLIB_LIBRARY}")

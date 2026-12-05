@@ -32,6 +32,7 @@ else()
 endif()
 set_target_properties(cohavora_business_core PROPERTIES
     AUTOMOC OFF
+    POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
     FOLDER "meeting")

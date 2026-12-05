@@ -36,6 +36,7 @@ if(COHAVORA_ENABLE_AUTOMATION_WS)
     endif()
     set_target_properties(cohavora_automation_ws PROPERTIES
         AUTOMOC OFF
+        POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
         FOLDER "automation"

@@ -143,7 +143,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--qt-source-root", action="append", type=Path, default=[])
-    parser.add_argument("--parallel", type=int, default=2)
+    parser.add_argument("--parallel", type=int, default=os.cpu_count() or 8)
     parser.add_argument("--generator", choices=["DEB", "TGZ", "all"], default="all")
     parser.add_argument("--output-directory", type=Path,
                         help="New, empty directory for review candidates; preserves existing packages")

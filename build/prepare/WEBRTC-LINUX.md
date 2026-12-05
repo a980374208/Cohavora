@@ -36,19 +36,18 @@ CRT/STL、库、宏及厂商源码路径；Linux 适配不增加 Windows 运行�
 
 软件编码、合成音频回归和构建结果不替代真实设备、服务、重连或完整产品验收。
 
-## Linux 硬编候选的显式接入
+## Linux 硬编候选与 Ubuntu v5 默认包接入
 
-后续候选 `cohavora-webrtc-linux-x64-b417823-hw-bounded-candidate-v5` 已实现
-NVENC/CUDA、QSV/VAAPI DRM、隔离 FFmpeg VAAPI runtime；默认下载包与稳定 v4
-保留。仅 Linux 显式打开产品开关时接入：
+当前 Ubuntu v5 默认发布包 `cohavora-webrtc-ubuntu-x64-7f7e8b6-cohavora-bssl-v5` 基于 `webrtc_hardEncoder` `m_144_hard_encoder` 提交 `7f7e8b66d8` 构建，已包含 NVENC/CUDA、QSV/VAAPI DRM 与隔离 LGPL FFmpeg VAAPI runtime，并**关闭内置 GPL `x265` 静态库**（`rtc_use_x265=false`，保留 `RTC_ENABLE_H265` 头部布局与 `WEBRTC_LINUX_ENCODER_FACTORY_BINDING=1`）。Linux 硬件编码仅在显式打开产品开关时接入：
 
 ```bash
-export WEBRTC_ROOT="/absolute/path/to/cohavora-webrtc-linux-x64-b417823-hw-bounded-candidate-v5"
-cmake --preset ubuntu-product -B out/build/ubuntu-product-hw \
+export WEBRTC_ROOT="$PWD/deps/webrtc"
+cmake --preset ubuntu-product -B out/build/ubuntu-product \
   -DQT_ROOT="$QT_ROOT" -DWEBRTC_ROOT="$WEBRTC_ROOT" \
   -DCOHAVORA_WEBRTC_PACKAGE_PROFILE="$WEBRTC_ROOT/metadata/package.json" \
-  -DCOHAVORA_LINUX_HW_ENCODERS=ON
-cmake --build out/build/ubuntu-product-hw --target cohavora_app --parallel 2
+  -DCOHAVORA_LINUX_HW_ENCODERS=ON \
+  -DCOHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED=ON
+cmake --build out/build/ubuntu-product --target cohavora_app --parallel "$(nproc)"
 ```
 
 profile、公开头、Release／Debug 库、sender factory ABI 和 runtime 必须成组匹配。

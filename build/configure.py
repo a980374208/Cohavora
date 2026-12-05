@@ -321,9 +321,12 @@ def main():
         cmd = [str(vcpkg_executable), "install",
                f"--triplet={target_triplet}",
                f"--x-manifest-root={project_root / 'build' / 'vcpkg'}",
-               f"--x-install-root={vcpkg_install_root}"]
+               f"--x-install-root={vcpkg_install_root}",
+               "--x-feature=desktop-ui"]
         environment = os.environ.copy()
         environment["VCPKG_ROOT"] = str(vcpkg_root)
+        if not environment.get("VCPKG_MAX_CONCURRENCY"):
+            environment["VCPKG_MAX_CONCURRENCY"] = str(os.cpu_count() or 8)
         if not environment.get("VCPKG_DOWNLOADS"):
             environment["VCPKG_DOWNLOADS"] = str(deps_dir / "vcpkg_downloads")
         if args.offline:
@@ -349,10 +352,12 @@ def main():
         effective_definitions.get("QT_ROOT", os.environ.get(
             "QT_ROOT", deps_dir / "Libraries" / "linux64"
             if is_linux else deps_dir / "Qt-5.15.18")), project_root)
+    kernel_only = cmake_is_true(
+        effective_definitions.get("COHAVORA_BUILD_KERNEL_ONLY", "OFF"))
     meeting_app_value = effective_definitions.get(
         "COHAVORA_BUILD_MEETING_APP",
         effective_definitions.get("LIVEKIT_BUILD_MEETING_APP", "ON"))
-    needs_qt = cmake_is_true(meeting_app_value)
+    needs_qt = (not kernel_only) and cmake_is_true(meeting_app_value)
 
     print("==================================================")
     print("           Cohavora Project Configurator          ")
@@ -429,7 +434,7 @@ def main():
         expected_libraries_root = (local_tdesktop_libs if is_windows
                                    else local_qt_root)
         if (webrtc_root != local_webrtc_root
-                or local_libraries_root != expected_libraries_root):
+                or (needs_qt and local_libraries_root != expected_libraries_root)):
             configuration_error(
                 "--prepare-deps manages the configured DEPS_DIR only. Remove "
                 "custom WebRTC/Qt roots or prepare them separately.")
@@ -438,10 +443,13 @@ def main():
             str(project_root / "build" / "prepare" / "prepare.py")]
         if deps_dir != (project_root / "deps").resolve():
             prep_cmd.extend(["--deps-dir", str(deps_dir)])
-        if qt_archive:
-            prep_cmd.extend(["--qt-archive", str(qt_archive)])
-        if libraries_source:
-            prep_cmd.extend(["--libraries-src", str(libraries_source)])
+        if not needs_qt:
+            prep_cmd.append("--webrtc-only")
+        else:
+            if qt_archive:
+                prep_cmd.extend(["--qt-archive", str(qt_archive)])
+            if libraries_source:
+                prep_cmd.extend(["--libraries-src", str(libraries_source)])
         if webrtc_archive:
             prep_cmd.extend(["--webrtc-archive", str(webrtc_archive)])
         if args.no_repair:
@@ -504,7 +512,8 @@ def main():
     if args.webrtc_root:
         cmd.append(f"-DWEBRTC_ROOT={webrtc_root}")
     if is_linux:
-        cmd.append(f"-DQT_ROOT={qt_root}")
+        if needs_qt:
+            cmd.append(f"-DQT_ROOT={qt_root}")
         webrtc_profile = webrtc_root / "metadata" / "package.json"
         if ("COHAVORA_WEBRTC_PACKAGE_PROFILE" not in effective_definitions
                 and webrtc_profile.is_file()):
@@ -518,6 +527,8 @@ def main():
     cmake_environment = os.environ.copy() if is_linux or args.offline else None
     if vcpkg_root:
         cmake_environment["VCPKG_ROOT"] = str(vcpkg_root)
+    if is_linux and not cmake_environment.get("VCPKG_MAX_CONCURRENCY"):
+        cmake_environment["VCPKG_MAX_CONCURRENCY"] = str(os.cpu_count() or 8)
     if is_linux and not cmake_environment.get("VCPKG_DOWNLOADS"):
         cmake_environment["VCPKG_DOWNLOADS"] = str(deps_dir / "vcpkg_downloads")
     if args.offline:
@@ -534,11 +545,18 @@ def main():
         sys.exit(res.returncode)
 
     configured = read_cmake_cache(cache_path)
+    parallel_jobs = str(os.cpu_count() or 8)
     if args.build_type and configured.get("CMAKE_CONFIGURATION_TYPES"):
         build_command = [
             cmake_executable, "--build", str(build_dir),
-            "--config", args.build_type]
+            "--config", args.build_type, "--parallel", parallel_jobs]
         print("[INFO] Build selected configuration with:")
+        print(f"  {format_command(build_command)}")
+    elif not configured.get("CMAKE_CONFIGURATION_TYPES"):
+        build_command = [
+            cmake_executable, "--build", str(build_dir),
+            "--parallel", parallel_jobs]
+        print("[INFO] Build with:")
         print(f"  {format_command(build_command)}")
 
     print("[SUCCESS] Project configuration finished successfully!")

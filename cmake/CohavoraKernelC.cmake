@@ -30,6 +30,7 @@ endif()
 
 set_target_properties(cohavora_kernel_c PROPERTIES
     AUTOMOC OFF
+    POSITION_INDEPENDENT_CODE ON
     FOLDER "kernel"
 )
 
