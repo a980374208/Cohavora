@@ -372,7 +372,7 @@ object OpenMeetingJsonParsers {
             val prof = item.optJSONObject("profile") ?: continue
             out.add(parseUserProfileAsContact(prof))
         }
-        return DeptMembersPage(members = out, restricted = restricted)
+        return DeptMembersPage(members = out, restricted = restricted, receivedCount = arr.length(), total = data.optLong("total", -1L))
     }
 
     fun parseDeptMembers(data: JSONObject): List<ContactUi> =

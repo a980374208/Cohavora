@@ -7,7 +7,6 @@
 
 #include <QtCore/QHash>
 #include <QtCore/QObject>
-#include <QtCore/QSet>
 #include <QtCore/QTimer>
 
 #include <functional>
@@ -111,6 +110,7 @@ private:
     void handleCallRejectedEvent(const CallSession &session);
     void handleCallCancelledEvent(const CallSession &session);
     void handleCallTimeoutEvent(const CallSession &session);
+    void finishOutgoingCancellation(const QString &callId, quint64 authGen, quint64 callGen);
     void rememberEarlyTerminalEvent(const CallSession &session, TerminalEvent event);
     void handleCallEndedEvent(const CallSession &session, CallEndReason reason);
     void handleCountdownTimer();
@@ -128,7 +128,6 @@ private:
     CallControllerState _state = CallControllerState::Idle;
     std::optional<CallSession> _activeCall;
     QHash<QString, TerminalEvent> _earlyTerminalEvents;
-    QSet<quint64> _cancelledStartingGenerations;
     std::unique_ptr<QObject> _entryReservation;
     cohavora::call::CallInviteCoordinator _coordinator;
     quint64 _callGeneration = 0;

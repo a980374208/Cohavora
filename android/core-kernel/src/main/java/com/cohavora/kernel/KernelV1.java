@@ -228,6 +228,7 @@ public final class KernelV1 {
     public static native String roomSid(long room);
     public static native long roomSessionGeneration(long room);
     public static native String resolveLocalTrackSid(long room, String sid);
+    public static native long reliableBufferedAmount(long room);
     public static native String roomStatsJson(long room);
     public static native int setEncoder(String preference);
     public static native String getEncoder();

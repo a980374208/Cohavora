@@ -23,6 +23,7 @@
     <string name="net_err_not_logged_in">请先登录 Cohavora</string>
     <string name="net_err_request_superseded">请求已因会话变更取消</string>
     <string name="net_err_invalid_server_url">无效的服务器地址</string>
+    <string name="net_err_response_too_large">服务器响应超过大小限制</string>
     <string name="net_err_redirect_rejected">服务端返回了被禁止的重定向 (%1$d)</string>
     <string name="net_err_request_failed_code">请求失败 (%1$d)</string>
     <string name="net_err_http_service_error">HTTP %1$d 服务异常</string>

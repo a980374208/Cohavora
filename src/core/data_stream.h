@@ -134,12 +134,12 @@ public:
     /// Non-blocking check for available chunks
     bool HasAvailableChunk() const;
 
-    const TextStreamInfo& info() const noexcept { return info_; }
+    TextStreamInfo info() const { std::lock_guard lock(mutex_); return info_; }
     bool admitted() const noexcept { return admitted_; }
     size_t buffered_bytes() const;
     bool is_closed() const;
     bool is_failed() const;
-    const std::string& close_reason() const;
+    std::string close_reason() const;
 
     /// Called by Room when a new chunk arrives
     void OnChunkUpdate(const std::string& text);
@@ -196,13 +196,13 @@ public:
     /// Non-blocking check for available chunks
     bool HasAvailableChunk() const;
 
-    const ByteStreamInfo& info() const noexcept { return info_; }
+    ByteStreamInfo info() const { std::lock_guard lock(mutex_); return info_; }
     bool admitted() const noexcept { return admitted_; }
     size_t buffered_bytes() const;
     size_t received_bytes() const;
     bool is_closed() const;
     bool is_failed() const;
-    const std::string& close_reason() const;
+    std::string close_reason() const;
 
     /// Called by Room when a new chunk arrives
     void OnChunkUpdate(const uint8_t* data, size_t size);

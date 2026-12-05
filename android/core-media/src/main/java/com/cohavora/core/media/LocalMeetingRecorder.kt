@@ -15,7 +15,8 @@ import kotlin.concurrent.withLock
 data class LocalRecordingResult(
     val file: File,
     val durationMs: Long,
-    val bytesWritten: Long
+    val bytesWritten: Long,
+    val completed: Boolean = true
 )
 
 /**
@@ -285,6 +286,8 @@ class LocalMeetingRecorder private constructor(
 
     fun isActive(): Boolean = active.get()
 
+    fun hasWriteError(): Boolean = active.get() && backend.snapshot().state == LocalMeetingRecorderNative.STATE_ERROR
+
     fun isPaused(): Boolean = synchronized(stateLock) { active.get() && paused }
 
     fun lastError(): String? = synchronized(stateLock) {
@@ -404,7 +407,8 @@ class LocalMeetingRecorder private constructor(
             return LocalRecordingResult(
                 file = file,
                 durationMs = maxOf(wallDurationMs, audioDurationMs),
-                bytesWritten = totalBytes
+                bytesWritten = totalBytes,
+                completed = finalSnap.state == LocalMeetingRecorderNative.STATE_COMPLETED && finalSnap.lastError.isNullOrEmpty()
             )
         }
     }

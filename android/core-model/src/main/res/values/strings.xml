@@ -83,6 +83,7 @@
     <string name="model_org_child_dept_count_one">%1$d sub-dept</string>
     <string name="model_org_loading_members">Loading members…</string>
     <string name="model_org_restricted_notice">Only members of your department are visible</string>
+    <string name="model_org_more_members">Load more members</string>
     <string name="model_org_empty_notice">No direct members in this department</string>
 
     <!-- Meeting disconnect notices -->

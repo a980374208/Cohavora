@@ -220,6 +220,12 @@ std::uint8_t* VideoFrame::overwriteNV12() {
 
 std::uint8_t* VideoFrame::data() noexcept {
     immutable_nv12_ = false;
+    if (native_buffer_ && type_ == VideoBufferType::I420) {
+        if (!static_cast<const VideoFrame*>(this)->data()) return nullptr;
+        shared_data_ = native_cache_->packed_i420;
+        native_buffer_ = nullptr;
+        native_cache_.reset();
+    }
     if (!nv12_buffer_ && !shared_data_ && native_buffer_) {
         if (native_cache_) {
             (void)static_cast<const VideoFrame*>(this)->data();
@@ -280,6 +286,23 @@ const std::uint8_t* VideoFrame::data() const noexcept {
     }
     if (native_buffer_ && native_cache_) {
         std::lock_guard<std::mutex> lock(native_cache_->mutex);
+        if (type_ == VideoBufferType::I420) {
+            if (!native_cache_->packed_i420) {
+                auto planes = native_buffer_->ToI420();
+                if (!planes) return nullptr;
+                auto packed = std::make_shared<std::vector<std::uint8_t>>(size_);
+                const int cw = (width_ + 1) / 2;
+                auto* y = packed->data();
+                auto* u = y + static_cast<std::size_t>(width_) * height_;
+                auto* v = u + static_cast<std::size_t>(cw) * ((height_ + 1) / 2);
+                if (libyuv::I420Copy(planes->DataY(), planes->StrideY(),
+                                     planes->DataU(), planes->StrideU(),
+                                     planes->DataV(), planes->StrideV(),
+                                     y, width_, u, cw, v, cw, width_, height_) != 0) return nullptr;
+                native_cache_->packed_i420 = std::move(packed);
+            }
+            return native_cache_->packed_i420->data();
+        }
         if (native_cache_->nv12_buffer) {
             return native_cache_->nv12_buffer->DataY();
         }

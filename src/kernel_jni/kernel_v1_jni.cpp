@@ -891,6 +891,11 @@ ENTRY(jstring, resolveLocalTrackSid)(JNIEnv *e, jclass, jlong h, jstring sid) {
                    : nullptr;
     });
 }
+ENTRY(jlong, reliableBufferedAmount)(JNIEnv *, jclass, jlong h) {
+    uint64_t bytes = 0;
+    return cohavora_room_get_reliable_buffered_amount(room(h), &bytes) == COHAVORA_STATUS_OK
+        ? static_cast<jlong>(bytes) : -1;
+}
 ENTRY(jstring, roomStatsJson)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
         auto *r = room(h);

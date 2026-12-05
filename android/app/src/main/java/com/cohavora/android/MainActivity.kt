@@ -1,5 +1,6 @@
 package com.cohavora.android
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
@@ -59,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -479,6 +481,70 @@ private fun CohavoraNavRoot(
     var settingsNavRequest by remember { mutableStateOf<SettingsNavRequest?>(null) }
     var settingsInSubPage by remember { mutableStateOf(false) }
     var projectionDialogPending by remember { mutableStateOf(false) }
+    val pendingStartupPerms by meetingEngine.pendingStartupPermissions.collectAsState()
+    var startupPermissionDialogPending by remember { mutableStateOf(false) }
+    var inFlightStartupPermEpoch by remember { mutableLongStateOf(0L) }
+    var handledStartupPermEpoch by remember { mutableLongStateOf(0L) }
+    val startupPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        startupPermissionDialogPending = false
+        val epoch = inFlightStartupPermEpoch
+        inFlightStartupPermEpoch = 0L
+        if (epoch > 0L) {
+            val micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ||
+                (results[Manifest.permission.RECORD_AUDIO] == true)
+            val camGranted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ||
+                (results[Manifest.permission.CAMERA] == true)
+            meetingEngine.resolveStartupPermissions(epoch, micGranted, camGranted)
+        }
+    }
+    LaunchedEffect(pendingStartupPerms) {
+        val req = pendingStartupPerms
+        if (req == null) {
+            if (inFlightStartupPermEpoch == 0L) {
+                startupPermissionDialogPending = false
+            }
+            return@LaunchedEffect
+        }
+        if (req.sessionGeneration == handledStartupPermEpoch) return@LaunchedEffect
+        handledStartupPermEpoch = req.sessionGeneration
+        val toRequest = buildList {
+            if (req.requestMic &&
+                context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (req.requestCamera &&
+                context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (toRequest.isEmpty()) {
+            startupPermissionDialogPending = false
+            inFlightStartupPermEpoch = 0L
+            meetingEngine.resolveStartupPermissions(
+                sessionGeneration = req.sessionGeneration,
+                micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+                camGranted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            )
+        } else {
+            inFlightStartupPermEpoch = req.sessionGeneration
+            startupPermissionDialogPending = true
+            runCatching {
+                startupPermLauncher.launch(toRequest.toTypedArray())
+            }.onFailure {
+                startupPermissionDialogPending = false
+                inFlightStartupPermEpoch = 0L
+                meetingEngine.resolveStartupPermissions(
+                    sessionGeneration = req.sessionGeneration,
+                    micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+                    camGranted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                )
+            }
+        }
+    }
     var sawActiveShare by remember { mutableStateOf(false) }
     val overlayPermissionGranted = remember(appInForeground, currentRoute) {
         OverlayAnnotationContract.canDrawOverlays(context)
@@ -495,7 +561,7 @@ private fun CohavoraNavRoot(
         isOnMeetingRoute = currentRoute == Routes.Meeting,
         hasActiveMeeting = roomState.hasActiveMeeting,
         isAlreadyInPip = isInPipMode,
-        systemDialogPending = projectionDialogPending,
+        systemDialogPending = projectionDialogPending || startupPermissionDialogPending,
         isLocalScreenSharing = shareState.active
     )
     LaunchedEffect(pipEligible, roomState.micEnabled, roomState.activeScreenShareSize, effectiveLanguage, settings.appLanguage) {
@@ -1059,6 +1125,7 @@ private fun CohavoraNavRoot(
                     contactRequests = sessionState.contactRequests,
                     orgDepartments = sessionState.orgDepartments,
                     deptMembers = sessionState.deptMembers,
+                    moreDeptIds = sessionState.nextDeptOffsets.keys,
                     loadingDeptIds = sessionState.loadingDeptIds,
                     restrictedDeptIds = sessionState.restrictedDeptIds,
                     directoryResults = sessionState.directoryResults,

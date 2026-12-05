@@ -2,6 +2,7 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
+#include <QtCore/QSet>
 
 #include <algorithm>
 
@@ -90,15 +91,21 @@ void MeetingTranscriptModel::upsertEntry(const MeetingTranscriptItem &item) {
         }
     }
 
+    bool speakersChangedNow = false;
+    bool rebuildSpeakers = false;
     if (existingIdx >= 0) {
         if (_entries[existingIdx].isFinal && !normalized.isFinal) return;
+        rebuildSpeakers = normalized.speakerName != _entries[existingIdx].speakerName;
         normalized.timestampMs = _entries[existingIdx].timestampMs;
         _entries[existingIdx] = std::move(normalized);
         const QModelIndex idx = index(existingIdx, 0);
         emit dataChanged(idx, idx);
     } else {
+        QString evictedSpeaker;
         if (_entries.size() >= kMaxTranscriptEntries) {
             const int excess = _entries.size() - kMaxTranscriptEntries + 1;
+            const QString first = resolveSpeakerKey(_entries.front());
+            if (first != resolveSpeakerKey(_entries.at(excess))) evictedSpeaker = first;
             beginRemoveRows(QModelIndex(), 0, excess - 1);
             _entries.erase(_entries.begin(), _entries.begin() + excess);
             endRemoveRows();
@@ -107,9 +114,36 @@ void MeetingTranscriptModel::upsertEntry(const MeetingTranscriptItem &item) {
         beginInsertRows(QModelIndex(), row, row);
         _entries.push_back(std::move(normalized));
         endInsertRows();
+        if (!evictedSpeaker.isEmpty()) {
+            // Only the first speaker can move or disappear when the oldest row leaves.
+            QSet<QString> preceding;
+            bool found = false;
+            for (int i = 0; i < row; ++i) {
+                const auto key = resolveSpeakerKey(_entries.at(i));
+                if (key == evictedSpeaker) {
+                    found = true;
+                    break;
+                }
+                preceding.insert(key);
+            }
+            auto speaker = _speakers.takeFirst();
+            if (found) _speakers.insert(preceding.size(), speaker);
+            speakersChangedNow = true;
+        }
+        const auto &added = _entries.back();
+        const QString key = resolveSpeakerKey(added);
+        auto speaker = std::find_if(_speakers.begin(), _speakers.end(),
+            [&](const auto &pair) { return pair.first == key; });
+        if (speaker == _speakers.end()) {
+            _speakers.push_back({key, added.speakerName});
+            speakersChangedNow = true;
+        } else if (speaker->second != added.speakerName) {
+            speaker->second = added.speakerName;
+            speakersChangedNow = true;
+        }
     }
 
-    if (rebuildSpeakerIndex()) {
+    if (speakersChangedNow || (rebuildSpeakers && rebuildSpeakerIndex())) {
         emit speakersChanged();
     }
 }
@@ -117,7 +151,8 @@ void MeetingTranscriptModel::upsertEntry(const MeetingTranscriptItem &item) {
 void MeetingTranscriptModel::setEntries(const QVector<MeetingTranscriptItem> &entries) {
     beginResetModel();
     _entries.clear();
-    _entries.reserve(std::min(entries.size(), kMaxTranscriptEntries));
+    _entries.reserve(std::min<qsizetype>(entries.size(), kMaxTranscriptEntries));
+    QHash<QPair<QString, QString>, int> segmentRows;
     for (const auto &raw : entries) {
         if (!hasDisplayableText(raw)) {
             continue;
@@ -130,14 +165,10 @@ void MeetingTranscriptModel::setEntries(const QVector<MeetingTranscriptItem> &en
             item.timestampMs = QDateTime::currentMSecsSinceEpoch();
         }
         int existingIdx = -1;
-        const QString segId = item.segmentId.trimmed();
-        if (!segId.isEmpty()) {
-            for (int i = _entries.size() - 1; i >= 0; --i) {
-                if (_entries.at(i).segmentId == segId && _entries.at(i).speakerIdentity == item.speakerIdentity) {
-                    existingIdx = i;
-                    break;
-                }
-            }
+        if (!item.segmentId.isEmpty()) {
+            const auto key = qMakePair(item.speakerIdentity, item.segmentId);
+            existingIdx = segmentRows.value(key, -1);
+            if (existingIdx < 0) segmentRows.insert(key, _entries.size());
         }
         if (existingIdx >= 0) {
             if (_entries[existingIdx].isFinal && !item.isFinal) continue;

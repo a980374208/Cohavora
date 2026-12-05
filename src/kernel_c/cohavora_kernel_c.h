@@ -834,6 +834,7 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_submit_viewport_intent(
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_remote_media_plan_status(
     const cohavora_room* room,
     cohavora_remote_media_plan_result* out_result);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_reliable_buffered_amount(cohavora_room* room, uint64_t* bytes);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_stats_snapshot(
     const cohavora_room* room,
     cohavora_room_stats_snapshot* out_stats);

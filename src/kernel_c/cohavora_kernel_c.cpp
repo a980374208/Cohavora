@@ -1503,9 +1503,10 @@ public:
         auto ticket = owner->gate->TryEnter();
         if (!ticket) return;
 
-        std::string p_id = participant ? participant->identity() : reader->info().sender_identity;
-        std::string topic = reader->info().topic;
-        std::string stream_id = reader->info().stream_id;
+        auto info = reader->info();
+        std::string p_id = participant ? participant->identity() : std::move(info.sender_identity);
+        std::string topic = std::move(info.topic);
+        std::string stream_id = std::move(info.stream_id);
         livekit::detail::BoundedIdleWorkerPool* pool = nullptr;
         bool limit_reached = false;
         {
@@ -4607,6 +4608,19 @@ cohavora_status cohavora_room_set_data_callbacks(
         if (callbacks) {
             std::memcpy(&room->state->data_callbacks, callbacks, callbacks->struct_size);
         }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_room_get_reliable_buffered_amount(cohavora_room* room, uint64_t* bytes) {
+    if (!room || !room->state || !bytes) return COHAVORA_STATUS_INVALID_ARGUMENT;
+    try {
+        std::lock_guard lock(room->state->state_mutex);
+        if (room->state->destroyed || !room->state->native_room ||
+            room->state->native_room->retired()) return COHAVORA_STATUS_INVALID_STATE;
+        *bytes = room->state->native_room->GetDataChannelBufferedAmount(true);
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;

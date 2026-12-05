@@ -318,7 +318,7 @@ public:
     }
     bool cancelChatMediaMessage(const QString &messageId);
     void cancelChatMediaReceiving(const QString &uiTransferId);
-    void recallChatMessage(const QString &messageId, const QString &recipientIdentity = QString());
+    bool recallChatMessage(const QString &messageId, const QString &recipientIdentity = QString());
     void requestParticipantMute(const QString &targetUserId, bool isVideo, bool mute);
     void requestParticipantCamera(const QString &targetUserId, bool enable);
     void requestParticipantMicrophone(const QString &targetUserId, bool enable);

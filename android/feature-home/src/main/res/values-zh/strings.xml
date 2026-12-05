@@ -6,6 +6,7 @@
     <string name="home_copy_cd">复制</string>
     <string name="home_ai_assistant">AI 助手</string>
     <string name="home_refresh_schedule_cd">刷新日程</string>
+    <string name="home_hero_badge">Cohavora 协作空间</string>
     <string name="home_hero_tagline">随时随地开启高清安全协作</string>
     <string name="home_e2ee_ready">E2EE 就绪</string>
     <string name="home_quick_meeting">快速会议</string>

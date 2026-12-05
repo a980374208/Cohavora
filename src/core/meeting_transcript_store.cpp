@@ -11,7 +11,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
-#include <QtCore/QSaveFile>
+#include "bounded_meeting_archive.h"
 #include <QtCore/QStandardPaths>
 #include <QtCore/QStringList>
 
@@ -338,16 +338,7 @@ bool MeetingTranscriptStore::saveArchive(
         root.insert(QStringLiteral("minutes"), serializeMinutes(archive.minutes));
     }
 
-    QSaveFile saveFile(path);
-    if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        return false;
-    }
-    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    if (saveFile.write(payload) != payload.size()) {
-        saveFile.cancelWriting();
-        return false;
-    }
-    return saveFile.commit();
+    return saveBoundedMeetingArchive(path, root, QStringLiteral("entries"), kMaxArchiveFileBytes);
 }
 
 bool MeetingTranscriptStore::saveMinutes(

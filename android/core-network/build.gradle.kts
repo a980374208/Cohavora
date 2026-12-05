@@ -11,8 +11,6 @@ android {
         minSdk = 24
     }
 
-    testOptions.unitTests.isReturnDefaultValues = true
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -25,7 +23,4 @@ dependencies {
     implementation(project(":core-kernel"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
-    testImplementation(libs.junit)
-    testImplementation(libs.okhttp.mockwebserver)
-    testImplementation(libs.org.json)
 }

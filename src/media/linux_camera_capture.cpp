@@ -1,7 +1,6 @@
 #include "linux_camera_capture.h"
 
 #include <cstdint>
-#include <cstring>
 #include <utility>
 
 #include "api/video/video_frame_buffer.h"
@@ -171,26 +170,8 @@ void LinuxCameraCapture::OnFrame(const webrtc::VideoFrame& frame) {
                 i420->StrideU() >= (width + 1) / 2 &&
                 i420->StrideV() >= (width + 1) / 2 &&
                 static_cast<int64_t>(width) * height <= kMaximumPixels) {
-                const int chroma_width = (width + 1) / 2;
-                const int chroma_height = (height + 1) / 2;
-                const size_t y_size = static_cast<size_t>(width) * height;
-                const size_t chroma_size = static_cast<size_t>(chroma_width) * chroma_height;
-                std::vector<uint8_t> pixels(y_size + 2 * chroma_size);
-                const auto copy_plane = [](uint8_t* output, const uint8_t* input,
-                                           int row_bytes, int rows, int stride) {
-                    for (int row = 0; row < rows; ++row) {
-                        std::memcpy(output + static_cast<size_t>(row) * row_bytes,
-                                    input + static_cast<size_t>(row) * stride,
-                                    static_cast<size_t>(row_bytes));
-                    }
-                };
-                copy_plane(pixels.data(), i420->DataY(), width, height, i420->StrideY());
-                copy_plane(pixels.data() + y_size, i420->DataU(),
-                           chroma_width, chroma_height, i420->StrideU());
-                copy_plane(pixels.data() + y_size + chroma_size, i420->DataV(),
-                           chroma_width, chroma_height, i420->StrideV());
                 source->captureFrame(
-                    VideoFrame(width, height, VideoBufferType::I420, std::move(pixels)),
+                    VideoFrame(i420, VideoBufferType::I420),
                     frame.timestamp_us(), ToRotation(frame.rotation()));
             }
         }

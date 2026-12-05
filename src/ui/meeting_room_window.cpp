@@ -823,8 +823,17 @@ void MeetingRoomWindow::initLayout() {
 	});
 
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::recallRequested, this, [this](const QString &msgId, const QString &recipientIdentity) {
-		if (_coordinator) {
-			_coordinator->recallChatMessage(msgId, recipientIdentity);
+		if (!_chatSidebar) return;
+		const auto item = _chatSidebar->findMessage(msgId);
+		if (item.id.isEmpty() || item.isRecalled ||
+			(item.type != OpenMeeting::ChatMessageType::Text && item.seq <= 0)) {
+			return;
+		}
+		const auto wireId = item.type == OpenMeeting::ChatMessageType::Text ? msgId
+			: QStringLiteral("attachment-seq/%1").arg(item.seq);
+		if (!_coordinator || !_coordinator->recallChatMessage(wireId, recipientIdentity)) {
+			QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not send recall. Try again."), this);
+			return;
 		}
 		if (_chatSidebar) {
 			_chatSidebar->markMessageRecalled(msgId, QStringLiteral("local"), _config.displayName, true);
@@ -1452,7 +1461,9 @@ void MeetingRoomWindow::flushPersistedMeetingChat() {
 	if (mId.isEmpty()) return;
 	const auto all = _chatSidebar->allMessages();
 	if (all.isEmpty()) return;
-	OpenMeeting::MeetingChatStore().saveMessages(chatAccountScopeKey(), mId, all);
+	if (!OpenMeeting::MeetingChatStore().saveMessages(chatAccountScopeKey(), mId, all)) {
+		QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not save meeting history."), this);
+	}
 }
 
 void MeetingRoomWindow::loadPersistedMeetingTranscript() {
@@ -1486,7 +1497,9 @@ void MeetingRoomWindow::flushPersistedMeetingTranscript() {
 	if (archive.meetingTitle.trimmed().isEmpty()) {
 		archive.meetingTitle = windowTitle();
 	}
-	OpenMeeting::MeetingTranscriptStore().saveArchive(chatAccountScopeKey(), mId, archive);
+	if (!OpenMeeting::MeetingTranscriptStore().saveArchive(chatAccountScopeKey(), mId, archive)) {
+		QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not save meeting history."), this);
+	}
 }
 
 QStringList MeetingRoomWindow::collectTranscriptParticipantNames() const {

@@ -287,6 +287,7 @@ interface KernelRoomApi {
 
     fun retireWhiteboard(roomHandle: Long)
 
+    fun reliableBufferedAmount(roomHandle: Long): Long = 0L
     fun roomStatsJson(roomHandle: Long): String? = null
 
     fun submitWhiteboardCommand(
@@ -630,6 +631,7 @@ object NativeKernelRoomApi : KernelRoomApi {
         CohavoraKernelBridge.nativeRetireWhiteboard(roomHandle)
     }
 
+    override fun reliableBufferedAmount(roomHandle: Long) = KernelV1.reliableBufferedAmount(roomHandle)
     override fun roomStatsJson(roomHandle: Long): String? =
         KernelV1.roomStatsJson(roomHandle)
 
@@ -687,6 +689,12 @@ object NativeKernelRoomApi : KernelRoomApi {
     )
 }
 
+data class StartupPermissionRequest(
+    val sessionGeneration: Long,
+    val requestMic: Boolean,
+    val requestCamera: Boolean
+)
+
 interface CaptureControl {
     fun setPreviewSurface(surface: Surface?, onCompleted: (() -> Unit)? = null) {
         onCompleted?.invoke()
@@ -740,6 +748,7 @@ class MeetingRoomEngine internal constructor(
     private val remoteControlViewVisible: (() -> Boolean)? = null,
     private val screenShareStartupTimeoutMillis: Long = 5_000L,
     private val localSpeechTap: AtomicReference<((ShortArray, Int, Int) -> Unit)?>? = null,
+    private val deferStartupPermissionPrompt: Boolean = false,
 ) : AutoCloseable {
 
     constructor(context: Context) : this(
@@ -820,6 +829,7 @@ class MeetingRoomEngine internal constructor(
         lifecycle = NativeSessionLifecycleDriver.create(),
         mediaIntent = NativeMediaIntentDriver.create(),
         localSpeechTap = speechTap,
+        deferStartupPermissionPrompt = true,
     )
 
     private val owner = ScheduledThreadPoolExecutor(1, ThreadFactory { r ->
@@ -897,6 +907,10 @@ class MeetingRoomEngine internal constructor(
     val screenShareState: StateFlow<ScreenShareSessionState> =
         screenShareManager?.state ?: fallbackShareState.asStateFlow()
 
+    private val mutablePendingStartupPermissions = MutableStateFlow<StartupPermissionRequest?>(null)
+    val pendingStartupPermissions: StateFlow<StartupPermissionRequest?> =
+        mutablePendingStartupPermissions.asStateFlow()
+
     // All mutable fields below are accessed only on the owner thread (generation is read across threads by audio callback threads and must ensure visibility)
     @Volatile
     private var generation: Long = 0L
@@ -911,6 +925,15 @@ class MeetingRoomEngine internal constructor(
     private var startupVideoResolved: Boolean = true
     private var startupAudioFailureReason: String? = null
     private var startupVideoFailureReason: String? = null
+    private var awaitingStartupMicPerm: Boolean = false
+    private var awaitingStartupCamPerm: Boolean = false
+    private var bannerIsStartupMediaDegraded: Boolean = false
+
+    private fun clearPendingStartupPermissionsLocked() {
+        awaitingStartupMicPerm = false
+        awaitingStartupCamPerm = false
+        mutablePendingStartupPermissions.value = null
+    }
     private var runtimeHandle: Long = 0L
     private var roomHandle: Long = 0L
     private var nativeRoomGeneration: Long = 0L
@@ -955,6 +978,7 @@ class MeetingRoomEngine internal constructor(
     private var micCapture: CaptureControl? = null
     private var camCapture: CaptureControl? = null
     private var localPreviewSurface: Surface? = null
+    private var speakingRefreshTask: ScheduledFuture<*>? = null
     private var tickerTask: ScheduledFuture<*>? = null
     private var leaveTimeoutTask: ScheduledFuture<*>? = null
 
@@ -979,6 +1003,7 @@ class MeetingRoomEngine internal constructor(
     private val attachmentCoordinator = ChatAttachmentCoordinatorBridge()
     private var attachmentSendTask: ScheduledFuture<*>? = null
     private var encryptionRevision: Long = 0L
+    @Volatile internal var participantRebuildsForTesting: Long = 0L
     private var participantIncarnationCounter: Long = 0L
     private val activePeerIncarnations = HashMap<String, Triple<Long, Long, String>>()
     private val reconnectRetiredPeers = HashMap<String, Triple<Long, Long, String>>()
@@ -1031,6 +1056,8 @@ class MeetingRoomEngine internal constructor(
     private val remoteVideoTrackGenerations = HashMap<String, Long>()
     private val remoteAudioTrackGenerations = HashMap<String, Long>()
     private val remoteSpeakingUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile private var speakingEpoch: Long? = null
+    private val resolvedFallbackNames = HashMap<String, String>()
     private val remoteHandRaised = HashMap<String, Boolean>()
 
     private var remoteMediaPlanEnabled: Boolean = false
@@ -1123,6 +1150,8 @@ class MeetingRoomEngine internal constructor(
         startupVideoOpRev = 0L
         startupAudioFailureReason = null
         startupVideoFailureReason = null
+        bannerIsStartupMediaDegraded = false
+        clearPendingStartupPermissionsLocked()
         val audioReq = when {
             !autoMicOnJoin -> TrackStartupRequirement.NotRequested
             audioRequired -> TrackStartupRequirement.Required
@@ -1338,6 +1367,8 @@ class MeetingRoomEngine internal constructor(
         startupVideoOpRev = 0L
         startupAudioResolved = true
         startupVideoResolved = true
+        bannerIsStartupMediaDegraded = false
+        clearPendingStartupPermissionsLocked()
         ++micRevision
         ++camRevision
         val leaveTransition = lifecycle.onCancelOrLeave(leaveEpoch)
@@ -1357,6 +1388,8 @@ class MeetingRoomEngine internal constructor(
         }
         stopLocalMediaCapturers()
         videoRenderRouter.bindEpoch(null)
+        speakingRefreshTask?.cancel(false)
+        speakingRefreshTask = null
         tickerTask?.cancel(false)
         tickerTask = null
 
@@ -1438,6 +1471,7 @@ class MeetingRoomEngine internal constructor(
                     AppStrings.get(S.media_mic_permission_not_granted)
                 )
             } else {
+                bannerIsStartupMediaDegraded = true
                 mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_mic_permission_required_banner)) }
             }
             return
@@ -1472,6 +1506,7 @@ class MeetingRoomEngine internal constructor(
             startupAudioOpRev = rev
             startupAudioResolved = false
         }
+        bannerIsStartupMediaDegraded = false
         mutableUiState.update { it.copy(micBusy = true, bannerMessage = null) }
 
         if (!enabled) {
@@ -1597,6 +1632,51 @@ class MeetingRoomEngine internal constructor(
         setCameraLocked(enabled = enabled, expectedEpoch = generation, fromStartup = false, fromSystemResume = false)
     }
 
+    fun resolveStartupPermissions(
+        sessionGeneration: Long,
+        micGranted: Boolean,
+        camGranted: Boolean
+    ) = post {
+        if (sessionGeneration != generation || startupRollbackInFlight) return@post
+        val pendingMic = awaitingStartupMicPerm
+        val pendingCam = awaitingStartupCamPerm
+        if (!pendingMic && !pendingCam) return@post
+        clearPendingStartupPermissionsLocked()
+        if (roomHandle == 0L || mutableUiState.value.connectionState != RoomConnectionBannerState.Connected) {
+            return@post
+        }
+        if (pendingMic && !startupAudioResolved) {
+            val granted = micGranted && permissionChecker(Manifest.permission.RECORD_AUDIO)
+            if (granted) {
+                setMicrophoneLocked(enabled = true, expectedEpoch = sessionGeneration, fromStartup = true)
+            } else {
+                mediaIntent.onPermissionDenied(sessionGeneration, isVideo = false)
+                reportTrackStartupResultLocked(
+                    sessionGeneration,
+                    LifecycleTrackKind.Audio,
+                    TrackStartupState.PermissionDenied,
+                    AppStrings.get(S.media_mic_permission_not_granted)
+                )
+            }
+        }
+        if (sessionGeneration == generation && roomHandle != 0L && !startupRollbackInFlight &&
+            pendingCam && !startupVideoResolved
+        ) {
+            val granted = camGranted && permissionChecker(Manifest.permission.CAMERA)
+            if (granted) {
+                setCameraLocked(enabled = true, expectedEpoch = sessionGeneration, fromStartup = true)
+            } else {
+                mediaIntent.onPermissionDenied(sessionGeneration, isVideo = true)
+                reportTrackStartupResultLocked(
+                    sessionGeneration,
+                    LifecycleTrackKind.Video,
+                    TrackStartupState.PermissionDenied,
+                    AppStrings.get(S.media_cam_permission_not_granted)
+                )
+            }
+        }
+    }
+
     private fun setCameraLocked(
         enabled: Boolean,
         expectedEpoch: Long,
@@ -1638,6 +1718,7 @@ class MeetingRoomEngine internal constructor(
                     AppStrings.get(S.media_cam_permission_not_granted)
                 )
             } else {
+                bannerIsStartupMediaDegraded = true
                 mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_cam_permission_required_banner)) }
             }
             return
@@ -1648,7 +1729,16 @@ class MeetingRoomEngine internal constructor(
             val intentTr = mediaIntent.setUserCamDesired(epoch, true)
             if (intentTr.accepted && !intentTr.snapshot.camEffective) {
                 val bgPaused = (intentTr.snapshot.activeInterrupts and MediaInterruptReasons.APP_BACKGROUND) != 0
-                mutableUiState.update { it.copy(pausedCamForBackground = bgPaused) }
+                val clearDegraded = bannerIsStartupMediaDegraded
+                if (clearDegraded) {
+                    bannerIsStartupMediaDegraded = false
+                }
+                mutableUiState.update {
+                    it.copy(
+                        pausedCamForBackground = bgPaused,
+                        bannerMessage = if (clearDegraded) null else it.bannerMessage
+                    )
+                }
                 return
             }
         }
@@ -1657,6 +1747,7 @@ class MeetingRoomEngine internal constructor(
             startupVideoOpRev = rev
             startupVideoResolved = false
         }
+        bannerIsStartupMediaDegraded = false
         mutableUiState.update { it.copy(camBusy = true, pausedCamForBackground = false, bannerMessage = null) }
 
         if (!enabled) {
@@ -1877,7 +1968,7 @@ class MeetingRoomEngine internal constructor(
             return@post
         }
 
-        val authorizedRecipients = lastSnapshotParticipants
+        val authorizedRecipients = if (recipientIdentity.isNotBlank()) listOf(recipientIdentity.trim()) else lastSnapshotParticipants
             .filter { !it.isLocal && it.identity.isNotBlank() }
             .map { it.identity }
         val enqueued = attachmentCoordinator.enqueueOutgoing(
@@ -2007,7 +2098,15 @@ class MeetingRoomEngine internal constructor(
 
     private fun stopLocalRecordingLocked() {
         val result = runCatching { localRecorder.stop() }.getOrNull()
-        if (result != null) {
+        if (result == null && !mutableUiState.value.localRecordingActive) return
+        if (result == null || !result.completed) {
+            val partial = result?.takeIf { it.bytesWritten > 0 && it.file.isFile }
+            val message = if (partial != null) AppStrings.get(S.media_rec_partial, partial.file.name)
+                else AppStrings.get(S.media_rec_write_failed)
+            mutableLiveTicker.update { it.copy(localRecordingSeconds = 0L) }
+            mutableUiState.update { it.copy(localRecordingActive = false, localRecordingSummary = message,
+                localRecordingFilePath = partial?.file?.absolutePath, bannerMessage = message) }
+        } else {
             val kb = maxOf(1L, (result.bytesWritten + 1023L) / 1024L)
             val summary = AppStrings.get(S.media_rec_saved_summary, result.file.name, kb)
             DiagnosticEventRingBuffer.record("Recording", "INFO", "stopped ${result.file.name} bytes=${result.bytesWritten}")
@@ -2018,14 +2117,6 @@ class MeetingRoomEngine internal constructor(
                     localRecordingSummary = summary,
                     localRecordingFilePath = result.file.absolutePath,
                     bannerMessage = AppStrings.get(S.media_rec_saved_banner, result.file.name)
-                )
-            }
-        } else if (mutableUiState.value.localRecordingActive) {
-            mutableLiveTicker.update { it.copy(localRecordingSeconds = 0L) }
-            mutableUiState.update {
-                it.copy(
-                    localRecordingActive = false,
-                    localRecordingFilePath = null
                 )
             }
         }
@@ -2359,6 +2450,8 @@ class MeetingRoomEngine internal constructor(
         }.getOrNull() ?: return false
         return runCatching { api.sendPacket(room, "", payload, true, null) == 0 }.getOrDefault(false)
     }
+
+    fun currentAssistantEpochForTesting(): Long = assistantEpoch
 
     fun isCurrentAssistantSession(epoch: Long, inMeeting: Boolean = true): Boolean {
         val st = mutableUiState.value
@@ -4020,6 +4113,7 @@ class MeetingRoomEngine internal constructor(
     }
 
     fun clearBanner() = post {
+        bannerIsStartupMediaDegraded = false
         mutableUiState.update { it.copy(bannerMessage = null) }
     }
 
@@ -4144,6 +4238,7 @@ class MeetingRoomEngine internal constructor(
                 bannerMessage = null
             )
         }
+        bannerIsStartupMediaDegraded = false
         startSystemNetworkHints(epoch)
         logLifecycle(epoch, if (recovered) "reconnected" else "connected", transition.snapshot)
         Log.i(
@@ -4158,6 +4253,7 @@ class MeetingRoomEngine internal constructor(
 
         if (whiteboardSessionWanted) configureRequestedWhiteboard()
         refreshRoster()
+        speakingEpoch = epoch
         startTickerIfNeeded(epoch)
         if (recovered) {
             startAttachmentSendLoopIfNeededLocked(epoch)
@@ -4165,30 +4261,52 @@ class MeetingRoomEngine internal constructor(
         }
 
         if (!recovered && (transition.actions and SessionLifecycleActions.START_LOCAL_MEDIA) != 0L) {
-            if (desiredAutoMic) {
-                if (!permissionChecker(Manifest.permission.RECORD_AUDIO)) {
-                    mediaIntent.onPermissionDenied(epoch, isVideo = false)
-                    reportTrackStartupResultLocked(
-                        epoch,
-                        LifecycleTrackKind.Audio,
-                        TrackStartupState.PermissionDenied,
-                        AppStrings.get(S.media_mic_permission_not_granted)
-                    )
-                } else {
+            val needMicPerm = desiredAutoMic && !permissionChecker(Manifest.permission.RECORD_AUDIO)
+            val needCamPerm = desiredAutoCam && !permissionChecker(Manifest.permission.CAMERA)
+            if (deferStartupPermissionPrompt && (needMicPerm || needCamPerm)) {
+                if (desiredAutoMic && !needMicPerm) {
                     setMicrophoneLocked(enabled = true, expectedEpoch = epoch, fromStartup = true)
                 }
-            }
-            if (epoch == generation && roomHandle != 0L && !startupRollbackInFlight && desiredAutoCam) {
-                if (!permissionChecker(Manifest.permission.CAMERA)) {
-                    mediaIntent.onPermissionDenied(epoch, isVideo = true)
-                    reportTrackStartupResultLocked(
-                        epoch,
-                        LifecycleTrackKind.Video,
-                        TrackStartupState.PermissionDenied,
-                        AppStrings.get(S.media_cam_permission_not_granted)
-                    )
-                } else {
+                if (epoch == generation && roomHandle != 0L && !startupRollbackInFlight &&
+                    desiredAutoCam && !needCamPerm
+                ) {
                     setCameraLocked(enabled = true, expectedEpoch = epoch, fromStartup = true)
+                }
+                if (epoch == generation && roomHandle != 0L && !startupRollbackInFlight) {
+                    awaitingStartupMicPerm = needMicPerm
+                    awaitingStartupCamPerm = needCamPerm
+                    mutablePendingStartupPermissions.value = StartupPermissionRequest(
+                        sessionGeneration = epoch,
+                        requestMic = needMicPerm,
+                        requestCamera = needCamPerm
+                    )
+                }
+            } else {
+                if (desiredAutoMic) {
+                    if (!permissionChecker(Manifest.permission.RECORD_AUDIO)) {
+                        mediaIntent.onPermissionDenied(epoch, isVideo = false)
+                        reportTrackStartupResultLocked(
+                            epoch,
+                            LifecycleTrackKind.Audio,
+                            TrackStartupState.PermissionDenied,
+                            AppStrings.get(S.media_mic_permission_not_granted)
+                        )
+                    } else {
+                        setMicrophoneLocked(enabled = true, expectedEpoch = epoch, fromStartup = true)
+                    }
+                }
+                if (epoch == generation && roomHandle != 0L && !startupRollbackInFlight && desiredAutoCam) {
+                    if (!permissionChecker(Manifest.permission.CAMERA)) {
+                        mediaIntent.onPermissionDenied(epoch, isVideo = true)
+                        reportTrackStartupResultLocked(
+                            epoch,
+                            LifecycleTrackKind.Video,
+                            TrackStartupState.PermissionDenied,
+                            AppStrings.get(S.media_cam_permission_not_granted)
+                        )
+                    } else {
+                        setCameraLocked(enabled = true, expectedEpoch = epoch, fromStartup = true)
+                    }
                 }
             }
         }
@@ -4230,12 +4348,17 @@ class MeetingRoomEngine internal constructor(
         startupVideoOpRev = 0L
         startupAudioResolved = true
         startupVideoResolved = true
+        bannerIsStartupMediaDegraded = false
+        clearPendingStartupPermissionsLocked()
         mediaIntent.onReconnectStarted(epoch)
         stopLocalMediaCapturers()
         mutePublishedAudioQuietly()
         mutePublishedVideoQuietly()
         clearRemoteAudio()
-        remoteSpeakingUntilMs.clear()
+        synchronized(remoteSpeakingUntilMs) {
+            speakingEpoch = null
+            remoteSpeakingUntilMs.clear()
+        }
         videoRenderRouter.bindEpoch(null)
 
         if ((transition.actions and SessionLifecycleActions.ROLLBACK_ROOM) != 0L) {
@@ -4315,7 +4438,7 @@ class MeetingRoomEngine internal constructor(
                 setCameraLocked(
                     enabled = true,
                     expectedEpoch = generation,
-                    fromStartup = false,
+                    fromStartup = !startupVideoResolved && !startupRollbackInFlight && desiredAutoCam,
                     fromSystemResume = true
                 )
             }
@@ -4429,9 +4552,9 @@ class MeetingRoomEngine internal constructor(
                 audioSource,
                 { speaking ->
                     forEpoch(epoch) {
-                        if (localSpeaking != speaking) {
+                        if (rev == micRevision && localSpeaking != speaking) {
                             localSpeaking = speaking
-                            rebuildParticipants()
+                            refreshSpeaking()
                         }
                     }
                 },
@@ -4550,11 +4673,15 @@ class MeetingRoomEngine internal constructor(
         if (!on && error != null && generation != 0L) {
             mediaIntent.setUserMicDesired(generation, false)
         }
+        val clearDegradedBanner = on && error == null && bannerIsStartupMediaDegraded
+        if (error != null || clearDegradedBanner) {
+            bannerIsStartupMediaDegraded = false
+        }
         mutableUiState.update { state ->
             state.copy(
                 micEnabled = on,
                 micBusy = false,
-                bannerMessage = error ?: state.bannerMessage
+                bannerMessage = error ?: if (clearDegradedBanner) null else state.bannerMessage
             )
         }
         rebuildParticipants()
@@ -4564,11 +4691,15 @@ class MeetingRoomEngine internal constructor(
         if (!on && error != null && generation != 0L) {
             mediaIntent.setUserCamDesired(generation, false)
         }
+        val clearDegradedBanner = on && error == null && bannerIsStartupMediaDegraded
+        if (error != null || clearDegradedBanner) {
+            bannerIsStartupMediaDegraded = false
+        }
         mutableUiState.update { state ->
             state.copy(
                 camEnabled = on,
                 camBusy = false,
-                bannerMessage = error ?: state.bannerMessage
+                bannerMessage = error ?: if (clearDegradedBanner) null else state.bannerMessage
             )
         }
         rebuildParticipants()
@@ -4636,13 +4767,19 @@ class MeetingRoomEngine internal constructor(
 
     private fun startTickerIfNeeded(epoch: Long) {
         if (tickerTask != null) return
+        speakingRefreshTask = owner.scheduleWithFixedDelay({
+            if (generation == epoch && speakingEpoch == epoch && remoteSpeakingUntilMs.isNotEmpty()) {
+                refreshSpeaking()
+            }
+        }, 100L, 100L, TimeUnit.MILLISECONDS)
         tickerTask = owner.scheduleWithFixedDelay({
             forEpoch(epoch) {
-                refreshRoster()
+                refreshRoster(onlyIfChanged = true)
                 tickAttachmentRecoveryLocked(force = false)
                 if (++statsTickCounter % 2L == 0L) {
                     triggerStatsSampleLocked(epoch)
                 }
+                if (localRecorder.hasWriteError()) stopLocalRecordingLocked()
                 val recActive = localRecorder.isActive()
                 val recSec = if (recActive) localRecorder.elapsedSeconds() else 0L
                 mutableLiveTicker.update {
@@ -4739,18 +4876,50 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
-    private fun refreshRoster() {
+    private fun refreshRoster(onlyIfChanged: Boolean = false) {
         val room = roomHandle
         if (room == 0L || mutableUiState.value.connectionState != RoomConnectionBannerState.Connected) return
         val snapshot = runCatching { api.roomParticipants(room) }.getOrNull() ?: return
+        val previous = lastSnapshotParticipants
+        val unchanged = onlyIfChanged && previous.size == snapshot.size && snapshot.indices.all { i ->
+            val old = previous[i]
+            val new = snapshot[i]
+            old.identity == new.identity && old.name == new.name && old.isLocal == new.isLocal
+        } && resolvedFallbackNames.all { (id, display) -> resolveParticipantName(null, id, id) == display }
         lastSnapshotParticipants = snapshot
         snapshot.firstOrNull { it.isLocal }?.let { localIdentity = it.identity }
         syncAttachmentPeersWithRosterLocked(snapshot)
-        rebuildParticipants()
+        if (unchanged) {
+            val metrics = videoRenderRouter.metrics.value
+            mutableUiState.update { if (it.rendererMetrics == metrics) it else it.copy(rendererMetrics = metrics) }
+        } else {
+            rebuildParticipants()
+        }
+    }
+
+    private fun refreshSpeaking() {
+        val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+        for ((id, expiry) in remoteSpeakingUntilMs) {
+            if (expiry <= now) remoteSpeakingUntilMs.remove(id, expiry)
+        }
+        mutableUiState.update { state ->
+            var updated: MutableList<ParticipantUi>? = null
+            state.participants.forEachIndexed { index, participant ->
+                val speaking = if (participant.isLocal) localSpeaking
+                    else (remoteSpeakingUntilMs[participant.identity] ?: 0L) > now
+                if (speaking != participant.speaking) {
+                    val rows = updated ?: state.participants.toMutableList().also { updated = it }
+                    rows[index] = participant.copy(speaking = speaking)
+                }
+            }
+            updated?.let { state.copy(participants = it) } ?: state
+        }
     }
 
     private fun rebuildParticipants() {
-        val now = System.currentTimeMillis()
+        ++participantRebuildsForTesting
+        val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+        resolvedFallbackNames.clear()
         val list = mutableListOf<ParticipantUi>()
         var screenShareKey: String? = null
         var screenSharePeerId: String? = null
@@ -4801,6 +4970,9 @@ class MeetingRoomEngine internal constructor(
                     val camTrackKey = camSid?.let { "${p.identity}:$it" }
                     val shareTrackKey = shareSid?.let { "${p.identity}:$it" }
                     val display = resolveParticipantName(p.name, p.identity, p.identity)
+                    if (p.name.isNullOrBlank() || p.name.trim().equals(PLACEHOLDER_PARTICIPANT_NAME, ignoreCase = true)) {
+                        resolvedFallbackNames[p.identity] = display
+                    }
                     val audioPubs = pubs?.values?.filter { it.kind == TRACK_KIND_AUDIO }.orEmpty()
                     val hasAudio = if (useCatalog && audioPubs.isNotEmpty()) {
                         audioPubs.any { !it.muted }
@@ -5033,6 +5205,8 @@ class MeetingRoomEngine internal constructor(
         startupVideoOpRev = 0L
         startupAudioResolved = true
         startupVideoResolved = true
+        bannerIsStartupMediaDegraded = false
+        clearPendingStartupPermissionsLocked()
         val endedId = mutableUiState.value.meetingId
         Log.w(E2E_LOG_TAG, "[Room] rollbackStartupLocked epoch=$expectedEpoch reason=$reason")
         val snap = lifecycle.snapshot()
@@ -5126,7 +5300,15 @@ class MeetingRoomEngine internal constructor(
         }
 
         val banner = if ((tr.actions and SessionLifecycleActions.NOTIFY_DEGRADED) != 0L) {
-            buildDegradedBannerMessage(tr.snapshot)
+            val stNow = mutableUiState.value
+            if (tr.snapshot.startupOutcome == StartupOutcome.DegradedListenOnly &&
+                (stNow.micEnabled || stNow.camEnabled)
+            ) {
+                null
+            } else {
+                bannerIsStartupMediaDegraded = true
+                buildDegradedBannerMessage(tr.snapshot)
+            }
         } else {
             null
         }
@@ -5217,6 +5399,8 @@ class MeetingRoomEngine internal constructor(
     }
 
     private fun cleanupCurrentSession(keepRuntime: Boolean) {
+        bannerIsStartupMediaDegraded = false
+        clearPendingStartupPermissionsLocked()
         stopSpeechLocked()
         resetMeetingAssistantLocked()
         speechMicTracks.clear()
@@ -5248,6 +5432,8 @@ class MeetingRoomEngine internal constructor(
         startupVideoResolved = true
         startupAudioFailureReason = null
         startupVideoFailureReason = null
+        speakingRefreshTask?.cancel(false)
+        speakingRefreshTask = null
         tickerTask?.cancel(false)
         tickerTask = null
         attachmentSendTask?.cancel(false)
@@ -5322,13 +5508,17 @@ class MeetingRoomEngine internal constructor(
         seenChatMessageIds.clear()
         participantNameResolver = { null }
         lastSnapshotParticipants = emptyArray()
+        resolvedFallbackNames.clear()
         publishedRemoteTracks.clear()
         remoteVideoTracks.clear()
         remoteAudioTracks.clear()
         remoteVideoTrackGenerations.clear()
         remoteAudioTrackGenerations.clear()
         reconnectPreviousNativeGeneration = 0L
-        remoteSpeakingUntilMs.clear()
+        synchronized(remoteSpeakingUntilMs) {
+            speakingEpoch = null
+            remoteSpeakingUntilMs.clear()
+        }
         remoteHandRaised.clear()
         remoteMediaPlanEnabled = false
         lastCatalogGeneration = 0L
@@ -5656,7 +5846,7 @@ class MeetingRoomEngine internal constructor(
             ) speech?.offer(participant, sid, pcm, sampleRate, channels)
             enqueueRemoteAudio(sid, pcm, sampleRate, channels)
             localRecorder.feedRemotePcm(sid, pcm, sampleRate, channels)
-            // Update speaking highlight at a low frequency after detecting remote volume threshold (avoid posting to UI every 10ms)
+            // Audio callbacks only extend deadlines. The owner publishes highlights in batches.
             var peak = 0
             val step = maxOf(1, pcm.size / 32)
             var idx = 0
@@ -5666,12 +5856,10 @@ class MeetingRoomEngine internal constructor(
                 idx += step
             }
             if (peak > 800) {
-                val now = System.currentTimeMillis()
-                val prev = remoteSpeakingUntilMs[participant] ?: 0L
-                if (now + 450L - prev > 250L) {
-                    forEpoch(epoch) {
-                        remoteSpeakingUntilMs[participant] = System.currentTimeMillis() + 500L
-                        rebuildParticipants()
+                val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+                if ((remoteSpeakingUntilMs[participant] ?: 0L) < now + 250L) {
+                    synchronized(remoteSpeakingUntilMs) {
+                        if (speakingEpoch == epoch) remoteSpeakingUntilMs[participant] = now + 500L
                     }
                 }
             }
@@ -5899,9 +6087,13 @@ class MeetingRoomEngine internal constructor(
             ChatAttachmentNative.PKT_CHAT_RECALL -> {
                 val msgId = parsed.messageId
                 if (msgId.isNotEmpty()) {
-                    seenChatMessageIds.remove(msgId)
+                    val seq = msgId.takeIf { it.startsWith("attachment-seq/") }
+                        ?.substringAfter('/')?.toLongOrNull()?.takeIf { it > 0 }
                     mutableUiState.update { state ->
-                        state.copy(chatMessages = state.chatMessages.filterNot { it.id == msgId })
+                        state.copy(chatMessages = state.chatMessages.filterNot {
+                            !it.isMine && participantIdentity.isNotBlank() && it.senderIdentity == participantIdentity &&
+                                (if (seq != null) it.attachmentSequence == seq else it.id == msgId)
+                        })
                     }
                     refreshCopilotSummaryLocked()
                 }
@@ -5965,7 +6157,7 @@ class MeetingRoomEngine internal constructor(
                 val activePeers = lastSnapshotParticipants.filter { !it.isLocal }.map { it.identity }
                 val step = attachmentCoordinator.pollNextOutbound(
                     nowMs = System.currentTimeMillis(),
-                    sctpBufferedBytes = 0L,
+                    sctpBufferedBytes = api.reliableBufferedAmount(roomHandle).takeIf { it >= 0 } ?: return@forEpoch,
                     activePeers = activePeers
                 )
                 when (step.action) {
@@ -6105,6 +6297,8 @@ class MeetingRoomEngine internal constructor(
                     if (state.chatMessages.any { it.id == outcome.uiTransferId }) return@update state
                     val item = ChatMessageUi(
                         id = outcome.uiTransferId,
+                        senderIdentity = outcome.senderIdentity,
+                        attachmentSequence = outcome.seq,
                         senderName = outcome.senderName.ifBlank { outcome.senderIdentity },
                         timeLabel = formatTimeNow(),
                         content = summary,
@@ -6180,6 +6374,8 @@ class MeetingRoomEngine internal constructor(
             } else {
                 state.chatMessages + ChatMessageUi(
                     id = outcome.uiTransferId,
+                    senderIdentity = outcome.senderIdentity,
+                    attachmentSequence = outcome.seq,
                     senderName = outcome.senderName.ifBlank { outcome.senderIdentity.ifBlank { AppStrings.get(S.media_participant_fallback) } },
                     timeLabel = formatTimeNow(),
                     content = summary,
@@ -6289,6 +6485,7 @@ class MeetingRoomEngine internal constructor(
 
         val item = ChatMessageUi(
             id = messageIdOverride ?: "chat-${++msgSeq}",
+            senderIdentity = participantIdentity,
             senderName = senderName,
             timeLabel = formatTimeNow(),
             content = content,
@@ -6344,7 +6541,11 @@ class MeetingRoomEngine internal constructor(
         private const val WB_CMD_ADD_PAGE = 5
         private const val WB_CMD_SELECT_PAGE = 6
 
-        fun createForHostTest(context: Context): MeetingRoomEngine {
+        @JvmOverloads
+        fun createForHostTest(
+            context: Context,
+            api: KernelRoomApi = NativeKernelRoomApi
+        ): MeetingRoomEngine {
             val router = VideoRenderRouter()
             val recorder = LocalMeetingRecorder()
             val appCtx = context.applicationContext ?: context
@@ -6352,7 +6553,7 @@ class MeetingRoomEngine internal constructor(
                 override fun close() {}
             }
             return MeetingRoomEngine(
-                api = NativeKernelRoomApi,
+                api = api,
                 videoRenderRouter = router,
                 audioRouteApplier = { it },
                 audioRouteReleaser = {},
