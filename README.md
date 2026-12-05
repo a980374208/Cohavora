@@ -45,7 +45,7 @@ Cohavora 将核心音视频会话、信令重连、数据流／RPC、协作白�
 
 | 项目 | 在 Cohavora 中的用途 | 上游地址 |
 | --- | --- | --- |
-| x265 | Ubuntu WebRTC v5 包及可选编解码 SDK 随附的静态 HEVC 编码库 | [x265](https://bitbucket.org/multicoreware/x265_git) |
+| x265 | 可选编解码 SDK 随附的静态 HEVC 编码库（当前默认发布的 Windows / Ubuntu v5 包均已关闭内置 GPL `x265`） | [x265](https://bitbucket.org/multicoreware/x265_git) |
 | Intel oneVPL | Windows WebRTC v5 包（[webrtc-package.json](build/prepare/webrtc-package.json)／[webrtc-codecs-profile.json](build/prepare/webrtc-codecs-profile.json)）链接的 QSV 硬件视频编码接口 | [oneVPL](https://github.com/intel/libvpl) |
 | FFmpeg | Windows 可选独立 HEVC 解码运行时（[h265-runtime-profile.json](build/prepare/h265-runtime-profile.json)）及 Linux 隔离 VAAPI 运行时 | [FFmpeg](https://ffmpeg.org/) |
 | x264 | 随 Windows 可选 HEVC 运行时归档分发的编解码依赖库 | [x264](https://code.videolan.org/videolan/x264) |
@@ -284,7 +284,7 @@ cmake --build --preset ubuntu-meeting --parallel "$(nproc)"
 ./out/build/ubuntu/src/app/Cohavora
 ```
 
-准备脚本（也可通过 `build/prepare/ubuntu.sh` 调用）根据 [linux-packages.json](build/prepare/linux-packages.json) 下载并校验 Ubuntu 版静态 Qt 5.15.18（ZIP 约 **1.04 GB**）与 **Ubuntu WebRTC m144 v5 双配置 SDK**（tar.gz 约 **289 MB**，含 `libwebrtc.a`、`libx265.a`、隔离 VAAPI 运行时及 `metadata/package.json`），默认安装到 `deps/Libraries/linux64` 和 `deps/webrtc`，归档缓存在 `deps/.archives/`；网络受限时可用 `--qt-archive`、`--webrtc-archive` 指定本地固定归档。使用 `python3 build/configure.py` 配置时会自动检测并传入 `WEBRTC_ROOT/metadata/package.json`；直接使用 `cmake --preset` 时请如上显式传入 `COHAVORA_WEBRTC_PACKAGE_PROFILE`，以完成 SDK 指纹校验并链接 `libx265.a`。
+准备脚本（也可通过 `build/prepare/ubuntu.sh` 调用，支持 `--webrtc-only` 仅准备 WebRTC 供纯内核构建使用）根据 [linux-packages.json](build/prepare/linux-packages.json) 下载并校验 Ubuntu 版静态 Qt 5.15.18（ZIP 约 **1.04 GB**）与 **Ubuntu WebRTC m144 v5 双配置 SDK**（tar.gz 约 **282 MB**，含 Debug/Release `libwebrtc.a`、隔离 LGPL VAAPI 运行时及 `metadata/package.json`，当前构建关闭内置 GPL `x265` 静态库），默认安装到 `deps/Libraries/linux64` 和 `deps/webrtc`，归档缓存在 `deps/.archives/`；网络受限时可用 `--qt-archive`、`--webrtc-archive` 指定本地固定归档。使用 `python3 build/configure.py` 或 CMake 预设配置时，已固定指纹的默认 Ubuntu v5 SDK 会自动匹配 `WEBRTC_ROOT/metadata/package.json`（使用自定义 SDK 时仍请显式传入 `COHAVORA_WEBRTC_PACKAGE_PROFILE`）。
 
 CMake 通过 `VCPKG_ROOT` 加载 vcpkg，以 `x64-linux` 安装通用依赖，默认安装目录为 `deps/vcpkg_installed`，下载缓存为 `deps/vcpkg_downloads`。`ubuntu-meeting`（兼容旧别名 `ubuntu-receiver`）使用 `RelWithDebInfo` 构建基础会议版，支持 LiveKit 入会、远端音视频接收、本地麦克风与 V4L2 摄像头（`/dev/video*`）发布、设备切换、重连提示及离会。Ubuntu 与 Windows 的 Qt／WebRTC 二进制不可混用。
 
@@ -323,7 +323,7 @@ cmake --build --preset ubuntu-product --parallel "$(nproc)"
 Linux 完整 UI 的关键平台边界如下：
 
 - **Wayland 屏幕／窗口共享**：需要桌面 ScreenCast Portal 后端及 PipeWire 1.0+，在会中选择分辨率与帧率后经系统选择器单次授权捕获，纯 X11 会话捕获尚未接入；详见 [Wayland capture](src/media/linux/README.md)。
-- **系统音频共享**：采用 PulseAudio 播放流 monitor（兼容 `pipewire-pulse`），输出独立 `ScreenShareAudio` 轨道，排除本进程声音，最多混合 32 路。`prepare.py` 默认拉取的 Ubuntu WebRTC v5 Release 库（SHA-256 `ed2603a8f1b150f4445120046884a1671098f8bc20a45e1dbdd75a0f04f30a64`）已完成双轨音频隔离校验，可显式追加 `-DCOHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED=ON` 启用（仅限 Release 依赖 ABI；因 PulseAudio 重初始化缺陷仍阻断完整音频重连验收，该开关默认保持 `OFF`）。
+- **系统音频共享**：采用 PulseAudio 播放流 monitor（兼容 `pipewire-pulse`），输出独立 `ScreenShareAudio` 轨道，排除本进程声音，最多混合 32 路。`prepare.py` 默认拉取的 Ubuntu WebRTC v5 Release 库（SHA-256 `dd1fd38aa911fdf949b309f21e23fd522f7530b791e9b29572f1d66b11a5f601`）已完成双轨音频隔离校验，可显式追加 `-DCOHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED=ON` 启用（仅限 Release 依赖 ABI；因 PulseAudio 重初始化缺陷仍阻断完整音频重连验收，该开关默认保持 `OFF`）。
 - **Linux 硬件视频编码**：v5 SDK 包含 NVENC／CUDA、QSV／VAAPI DRM 与隔离 `libcohavora_vaapi_runtime.so.1` 后端，产品开关 `COHAVORA_LINUX_HW_ENCODERS` 默认 `OFF`。显式开启时 CMake 核验 sender factory ABI 与运行时指纹，但 Linux 真实 GPU 实机互通与性能仍待独立验收；详见 [Linux WebRTC 接入说明](build/prepare/WEBRTC-LINUX.md)。
 - **远程控制与安全边界**：原生 Wayland 支持发起远程控制请求（严格 Set1/E0 键位映射），Linux 被控输入注入因本地输入优先与紧急停止安全能力不足而禁用；共享批注、本地麦克风／扬声器自测及 Linux E2EE Required 同样保持禁用。
 - **凭据存储**：登录状态异步保存到 Secret Service（GNOME Keyring），密码不落盘，缺少或拒绝密钥环时仅保留当次内存会话而不回退明文文件。Ubuntu 24.04 自带 `gnome-keyring 46.1-2ubuntu0.2` 存在取消解锁提示崩溃的已知上游缺陷，开发预览可不勾选“记住登录”，详见 [Ubuntu 打包说明](packaging/linux/README.md)。
