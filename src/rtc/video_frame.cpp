@@ -9,12 +9,37 @@
 #include <atomic>
 #include <cstring>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace livekit {
 
 namespace {
 std::atomic<NativeNv12FrameMapperFn> g_native_nv12_mapper{nullptr};
+
+std::mutex& NativeVideoBufferFactoryMutex() {
+    static auto* const mutex = new std::mutex();
+    return *mutex;
+}
+
+std::unordered_map<std::uint32_t, NativeVideoBufferFactoryFn>&
+NativeVideoBufferFactories() {
+    static auto* const factories =
+        new std::unordered_map<std::uint32_t, NativeVideoBufferFactoryFn>();
+    return *factories;
+}
+
+std::mutex& NativeVideoFrameExtractorMutex() {
+    static auto* const mutex = new std::mutex();
+    return *mutex;
+}
+
+NativeVideoFrameExtractorFn& StoredNativeVideoFrameExtractor() {
+    static auto* const extractor = new NativeVideoFrameExtractorFn();
+    return *extractor;
+}
+
+std::atomic<bool> g_has_native_video_frame_extractor{false};
 } // namespace
 
 void RegisterNativeNv12FrameMapper(NativeNv12FrameMapperFn mapper) noexcept {
@@ -23,6 +48,42 @@ void RegisterNativeNv12FrameMapper(NativeNv12FrameMapperFn mapper) noexcept {
 
 NativeNv12FrameMapperFn GetNativeNv12FrameMapper() noexcept {
     return g_native_nv12_mapper.load(std::memory_order_acquire);
+}
+
+void RegisterNativeVideoBufferFactory(
+    std::uint32_t frame_kind, NativeVideoBufferFactoryFn factory) {
+    std::lock_guard<std::mutex> lock(NativeVideoBufferFactoryMutex());
+    auto& factories = NativeVideoBufferFactories();
+    if (!factory) {
+        factories.erase(frame_kind);
+    } else {
+        factories[frame_kind] = std::move(factory);
+    }
+}
+
+NativeVideoBufferFactoryFn GetNativeVideoBufferFactory(
+    std::uint32_t frame_kind) {
+    std::lock_guard<std::mutex> lock(NativeVideoBufferFactoryMutex());
+    const auto& factories = NativeVideoBufferFactories();
+    const auto it = factories.find(frame_kind);
+    return it != factories.end() ? it->second : NativeVideoBufferFactoryFn{};
+}
+
+void RegisterNativeVideoFrameExtractor(NativeVideoFrameExtractorFn extractor) {
+    std::lock_guard<std::mutex> lock(NativeVideoFrameExtractorMutex());
+    StoredNativeVideoFrameExtractor() = std::move(extractor);
+    g_has_native_video_frame_extractor.store(
+        static_cast<bool>(StoredNativeVideoFrameExtractor()),
+        std::memory_order_release);
+}
+
+NativeVideoFrameExtractorFn GetNativeVideoFrameExtractor() {
+    std::lock_guard<std::mutex> lock(NativeVideoFrameExtractorMutex());
+    return StoredNativeVideoFrameExtractor();
+}
+
+bool HasNativeVideoFrameExtractor() noexcept {
+    return g_has_native_video_frame_extractor.load(std::memory_order_acquire);
 }
 
 static std::size_t CalculateBufferSize(int width, int height, VideoBufferType type) {

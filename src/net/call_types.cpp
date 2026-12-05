@@ -71,6 +71,7 @@ CallSession parseCallSession(const QJsonObject &obj) {
     s.meetingId = obj.value(QStringLiteral("meetingID")).toString();
     s.meetingTitle = obj.value(QStringLiteral("meetingTitle")).toString();
     s.participantCount = obj.value(QStringLiteral("participantCount")).toInt(0);
+    s.encryptionPolicyKnown = obj.value(QStringLiteral("e2eeRequired")).isBool();
     s.e2eeRequired = obj.value(QStringLiteral("e2eeRequired")).toBool(false);
     s.state = callSessionStateFromWire(obj.value(QStringLiteral("state")).toString());
     s.createdAtMs = readCallInt64(obj, QStringLiteral("createdAtMs"));

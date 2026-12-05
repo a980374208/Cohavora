@@ -22,24 +22,27 @@ endif()
 
 add_library(cohavora_desktop_shell_platform STATIC
     ../platform/screen_lock_monitor.h
-    ../platform/desktop_notification.h)
+    ../platform/camera_device_monitor.h
+    ../platform/system_power_monitor.h
+    ../platform/desktop_notification.h
+    ../platform/os_network_monitor.h
+    ../platform/uia_window_cleanup.h)
 if(WIN32)
     target_sources(cohavora_desktop_shell_platform PRIVATE
         ../platform/win/screen_lock_monitor_win.cpp
-        ../platform/win/desktop_notification_win.cpp)
-    target_link_libraries(cohavora_desktop_shell_platform PRIVATE user32 wtsapi32)
-elseif(APPLE)
-    target_sources(cohavora_desktop_shell_platform PRIVATE
-        ../platform/mac/screen_lock_monitor_mac.mm
-        ../platform/mac/desktop_notification_mac.mm)
-    target_link_libraries(cohavora_desktop_shell_platform PRIVATE
-        "-framework Foundation"
-        "-framework AppKit"
-        "-framework UserNotifications")
+        ../platform/win/camera_device_monitor_win.cpp
+        ../platform/win/system_power_monitor_win.cpp
+        ../platform/win/desktop_notification_win.cpp
+        ../platform/win/os_network_monitor_win.cpp
+        ../platform/win/uia_window_cleanup_win.cpp)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE user32 wtsapi32 iphlpapi Qt5::Gui)
 else()
     target_sources(cohavora_desktop_shell_platform PRIVATE
         ../platform/linux/screen_lock_monitor_linux.cpp
-        ../platform/linux/desktop_notification_linux.cpp)
+        ../platform/linux/camera_device_monitor_linux.cpp
+        ../platform/linux/system_power_monitor_linux.cpp
+        ../platform/linux/desktop_notification_linux.cpp
+        ../platform/linux/os_network_monitor_linux.cpp)
     target_link_libraries(cohavora_desktop_shell_platform PRIVATE Qt5::DBus)
 endif()
 target_include_directories(cohavora_desktop_shell_platform PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")

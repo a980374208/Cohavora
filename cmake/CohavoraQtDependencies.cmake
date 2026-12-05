@@ -44,22 +44,22 @@ function(cohavora_define_desktop_ui_runtime)
 endfunction()
 
 if(UNIX)
+    if(APPLE)
+        message(FATAL_ERROR "Qt desktop dependencies are not used on Apple platforms.")
+    endif()
     macro(cohavora_configure_qt_dependencies)
         cmake_parse_arguments(qt "" "QT_ROOT;LIBRARIES_ROOT" "" ${ARGN})
         if(NOT qt_QT_ROOT)
             message(FATAL_ERROR "cohavora_configure_qt_dependencies requires QT_ROOT")
         endif()
         set(qt_package_dir "${qt_QT_ROOT}/lib/cmake/Qt5")
-        set(qt_components Core Gui Widgets Svg Network)
-        if(NOT APPLE)
-            list(APPEND qt_components DBus)
-        endif()
+        set(qt_components Core Gui Widgets Svg Network DBus)
         find_package(Qt5 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
             COMPONENTS ${qt_components}
             PATHS "${qt_package_dir}"
             NO_DEFAULT_PATH)
 
-        if(NOT APPLE AND COHAVORA_LINUX_PRODUCT_UI)
+        if(COHAVORA_LINUX_PRODUCT_UI)
             if(NOT EXISTS "${qt_QT_ROOT}/lib/cmake/Qt5WaylandClient/Qt5WaylandClientConfig.cmake")
                 message(FATAL_ERROR "ubuntu-product requires the matching static Qt 5.15.18 QtWayland SDK; set QT_ROOT to that installation. The basic ubuntu preset remains available with the original SDK.")
             endif()

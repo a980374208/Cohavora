@@ -1,11 +1,13 @@
 #pragma once
 
+#include "src/core/call_invite_policy.h"
 #include "src/media/ringtone_player.h"
 #include "src/net/call_types.h"
 #include "src/net/http_types.h"
 
 #include <QtCore/QHash>
 #include <QtCore/QObject>
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
 
 #include <functional>
@@ -126,7 +128,9 @@ private:
     CallControllerState _state = CallControllerState::Idle;
     std::optional<CallSession> _activeCall;
     QHash<QString, TerminalEvent> _earlyTerminalEvents;
+    QSet<quint64> _cancelledStartingGenerations;
     std::unique_ptr<QObject> _entryReservation;
+    cohavora::call::CallInviteCoordinator _coordinator;
     quint64 _callGeneration = 0;
     qint64 _countdownDeadlineMs = 0;
     QTimer _countdownTimer;

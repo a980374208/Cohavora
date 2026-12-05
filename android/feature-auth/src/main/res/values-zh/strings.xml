@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_brand_tagline">空间音频 · 高清安全协同</string>
+    <string name="auth_tab_account_login">账号登录</string>
+    <string name="auth_tab_register">注册账号</string>
+    <string name="auth_resume_encrypted_session">恢复加密会话 · %s</string>
+    <string name="auth_resume_btn">恢复</string>
+    <string name="auth_account_label">账号邮箱 / 工号</string>
+    <string name="auth_password_label">登录密码</string>
+    <string name="auth_toggle_password_cd">切换密码可见</string>
+    <string name="auth_remember_session">记住会话</string>
+    <string name="auth_auto_resume_login">自动恢复登录</string>
+    <string name="auth_login_btn">登录 Cohavora</string>
+    <string name="auth_biometric_login_btn">指纹 / 面容一键登录</string>
+    <string name="auth_reg_account_label">企业邮箱 / 手机号</string>
+    <string name="auth_reg_nickname_label">显示昵称</string>
+    <string name="auth_reg_password_label">设置密码（不少于 6 位）</string>
+    <string name="auth_registering_btn">正在注册…</string>
+    <string name="auth_register_btn">注册账号</string>
+    <string name="auth_advanced_server_settings">高级服务器设置</string>
+    <string name="auth_server_url_label">业务服务器 (REST / WS)</string>
+    <string name="auth_reg_server_url_label">注册与鉴权服务</string>
+    <string name="auth_allow_http_title">允许 HTTP 明文调试连接</string>
+    <string name="auth_allow_http_subtitle">仅用于本地回环 / 内网联调，生产请保持关闭</string>
+</resources>

@@ -406,7 +406,7 @@ TimelineView BuildTimelineView(TimelineFramePtr source,const std::string& operat
     for(size_t i=0;i<events.size();++i) {
         const auto &e=events[i];if(!selected(e))continue;
         result.tableEvents.push_back(i);
-        // 渲染停顿区间统一由「视频诊断」页的逐绑定停顿图与并发热力带承接，避免在会话时间线中堆叠并拉扁时间轴。
+        // Render stall intervals are shown in the Video Diagnostics per-binding stall chart and concurrency heatmap strip so they do not stack and compress the session timeline.
         if(e.event_name=="render.stall.interval") {
             ++result.excludedStallCount;
             continue;

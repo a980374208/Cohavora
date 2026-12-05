@@ -1,0 +1,4 @@
+module CohavoraKernelC {
+    header "cohavora_kernel_c.h"
+    export *
+}

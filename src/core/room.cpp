@@ -1479,9 +1479,9 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                                  "connect_start",
                                  "room is not disconnected");
         }
-        // AttemptReconnect() 复用 ConnectAsync 做全量重建。若其间收到了
-        // 服务端终态 LeaveRequest，绝不能在这里重置 reconnect_disabled_ 并
-        // 重新加入房间；显式的新 Connect 调用则允许开始一个新会话。
+        // AttemptReconnect() reuses ConnectAsync for a full rebuild. If a terminal
+        // server LeaveRequest arrives in the meantime, never reset reconnect_disabled_
+        // or rejoin the room here; an explicit new Connect call may start a new session.
         restart_connect = reconnect_active_;
         if (restart_connect && reconnect_disabled_) {
             throw OperationError(OperationKind::Reconnect,
@@ -1800,7 +1800,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             join_res->participant().attributes().begin(),
             join_res->participant().attributes().end()));
 
-        // 绑定 LocalParticipant 发布 DataChannel 数据包 Handler
+        // Bind LocalParticipant DataChannel packet publish handler
         std::weak_ptr<Room> weak_local_owner = weak_from_this();
         const auto local_sender = local_participant_.get();
         local_participant_->SetPublishDataHandler(
@@ -1814,7 +1814,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             }
         );
 
-        // 绑定 LocalParticipant 发布 Native Track Handler
+        // Bind LocalParticipant native track publish handler
         local_participant_->SetAsyncPublishTrackHandler(
             [self, generation](std::shared_ptr<Track> track,
                    const proto::SignalRequest& request)
@@ -1841,7 +1841,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         BindLocalUnpublishHandler();
         BindLocalDataTrackHandlersLocked(generation);
 
-        // 绑定 LocalParticipant 发送 RPC 请求 Handler
+        // Bind LocalParticipant RPC request send handler
         BindLocalRpcHandlerLocked();
         BindLocalStreamWriterHandlersLocked();
         }
@@ -3128,6 +3128,10 @@ Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
                                negotiation_waiters_.begin(),
                                negotiation_waiters_.end());
     negotiation_waiters_.clear();
+    pending.void_states.insert(pending.void_states.end(),
+                               publisher_mutation_waiters_.begin(),
+                               publisher_mutation_waiters_.end());
+    publisher_mutation_waiters_.clear();
     if (publisher_sdp_trace_) publisher_sdp_trace_->Finish(diagnostic::Outcome::Cancelled, diagnostic::SdpReason::Stopped);
     if (subscriber_sdp_trace_) subscriber_sdp_trace_->Finish(diagnostic::Outcome::Cancelled, diagnostic::SdpReason::Stopped);
     publisher_sdp_trace_.reset();
@@ -3235,15 +3239,16 @@ void Room::OnRenegotiationNeeded(int pc_type) {
 }
 
 void Room::OnRenegotiationNeeded(int pc_type, uint64_t generation) {
-    if (pc_type != 0) return; // 只有 Publisher PC 需要由 Client 发送 Offer
+    if (pc_type != 0) return; // Only the Publisher PC sends client-initiated Offers
     BeforeNativeEventCommit(generation);
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsNativeGenerationCurrentLocked(generation)) return;
         pub_pc = publisher_pc_;
-        if (negotiation_state_ != NegotiationState::Idle) {
-            return; // 正在协商中，不产生多余的重协商风暴
+        if (negotiation_state_ != NegotiationState::Idle ||
+            publisher_mutations_in_flight_ > 0) {
+            return; // Already negotiating or mutating published tracks; avoid redundant renegotiation storms
         }
     }
     if (pub_pc && pub_pc->signaling_state() == webrtc::PeerConnectionInterface::SignalingState::kStable) {
@@ -3441,7 +3446,7 @@ void Room::HandleSignalMessage(
         Log("SIGNAL", "STALE_EVENT", "Ignoring signaling message from a replaced session");
         return;
     }
-    // --- 全量原始消息类型诊断 ---
+    // --- Full raw message type diagnostics ---
     {
         std::string type_tag = "UNKNOWN";
         if (msg->has_join())                         type_tag = "JOIN";
@@ -3661,6 +3666,7 @@ void Room::HandleSignalMessage(
 
         std::map<std::string, std::map<livekit::proto::VideoQuality, bool>> codec_quality_map;
         std::map<livekit::proto::VideoQuality, bool> fallback_quality_states;
+        const bool has_codec_map = !squ.subscribed_codecs().empty();
 
         for (const auto& sc : squ.subscribed_codecs()) {
             std::string c_lower = sc.codec();
@@ -3670,11 +3676,12 @@ void Room::HandleSignalMessage(
             if (c_lower.starts_with("video/")) c_lower.erase(0, 6);
             for (const auto& q : sc.qualities()) {
                 codec_quality_map[c_lower][q.quality()] = q.enabled();
-                fallback_quality_states[q.quality()] = q.enabled();
             }
         }
-        for (const auto& q : squ.subscribed_qualities()) {
-            fallback_quality_states[q.quality()] = q.enabled();
+        if (!has_codec_map) {
+            for (const auto& q : squ.subscribed_qualities()) {
+                fallback_quality_states[q.quality()] = q.enabled();
+            }
         }
 
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
@@ -3738,15 +3745,17 @@ void Room::HandleSignalMessage(
                     webrtc::RtpParameters parameters = sender->GetParameters();
                     if (parameters.encodings.empty()) continue;
 
-                    // Match specific codec qualities if available.
-                    const auto* target_qualities = &fallback_quality_states;
-                    if (!parameters.codecs.empty()) {
+                    // Match specific codec qualities if available; do not bleed an
+                    // active primary codec's qualities into an unsubscribed backup sender.
+                    const auto* target_qualities = has_codec_map ? nullptr : &fallback_quality_states;
+                    if (has_codec_map && !parameters.codecs.empty()) {
                         std::string s_codec = parameters.codecs[0].name;
                         std::transform(s_codec.begin(), s_codec.end(), s_codec.begin(),
                                        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
                         const auto it = codec_quality_map.find(s_codec);
                         if (it != codec_quality_map.end()) target_qualities = &it->second;
                     }
+                    if (!target_qualities) continue;
 
                     bool params_changed = false;
                     const bool single_svc_encoding =
@@ -4302,6 +4311,9 @@ void Room::UpdateParticipants(
                     remote->set_attributes(new_attrs);
                     remote->set_permission(new_perm);
                     remote_participants_[p_info.sid()] = remote;
+                    // Initial roster events are suppressed while connecting, but
+                    // an OnTrack for this participant can already bind its receiver.
+                    EnsureMembershipLocked(remote, false);
                     newly_connected.push_back(remote);
                 } else {
                     remote = it->second;
@@ -4334,7 +4346,7 @@ void Room::UpdateParticipants(
                     }
                 }
 
-                // 同步解析远端用户的 Track 列表（支持新增、静音状态变更、取消发布识别）
+                // Synchronize remote participant Track list (handles additions, mute state changes, and unpublish detection)
                 std::set<std::string> current_track_sids;
                 for (int t = 0; t < p_info.tracks_size(); ++t) {
                     const auto& t_info = p_info.tracks(t);
@@ -4382,7 +4394,7 @@ void Room::UpdateParticipants(
                             PublishedVideoLayersFromProto(t_info));
                         // source is projected to the same track read by render.
                         if (pub->track()) pub->track()->set_source(TrackSourceFromProto(t_info.source()));
-                        // 检测静音/画面开关状态变化
+                        // Detect mute / video toggle state changes
                         if (pub->track() && pub->track()->muted() != t_info.muted()) {
                             pub->track()->set_muted(t_info.muted());
                             changed_mute_events.push_back({remote, pub, t_info.muted()});
@@ -4430,7 +4442,7 @@ void Room::UpdateParticipants(
                     }
                 }
 
-                // 检测被远端取消发布的 Track (Unpublished)
+                // Detect remote unpublished tracks
                 auto existing_tracks = remote->tracks();
                 for (const auto& [sid, pub] : existing_tracks) {
                     if (current_track_sids.find(sid) == current_track_sids.end()) {
@@ -4478,7 +4490,7 @@ void Room::UpdateParticipants(
                     }
                 }
 
-                // 同步解析远端参会人发布的 2026 Dedicated DataTracks
+                // Synchronize 2026 Dedicated DataTracks published by remote participants
                 std::set<std::string> current_data_track_sids;
                 for (int dt_idx = 0; dt_idx < p_info.data_tracks_size(); ++dt_idx) {
                     const auto& dt_proto = p_info.data_tracks(dt_idx);
@@ -4858,6 +4870,15 @@ void Room::PostMediaEncryptionState(std::weak_ptr<E2eeManager> manager,
     });
 }
 
+uint64_t Room::session_generation() const {
+    std::lock_guard lock(room_mutex_);
+    if (retired() || installed_session_generation_ == 0 ||
+        installed_session_generation_ != session_generation_.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    return installed_session_generation_;
+}
+
 bool Room::RecoverE2eeSharedKey(const std::shared_ptr<MeetingSecretHandle>& secret,
                               uint64_t expected_generation) {
     std::lock_guard lock(room_mutex_);
@@ -4994,7 +5015,7 @@ void Room::SendTrickleCandidate(const std::string& sdp, const std::string& sdp_m
 void Room::HandleOfferSignal(
     const proto::SessionDescription& offer,
     uint64_t event_generation) {
-    // ⚠ 最早期日志 - 确认此函数被调用
+    // Earliest entry log - confirm this function was invoked
     Log("SIGNAL", "OFFER_CALLED",
         secure_log::SdpSummary("remote_offer_received", offer.sdp()));
     LogSdpNegotiationDetails(
@@ -5104,7 +5125,7 @@ void Room::HandleOfferSignal(
                             LogSdpNegotiationDetails(
                                 *self, "SDP_ANSWER_DETAIL", "subscriber_answer_prepared", sdp);
 
-                            // 重放暂存的 Subscriber 早期 ICE 候选
+                            // Replay buffered early Subscriber ICE candidates
                             if (!pending_cands.empty()) {
                                 self->Log("SIGNAL", "ICE_FLUSH", "Replaying " + std::to_string(pending_cands.size()) + " buffered early Subscriber candidates...");
                                 std::vector<std::pair<std::string, bool>> results;
@@ -5126,8 +5147,8 @@ void Room::HandleOfferSignal(
                                 }
                             }
 
-                            // 扫描 Subscriber Transceiver 下的 Receiver Track，确保后加入用户的轨道被及时挂载；
-                            // 不得在此无条件 set_enabled(true)，轨道启用状态由 Room/Track 静音与扬声器静音状态统一控制。
+                            // Scan Receiver Tracks on Subscriber Transceivers so late-joining participant tracks are attached promptly;
+                            // do not unconditionally call set_enabled(true) here, as track enablement is governed uniformly by Room/Track mute and speaker mute states.
                             auto transceivers = pc->GetTransceivers();
                             for (const auto& t : transceivers) {
                                 if (t && t->receiver() && t->receiver()->track()) {
@@ -5212,6 +5233,7 @@ void Room::HandleAnswerSignal(
                     self->ReconcileRemoteReceivers(pub_pc, event_generation);
                     std::vector<PendingIceCandidate> pending_cands;
                     bool need_retry = false;
+                    bool defer_for_mutation = false;
                     {
                         std::lock_guard lock(self->room_mutex_);
                         if (!self->IsSignalGenerationCurrentLocked(event_generation)) {
@@ -5222,19 +5244,23 @@ void Room::HandleAnswerSignal(
                         }
                         self->subscriber_negotiating_ = false;
                         if (self->negotiation_state_ == NegotiationState::PendingRetry) {
-                            self->negotiation_state_ = NegotiationState::InProgress;
-                            need_retry = true;
+                            if (self->publisher_mutations_in_flight_ == 0) {
+                                self->negotiation_state_ = NegotiationState::InProgress;
+                                need_retry = true;
+                            } else {
+                                defer_for_mutation = true;
+                            }
                         }
                         pending_cands = std::move(self->pending_pub_ice_candidates_);
                     }
                     if (need_retry) {
                         self->Log("SIGNAL", "NEG_RETRY", "Pending negotiation detected; starting another attempt");
                         self->ExecuteNegotiatePublisher(event_generation);
-                    } else {
+                    } else if (!defer_for_mutation) {
                         self->CompleteNegotiation("", event_generation);
                     }
                     
-                    // 单 PC 模式下，本地主动发起的 recvonly transceiver 不会触发 OnTrack，需手动提取
+                    // In single-PC mode, locally initiated recvonly transceivers do not fire OnTrack and must be extracted manually
                     auto transceivers = pub_pc->GetTransceivers();
                     self->Log("SIGNAL", "TRANS_SCAN", "Single PC Answer negotiation completed; scanning " + std::to_string(transceivers.size()) + " transceivers");
                     for (const auto& t : transceivers) {
@@ -5273,7 +5299,7 @@ void Room::HandleAnswerSignal(
 
     auto answer_mlines = ExtractSdpMLines(answer.sdp());
     
-    // 提取 Publisher 和 Subscriber 当前 local description 的 m-lines 进行特征比对
+    // Extract m-lines from the current local descriptions of Publisher and Subscriber for signature matching
     std::vector<std::string> pub_mlines;
     std::vector<std::string> sub_mlines;
     std::string pub_desc_str, sub_desc_str;
@@ -5315,10 +5341,10 @@ void Room::HandleAnswerSignal(
 
     bool route_to_sub = false;
     if (has_application) {
-        // 包含 DataChannel 的必为 Publisher
+        // Answers containing a DataChannel always belong to Publisher
         route_to_sub = false;
     } else if (sub_negotiating) {
-        // 无 DataChannel 且正在进行 Subscriber 协商的必为 Subscriber
+        // Answers without a DataChannel while Subscriber negotiation is active belong to Subscriber
         route_to_sub = true;
     } else if (answer_mlines == sub_mlines && !sub_mlines.empty()) {
         route_to_sub = true;
@@ -5327,7 +5353,7 @@ void Room::HandleAnswerSignal(
     }
 
     if (route_to_sub && sub_pc) {
-        // Subscriber Answer: 服务端回应我们发出的 Subscriber Offer
+        // Subscriber Answer: server response to our Subscriber Offer
         Log("SIGNAL", "SUB_ANS_RECV", "Subscriber SDP Answer received (" + std::to_string(answer.sdp().length()) + " bytes, m-lines=" + std::to_string(answer_mlines.size()) + "); applying to Subscriber PC...");
         auto self = shared_from_this();
         std::shared_ptr<diagnostic::SdpNegotiationTrace> trace;
@@ -5364,7 +5390,7 @@ void Room::HandleAnswerSignal(
                     self->Log("WEBRTC", "SUB_STABLE", "Subscriber RemoteDescription (Answer) applied; signaling state is STABLE");
                     self->ReconcileRemoteReceivers(sub_pc, event_generation);
 
-                    // 在锁外部安全重放早期候选，彻底避免死锁
+                    // Safely replay early candidates outside the lock to prevent deadlocks
                     if (!pending_cands.empty()) {
                         self->Log("SIGNAL", "ICE_FLUSH", "Replaying " + std::to_string(pending_cands.size()) + " buffered early Subscriber candidates...");
                         std::vector<std::pair<std::string, bool>> results;
@@ -5403,7 +5429,6 @@ void Room::HandleAnswerSignal(
     TracePublisherSdpFormats(answer.sdp(), true, event_generation, trace);
     WebRTCManager::Instance().SetRemoteDescription(pub_pc, answer.type(), answer.sdp(), executor_,
         [self, pub_pc, event_generation, trace](const std::string& err) {
-            bool need_retry = false;
             std::vector<PendingIceCandidate> pending_cands;
             {
                 std::lock_guard lock(self->room_mutex_);
@@ -5413,14 +5438,8 @@ void Room::HandleAnswerSignal(
                     trace->Finish(diagnostic::Outcome::Cancelled, diagnostic::SdpReason::GenerationExpired);
                     return;
                 }
-                if (err.empty()) trace->Finish(diagnostic::Outcome::Success);
-                if (self->negotiation_state_ == NegotiationState::PendingRetry) {
-                    self->negotiation_state_ = NegotiationState::InProgress;
-                    need_retry = true;
-                } else {
-                    self->negotiation_state_ = NegotiationState::Idle;
-                }
                 if (err.empty()) {
+                    trace->Finish(diagnostic::Outcome::Success);
                     pending_cands = std::move(self->pending_pub_ice_candidates_);
                 }
             }
@@ -5429,28 +5448,46 @@ void Room::HandleAnswerSignal(
                 self->Log("ERROR", "ANS_ERR",
                           secure_log::OpaqueSummary("set_publisher_remote_answer"));
                 self->CompleteNegotiation(err, event_generation);
-            } else {
-                self->TracePublisherSenderFormats(pub_pc, event_generation, trace);
-                self->Log("WEBRTC", "PUB_STABLE", "Publisher RemoteDescription applied; signaling state is STABLE");
+                return;
+            }
 
-                // 在锁外部安全重放早期候选
-                if (!pending_cands.empty()) {
-                    WebRTCManager::Instance().signaling_thread()->BlockingCall([pub_pc, &pending_cands]() {
-                        for (const auto& pcand : pending_cands) {
-                            webrtc::SdpParseError p_err;
-                            std::unique_ptr<webrtc::IceCandidateInterface> cand(webrtc::CreateIceCandidate(pcand.sdp_mid, pcand.sdp_mline_index, pcand.sdp, &p_err));
-                            if (cand && pub_pc) {
-                                pub_pc->AddIceCandidate(cand.get());
-                            }
+            self->TracePublisherSenderFormats(pub_pc, event_generation, trace);
+            self->Log("WEBRTC", "PUB_STABLE", "Publisher RemoteDescription applied; signaling state is STABLE");
+
+            // Safely replay early candidates outside the lock
+            if (!pending_cands.empty()) {
+                WebRTCManager::Instance().signaling_thread()->BlockingCall([pub_pc, &pending_cands]() {
+                    for (const auto& pcand : pending_cands) {
+                        webrtc::SdpParseError p_err;
+                        std::unique_ptr<webrtc::IceCandidateInterface> cand(webrtc::CreateIceCandidate(pcand.sdp_mid, pcand.sdp_mline_index, pcand.sdp, &p_err));
+                        if (cand && pub_pc) {
+                            pub_pc->AddIceCandidate(cand.get());
                         }
-                    });
+                    }
+                });
+            }
+
+            bool need_retry = false;
+            bool defer_for_mutation = false;
+            {
+                std::lock_guard lock(self->room_mutex_);
+                if (!self->IsSignalGenerationCurrentLocked(event_generation)) {
+                    return;
+                }
+                if (self->negotiation_state_ == NegotiationState::PendingRetry) {
+                    if (self->publisher_mutations_in_flight_ == 0) {
+                        self->negotiation_state_ = NegotiationState::InProgress;
+                        need_retry = true;
+                    } else {
+                        defer_for_mutation = true;
+                    }
                 }
             }
 
             if (need_retry) {
                 self->Log("SIGNAL", "NEG_RETRY", "Publisher Answer applied, scheduling pending negotiation retry");
                 self->ExecuteNegotiatePublisher(event_generation);
-            } else if (err.empty()) {
+            } else if (!defer_for_mutation) {
                 self->CompleteNegotiation("", event_generation);
             }
         }, callback_gate_, trace);
@@ -5536,7 +5573,7 @@ void Room::HandleTrickleSignal(
                         self->pending_pub_ice_candidates_.push_back({sdp_mid, sdp_mline_index, sdp});
                     }
                 }
-                // 同时尝试添加至 sub_pc，防止服务端 target 缺省为 0 导致 Subscriber 缺少候选
+                // Also try adding to sub_pc in case the server leaves target defaulted to 0 and Subscriber misses candidates
                 if (sub_pc) {
                     bool ok = sub_pc->AddIceCandidate(cand.get());
                     if (!ok) {

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_nav_home">会议</string>
+    <string name="ds_nav_contacts">通讯录</string>
+    <string name="ds_nav_meeting">会中</string>
+    <string name="ds_nav_settings">设置</string>
+    <string name="ds_annotation_default_text">批注</string>
+    <string name="ds_share_zoom_reset_badge">%1$d%% · 点击复位</string>
+</resources>

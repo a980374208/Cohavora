@@ -192,7 +192,7 @@ bool Runtime::rate(uint64_t now) {
 void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) {
     if (peer.identity.empty() || peer.generation == 0 || peer.incarnation == 0 || !check || !check()) return;
     if (m.kind == Kind::Request) {
-        if (state_ != State::Idle || (lastRequest_ && now - lastRequest_ < 2000) ||
+        if ((lastRequest_ && now - lastRequest_ < 2000) ||
             m.request.empty() || !m.grant.empty() || m.sequence != 0) return;
         if (!capabilities().host.available()) {
             // A missing safety capability is rejected before consent, even if
@@ -201,7 +201,7 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
             auto denied = m;
             denied.kind = Kind::Deny;
             try { if (hooks_.send) (void)hooks_.send(peer.identity,Encode(denied)); } catch (...) { }
-            if (hooks_.project) {
+            if (state_ == State::Idle && hooks_.project) {
                 Projection unavailable;
                 unavailable.reason = Reason::Unavailable;
                 unavailable.peer = peer.identity;
@@ -213,6 +213,7 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
             }
             return;
         }
+        if (state_ != State::Idle) return;
         const auto surface = hooks_.surface ? hooks_.surface() : std::nullopt;
         if (!surface || surface->track != m.track || surface->binding.share_session_id.empty() ||
             !surface->binding.source_epoch) return;
@@ -232,7 +233,7 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
         return;
     }
     if (state_ == State::Requesting && m.kind == Kind::Grant) {
-        if (m.grant.empty() || m.share.empty() || !m.epoch || m.sequence || m.width < 2 || m.height < 2) return;
+        if (!AcceptsGrant(m)) return;
         // Consent may arrive while the controller is using a separate remote
         // desktop app to approve it. Native input starts only after the UI
         // explicitly activates the visible, focused shared video.
@@ -241,9 +242,12 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
         nextPing_ = now; pingOutstanding_ = false; tx_ = rx_ = 0;
         project(); return;
     }
-    if (m.grant.empty() || m.grant != scope_.grant || m.share != scope_.share || m.epoch != scope_.epoch) return;
-    if (m.sequence <= rx_) return;
-    if (m.sequence != rx_ + 1) { finish(Reason::Protocol,true); return; }
+    if (!MatchesGrantedSurface(scope_, m)) return;
+    switch (ClassifySequence(rx_, m.sequence)) {
+    case SequenceResult::Ignore: return;
+    case SequenceResult::Gap: finish(Reason::Protocol,true); return;
+    case SequenceResult::Accept: break;
+    }
     rx_ = m.sequence;
     if (state_ == State::AwaitingReady && m.kind == Kind::Ready) {
         lease_ = std::make_shared<Lease>(); lease_->current = peerCurrent_;
@@ -271,8 +275,11 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
         hooks_.input->pause(controllerPaused_);
         syncInputStatus(true);
     } else if (m.kind == Kind::InputState && state_ == State::Controlling) {
-        if (m.challenge != focusRevision_) return; // Old focus acknowledgement.
-        if (m.inputEpoch < inputStatus_.epoch) { finish(Reason::Protocol,true); return; }
+        switch (ClassifyInputAdmission(focusRevision_, m.challenge, inputStatus_.epoch, m.inputEpoch)) {
+        case InputAdmissionResult::Ignore: return;
+        case InputAdmissionResult::Revoke: finish(Reason::Protocol,true); return;
+        case InputAdmissionResult::Apply: break;
+        }
         inputStatus_ = {m.inputEpoch,m.paused}; project();
     } else if (m.kind == Kind::Input && state_ == State::Controlled) {
         if (!m.input.valid() || !hooks_.input->submit(m.input,m.inputEpoch)) finish(Reason::InputStopped,true);
@@ -281,6 +288,7 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
 void Runtime::input(const Input& input, std::string_view grant, uint64_t now, uint64_t inputEpoch) {
     if (state_ != State::Controlling || grant != scope_.grant || !current(now)) return;
     if (controllerPaused_ || inputStatus_.paused || !inputEpoch || inputEpoch != inputStatus_.epoch) return;
+    if (input.kind == InputKind::Key && capabilities().controllerKeys == NativeKeyEncoding::PointerOnly) return;
     if (!input.valid() || !rate(now)) { finish(Reason::Protocol,true); return; }
     auto m = message(Kind::Input); m.input = input; m.inputEpoch = inputEpoch;
     if (!send(m)) finish(Reason::Transport,false);

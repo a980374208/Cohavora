@@ -39,7 +39,7 @@ enum ChatItemRoles {
 };
 
 /**
- * @brief 会议聊天列表数据模型（支持 seq 有序插入、增量更新、缩略图缓存与安全撤回）。
+ * @brief Meeting chat list data model (supports seq-ordered insertion, incremental updates, thumbnail caching, and safe recall).
  */
 class MeetingChatModel final : public QAbstractListModel {
     Q_OBJECT
@@ -82,7 +82,7 @@ private:
 };
 
 /**
- * @brief 支持关键词与私聊过滤的聊天消息代理模型。
+ * @brief Chat message proxy model supporting keyword and private-chat filtering.
  */
 class MeetingChatFilterProxyModel final : public QSortFilterProxyModel {
     Q_OBJECT

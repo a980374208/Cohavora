@@ -43,7 +43,7 @@ struct CameraResolution {
     bool operator==(const CameraResolution&) const = default;
 };
 
-// 抽象捕获器接口，便于测试与多后端扩展
+// Abstract capturer interface for testing and multi-backend extensibility
 class ICameraCapturer {
 public:
     virtual ~ICameraCapturer() = default;
@@ -96,7 +96,7 @@ public:
     void SetOutputSource(std::shared_ptr<VideoSource> output_source);
     std::shared_ptr<VideoSource> GetOutputSource() const;
 
-    // 启动初始采集设备
+    // Start initial capture device
     bool Start(const CameraCaptureConfig& config);
 
     // Only call from a media/preparation worker: graph startup alone does not
@@ -104,32 +104,32 @@ public:
     CameraStartResult StartAndWaitForFirstFrame(const CameraCaptureConfig& config,
                                               int timeout_ms = 3000);
 
-    // 停止当前所有捕获器
+    // Stop all current capturers
     void Stop();
 
-    // 活跃状态查询
+    // Active status queries
     bool IsRunning() const;
     std::string GetActiveDevicePath() const;
     CameraCaptureConfig GetActiveConfig() const;
     CameraSwitchState GetSwitchState() const;
 
-    // 返回设备可供用户选择的分辨率；相同宽高会合并并保留最高帧率。
+    // Return user-selectable resolutions for the device; matching dimensions are merged keeping the highest FPS.
     static std::vector<CameraResolution> GetSupportedResolutions(
         const std::string& device_path);
     // Reuse a device snapshot without enumerating hardware again.
     static std::vector<CameraResolution> GetSupportedResolutions(
         const CameraDeviceInfo& device);
 
-    // 最高能力低于 1080p 时选择最高档，否则选择最接近 1080p 的档位。
+    // Select the highest profile if max capability is below 1080p, otherwise select the profile closest to 1080p.
     static std::optional<CameraResolution> SelectDefaultResolution(
         const std::vector<CameraResolution>& resolutions);
 
-    // 事务式应用完整采集配置，用于同设备切换分辨率或帧率。
+    // Transactionally apply full capture configuration for switching resolution or FPS on the same device.
     void ReconfigureAsync(const CameraCaptureConfig& target_config,
                           int timeout_ms,
                           SwitchCallback callback);
 
-    // 活跃摄像头平滑热切换 (带首帧验证与超时回滚)
+    // Smooth hot-switch of the active camera (with first-frame verification and timeout rollback)
     void SwitchDeviceAsync(const std::string& target_device_path,
                            int timeout_ms,
                            SwitchCallback callback);

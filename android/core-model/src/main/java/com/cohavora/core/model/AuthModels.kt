@@ -1,0 +1,87 @@
+package com.cohavora.core.model
+
+enum class ApiFailureLayer {
+    None,
+    Policy,
+    Http,
+    Network,
+    Business,
+    Parse
+}
+
+object OpenMeetingErrorCodes {
+    const val NETWORK_ERROR = -1
+    const val PARSE_ERROR = -2
+    const val INVALID_SERVICE_URL = -3
+    const val INSECURE_TRANSPORT = -4
+    const val REDIRECT_REJECTED = -5
+    const val INVALID_CREDENTIALS = -6
+    const val REQUEST_SUPERSEDED = -7
+
+    val TOKEN_EXPIRED_SET = setOf(
+        1501, 1502, 1503, 1504, 1505, 1506, 1507,
+        100004, 100010
+    )
+}
+
+data class ApiError(
+    val code: Int = 0,
+    val message: String = "",
+    val httpStatus: Int = 0,
+    val businessCode: Int = 0,
+    val layer: ApiFailureLayer = ApiFailureLayer.None,
+    val operationId: String = ""
+) {
+    val isTokenExpired: Boolean
+        get() = code in OpenMeetingErrorCodes.TOKEN_EXPIRED_SET ||
+            businessCode in OpenMeetingErrorCodes.TOKEN_EXPIRED_SET
+}
+
+sealed class ApiResult<out T> {
+    data class Success<T>(val data: T) : ApiResult<T>()
+    data class Failure(val error: ApiError) : ApiResult<Nothing>()
+}
+
+data class AuthUserSession(
+    val userId: String,
+    val account: String,
+    val nickname: String,
+    val faceUrl: String,
+    val token: String,
+    val serverBaseUrl: String,
+    val registrationBaseUrl: String = serverBaseUrl,
+    val allowInsecureHttp: Boolean = false
+) {
+    val displayName: String
+        get() = nickname.trim().ifEmpty { account.trim().ifEmpty { userId } }
+
+    val initials: String
+        get() = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "C"
+}
+
+data class LiveKitAuthCredentials(
+    val url: String,
+    val token: String,
+    val meetingId: String,
+    val e2eeRequired: Boolean? = null
+)
+
+enum class EncryptionAdmission { Plaintext, Encrypted, MissingKey, UnknownPolicy }
+
+fun mergeEncryptionRequirement(first: Boolean?, second: Boolean?): Boolean? = when {
+    first == true || second == true -> true
+    first == false || second == false -> false
+    else -> null
+}
+
+fun decideEncryptionAdmission(
+    encryptionRequired: Boolean?,
+    override: Boolean?,
+    defaultEnabled: Boolean,
+    hasKey: Boolean
+): EncryptionAdmission = when {
+    encryptionRequired == false && !(override ?: defaultEnabled) -> EncryptionAdmission.Plaintext
+    encryptionRequired == null && !(override ?: defaultEnabled) -> EncryptionAdmission.UnknownPolicy
+    hasKey -> EncryptionAdmission.Encrypted
+    else -> EncryptionAdmission.MissingKey
+}

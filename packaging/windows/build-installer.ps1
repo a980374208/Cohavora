@@ -11,6 +11,9 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Build')][string]$AppBuildDir,
     [Parameter(Mandatory = $true, ParameterSetName = 'Build')][string]$OutputDir,
     [Parameter(Mandatory = $true, ParameterSetName = 'ConfigureIde')][switch]$ConfigureIdeSignToolOnly,
+    [Parameter(ParameterSetName = 'Build')][switch]$Production,
+    [Parameter(ParameterSetName = 'Build')][switch]$IncludeHevc,
+    [Parameter(ParameterSetName = 'Build')][string]$ChineseMessagesFile,
     [string]$CertificateThumbprint,
     [string]$TimestampUrl,
     [string]$SelfSignedConfig = (Join-Path $env:LOCALAPPDATA 'Cohavora\signing\authenticode-selfsigned.json')
@@ -20,12 +23,34 @@ $ErrorActionPreference = 'Stop'
 $Iscc = (Resolve-Path -LiteralPath $Iscc).Path
 $SignTool = (Resolve-Path -LiteralPath $SignTool).Path
 $InstallerScript = Join-Path $PSScriptRoot 'CohavoraInstaller.iss'
+if ($Production -and ([string]::IsNullOrWhiteSpace($CertificateThumbprint) -or
+        [string]::IsNullOrWhiteSpace($TimestampUrl))) {
+    throw 'A production installer requires an explicit certificate thumbprint and timestamp URL.'
+}
 if (-not $ConfigureIdeSignToolOnly) {
     $AppBuildDir = (Resolve-Path -LiteralPath $AppBuildDir).Path
     $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
     foreach ($relative in @('Cohavora.exe', 'renderers\cohavora-render-dx11.dll', 'renderers\cohavora-render-opengl.dll')) {
         if (-not (Test-Path -LiteralPath (Join-Path $AppBuildDir $relative) -PathType Leaf)) {
             throw "Missing packaging input: $relative"
+        }
+    }
+    if ($IncludeHevc) {
+        $ProfilePath = Join-Path $PSScriptRoot '..\..\build\prepare\h265-runtime-profile.json'
+        $Profile = Get-Content -LiteralPath $ProfilePath -Raw | ConvertFrom-Json
+        foreach ($Asset in $Profile.files.PSObject.Properties) {
+            if ($Asset.Name -match '^bin/([A-Za-z0-9._-]+\.dll)$') {
+                $Relative = 'media-codecs/' + $Matches[1]
+            } elseif ($Asset.Name -match '^licenses/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$') {
+                $Relative = 'media-codecs/' + $Asset.Name
+            } else {
+                continue
+            }
+            $File = Join-Path $AppBuildDir $Relative
+            if (-not (Test-Path -LiteralPath $File -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Asset.Value) {
+                throw "Missing or mismatched HEVC packaging input: $Relative"
+            }
         }
     }
     $AppVersion = (Get-Item -LiteralPath (Join-Path $AppBuildDir 'Cohavora.exe')).VersionInfo.ProductVersion
@@ -78,6 +103,9 @@ if (-not ($CodeSigningUsage.EnhancedKeyUsages | Where-Object { $_.Value -eq '1.3
 if ($SelfSigned -and $Certificate.Subject -ne $Certificate.Issuer) {
     throw 'The saved local certificate is not self-signed.'
 }
+if ($Production -and $Certificate.Subject -eq $Certificate.Issuer) {
+    throw 'A production installer requires an issued code-signing certificate.'
+}
 
 # Inno Setup substitutes $q and $f. Escape literal dollars in supplied paths.
 $SignCommand = '$q{0}$q sign /sha1 {1} /s My /fd SHA256' -f $SignTool.Replace('$', '$$'), $CertificateThumbprint
@@ -121,7 +149,12 @@ if ($ConfigureIdeSignToolOnly) {
     } | ConvertTo-Json
     return
 }
-& $Iscc "/Scohavora=$SignCommand" "/DAppBuildDir=$AppBuildDir" "/DOutputDir=$OutputDir" $InstallerScript
+$IsccArguments = @("/Scohavora=$SignCommand", "/DAppBuildDir=$AppBuildDir", "/DOutputDir=$OutputDir")
+if ($IncludeHevc) { $IsccArguments += '/DIncludeHevc=1' }
+if ($ChineseMessagesFile) {
+    $IsccArguments += "/DChineseMessagesFile=$((Resolve-Path -LiteralPath $ChineseMessagesFile).Path)"
+}
+& $Iscc @IsccArguments $InstallerScript
 if ($LASTEXITCODE -ne 0) { throw 'ISS packaging or Authenticode signing failed.' }
 
 $Installer = Join-Path $OutputDir "Cohavora-$AppVersion-x64-Setup.exe"
@@ -140,4 +173,6 @@ if (-not $SelfSigned) {
     self_signed = $SelfSigned
     windows_signature_status = [string]$Signature.Status
     public_trust = $(if ($SelfSigned) { 'NOT_TRUSTED_BY_DEFAULT' } else { 'VERIFIED' })
+    production = [bool]$Production
+    hevc_runtime_included = [bool]$IncludeHevc
 } | ConvertTo-Json

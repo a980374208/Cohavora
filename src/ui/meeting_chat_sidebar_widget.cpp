@@ -129,7 +129,7 @@ public:
 } // namespace
 
 // ----------------------------------------------------
-// ChatInputEdit 实现
+// ChatInputEdit implementation
 // ----------------------------------------------------
 ChatInputEdit::ChatInputEdit(QWidget *parent)
     : QPlainTextEdit(parent) {
@@ -167,7 +167,7 @@ void ChatInputEdit::insertFromMimeData(const QMimeData *source) {
 }
 
 // ----------------------------------------------------
-// SendConfirmDialog 实现 (MVD 多文件确认列表)
+// SendConfirmDialog implementation (MVD multi-file confirmation list)
 // ----------------------------------------------------
 SendConfirmDialog::SendConfirmDialog(const QStringList &filePaths, QWidget *parent)
     : QDialog(parent) {
@@ -345,7 +345,7 @@ void SendConfirmDialog::setupUi(const QStringList &filePaths) {
 }
 
 // ----------------------------------------------------
-// MeetingChatSidebarWidget 实现
+// MeetingChatSidebarWidget implementation
 // ----------------------------------------------------
 MeetingChatSidebarWidget::MeetingChatSidebarWidget(QWidget *parent)
     : QWidget(parent) {
@@ -423,7 +423,7 @@ void MeetingChatSidebarWidget::setupUi() {
     rootLayout->setContentsMargins(2, 0, 0, 0);
     rootLayout->setSpacing(0);
 
-    // 1. 顶部 Header（标题 + 搜索切换 + 导出 + 关闭）
+    // 1. Top Header (title + search toggle + export + close)
     auto *headerWidget = new QWidget(this);
     headerWidget->setMinimumHeight(44);
     auto *headerLayout = new QHBoxLayout(headerWidget);
@@ -460,7 +460,7 @@ void MeetingChatSidebarWidget::setupUi() {
 
     rootLayout->addWidget(headerWidget);
 
-    // 1.5 可折叠搜索栏
+    // 1.5 Collapsible search bar
     _searchBarWidget = new QWidget(this);
     auto *searchLayout = new QHBoxLayout(_searchBarWidget);
     searchLayout->setContentsMargins(12, 4, 12, 6);
@@ -472,7 +472,7 @@ void MeetingChatSidebarWidget::setupUi() {
     _searchBarWidget->hide();
     rootLayout->addWidget(_searchBarWidget);
 
-    // 2. 消息 MVD 列表视口 (QListView + MeetingChatModel + Proxy + Delegate)
+    // 2. Message MVD list viewport (QListView + MeetingChatModel + Proxy + Delegate)
     _model = new MeetingChatModel(this);
     _proxyModel = new MeetingChatFilterProxyModel(this);
     _proxyModel->setSourceModel(_model);
@@ -523,7 +523,7 @@ void MeetingChatSidebarWidget::setupUi() {
         }
     });
 
-    // 3. 底部输入控制区（含私聊目标选择器）
+    // 3. Bottom input control area (including private-chat target selector)
     _inputContainer = new QWidget(this);
     _inputContainer->setObjectName("BottomInputPanel");
     auto *inputColLayout = new QVBoxLayout(_inputContainer);
@@ -601,7 +601,7 @@ void MeetingChatSidebarWidget::setupUi() {
     inputColLayout->addLayout(btnRowLayout);
     rootLayout->addWidget(_inputContainer);
 
-    // 4. 拖拽接收与浮动提示层
+    // 4. Drag-and-drop receiver and floating hint overlay
     setAcceptDrops(true);
     _listView->setAcceptDrops(true);
     _listView->viewport()->setAcceptDrops(true);

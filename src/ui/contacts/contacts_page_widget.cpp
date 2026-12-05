@@ -2,6 +2,7 @@
 
 #include "src/core/contact_catalog_controller.h"
 #include "src/core/presence_watch_controller.h"
+#include "src/net/server_error_messages.h"
 #include "src/net/session_manager.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
@@ -1505,7 +1506,7 @@ void ContactsPageWidget::handleSaveRemark() {
         if (!self) return;
         self->_detailFeedbackLabel->setText(ok
             ? QCoreApplication::translate("MeetingUI", "Remark saved.")
-            : (err.message.isEmpty() ? QCoreApplication::translate("MeetingUI", "Failed to save remark.") : err.message));
+            : OpenMeeting::localizedServerErrorMessage(err, QCoreApplication::translate("MeetingUI", "Failed to save remark.")));
         self->_detailFeedbackLabel->show();
     });
 }
@@ -1527,9 +1528,8 @@ void ContactsPageWidget::handleAddOrRequestContact() {
         [self](bool success, const OpenMeeting::SendContactRequestResponse &resp, const OpenMeeting::HttpError &err) {
             if (!self) return;
             if (!success) {
-                self->_detailFeedbackLabel->setText(err.message.isEmpty()
-                    ? QCoreApplication::translate("MeetingUI", "Unable to send contact request.")
-                    : err.message);
+                self->_detailFeedbackLabel->setText(OpenMeeting::localizedServerErrorMessage(
+                    err, QCoreApplication::translate("MeetingUI", "Unable to send contact request.")));
             } else if (resp.autoAccepted) {
                 self->_detailFeedbackLabel->setText(QCoreApplication::translate("MeetingUI", "Added to your contacts."));
             } else {
@@ -1610,9 +1610,8 @@ void ContactsPageWidget::handleQuickAddSearch() {
             if (!self) return;
             if (!ok) {
                 self->_quickAddSendBtn->setEnabled(true);
-                self->_quickAddStatusLabel->setText(err.message.isEmpty()
-                    ? QCoreApplication::translate("MeetingUI", "Directory lookup failed.")
-                    : err.message);
+                self->_quickAddStatusLabel->setText(OpenMeeting::localizedServerErrorMessage(
+                    err, QCoreApplication::translate("MeetingUI", "Directory lookup failed.")));
                 return;
             }
             if (!target) {
@@ -1625,9 +1624,8 @@ void ContactsPageWidget::handleQuickAddSearch() {
                     if (!self) return;
                     self->_quickAddSendBtn->setEnabled(true);
                     if (!reqOk) {
-                        self->_quickAddStatusLabel->setText(reqErr.message.isEmpty()
-                            ? QCoreApplication::translate("MeetingUI", "Failed to send contact request.")
-                            : reqErr.message);
+                        self->_quickAddStatusLabel->setText(OpenMeeting::localizedServerErrorMessage(
+                            reqErr, QCoreApplication::translate("MeetingUI", "Failed to send contact request.")));
                         return;
                     }
                     self->_quickAddAccountEdit->clear();

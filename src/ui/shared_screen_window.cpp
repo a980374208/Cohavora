@@ -4,6 +4,7 @@
 #include "native_child_geometry.h"
 #include "whiteboard/accessible_combo_box.h"
 #include <QtCore/QSettings>
+#include <QtCore/QPointer>
 #include <QtCore/QSignalBlocker>
 #include <QtGui/QWheelEvent>
 #include <QtGui/QKeyEvent>
@@ -13,6 +14,7 @@
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QShortcut>
 #include "render/video_canvas.h"
+#include "src/ui/video_tile_widget.h"
 #include <QtCore/QTimer>
 #include <QtGui/QCloseEvent>
 #include <QtGui/QMouseEvent>
@@ -44,6 +46,7 @@ public:
     }
     ShareViewTransform* transform = nullptr;
     QImage image;
+    QPointer<VideoTileWidget> annotationTile;
     livekit::render::RenderFrameMetadata::Ptr frame;
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -51,7 +54,9 @@ protected:
         painter.fillRect(rect(), AppTheme::color(AppTheme::ColorRole::Letterbox));
         if (image.isNull()) return;
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(transform ? transform->destination() : QRectF(rect()), image);
+        const auto destination = transform ? transform->destination() : QRectF(rect());
+        painter.drawImage(destination, image);
+        if (annotationTile) annotationTile->paintShareAnnotations(painter, destination);
         if (frame) frame->NotifyRendered("qt_cpu_paint");
     }
 };
@@ -106,8 +111,13 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     _menu->addAction(tr("Fit window to content"), this, &SharedScreenWindow::fitWindowToFrame);
     auto* top = _menu->addAction(tr("Always on top")); top->setCheckable(true);
     connect(top, &QAction::toggled, this, &SharedScreenWindow::setOnTop);
+    QSettings initialSettings;
     auto* pin = _menu->addAction(tr("Keep toolbar expanded")); pin->setCheckable(true);
-    _pinnedToolbar = QSettings().value("sharedScreen/pinToolbar", false).toBool();
+    _pinnedToolbar = initialSettings.value("sharedScreen/pinToolbar", false).toBool();
+    _savedPinnedToolbar = _pinnedToolbar;
+    _hasSavedPinnedToolbar = true;
+    _savedScreenName = initialSettings.value("sharedScreen/screen").toString();
+    _hasSavedScreenName = !_savedScreenName.isEmpty();
     pin->setChecked(_pinnedToolbar);
     connect(pin, &QAction::toggled, this, [this](bool checked) {
         _pinnedToolbar = checked; setCompact(false); savePreferences(); noteInteraction();
@@ -194,8 +204,15 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
             if (full) toggleFullscreen();
         });
     });
-    const auto geometry = QSettings().value("sharedScreen/geometry").toRect();
-    if (geometry.isValid()) { setGeometry(geometry); _normalGeometry = geometry; _restoredGeometry = true; ensureOnScreen(); }
+    const auto geometry = initialSettings.value("sharedScreen/geometry").toRect();
+    if (geometry.isValid()) {
+        setGeometry(geometry);
+        _normalGeometry = geometry;
+        _savedGeometry = geometry;
+        _hasSavedGeometry = true;
+        _restoredGeometry = true;
+        ensureOnScreen();
+    }
     updateTransform();
     if (_gpu) {
         _canvas = livekit::render::CreateVideoCanvas(_view);
@@ -214,11 +231,17 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
         });
     }
 }
-SharedScreenWindow::~SharedScreenWindow() {
-    savePreferences();
-    if (_nativeFilter) qApp->removeNativeEventFilter(this);
+void SharedScreenWindow::shutdownRenderer() {
+    if (_nativeFilter && qApp) {
+        qApp->removeNativeEventFilter(this);
+        _nativeFilter = false;
+    }
     clearFrame();
     if (_canvas) _canvas->shutdownRenderer();
+}
+SharedScreenWindow::~SharedScreenWindow() {
+    savePreferences();
+    shutdownRenderer();
 }
 livekit::DetachedShareViewport SharedScreenWindow::viewport() const {
     livekit::DetachedShareViewport result;
@@ -289,6 +312,27 @@ void SharedScreenWindow::clearFrame() {
     _transform.source = {};
     updateTransform();
     if (_canvas) _canvas->clearUsers();
+}
+
+void SharedScreenWindow::setAnnotationTile(VideoTileWidget* tile) {
+    if (_view->annotationTile == tile) return;
+    if (_view->annotationTile) _view->annotationTile->releaseShareAnnotationDecoration();
+    _view->annotationTile = tile;
+    refreshAnnotations();
+}
+
+void SharedScreenWindow::refreshAnnotations() {
+    _view->update();
+    if (!_canvas) return;
+    _canvas->setTileDecoration("shared-screen",
+        [this](const QSize &pixels, bool hasFrame, bool) {
+            if (!hasFrame || !_view->annotationTile || _view->size().isEmpty()) return QImage();
+            const auto area = _transform.destination();
+            const double sx = double(pixels.width()) / _view->width();
+            const double sy = double(pixels.height()) / _view->height();
+            return _view->annotationTile->shareAnnotationDecoration(pixels,
+                QRectF(area.x() * sx, area.y() * sy, area.width() * sx, area.height() * sy));
+        }, {});
 }
 void SharedScreenWindow::locate() {
     ensureOnScreen();
@@ -528,10 +572,30 @@ void SharedScreenWindow::ensureOnScreen() {
          std::clamp(y(), area.top(), std::max(area.top(), area.bottom()-height()+1)));
 }
 void SharedScreenWindow::savePreferences() {
+    const QString currentScreen = screen() ? screen()->name() : QString();
+    const bool geometryDirty = _normalGeometry.isValid() &&
+        (!_hasSavedGeometry || _savedGeometry != _normalGeometry);
+    const bool screenDirty = !currentScreen.isEmpty() &&
+        (!_hasSavedScreenName || _savedScreenName != currentScreen);
+    const bool pinDirty = !_hasSavedPinnedToolbar || _savedPinnedToolbar != _pinnedToolbar;
+    if (!geometryDirty && !screenDirty && !pinDirty) return;
+
     QSettings settings;
-    if (_normalGeometry.isValid()) settings.setValue("sharedScreen/geometry", _normalGeometry);
-    if (screen()) settings.setValue("sharedScreen/screen", screen()->name());
-    settings.setValue("sharedScreen/pinToolbar", _pinnedToolbar);
+    if (geometryDirty) {
+        settings.setValue("sharedScreen/geometry", _normalGeometry);
+        _savedGeometry = _normalGeometry;
+        _hasSavedGeometry = true;
+    }
+    if (screenDirty) {
+        settings.setValue("sharedScreen/screen", currentScreen);
+        _savedScreenName = currentScreen;
+        _hasSavedScreenName = true;
+    }
+    if (pinDirty) {
+        settings.setValue("sharedScreen/pinToolbar", _pinnedToolbar);
+        _savedPinnedToolbar = _pinnedToolbar;
+        _hasSavedPinnedToolbar = true;
+    }
 }
 void SharedScreenWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event); layoutToolbar(); updateTransform();

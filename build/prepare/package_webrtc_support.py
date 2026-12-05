@@ -192,7 +192,7 @@ def gn_strings(path):
     return values
 
 
-def portable_gn_args(path, configuration):
+def portable_gn_args(path, configuration, has_x265=True):
     replacements = {
         "boringssl_prefix_headers": "//out/cohavora-v4-prefix/" + configuration,
         "rtc_nvenc_include_dir": "@SUPPORT_ROOT@/headers/nvenc",
@@ -200,15 +200,21 @@ def portable_gn_args(path, configuration):
         "rtc_qsv_include_dir": "@DEPENDENCIES_ROOT@/onevpl-src/api",
         "rtc_qsv_vpl_library": "@DEPENDENCIES_ROOT@/onevpl-" + configuration + "-build/" +
             configuration + ("/vpld.lib" if configuration == "Debug" else "/vpl.lib"),
-        "rtc_x265_include_dir": "@DEPENDENCIES_ROOT@/x265-" + configuration + "-install/include",
-        "rtc_x265_library": "@DEPENDENCIES_ROOT@/x265-" + configuration + "-install/lib/x265-static.lib",
-        "rtc_x265_license_file": "@DEPENDENCIES_ROOT@/x265-src/COPYING",
     }
+    if has_x265:
+        replacements.update({
+            "rtc_x265_include_dir": "@DEPENDENCIES_ROOT@/x265-" + configuration + "-install/include",
+            "rtc_x265_library": "@DEPENDENCIES_ROOT@/x265-" + configuration + "-install/lib/x265-static.lib",
+            "rtc_x265_license_file": "@DEPENDENCIES_ROOT@/x265-src/COPYING",
+        })
+    omitted_keys = {"rtc_amf_test_ffmpeg_include_dir"}
+    if not has_x265:
+        omitted_keys.update({"rtc_x265_include_dir", "rtc_x265_library", "rtc_x265_license_file"})
     lines = ["# Portable v4 SDK configuration; build_webrtc.py expands the path tokens."]
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         match = re.match(r"\s*(\w+)\s*=", line)
         key = match.group(1) if match else None
-        if key == "rtc_amf_test_ffmpeg_include_dir":
+        if key in omitted_keys:
             continue
         if key in replacements:
             lines.append(key + " = " + json.dumps(replacements[key]))
@@ -235,43 +241,52 @@ def build_v4(args):
     output = args.output.resolve()
     prefix_kit = args.prefix_kit.resolve()
     sdk_data = json.loads(args.sdk_metadata.read_text(encoding="utf-8-sig"))
-    revision = git(source, "rev-parse", "HEAD").decode().strip()
+    head_revision = git(source, "rev-parse", "HEAD").decode().strip()
     if git(source, "diff", "--name-only") or git(source, "diff", "--cached", "--name-only"):
         raise ValueError("The fork checkout must have no tracked root changes")
+    sdk_source = sdk_data.get("source", {})
+    sdk_revision = sdk_source.get("webrtc", sdk_source.get("revision"))
+    revision = sdk_revision or head_revision
+    if revision != head_revision:
+        git(source, "merge-base", "--is-ancestor", revision, head_revision)
+        changed_since = [
+            line.strip() for line in git(
+                source, "diff", "--name-only", revision, head_revision
+            ).decode("utf-8").splitlines() if line.strip()
+        ]
+        if any(not item.startswith("tools_webrtc/cohavora_sdk/") for item in changed_since):
+            raise ValueError("SDK metadata does not bind the current fork revision")
     revisions = {
         "webrtc": revision,
         "build": git(source / "build", "rev-parse", "HEAD").decode().strip(),
         "third_party": git(source / "third_party", "rev-parse", "HEAD").decode().strip(),
         "boringssl": git(source / "third_party/boringssl/src", "rev-parse", "HEAD").decode().strip(),
     }
-    sdk_source = sdk_data.get("source", {})
-    sdk_revision = sdk_source.get("webrtc", sdk_source.get("revision"))
-    if sdk_revision and sdk_revision != revision:
-        raise ValueError("SDK metadata does not bind the current fork revision")
     if set(sdk_data.get("configurations", {})) != {"Debug", "Release"}:
         raise ValueError("The SDK metadata must contain both configurations")
+    deps_bytes = git(source, "show", f"{revision}:DEPS")
     source_spec = {
         "repository": "https://github.com/a980374208/webrtc_hardEncoder.git",
         "branch": "m_144_hard_encoder", "revision": revision,
-        "deps_sha256": sha256((source / "DEPS").read_bytes()),
+        "deps_sha256": sha256(deps_bytes),
     }
     branch = git(source, "branch", "--show-current").decode().strip()
     if branch != source_spec["branch"]:
         raise ValueError("Select the requested m_144_hard_encoder source branch")
-    config_paths = {name: sdk / "metadata/build" / name / "args.gn" for name in ("Debug", "Release")}
-    # The prebuilt SDK may intentionally omit private build ledgers. Its public
-    # portable config can still be derived directly from the frozen build dir.
-    config_paths = {name: path if path.is_file() else source / "out" /
-                    ("EncoderDebug" if name == "Debug" else "ReleasePrefixed") / "args.gn"
-                    for name, path in config_paths.items()}
+    raw_config_paths = {
+        name: source / "out" / ("EncoderDebug" if name == "Debug" else "ReleasePrefixed") / "args.gn"
+        for name in ("Debug", "Release")
+    }
+    config_paths = {
+        name: raw_config_paths[name] if raw_config_paths[name].is_file() else sdk / "metadata/build" / name / "args.gn"
+        for name in ("Debug", "Release")
+    }
     values = gn_strings(config_paths["Release"])
+    has_x265 = "x265" in sdk_data["configurations"]["Release"].get("external_static_libraries", {})
     amf_include = Path(values["rtc_amf_include_dir"])
     nvenc_include = Path(values["rtc_nvenc_include_dir"])
-    x265_source = Path(values["rtc_x265_license_file"]).parent
     vpl_source = Path(values["rtc_qsv_include_dir"]).parent
     dependencies = {
-        "x265": {"url": "https://bitbucket.org/multicoreware/x265_git.git",
-                 "revision": git(x265_source, "rev-parse", "HEAD").decode().strip()},
         "onevpl": {"url": "https://github.com/intel/libvpl.git",
                    "revision": git(vpl_source, "rev-parse", "HEAD").decode().strip()},
         "amf_headers": {"source_url": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF",
@@ -279,6 +294,13 @@ def build_v4(args):
         "nvenc_headers": {"source_url": "https://github.com/FFmpeg/nv-codec-headers",
                           "delivery": "bundled nvEncodeAPI.h; per-file hash below"},
     }
+    x265_source = None
+    if has_x265:
+        x265_source = Path(values["rtc_x265_license_file"]).parent
+        dependencies["x265"] = {
+            "url": "https://bitbucket.org/multicoreware/x265_git.git",
+            "revision": git(x265_source, "rev-parse", "HEAD").decode().strip(),
+        }
     entries = {}
 
     def add_file(relative, path):
@@ -296,7 +318,7 @@ def build_v4(args):
     profile["compile_definitions"] = sdk_data.get("compile_definitions", ["RTC_ENABLE_H265"])
     entries["packaging/webrtc-profile.json"] = (json.dumps(profile, indent=2, sort_keys=True) + "\n").encode("utf-8")
     for config in ("Debug", "Release"):
-        entries["configs/" + config + "/args.gn.in"] = portable_gn_args(config_paths[config], config)
+        entries["configs/" + config + "/args.gn.in"] = portable_gn_args(config_paths[config], config, has_x265)
         for name in ("boringssl_prefix_symbols.h", "boringssl_prefix_symbols_asm.h",
                      "boringssl_prefix_symbols_nasm.inc"):
             add_file("prefix-headers/" + config + "/" + name, sdk / "include/boringssl-prefix" / config / name)
@@ -315,10 +337,14 @@ def build_v4(args):
     add_file("headers/nvenc/nvEncodeAPI.h", nvenc_include / "nvEncodeAPI.h")
     add_file("licenses/amf/LICENSE.txt", amf_include.parent / "licenses/amf/LICENSE.txt")
     add_file("licenses/nv-codec-headers/LICENSE", nvenc_include.parent.parent / "licenses/nv-codec-headers/LICENSE")
-    add_file("licenses/x265/COPYING", x265_source / "COPYING")
+    if has_x265 and x265_source is not None:
+        add_file("licenses/x265/COPYING", x265_source / "COPYING")
     add_file("licenses/onevpl/LICENSE", vpl_source / "LICENSE")
     add_file("licenses/webrtc/LICENSE", source / "LICENSE")
     add_file("licenses/webrtc/PATENTS", source / "PATENTS")
+    linked_libs_note = ("webrtc.lib、x265-static.lib 与 vpl[d].lib"
+                        if has_x265 else "webrtc.lib 与 vpl[d].lib")
+    deps_build_note = ("x265/oneVPL" if has_x265 else "oneVPL")
     readme = f"""# Cohavora WebRTC Windows x64 构建支持 {args.release_label}
 
 源码直接使用 https://github.com/a980374208/webrtc_hardEncoder 的
@@ -329,29 +355,28 @@ def build_v4(args):
 
 Windows x64、Python 3.8+、Git、Chromium depot_tools、Visual Studio 2022 C++
 工具链及 Windows SDK 10.0.26100、NASM、CMake 3.31.x。已发包使用 MSVC 14.44；
-不要混用 CRT、STL 或 Debug/Release ABI。x265 4.1 的旧 CMake policy 不兼容 CMake 4。
-先按 Chromium Windows 构建要求准备本机工具链与 depot_tools。所有路径由参数传入。
+不要混用 CRT、STL 或 Debug/Release ABI。先按 Chromium Windows 构建要求准备本机工具链与 depot_tools。所有路径由参数传入。
 
 ## 从指定分支获取最新源码并编译
 
-在本包根目录执行（路径请替换为本机安装位置；workspace 必须是新的目录）：
+在本包根目录执行（路径请替换为本机安装位置；workspace 必须是新的目录，默认满核并发）：
 
 ```powershell
-python build_webrtc.py --workspace D:/work/cohavora-webrtc --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe
-python build_webrtc.py --workspace D:/work/cohavora-webrtc --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --execute
+python build_webrtc.py --workspace D:/work/cohavora-webrtc --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --jobs $env:NUMBER_OF_PROCESSORS
+python build_webrtc.py --workspace D:/work/cohavora-webrtc --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --jobs $env:NUMBER_OF_PROCESSORS --execute
 # 固定本次发布提交复现，使用另一个新工作目录：
-python build_webrtc.py --workspace D:/work/cohavora-webrtc-release --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --revision release --execute
+python build_webrtc.py --workspace D:/work/cohavora-webrtc-release --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --jobs $env:NUMBER_OF_PROCESSORS --revision release --execute
 ```
 
 首条仅校验包并打印计划。第二条执行 fork clone、gclient sync/runhooks、嵌套补丁、
-x265/oneVPL 的双配置静态 CRT 构建、GN/autoninja 和 SDK 组装。
+{deps_build_note} 的双配置静态 CRT 构建、GN/autoninja 和 SDK 组装。
 默认 `--revision branch` 获取分支最新版本；复现本次源码使用 `--revision release`，
 也可传完整 commit。分支以后更新了 DEPS/BoringSSL 时，入口会拒绝套用旧嵌套补丁和
 prefix 头，需更新对应支持包。不会 reset 或覆盖既有 checkout。
 
 默认产物为 workspace/sdk，含 include、lib/Debug、lib/Release、licenses 和 ABI profile；
 也可用 --sdk-output 指定新目录。Debug `/MTd`、iterator level 2；Release `/MT`、level 0。
-消费者须定义 `RTC_ENABLE_H265`，并链接对应配置的 webrtc.lib、x265-static.lib 与 vpl[d].lib。
+消费者须定义 `RTC_ENABLE_H265`，并链接对应配置的 {linked_libs_note}。
 这些库的消费端还须沿用对应 WebRTC 平台定义、系统库和 generated/prefix include 目录。
 AMF/NVENC 只随包提供公共 SDK 头和授权声明，不包含 OBS/FFmpeg 运行时。
 

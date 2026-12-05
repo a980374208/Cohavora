@@ -1,0 +1,54 @@
+package com.cohavora.core.media
+
+import android.media.projection.MediaProjection
+import com.cohavora.core.model.ScreenShareSessionState
+import com.cohavora.core.model.ShareQualityMode
+import kotlinx.coroutines.flow.StateFlow
+
+enum class ScreenShareSourceKind {
+    FullScreen,
+    PhotoOrPdf,
+    Whiteboard
+}
+
+enum class ScreenShareCodecPipelineState {
+    Idle,
+    AwaitingProjectionPermission,
+    StartingSurfaceCodec,
+    ActiveSurfaceStreaming,
+    Paused
+}
+
+/**
+ * End-to-end hardware Surface encoding screen-sharing pipeline contract:
+ * MediaProjection -> VirtualDisplay -> SurfaceVideoCodec.input_window() -> WebRTC VideoTrack.
+ * Also pairs with Android 10+ AudioPlaybackCapture system audio sharing.
+ */
+interface ScreenShareCodecPipeline {
+    fun currentState(): ScreenShareCodecPipelineState
+    fun setPaused(paused: Boolean)
+    fun stop()
+}
+
+/**
+ * Extended screen-sharing media controller abstraction supporting test doubles as well as dynamic toggling of device audio and call-pause state during sharing.
+ */
+interface ScreenShareController : ScreenShareCodecPipeline, AutoCloseable {
+    val state: StateFlow<ScreenShareSessionState>
+    fun startWithMediaProjection(
+        projection: MediaProjection?,
+        screenWidth: Int,
+        screenHeight: Int,
+        densityDpi: Int,
+        screenVideoSource: Long,
+        screenAudioSource: Long,
+        shareSystemAudio: Boolean,
+        qualityMode: ShareQualityMode,
+        onFirstFrame: () -> Unit,
+        onProjectionStopped: () -> Unit
+    )
+    fun setPaused(paused: Boolean, bySystemCall: Boolean)
+    override fun setPaused(paused: Boolean) = setPaused(paused, false)
+    fun setSystemAudioEnabled(enabled: Boolean, screenAudioSource: Long): Boolean
+    fun updateQualityMode(mode: ShareQualityMode, onComplete: (ShareQualityMode) -> Unit)
+}

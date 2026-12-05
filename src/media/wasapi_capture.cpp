@@ -12,7 +12,7 @@
 
 namespace livekit {
 
-// IMMNotificationClient 实现，用于捕获设备拔插与默认设备切换
+// IMMNotificationClient implementation for monitoring device hotplug and default device changes
 class WasapiNotificationClient : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
     IMMNotificationClient>
@@ -120,7 +120,7 @@ bool WasapiAudioCapture::InitializeAudioClient() {
             return false;
         }
 
-        // 注册全局热插拔监听 (即使暂无麦克风，也能监听后续插入事件)
+        // Register global hotplug listener (detects later insertions even if no microphone is currently attached)
         if (config.auto_reconnect) {
             notify_client_ = Microsoft::WRL::Make<WasapiNotificationClient>(weak_from_this());
             enumerator_->RegisterEndpointNotificationCallback(notify_client_.Get());
@@ -131,13 +131,13 @@ bool WasapiAudioCapture::InitializeAudioClient() {
     HRESULT hr = S_OK;
 
     if (config.device_id.empty()) {
-        // “系统默认”与 Windows 默认设备一致，不优先选择默认通信设备。
+        // "System default" matches the Windows default device (eConsole) rather than prioritizing the default communications device.
         hr = enumerator_->GetDefaultAudioEndpoint(data_flow, eConsole, &device_);
         if (FAILED(hr) || !device_) {
             hr = enumerator_->GetDefaultAudioEndpoint(data_flow, eMultimedia, &device_);
         }
     } else {
-        // 使用指定设备 ID
+        // Use specified device ID
         int len = MultiByteToWideChar(CP_UTF8, 0, config.device_id.c_str(), -1, nullptr, 0);
         if (len <= 0) return false;
         std::wstring w_id(len, L'\0');
@@ -167,7 +167,7 @@ bool WasapiAudioCapture::InitializeAudioClient() {
         stream_flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
     }
 
-    // 默认请求 200ms 的环形缓冲区大小
+    // Request a 200ms ring buffer duration by default
     REFERENCE_TIME requested_duration = static_cast<REFERENCE_TIME>(config.buffer_duration_ms) * 10000;
     if (requested_duration < 200000) requested_duration = 200000;
 
@@ -381,7 +381,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
         return;
     }
 
-    // MMCSS 注册高优先级专业音频捕获调度
+    // Register thread with MMCSS for high-priority Pro Audio capture scheduling
     DWORD task_index = 0;
     mmcss_handle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
     if (!mmcss_handle) {
@@ -440,7 +440,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
         return started;
     };
 
-    // 尝试初次初始化 (若当前未插麦克风也不会退出线程，而是保持后台监听等待插入)
+    // Attempt initial setup (if no microphone is plugged in yet, keep the watcher thread alive waiting for insertion)
     if (!restart_audio_client()) {
         spdlog::info("[WasapiAudioCapture] No audio device on startup. Background watcher is listening for hotplug...");
     }
@@ -478,7 +478,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
 
         if (FAILED(hr)) {
             SetCaptureRunning(false);
-            // 设备可能断开或需要重置
+            // Device may have been disconnected or require re-initialization
             if (config.auto_reconnect && (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING)) {
                 spdlog::warn("[WasapiAudioCapture] Audio device invalidated (hr=0x{:08x}). Attempting to re-initialize...", static_cast<uint32_t>(hr));
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -516,7 +516,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
                         pcm_out
                     );
 
-                    // 应用软件音量调节
+                    // Apply software volume scaling
                     if (std::abs(current_vol - 1.0f) > 0.01f) {
                         for (auto& sample : pcm_out) {
                             float scaled = sample * current_vol;
@@ -526,15 +526,15 @@ void WasapiAudioCapture::CaptureThreadLoop() {
                         }
                     }
                 } else {
-                    // 静音模式下填充 0
+                    // Fill with zeros while muted
                     uint32_t target_frames = static_cast<uint32_t>(
                         static_cast<uint64_t>(numFramesAvailable) * config.target_sample_rate / mix_format_->nSamplesPerSec);
                     if (target_frames == 0) target_frames = 1;
                     pcm_out.assign(target_frames * config.target_channels, 0);
                 }
 
-                // 按实际音频帧计时，而不是按 WASAPI 包数计时。静音包同样推进
-                // 设备预热窗口，避免用户晚些开口时被错误地再次渐入。
+                // Track elapsed duration by actual audio frames rather than WASAPI packet count. Silent packets
+                // also advance the device warmup window so late speech is not erroneously faded in again.
                 if (!pcm_out.empty() && warmup_frames_processed < warmup_total_frames) {
                     const size_t channels = std::max(1, config.target_channels);
                     const size_t frames = pcm_out.size() / channels;
@@ -573,7 +573,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
             continue;
         }
 
-        // 统一按 10ms 切片投递给 APM 及 WebRTC AudioSource (WebRTC/APM 严格要求 10ms 帧长)
+        // Slice uniformly into 10ms chunks for APM and WebRTC AudioSource (WebRTC/APM strictly requires 10ms frames)
         while (fifo_buffer.size() >= samples_per_10ms && audio_source_) {
             std::vector<int16_t> chunk(fifo_buffer.begin(), fifo_buffer.begin() + samples_per_10ms);
             fifo_buffer.erase(fifo_buffer.begin(), fifo_buffer.begin() + samples_per_10ms);
@@ -586,7 +586,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
             NotifyFirstDeviceFrame();
         }
 
-        // 麦克风捕获守卫：若超过 1 秒完全未收到任何音频包（常见于插拔耳机导致驱动静默断流），自动热重连
+        // Microphone capture watchdog: if no audio packet arrives for over 1s (common when headset hotplug silently stalls the driver), hot-reconnect automatically
         if (!captured_any && config.type == WasapiCaptureType::Microphone && config.auto_reconnect) {
             auto now = std::chrono::steady_clock::now();
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_packet_time).count();
@@ -601,8 +601,8 @@ void WasapiAudioCapture::CaptureThreadLoop() {
             }
         }
 
-        // Loopback 模式下，当系统无任何应用播放声音时，WASAPI 不会产生音频包。
-        // 参照 OBS 行为：若超过 40ms 无数据，自动注入 20ms 的静音帧以维持 WebRTC 时钟同步。
+        // In Loopback mode, WASAPI emits no audio packets when no application is playing sound.
+        // Following OBS behavior: if >40ms elapses with no data, inject 20ms of silence to keep the WebRTC clock synchronized.
         if (!captured_any && config.type == WasapiCaptureType::DesktopLoopback) {
             auto now = std::chrono::steady_clock::now();
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_packet_time).count();

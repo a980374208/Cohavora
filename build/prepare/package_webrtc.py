@@ -391,19 +391,42 @@ def build_prepared_package(args):
     for value in (args.package_id, args.release_tag, args.source_branch):
         if not re.fullmatch(r"[A-Za-z0-9_.\-/]+", value) or ".." in value:
             raise ValueError("Invalid package, release or branch identifier")
-    source_url = urlsplit(args.source_url)
-    if (source_url.scheme != "https" or source_url.hostname != "github.com"
-            or source_url.username or source_url.password or source_url.query
-            or source_url.fragment):
-        raise ValueError("Source URL must be a public GitHub HTTPS repository URL")
+    for url_name, url_value in (("Source URL", args.source_url), ("Release repository URL", args.release_repo)):
+        parsed = urlsplit(url_value)
+        if (parsed.scheme != "https" or parsed.hostname != "github.com"
+                or parsed.username or parsed.password or parsed.query
+                or parsed.fragment):
+            raise ValueError(f"{url_name} must be a public GitHub HTTPS repository URL")
     profile = json.loads((sdk_root / "metadata/package.json").read_text(encoding="utf-8-sig"))
+    raw_platform = profile.get("platform", "windows-x64")
+    is_android = raw_platform == "android-arm64"
+    expected_defs = [] if is_android else ["RTC_ENABLE_H265"]
     if (profile.get("schema_version") != 1 or profile.get("boringssl_prefix") != PREFIX_NAME
-            or profile.get("compile_definitions") != ["RTC_ENABLE_H265"]
+            or profile.get("compile_definitions") != expected_defs
+            or raw_platform not in ("win-x64", "windows-x64", "android-arm64")
             or set(profile.get("configurations", {})) != {"Debug", "Release"}):
-        raise ValueError("Prepared SDK profile is not a dual-config H265/prefixed SDK")
+        raise ValueError("Prepared SDK profile is not a supported dual-config prefixed SDK")
+    archive_prefix = "cohavora-webrtc-android-arm64" if is_android else ARCHIVE_PREFIX
+    platform_name = "android-arm64" if is_android else "windows-x64"
     if run(["git", "status", "--porcelain", "--untracked-files=no"], source_root).strip():
         raise ValueError("Source checkout has uncommitted tracked changes")
-    revision = git_revision(source_root)
+    head_revision = git_revision(source_root)
+    profile_revision = profile.get("source", {}).get("webrtc")
+    revision = args.source_revision or profile_revision or head_revision
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Invalid source revision")
+    if revision != head_revision:
+        subprocess.check_call(
+            ["git", "merge-base", "--is-ancestor", revision, head_revision],
+            cwd=source_root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        changed_since = [
+            line.strip() for line in run(
+                ["git", "diff", "--name-only", revision, head_revision], source_root
+            ).decode("utf-8").splitlines() if line.strip()
+        ]
+        if any(not item.startswith("tools_webrtc/cohavora_sdk/") for item in changed_since):
+            raise ValueError("Source checkout HEAD differs from SDK revision outside SDK tooling")
+    deps_bytes = run(["git", "show", f"{revision}:DEPS"], source_root)
     source = {
         "url": args.source_url,
         "branch": args.source_branch,
@@ -411,7 +434,7 @@ def build_prepared_package(args):
         "build": git_revision(source_root / "build"),
         "third_party": git_revision(source_root / "third_party"),
         "boringssl": git_revision(source_root / "third_party/boringssl/src"),
-        "deps_sha256": file_hash(source_root / "DEPS"),
+        "deps_sha256": bytes_hash(deps_bytes),
     }
     provenance_path = sdk_root / "metadata/provenance.json"
     provenance = (json.loads(provenance_path.read_text(encoding="utf-8-sig"))
@@ -424,7 +447,8 @@ def build_prepared_package(args):
 
     entries = {}
     seen = set()
-    for directory in ("include", "lib", "licenses"):
+    payload_dirs = ("include", "generated", "prefix", "lib", "licenses") if is_android else ("include", "lib", "licenses")
+    for directory in payload_dirs:
         root = sdk_root / directory
         if not root.is_dir() or root.is_symlink():
             raise ValueError(f"Missing or linked SDK payload directory: {directory}")
@@ -438,6 +462,11 @@ def build_prepared_package(args):
                 raise ValueError(f"Duplicate SDK payload path: {relative}")
             seen.add(relative.casefold())
             add_file(entries, relative, path)
+    if getattr(args, "debug_license", None) and "licenses/Debug/LICENSE.md" not in entries:
+        debug_license = args.debug_license.resolve()
+        if not debug_license.is_file():
+            raise ValueError(f"Missing debug license input: {debug_license}")
+        add_file(entries, "licenses/Debug/LICENSE.md", debug_license)
     file_hashes = {name: source_hash(value) for name, value in sorted(entries.items())}
     frozen_files = provenance.get("files", {})
     for relative, digest in file_hashes.items():
@@ -454,36 +483,58 @@ def build_prepared_package(args):
 
     configuration_data = {}
     required_files = list(COMMON_REQUIRED_FILES)
+    if is_android:
+        required_files.append("licenses/webrtc/LICENSE")
+    android_required_templates = (
+        "lib/{config}/libwebrtc.a",
+        "prefix/{config}/boringssl_prefix_symbols.h",
+        "prefix/{config}/boringssl_prefix_symbols_asm.h",
+        "prefix/{config}/boringssl_prefix_symbols_nasm.inc",
+        "generated/{config}/build/chromeos_buildflags.h",
+        "metadata/build/{config}/args.gn",
+        "metadata/evidence/{config}/verification.json",
+    )
     for name in ("Debug", "Release"):
         cfg = dict(profile["configurations"][name])
-        expected_abi = ("MTd_StaticDebug", 2) if name == "Debug" else ("MT_StaticRelease", 0)
-        if (cfg.get("runtime_library"), cfg.get("iterator_debug_level")) != expected_abi:
-            raise ValueError(f"Incorrect runtime/iterator ABI: {name}")
-        library = f"lib/{name}/webrtc.lib"
-        if file_hashes.get(library) != cfg.get("library_sha256", "").lower():
-            raise ValueError(f"Prepared {name} WebRTC library hash mismatch")
-        external = cfg.get("external_static_libraries", {})
-        if set(external) != {"x265", "vpl"}:
-            raise ValueError(f"Missing {name} x265/oneVPL static libraries")
-        for entry in external.values():
-            relative = entry.get("relative_path", "")
-            if (not relative.startswith(f"lib/{name}/") or ".." in relative.split("/")
-                    or file_hashes.get(relative) != entry.get("sha256", "").lower()):
-                raise ValueError(f"Invalid {name} external static library")
-            required_files.append(relative)
-        # Reconstruct the public configuration, never forward arbitrary metadata.
-        configuration_data[name] = {
-            "library_sha256": file_hashes[library],
-            "library_size": (sdk_root / library).stat().st_size,
-            "runtime_library": expected_abi[0],
-            "iterator_debug_level": expected_abi[1],
-            "is_debug": name == "Debug",
-            "symbol_level": 2 if name == "Debug" else 0,
-            "external_static_libraries": {
-                key: {"relative_path": entry["relative_path"],
-                      "sha256": file_hashes[entry["relative_path"]]}
-                for key, entry in sorted(external.items())},
-        }
+        if is_android:
+            library = f"lib/{name}/libwebrtc.a"
+            if file_hashes.get(library) != cfg.get("library_sha256", "").lower():
+                raise ValueError(f"Prepared {name} Android WebRTC library hash mismatch")
+            configuration_data[name] = {
+                "library_sha256": file_hashes[library],
+                "library_size": (sdk_root / library).stat().st_size,
+                "is_debug": name == "Debug",
+                "symbol_level": 0,
+            }
+        else:
+            expected_abi = ("MTd_StaticDebug", 2) if name == "Debug" else ("MT_StaticRelease", 0)
+            if (cfg.get("runtime_library"), cfg.get("iterator_debug_level")) != expected_abi:
+                raise ValueError(f"Incorrect runtime/iterator ABI: {name}")
+            library = f"lib/{name}/webrtc.lib"
+            if file_hashes.get(library) != cfg.get("library_sha256", "").lower():
+                raise ValueError(f"Prepared {name} WebRTC library hash mismatch")
+            external = cfg.get("external_static_libraries", {})
+            if "vpl" not in external or not set(external).issubset({"x265", "vpl"}):
+                raise ValueError(f"Missing or unsupported {name} external static libraries")
+            for entry in external.values():
+                relative = entry.get("relative_path", "")
+                if (not relative.startswith(f"lib/{name}/") or ".." in relative.split("/")
+                        or file_hashes.get(relative) != entry.get("sha256", "").lower()):
+                    raise ValueError(f"Invalid {name} external static library")
+                required_files.append(relative)
+            # Reconstruct the public configuration, never forward arbitrary metadata.
+            configuration_data[name] = {
+                "library_sha256": file_hashes[library],
+                "library_size": (sdk_root / library).stat().st_size,
+                "runtime_library": expected_abi[0],
+                "iterator_debug_level": expected_abi[1],
+                "is_debug": name == "Debug",
+                "symbol_level": 2 if name == "Debug" else 0,
+                "external_static_libraries": {
+                    key: {"relative_path": entry["relative_path"],
+                          "sha256": file_hashes[entry["relative_path"]]}
+                    for key, entry in sorted(external.items())},
+            }
         args_path = sdk_root / f"metadata/build/{name}/args.gn"
         args_bytes = public_gn_args(args_path.read_text(encoding="utf-8-sig"))
         relative = f"metadata/build/{name}/args.gn"
@@ -503,8 +554,9 @@ def build_prepared_package(args):
         content = json_bytes(verification)
         add_bytes(entries, relative, content)
         file_hashes[relative] = bytes_hash(content)
+        templates = android_required_templates if is_android else CONFIGURATION_REQUIRED_FILES
         required_files.extend(template.format(config=name, config_lower=name.lower())
-                              for template in CONFIGURATION_REQUIRED_FILES)
+                              for template in templates)
     missing = sorted(set(required_files) - set(entries))
     if missing:
         raise ValueError("Prepared SDK is missing required files: " + ", ".join(missing))
@@ -512,10 +564,10 @@ def build_prepared_package(args):
     manifest = {
         "schema_version": 1,
         "package_id": args.package_id,
-        "archive_prefix": ARCHIVE_PREFIX,
-        "platform": "windows-x64",
+        "archive_prefix": archive_prefix,
+        "platform": platform_name,
         "boringssl_prefix": PREFIX_NAME,
-        "compile_definitions": ["RTC_ENABLE_H265"],
+        "compile_definitions": expected_defs,
         "source": source,
         "configurations": configuration_data,
         "required_files": required_files,
@@ -537,19 +589,22 @@ def build_prepared_package(args):
                              compression=zipfile.ZIP_DEFLATED,
                              compresslevel=ZIP_COMPRESSION_LEVEL) as archive:
             for relative, entry in sorted(entries.items()):
-                write_checked_source(archive, f"{ARCHIVE_PREFIX}/{relative}", entry, file_hashes[relative])
-        if (git_revision(source_root) != revision or
+                write_checked_source(archive, f"{archive_prefix}/{relative}", entry, file_hashes[relative])
+        if (git_revision(source_root) != head_revision or
                 run(["git", "status", "--porcelain", "--untracked-files=no"], source_root).strip()):
             raise ValueError("Source checkout changed during packaging")
         os.replace(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
-    metadata = {key: manifest[key] for key in (
+    metadata_keys = [
         "schema_version", "package_id", "archive_prefix", "boringssl_prefix",
-        "compile_definitions", "source", "configurations", "required_files", "required_files_sha256")}
+        "compile_definitions", "source", "configurations", "required_files", "required_files_sha256"]
+    if is_android:
+        metadata_keys.insert(3, "platform")
+    metadata = {key: manifest[key] for key in metadata_keys}
     metadata.update({
         "archive": output.name,
-        "download_url": f"https://github.com/a980374208/Cohavora/releases/download/{args.release_tag}/{output.name}",
+        "download_url": f"{args.release_repo.rstrip('/')}/releases/download/{args.release_tag}/{output.name}",
         "size": output.stat().st_size,
         "sha256": file_hash(output),
         "file_count": len(entries),
@@ -894,8 +949,11 @@ def parse_args():
                         help="package an existing codec SDK as a fork-backed M144 release; no compilation or legacy evidence reuse")
     parser.add_argument("--package-id", default="webrtc-7f7e8b6-cohavora-bssl-dual-v5")
     parser.add_argument("--release-tag", default="webrtc-m144-cohavora-bssl-dual-v5")
+    parser.add_argument("--release-repo", default="https://github.com/a980374208/webrtc_hardEncoder")
     parser.add_argument("--source-url", default="https://github.com/a980374208/webrtc_hardEncoder")
     parser.add_argument("--source-branch", default="m_144_hard_encoder")
+    parser.add_argument("--source-revision", help="explicit source commit when HEAD only adds SDK build tooling")
+    parser.add_argument("--debug-license", type=Path, help="explicit Debug LICENSE.md when omitted from SDK staging")
     parser.add_argument("--source-equivalence", type=Path,
                         help="reviewed public-only source/build equivalence receipt")
     parser.add_argument("--base-archive", type=Path)

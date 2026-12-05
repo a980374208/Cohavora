@@ -68,12 +68,12 @@ void SidebarWidget::updateLayout() {
 	const int w = width();
 	const int h = height();
 
-	// 顶部头像位置
+	// Top avatar position
 	const int avatarSize = 40;
 	_avatarRect = QRect((w - avatarSize) / 2, 24, avatarSize, avatarSize);
 	_accessibleAvatar->setGeometry(_avatarRect);
 
-	// 中间导航项
+	// Middle navigation items
 	_navItems.clear();
 	const int navItemWidth = 56;
 	const int navItemHeight = 56;
@@ -92,7 +92,7 @@ void SidebarWidget::updateLayout() {
 	contactsNav.rect = QRect((w - navItemWidth) / 2, navStartY + (navItemHeight + navSpacing), navItemWidth, navItemHeight);
 	_navItems.push_back(contactsNav);
 
-	// 底部辅助项
+	// Bottom utility items
 	_bottomItems.clear();
 	const int bottomItemSize = 36;
 	const int bottomSpacing = 8;
@@ -125,7 +125,7 @@ QRect SidebarWidget::avatarHitRect() const {
 	if (_avatarRect.isEmpty()) {
 		return {};
 	}
-	// 包含右下角在线状态徽标外圈（中心 avRect.right()-3, bottom()-3，半径 6px）
+	// Include bottom-right online status badge outer ring (center avRect.right()-3, bottom()-3, radius 6px)
 	return _avatarRect.adjusted(0, 0, 3, 3);
 }
 
@@ -145,7 +145,7 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 	const int w = width();
 	const int h = height();
 
-	// 背景色：左上和左下为平滑圆角，右上和右下为直角以贴合右侧主操作区
+	// Background: smooth rounded top-left and bottom-left corners, square top-right and bottom-right corners flush with the right main workspace
 	if (_cornerRadius > 0) {
 		QPainterPath bgPath;
 		bgPath.moveTo(w, 0);
@@ -160,19 +160,19 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 		p.fillRect(rect(), Theme::color(Theme::ColorRole::SurfaceAlt));
 	}
 
-	// 右侧分割线
+	// Right-side divider
 	p.setPen(Theme::color(Theme::ColorRole::Border));
 	p.drawLine(w - 1, 0, w - 1, h);
 
-	// 绘制头像
+	// Draw avatar
 	drawAvatar(p, _avatarRect);
 
-	// 绘制导航项
+	// Draw navigation items
 	for (const auto &item : _navItems) {
 		const bool isActive = (item.type == _activeNav);
 		const bool isHovered = (_hoveredNav && *_hoveredNav == item.type);
 
-		// 如果选中，绘制高亮背景或胶囊
+		// If active, draw highlighted background or pill
 		if (isActive) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(Theme::color(Theme::ColorRole::AccentSoft));
@@ -183,11 +183,11 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 			p.drawRoundedRect(item.rect, 8, 8);
 		}
 
-		// 图标区域
+		// Icon area
 		const QRect iconRect(item.rect.x() + (item.rect.width() - 24) / 2, item.rect.y() + 6, 24, 24);
 		drawNavIcon(p, item.type, iconRect, isActive, isHovered);
 
-		// 文本
+		// Label text
 		QFont font = p.font();
 		font.setFamily("Microsoft YaHei");
 		font.setPixelSize(11);
@@ -198,7 +198,7 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 		p.drawText(QRect(item.rect.x(), item.rect.y() + 32, item.rect.width(), 20), Qt::AlignCenter, item.text);
 	}
 
-	// 绘制底部项
+	// Draw bottom items
 	for (const auto &bItem : _bottomItems) {
 		const bool isHovered = (_hoveredBottom && *_hoveredBottom == bItem.type);
 		const bool isActive = (bItem.type == BottomItemType::Copilot && _copilotActive);
@@ -219,7 +219,7 @@ void SidebarWidget::drawAvatar(QPainter &p, const QRect &r) {
 	p.save();
 	p.setRenderHint(QPainter::Antialiasing);
 
-	// 悬浮放大微光
+	// Hover scale-up glow
 	QRect avRect = r;
 	if (_avatarHovered) {
 		p.setPen(QPen(Theme::color(Theme::ColorRole::AccentSoft), 2));
@@ -227,11 +227,11 @@ void SidebarWidget::drawAvatar(QPainter &p, const QRect &r) {
 		p.setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
 	}
 
-	// 头像外圆
+	// Avatar outer circle
 	p.setBrush(Theme::color(Theme::ColorRole::Surface));
 	p.drawEllipse(avRect);
 
-	// 头像内部渐变圆形
+	// Avatar inner gradient circle
 	QRect innerRect = avRect.adjusted(3, 3, -3, -3);
 	QLinearGradient grad(innerRect.topLeft(), innerRect.bottomRight());
 	grad.setColorAt(0.0, Theme::color(Theme::ColorRole::AccentSoft));
@@ -240,7 +240,7 @@ void SidebarWidget::drawAvatar(QPainter &p, const QRect &r) {
 	p.setBrush(grad);
 	p.drawEllipse(innerRect);
 
-	// 用户头像内容
+	// User avatar content
 	auto &session = OpenMeeting::SessionManager::instance();
 	bool isLogged = session.isLoggedIn();
 	QString name = session.nickname();
@@ -255,12 +255,12 @@ void SidebarWidget::drawAvatar(QPainter &p, const QRect &r) {
 		QString letter = name.left(1).toUpper();
 		p.drawText(innerRect, Qt::AlignCenter, letter);
 	} else {
-		// 未登录：用户轮廓图标
+		// Signed out: user silhouette icon
 		p.setPen(Qt::NoPen);
 		p.setBrush(Theme::color(Theme::ColorRole::Accent));
-		// 头部
+		// Head
 		p.drawEllipse(innerRect.center().x() - 4, innerRect.top() + 7, 8, 8);
-		// 身体
+		// Body
 		QPainterPath bodyPath;
 		bodyPath.moveTo(innerRect.center().x() - 9, innerRect.bottom() - 3);
 		bodyPath.cubicTo(innerRect.center().x() - 8, innerRect.center().y() + 4,
@@ -270,14 +270,14 @@ void SidebarWidget::drawAvatar(QPainter &p, const QRect &r) {
 		p.drawPath(bodyPath);
 	}
 
-	// 在线状态徽标（右下角）
+	// Online status badge (bottom-right)
 	const int badgeRadius = 5;
 	const QPoint badgeCenter(avRect.right() - 3, avRect.bottom() - 3);
-	// 白外圈
+	// White outer ring
 	p.setPen(Qt::NoPen);
 	p.setBrush(Theme::color(Theme::ColorRole::Surface));
 	p.drawEllipse(badgeCenter, badgeRadius + 1, badgeRadius + 1);
-	// 状态点（已登录绿色，未登录灰色）
+	// Status dot (green when signed in, gray when signed out)
 	p.setBrush(Theme::color(isLogged ? Theme::ColorRole::Success : Theme::ColorRole::TextMuted));
 	p.drawEllipse(badgeCenter, badgeRadius, badgeRadius);
 
@@ -296,7 +296,7 @@ void SidebarWidget::drawNavIcon(QPainter &p, NavItemType type, const QRect &r, b
 	const int cy = r.center().y();
 
 	if (type == NavItemType::Meeting) {
-		// 摄像机图标
+		// Camera icon
 		QRect camBody(cx - 9, cy - 6, 12, 12);
 		p.drawRoundedRect(camBody, 2, 2);
 		if (active) {
@@ -316,7 +316,7 @@ void SidebarWidget::drawNavIcon(QPainter &p, NavItemType type, const QRect &r, b
 			p.drawPath(camHead);
 		}
 	} else if (type == NavItemType::Contacts) {
-		// 通讯录书本图标
+		// Contacts book icon
 		QRect bookRect(cx - 7, cy - 8, 14, 16);
 		p.drawRoundedRect(bookRect, 2, 2);
 		p.drawLine(cx - 4, cy - 4, cx + 4, cy - 4);
@@ -341,7 +341,7 @@ void SidebarWidget::drawBottomIcon(QPainter &p, BottomItemType type, const QRect
 	const int cy = r.center().y();
 
 	if (type == BottomItemType::Settings) {
-		// 齿轮设置图标
+		// Settings gear icon
 		p.drawEllipse(QPoint(cx, cy), 4, 4);
 		for (int i = 0; i < 6; ++i) {
 			const double rad = i * 3.14159265 / 3.0;
@@ -352,17 +352,17 @@ void SidebarWidget::drawBottomIcon(QPainter &p, BottomItemType type, const QRect
 			p.drawLine(x1, y1, x2, y2);
 		}
 	} else if (type == BottomItemType::User) {
-		// 个人+图标
+		// User-plus icon
 		p.drawEllipse(cx - 3, cy - 6, 6, 6);
 		QPainterPath bodyPath;
 		bodyPath.moveTo(cx - 7, cy + 6);
 		bodyPath.cubicTo(cx - 6, cy + 1, cx + 1, cy + 1, cx + 2, cy + 6);
 		p.drawPath(bodyPath);
-		// 加号
+		// Plus sign
 		p.drawLine(cx + 4, cy - 1, cx + 8, cy - 1);
 		p.drawLine(cx + 6, cy - 3, cx + 6, cy + 1);
 	} else if (type == BottomItemType::Copilot) {
-		// AI Copilot 四角星辉图标
+		// AI Copilot four-point sparkle icon
 		QPainterPath spark;
 		spark.moveTo(cx - 1, cy - 8);
 		spark.quadTo(cx - 1, cy - 1, cx + 6, cy - 1);

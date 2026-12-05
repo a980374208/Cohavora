@@ -63,7 +63,7 @@ ActionCardWidget::ActionCardWidget(
 	}
 #endif
 
-	// 100% 复用 TDeskTop 内部 Ui::BoxShadow 九宫格高斯模糊烘焙阴影
+	// Reuse TDeskTop's internal Ui::BoxShadow 9-slice Gaussian-blurred baked shadow
 	_normalShadow = std::make_unique<Ui::BoxShadow>(style::BoxShadow{
 		.blurRadius = 12,
 		.offset = QPoint(0, 4),
@@ -113,19 +113,19 @@ void ActionCardWidget::paintEvent(QPaintEvent *e) {
 	const int w = width();
 	const bool enabled = isEnabled();
 
-	// 按钮卡片区域（上部方形卡片）
+	// Button card area (upper square card)
 	const int cardSize = std::min(w, kCardSize);
-	const int cardY = (enabled && _hovered ? 2 : kCardTop); // 悬浮上浮动效
+	const int cardY = (enabled && _hovered ? 2 : kCardTop); // Hover lift animation
 	_cardRect = QRect((w - cardSize) / 2, cardY, cardSize, cardSize);
 
-	// 1. 调用 TDeskTop 原生 Ui::BoxShadow 进行九宫格抗锯齿阴影贴图
+	// 1. Render 9-slice antialiased shadow using TDeskTop native Ui::BoxShadow
 	if (enabled && _hovered && _hoverShadow) {
 		_hoverShadow->paint(p, _cardRect, 20);
 	} else if (enabled && _normalShadow) {
 		_normalShadow->paint(p, _cardRect, 20);
 	}
 
-	// 2. 绘制卡片主体（天蓝色流光渐变 + 20px 圆角）
+	// 2. Draw card body (sky-blue gradient + 20px rounded corners)
 	p.save();
 	QLinearGradient grad(_cardRect.topLeft(), _cardRect.bottomLeft());
 	if (!enabled) {
@@ -148,7 +148,7 @@ void ActionCardWidget::paintEvent(QPaintEvent *e) {
 	p.setBrush(grad);
 	p.drawRoundedRect(_cardRect, 20, 20);
 
-	// 绘制卡片中央大图标
+	// Draw large centered card icon
 	drawCardIcon(p, _cardRect);
 	if (!enabled) {
 		auto font = CardTitleFont();
@@ -160,7 +160,7 @@ void ActionCardWidget::paintEvent(QPaintEvent *e) {
 	}
 	p.restore();
 
-	// 绘制下方标题文本
+	// Draw title text below
 	const QFont font = CardTitleFont();
 	p.setFont(font);
 	p.setPen(Theme::color(enabled ? Theme::ColorRole::Text : Theme::ColorRole::TextMuted));
@@ -170,7 +170,7 @@ void ActionCardWidget::paintEvent(QPaintEvent *e) {
 	QRect textRect(0, textTop, w, titleHeight);
 
 	if (_hasDropdown) {
-		// 计算带下拉小箭头的居中位置
+		// Compute centered layout including the small dropdown arrow
 		QFontMetrics fm(font);
 		const int textW = std::min(fm.horizontalAdvance(_title), std::max(1, w - 18));
 		const int totalW = textW + 14;
@@ -178,7 +178,7 @@ void ActionCardWidget::paintEvent(QPaintEvent *e) {
 
 		p.drawText(QRect(startX, textTop, textW, titleHeight), Qt::AlignCenter | Qt::TextWordWrap, _title);
 
-		// 绘制小下拉箭头 ∨
+		// Draw small dropdown arrow
 		p.save();
 		p.setPen(QPen(Theme::color(Theme::ColorRole::TextSecondary), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 		const int arrowX = startX + textW + 6;
@@ -208,12 +208,12 @@ void ActionCardWidget::drawCardIcon(QPainter &p, const QRect &r) {
 	p.setBrush(Qt::NoBrush);
 
 	if (_type == ActionCardType::JoinMeeting) {
-		// 粗白色大加号 (+)
+		// Bold white plus sign (+)
 		const int len = 16;
 		p.drawLine(cx - len, cy, cx + len, cy);
 		p.drawLine(cx, cy - len, cx, cy + len);
 	} else if (_type == ActionCardType::QuickMeeting) {
-		// 动感白色闪电 (⚡)
+		// Dynamic white lightning bolt
 		p.setPen(Qt::NoPen);
 		p.setBrush(iconColor);
 
@@ -227,7 +227,7 @@ void ActionCardWidget::drawCardIcon(QPainter &p, const QRect &r) {
 		path.closeSubpath();
 		p.drawPath(path);
 	} else if (_type == ActionCardType::ScheduleMeeting) {
-		// 圆角盾牌勾选 / 大对勾 (✔)
+		// Rounded shield checkmark / large check
 		p.setPen(QPen(iconColor, 6.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 		p.setBrush(Qt::NoBrush);
 
@@ -237,20 +237,20 @@ void ActionCardWidget::drawCardIcon(QPainter &p, const QRect &r) {
 		path.lineTo(cx + 14, cy - 10);
 		p.drawPath(path);
 	} else if (_type == ActionCardType::ShareScreen) {
-		// 共享屏幕双视窗 (🗔)
+		// Dual-window screen share icon
 		p.setPen(QPen(iconColor, 4.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 		p.setBrush(Qt::NoBrush);
 
-		// 后层屏幕
+		// Back screen
 		QRect backScreen(cx - 14, cy - 14, 20, 16);
 		p.drawRoundedRect(backScreen, 3, 3);
 
-		// 前层主屏幕（填充加白边）
+		// Front primary screen (filled with white border)
 		p.setBrush(Theme::color(isEnabled() ? Theme::ColorRole::Accent : Theme::ColorRole::SurfaceAlt));
 		QRect frontScreen(cx - 6, cy - 6, 22, 18);
 		p.drawRoundedRect(frontScreen, 3, 3);
 
-		// 底座支架
+		// Stand base
 		p.drawLine(cx + 5, cy + 12, cx + 5, cy + 16);
 		p.drawLine(cx, cy + 16, cx + 10, cy + 16);
 	}
@@ -298,7 +298,7 @@ void ActionCardWidget::leaveEventHook(QEvent *e) {
 }
 
 // ----------------------------------------------------
-// ActionGridContainer 容器
+// ActionGridContainer container
 // ----------------------------------------------------
 
 ActionGridContainer::ActionGridContainer(QWidget *parent)

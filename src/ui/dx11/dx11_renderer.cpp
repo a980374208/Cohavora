@@ -175,7 +175,7 @@ bool Dx11Renderer::CreateDeviceAndSwapChain(HWND hwnd, int width, int height) {
     );
 
     if (FAILED(hr) && (createDeviceFlags & D3D11_CREATE_DEVICE_DEBUG)) {
-        // 重试无 debug 标志 (某些机器可能未装 SDK 调试层)
+        // Retry without debug flag (SDK debug layer may not be installed on some machines)
         hr = D3D11CreateDeviceAndSwapChain(
             nullptr,
             D3D_DRIVER_TYPE_HARDWARE,
@@ -215,7 +215,7 @@ bool Dx11Renderer::CreateRenderTarget() {
 }
 
 bool Dx11Renderer::CreateShadersAndPipeline() {
-    // 1. 使用构建期预编译的 DXBC 创建 Vertex Shader（运行时不加载 D3DCOMPILER_47.dll）
+    // 1. Create Vertex Shader from build-time precompiled DXBC (avoids loading D3DCOMPILER_47.dll at runtime)
     HRESULT hr = device_->CreateVertexShader(
         kVertexShaderBytecode.data(),
         kVertexShaderBytecode.size(),
@@ -223,7 +223,7 @@ bool Dx11Renderer::CreateShadersAndPipeline() {
         vertex_shader_.GetAddressOf());
     if (FAILED(hr)) return false;
 
-    // 2. 创建 Input Layout
+    // 2. Create Input Layout
     D3D11_INPUT_ELEMENT_DESC layoutDesc[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 }
@@ -237,7 +237,7 @@ bool Dx11Renderer::CreateShadersAndPipeline() {
     );
     if (FAILED(hr)) return false;
 
-    // 3. 使用预编译 DXBC 创建各格式 Pixel Shader
+    // 3. Create format-specific Pixel Shaders from precompiled DXBC
     hr = device_->CreatePixelShader(
         kPixelShaderI420Bytecode.data(),
         kPixelShaderI420Bytecode.size(),
@@ -266,12 +266,12 @@ bool Dx11Renderer::CreateShadersAndPipeline() {
         ps_solid_color_.GetAddressOf());
     if (FAILED(hr)) return false;
 
-    // 4. 创建 Quad 顶点缓冲 (Triangle Strip 覆盖 [-1, 1])
+    // 4. Create Quad vertex buffer (Triangle Strip covering [-1, 1])
     Vertex vertices[] = {
-        { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f }, // 左上
-        {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f }, // 右上
-        { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f }, // 左下
-        {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f }  // 右下
+        { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f }, // Top-left
+        {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f }, // Top-right
+        { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f }, // Bottom-left
+        {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f }  // Bottom-right
     };
 
     D3D11_BUFFER_DESC bd = {};
@@ -284,7 +284,7 @@ bool Dx11Renderer::CreateShadersAndPipeline() {
     hr = device_->CreateBuffer(&bd, &initData, vertex_buffer_.GetAddressOf());
     if (FAILED(hr)) return false;
 
-    // 5. 创建线性采样器 (Linear Clamp)
+    // 5. Create linear sampler (Linear Clamp)
     D3D11_SAMPLER_DESC sampDesc = {};
     sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -296,7 +296,7 @@ bool Dx11Renderer::CreateShadersAndPipeline() {
     hr = device_->CreateSamplerState(&sampDesc, sampler_state_.GetAddressOf());
     if (FAILED(hr)) return false;
 
-    // 6. 光栅化状态 (无背面剔除)
+    // 6. Rasterizer state (no backface culling)
     D3D11_RASTERIZER_DESC rastDesc = {};
     rastDesc.FillMode = D3D11_FILL_SOLID;
     rastDesc.CullMode = D3D11_CULL_NONE;
@@ -378,7 +378,7 @@ bool Dx11Renderer::BeginFrame(float r, float g, float b, float a) {
     ID3D11RenderTargetView* rtvs[] = { render_target_view_.Get() };
     context_->OMSetRenderTargets(1, rtvs, nullptr);
 
-    // 绑定基础状态
+    // Bind base pipeline state
     UINT stride = sizeof(Vertex);
     UINT offset = 0;
     context_->IASetVertexBuffers(0, 1, vertex_buffer_.GetAddressOf(), &stride, &offset);
@@ -468,7 +468,7 @@ void Dx11Renderer::DrawQuad(PixelFormatType format, ID3D11ShaderResourceView* co
     context_->Draw(4, 0);
     context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 
-    // 解绑 SRV，防止管线危险状态冲突
+    // Unbind SRVs to avoid pipeline state hazards
     ID3D11ShaderResourceView* nullSrvs[3] = { nullptr, nullptr, nullptr };
     context_->PSSetShaderResources(0, count, nullSrvs);
 }

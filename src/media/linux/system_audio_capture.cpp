@@ -448,6 +448,12 @@ std::vector<SystemAudioOutput> EnumerateSystemAudioOutputs() {
     if (!CompleteQuery(owner, pa_context_get_sink_info_list(owner.context, OutputInfo, &query), query)) return {};
     return query.outputs;
 }
+SystemAudioCapabilities QuerySystemAudioCapabilities() {
+    return SystemAudioCapabilities{
+        SystemAudioSharingAvailable(),
+        true,
+    };
+}
 bool SystemAudioSharingAvailable() {
 #if defined(COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED)
     return true;

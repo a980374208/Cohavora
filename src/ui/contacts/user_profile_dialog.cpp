@@ -1,6 +1,7 @@
 #include "src/ui/contacts/user_profile_dialog.h"
 
 #include "src/core/contact_catalog_controller.h"
+#include "src/net/server_error_messages.h"
 #include "src/net/session_manager.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/org_history_item_delegate.h"
@@ -282,9 +283,8 @@ void UserProfileDialog::handleSave() {
             } else {
                 self->_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
                     .arg(Theme::color(Theme::ColorRole::Danger).name()));
-                self->_statusLabel->setText(err.message.isEmpty()
-                    ? QCoreApplication::translate("MeetingUI", "Failed to save profile.")
-                    : err.message);
+                self->_statusLabel->setText(OpenMeeting::localizedServerErrorMessage(
+                    err, QCoreApplication::translate("MeetingUI", "Failed to save profile.")));
                 self->_statusLabel->show();
             }
         });

@@ -8,7 +8,7 @@
 namespace OpenMeeting {
 
 /**
- * @brief 会议聊天 MVD 行委托：纯绘制 + hit-test，不创建气泡子控件。
+ * @brief Meeting chat MVD item delegate: pure painting + hit-testing without creating bubble child widgets.
  */
 class MeetingChatItemDelegate final : public QStyledItemDelegate {
     Q_OBJECT

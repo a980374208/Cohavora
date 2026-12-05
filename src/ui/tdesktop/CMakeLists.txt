@@ -1,6 +1,11 @@
 # Telegram Desktop UI Core Framework (Native CMake Subproject)
 # Self-contained pure C++ implementation for LiveKit Client UI
 
+if(APPLE)
+    message(FATAL_ERROR
+        "tdesktop Qt UI is not supported on Apple platforms; use COHAVORA_BUILD_KERNEL_ONLY=ON.")
+endif()
+
 cohavora_group_qt_generated_sources()
 
 set(TDESKTOP_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR})

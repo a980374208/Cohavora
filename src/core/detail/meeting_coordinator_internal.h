@@ -16,11 +16,6 @@ namespace OpenMeeting {
 
 namespace mc_detail {
 
-inline QString MediaPresentationId(const InboundTransferKey &key,
-                                   const InboundMediaTransfer &transfer) {
-    return transfer.uiTransferId.isEmpty() ? key.uiTransferId() : transfer.uiTransferId;
-}
-
 inline void EmitTransferTerminal(livekit::diagnostic::Context context,
                                  const QString &mediaType,
                                  livekit::diagnostic::TransferDirection direction,
@@ -41,7 +36,7 @@ inline void EmitTransferTerminal(livekit::diagnostic::Context context,
     livekit::diagnostic::EmitBusinessEvent(event);
 }
 
-// 从 LiveKit Participant 中提取真实用户昵称 (优先解析 OpenMeeting metadata 中的 JSON userInfo.nickname)
+// Extract the real user nickname from the LiveKit Participant (prefer parsing JSON userInfo.nickname in OpenMeeting metadata)
 inline QString ResolveParticipantNickname(const livekit::ParticipantStateSnapshot &state) {
     QString identity = QString::fromStdString(state.identity).trimmed();
     QString metaStr = QString::fromStdString(state.metadata).trimmed();
@@ -50,7 +45,7 @@ inline QString ResolveParticipantNickname(const livekit::ParticipantStateSnapsho
         QJsonDocument doc = QJsonDocument::fromJson(metaStr.toUtf8(), &err);
         if (err.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject obj = doc.object();
-            // 1. userInfo.nickname (OpenMeeting 核心标准)
+            // 1. userInfo.nickname (OpenMeeting core standard)
             if (obj.contains("userInfo") && obj["userInfo"].isObject()) {
                 QJsonObject userObj = obj["userInfo"].toObject();
                 QString nick = userObj["nickname"].toString().trimmed();
@@ -58,20 +53,20 @@ inline QString ResolveParticipantNickname(const livekit::ParticipantStateSnapsho
                 QString uName = userObj["name"].toString().trimmed();
                 if (!uName.isEmpty() && uName != "participant-name") return uName;
             }
-            // 2. 根级 nickname
+            // 2. Root-level nickname
             QString rootNick = obj["nickname"].toString().trimmed();
             if (!rootNick.isEmpty()) return rootNick;
-            // 3. 根级 name (排除 participant-name)
+            // 3. Root-level name (excluding participant-name)
             QString rootName = obj["name"].toString().trimmed();
             if (!rootName.isEmpty() && rootName != "participant-name") return rootName;
         }
     }
-    // 4. Participant 原生 name (排除 participant-name)
+    // 4. Native Participant name (excluding participant-name)
     QString rawName = QString::fromStdString(state.name).trimmed();
     if (!rawName.isEmpty() && rawName != "participant-name") {
         return rawName;
     }
-    // 5. 回退 identity (纯数字 ID)
+    // 5. Fallback to identity (numeric ID)
     return identity;
 }
 

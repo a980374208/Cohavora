@@ -46,13 +46,21 @@ public:
     virtual SystemAudioCaptureStats stats() const = 0;
 };
 
-// PulseAudio sink-input monitors mixed at 48 kHz stereo / 10 ms. Each input
-// MUST have a known process ID different from this process; meeting playback
-// and unattributed inputs are excluded before any record stream is connected.
-// This is output audio, independent of the portal's screen/window selection.
+// Cross-platform system-audio capture contract (48 kHz stereo / 10 ms PCM).
+// - Linux: PulseAudio sink-input monitors mixed for a selected output sink;
+//   each input MUST have a known PID distinct from this process.
+// - Windows: WASAPI Process Loopback (Build 20348+) capturing audio across all
+//   playback devices while excluding this process tree.
+// Always independent of screen/window video selection.
+struct SystemAudioCapabilities {
+    bool available = false;
+    bool supports_output_selection = false;
+};
+
 std::unique_ptr<ISystemAudioCapture> CreateSystemAudioCapture();
 // Bounded blocking discovery; call on a discovery/cleanup worker, never Qt.
 std::vector<SystemAudioOutput> EnumerateSystemAudioOutputs();
+SystemAudioCapabilities QuerySystemAudioCapabilities();
 bool SystemAudioSharingAvailable();
 
 } // namespace livekit

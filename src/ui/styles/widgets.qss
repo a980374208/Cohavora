@@ -2305,20 +2305,20 @@ QPushButton[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiSt
     background: @surface@;
 }
 
-QListWidget[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"],
-[uiStyle="settings-dialog-this"] QListWidget[objectName="settingsNavigation"] {
+QListView[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"],
+[uiStyle="settings-dialog-this"] QListView[objectName="settingsNavigation"] {
     background: transparent;
     border: none;
     outline: none;
     padding: 2px 10px;
 }
 
-QListWidget[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"]::item,
-[uiStyle="settings-dialog-this"] QListWidget[objectName="settingsNavigation"]::item,
-QListWidget[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"]::item:hover,
-[uiStyle="settings-dialog-this"] QListWidget[objectName="settingsNavigation"]::item:hover,
-QListWidget[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"]::item:selected,
-[uiStyle="settings-dialog-this"] QListWidget[objectName="settingsNavigation"]::item:selected {
+QListView[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"]::item,
+[uiStyle="settings-dialog-this"] QListView[objectName="settingsNavigation"]::item,
+QListView[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"]::item:hover,
+[uiStyle="settings-dialog-this"] QListView[objectName="settingsNavigation"]::item:hover,
+QListView[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsNavigation"]::item:selected,
+[uiStyle="settings-dialog-this"] QListView[objectName="settingsNavigation"]::item:selected {
     background: transparent;
     border: none;
     outline: none;

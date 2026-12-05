@@ -3,6 +3,7 @@
 #include "src/ui/meeting_log_console.h"
 #include "src/telemetry/log_redaction.h"
 #include "src/core/whiteboard/whiteboard_protocol.h"
+#include "src/core/remote_control/share_annotation.h"
 #include "src/core/whiteboard/whiteboard_session_controller.h"
 
 #include <QtCore/QDateTime>
@@ -14,6 +15,21 @@
 
 namespace OpenMeeting {
 using namespace mc_detail;
+
+bool MeetingCoordinator::sendShareAnnotation(const livekit::TrackKey &source,
+        const livekit::TrackTicket &ticket, const QByteArray &packet) {
+    if (!_sessionRuntime || !_room || _state != MeetingState::InMeeting ||
+        packet.isEmpty() || packet.size() > cohavora::annotation::MaxPacketBytes ||
+        !livekit::IsTrackTicketActive(ticket, source)) return false;
+    const auto data = std::vector<uint8_t>(packet.begin(), packet.end());
+    return _sessionRuntime->post([session = _sessionRuntime, room = std::weak_ptr<livekit::Room>(_room),
+            source, ticket, data] {
+        const auto current = room.lock();
+        if (!current || !session->acceptsDataOnStrand() ||
+            !livekit::IsTrackTicketActive(ticket, source)) return;
+        current->PublishData(data, true, {}, std::string(cohavora::annotation::Topic));
+    });
+}
 
 namespace {
 MeetingRoomInfo ToMeetingRoomInfo(const livekit::RoomInfo &info) {
@@ -41,7 +57,7 @@ QString ParticipantKeyToken(const livekit::ParticipantKey &key) {
 } // namespace
 
 // ----------------------------------------------------
-// CoordinatorRoomListener: LiveKit 事件监听与桥接
+// CoordinatorRoomListener: LiveKit event listener and bridge
 // ----------------------------------------------------
 MeetingCoordinator::CoordinatorRoomListener::CoordinatorRoomListener(MeetingCoordinator *c,
                         const std::shared_ptr<MeetingSessionRuntime> &session)
@@ -133,8 +149,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnConnected() {
         // ConnectAsync only establishes the Room transport.  The startup
         // transaction publishes required local tracks before it reports a
         // successful meeting join.
-        // 读取 Room 的统一原生快照。JoinResponse 与后续 RoomUpdate
-        // 都已经提交到这里，避免 UI 从过期 protobuf 副本读取状态。
+        // Read the unified native Room snapshot. Both JoinResponse and subsequent RoomUpdate
+        // events are committed here so the UI never reads stale protobuf copies.
         if (owner->_room) {
             const auto native_room_info = owner->_room->room_info();
             const auto info = ToMeetingRoomInfo(native_room_info);
@@ -164,8 +180,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
     const QString qDetail = detail.empty()
         ? QCoreApplication::translate("MeetingUI", "No additional disconnect details")
         : QString::fromStdString(livekit::secure_log::OpaqueSummary("room_disconnect"));
-    // 不捕获 listener 自身：DuplicateIdentity 处理会释放 _roomListener，
-    // 捕获 this 会在回调执行期间留下悬垂指针风险。
+    // Do not capture the listener itself: DuplicateIdentity handling frees _roomListener,
+    // so capturing `this` would risk a dangling pointer while the callback executes.
     _uiGate->Post([generation, reason, qDetail](MeetingCoordinator* coordinator) {
         QPointer<MeetingCoordinator> owner(coordinator);
         if (!owner->isCurrentSessionGenerationOnUiThread(generation)) return;
@@ -185,6 +201,9 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
             return;
         }
         if (owner->_state != MeetingState::Leaving) {
+            owner->ensureLifecycleInitializedForCurrentSessionOnUiThread();
+            owner->_sessionLifecycle.OnDisconnected(generation);
+            owner->syncLifecycleFlagsOnUiThread();
             owner->_screenShareSnapshot = {};
             emit owner->screenShareChanged({});
             if (!current()) return;
@@ -243,13 +262,26 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnecting() {
             owner->_state == MeetingState::Idle) {
             return;
         }
+        {
+            const auto snap = owner->_sessionLifecycle.snapshot();
+            if (snap.session_generation == generation &&
+                snap.phase == cohavora::session::SessionPhase::Reconnecting &&
+                snap.reconnect_pending) {
+                return;
+            }
+        }
         const auto nativeGeneration = owner->_nativeRoomGeneration;
         MeetingUI::LogToConsole(MeetingUI::LogCategory::Connection, "RECONNECTING",
                                 QCoreApplication::translate("MeetingUI", "Network interrupted. Restoring the audio/video connection."));
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
             owner->_nativeRoomGeneration != nativeGeneration ||
             owner->_state == MeetingState::Leaving || owner->_state == MeetingState::Idle) return;
-        owner->_startupReconnectPending = true;
+        owner->ensureLifecycleInitializedForCurrentSessionOnUiThread();
+        const auto tr = owner->_sessionLifecycle.OnReconnecting(generation);
+        if (!tr.accepted) {
+            return;
+        }
+        owner->syncLifecycleFlagsOnUiThread();
         owner->_mediaReconnectGeneration = owner->_nativeRoomGeneration;
         owner->_mediaReconnectPeers.clear();
         for (const auto &[identity, participant] : owner->_participants)
@@ -295,7 +327,12 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
                 return;
             }
         }
-        owner->_startupReconnectPending = false;
+        owner->ensureLifecycleInitializedForCurrentSessionOnUiThread();
+        const auto tr = owner->_sessionLifecycle.OnReconnected(generation, nativeGeneration);
+        if (!tr.accepted) {
+            return;
+        }
+        owner->syncLifecycleFlagsOnUiThread();
         owner->processMediaRecovery(true);
         if (!owner->tryCommitOperationalStateOnUiThread(
                 generation, QCoreApplication::translate("MeetingUI", "Audio/video connection restored"))) {
@@ -977,6 +1014,17 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
 
     if (event.kind == livekit::ParticipantEventKind::DataReceived) {
         const bool serverOrigin = event.sender.origin == livekit::SenderOrigin::Server;
+        if (event.topic == cohavora::annotation::Topic) {
+            if (event.sender.origin == livekit::SenderOrigin::Remote &&
+                event.data.size() <= cohavora::annotation::MaxPacketBytes &&
+                event.sender.encryptionCurrent() &&
+                event.sender.key.native_room_generation == _nativeRoomGeneration &&
+                livekit::IsParticipantTicketActive(event.sender.ticket, event.sender.key)) {
+                emit shareAnnotationReceived(QString::fromStdString(event.sender.key.identity),
+                    QByteArray(reinterpret_cast<const char *>(event.data.data()), qsizetype(event.data.size())));
+            }
+            return;
+        }
         // Named application/stream channels must not fall through to the
         // legacy text-chat parser. Empty topic retains the existing protocol;
         // server-origin control notifications keep their separate trust path.
@@ -1296,8 +1344,9 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
         const QString trackSid = QString::fromStdString(
             event.track_key.publication_sid);
         if (event.publication.kind == livekit::TrackKind::Audio) {
-            if (!event.participant.is_local &&
-                IsMicrophoneSource(event.publication.source)) {
+            const bool isMic = IsMicrophoneSource(event.publication.source);
+            const bool isShareAudio = (event.publication.source == livekit::TrackSource::ScreenShareAudio);
+            if (!event.participant.is_local && (isMic || isShareAudio)) {
                 const auto pit = _participants.find(identity);
                 const bool isAgent = (pit != _participants.end() && pit->second.isAgent);
                 if (!isAgent) {
@@ -1310,6 +1359,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                     entry.speakerIdentity = identity;
                     entry.speakerName = speakerName;
                     entry.trackSid = trackSid;
+                    entry.isScreenShareAudio = isShareAudio;
                     entry.track = event.publication.track;
                     bindRemoteAudioTrackSubscription(entry);
                 }

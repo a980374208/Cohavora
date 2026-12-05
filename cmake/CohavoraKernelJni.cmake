@@ -15,13 +15,31 @@ if(NOT COHAVORA_BUILD_JNI)
 endif()
 
 add_library(cohavora_kernel_jni SHARED
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/account_scope_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/auth_request_policy_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/automation_ws_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/chat_attachment_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/cohavora_kernel_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/kernel_v1_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/local_meeting_recorder_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_intent_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/orchestration_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/remote_control_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/session_lifecycle_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/update_manifest_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/user_event_retry_jni.cpp
 )
 
 target_link_libraries(cohavora_kernel_jni PRIVATE
     cohavora_kernel_c
+    cohavora_business_core
+    nlohmann_json::nlohmann_json
+    OpenSSL::Crypto
 )
+
+if(COHAVORA_ENABLE_AUTOMATION_WS)
+    target_compile_definitions(cohavora_kernel_jni PRIVATE COHAVORA_ENABLE_AUTOMATION_WS=1)
+endif()
 
 set_target_properties(cohavora_kernel_jni PROPERTIES
     AUTOMOC OFF
@@ -36,9 +54,10 @@ if(ANDROID)
     target_link_options(cohavora_kernel_jni PRIVATE "-Wl,-z,max-page-size=16384")
 elseif(WIN32)
     target_compile_options(cohavora_kernel_jni PRIVATE /utf-8)
+    target_compile_definitions(cohavora_kernel_jni PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
 if(NOT ANDROID)
     find_package(JNI REQUIRED)
-    target_link_libraries(cohavora_kernel_jni PRIVATE JNI::JNI)
+    target_include_directories(cohavora_kernel_jni PRIVATE ${JNI_INCLUDE_DIRS})
 endif()

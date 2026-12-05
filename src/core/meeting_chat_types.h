@@ -17,33 +17,33 @@ enum class ChatMessageType {
 };
 
 enum class MessageSendStatus {
-    Sending,   // 发送中 / 上传中
-    Sent,      // 发送成功 / 已送达 / 接收完成
-    Failed,    // 失败
-    Receiving  // 接收中 / 下载中
+    Sending,   // Sending / uploading
+    Sent,      // Sent successfully / delivered / received
+    Failed,    // Failed
+    Receiving  // Receiving / downloading
 };
 
 /**
- * @brief 会议聊天消息值对象（供持久化、MVD 模型、委托绘制与详情回顾共用）。
+ * @brief Meeting chat message value object (shared across persistence, MVD model, delegate painting, and detail review).
  */
 struct ChatMessageItem {
     QString id;
     QString senderIdentity;
     QString senderName;
     ChatMessageType type = ChatMessageType::Text;
-    QString text;           // 文本内容或图片/文件的附带描述
-    QString fileName;       // 文件名 (例如 screenshot.png, report.pdf)
-    qint64 fileSize = 0;    // 文件大小 (字节)
-    QByteArray fileData;    // 图片或文件的二进制数据（不持久化到 JSON 历史）
-    QString localFilePath;  // 若为本地发出的文件，保留本地路径以便直接打开
-    qint64 timestamp = 0;   // 毫秒时间戳
-    qint64 seq = 0;         // 全局单调递增时序序号
+    QString text;           // Text content or caption accompanying an image/file
+    QString fileName;       // File name (e.g., screenshot.png, report.pdf)
+    qint64 fileSize = 0;    // File size (bytes)
+    QByteArray fileData;    // Binary payload for image or file (not persisted to JSON history)
+    QString localFilePath;  // Local path retained for locally sent files to open directly
+    qint64 timestamp = 0;   // Timestamp in milliseconds
+    qint64 seq = 0;         // Globally monotonically increasing sequence number
     bool isMine = false;
     MessageSendStatus status = MessageSendStatus::Sent;
-    int progress = 100;     // 传输进度 0~100
-    QString errorMessage;   // 失败错误信息
+    int progress = 100;     // Transfer progress 0-100
+    QString errorMessage;   // Failure error message
 
-    // 阶段 2A：私聊与撤回元数据
+    // Phase 2A: private chat and recall metadata
     bool isPrivate = false;
     QString recipientIdentity;
     QString recipientName;

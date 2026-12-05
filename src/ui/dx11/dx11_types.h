@@ -13,7 +13,7 @@ namespace dx11 {
 
 using Microsoft::WRL::ComPtr;
 
-// 顶点结构 (归一化 Quad)
+// Vertex structure (normalized Quad)
 struct Vertex {
     float x, y, z;
     float u, v;

@@ -18,6 +18,7 @@
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <set>
 
 #include <asio.hpp>
@@ -31,6 +32,7 @@
 #include "src/core/meeting_session_owner.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/core/meeting_startup_transaction.h"
+#include "src/core/meeting_session_lifecycle.h"
 #include "src/core/meeting_transcript_types.h"
 #include "src/core/screen_share_session.h"
 #include "src/core/whiteboard/whiteboard_document.h"
@@ -50,18 +52,18 @@ livekit::SignalOptions ProductionMeetingSignalOptions(
     bool allowInsecureTransport);
 
 enum class MeetingState {
-    Idle,               // 闲置/已就绪
-    Validating,         // 第一阶段：向业务后端鉴权（校验会议号、密码、准入状态）
-    FetchingCredentials,// 第二阶段：换取 LiveKit 凭据 (URL 与 Token)
-    ConnectingRoom,     // 第三阶段：异步连接 LiveKit 房间与 WebRTC 协商
-    StartingLocalMedia, // LiveKit 房间已连接，正在原子发布本地音频和视频
-    InMeeting,          // 成功入会，信令通道与音视频就绪
-    Reconnecting,       // 网络波动重连中
-    Leaving,            // 正在退出或结束会议
-    Failed              // 流程异常或入会失败
+    Idle,               // Idle / ready
+    Validating,         // Phase 1: Authenticate with business backend (meeting ID, password, admission status)
+    FetchingCredentials,// Phase 2: Exchange for LiveKit credentials (URL and Token)
+    ConnectingRoom,     // Phase 3: Asynchronously connect to LiveKit room and perform WebRTC negotiation
+    StartingLocalMedia, // LiveKit room connected; atomically publishing local audio and video
+    InMeeting,          // Joined meeting; signaling channel and A/V ready
+    Reconnecting,       // Reconnecting due to network fluctuations
+    Leaving,            // Leaving or ending the meeting
+    Failed              // Workflow error or join failure
 };
 
-// 会议详情数据包（从 Room Metadata 反序列化）
+// Meeting detail payload (deserialized from Room Metadata)
 struct MeetingDetail {
     QString meetingId;
     QString meetingName;
@@ -101,7 +103,7 @@ struct MeetingRoomInfo {
     bool activeRecording = false;
 };
 
-// 参会人实时属性实体
+// Real-time participant attribute entity
 struct ParticipantInfo {
     QString identity;
     QString name;
@@ -160,7 +162,7 @@ public:
     explicit MeetingCoordinator(QObject *parent = nullptr);
     ~MeetingCoordinator() override;
 
-    // 当前状态查询
+    // Current state queries
     MeetingState state() const { return _state; }
     QString stateString() const;
     QString currentMeetingId() const { return _currentMeetingId; }
@@ -172,7 +174,7 @@ public:
         const std::string &metadata,
         const MediaPreferences &preferences);
 
-    // 核心入会流程
+    // Core meeting join workflow
     void joinMeetingAsync(const QString &meetingId,
                           const QString &password,
                           const QString &displayName,
@@ -184,7 +186,7 @@ public:
                                        const MediaPreferences &prefs,
                           livekit::MeetingEncryptionRequest encryption = {});
 
-    // 直连/离线入会模式（用于测试或指定 LiveKit 网关凭证）
+    // Direct/offline join mode (for testing or explicit LiveKit gateway credentials)
     void connectDirectlyAsync(const QString &url,
                              const QString &token,
                              const QString &meetingId,
@@ -208,7 +210,7 @@ public:
     std::shared_ptr<livekit::diagnostic::UiTimingMeasurement> beginLeaveTiming();
 
 
-    // 本地媒体控制
+    // Local media control
     void setLocalAudioMuted(bool muted);
     void setLocalVideoEnabled(bool enabled);
     void setLocalAudioAvailable(bool available);
@@ -229,10 +231,18 @@ public:
         const QString &speakerName,
         const QString &trackSid,
         const livekit::AudioFrame &frame)>;
+    using RemoteAudioObserverId = uint64_t;
+    RemoteAudioObserverId addRemoteAudioFrameObserver(
+        RemoteAudioFrameCallback callback,
+        bool includeScreenShareAudio = false);
+    void removeRemoteAudioFrameObserver(RemoteAudioObserverId observerId);
     void setRemoteAudioFrameCallback(RemoteAudioFrameCallback callback);
     bool isMeetingReady() const {
         return _sessionRuntime && _sessionRunning && _startupCommitted &&
             !_startupReconnectPending && _state == MeetingState::InMeeting;
+    }
+    cohavora::session::SessionLifecycleSnapshot sessionLifecycleSnapshot() const {
+        return _sessionLifecycle.snapshot();
     }
     static livekit::remote_control::Capabilities remoteControlCapabilities();
     static bool remoteControlAvailable() { return remoteControlCapabilities().canControl(); }
@@ -256,17 +266,25 @@ public:
                              std::optional<uint64_t> expectedAudioEpoch = std::nullopt);
     uint64_t requestScreenShareAudioOutputs(uint64_t expectedRun, uint64_t expectedAudioEpoch);
     void stopScreenShare();
-    static bool systemAudioSharingAvailable() {
-#if defined(WEBRTC_LINUX)
-        return livekit::SystemAudioSharingAvailable();
+    static livekit::SystemAudioCapabilities systemAudioCapabilities() {
+#if defined(WEBRTC_LINUX) || defined(WEBRTC_WIN)
+        return livekit::QuerySystemAudioCapabilities();
 #else
-        return false;
+        return {};
 #endif
+    }
+    static bool systemAudioSharingAvailable() {
+        return systemAudioCapabilities().available;
+    }
+    static bool systemAudioSupportsOutputSelection() {
+        return systemAudioCapabilities().supports_output_selection;
     }
     const std::vector<livekit::SystemAudioOutput>& screenShareAudioOutputs() const {
         return _screenShareAudioOutputs;
     }
     livekit::ScreenShareSnapshot screenShareSnapshot() const { return _screenShareSnapshot; }
+    bool sendShareAnnotation(const livekit::TrackKey &source, const livekit::TrackTicket &ticket,
+                             const QByteArray &packet);
     livekit::ScreenShareQualityConstraint evaluateScreenShareCodecCeiling(int fps) const;
     livekit::ScreenShareQualityConstraint evaluateActiveScreenShareCodecCeiling(int fps) const;
     void requestRemoteControl(const QString& identity, const QString& trackSid,
@@ -277,11 +295,11 @@ public:
     void pauseRemoteControl(bool paused, std::string grant);
     void stopRemoteControl();
 
-    // 消息时序单调序列发生器
+    // Monotonic message sequence number generator
     int64_t nextSequenceNumber();
     QString chatAccountScopeKey() const;
 
-    // 房间内信令通道发送 (DataChannel)
+    // In-room signaling channel transmission (DataChannel)
     void sendNotifyData(const openmeeting::meeting::NotifyMeetingData &data, bool reliable = true);
     void sendChatMessage(
         const QString &content,
@@ -298,6 +316,8 @@ public:
     void sendChatMediaMessage(const QString &mediaType, const QString &fileName, const QByteArray &data) {
         sendChatMediaMessage(QString(), mediaType, fileName, data, 0, QString());
     }
+    bool cancelChatMediaMessage(const QString &messageId);
+    void cancelChatMediaReceiving(const QString &uiTransferId);
     void recallChatMessage(const QString &messageId, const QString &recipientIdentity = QString());
     void requestParticipantMute(const QString &targetUserId, bool isVideo, bool mute);
     void requestParticipantCamera(const QString &targetUserId, bool enable);
@@ -306,7 +326,7 @@ public:
     void transferHost(const QString &newHostUserId);
     void kickParticipant(const QString &targetUserId, const QString &reason);
 
-    // 参会人列表读取
+    // Participant list accessors
     std::vector<ParticipantInfo> participants() const;
     std::optional<ParticipantInfo> participantInfo(const QString &identity) const;
     std::vector<ParticipantPresentation> participantPresentations() const;
@@ -318,7 +338,7 @@ public:
     void reportVideoRenderSelection(
         livekit::VideoRenderSelectionObservation observation);
 
-    // 底层 LiveKit 房间与媒体源访问
+    // Underlying LiveKit room and media source accessors
     std::shared_ptr<livekit::Room> room() const { return _room; }
     std::shared_ptr<livekit::AudioSource> localAudioSource() const { return _localAudioSource; }
     std::shared_ptr<livekit::VideoSource> localVideoSource() const { return _localVideoSource; }
@@ -344,7 +364,7 @@ public:
     void setWhiteboardLocked(bool locked);
     void setWhiteboardWritersOpen(bool open);
 
-    // 现代数据流发送工厂方法 (DataStream Writers)
+    // Modern DataStream writer factory methods
     std::shared_ptr<livekit::TextStreamWriter> createTextStreamWriter(
         const QString &topic = QString(),
         const std::map<std::string, std::string> &attributes = {},
@@ -367,7 +387,7 @@ signals:
     void sessionStopping();
     void sessionShutdownFinished();
     void sessionShutdownSlow();
-    // 状态流转与全局通知
+    // State transitions and global notifications
     void stateChanged(MeetingState newState, const QString &detail);
     void encryptionKeyRecoveryFinished(bool installed);
     void encryptionMediaStatusChanged(const livekit::MediaEncryptionStatus& status);
@@ -379,24 +399,24 @@ signals:
     // while the shutdown service retains and drains the native owners.
     void meetingDisconnected(livekit::RoomDisconnectReason reason);
     void meetingLeft();
-    // LiveKit 服务端主动断开（例如同一 identity 重复进入同一房间）。
-    // UI 仅消费客户端枚举，不依赖 protobuf 协议细节。
+    // Disconnected proactively by the LiveKit server (e.g., duplicate entry with the same identity into the same room).
+    // The UI consumes only client enums without depending on protobuf protocol details.
     void meetingKickOff(livekit::RoomDisconnectReason reason);
 
-    // 房间元数据与设置
+    // Room metadata and settings
     void meetingDetailUpdated(const MeetingDetail &detail);
     void roomInfoUpdated(const MeetingRoomInfo &info);
     void roomMoved(const MeetingRoomInfo &info);
     void roomSidChanged(const QString &roomSid);
     void roomTokenRefreshed();
 
-    // 参会人与媒体轨道事件
+    // Participant and media track events
     void participantJoined(const QString &identity, const QString &name);
     void participantLeft(const QString &identity);
     void participantDisconnected(const QString &identity, livekit::RoomDisconnectReason reason);
     void participantsUpdated(const std::vector<ParticipantInfo> &participants);
-    // 控制面事件：渲染 Session 自行持有 Track subscription，Coordinator
-    // 不保存或转换逐帧视频数据。
+    // Control-plane events: the render session holds the Track subscription itself; the Coordinator
+    // neither stores nor converts per-frame video data.
     void remoteVideoTrackAvailable(const QString &identity, std::shared_ptr<livekit::Track> track);
     void remoteVideoTrackUnavailable(const QString &identity, const QString &trackSid);
     void remoteTrackMuted(const QString &identity, bool isVideo, bool muted);
@@ -416,18 +436,19 @@ signals:
     void activeSpeakersChanged(const std::vector<livekit::ActiveSpeakerInfo> &speakers);
     void videoDemandPlanAccepted(livekit::VideoDemandPlan plan);
 
-    // 本地媒体状态变动（供 UI 底栏与视频画框联动）
+    // Local media state changes (synchronized with UI bottom bar and video tile)
     void localTrackPublished(const QString &trackSid, const QString &trackName, bool isVideo);
     void localAudioMuteChanged(bool muted);
     void localVideoEnableChanged(bool enabled);
     void screenShareSourcesReady(const std::vector<livekit::DesktopSource> &sources);
     void screenShareAudioOutputsReady(OpenMeeting::ScreenShareAudioOutputsSnapshot snapshot);
     void screenShareChanged(livekit::ScreenShareSnapshot snapshot);
+    void shareAnnotationReceived(const QString &sender, const QByteArray &packet);
     void screenShareAvailabilityChanged(bool available);
     void remoteControlChanged(livekit::remote_control::Projection projection);
     void telemetrySnapshotChanged(const QVariantMap &snapshot);
 
-    // 业务信令事件 (从 DataChannel NotifyMeetingData 解包)
+    // Business signaling events (unpacked from DataChannel NotifyMeetingData)
     void kickedOff(const QString &reason, int reasonCode);
     void remoteMuteRequested(bool isVideo, bool mute, const QString &operatorId);
     void hostRoleChanged(const QString &newHostUserId, const QString &operatorName);
@@ -442,7 +463,7 @@ signals:
     void chatMessageSendSuccess(const QString &messageId);
     void chatMessageSendFailed(const QString &messageId, const QString &error);
 
-    // 接收端多媒体实时分片传输事件
+    // Receiver-side real-time chunked multimedia transfer events
     void chatMediaReceivingStarted(const QString &transferId, const QString &senderIdentity, const QString &senderName,
                                    const QString &mediaType, const QString &fileName, qint64 totalSize, int64_t seq = 0,
                                    bool isPrivate = false, const QString &recipientIdentity = QString());
@@ -451,7 +472,7 @@ signals:
                                      const QString &mediaType, const QString &fileName, const QByteArray &data);
     void chatMediaReceivingFailed(const QString &transferId, const QString &reason);
 
-    // 现代数据流 (DataStream) 接收信号
+    // Modern DataStream receive signals
     void textStreamReceived(std::shared_ptr<livekit::TextStreamReader> reader, const QString &senderIdentity);
     void byteStreamReceived(std::shared_ptr<livekit::ByteStreamReader> reader, const QString &senderIdentity);
     void dataTrackPublished(const QString &participantIdentity, std::shared_ptr<livekit::RemoteDataTrack> track);
@@ -545,6 +566,10 @@ private:
     void failRoomStartupOnUiThread(uint64_t sessionGeneration,
                                    const QString &title,
                                    const QString &detail);
+    void syncLifecycleFlagsOnUiThread();
+    void ensureLifecycleInitializedForCurrentSessionOnUiThread();
+    void syncSessionLifecycleForInspection(
+        bool connected, bool committed, bool reconnecting, bool listenOnly = false);
     void parseRoomMetadata(const std::string &metadata);
     void handleDuplicateIdentityKickOff(const QString &detail);
     void handleSessionInvalidated(SessionInvalidationReason reason);
@@ -583,12 +608,17 @@ private:
     void restoreInboundTransfersForParticipant(const livekit::ParticipantKey &participantKey,
                                                const livekit::ParticipantTicket &ticket);
     void processMediaRecovery(bool force = false);
-    void handleMediaResumeRequest(const QJsonObject &request, const livekit::SenderContext &sender);
+    void handleMediaResumeRequest(const cohavora::chat::ParsedChatPacket &packet,
+                                  const livekit::SenderContext &sender);
     void pruneMediaSendCache(qint64 now);
-    static void failInboundMediaTransferOnStrand(
+    static void postInboundFailureToUi(
         const std::shared_ptr<QtCallbackGate<MeetingCoordinator>> &gate,
-        const std::shared_ptr<MeetingSessionRuntime> &session,
-        const InboundTransferKey &key, const QString &reason);
+        uint64_t generation,
+        const InboundTransferKey &key,
+        const QString &uiId,
+        const QString &mediaType,
+        qint64 size,
+        const QString &reason);
     void applyParticipantEventOnUiThread(uint64_t coordinatorGeneration,
                                          const livekit::ParticipantEvent &event);
     // Queued Qt callbacks use this immutable token instead of retaining a
@@ -667,8 +697,8 @@ private:
     std::vector<livekit::SystemAudioOutput> _screenShareAudioOutputs;
     uint64_t _screenSourceRequest = 0;
     uint64_t _screenAudioOutputRequest = 0;
-    // 全局账号会话被撤销后，忽略仍在途的 HTTP 入会回调，防止已经关闭的
-    // 会议窗口重新创建 Room 或重新发布媒体。
+    // After the global account session is invalidated, ignore in-flight HTTP join callbacks to prevent
+    // an already closed meeting window from recreating the Room or republishing media.
     bool _sessionInvalidated = false;
     bool _hostTransferPending = false;
     bool _endMeetingPending = false;
@@ -685,39 +715,20 @@ private:
     void ensureLocalParticipant();
     void updateParticipantListAndNotify();
 
-    // 出站大文件/多媒体平滑分片调度队列
-    struct MediaSendChunkTask {
-        QString messageId;
-        QString mediaType;
-        QString fileName;
-        QString transferId;
-        qint64 totalSize = 0;
-        int64_t seq = 0;
-        int currentChunk = 0;
-        int totalChunks = 0;
-        QString base64Payload;
-        int chunkSize = 24 * 1024;
-        std::string recipientIdentity;
-        std::set<QString> recipients;
-        qint64 expiresAt = 0;
-    };
-    struct MediaReplayTask {
-        QString transferId;
-        livekit::SenderContext recipient;
-        std::set<int> chunks;
-    };
-    std::deque<MediaSendChunkTask> _mediaSendQueue;
-    std::map<QString, MediaSendChunkTask> _mediaSendCache;
-    std::deque<MediaReplayTask> _mediaReplayQueue;
+    // Outbound large file/multimedia paced chunk scheduling (delegated to shared C++ ChatAttachmentCore)
+    cohavora::chat::OutboundAttachmentQueue _outboundAttachmentQueue;
+    std::map<std::string, livekit::SenderContext> _outboundReplaySenders;
+    bool _mediaSendDispatchInProgress = false;
     QTimer *_mediaSendTimer = nullptr;
     QTimer *_mediaRecoveryTimer = nullptr;
+    QTimer *_postShareHeapTimer = nullptr;
     uint64_t _mediaReconnectGeneration = 0;
     std::map<QString, livekit::ParticipantKey> _mediaReconnectPeers;
     void processNextMediaSendChunk();
 
     std::atomic<int64_t> _msgSequenceCounter{0};
 
-    // LiveKit 异步通信与媒体资源
+    // LiveKit asynchronous communication and media resources
     std::shared_ptr<MeetingSessionOwner> _sessionOwner;
     std::shared_ptr<asio::io_context> _ioContext; // Qt-only alias; lifetime owned by the session.
     std::shared_ptr<QtCallbackGate<MeetingCoordinator>> _uiGate;
@@ -741,6 +752,7 @@ private:
     bool _startupCommitted = false;
     bool _startupReconnectPending = false;
     bool _startupListenOnly = false;
+    cohavora::session::MeetingSessionLifecycle _sessionLifecycle;
     QByteArray _whiteboardSnapshot;
     bool _whiteboardHasContent = false;
     quint64 _whiteboardSequence = 0;
@@ -757,7 +769,7 @@ private:
     QVariantMap _whiteboardAssets;
     QString _whiteboardStatus;
 
-    // 本地媒体源与轨道
+    // Local media sources and tracks
     std::shared_ptr<livekit::MicrophoneCapture> _wasapiCap;
     std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
     std::shared_ptr<livekit::LocalAudioTrack> _localAudioTrack;
@@ -771,17 +783,32 @@ private:
     QVector<MeetingTranscriptItem> _recentTranscripts;
     QString _ignoredTranscriptionSenderIdentity;
 
+    struct RemoteAudioObserverEntry {
+        RemoteAudioObserverId id = 0;
+        bool includeScreenShareAudio = false;
+        RemoteAudioFrameCallback callback;
+    };
+    struct RemoteAudioObserverRegistry {
+        std::mutex mutex;
+        std::shared_ptr<const std::vector<RemoteAudioObserverEntry>> snapshot;
+    };
     struct RemoteAudioTrackEntry {
         QString speakerIdentity;
         QString speakerName;
         QString trackSid;
+        bool isScreenShareAudio = false;
         std::shared_ptr<livekit::Track> track;
         livekit::Track::AudioFrameSubscription subscription;
     };
     void bindRemoteAudioTrackSubscription(RemoteAudioTrackEntry &entry);
+    void refreshRemoteAudioTrackSubscriptions();
     void clearRemoteAudioTracks();
     void removeRemoteAudioTracksForParticipant(const QString &identity);
-    std::shared_ptr<RemoteAudioFrameCallback> _remoteAudioFrameCallback;
+    std::shared_ptr<RemoteAudioObserverRegistry> _remoteAudioObservers =
+        std::make_shared<RemoteAudioObserverRegistry>();
+    std::vector<RemoteAudioObserverEntry> _remoteAudioObserverList;
+    RemoteAudioObserverId _nextRemoteAudioObserverId = 1;
+    RemoteAudioObserverId _legacyRemoteAudioObserverId = 0;
     std::map<QString, RemoteAudioTrackEntry> _remoteAudioTracks;
 };
 

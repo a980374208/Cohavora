@@ -75,6 +75,7 @@ public:
     void requestCpuRepaint();
     void useCpu();
     void clearFrames();
+    void shutdownRenderer();
 
     void placeBeside(const QWidget* hostWindow);
     void ensureOnScreen();
@@ -154,6 +155,10 @@ private:
     DisplayMode _displayMode = DisplayMode::ThumbnailStrip;
     bool _excludeFromCapture = false;
     QRect _shareStripGeometry;
+    bool _hasSavedPreferences = false;
+    QRect _lastSavedGeometry;
+    QString _lastSavedScreenName;
+    bool _lastSavedOnTop = true;
 };
 
 } // namespace MeetingUI

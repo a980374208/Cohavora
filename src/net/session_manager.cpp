@@ -1,6 +1,8 @@
 #include "src/net/session_manager.h"
 #include "src/net/account_credentials_policy.h"
+#include "src/net/server_error_messages.h"
 #include "src/net/service_endpoint_policy.h"
+#include "src/core/account_scope.h"
 #include "src/e2ee/meeting_encryption_key.h"
 #include "src/media/screen_share_quality.h"
 #include "src/rtc/webrtc_manager.h"
@@ -267,12 +269,18 @@ SessionManager::SessionManager(std::unique_ptr<QSettings> settings,
     if (!_credentials) _credentials = makeCredentialStore(*_settings);
     qRegisterMetaType<SessionInvalidationReason>("OpenMeeting::SessionInvalidationReason");
 
-    // 监听网络客户端的 Token 失效信号
-    connect(&httpClient(), &OpenMeetingHttpClient::tokenExpired, this, [this]() {
+    // Listen for token-invalidation signals from the HTTP client
+    connect(&httpClient(), &OpenMeetingHttpClient::credentialRejected, this, [this](int businessCode) {
         if (!isLoggedIn() && httpClient().token().isEmpty()) {
             return;
         }
-        invalidateSession(SessionInvalidationReason::TokenExpired);
+        using Rejection = cohavora::auth::CredentialRejection;
+        switch (cohavora::auth::ClassifyCredentialRejection(businessCode)) {
+        case Rejection::Expired: invalidateSession(SessionInvalidationReason::TokenExpired); break;
+        case Rejection::Invalid: invalidateSession(SessionInvalidationReason::TokenInvalid); break;
+        case Rejection::Replaced: invalidateSession(SessionInvalidationReason::DuplicatedLogin); break;
+        case Rejection::None: break;
+        }
     });
 
     loadFromSettings();
@@ -470,6 +478,17 @@ livekit::MeetingEncryptionRequest SessionManager::meetingEncryptionRequest(Meeti
             _meetingEncryptionKey->CreateMeetingSecret()};
 }
 
+bool SessionManager::applyRoomEncryptionPolicy(std::optional<bool> required,
+                                              livekit::MeetingEncryptionRequest &request) const {
+    if (request.mode == livekit::MeetingEncryptionMode::Required)
+        return request.secret && request.secret->available();
+    if (!required.has_value()) return false;
+    if (!*required) return true;
+    if (!_meetingEncryptionKey) return false;
+    request = {livekit::MeetingEncryptionMode::Required, _meetingEncryptionKey->CreateMeetingSecret()};
+    return request.secret && request.secret->available();
+}
+
 QString SessionManager::registrationServerBaseUrl(const QString &serviceUrl) const {
     const auto policy = evaluateServiceEndpoint(serviceUrl.isNull() ? _serverBaseUrl : serviceUrl);
     if (policy.canonicalUrl.isEmpty()) return {};
@@ -518,6 +537,7 @@ bool SessionManager::setServerBaseUrl(const QString &url) {
 }
 
 void SessionManager::resetAuthentication() {
+    _deviceObservations = {};
     Q_ASSERT(QThread::currentThread() == thread());
     ++_authGeneration;
 #ifdef Q_OS_LINUX
@@ -580,7 +600,16 @@ bool SessionManager::resumeSavedSession(bool automatic, std::optional<bool> auto
     // Recheck the tombstone and binding at activation, not just at startup.
     auto loaded = _credentials->load(_serverBaseUrl, _savedAccount);
     _credentialStatus = loaded.status;
-    if (loaded.status != CredentialStatus::Ready || (automatic && !loaded.session.autoLogin)) {
+    const auto decision = cohavora::account::EvaluateSavedSession(
+        loaded.status == CredentialStatus::Ready && loaded.session.service == _serverBaseUrl &&
+            loaded.session.account == _savedAccount && !loaded.session.user.userId.isEmpty(),
+        !loaded.session.user.token.isEmpty(), automatic, loaded.session.autoLogin);
+    if (decision == cohavora::account::SavedSessionDecision::ManualOnly) {
+        _savedSession = std::move(loaded.session);
+        _autoLogin = false;
+        return false;
+    }
+    if (decision == cohavora::account::SavedSessionDecision::Invalid) {
         _savedSession.reset();
         _rememberSession = _autoLogin = false;
         return false;
@@ -698,17 +727,24 @@ void SessionManager::resumeSavedSessionAsync(bool automatic, std::optional<bool>
             self->_credentialRequest = 0;
             self->_credentialPending = false;
             self->_credentialStatus = loaded.status;
-            const bool valid = loaded.status == CredentialStatus::Ready && loaded.session.service == service &&
-                loaded.session.account == account && !loaded.session.user.token.isEmpty() &&
-                !loaded.session.user.userId.isEmpty() && (!automatic || loaded.session.autoLogin);
-            if (!valid) {
+            const auto decision = cohavora::account::EvaluateSavedSession(
+                loaded.status == CredentialStatus::Ready && loaded.session.service == service &&
+                    loaded.session.account == account && !loaded.session.user.userId.isEmpty(),
+                !loaded.session.user.token.isEmpty(), automatic, loaded.session.autoLogin);
+            if (decision != cohavora::account::SavedSessionDecision::Restore) {
                 self->_loginPending = false;
-                if (loaded.status == CredentialStatus::Ready && (!automatic || loaded.session.autoLogin))
-                    self->_credentialStatus = CredentialStatus::InvalidRecord;
-                self->_savedSession.reset();
+                const bool manualOnly = decision == cohavora::account::SavedSessionDecision::ManualOnly;
+                if (manualOnly) {
+                    self->_savedSession = std::move(loaded.session);
+                } else {
+                    if (loaded.status == CredentialStatus::Ready)
+                        self->_credentialStatus = CredentialStatus::InvalidRecord;
+                    self->_savedSession.reset();
+                }
                 self->_savedSessionRetryAvailable = loaded.status == CredentialStatus::Locked ||
                     loaded.status == CredentialStatus::Denied;
-                self->_rememberSession = self->_autoLogin = false;
+                self->_rememberSession = manualOnly;
+                self->_autoLogin = false;
                 emit self->persistenceStateChanged();
                 if (self && self->_credentialGeneration == credential && self->_authGeneration == authentication && completion)
                     completion(false);
@@ -882,7 +918,7 @@ void SessionManager::loginWithPassword(const QString &account,
             }
             if (!ok || info.token.isEmpty() || info.userId.isEmpty()) {
                 self->_loginPending = false;
-                if (callback) callback(false, ok ? QCoreApplication::translate("MeetingUI", "The sign-in response is missing required credentials.") : err.message);
+                if (callback) callback(false, ok ? QCoreApplication::translate("MeetingUI", "The sign-in response is missing required credentials.") : localizedServerErrorMessage(err));
                 return;
             }
             self->_sessionInvalidating = false;
@@ -939,7 +975,7 @@ void SessionManager::registerUser(const QString &account,
         if (ok) {
             if (callback) callback(true, QString(), user);
         } else {
-            if (callback) callback(false, err.message, UserInfo{});
+            if (callback) callback(false, localizedServerErrorMessage(err), UserInfo{});
         }
     }, registrationServerBaseUrl());
 }
@@ -990,8 +1026,8 @@ void SessionManager::invalidateSession(SessionInvalidationReason reason) {
     qWarning() << "[SessionManager] Invalidate complete local session, reason="
                << static_cast<int>(reason);
 
-    // 已被服务端撤销的 token 不得再请求 /user/logout；统一复用本地清理路径，
-    // 确保 HTTP client、内存用户和 QSettings 三处状态同步归零。
+    // A server-revoked token must not issue /user/logout again; reuse the unified local cleanup path
+    // so HTTP client, in-memory user, and QSettings states are reset synchronously.
     const QPointer<SessionManager> self(this);
     const auto invalidatedGeneration = _authGeneration + 1;
     logout(false);

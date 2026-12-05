@@ -152,7 +152,7 @@
   }
 
   /* ========================================================================
-     1. 登录页 (login)
+     1. Login Screen (login)
      ======================================================================== */
   function renderLogin(schemeId, st, instanceId) {
     var user = NS.Data.USER;
@@ -302,7 +302,7 @@
   }
 
   /* ========================================================================
-     2. 主界面 (home)
+     2. Home Screen (home)
      ======================================================================== */
   function renderHome(schemeId, st, instanceId) {
     var user = NS.Data.USER;
@@ -420,7 +420,7 @@
   }
 
   /* ========================================================================
-     3. 会中 (meeting)
+     3. In-Meeting Screen (meeting)
      ======================================================================== */
   function meetingParticipant(person, st) {
     if (person.id !== 'p1') return person;
@@ -555,7 +555,7 @@
   }
 
   /* ========================================================================
-     4. 通讯录 (contacts)
+     4. Contacts Screen (contacts)
      ======================================================================== */
   function renderContactRow(u, instanceId, isBiz) {
     return (
@@ -719,7 +719,7 @@
   }
 
   /* ========================================================================
-     5. 共享 (share)
+     5. Share Screen (share)
      ======================================================================== */
   function renderReviewSlide(st, instanceId, editing) {
     var layouts = st.slidePage === 0;
@@ -783,7 +783,7 @@
       return '<div class="meeting-shell">' + modeBar + statusPill + slide + ctrlBar + '</div>';
     }
 
-    // 本机共享控制台
+    // Local share control panel
     var sources = [
       { id: 'screen', title: '共享整个手机屏幕', sub: '基于 MediaProjection 采集全屏画面', ico: 'shareScreen' },
       { id: 'doc', title: '共享照片或 PDF 文档', sub: '本地文件隔离投屏，保护系统隐私', ico: 'image' },
@@ -838,7 +838,7 @@
   }
 
   /* ========================================================================
-     6. 白板 (whiteboard)
+     6. Whiteboard Screen (whiteboard)
      ======================================================================== */
   function renderWhiteboard(schemeId, st, instanceId) {
     var topbar =
@@ -892,7 +892,7 @@
 
     var mainArea = '';
     if (schemeId === 'scheme-b') {
-      // 方案 B：桌面一致左侧竖排工具轨 + 底部紧凑颜色条
+      // Scheme B: Desktop-consistent left vertical tool rail + compact bottom color bar
       mainArea =
         '<div class="wb-main-area">' +
           '<div class="wb-rail-b">' + toolsButtons + '</div>' +
@@ -905,7 +905,7 @@
           '</div>' +
         '</div>';
     } else {
-      // 方案 A / C：全屏画布 + 底部悬浮胶囊工具栏
+      // Scheme A / C: Full-screen canvas + bottom floating pill toolbar
       mainArea =
         '<div class="wb-main-area">' +
           canvasArea +
@@ -926,7 +926,7 @@
   }
 
   /* ========================================================================
-     7. 批注 (annotation)
+     7. Annotation Screen (annotation)
      ======================================================================== */
   function renderAnnotation(schemeId, st, instanceId) {
     var topbar =
@@ -1003,7 +1003,7 @@
   }
 
   /* ========================================================================
-     8. 设置 (settings)
+     8. Settings Screen (settings)
      ======================================================================== */
   function renderSwitchRow(title, sub, field, val, instanceId) {
     return (
@@ -1173,7 +1173,7 @@
   }
 
   /* ========================================================================
-     Bottom Sheets (高频二次交互弹窗)
+     Bottom Sheets (High-Frequency Secondary Interaction Modals)
      ======================================================================== */
   function renderSheet(schemeId, st, instanceId) {
     if (!st.sheet) return '';

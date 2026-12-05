@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Service endpoint policy -->
+    <string name="net_endpoint_unconfigured">未配置 OpenMeeting 服务地址</string>
+    <string name="net_endpoint_invalid_url">服务地址格式无效（仅支持 http/https 且不可包含凭据）</string>
+    <string name="net_endpoint_insecure_blocked">非 HTTPS 地址已被安全策略拦截（可在高级设置开启调试允许）</string>
+
+    <!-- HTTP client validation and error messages -->
+    <string name="net_err_missing_credentials">请输入账号和密码</string>
+    <string name="net_err_login_missing_credentials">登录响应缺少有效凭据</string>
+    <string name="net_err_register_invalid_credentials">账号不能为空且密码不少于 6 位</string>
+    <string name="net_instant_meeting_title_format">%1$s 的即时会议</string>
+    <string name="net_err_instant_meeting_missing_livekit">即时会议响应缺少 LiveKit 凭据</string>
+    <string name="net_err_invalid_meeting_id">请输入有效的会议号</string>
+    <string name="net_err_parse_room_credentials">无法解析房间入会凭据</string>
+    <string name="net_agent_translator_name">Cohavora Android 翻译</string>
+    <string name="net_agent_transcriber_name">Cohavora Android 字幕</string>
+    <string name="net_err_parse_meeting_detail">会议详情解析失败</string>
+    <string name="net_err_parse_booking_response">预约响应解析失败</string>
+    <string name="net_err_invalid_meeting_or_host">无效的会议号或主持人标识</string>
+    <string name="net_err_missing_remove_targets">缺少有效的移出目标</string>
+    <string name="net_err_server_remove_participants_failed">服务端未能移出指定参会者</string>
+    <string name="net_err_not_logged_in">请先登录 Cohavora</string>
+    <string name="net_err_request_superseded">请求已因会话变更取消</string>
+    <string name="net_err_invalid_server_url">无效的服务器地址</string>
+    <string name="net_err_redirect_rejected">服务端返回了被禁止的重定向 (%1$d)</string>
+    <string name="net_err_request_failed_code">请求失败 (%1$d)</string>
+    <string name="net_err_http_service_error">HTTP %1$d 服务异常</string>
+    <string name="net_err_parse_json_response">无法解析服务端 JSON 响应</string>
+    <string name="net_err_network_connect_failed">网络连接失败</string>
+    <string name="net_err_network_request_failed">网络请求失败</string>
+
+    <!-- JSON parser fallbacks -->
+    <string name="net_default_video_meeting_title">视频会议 %1$s</string>
+    <string name="net_default_host_name">主持人</string>
+    <string name="net_default_department_name">企业成员</string>
+    <string name="net_default_job_title">成员</string>
+    <string name="net_default_external_contact">外部联系人</string>
+    <string name="net_default_contact_request_greeting">请求添加您为联系人</string>
+    <string name="net_time_range_instant">即时会议</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d 分钟</string>
+</resources>

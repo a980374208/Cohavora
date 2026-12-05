@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">正在批注</string>
+    <string name="anno_mode_annotate">批注模式</string>
+    <string name="anno_mode_passthrough">穿透操作</string>
+    <string name="anno_undo_cd">撤销</string>
+    <string name="anno_exit_btn">退出</string>
+    <string name="anno_demo_badge">评审演示稿 · 共享底层</string>
+    <string name="anno_hint_passthrough">当前可穿透点击下方卡片</string>
+    <string name="anno_hint_draw">直接在屏幕上滑动圈画批注</string>
+    <string name="anno_card1_title">1. Android 零拷贝渲染 &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">解码帧直通 SurfaceView GLES2 渲染管线；本机屏幕共享经 MediaProjection 直推 SurfaceVideoCodec。</string>
+    <string name="anno_card2_title">2. 跨应用悬浮批注权限 (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">已授予跨应用悬浮窗权限，切出其他 App 也可保留发光批注球。</string>
+    <string name="anno_card2_perm_missing">切出第三方 App 批注需授予悬浮窗权限。</string>
+    <string name="anno_passthrough_test_toast">穿透点击生效：已触发底层测试按钮！</string>
+    <string name="anno_test_passthrough_btn">测试穿透点击</string>
+    <string name="anno_grant_overlay_btn">授权跨应用悬浮窗</string>
+    <string name="anno_overlay_stopped_toast">已停止跨应用悬浮批注</string>
+    <string name="anno_overlay_started_toast">已启动跨应用悬浮批注球，切换到其他 App 即可圈画</string>
+    <string name="anno_stop_overlay_btn">关闭跨应用悬浮球</string>
+    <string name="anno_start_overlay_btn">开启跨应用悬浮球</string>
+    <string name="anno_expand_tools_cd">展开批注工具</string>
+    <string name="anno_clear_cd">清空</string>
+    <string name="anno_collapse_fab_cd">收起成悬浮球</string>
+    <string name="anno_color_red">红</string>
+    <string name="anno_color_blue">蓝</string>
+    <string name="anno_color_cyan">青</string>
+    <string name="anno_color_orange">橙</string>
+    <string name="anno_color_purple">紫</string>
+    <string name="anno_overlay_mode_passthrough">穿透中</string>
+    <string name="anno_overlay_mode_draw">批注中</string>
+    <string name="anno_overlay_undo">撤销</string>
+    <string name="anno_overlay_clear">清空</string>
+    <string name="anno_overlay_collapse">收起</string>
+    <string name="anno_overlay_close">关闭</string>
+</resources>

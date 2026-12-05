@@ -35,9 +35,9 @@
 #include "telemetry/diagnostic_pipeline.h"
 #include "telemetry/telemetry.h"
 
-// 产生 48kHz 单声道模拟音频白噪声/正弦采样帧
+// Generate 48kHz mono simulated audio white-noise/sine sample frames
 void RunAudioCaptureLoop(std::shared_ptr<livekit::AudioSource> source, std::atomic<bool>& running) {
-    auto frame = livekit::AudioFrame::create(48000, 1, 480); // 10ms @ 48kHz (480 采样点)
+    auto frame = livekit::AudioFrame::create(48000, 1, 480); // 10ms @ 48kHz (480 samples)
     int step = 0;
     const char* tone = std::getenv("COHAVORA_SAMPLE_AUDIO_TONE_HZ");
     const bool tone880 = tone && std::string_view(tone) == "880";
@@ -55,7 +55,7 @@ void RunAudioCaptureLoop(std::shared_ptr<livekit::AudioSource> source, std::atom
     }
 }
 
-// 产生全屏 RGB 色块轮播 1280x720 @ 30FPS 视频帧
+// Generate full-screen cycling RGB color block 1280x720 @ 30FPS video frames
 void RunVideoCaptureLoop(std::shared_ptr<livekit::VideoSource> source, std::atomic<bool>& running) {
     const int width = 1280;
     const int height = 720;
@@ -154,7 +154,7 @@ bool BindPrivatePlayoutRoute() {
 #endif
 }
 
-// SimpleRoom 核心事件监听器
+// SimpleRoom core event listener
 class SimpleRoomListener : public livekit::RoomListener {
 public:
     ~SimpleRoomListener() override { RetireAllAudio(); }
@@ -600,7 +600,7 @@ int main(int argc, char* argv[]) {
     bool publish_audio = true;
     bool publish_video = true;
 
-    // 1. 从环境变量读取默认值
+    // 1. Read defaults from environment variables
     const char* env_url = std::getenv("LIVEKIT_URL");
     const char* env_token = std::getenv("LIVEKIT_TOKEN");
     const char* env_e2ee_key = std::getenv("LIVEKIT_E2EE_KEY");
@@ -611,7 +611,7 @@ int main(int argc, char* argv[]) {
         enable_e2ee = true;
     }
 
-    // 2. 解析命令行参数（覆盖环境变量）
+    // 2. Parse command-line arguments (override environment variables)
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if ((arg == "-u" || arg == "--url") && i + 1 < argc) {
@@ -702,14 +702,14 @@ int main(int argc, char* argv[]) {
 
     if (!BindPrivatePlayoutRoute()) return 2;
 
-    // 捕获 Ctrl+C 信号量
+    // Capture Ctrl+C signal
     asio::signal_set signals(io_ctx, SIGINT, SIGTERM);
 
     auto room = livekit::Room::Create(io_ctx.get_executor());
     auto listener = std::make_shared<SimpleRoomListener>();
     room->AddListener(listener);
 
-    // 配置 E2EE (如果开启)
+    // Configure E2EE (if enabled)
     if (enable_e2ee) {
         livekit::KeyProviderOptions kopts;
         kopts.shared_key = true;
@@ -772,7 +772,7 @@ int main(int argc, char* argv[]) {
                 }
 
                 if (lp) {
-                    // 发布本地音频 Track
+                    // Publish local audio track
                     if (publish_audio) {
                         auto audio_source = std::make_shared<livekit::AudioSource>(48000, 1, 10);
                         auto audio_track = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", audio_source);
@@ -785,7 +785,7 @@ int main(int argc, char* argv[]) {
                         });
                     }
 
-                    // 发布本地视频 Track
+                    // Publish local video track
                     if (publish_video) {
                         auto video_source = std::make_shared<livekit::VideoSource>(1280, 720);
                         auto video_track = livekit::LocalVideoTrack::createLocalVideoTrack("simple_video", video_source);

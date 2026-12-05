@@ -161,11 +161,8 @@ bool ApplyPlayoutDevice(Device& device, std::optional<uint16_t> index, ResetApm 
     return result == 0;
 }
 
-template <typename Device, typename ResetApm>
-bool SelectPlayoutDeviceById(Device& device, const std::string& device_id, ResetApm reset_apm) {
-    if (device_id.empty()) {
-        return ApplyPlayoutDevice(device, std::nullopt, reset_apm);
-    }
+template <typename Device>
+std::optional<uint16_t> FindPlayoutDeviceIndex(Device& device, const std::string& device_id) {
     const int16_t count = device.PlayoutDevices();
     for (int16_t index = 0; index < count; ++index) {
         char name[webrtc::kAdmMaxDeviceNameSize] = {};
@@ -176,12 +173,21 @@ bool SelectPlayoutDeviceById(Device& device, const std::string& device_id, Reset
 #else
                 && device_id == guid) {
 #endif
-            return ApplyPlayoutDevice(device, static_cast<uint16_t>(index), reset_apm);
+            return static_cast<uint16_t>(index);
         }
+    }
+    return std::nullopt;
+}
+
+template <typename Device, typename ResetApm>
+bool SelectPlayoutDeviceById(Device& device, const std::string& device_id, ResetApm reset_apm) {
+    if (device_id.empty()) {
+        return ApplyPlayoutDevice(device, std::nullopt, reset_apm);
     }
     // A removed/stale device must not switch to a different endpoint, nor
     // interrupt the currently working output.
-    return false;
+    const auto index = FindPlayoutDeviceIndex(device, device_id);
+    return index && ApplyPlayoutDevice(device, index, reset_apm);
 }
 
 } // namespace detail

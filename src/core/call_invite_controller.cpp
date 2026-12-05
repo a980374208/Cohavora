@@ -1,6 +1,7 @@
 #include "src/core/call_invite_controller.h"
 
 #include "src/net/openmeeting_http_client.h"
+#include "src/net/server_error_messages.h"
 #include "src/net/session_manager.h"
 #include "src/net/user_event_stream_client.h"
 #include "src/telemetry/log_redaction.h"
@@ -14,6 +15,46 @@
 #include <utility>
 
 namespace OpenMeeting {
+
+namespace {
+
+cohavora::call::CallSessionMeta toCoreSession(const CallSession &s) {
+    cohavora::call::CallSessionMeta out;
+    out.call_id = s.callId.toStdString();
+    out.meeting_id = s.meetingId.toStdString();
+    out.meeting_title = s.meetingTitle.toStdString();
+    out.mode = (s.mode == CallMode::MeetingInvite) ? "meeting_invite" : "direct";
+    out.media_type = (s.mediaType == CallMediaType::Audio) ? "audio" : "video";
+    out.caller_user_id = s.callerUserId.toStdString();
+    out.caller_nickname = s.callerNickname.toStdString();
+    out.callee_user_id = s.calleeUserId.toStdString();
+    out.callee_nickname = s.calleeNickname.toStdString();
+    out.e2ee_required = s.e2eeRequired;
+    out.encryption_policy_known = s.encryptionPolicyKnown;
+    out.expires_at_ms = s.expiresAtMs;
+    if (s.state == CallSessionState::Ringing) out.state = "ringing";
+    else if (s.state == CallSessionState::Accepted) out.state = "accepted";
+    else if (s.state == CallSessionState::Rejected) out.state = "rejected";
+    else if (s.state == CallSessionState::Cancelled) out.state = "cancelled";
+    else if (s.state == CallSessionState::Timeout) out.state = "timeout";
+    else if (s.state == CallSessionState::Busy) out.state = "busy";
+    return out;
+}
+
+CallControllerState toQtCallState(cohavora::call::CallPhase phase) noexcept {
+    switch (phase) {
+    case cohavora::call::CallPhase::OutgoingStarting: return CallControllerState::OutgoingStarting;
+    case cohavora::call::CallPhase::OutgoingRinging: return CallControllerState::OutgoingRinging;
+    case cohavora::call::CallPhase::Cancelling: return CallControllerState::Cancelling;
+    case cohavora::call::CallPhase::IncomingRinging: return CallControllerState::IncomingRinging;
+    case cohavora::call::CallPhase::Accepting: return CallControllerState::Accepting;
+    case cohavora::call::CallPhase::HandingOffToMeeting: return CallControllerState::HandingOffToMeeting;
+    case cohavora::call::CallPhase::Idle:
+    default: return CallControllerState::Idle;
+    }
+}
+
+} // namespace
 
 CallInviteController::Backend CallInviteController::defaultBackend(SessionManager &session) {
     Backend b;
@@ -57,8 +98,14 @@ CallInviteController::CallInviteController(
     connect(&_eventStream, &UserEventStreamClient::callTimeout, this, &CallInviteController::handleCallTimeoutEvent);
 
     connect(&_session, &SessionManager::authenticationReset, this, [this](quint64) { resetForAuthChange(); });
+    connect(&_session, &SessionManager::loggedIn, this, [this](const UserInfo &) {
+        if (_coordinator.authGeneration() != _session.authGeneration()) {
+            resetForAuthChange();
+        }
+    });
     connect(&_session, &SessionManager::loggedOut, this, [this]() { resetForAuthChange(); });
     connect(&_session, &SessionManager::sessionInvalidated, this, [this](SessionInvalidationReason) { resetForAuthChange(); });
+    _coordinator.SetAuthGeneration(_session.authGeneration());
 }
 
 CallInviteController::~CallInviteController() {
@@ -98,6 +145,12 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
         emit errorMessage(QCoreApplication::translate("MeetingUI", "Another call or meeting entry is already in progress."));
         return false;
     }
+    const bool requireE2ee = _session.meetingSecurityPreferences().allMeetingsE2ee;
+    if (requireE2ee && !_session.hasMeetingEncryptionKey()) {
+        emit errorMessage(QCoreApplication::translate("MeetingUI",
+            "Set an encryption key in Settings > Security before joining."));
+        return false;
+    }
     if (_backend.tryAcquireMeetingEntry) {
         auto reservation = _backend.tryAcquireMeetingEntry();
         if (!reservation) {
@@ -107,14 +160,29 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
         _entryReservation = std::move(reservation);
     }
 
+    if (_coordinator.authGeneration() != _session.authGeneration()) {
+        _coordinator.SetAuthGeneration(_session.authGeneration());
+    }
     const quint64 authGen = _session.authGeneration();
-    const quint64 callGen = ++_callGeneration;
-    _state = CallControllerState::OutgoingStarting;
+    const auto beginRes = _coordinator.BeginOutgoing(
+        authGen,
+        _session.userId().toStdString(),
+        calleeId.toStdString(),
+        /*local_in_meeting=*/false);
+    if (!beginRes.accepted) {
+        _entryReservation.reset();
+        return false;
+    }
+    const quint64 callGen = beginRes.call_generation;
+    _callGeneration = callGen;
+    _state = toQtCallState(beginRes.phase);
     CallSession placeholder;
     placeholder.mode = CallMode::Direct;
     placeholder.mediaType = mediaType;
     placeholder.callerUserId = _session.userId();
     placeholder.calleeUserId = calleeId;
+    placeholder.e2eeRequired = requireE2ee;
+    placeholder.encryptionPolicyKnown = true;
     _activeCall = placeholder;
     const QPointer<CallInviteController> self(this);
     emit stateChanged(_state, _activeCall);
@@ -124,17 +192,35 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
     req.calleeUserId = calleeId;
     req.mode = CallMode::Direct;
     req.mediaType = mediaType;
+    req.e2eeRequired = requireE2ee;
 
     _backend.startCall(req, [self, authGen, callGen](bool ok, const CallSession &sess, const HttpError &err) {
-        if (!self || self->_callGeneration != callGen || self->_session.authGeneration() != authGen) return;
+        if (!self) return;
+        if (self->_cancelledStartingGenerations.remove(callGen)) {
+            if (ok && !sess.callId.isEmpty() &&
+                self->_session.authGeneration() == authGen &&
+                self->_backend.cancelCall) {
+                self->_backend.cancelCall(sess.callId, QStringLiteral("cancelled"), {});
+            }
+            return;
+        }
+        const auto startRes = self->_coordinator.OnOutgoingStarted(
+            authGen,
+            callGen,
+            ok && !sess.callId.isEmpty(),
+            toCoreSession(sess),
+            QDateTime::currentMSecsSinceEpoch(),
+            err.message.toStdString());
+        if (startRes.ignored_stale) return;
         if (!ok || sess.callId.isEmpty()) {
-            QString msg = err.message;
+            QString msg;
             if (err.businessCode == kCallBusyCode || err.code == kCallBusyCode) {
                 msg = QCoreApplication::translate("MeetingUI", "The contact is currently busy or in another meeting.");
             } else if (err.businessCode == kContactBlockedCode || err.code == kContactBlockedCode) {
                 msg = QCoreApplication::translate("MeetingUI", "Unable to reach this user right now.");
-            } else if (msg.isEmpty()) {
-                msg = QCoreApplication::translate("MeetingUI", "Failed to start call.");
+            } else {
+                msg = OpenMeeting::localizedServerErrorMessage(
+                    err, QCoreApplication::translate("MeetingUI", "Failed to start call."));
             }
             spdlog::warn("[CallInvite] startDirectCall failed {}",
                          livekit::secure_log::ErrorCodeSummary("call_start", err.code, "http"));
@@ -142,8 +228,27 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
             if (self) emit self->errorMessage(msg);
             return;
         }
+        if (!startRes.send_cancel_call_id.empty()) {
+            const QString cancelId = QString::fromStdString(startRes.send_cancel_call_id);
+            if (self->_backend.cancelCall) {
+                self->_backend.cancelCall(cancelId, QStringLiteral("cancelled"), {});
+            }
+            self->_coordinator.OnCancelOutgoingFinished(authGen, startRes.call_generation, true);
+            self->transitionToIdle(cancelId);
+            return;
+        }
+        if (startRes.emit_ended) {
+            auto reason = CallEndReason::Cancelled;
+            if (startRes.terminal_reason == cohavora::call::CallTerminalReason::Rejected) {
+                reason = CallEndReason::Rejected;
+            } else if (startRes.terminal_reason == cohavora::call::CallTerminalReason::Timeout) {
+                reason = CallEndReason::Timeout;
+            }
+            self->transitionToIdle(sess.callId, reason);
+            return;
+        }
         self->_activeCall = sess;
-        self->_state = CallControllerState::OutgoingRinging;
+        self->_state = toQtCallState(startRes.phase);
         // The event stream and the start response can arrive in either order.
         auto early = self->_earlyTerminalEvents.take(sess.callId);
         self->_earlyTerminalEvents.clear();
@@ -211,27 +316,40 @@ bool CallInviteController::acceptIncomingCall() {
 
     const QString callId = _activeCall->callId;
     const quint64 authGen = _session.authGeneration();
-    const quint64 callGen = _callGeneration;
-    _state = CallControllerState::Accepting;
+    const auto acceptRes = _coordinator.BeginAcceptIncoming(authGen);
+    if (!acceptRes.accepted) return false;
+    const quint64 callGen = acceptRes.call_generation;
+    _callGeneration = callGen;
+    _state = toQtCallState(acceptRes.phase);
     emit stateChanged(_state, _activeCall);
 
     const QPointer<CallInviteController> self(this);
     _backend.acceptCall(callId, [self, authGen, callGen, callId](bool ok, const AcceptCallResponse &resp, const HttpError &err) {
-        if (!self || self->_callGeneration != callGen || self->_session.authGeneration() != authGen) return;
-        if (!ok || resp.liveKit.url.isEmpty() || resp.liveKit.token.isEmpty()) {
+        if (!self) return;
+        const bool validResp = ok && !resp.liveKit.url.isEmpty() && !resp.liveKit.token.isEmpty();
+        const auto doneRes = self->_coordinator.OnIncomingAccepted(
+            authGen,
+            callGen,
+            validResp,
+            toCoreSession(resp.session),
+            {resp.liveKit.url.toStdString(), resp.liveKit.token.toStdString(), resp.session.meetingId.toStdString(), resp.session.e2eeRequired},
+            err.message.toStdString());
+        if (doneRes.ignored_stale) return;
+        if (!validResp) {
             const QString msg = (err.businessCode == kCallAlreadyEndedCode || err.code == kCallAlreadyEndedCode)
                 ? QCoreApplication::translate("MeetingUI", "The caller cancelled or the call timed out.")
-                : (err.message.isEmpty() ? QCoreApplication::translate("MeetingUI", "Unable to accept call.") : err.message);
+                : OpenMeeting::localizedServerErrorMessage(
+                    err, QCoreApplication::translate("MeetingUI", "Unable to accept call."));
             self->transitionToIdle(callId);
             if (self) emit self->errorMessage(msg);
             return;
         }
-        self->_state = CallControllerState::HandingOffToMeeting;
         CallJoinHandoff handoff;
         handoff.session = resp.session;
         handoff.liveKit = resp.liveKit;
         handoff.entryReservation = std::move(self->_entryReservation);
         handoff.audioOnly = (resp.session.mediaType == CallMediaType::Audio);
+        self->_coordinator.CompleteMeetingHandoff(authGen, callGen);
         self->_activeCall.reset();
         self->_state = CallControllerState::Idle;
         emit self->stateChanged(self->_state, std::nullopt);
@@ -243,11 +361,12 @@ bool CallInviteController::acceptIncomingCall() {
 }
 
 bool CallInviteController::rejectIncomingCall(const QString &reason) {
-    if (_state != CallControllerState::IncomingRinging || !_activeCall) return false;
-    const QString callId = _activeCall->callId;
+    const auto rejectRes = _coordinator.RejectIncoming(_session.authGeneration());
+    if (!rejectRes.accepted) return false;
+    const QString callId = QString::fromStdString(rejectRes.send_reject_call_id);
     _ringtone.stop();
     stopCountdown();
-    if (_backend.rejectCall) {
+    if (_backend.rejectCall && !callId.isEmpty()) {
         _backend.rejectCall(callId, reason, {});
     }
     transitionToIdle(callId);
@@ -255,16 +374,31 @@ bool CallInviteController::rejectIncomingCall(const QString &reason) {
 }
 
 bool CallInviteController::cancelOutgoingCall() {
-    if ((_state != CallControllerState::OutgoingRinging && _state != CallControllerState::OutgoingStarting) || !_activeCall) {
+    const quint64 authGen = _session.authGeneration();
+    const auto cancelRes = _coordinator.BeginCancelOutgoing(authGen);
+    if (!cancelRes.accepted) {
         return false;
     }
-    const QString callId = _activeCall->callId;
     stopCountdown();
-    _state = CallControllerState::Cancelling;
+    if (cancelRes.phase == cohavora::call::CallPhase::OutgoingStarting) {
+        _cancelledStartingGenerations.insert(cancelRes.call_generation);
+        _coordinator.OnOutgoingStarted(
+            authGen,
+            cancelRes.call_generation,
+            false,
+            {},
+            QDateTime::currentMSecsSinceEpoch(),
+            "cancelled");
+        transitionToIdle({}, CallEndReason::Cancelled);
+        return true;
+    }
+    const QString callId = QString::fromStdString(cancelRes.send_cancel_call_id);
+    _state = toQtCallState(cancelRes.phase);
     emit stateChanged(_state, _activeCall);
     if (!callId.isEmpty() && _backend.cancelCall) {
         _backend.cancelCall(callId, QStringLiteral("cancelled"), {});
     }
+    _coordinator.OnCancelOutgoingFinished(authGen, cancelRes.call_generation, true);
     transitionToIdle(callId);
     return true;
 }
@@ -272,32 +406,43 @@ bool CallInviteController::cancelOutgoingCall() {
 void CallInviteController::handleIncomingCallEvent(const CallSession &session) {
     if (!_session.isLoggedIn() || session.callId.isEmpty()) return;
     if (session.calleeUserId != _session.userId()) return;
+    if (_coordinator.authGeneration() != _session.authGeneration()) {
+        _coordinator.SetAuthGeneration(_session.authGeneration());
+    }
 
-    // Already in a meeting: ignore duplicate invites to the same meeting; otherwise auto-busy + silent banner.
-    if (_backend.isLocalInMeeting && _backend.isLocalInMeeting()) {
+    const bool localInMeeting = _backend.isLocalInMeeting && _backend.isLocalInMeeting();
+    if (localInMeeting) {
         const QString curMeeting = _backend.activeMeetingId ? _backend.activeMeetingId() : QString();
         if (!curMeeting.isEmpty() && curMeeting == session.meetingId) {
             return;
         }
-        if (_backend.rejectCall) {
-            _backend.rejectCall(session.callId, QStringLiteral("busy"), {});
+    }
+
+    const auto res = _coordinator.ApplyStreamEvent(
+        _session.authGeneration(),
+        cohavora::call::CallStreamEventKind::Incoming,
+        toCoreSession(session),
+        {},
+        QDateTime::currentMSecsSinceEpoch(),
+        localInMeeting);
+    if (!res.accepted) return;
+    if (res.emit_silent_missed) {
+        if (_backend.rejectCall && !res.send_reject_call_id.empty()) {
+            _backend.rejectCall(QString::fromStdString(res.send_reject_call_id), QStringLiteral("busy"), {});
         }
         emit silentMissedCallWhileInMeeting(session);
         return;
     }
-
-    // Already busy with another call or entry guard.
-    if (_state != CallControllerState::Idle) {
-        if (_activeCall && _activeCall->callId == session.callId) return;
+    if (!res.send_reject_call_id.empty()) {
         if (_backend.rejectCall) {
-            _backend.rejectCall(session.callId, QStringLiteral("busy"), {});
+            _backend.rejectCall(QString::fromStdString(res.send_reject_call_id), QStringLiteral("busy"), {});
         }
         return;
     }
 
-    ++_callGeneration;
+    _callGeneration = res.call_generation;
     _activeCall = session;
-    _state = CallControllerState::IncomingRinging;
+    _state = toQtCallState(res.phase);
     startCountdown(session.expiresAtMs > 0 ? session.expiresAtMs : QDateTime::currentMSecsSinceEpoch() + kDefaultRingTimeoutMs);
     if (_enableAudioRingtone) {
         const auto &prefs = _session.mediaPreferences();
@@ -312,6 +457,7 @@ void CallInviteController::handleCallAcceptedEvent(const CallAcceptedEvent &even
         rememberEarlyTerminalEvent(event.session, event);
         return;
     }
+    const quint64 authGen = _session.authGeneration();
     if (_state != CallControllerState::OutgoingRinging || !_activeCall) return;
     if (event.session.callId != _activeCall->callId) return;
     stopCountdown();
@@ -323,12 +469,21 @@ void CallInviteController::handleCallAcceptedEvent(const CallAcceptedEvent &even
         return;
     }
 
-    _state = CallControllerState::HandingOffToMeeting;
+    const auto res = _coordinator.ApplyStreamEvent(
+        authGen,
+        cohavora::call::CallStreamEventKind::Accepted,
+        toCoreSession(event.session),
+        {event.liveKit->url.toStdString(), event.liveKit->token.toStdString(), event.session.meetingId.toStdString(), event.session.e2eeRequired},
+        QDateTime::currentMSecsSinceEpoch());
+    if (!res.emit_accepted_handoff) return;
+
+    _state = toQtCallState(res.phase);
     CallJoinHandoff handoff;
     handoff.session = event.session;
     handoff.liveKit = *event.liveKit;
     handoff.entryReservation = std::move(_entryReservation);
     handoff.audioOnly = (event.session.mediaType == CallMediaType::Audio);
+    _coordinator.CompleteMeetingHandoff(authGen, res.call_generation);
     _activeCall.reset();
     _state = CallControllerState::Idle;
     const QPointer<CallInviteController> self(this);
@@ -366,7 +521,19 @@ void CallInviteController::handleCallEndedEvent(const CallSession &session, Call
         return;
     }
     if (session.callId.isEmpty() || !_activeCall || _activeCall->callId != session.callId) return;
-    transitionToIdle(session.callId, _state == CallControllerState::OutgoingRinging ? reason : CallEndReason::Dismissed);
+    const bool wasOutgoing = (_state == CallControllerState::OutgoingRinging);
+    const auto kind = (reason == CallEndReason::Timeout)
+        ? cohavora::call::CallStreamEventKind::Timeout
+        : (reason == CallEndReason::Rejected || reason == CallEndReason::Busy)
+            ? cohavora::call::CallStreamEventKind::Rejected
+            : cohavora::call::CallStreamEventKind::Cancelled;
+    _coordinator.ApplyStreamEvent(
+        _session.authGeneration(),
+        kind,
+        toCoreSession(session),
+        {},
+        QDateTime::currentMSecsSinceEpoch());
+    transitionToIdle(session.callId, wasOutgoing ? reason : CallEndReason::Dismissed);
 }
 
 void CallInviteController::handleCountdownTimer() {
@@ -375,18 +542,22 @@ void CallInviteController::handleCountdownTimer() {
     if (rem <= 0 && _activeCall) {
         const QString callId = _activeCall->callId;
         const bool outgoing = _state == CallControllerState::OutgoingRinging;
-        if (outgoing && _backend.cancelCall) {
-            _backend.cancelCall(callId, QStringLiteral("timeout"), {});
-        } else if (_state == CallControllerState::IncomingRinging && _backend.rejectCall) {
-            _backend.rejectCall(callId, QStringLiteral("timeout"), {});
+        if (outgoing) {
+            _coordinator.OnOutgoingTimeout(_session.authGeneration(), _callGeneration);
+            if (_backend.cancelCall) _backend.cancelCall(callId, QStringLiteral("timeout"), {});
+        } else if (_state == CallControllerState::IncomingRinging) {
+            _coordinator.OnIncomingTimeout(_session.authGeneration(), _callGeneration);
+            if (_backend.rejectCall) _backend.rejectCall(callId, QStringLiteral("timeout"), {});
         }
         transitionToIdle(callId, outgoing ? CallEndReason::Timeout : CallEndReason::Dismissed);
     }
 }
 
 void CallInviteController::resetForAuthChange() {
-    ++_callGeneration;
+    const auto resetRes = _coordinator.SetAuthGeneration(_session.authGeneration());
+    _callGeneration = resetRes.call_generation;
     _earlyTerminalEvents.clear();
+    _cancelledStartingGenerations.clear();
     _ringtone.stop();
     stopCountdown();
     _entryReservation.reset();
@@ -400,7 +571,8 @@ void CallInviteController::resetForAuthChange() {
 }
 
 void CallInviteController::transitionToIdle(const QString &endedCallId, CallEndReason reason) {
-    ++_callGeneration;
+    const auto resetRes = _coordinator.SetAuthGeneration(_session.authGeneration());
+    _callGeneration = resetRes.call_generation;
     _earlyTerminalEvents.clear();
     _ringtone.stop();
     stopCountdown();

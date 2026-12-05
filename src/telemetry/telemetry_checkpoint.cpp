@@ -7,16 +7,16 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <limits>
-#include <list>
-#include <map>
 #include <set>
 #include <sstream>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -85,30 +85,134 @@ private:
     std::optional<std::uint64_t> cpu_began_;
 };
 
-using Validated = std::tuple<std::string, std::uint64_t,
-                             std::uint64_t, std::uint64_t>;
+using Sha256Digest = std::array<std::uint8_t, SHA256_DIGEST_LENGTH>;
+static_assert(SHA256_DIGEST_LENGTH == 32);
+
+struct Validated final {
+    Sha256Digest sha256{};
+    std::uint64_t first_revision = 0;
+    std::uint64_t last_revision = 0;
+    std::uint64_t generation = 0;
+
+    bool operator==(const Validated& other) const noexcept {
+        return first_revision == other.first_revision &&
+            last_revision == other.last_revision &&
+            generation == other.generation &&
+            sha256 == other.sha256;
+    }
+};
+
+std::size_t HashValidated(const Validated& key) noexcept {
+    std::uint64_t digest_low = 0;
+    std::memcpy(&digest_low, key.sha256.data(), sizeof(digest_low));
+    std::uint64_t h = digest_low ^ (key.first_revision * 0x9e3779b97f4a7c15ULL);
+    h ^= (key.last_revision + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2));
+    h ^= (key.generation + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2));
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31;
+    return static_cast<std::size_t>(h);
+}
+
 class ValidationCache final {
 public:
     explicit ValidationCache(std::size_t capacity) : capacity_(capacity) {}
-    bool Contains(const Validated& key) {
-        const auto found = index_.find(key);
-        if (found == index_.end()) return false;
-        recent_.splice(recent_.begin(), recent_, found->second);
+    ValidationCache(const ValidationCache&) = delete;
+    ValidationCache& operator=(const ValidationCache&) = delete;
+    bool Contains(const Validated& key) noexcept {
+        if (nodes_.empty()) return false;
+        const std::size_t pos = FindBucketPos(key);
+        const std::size_t idx = buckets_[pos];
+        if (idx == kInvalid) return false;
+        MoveToFront(idx);
         return true;
     }
     void Remember(Validated key) {
+        if (capacity_ == 0) return;
         if (Contains(key)) return;
-        if (index_.size() == capacity_) {
-            index_.erase(recent_.back());
-            recent_.pop_back();
+        if (nodes_.size() == capacity_) {
+            const std::size_t evict = tail_;
+            const std::size_t old_pos = FindBucketPos(nodes_[evict].value);
+            EraseBucketSlot(old_pos);
+            nodes_[evict].value = std::move(key);
+            MoveToFront(evict);
+            buckets_[FindBucketPos(nodes_[evict].value)] = evict;
+            return;
         }
-        recent_.push_front(std::move(key));
-        index_.emplace(recent_.front(), recent_.begin());
+        if (nodes_.capacity() == 0) {
+            nodes_.reserve(std::min<std::size_t>(capacity_, 16));
+        }
+        EnsureBucketsFor(nodes_.size() + 1);
+        const std::size_t idx = nodes_.size();
+        nodes_.push_back(Node{std::move(key), kInvalid, head_});
+        if (head_ != kInvalid) nodes_[head_].prev = idx;
+        head_ = idx;
+        if (tail_ == kInvalid) tail_ = idx;
+        buckets_[FindBucketPos(nodes_[idx].value)] = idx;
     }
 private:
+    static constexpr std::size_t kInvalid = std::numeric_limits<std::size_t>::max();
+    struct Node final {
+        Validated value;
+        std::size_t prev = kInvalid;
+        std::size_t next = kInvalid;
+    };
+
+    std::size_t FindBucketPos(const Validated& key) const noexcept {
+        const std::size_t mask = buckets_.size() - 1;
+        std::size_t pos = HashValidated(key) & mask;
+        while (buckets_[pos] != kInvalid && !(nodes_[buckets_[pos]].value == key)) {
+            pos = (pos + 1) & mask;
+        }
+        return pos;
+    }
+
+    void EraseBucketSlot(std::size_t pos) noexcept {
+        const std::size_t mask = buckets_.size() - 1;
+        std::size_t empty = pos;
+        std::size_t curr = (empty + 1) & mask;
+        while (buckets_[curr] != kInvalid) {
+            const std::size_t home = HashValidated(nodes_[buckets_[curr]].value) & mask;
+            if (((curr - home) & mask) >= ((curr - empty) & mask)) {
+                buckets_[empty] = buckets_[curr];
+                empty = curr;
+            }
+            curr = (curr + 1) & mask;
+        }
+        buckets_[empty] = kInvalid;
+    }
+
+    void MoveToFront(std::size_t idx) noexcept {
+        if (idx == head_) return;
+        const std::size_t p = nodes_[idx].prev;
+        const std::size_t n = nodes_[idx].next;
+        if (p != kInvalid) nodes_[p].next = n;
+        if (n != kInvalid) nodes_[n].prev = p;
+        if (tail_ == idx) tail_ = p;
+        nodes_[idx].prev = kInvalid;
+        nodes_[idx].next = head_;
+        if (head_ != kInvalid) nodes_[head_].prev = idx;
+        head_ = idx;
+        if (tail_ == kInvalid) tail_ = idx;
+    }
+
+    void EnsureBucketsFor(std::size_t needed) {
+        if (!buckets_.empty() && needed * 2 <= buckets_.size()) return;
+        std::size_t next_size = buckets_.empty() ? 16 : buckets_.size();
+        while (next_size < needed * 2) next_size *= 2;
+        buckets_.assign(next_size, kInvalid);
+        for (std::size_t i = 0; i < nodes_.size(); ++i) {
+            buckets_[FindBucketPos(nodes_[i].value)] = i;
+        }
+    }
+
     const std::size_t capacity_;
-    std::list<Validated> recent_;
-    std::map<Validated, std::list<Validated>::iterator> index_;
+    std::vector<Node> nodes_;
+    std::vector<std::size_t> buckets_;
+    std::size_t head_ = kInvalid;
+    std::size_t tail_ = kInvalid;
 };
 
 // Record proofs are short-lived and produced for every revision. Sharing
@@ -270,8 +374,15 @@ std::optional<std::uint64_t> OwnedBytes(const std::filesystem::path& root) {
     return error ? std::nullopt : std::optional<std::uint64_t>(total);
 }
 
-std::string Sha256(std::string_view content) {
-    std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+Sha256Digest Sha256RawUnaccounted(std::string_view content) {
+    Sha256Digest digest{};
+    SHA256(reinterpret_cast<const unsigned char*>(content.data()),
+           content.size(), digest.data());
+    return digest;
+}
+
+Sha256Digest Sha256Raw(std::string_view content) {
+    Sha256Digest digest{};
     const auto began = active_work ? std::chrono::steady_clock::now()
                                    : std::chrono::steady_clock::time_point{};
     SHA256(reinterpret_cast<const unsigned char*>(content.data()),
@@ -283,6 +394,10 @@ std::string Sha256(std::string_view content) {
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - began).count());
     }
+    return digest;
+}
+
+std::string HexEncodeSha256(const Sha256Digest& digest) {
     constexpr char digits[] = "0123456789abcdef";
     std::string result;
     result.reserve(digest.size() * 2);
@@ -291,6 +406,10 @@ std::string Sha256(std::string_view content) {
         result.push_back(digits[byte & 15]);
     }
     return result;
+}
+
+std::string Sha256(std::string_view content) {
+    return HexEncodeSha256(Sha256Raw(content));
 }
 
 bool ReadBounded(const std::filesystem::path& path, std::size_t maximum,
@@ -617,7 +736,7 @@ TelemetryCheckpointRecord MakeTelemetryCheckpointRecord(
     // This typed serializer constructs every row with these exact integer
     // bounds and validates string encoding. A caller changing either the bytes
     // or metadata loses this proof; no public API can mark raw JSON trusted.
-    ValidatedRecords().Remember({Sha256(result.jsonl), result.revision,
+    ValidatedRecords().Remember({Sha256Raw(result.jsonl), result.revision,
                                  result.revision, result.generation});
     return result;
 }
@@ -702,7 +821,8 @@ TelemetryCheckpointStatus InspectTelemetryCheckpoint(
             };
             if (!ReadBounded(directory / file, kMaximumSegmentBytes, payload))
                 return invalid_segment();
-            const auto actual_hash = Sha256(payload);
+            const auto actual_digest = Sha256Raw(payload);
+            const auto actual_hash = HexEncodeSha256(actual_digest);
             if (payload.size() != expected_size || payload.empty() ||
                 payload.back() != '\n' || actual_hash != expected_hash) {
                 return invalid_segment(actual_hash);
@@ -711,7 +831,7 @@ TelemetryCheckpointStatus InspectTelemetryCheckpoint(
             // expensive JSON validation for the same verified content AND
             // index constraints. File names, mtimes and sizes are not trust
             // signals. This bounded per-reader cache retains no metric data.
-            const Validated validation{expected_hash, first, last, result.session_generation};
+            const Validated validation{actual_digest, first, last, result.session_generation};
             if (!ValidatedSegments().Contains(validation)) {
                 std::istringstream lines(payload);
                 std::string line;
@@ -770,7 +890,7 @@ bool TryVerifyTelemetryCheckpointFromStateImpl(
     const std::filesystem::path& directory,
     const TelemetryCheckpointVerifiedState& state,
     std::string* manifest_out) {
-    if (!state.status.valid || state.manifest_bytes.empty() ||
+    if (!state.status.valid || state.manifest_size == 0 ||
         state.status.orphan_files != 0 || state.status.failure.has_value()) {
         return false;
     }
@@ -792,7 +912,8 @@ bool TryVerifyTelemetryCheckpointFromStateImpl(
     }
     std::string content;
     if (!ReadBounded(manifest_path, kMaximumManifestBytes, content) ||
-        content != state.manifest_bytes) {
+        content.size() != state.manifest_size ||
+        Sha256RawUnaccounted(content) != state.manifest_sha256) {
         return false;
     }
     std::size_t matched_segments = 0;
@@ -890,7 +1011,7 @@ TelemetryCheckpointStatus BuildStatusFromCommittedManifest(
 }
 
 void PopulateVerifiedStateFromManifest(
-    std::string manifest_bytes,
+    std::string_view manifest_bytes,
     const Json& manifest,
     const TelemetryCheckpointStatus& status,
     TelemetryCheckpointVerifiedState* out) {
@@ -902,7 +1023,8 @@ void PopulateVerifiedStateFromManifest(
     const auto& segments = manifest.at("segments");
     out->anonymous_session_id = status.anonymous_session_id;
     out->process_run_id = status.process_run_id;
-    out->manifest_bytes = std::move(manifest_bytes);
+    out->manifest_sha256 = Sha256RawUnaccounted(manifest_bytes);
+    out->manifest_size = manifest_bytes.size();
     out->segments.reserve(segments.size());
     for (const auto& segment : segments) {
         out->segments.push_back({
@@ -1107,7 +1229,7 @@ TelemetryCheckpointResult AppendTelemetryCheckpointCore(
             previous_source = record.source_utc_ms;
             ++added_records;
             generated_records = generated_records && ValidatedRecords().Contains(
-                {Sha256(record.jsonl), record.revision, record.revision, record.generation});
+                {Sha256Raw(record.jsonl), record.revision, record.revision, record.generation});
             payload += record.jsonl;
             if (payload.size() > kMaximumSegmentBytes) {
                 result.reason = "segment_too_large";
@@ -1122,12 +1244,13 @@ TelemetryCheckpointResult AppendTelemetryCheckpointCore(
             const auto name = SegmentName(last_revision);
             segment_path = directory / name;
             segment_temp = directory / (name + ".tmp");
-            const auto hash = Sha256(payload);
+            const auto digest = Sha256Raw(payload);
+            const auto hash = HexEncodeSha256(digest);
             // Concatenating independently verified JSONL records preserves
             // their row boundaries. Disk bytes are still reread and hashed by
             // InspectTelemetryCheckpoint after the atomic commit.
             if (generated_records)
-                ValidatedSegments().Remember({hash, first_revision, last_revision, final.generation});
+                ValidatedSegments().Remember({digest, first_revision, last_revision, final.generation});
             manifest["segments"].push_back({
                 {"file", name}, {"size_bytes", payload.size()}, {"sha256", hash},
                 {"first_revision", first_revision}, {"last_revision", last_revision},
@@ -1279,7 +1402,7 @@ bool CaptureVerifiedTelemetryCheckpointState(
             return false;
         }
         PopulateVerifiedStateFromManifest(
-            std::move(content), manifest, status, verified_state);
+            content, manifest, status, verified_state);
         if (!TryVerifyTelemetryCheckpointFromStateImpl(
                 report_directory, *verified_state, nullptr)) {
             *verified_state = {};

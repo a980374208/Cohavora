@@ -278,7 +278,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
     hr = capture_graph_builder_->SetFiltergraph(graph_builder_.Get());
     if (FAILED(hr)) return false;
 
-    // 查找目标视频输入设备 Filter
+    // Locate the target video input device Filter
     ComPtr<ICreateDevEnum> dev_enum;
     hr = CoCreateInstance(CLSID_SystemDeviceEnum, nullptr, CLSCTX_INPROC_SERVER,
                           IID_PPV_ARGS(&dev_enum));
@@ -341,7 +341,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
     hr = graph_builder_->AddFilter(source_filter_.Get(), L"Video Capture Source");
     if (FAILED(hr)) return false;
 
-    // 尝试在 Source Filter 的输出 Pin 上设置期望的分辨率与帧率
+    // Try configuring the requested resolution and frame rate on the Source Filter's output Pin
     ComPtr<IAMStreamConfig> stream_config;
     hr = capture_graph_builder_->FindInterface(&PIN_CATEGORY_CAPTURE, &MEDIATYPE_Video,
                                                source_filter_.Get(), IID_PPV_ARGS(&stream_config));
@@ -359,7 +359,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
     const auto source_format = stream_config ? ConfigureCaptureFormat(stream_config.Get())
                                             : DShowPixelFormat::Unknown;
 
-    // 创建 SampleGrabber Filter
+    // Create the SampleGrabber Filter
     hr = CoCreateInstance(CLSID_SampleGrabber_Local, nullptr, CLSCTX_INPROC_SERVER,
                           IID_PPV_ARGS(&grabber_filter_));
     if (FAILED(hr) || !grabber_filter_) {
@@ -391,7 +391,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
     grabber_callback_ = Microsoft::WRL::Make<DShowSampleGrabberCallback>(weak_from_this());
     sample_grabber->SetCallback(grabber_callback_.Get(), 1); // 1 = BufferCB
 
-    // 创建 NullRenderer Filter
+    // Create the NullRenderer Filter
     hr = CoCreateInstance(CLSID_NullRenderer_Local, nullptr, CLSCTX_INPROC_SERVER,
                           IID_PPV_ARGS(&null_renderer_));
     if (FAILED(hr) || !null_renderer_) {
@@ -402,8 +402,8 @@ bool DShowVideoCapture::BuildFilterGraph() {
     hr = graph_builder_->AddFilter(null_renderer_.Get(), L"Null Renderer");
     if (FAILED(hr)) return false;
 
-    // 智能连接 Filter 管道:
-    // 方案 1: 尝试标准 RenderStream (PIN_CATEGORY_CAPTURE)
+    // Intelligently connect the Filter graph pipeline:
+    // Option 1: Try standard RenderStream (PIN_CATEGORY_CAPTURE)
     hr = capture_graph_builder_->RenderStream(
         &PIN_CATEGORY_CAPTURE,
         &MEDIATYPE_Video,
@@ -412,7 +412,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
         null_renderer_.Get()
     );
 
-    // 方案 2: 尝试标准 RenderStream (PIN_CATEGORY_PREVIEW)
+    // Option 2: Try standard RenderStream (PIN_CATEGORY_PREVIEW)
     if (FAILED(hr)) {
         hr = capture_graph_builder_->RenderStream(
             &PIN_CATEGORY_PREVIEW,
@@ -423,7 +423,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
         );
     }
 
-    // 方案 3: 尝试无 Category RenderStream
+    // Option 3: Try RenderStream without a category
     if (FAILED(hr)) {
         hr = capture_graph_builder_->RenderStream(
             nullptr,
@@ -434,7 +434,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
         );
     }
 
-    // 方案 4: 直接通过 IGraphBuilder::Connect 进行智能 Pin 直连 (针对 OBS Virtual Camera 等虚拟驱动)
+    // Option 4: Direct intelligent Pin connection via IGraphBuilder::Connect (for virtual drivers such as OBS Virtual Camera)
     if (FAILED(hr)) {
         auto src_out = GetFilterPin(source_filter_.Get(), PINDIR_OUTPUT);
         auto grab_in = GetFilterPin(grabber_filter_.Get(), PINDIR_INPUT);
@@ -454,7 +454,7 @@ bool DShowVideoCapture::BuildFilterGraph() {
         return false;
     }
 
-    // 获取协商后的实际格式与分辨率
+    // Query the actual negotiated format and resolution
     AM_MEDIA_TYPE connected_mt;
     ZeroMemory(&connected_mt, sizeof(AM_MEDIA_TYPE));
     hr = sample_grabber->GetConnectedMediaType(&connected_mt);
@@ -470,9 +470,9 @@ bool DShowVideoCapture::BuildFilterGraph() {
     graph_builder_.As(&media_control_);
     graph_builder_.As(&media_event_);
 
-    // 关键修复：关闭参考时钟 (SetSyncSource(nullptr))
-    // 虚拟摄像头（OBS Virtual Camera）和实时采集源的时间戳基于系统启动时间（如 200,000+ 秒）。
-    // 若开启 DirectShow 默认时钟，NullRenderer 会等待时钟赶上时间戳，导致在第 1 帧后永久阻塞！
+    // Critical fix: disable the reference clock (SetSyncSource(nullptr))
+    // Virtual cameras (OBS Virtual Camera) and live capture sources timestamp frames from system uptime (e.g., 200,000+ seconds).
+    // With the default DirectShow clock enabled, NullRenderer waits for the clock to catch up to the timestamp, hanging permanently after frame 1!
     ComPtr<IMediaFilter> media_filter;
     if (SUCCEEDED(graph_builder_.As(&media_filter)) && media_filter) {
         media_filter->SetSyncSource(nullptr);
@@ -523,7 +523,7 @@ bool DShowVideoCapture::StartOnGraphThread() {
     }
 
     if (media_control_) {
-        // 确保时钟在 Run 之前已彻底禁用
+        // Ensure the reference clock is completely disabled before Run
         ComPtr<IMediaFilter> media_filter;
         if (SUCCEEDED(graph_builder_.As(&media_filter)) && media_filter) {
             media_filter->SetSyncSource(nullptr);
@@ -578,7 +578,7 @@ void DShowVideoCapture::OnRawFrameReceived(double sample_time, const uint8_t* bu
         buffer = packed.data();
     }
 
-    // 输出目标 VideoFrame
+    // Output target VideoFrame
     VideoFrame frame;
     if (config_.output_format == VideoBufferType::RGBA) {
         frame = VideoFrame::createUninit(w, h, VideoBufferType::RGBA);

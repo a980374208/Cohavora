@@ -6,12 +6,15 @@
 #include <QtCore/QString>
 #include <QtCore/QSettings>
 #include <functional>
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
 #include "src/net/credential_store.h"
 #include "src/core/video_resolution_match.h"
+#include "src/core/prejoin_device_check.h"
 #include "src/media/uplink_noise_suppressor.h"
 #include "src/net/http_types.h"
 #include "src/net/openmeeting_http_client.h"
@@ -148,8 +151,8 @@ enum class MeetingEncryptionEntry {
     JoinMeeting,
 };
 
-// 业务账号会话的失效原因。它与 LiveKit 房间连接的断开原因严格分离：
-// 前者负责清理全局认证状态，后者只影响当前会议。
+// Business account session invalidation reason. Strictly separated from LiveKit room disconnect reasons:
+// the former clears global auth state, whereas the latter only affects the current meeting.
 enum class SessionInvalidationReason {
     Unknown,
     DuplicatedLogin,
@@ -164,7 +167,7 @@ class SessionManager : public QObject {
 public:
     static SessionManager &instance();
 
-    // 会话与用户信息
+    // Session and user info
     bool isLoggedIn() const;
     const UserInfo &currentUser() const;
     QString token() const;
@@ -172,7 +175,7 @@ public:
     QString nickname() const;
     void updateCurrentUserNickname(const QString &nickname);
 
-    // 持久化的登录与网络配置
+    // Persisted login and network configuration
     QString savedAccount() const { return _savedAccount; }
     bool isRememberSession() const { return _rememberSession; }
     bool isAutoLogin() const { return _autoLogin; }
@@ -216,8 +219,22 @@ public:
     QString persistenceMessage() const { return credentialStatusMessage(_credentialStatus); }
     CredentialStatus credentialStatus() const { return _credentialStatus; }
 
-    // 媒体首选项
+    // Media preferences
     const MediaPreferences &mediaPreferences() const { return _mediaPrefs; }
+    struct DeviceObservation {
+        QString endpoint;
+        std::chrono::steady_clock::time_point observedAt;
+        cohavora::media::DeviceCheckStatus status = cohavora::media::DeviceCheckStatus::Unchecked;
+    };
+    using DeviceObservations = std::array<DeviceObservation, static_cast<int>(cohavora::media::PrejoinDevice::Count)>;
+    const DeviceObservations &deviceObservations() const { return _deviceObservations; }
+    void recordDeviceObservation(
+            cohavora::media::PrejoinDevice kind, const QString &endpoint,
+            cohavora::media::DeviceCheckStatus status = cohavora::media::DeviceCheckStatus::Verified) {
+        using cohavora::media::DeviceCheckStatus;
+        if (status == DeviceCheckStatus::Verified && endpoint.isEmpty()) status = DeviceCheckStatus::Unchecked;
+        _deviceObservations[static_cast<int>(kind)] = {endpoint, std::chrono::steady_clock::now(), status};
+    }
     void setMediaPreferences(const MediaPreferences &prefs);
     void setEnableMicrophone(bool enable);
     void setEnableSpeaker(bool enable);
@@ -232,14 +249,15 @@ public:
     const MeetingSecurityPreferences &meetingSecurityPreferences() const;
     void setMeetingSecurityPreferences(const MeetingSecurityPreferences &prefs);
     bool hasMeetingEncryptionKey() const;
+    bool applyRoomEncryptionPolicy(std::optional<bool> required, livekit::MeetingEncryptionRequest &request) const;
     void setMeetingEncryptionKey(std::vector<uint8_t> material);
     void clearMeetingEncryptionKey();
     livekit::MeetingEncryptionRequest meetingEncryptionRequest(MeetingEncryptionEntry entry) const;
 
-    // HTTP 客户端获取
+    // HTTP client accessor
     OpenMeetingHttpClient &httpClient();
 
-    // 登录业务操作
+    // Login business operations
     bool setServerBaseUrl(const QString &url);
     bool setRegistrationServerBaseUrl(const QString &url);
     // Linux remember=true waits for the save terminal before completion.
@@ -256,18 +274,18 @@ public:
                       const QString &nickname,
                       std::function<void(bool success, const QString &errMsg, const UserInfo &user)> callback);
 
-    // 访客/离线调试入会模式
+    // Guest / offline debug join mode
     void loginAsGuest(const QString &nickname, const QString &customUserId = QString());
 
-    // 统一清理内存与持久化登录态。Token 已失效时不再请求业务端 logout。
+    // Unified cleanup of in-memory and persisted login state. Skips business-server logout when token is already invalid.
     void logout(bool notifyServer = true);
 
-    // 由可信业务服务端事件或 HTTP 鉴权失败触发的全局失效入口。该调用幂等，
-    // 并统一复用 logout(false) 清理 HTTP token 和持久化用户信息。
+    // Global invalidation entry point triggered by trusted business-server events or HTTP auth failures. Idempotent,
+    // reusing logout(false) to clear the HTTP token and persisted user info.
     void invalidateSession(SessionInvalidationReason reason);
     bool isSessionInvalidating() const { return _sessionInvalidating; }
 
-    // 加载与持久化
+    // Load and persistence
     void loadFromSettings();
     void saveToSettings();
 
@@ -279,8 +297,8 @@ signals:
     void currentUserProfileChanged(const UserInfo &user);
     void loggedOut();
     void sessionInvalidated(SessionInvalidationReason reason);
-    // 兼容已有 TokenExpired/TokenInvalid UI 订阅；新逻辑优先监听
-    // sessionInvalidated，以便同时处理重复登录等业务失效原因。
+    // Kept for backward compatibility with existing TokenExpired/TokenInvalid UI subscribers; new code should prefer
+    // sessionInvalidated to handle business invalidation reasons such as duplicate login.
     void sessionExpired();
     void preferencesChanged(const MediaPreferences &prefs);
     void meetingSecurityPreferencesChanged();
@@ -309,6 +327,7 @@ private:
 
     UserInfo _currentUser;
     MediaPreferences _mediaPrefs;
+    DeviceObservations _deviceObservations;
     MeetingSecurityPreferences _meetingSecurityPrefs;
     std::unique_ptr<livekit::MeetingEncryptionKey> _meetingEncryptionKey;
     QString _savedAccount;

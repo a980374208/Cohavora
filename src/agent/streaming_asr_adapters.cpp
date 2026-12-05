@@ -51,6 +51,7 @@ bool isReservedCustomWsHeader(const QString &name) {
 		lower == QStringLiteral("sec-websocket-accept") ||
 		lower == QStringLiteral("authorization") ||
 		lower == QStringLiteral("xi-api-key") ||
+		lower == QStringLiteral("x-goog-api-key") ||
 		lower == QStringLiteral("x-dashscope-workspace") ||
 		lower.startsWith(QStringLiteral("x-api-"));
 }
@@ -222,6 +223,15 @@ QString normalizeIso639PrimaryLanguage(const QString &raw) {
 	if (token.isEmpty() || token == QStringLiteral("auto")) {
 		return {};
 	}
+	return token;
+}
+
+QString normalizeBcp47LanguageCode(const QString &raw) {
+	QString token = raw.trimmed();
+	if (token.isEmpty() || token.compare(QStringLiteral("auto"), Qt::CaseInsensitive) == 0) {
+		return {};
+	}
+	token.replace(QLatin1Char('_'), QLatin1Char('-'));
 	return token;
 }
 
@@ -411,10 +421,14 @@ std::vector<uint8_t> gzipDecompressBytes(const uint8_t *data, size_t size, bool 
 			}
 			out.insert(out.end(), buf, buf + produced);
 		}
-	} while (ret != Z_STREAM_END && zs.avail_in > 0);
+		if (ret == Z_BUF_ERROR || (produced == 0 && ret != Z_STREAM_END && zs.avail_in == 0)) {
+			inflateEnd(&zs);
+			return {};
+		}
+	} while (ret != Z_STREAM_END);
 
 	inflateEnd(&zs);
-	if (ret != Z_STREAM_END && out.empty()) {
+	if (ret != Z_STREAM_END) {
 		return {};
 	}
 	if (ok) *ok = true;
@@ -472,14 +486,17 @@ std::vector<uint8_t> buildVolcengineAudioPacket(
 	}
 
 	const uint8_t flags = isLast ? 0x03 : 0x01;
-	const int32_t encodedSeq = isLast ? -std::abs(sequence) : std::abs(sequence);
+	const uint32_t seqMag = (sequence < 0)
+		? static_cast<uint32_t>(-static_cast<int64_t>(sequence))
+		: static_cast<uint32_t>(sequence);
+	const uint32_t encodedSeq = isLast ? (0u - seqMag) : seqMag;
 
 	std::vector<uint8_t> pkt(12 + body.size());
 	pkt[0] = 0x11;
 	pkt[1] = static_cast<uint8_t>((0x2 << 4) | flags); // msgType=2 (AudioOnlyRequest)
 	pkt[2] = static_cast<uint8_t>(useGzip ? 0x01 : 0x00); // serial=0 Raw, comp=0|1
 	pkt[3] = 0x00;
-	writeBe32(&pkt[4], static_cast<uint32_t>(encodedSeq));
+	writeBe32(&pkt[4], encodedSeq);
 	writeBe32(&pkt[8], static_cast<uint32_t>(body.size()));
 	if (!body.empty()) {
 		std::memcpy(&pkt[12], body.data(), body.size());
@@ -512,7 +529,7 @@ VolcengineSaucServerPacket parseVolcengineServerPacket(const std::vector<uint8_t
 		offset += 4;
 		const uint32_t payloadLen = readBe32(&packet[offset]);
 		offset += 4;
-		if (offset + payloadLen > packet.size()) {
+		if (payloadLen > packet.size() - offset || payloadLen > kMaxDecompressBytes) {
 			return out;
 		}
 		if (out.compression == 0x01) {
@@ -539,7 +556,7 @@ VolcengineSaucServerPacket parseVolcengineServerPacket(const std::vector<uint8_t
 	}
 	const uint32_t payloadLen = readBe32(&packet[offset]);
 	offset += 4;
-	if (offset + payloadLen > packet.size()) {
+	if (payloadLen > packet.size() - offset || payloadLen > kMaxDecompressBytes) {
 		return out;
 	}
 	if (out.compression == 0x01) {
@@ -849,6 +866,53 @@ QUrl resolveStreamingSpeechEndpointUrl(
 			}
 		}
 		url.setQuery(query);
+		break;
+	}
+	case AgentSpeechProtocolMode::GeminiLiveWs: {
+		if (!path.contains(QStringLiteral("BidiGenerateContent"), Qt::CaseInsensitive)) {
+			const int alphaIdx = path.indexOf(QStringLiteral("/v1alpha"), Qt::CaseInsensitive);
+			const int betaIdx = path.indexOf(QStringLiteral("/v1beta"), Qt::CaseInsensitive);
+			const int v1Idx = path.indexOf(QStringLiteral("/v1"), Qt::CaseInsensitive);
+			const bool useAlpha = (alphaIdx >= 0);
+			const QString versionTag = useAlpha
+				? QStringLiteral("v1alpha")
+				: QStringLiteral("v1beta");
+			const QString bidiSuffix = QStringLiteral("/ws/google.ai.generativelanguage.") +
+				versionTag +
+				QStringLiteral(".GenerativeService.BidiGenerateContent");
+			QString prefix;
+			if (useAlpha && alphaIdx > 0) {
+				prefix = path.left(alphaIdx);
+			} else if (betaIdx > 0) {
+				prefix = path.left(betaIdx);
+			} else if (v1Idx > 0 && betaIdx < 0 && alphaIdx < 0) {
+				prefix = path.left(v1Idx);
+			} else if (path != QStringLiteral("/") &&
+					   path.compare(QStringLiteral("/v1"), Qt::CaseInsensitive) != 0 &&
+					   path.compare(QStringLiteral("/v1/"), Qt::CaseInsensitive) != 0 &&
+					   path.compare(QStringLiteral("/v1beta"), Qt::CaseInsensitive) != 0 &&
+					   path.compare(QStringLiteral("/v1beta/"), Qt::CaseInsensitive) != 0 &&
+					   path.compare(QStringLiteral("/v1alpha"), Qt::CaseInsensitive) != 0 &&
+					   path.compare(QStringLiteral("/v1alpha/"), Qt::CaseInsensitive) != 0) {
+				QString clean = path;
+				for (const char *sfx : { "/chat/completions", "/audio/transcriptions", "/transcriptions", "/models" }) {
+					const QString s = QLatin1String(sfx);
+					if (clean.endsWith(s, Qt::CaseInsensitive)) {
+						clean.chop(s.size());
+						break;
+					}
+				}
+				while (clean.endsWith(QLatin1Char('/'))) {
+					clean.chop(1);
+				}
+				prefix = clean;
+			}
+			url.setPath(prefix + bidiSuffix);
+		}
+		if (query.hasQueryItem(QStringLiteral("alt"))) {
+			query.removeAllQueryItems(QStringLiteral("alt"));
+			url.setQuery(query);
+		}
 		break;
 	}
 	default:
@@ -2918,6 +2982,223 @@ void XaiSttAsrSession::onTextMessageOnStrand(const std::string &payload) {
 		_lastInterimText.clear();
 		_lastInterimLanguage.clear();
 		finishCleanlyFromStrand();
+	}
+}
+
+// =========================================================================
+// 8. GeminiLiveAsrSession (Google Gemini Live API BidiGenerateContent)
+// =========================================================================
+
+GeminiLiveAsrSession::GeminiLiveAsrSession(const StreamingAsrConfig &config)
+	: BaseWsStreamingAsrSession(config) {
+}
+
+BaseWsStreamingAsrSession::ResolvedConnection GeminiLiveAsrSession::buildConnection() const {
+	ResolvedConnection res;
+	QString err;
+	const QUrl url = resolveStreamingSpeechEndpointUrl(
+		AgentSpeechProtocolMode::GeminiLiveWs,
+		_config.endpointUrl,
+		_config.model,
+		_config.language,
+		&err,
+		_config.prompt);
+	if (!url.isValid()) {
+		res.errorMessage = err;
+		return res;
+	}
+	res.allowPlaintextLoopback = (url.scheme() == QStringLiteral("ws"));
+	const QString trimmedKey = _config.apiKey.trimmed();
+	if (trimmedKey.isEmpty() && !res.allowPlaintextLoopback) {
+		res.errorMessage = QCoreApplication::translate(
+			"MeetingUI", "A Google Gemini API key is required for Google Gemini Live WebSocket ASR.");
+		return res;
+	}
+	res.url = url.toString(QUrl::FullyEncoded);
+	if (!trimmedKey.isEmpty()) {
+		res.extraHeaders.emplace_back("x-goog-api-key", trimmedKey.toStdString());
+	}
+	appendCustomHeaders(_config, res.extraHeaders);
+	res.valid = true;
+	return res;
+}
+
+void GeminiLiveAsrSession::onConnectedOnStrand() {
+	QString modelName = _config.model.trimmed();
+	if (modelName.isEmpty()) {
+		modelName = QStringLiteral("gemini-3.5-transcribe-live");
+	}
+	const bool isTranscribeLive = isGeminiLiveTranscribeModelId(modelName);
+	if (!modelName.startsWith(QStringLiteral("models/"), Qt::CaseInsensitive)) {
+		modelName.prepend(QStringLiteral("models/"));
+	}
+
+	QJsonObject transcriptionCfg;
+	if (isTranscribeLive) {
+		const QString langTag = normalizeBcp47LanguageCode(_config.language);
+		if (!langTag.isEmpty()) {
+			QJsonArray langs;
+			langs.append(langTag);
+			transcriptionCfg.insert(QStringLiteral("languageCodes"), langs);
+		}
+		if (!_config.prompt.trimmed().isEmpty()) {
+			const QStringList terms = parseXaiSttKeyterms(_config.prompt, 4000);
+			if (!terms.isEmpty()) {
+				QJsonArray vocab;
+				for (const QString &term : terms) {
+					vocab.append(term);
+				}
+				transcriptionCfg.insert(QStringLiteral("customVocabulary"), vocab);
+			}
+		}
+	}
+
+	QJsonArray modalities;
+	modalities.append(QStringLiteral("TEXT"));
+	QJsonObject genConfig;
+	genConfig.insert(QStringLiteral("responseModalities"), modalities);
+
+	QJsonObject setupObj;
+	setupObj.insert(QStringLiteral("model"), modelName);
+	setupObj.insert(QStringLiteral("generationConfig"), genConfig);
+	setupObj.insert(QStringLiteral("inputAudioTranscription"), transcriptionCfg);
+
+	QJsonObject root;
+	root.insert(QStringLiteral("setup"), setupObj);
+	sendTextOnStrand(QJsonDocument(root).toJson(QJsonDocument::Compact).toStdString());
+}
+
+void GeminiLiveAsrSession::sendAudioChunkOnStrand(const std::vector<uint8_t> &pcmBytes) {
+	if (pcmBytes.empty()) {
+		return;
+	}
+	_hasAudioSent = true;
+	QJsonObject audioObj;
+	audioObj.insert(QStringLiteral("mimeType"), QStringLiteral("audio/pcm;rate=16000"));
+	audioObj.insert(QStringLiteral("data"), makeBase64Pcm(pcmBytes));
+
+	QJsonObject realtimeInputObj;
+	realtimeInputObj.insert(QStringLiteral("audio"), audioObj);
+
+	QJsonObject root;
+	root.insert(QStringLiteral("realtimeInput"), realtimeInputObj);
+	sendTextOnStrand(QJsonDocument(root).toJson(QJsonDocument::Compact).toStdString());
+}
+
+void GeminiLiveAsrSession::sendFinishOnStrand() {
+	if (!_hasAudioSent) {
+		finishCleanlyFromStrand();
+		return;
+	}
+	QJsonObject realtimeInputObj;
+	realtimeInputObj.insert(QStringLiteral("audioStreamEnd"), true);
+
+	QJsonObject root;
+	root.insert(QStringLiteral("realtimeInput"), realtimeInputObj);
+	sendTextOnStrand(QJsonDocument(root).toJson(QJsonDocument::Compact).toStdString());
+}
+
+void GeminiLiveAsrSession::onBeforeFinishOnStrand() {
+	const QString trailing = _lastInterimText.trimmed();
+	if (!trailing.isEmpty()) {
+		const QString segId = QStringLiteral("gemini-%1").arg(_segmentSeq);
+		++_segmentSeq;
+		_lastInterimText.clear();
+		emitResultFromStrand(StreamingAsrResult{
+			segId,
+			trailing,
+			true,
+			normalizeBcp47LanguageCode(_config.language),
+		});
+	}
+}
+
+void GeminiLiveAsrSession::onTextMessageOnStrand(const std::string &payload) {
+	handleJsonMessageOnStrand(QByteArray(payload.data(), static_cast<int>(payload.size())));
+}
+
+void GeminiLiveAsrSession::onBinaryMessageOnStrand(const std::vector<uint8_t> &payload) {
+	if (payload.empty()) {
+		return;
+	}
+	handleJsonMessageOnStrand(QByteArray(
+		reinterpret_cast<const char *>(payload.data()),
+		static_cast<int>(payload.size())));
+}
+
+void GeminiLiveAsrSession::handleJsonMessageOnStrand(const QByteArray &rawBytes) {
+	QJsonParseError err{};
+	const QJsonDocument doc = QJsonDocument::fromJson(rawBytes, &err);
+	if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+		return;
+	}
+	const QJsonObject root = doc.object();
+	if (root.contains(QStringLiteral("error")) && !root.value(QStringLiteral("error")).isNull()) {
+		const QString detail = extractJsonErrorMessage(root);
+		failFromStrand(detail.isEmpty()
+			? QStringLiteral("Google Gemini Live WebSocket error.")
+			: detail);
+		return;
+	}
+	if (root.contains(QStringLiteral("setupComplete"))) {
+		if (!_readyMarked) {
+			_readyMarked = true;
+			markReadyOnStrand();
+		}
+	}
+	if (root.contains(QStringLiteral("goAway")) && isFinishingOnStrand()) {
+		finishCleanlyFromStrand();
+		return;
+	}
+	if (root.contains(QStringLiteral("serverContent")) &&
+		root.value(QStringLiteral("serverContent")).isObject()) {
+		if (!_readyMarked) {
+			_readyMarked = true;
+			markReadyOnStrand();
+		}
+		const QJsonObject sc = root.value(QStringLiteral("serverContent")).toObject();
+		const QString effectiveLang = normalizeBcp47LanguageCode(_config.language);
+
+		if (sc.contains(QStringLiteral("interimInputTranscription")) &&
+			sc.value(QStringLiteral("interimInputTranscription")).isObject()) {
+			const QString text = sc.value(QStringLiteral("interimInputTranscription")).toObject()
+				.value(QStringLiteral("text")).toString().trimmed();
+			if (!text.isEmpty()) {
+				_lastInterimText = text;
+				const QString segId = QStringLiteral("gemini-%1").arg(_segmentSeq);
+				emitResultFromStrand(StreamingAsrResult{ segId, text, false, effectiveLang });
+			}
+		}
+
+		if (sc.contains(QStringLiteral("inputTranscription")) &&
+			sc.value(QStringLiteral("inputTranscription")).isObject()) {
+			const QString text = sc.value(QStringLiteral("inputTranscription")).toObject()
+				.value(QStringLiteral("text")).toString().trimmed();
+			if (!text.isEmpty()) {
+				_lastInterimText.clear();
+				const QString segId = QStringLiteral("gemini-%1").arg(_segmentSeq);
+				++_segmentSeq;
+				emitResultFromStrand(StreamingAsrResult{ segId, text, true, effectiveLang });
+				if (isFinishingOnStrand()) {
+					finishCleanlyFromStrand();
+					return;
+				}
+			}
+		}
+
+		if (sc.value(QStringLiteral("turnComplete")).toBool(false)) {
+			const QString trailing = _lastInterimText.trimmed();
+			if (!trailing.isEmpty()) {
+				const QString segId = QStringLiteral("gemini-%1").arg(_segmentSeq);
+				++_segmentSeq;
+				_lastInterimText.clear();
+				emitResultFromStrand(StreamingAsrResult{ segId, trailing, true, effectiveLang });
+			}
+			if (isFinishingOnStrand()) {
+				finishCleanlyFromStrand();
+				return;
+			}
+		}
 	}
 }
 

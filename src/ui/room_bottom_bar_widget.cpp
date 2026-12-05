@@ -42,11 +42,55 @@ void loadDeviceMenu(QMenu *menu, Discovery &discovery, Apply apply) {
     });
 }
 
+template <typename OnTrigger>
+void populateSimulateScenarioActions(QMenu *targetMenu, QObject *receiver, OnTrigger &&onTrigger) {
+	if (!targetMenu) return;
+	struct ScenarioEntry {
+		QString name;
+		livekit::SimulateScenarioType type;
+	};
+	const std::vector<ScenarioEntry> entries = {
+		{ QCoreApplication::translate("MeetingUI", "Signal reconnect"), livekit::SimulateScenarioType::SignalReconnect },
+		{ QCoreApplication::translate("MeetingUI", "Full reconnect"), livekit::SimulateScenarioType::FullReconnect },
+		{ QCoreApplication::translate("MeetingUI", "Speaker update"), livekit::SimulateScenarioType::SpeakerUpdate },
+		{ QCoreApplication::translate("MeetingUI", "Node failure"), livekit::SimulateScenarioType::NodeFailure },
+		{ QCoreApplication::translate("MeetingUI", "Server migration"), livekit::SimulateScenarioType::Migration },
+		{ QCoreApplication::translate("MeetingUI", "Server disconnect"), livekit::SimulateScenarioType::ServerLeave },
+		{ QCoreApplication::translate("MeetingUI", "Switch ICE candidate"), livekit::SimulateScenarioType::SwitchCandidate },
+		{ QCoreApplication::translate("MeetingUI", "Rotate E2EE key"), livekit::SimulateScenarioType::E2eeKeyRatchet },
+		{ QCoreApplication::translate("MeetingUI", "Update participant name"), livekit::SimulateScenarioType::ParticipantName },
+		{ QCoreApplication::translate("MeetingUI", "Update participant metadata"), livekit::SimulateScenarioType::ParticipantMetadata },
+		{ QCoreApplication::translate("MeetingUI", "Clear simulation"), livekit::SimulateScenarioType::Clear }
+	};
+	for (const auto &entry : entries) {
+		QAction *act = targetMenu->addAction(entry.name);
+		QObject::connect(act, &QAction::triggered, receiver, [onTrigger, type = entry.type] {
+			onTrigger(type);
+		});
+	}
+}
+
 constexpr int kBottomBarHeight = 72;
 constexpr int kBottomBarPadding = 12;
 constexpr int kBottomBarGap = 6;
 constexpr int kBottomBarEndWidth = 88;
 constexpr int kBottomBarPreferredToolWidth = 76;
+
+QString formatRecordingDuration(int totalSeconds) {
+    const int safeSeconds = std::max(0, totalSeconds);
+    const int hours = safeSeconds / 3600;
+    const int mins = (safeSeconds % 3600) / 60;
+    const int secs = safeSeconds % 60;
+    if (hours > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(hours, 2, 10, QLatin1Char('0'))
+            .arg(mins, 2, 10, QLatin1Char('0'))
+            .arg(secs, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2")
+        .arg(mins, 2, 10, QLatin1Char('0'))
+        .arg(secs, 2, 10, QLatin1Char('0'));
+}
 
 } // namespace
 
@@ -305,6 +349,26 @@ void RoomBottomBarWidget::setActiveSidebar(int sidebarId) {
 	}
 }
 
+void RoomBottomBarWidget::setLocalRecordingState(
+		cohavora::media::LocalRecordingState state,
+		int elapsedSeconds) {
+	const int clampedSeconds = std::max(0, elapsedSeconds);
+	if (_localRecordingState == state && _localRecordingElapsedSeconds == clampedSeconds) {
+		return;
+	}
+	_localRecordingState = state;
+	_localRecordingElapsedSeconds = clampedSeconds;
+	update();
+}
+
+void RoomBottomBarWidget::setLocalRecordingAvailable(bool available) {
+	if (_localRecordingAvailable == available) {
+		return;
+	}
+	_localRecordingAvailable = available;
+	update();
+}
+
 void RoomBottomBarWidget::setInRecovery(bool inRecovery) {
 	if (_inRecovery == inRecovery) return;
 	_inRecovery = inRecovery;
@@ -328,7 +392,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 	const int w = width();
 	const int h = height();
 
-	// 方案 1：4 组悬浮胶囊岛 Dock（媒体 / 协作 / 侧栏 / 离开），与 Stage 同色融合底槽
+	// Option 1: 4 floating pill island docks (Media / Collaboration / Sidebars / Leave) blended with Stage background
 	_toolItems = {
 		// Group 0: Media
 		{ 1, QCoreApplication::translate("MeetingUI", "Unmute"), QCoreApplication::translate("MeetingUI", "Mute"), QRect(), true },
@@ -338,7 +402,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 		{ 3, QCoreApplication::translate("MeetingUI", "Share Screen"), QCoreApplication::translate("MeetingUI", "Share Screen"), QRect(), false },
 		{ 7, QCoreApplication::translate("MeetingUI", "Whiteboard"), QCoreApplication::translate("MeetingUI", "Whiteboard"), QRect(), false },
 		{ 4, QCoreApplication::translate("MeetingUI", "Invite"), QCoreApplication::translate("MeetingUI", "Invite"), QRect(), false },
-		{ 10, QCoreApplication::translate("MeetingUI", "Simulate Scenario"), QCoreApplication::translate("MeetingUI", "Simulate Scenario"), QRect(), false },
+		{ 10, QCoreApplication::translate("MeetingUI", "More"), QCoreApplication::translate("MeetingUI", "More"), QRect(), false },
 		// Group 2: Sidebars
 		{ 5, QCoreApplication::translate("MeetingUI", "Participants (%1)").arg(_participantCount), QCoreApplication::translate("MeetingUI", "Participants (%1)").arg(_participantCount), QRect(), false },
 		{ 6, QCoreApplication::translate("MeetingUI", "Chat"), QCoreApplication::translate("MeetingUI", "Chat"), QRect(), false },
@@ -443,10 +507,10 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::TextAntialiasing);
 
-	// 1. 与视频舞台无缝同色，呈现悬浮岛视觉且零覆盖 DX11 画布
+	// 1. Seamless Stage-matched background for a floating island look without overlapping the DX11 canvas
 	p.fillRect(rect(), themeColor(ColorRole::Stage));
 
-	// 2. 绘制 3 个悬浮胶囊岛容器
+	// 2. Draw 3 floating pill island containers
 	const QColor islandShadow(0, 0, 0, AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? 45 : 18);
 	for (const auto &gr : _dockGroupRects) {
 		if (gr.isEmpty()) continue;
@@ -464,11 +528,13 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 	labelFont.setPixelSize(12);
 	labelFont.setBold(false);
 
-	// 3. 绘制每个胶囊内工具项
+	// 3. Draw tool items inside each pill
 	for (const auto &item : _toolItems) {
 		const QRect r = item.rect;
 		if (r.isEmpty()) continue;
-		const bool available = item.id == 3 ? screenShareControlEnabled() : !_inRecovery;
+		const bool available = item.id == 3
+			? screenShareControlEnabled()
+			: (item.id == 10 ? moreControlEnabled() : !_inRecovery);
 		const bool hovered = available && (_hoveredId == item.id);
 
 		p.save();
@@ -569,7 +635,18 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 			}
 			if (!_compactDockLabels) shortLabel = QCoreApplication::translate("MeetingUI", "Invite");
 		} else if (item.id == 10) {
-			if (hovered) {
+			using RecState = cohavora::media::LocalRecordingState;
+			if (_localRecordingState == RecState::Recording) {
+				fill = themeColor(ColorRole::Danger, hovered ? 52 : 34);
+				border = themeColor(ColorRole::Danger, 95);
+				fg = themeColor(ColorRole::Danger);
+				iconRole = ColorRole::Danger;
+			} else if (_localRecordingState == RecState::Paused) {
+				fill = themeColor(ColorRole::Warning, hovered ? 52 : 34);
+				border = themeColor(ColorRole::Warning, 95);
+				fg = themeColor(ColorRole::Warning);
+				iconRole = ColorRole::Warning;
+			} else if (hovered) {
 				fill = themeColor(ColorRole::Hover);
 				fg = themeColor(ColorRole::Text);
 				iconRole = ColorRole::Text;
@@ -711,6 +788,16 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 			AppTheme::icon(AppTheme::Icon::Sparkle, iconRole).paint(&p, iconRect);
 		} else if (item.id == 10) {
 			AppTheme::icon(AppTheme::Icon::MoreHorizontal, iconRole).paint(&p, iconRect);
+			if (isLocalRecordingActive()) {
+				p.save();
+				p.setPen(Qt::NoPen);
+				p.setBrush(themeColor(
+					_localRecordingState == cohavora::media::LocalRecordingState::Recording
+						? ColorRole::Danger
+						: ColorRole::Warning));
+				p.drawEllipse(QRect(r.right() - 10, r.top() + 5, 6, 6));
+				p.restore();
+			}
 		}
 
 		if (!shortLabel.isEmpty()) {
@@ -732,7 +819,7 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 		p.restore();
 	}
 
-	// 4. 岛 4：独立实心红离开胶囊按钮
+	// 4. Island 4: Standalone solid red leave pill button
 	if (!_endMeetingRect.isEmpty()) {
 		p.save();
 		p.setPen(Qt::NoPen);
@@ -811,6 +898,17 @@ void RoomBottomBarWidget::showSpeakerDeviceMenu(const QPoint &globalPos) {
     showAudioEndpointMenu(globalPos, true);
 }
 
+#ifdef Q_OS_WIN
+void RoomBottomBarWidget::setEffectiveSpeakerDeviceId(std::optional<QString> deviceId) {
+    if (_effectiveSpeakerId == deviceId) return;
+    _effectiveSpeakerId = std::move(deviceId);
+    (_speakerDiscovery ? *_speakerDiscovery : SpeakerDeviceDiscovery()).invalidate();
+    if (_deviceMenu && _deviceMenu->objectName() == QStringLiteral("meetingSpeakerDeviceMenu")) {
+        _deviceMenu->close();
+    }
+}
+#endif
+
 void RoomBottomBarWidget::showAudioEndpointMenu(const QPoint &globalPos, bool speaker) {
     if (_inRecovery) return;
     auto *menu = createDeviceMenu(speaker ? "meetingSpeakerDeviceMenu" : "meetingMicrophoneDeviceMenu");
@@ -824,7 +922,12 @@ void RoomBottomBarWidget::showAudioEndpointMenu(const QPoint &globalPos, bool sp
             auto *action = target.addAction(title);
             action->setData(id);
             action->setCheckable(true);
+#ifdef Q_OS_WIN
+            action->setChecked(speaker ? (_effectiveSpeakerId &&
+                id.compare(*_effectiveSpeakerId, Qt::CaseInsensitive) == 0) : id == _currentMicId);
+#else
             action->setChecked(id == (speaker ? _currentSpeakerId : _currentMicId));
+#endif
             group->addAction(action);
             connect(action, &QAction::triggered, this, [this, speaker, id] {
                 if (_inRecovery) return;
@@ -870,16 +973,33 @@ void RoomBottomBarWidget::showVideoDeviceMenu(const QPoint &globalPos) {
             auto defaultDevice = std::find_if(devices.begin(), devices.end(),
                 [](const auto &device) { return device.is_default; });
             if (defaultDevice == devices.end()) defaultDevice = devices.begin();
+            const auto deviceIdFor = [](const livekit::CameraDeviceInfo &device) {
+                auto id = QString::fromStdString(device.path);
+                if (id.isEmpty()) id = QString::fromStdString(device.name);
+                return id;
+            };
+            auto checkedDevice = devices.end();
+            if (!_currentCameraPath.isEmpty()) {
+                checkedDevice = std::find_if(devices.begin(), devices.end(),
+                    [&](const auto &device) { return deviceIdFor(device) == _currentCameraPath; });
+                if (checkedDevice == devices.end()) {
+                    checkedDevice = std::find_if(devices.begin(), devices.end(),
+                        [&](const auto &device) {
+                            return QString::fromStdString(device.name) == _currentCameraPath;
+                        });
+                }
+            }
+            if (checkedDevice == devices.end()) checkedDevice = defaultDevice;
             auto *group = new QActionGroup(&target);
             for (const auto &device : devices) {
                 const bool isDefault = &device == &*defaultDevice;
-                const auto id = QString::fromStdString(device.path);
+                const auto id = deviceIdFor(device);
                 auto title = QString::fromStdString(device.name);
                 if (isDefault) title += QCoreApplication::translate("MeetingUI", " (System Default)");
                 auto *action = target.addAction(title);
                 action->setData(id);
                 action->setCheckable(true);
-                action->setChecked(_currentCameraPath.isEmpty() ? isDefault : _currentCameraPath == id);
+                action->setChecked(&device == &*checkedDevice);
                 group->addAction(action);
                 connect(action, &QAction::triggered, this, [this, id] {
                     if (_inRecovery) return;
@@ -908,9 +1028,12 @@ void RoomBottomBarWidget::mouseMoveEvent(QMouseEvent *e) {
 	int nextId = -1;
 	QString tip;
 
-	if (!_inRecovery || canStopScreenShare()) {
+	if (!_inRecovery || canStopScreenShare() || isLocalRecordingActive()) {
 		for (const auto &item : _toolItems) {
-			if ((item.id == 3 ? screenShareControlEnabled() : !_inRecovery) && item.rect.contains(pos)) {
+			const bool itemEnabled = item.id == 3
+				? screenShareControlEnabled()
+				: (item.id == 10 ? moreControlEnabled() : !_inRecovery);
+			if (itemEnabled && item.rect.contains(pos)) {
 				nextId = item.id;
 				switch (item.id) {
 				case 1: tip = _audioMuted ? QCoreApplication::translate("MeetingUI", "Unmute") : QCoreApplication::translate("MeetingUI", "Mute"); break;
@@ -922,7 +1045,17 @@ void RoomBottomBarWidget::mouseMoveEvent(QMouseEvent *e) {
 				case 6: tip = QCoreApplication::translate("MeetingUI", "Chat"); break;
 				case 7: tip = QCoreApplication::translate("MeetingUI", "Whiteboard"); break;
 				case 8: tip = QCoreApplication::translate("MeetingUI", "AI Copilot"); break;
-				case 10: tip = QCoreApplication::translate("MeetingUI", "Simulate Scenario"); break;
+				case 10:
+					if (_localRecordingState == cohavora::media::LocalRecordingState::Recording) {
+						tip = QCoreApplication::translate("MeetingUI", "More - Local Recording (%1)")
+							.arg(formatRecordingDuration(_localRecordingElapsedSeconds));
+					} else if (_localRecordingState == cohavora::media::LocalRecordingState::Paused) {
+						tip = QCoreApplication::translate("MeetingUI", "More - Local Recording Paused (%1)")
+							.arg(formatRecordingDuration(_localRecordingElapsedSeconds));
+					} else {
+						tip = QCoreApplication::translate("MeetingUI", "More");
+					}
+					break;
 				default: break;
 				}
 				break;
@@ -948,12 +1081,20 @@ void RoomBottomBarWidget::mouseMoveEvent(QMouseEvent *e) {
 
 void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 	if (_inRecovery) {
-		// Capture can always be stopped, including while transport recovery
-		// disables other operations. Network unpublish converges after recovery.
+		// Capture and local recording can always be stopped, including while transport
+		// recovery disables other operations. Network unpublish converges after recovery.
 		if (e->button() == Qt::LeftButton && canStopScreenShare()) {
 			for (const auto &item : _toolItems) {
 				if (item.id == 3 && item.rect.contains(e->pos())) {
 					_shareScreenStream.fire({});
+					return;
+				}
+			}
+		}
+		if (e->button() == Qt::LeftButton && isLocalRecordingActive()) {
+			for (const auto &item : _toolItems) {
+				if (item.id == 10 && item.rect.contains(e->pos())) {
+					showMoreMenu(mapToGlobal(QPoint(item.rect.left(), item.rect.top() - 10)));
 					return;
 				}
 			}
@@ -991,7 +1132,7 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 			if (item.rect.contains(e->pos())) {
 				switch (item.id) {
 				case 1: {
-					// 如果点击的是右侧下拉小三角区域 (宽 16px)
+					// If the right-side dropdown triangle area (16px wide) was clicked
 					if (e->pos().x() > item.rect.right() - 16) {
 						showAudioDeviceMenu(mapToGlobal(QPoint(item.rect.left(), item.rect.top() - 10)));
 						break;
@@ -1000,7 +1141,7 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 					break;
 				}
 				case 11: {
-					// 如果点击的是右侧下拉小三角区域 (宽 16px)
+					// If the right-side dropdown triangle area (16px wide) was clicked
 					if (e->pos().x() > item.rect.right() - 16) {
 						showSpeakerDeviceMenu(mapToGlobal(QPoint(item.rect.left(), item.rect.top() - 10)));
 						break;
@@ -1009,7 +1150,7 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 					break;
 				}
 				case 2: {
-					// 如果点击的是右侧下拉小三角区域 (宽 16px)
+					// If the right-side dropdown triangle area (16px wide) was clicked
 					if (e->pos().x() > item.rect.right() - 16) {
 						showVideoDeviceMenu(mapToGlobal(QPoint(item.rect.left(), item.rect.top() - 10)));
 						break;
@@ -1039,13 +1180,83 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 					_copilotStream.fire({});
 					break;
 				case 10:
-					showSimulateScenarioMenu(mapToGlobal(QPoint(item.rect.left(), item.rect.top() - 10)));
+					showMoreMenu(mapToGlobal(QPoint(item.rect.left(), item.rect.top() - 10)));
 					break;
 				}
 				break;
 			}
 		}
 	}
+}
+
+void RoomBottomBarWidget::showMoreMenu(const QPoint &globalPos) {
+	auto *menu = createDeviceMenu("meetingMoreMenu");
+	if (!menu) return;
+
+	using RecState = cohavora::media::LocalRecordingState;
+	QString recHeaderText = QCoreApplication::translate("MeetingUI", "Local Recording");
+	if (_localRecordingState == RecState::Recording) {
+		recHeaderText = QCoreApplication::translate("MeetingUI", "Local Recording (%1)")
+			.arg(formatRecordingDuration(_localRecordingElapsedSeconds));
+	} else if (_localRecordingState == RecState::Paused) {
+		recHeaderText = QCoreApplication::translate("MeetingUI", "Local Recording Paused (%1)")
+			.arg(formatRecordingDuration(_localRecordingElapsedSeconds));
+	}
+	QAction *recHeader = menu->addAction(recHeaderText);
+	recHeader->setEnabled(false);
+
+	if (_localRecordingState == RecState::Recording) {
+		QAction *pauseAct = menu->addAction(
+			QCoreApplication::translate("MeetingUI", "Pause Local Recording"));
+		pauseAct->setObjectName(QStringLiteral("meetingPauseLocalRecording"));
+		connect(pauseAct, &QAction::triggered, this, [this] {
+			_pauseLocalRecordingStream.fire({});
+		});
+		QAction *stopAct = menu->addAction(
+			QCoreApplication::translate("MeetingUI", "Stop Local Recording"));
+		stopAct->setObjectName(QStringLiteral("meetingStopLocalRecording"));
+		connect(stopAct, &QAction::triggered, this, [this] {
+			_stopLocalRecordingStream.fire({});
+		});
+	} else if (_localRecordingState == RecState::Paused) {
+		QAction *resumeAct = menu->addAction(
+			QCoreApplication::translate("MeetingUI", "Resume Local Recording"));
+		resumeAct->setObjectName(QStringLiteral("meetingResumeLocalRecording"));
+		connect(resumeAct, &QAction::triggered, this, [this] {
+			_resumeLocalRecordingStream.fire({});
+		});
+		QAction *stopAct = menu->addAction(
+			QCoreApplication::translate("MeetingUI", "Stop Local Recording"));
+		stopAct->setObjectName(QStringLiteral("meetingStopLocalRecording"));
+		connect(stopAct, &QAction::triggered, this, [this] {
+			_stopLocalRecordingStream.fire({});
+		});
+	} else {
+		QAction *startAct = menu->addAction(
+			QCoreApplication::translate("MeetingUI", "Start Local Recording"));
+		startAct->setObjectName(QStringLiteral("meetingStartLocalRecording"));
+		startAct->setEnabled(_localRecordingAvailable && !_inRecovery);
+		connect(startAct, &QAction::triggered, this, [this] {
+			if (!_localRecordingAvailable || _inRecovery) return;
+			_startLocalRecordingStream.fire({});
+		});
+	}
+
+	if (!_inRecovery) {
+		menu->addSeparator();
+		auto *simMenu = menu->addMenu(
+			QCoreApplication::translate("MeetingUI", "Simulate Scenario"));
+		AppTheme::styleMenu(
+			*simMenu,
+			AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+				? AppTheme::Tone::Dark
+				: AppTheme::Tone::Light);
+		populateSimulateScenarioActions(simMenu, this, [this](livekit::SimulateScenarioType type) {
+			_simulateScenarioStream.fire_copy(type);
+		});
+	}
+
+	menu->popup(globalPos);
 }
 
 void RoomBottomBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
@@ -1059,32 +1270,9 @@ void RoomBottomBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
 	QAction *header = menu.addAction(QCoreApplication::translate("MeetingUI", "Simulate Scenario"));
 	header->setEnabled(false);
 	menu.addSeparator();
-
-	struct ScenarioEntry {
-		QString name;
-		livekit::SimulateScenarioType type;
-	};
-
-	const std::vector<ScenarioEntry> entries = {
-		{ QCoreApplication::translate("MeetingUI", "Signal reconnect"), livekit::SimulateScenarioType::SignalReconnect },
-		{ QCoreApplication::translate("MeetingUI", "Full reconnect"), livekit::SimulateScenarioType::FullReconnect },
-		{ QCoreApplication::translate("MeetingUI", "Speaker update"), livekit::SimulateScenarioType::SpeakerUpdate },
-		{ QCoreApplication::translate("MeetingUI", "Node failure"), livekit::SimulateScenarioType::NodeFailure },
-		{ QCoreApplication::translate("MeetingUI", "Server migration"), livekit::SimulateScenarioType::Migration },
-		{ QCoreApplication::translate("MeetingUI", "Server disconnect"), livekit::SimulateScenarioType::ServerLeave },
-		{ QCoreApplication::translate("MeetingUI", "Switch ICE candidate"), livekit::SimulateScenarioType::SwitchCandidate },
-		{ QCoreApplication::translate("MeetingUI", "Rotate E2EE key"), livekit::SimulateScenarioType::E2eeKeyRatchet },
-		{ QCoreApplication::translate("MeetingUI", "Update participant name"), livekit::SimulateScenarioType::ParticipantName },
-		{ QCoreApplication::translate("MeetingUI", "Update participant metadata"), livekit::SimulateScenarioType::ParticipantMetadata },
-		{ QCoreApplication::translate("MeetingUI", "Clear simulation"), livekit::SimulateScenarioType::Clear }
-	};
-
-	for (const auto &entry : entries) {
-		QAction *act = menu.addAction(entry.name);
-		connect(act, &QAction::triggered, [this, type = entry.type] {
-			_simulateScenarioStream.fire_copy(type);
-		});
-	}
+	populateSimulateScenarioActions(&menu, this, [this](livekit::SimulateScenarioType type) {
+		_simulateScenarioStream.fire_copy(type);
+	});
 
 	menu.exec(globalPos);
 }

@@ -59,12 +59,12 @@ void AudioVisualizerWidget::hideEvent(QHideEvent *event) {
 void AudioVisualizerWidget::updateAnimation() {
     _animPhase = (_animPhase + 1) % 360;
 
-    // 对称多频段权重分布模板 (7 柱居中对称: 中间高，两侧递减)
+    // Symmetric multi-band weight distribution template (7 centered bars: highest in center, tapering to sides)
     static const std::vector<float> kSymmetricWeights = {
         0.45f, 0.75f, 0.95f, 1.00f, 0.95f, 0.75f, 0.45f
     };
 
-    // 当处于发言状态时，无论外界推送频率如何，都保持饱满的声浪活力
+    // When speaking is active, maintain lively waveform motion regardless of external push rate
     const float baseAmp = _active ? (0.40f + 0.60f * std::max(_inputLevel, 0.35f)) : 0.0f;
 
     for (int i = 0; i < _barCount; ++i) {
@@ -78,7 +78,7 @@ void AudioVisualizerWidget::updateAnimation() {
         }
 
         if (_active) {
-            // 各柱条采用不同角频率的多频段正弦调制，形成错落有致的律动声浪
+            // Apply multi-band sinusoidal modulation with distinct angular frequencies per bar for rhythmic wave motion
             float freq1 = 0.16f + 0.04f * static_cast<float>(i);
             float freq2 = 0.09f + 0.03f * static_cast<float>((i * 3) % 7);
             float wave1 = std::sin(static_cast<float>(_animPhase) * freq1 + static_cast<float>(i) * 0.9f);
@@ -87,10 +87,10 @@ void AudioVisualizerWidget::updateAnimation() {
             float dynamicLevel = baseAmp * weight * (0.50f + 0.35f * wave1 + 0.15f * wave2);
             _targetHeights[i] = std::clamp(dynamicLevel, 0.15f, 1.0f);
         } else {
-            _targetHeights[i] = 0.08f; // 静止时微小低柱
+            _targetHeights[i] = 0.08f; // Minimal idle bar height
         }
 
-        // 阻尼平滑插值: 上升快速 (0.65), 回落平缓 (0.18)
+        // Damped smooth interpolation: fast attack (0.65), gentle decay (0.18)
         if (_targetHeights[i] > _currentHeights[i]) {
             _currentHeights[i] += (_targetHeights[i] - _currentHeights[i]) * 0.65f;
         } else {
@@ -98,7 +98,7 @@ void AudioVisualizerWidget::updateAnimation() {
         }
     }
 
-    // 缓慢衰减输入音量
+    // Gradually decay input audio level
     _inputLevel *= 0.92f;
 
     update();
@@ -124,9 +124,9 @@ void AudioVisualizerWidget::paintEvent(QPaintEvent *event) {
         float normalizedH = _currentHeights[i];
         int barH = std::max(4, static_cast<int>(normalizedH * static_cast<float>(h - 2)));
         int x = startX + i * (barW + gap);
-        int y = (h - barH) / 2; // 垂直居中排列
+        int y = (h - barH) / 2; // Center vertically
 
-        // 现代渐变与圆角绘制
+        // Modern gradient and rounded-bar rendering
         QRect barRect(x, y, barW, barH);
         QColor col = _barColor;
         col.setAlphaF(_active ? 0.95f : 0.35f);

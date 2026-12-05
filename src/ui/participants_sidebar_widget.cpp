@@ -53,7 +53,7 @@ void ParticipantsSidebarWidget::setupUi() {
     headerLayout->addWidget(_closeBtn);
     mainLayout->addWidget(headerWidget);
 
-    // 2. 搜索框
+    // 2. Search box
     auto *searchContainer = new QWidget(this);
     auto *searchLayout = new QHBoxLayout(searchContainer);
     searchLayout->setContentsMargins(12, 4, 12, 8);
@@ -73,7 +73,7 @@ void ParticipantsSidebarWidget::setupUi() {
     _mediaStatusLabel->hide();
     mainLayout->addWidget(_mediaStatusLabel);
 
-    // 3. 参会人列表 (QListView + Model/Delegate)
+    // 3. Participants list (QListView + Model/Delegate)
     _listModel = new ParticipantListModel(this);
     _proxyModel = new ParticipantFilterProxyModel(this);
     _proxyModel->setSourceModel(_listModel);
@@ -97,7 +97,7 @@ void ParticipantsSidebarWidget::setupUi() {
 
     mainLayout->addWidget(_listView, 1);
 
-    // 4. 底部全员会控面板
+    // 4. Bottom all-participant control panel
     _bottomPanel = new QWidget(this);
     _bottomPanel->setObjectName("BottomPanel");
     _bottomPanel->setMinimumHeight(52);
@@ -169,7 +169,7 @@ void ParticipantsSidebarWidget::onMicClicked(const QString &identity) {
     if (target.isLocal) {
         emit localMicrophoneRequested(!_pendingAudioMuted.value_or(target.isAudioMuted));
     } else if (_coordinator->isHost()) {
-        // 主持人控制他人
+        // Host controls remote participant
         bool newMute = !target.isAudioMuted;
         _coordinator->requestParticipantMicrophone(target.identity, !newMute);
     }
@@ -184,7 +184,7 @@ void ParticipantsSidebarWidget::onCameraClicked(const QString &identity) {
     if (target.isLocal) {
         emit localCameraRequested(!_pendingVideoEnabled.value_or(target.isVideoEnabled));
     } else if (_coordinator->isHost()) {
-        // 主持人控制他人摄像头
+        // Host controls remote participant camera
         bool newEnable = !target.isVideoEnabled;
         _coordinator->requestParticipantCamera(target.identity, newEnable);
     }
@@ -202,7 +202,7 @@ void ParticipantsSidebarWidget::onMoreClicked(const QString &identity, const QPo
     if (target.isLocal) {
         const bool audioMuted = _pendingAudioMuted.value_or(target.isAudioMuted);
         const bool videoEnabled = _pendingVideoEnabled.value_or(target.isVideoEnabled);
-        // 本地用户菜单
+        // Local user menu
         auto *infoAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Role: Local Participant"));
         infoAct->setEnabled(false);
         auto *toggleMicAct = menu.addAction(audioMuted ? QCoreApplication::translate("MeetingUI", "Enable Microphone") : QCoreApplication::translate("MeetingUI", "Mute Myself"));
@@ -216,7 +216,7 @@ void ParticipantsSidebarWidget::onMoreClicked(const QString &identity, const QPo
             onCameraClicked(identity);
         });
     } else {
-        // 远端参会人
+        // Remote participant
         bool canAdmin = _coordinator->isHost();
         if (canAdmin) {
             auto *toggleMic = menu.addAction(target.isAudioMuted ? QCoreApplication::translate("MeetingUI", "Request Unmute") : QCoreApplication::translate("MeetingUI", "Mute Participant"));
@@ -278,19 +278,19 @@ void ParticipantsSidebarWidget::paintEvent(QPaintEvent *e) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, false);
 
-    // 1. 填充主体背景色
+    // 1. Fill main background color
     p.fillRect(rect(), Theme::color(Theme::ColorRole::Surface));
 
-    // 2. 明显又不突兀的立体双层分界线
-    // 舞台侧深邃暗阴影基底线 (x=0)
+    // 2. Prominent yet subtle 3D dual-layer divider
+    // Stage-side deep shadow baseline (x=0)
     p.setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
     p.drawLine(0, 0, 0, height());
 
-    // 侧边栏侧中度冷灰高光分割线 (x=1) - 清晰界定面板边缘
+    // Sidebar-side medium cool-gray highlight divider (x=1) - clearly defines panel edge
     p.setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
     p.drawLine(1, 0, 1, height());
 
-    // 3. 细微边缘层级环境阴影 (x=2 ~ 10)
+    // 3. Subtle edge ambient depth shadow (x=2 ~ 10)
     QLinearGradient shadow(2, 0, 10, 0);
     shadow.setColorAt(0.0, QColor(0, 0, 0, 45));
     shadow.setColorAt(1.0, QColor(0, 0, 0, 0));

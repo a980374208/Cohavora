@@ -20,7 +20,7 @@ struct AudioFrameEvent {
 class AudioStream {
 public:
     struct Options {
-        std::size_t capacity{0}; // 0 = 无界队列，非 0 = 环形覆盖
+        std::size_t capacity{0}; // 0 = unbounded queue, non-zero = ring-buffer overwrite
         std::string noise_cancellation_module;
         std::string noise_cancellation_options_json;
     };

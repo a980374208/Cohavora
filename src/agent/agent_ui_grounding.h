@@ -23,7 +23,7 @@ namespace OpenMeeting {
 [[nodiscard]] QString localizedScreenShareFloatingVideoModeLabel(const QString &mode);
 
 // Formats a user-facing UI label alongside its canonical tool parameter value
-// (e.g. "Dark (dark)" or "深色 (dark)") when the two differ.
+// (e.g. "Dark (dark)" or localized "Shense (dark)") when the two differ.
 [[nodiscard]] QString formatPreferenceDisplayWithParam(
 	const QString &displayLabel,
 	const QString &rawParam);

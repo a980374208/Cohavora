@@ -121,12 +121,12 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
     };
 
     if (payload.size() > kMaxChunkSize) {
-        // === DataStream Chunking 大包切片分发逻辑 ===
+        // === DataStream chunked dispatch logic for oversized payloads ===
         std::string stream_id = "ds_" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()) + "_" +
             std::to_string(stream_sequence.fetch_add(1, std::memory_order_relaxed));
 
-        // 1. 发送 Header 帧
+        // 1. Send Header frame
         proto::DataPacket header_pkt;
         header_pkt.set_kind(reliable ? proto::DataPacket::RELIABLE : proto::DataPacket::LOSSY);
         if (local_participant) {
@@ -151,7 +151,7 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
             return false;
         }
 
-        // 2. 切片发送 Chunks
+        // 2. Send payload Chunks
         size_t total_chunks = (payload.size() + kMaxChunkSize - 1) / kMaxChunkSize;
         for (size_t i = 0; i < total_chunks; ++i) {
             size_t offset = i * kMaxChunkSize;
@@ -176,7 +176,7 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
             }
         }
 
-        // 3. 发送 Trailer 结束帧
+        // 3. Send Trailer end frame
         proto::DataPacket trailer_pkt;
         trailer_pkt.set_kind(reliable ? proto::DataPacket::RELIABLE : proto::DataPacket::LOSSY);
         if (local_participant) {
@@ -1255,7 +1255,7 @@ void Room::OnIncomingDataPacketAt(
             (!sender_captured || IsSenderInstanceActive(packet_sender));
     };
 
-    // 尝试反序列化 Protobuf DataPacket
+    // Attempt to deserialize Protobuf DataPacket
     proto::DataPacket data_pkt;
     const bool parsed = data_pkt.ParseFromArray(payload.data(), static_cast<int>(payload.size()));
     {
@@ -2197,7 +2197,7 @@ void Room::OnIncomingDataPacketAt(
         }
     }
 
-    // 1. 优先校验解包 LiveKit RPC 报文 (Topic 为 lk.rpc)
+    // 1. Prioritize validating and unpacking LiveKit RPC messages (topic lk.rpc)
     if (real_topic == "lk.rpc") {
 
         std::string text_payload(real_payload.begin(), real_payload.end());
@@ -2223,7 +2223,7 @@ void Room::OnIncomingDataPacketAt(
         local_p = std::dynamic_pointer_cast<LocalParticipant>(resolved_participant);
     }
 
-    // 2. 解析并派发结构化 Chat 消息
+    // 2. Parse and dispatch structured Chat messages
     bool chat_dispatched = false;
     if (is_structured_chat) {
         const auto& pb_chat = data_pkt.chat_message();
@@ -2254,7 +2254,7 @@ void Room::OnIncomingDataPacketAt(
         }
     }
 
-    // 3. 派发原始 OnDataReceived 事件给 RoomListener
+    // 3. Dispatch raw OnDataReceived event to RoomListener
     if (!chat_dispatched && real_topic != "lk.chat" && real_topic != "lk-chat-topic" && real_topic != "lk.rpc") {
         {
             std::lock_guard lock(room_mutex_);

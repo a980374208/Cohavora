@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_lang_follow_system">跟随系统</string>
+    <string name="model_lang_zh_cn">简体中文</string>
+    <string name="model_lang_en_us">English</string>
+    <string name="model_error_format">%1$s：%2$s</string>
+
+    <!-- Appearance modes -->
+    <string name="model_appearance_obsidian">沉浸暗夜</string>
+    <string name="model_appearance_teal">青岚 Teal</string>
+    <string name="model_appearance_business_light">商务亮色</string>
+
+    <!-- Settings options -->
+    <string name="model_audio_route_system_default">跟随系统</string>
+    <string name="model_audio_route_speaker">扬声器</string>
+    <string name="model_audio_route_bluetooth_sco">蓝牙耳机优先</string>
+    <string name="model_audio_route_earpiece">听筒</string>
+    <string name="model_video_codec_h264_hw">MediaCodec H.264 硬件优先</string>
+    <string name="model_video_codec_hevc_power_save">HEVC (H.265) 节能优先</string>
+    <string name="model_video_codec_av1_fallback">AV1 / 软件自愈回退</string>
+    <string name="model_share_quality_smooth">流畅优先 · 1080p 30fps</string>
+    <string name="model_share_quality_clarity">文字清晰优先 · 2K 20fps</string>
+
+    <!-- Presence and event stream states -->
+    <string name="model_presence_online">在线</string>
+    <string name="model_presence_away">离开</string>
+    <string name="model_presence_in_meeting">会议中</string>
+    <string name="model_presence_busy">忙碌</string>
+    <string name="model_presence_offline">离线</string>
+    <string name="model_stream_disconnected">离线</string>
+    <string name="model_stream_connecting">连接中</string>
+    <string name="model_stream_connected">实时在线</string>
+    <string name="model_stream_reconnecting">重连中</string>
+
+    <!-- Meeting state and layout -->
+    <string name="model_layout_immersive_pip">沉浸画中画</string>
+    <string name="model_layout_speaker_focus">演讲者视图</string>
+    <string name="model_layout_grid_2x2">宫格视图</string>
+    <string name="model_repeat_none">不重复</string>
+    <string name="model_repeat_daily">每天</string>
+    <string name="model_repeat_weekly">每周</string>
+    <string name="model_repeat_monthly">每月</string>
+    <string name="model_room_conn_idle">未入会</string>
+    <string name="model_room_conn_connecting">正在接入房间…</string>
+    <string name="model_room_conn_connected">已连接</string>
+    <string name="model_room_conn_reconnecting">网络重连中…</string>
+    <string name="model_room_conn_leaving">正在离开…</string>
+    <string name="model_renderer_gles2_ready">GLES2 就绪</string>
+    <string name="model_default_meeting_title">Cohavora 会议</string>
+
+    <!-- QoS tiers -->
+    <string name="model_qos_excellent">极佳</string>
+    <string name="model_qos_good">良好</string>
+    <string name="model_qos_fair">一般</string>
+    <string name="model_qos_poor">较差</string>
+    <string name="model_qos_unknown">采样中</string>
+
+    <!-- Remote control phases -->
+    <string name="model_rc_idle">未控制</string>
+    <string name="model_rc_requesting">等待对方授权…</string>
+    <string name="model_rc_awaiting_activation">正在建立控制…</string>
+    <string name="model_rc_controlling">正在远端控制</string>
+
+    <!-- Whiteboard and screen share tools/defaults -->
+    <string name="model_wb_tool_pen">画笔</string>
+    <string name="model_wb_tool_highlighter">荧光</string>
+    <string name="model_wb_tool_line">直线</string>
+    <string name="model_wb_tool_rectangle">矩形</string>
+    <string name="model_wb_tool_ellipse">椭圆</string>
+    <string name="model_wb_tool_arrow">箭头</string>
+    <string name="model_wb_tool_text">文字</string>
+    <string name="model_wb_tool_eraser">橡皮</string>
+    <string name="model_wb_tool_laser">激光</string>
+    <string name="model_wb_tool_pan">平移</string>
+    <string name="model_wb_local_board">本地画板</string>
+    <string name="model_share_pipeline_idle">未共享</string>
+
+    <!-- Organization tree -->
+    <string name="model_org_member_count">%1$d 人</string>
+    <string name="model_org_member_count_one">%1$d 人</string>
+    <string name="model_org_restricted_badge">受限</string>
+    <string name="model_org_child_dept_count">%1$d 个子部门</string>
+    <string name="model_org_child_dept_count_one">%1$d 个子部门</string>
+    <string name="model_org_loading_members">正在加载成员…</string>
+    <string name="model_org_restricted_notice">仅同部门成员可见</string>
+    <string name="model_org_empty_notice">该部门暂无直属成员</string>
+
+    <!-- Meeting disconnect notices -->
+    <string name="model_disconnect_meeting_ended_title">会议已结束</string>
+    <string name="model_disconnect_room_deleted_msg">主持人已结束本次会议，您已自动返回主界面。</string>
+    <string name="model_disconnect_room_closed_msg">本次会议已关闭，您已自动返回主界面。</string>
+    <string name="model_disconnect_removed_title">已被移出会议</string>
+    <string name="model_disconnect_removed_msg">您已被主持人移出当前会议。</string>
+    <string name="model_disconnect_duplicate_title">账号已在其他端入会</string>
+    <string name="model_disconnect_duplicate_msg">当前账号已在其他设备加入该会议，本端已自动退出。</string>
+    <string name="model_disconnect_server_shutdown_title">服务器已断开</string>
+    <string name="model_disconnect_server_shutdown_msg">会议服务已关闭当前连接，请稍后重试。</string>
+    <string name="model_disconnect_network_title">会议连接已断开</string>
+    <string name="model_disconnect_network_msg">与会议服务器的连接已中断且未能恢复，请检查网络后重新加入。</string>
+    <string name="model_disconnect_fallback_title">已离开会议</string>
+    <string name="model_disconnect_fallback_msg">您已意外断开会议连接，请尝试重新加入。</string>
+
+    <!-- OpenMeeting error formatter -->
+    <string name="model_err_account_already_registered">该账号已被注册</string>
+    <string name="model_err_wrong_credentials">账号或密码错误</string>
+    <string name="model_err_account_not_found">账号不存在</string>
+    <string name="model_err_kicked_other_device">当前账号已在其他设备登录，请重新登录</string>
+    <string name="model_err_session_expired">登录状态已过期，请重新登录</string>
+    <string name="model_err_already_in_meeting_elsewhere">当前账号已在其他端加入会议，请先退出后再试</string>
+    <string name="model_err_wrong_meeting_password">会议密码错误</string>
+    <string name="model_err_no_meeting_permission">无权限访问或操作该会议</string>
+    <string name="model_err_meeting_ended_or_unavailable">该会议已结束或在当前服务器不可用，请确认手机与电脑连接的是同一服务器</string>
+    <string name="model_err_ai_already_online">该会议中已有 AI 助手在线</string>
+    <string name="model_err_ai_busy">AI 助手正忙，请稍后重试</string>
+    <string name="model_err_contact_blocked">暂时无法联系该用户</string>
+    <string name="model_err_contact_request_not_found">未找到该联系人申请</string>
+    <string name="model_err_contact_request_handled">该联系人申请已被处理</string>
+    <string name="model_err_contact_not_found">未找到该联系人</string>
+    <string name="model_err_department_not_found">未找到对应部门</string>
+    <string name="model_err_call_busy">对方正忙或正在会议中</string>
+    <string name="model_err_call_not_found">通话不存在或已过期</string>
+    <string name="model_err_call_ended">通话已结束</string>
+    <string name="model_err_call_permission_denied">无权限进行该通话操作</string>
+    <string name="model_err_record_or_meeting_not_found">当前服务器未找到对应记录或会议，请核对会议号与服务器地址</string>
+    <string name="model_err_internal_server">服务器内部错误，请稍后重试</string>
+    <string name="model_err_server_database">服务器数据库异常，请稍后重试</string>
+    <string name="model_err_server_network">服务端网络异常，请稍后重试</string>
+    <string name="model_err_server_data">服务端数据异常，请稍后重试</string>
+    <string name="model_err_invalid_args">请求参数无效</string>
+    <string name="model_err_parse_failed">无法解析服务器返回的数据</string>
+    <string name="model_err_code_fallback">错误码 %1$d</string>
+</resources>

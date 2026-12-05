@@ -8,10 +8,9 @@
 #include <QtGui/QPaintEvent>
 #include <QtWidgets/QApplication>
 
-#include <algorithm>
-
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
+constexpr auto kFirstFrameTimeoutMs = 5000;
 
 CameraPreviewWidget::CameraPreviewWidget(QWidget *parent)
 	: QWidget(parent)
@@ -50,14 +49,19 @@ void CameraPreviewWidget::startPreview(
 	config.height = height;
 	config.fps = fps;
 	config.output_format = livekit::VideoBufferType::NV12;
+	const auto generation = ++_previewGeneration;
+	_previewDeviceId = deviceId;
+	_renderTimer.stop();
+	_firstFrameWait.invalidate();
+	_frame = {};
+	_input.TakeLatest();
 	setStatus(QCoreApplication::translate("MeetingUI", "Starting camera preview..."), false);
-	_renderTimer.start();
 
 	if (!_camera->IsRunning()) {
 		if (_camera->Start(config)) {
-			setStatus(QString(), false);
+			_firstFrameWait.start();
+			_renderTimer.start();
 		} else {
-			_renderTimer.stop();
 			setStatus(QCoreApplication::translate("MeetingUI", "Unable to open the camera. Another application may be using it."), true);
 		}
 		return;
@@ -65,12 +69,15 @@ void CameraPreviewWidget::startPreview(
 
 	QPointer<CameraPreviewWidget> guard(this);
 	_camera->ReconfigureAsync(config, 3000,
-		[guard](bool success, const std::string &error) {
-			QMetaObject::invokeMethod(qApp, [guard, success, error] {
-				if (!guard) return;
+		[guard, generation](bool success, const std::string &error) {
+			QMetaObject::invokeMethod(qApp, [guard, generation, success, error] {
+				if (!guard || guard->_previewGeneration != generation) return;
 				if (success) {
-					guard->setStatus(QString(), false);
+					guard->_input.TakeLatest();
+					guard->_firstFrameWait.start();
+					guard->_renderTimer.start();
 				} else {
+					guard->stopPreview();
 					guard->setStatus(
 						QCoreApplication::translate("MeetingUI", "Failed to switch camera preview: %1")
 							.arg(QString::fromStdString(error)),
@@ -81,8 +88,11 @@ void CameraPreviewWidget::startPreview(
 }
 
 void CameraPreviewWidget::stopPreview() {
+	++_previewGeneration;
 	_renderTimer.stop();
+	_firstFrameWait.invalidate();
 	if (_camera) _camera->Stop();
+	_input.TakeLatest();
 	_frame = {};
 	update();
 }
@@ -95,12 +105,20 @@ void CameraPreviewWidget::setMirrored(bool mirrored) {
 
 void CameraPreviewWidget::renderLatestFrame() {
 	auto frame = _input.TakeLatest();
-	if (!frame) return;
-	auto image = _renderer.Convert(*frame);
-	if (image.isNull()) return;
+	auto image = frame ? _renderer.Convert(*frame) : QImage();
+	if (image.isNull()) {
+		if (_firstFrameWait.isValid() && _firstFrameWait.hasExpired(kFirstFrameTimeoutMs)) {
+			stopPreview();
+			setStatus(QCoreApplication::translate("MeetingUI", "Camera preview did not receive a frame."), true);
+		}
+		return;
+	}
+	const bool firstFrame = _firstFrameWait.isValid();
+	_firstFrameWait.invalidate();
 	_frame = std::move(image);
 	if (!_status.isEmpty()) setStatus(QString(), false);
 	update();
+	if (firstFrame) emit firstFrameRendered(_previewDeviceId);
 }
 
 void CameraPreviewWidget::setStatus(const QString &message, bool error) {

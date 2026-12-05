@@ -2,6 +2,7 @@
 
 #include "src/agent/agent_coordinator.h"
 #include "src/agent/openai_compatible_transport.h"
+#include "src/core/meeting_minutes_policy.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -16,7 +17,6 @@ namespace OpenMeeting {
 namespace {
 
 constexpr int kMaxPromptTranscriptChars = 24000;
-constexpr int kMaxExtractiveKeyPoints = 10;
 
 QStringList collectDistinctParticipants(
     const QVector<MeetingTranscriptItem> &entries,
@@ -73,15 +73,6 @@ QString preferredSegmentText(const MeetingTranscriptItem &item) {
         return source;
     }
     return text.isEmpty() ? source : text;
-}
-
-bool containsAnyCue(const QString &text, const QStringList &cues) {
-    for (const QString &cue : cues) {
-        if (text.contains(cue, Qt::CaseInsensitive)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 QString stripMarkdownCodeFence(const QString &raw) {
@@ -341,59 +332,30 @@ MeetingMinutesDocument MeetingMinutesService::buildExtractiveMinutes(
     doc.participants = collectDistinctParticipants(entries, knownParticipants);
     computeTimeBounds(entries, doc.meetingStartedAtMs, doc.meetingEndedAtMs);
 
-    static const QStringList kDecisionCues = {
-        QStringLiteral("决定"), QStringLiteral("确认"), QStringLiteral("达成一致"),
-        QStringLiteral("同意"), QStringLiteral("结论"), QStringLiteral("定下来"),
-        QStringLiteral("decided"), QStringLiteral("agreed"), QStringLiteral("confirmed"),
-        QStringLiteral("conclusion")
-    };
-    static const QStringList kActionCues = {
-        QStringLiteral("负责"), QStringLiteral("跟进"), QStringLiteral("待办"),
-        QStringLiteral("需要"), QStringLiteral("下周"), QStringLiteral("明天"),
-        QStringLiteral("todo"), QStringLiteral("action item"), QStringLiteral("follow up"),
-        QStringLiteral("will ")
-    };
-
-    QSet<QString> seenKeyPoints;
-    QSet<QString> seenDecisions;
-    QSet<QString> seenActions;
-    int validCount = 0;
-
-    // Prefer finalized entries when both interim and final share segments.
+    std::vector<cohavora::minutes::Line> lines;
+    lines.reserve(entries.size());
     for (const auto &entry : entries) {
         const QString text = preferredSegmentText(entry);
         if (text.isEmpty()) {
             continue;
         }
-        ++validCount;
         QString speaker = entry.speakerName.trimmed();
         if (speaker.isEmpty()) {
             speaker = entry.speakerIdentity.trimmed();
         }
-
-        if (containsAnyCue(text, kDecisionCues)) {
-            const QString line = speaker.isEmpty() ? text : QStringLiteral("%1: %2").arg(speaker, text);
-            if (!seenDecisions.contains(line) && doc.decisions.size() < 8) {
-                seenDecisions.insert(line);
-                doc.decisions.push_back(line);
-            }
-        }
-        if (containsAnyCue(text, kActionCues)) {
-            if (!seenActions.contains(text) && doc.actionItems.size() < 10) {
-                seenActions.insert(text);
-                MeetingMinutesActionItem act;
-                act.task = text;
-                act.owner = speaker;
-                doc.actionItems.push_back(std::move(act));
-            }
-        }
-        if (doc.keyPoints.size() < kMaxExtractiveKeyPoints && text.size() >= 6) {
-            const QString point = speaker.isEmpty() ? text : QStringLiteral("%1: %2").arg(speaker, text);
-            if (!seenKeyPoints.contains(point)) {
-                seenKeyPoints.insert(point);
-                doc.keyPoints.push_back(point);
-            }
-        }
+        lines.push_back({speaker.toStdString(), text.toStdString(), entry.isFinal, true});
+    }
+    const auto selected = cohavora::minutes::Extract(lines);
+    const auto formatted = [&](std::size_t index) {
+        const auto& line = lines[index];
+        const auto text = QString::fromStdString(line.text);
+        return line.speaker.empty() ? text : QStringLiteral("%1: %2").arg(QString::fromStdString(line.speaker), text);
+    };
+    for (const auto index : selected.highlights) doc.keyPoints.push_back(formatted(index));
+    for (const auto index : selected.decisions) doc.decisions.push_back(formatted(index));
+    for (const auto index : selected.tasks) {
+        const auto& line = lines[index];
+        doc.actionItems.push_back({QString::fromStdString(line.text), QString::fromStdString(line.speaker), {}, false});
     }
 
     int durationMins = 0;
@@ -404,7 +366,7 @@ MeetingMinutesDocument MeetingMinutesService::buildExtractiveMinutes(
     doc.summary = QCoreApplication::translate(
         "MeetingUI",
         "Captured %1 transcript segment(s) across %2 participant(s)%3.")
-        .arg(validCount)
+        .arg(static_cast<qlonglong>(lines.size()))
         .arg(doc.participants.size())
         .arg(durationMins > 0
             ? QCoreApplication::translate("MeetingUI", " (%1 min)").arg(durationMins)

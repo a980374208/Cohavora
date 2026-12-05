@@ -9,20 +9,24 @@
 #include <QtGui/QFont>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
+#include <QtGui/QPolygonF>
+#include <QtCore/QJsonObject>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QWidget>
 
 #include <mutex>
+#include <map>
 #include <optional>
+#include <vector>
 
 class ParticipantWindowInspectionAccess;
 
 namespace MeetingUI {
 
 // ----------------------------------------------------
-// VideoTileWidget: 单个视频/头像渲染画框组件
+// VideoTileWidget: Single video / avatar rendering tile widget
 // ----------------------------------------------------
 class VideoTileWidget : public Ui::RpWidget {
 	Q_OBJECT
@@ -33,6 +37,12 @@ public:
 
 	void setDisplayName(const QString &name);
 	QString displayName() const { return _displayName; }
+	bool applyShareAnnotation(const QString &sender, const QJsonObject &packet);
+	void clearShareAnnotations();
+	bool hasVisibleShareInk() const noexcept;
+	void paintShareAnnotations(QPainter &p, const QRectF &content);
+	QImage shareAnnotationDecoration(const QSize &pixels, const QRectF &content);
+	void releaseShareAnnotationDecoration() { _detachedShareInk = {}; }
 	void setNameDisplayMode(OpenMeeting::ParticipantNameDisplayMode mode);
 	void resetForReuse(const QString &displayName, float remoteVolume = 1.0f, bool locallyMuted = false);
 
@@ -60,11 +70,11 @@ public:
 	QRectF remoteControlContentRect();
 	void setRemoteInputEnabled(bool enabled);
 
-	// 远端独立音量与静音管理
+	// Per-remote-participant volume and mute management
 	float remoteVolume() const { return _remoteVolume; }
 	bool isLocallyMuted() const { return _isLocallyMuted; }
 
-	// Pin 钉住与身份
+	// Pin state and identity
 	void setPinned(bool pinned);
 	bool isPinned() const { return _isPinned; }
 
@@ -73,15 +83,15 @@ public:
 	QString renderKey() const { return _renderKey.isEmpty() ? _identity : _renderKey; }
 	void setRenderKey(const QString &key) { _renderKey = key; }
 
-	// PIP 小窗交互
+	// PIP mini-window interaction
 	void setPipMode(bool pip);
 	bool isPipMode() const { return _isPip; }
 
-	// DX11 硬件加速模式支持
+	// DX11 hardware acceleration support
 	void setHardwareCanvasMode(bool enabled);
 	bool isHardwareCanvasMode() const { return _useHardwareCanvas; }
 	// UI-thread-only decoration cache. Video pixels never pass through this image.
-	QImage hardwareDecoration(const QSize &pixels, bool hasFrame, bool hovered);
+	QImage hardwareDecoration(const QSize &pixels, bool hasFrame, bool hovered, const QRectF &content = {});
 	void paintOnExternalSurface(QPainter &p, const QRect &targetRect, bool hovered);
 	void setExternalCpuSurfaceState(bool active, bool visible, bool minimized, const QSize &logicalSize);
 	bool isOnExternalSurface() const { return _externalSurfaceActive; }
@@ -127,6 +137,24 @@ private:
 	void drawNetworkQualityBadge(QPainter &p, const QRect &r);
 	void drawVideoPlaceholder(QPainter &p, const QRect &r);
 	void paintCard(QPainter &p, bool decorationOnly, bool hasFrame, bool hovered);
+
+	struct ShareInk {
+		QString id;
+		QString tool;
+		QString text;
+		QColor color;
+		double width = 3;
+		QPolygonF points;
+	};
+	struct ShareInkAuthor {
+		quint64 revision = 0;
+		quint64 laserRevision = 0;
+		std::vector<ShareInk> strokes;
+		std::optional<QPointF> laser;
+	};
+	std::map<QString, ShareInkAuthor> _shareInk;
+	QImage _detachedShareInk;
+	QRectF _detachedShareInkRect;
 	void invalidatePresentation();
 	void setupVolumeControls();
 	void ensureVolumePopup();
@@ -151,7 +179,7 @@ private:
 	bool _isPip = false;
 	bool _useHardwareCanvas = true;
 
-	// 远端独立音量控制
+	// Per-remote-participant volume control
 	float _remoteVolume = 1.0f;
 	bool _isLocallyMuted = false;
 	QPushButton *_volBtn = nullptr;
@@ -161,7 +189,7 @@ private:
 	QLabel *_volLabel = nullptr;
 	QPushButton *_muteRemoteBtn = nullptr;
 
-	// 频域多柱跳动波形组件
+	// Multi-bar audio waveform visualizer widget
 	AudioVisualizerWidget *_visualizer = nullptr;
 
 	QImage _currentFrame;
@@ -171,6 +199,7 @@ private:
 	bool _hasLoggedFirstPaint = false;
 	QImage _hardwareDecoration;
 	QSize _decorationLogicalSize;
+	QRectF _decorationContent;
 	bool _decorationHasFrame = false;
 	bool _decorationHovered = false;
 	quint64 _decorationThemeRevision = 0;

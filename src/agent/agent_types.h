@@ -39,6 +39,7 @@ enum class AgentSpeechProtocolMode {
 	VolcengineBigModelWs = 9,
 	ElevenLabsScribeWs = 10,
 	XaiSttWs = 11,
+	GeminiLiveWs = 12,
 };
 
 enum class AgentSpeechSourceMode {

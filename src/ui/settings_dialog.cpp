@@ -48,8 +48,10 @@
 #include <QtWidgets/QGraphicsDropShadowEffect>
 #include <QtWidgets/QGridLayout>
 #include <QtWidgets/QHBoxLayout>
+#include <QtCore/QAbstractListModel>
+#include <QtCore/QItemSelectionModel>
 #include <QtWidgets/QLabel>
-#include <QtWidgets/QListWidget>
+#include <QtWidgets/QListView>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
@@ -165,8 +167,72 @@ QLabel *makeSectionTitle(const QString &text, QWidget *parent) {
 	return label;
 }
 
+} // namespace
+
 constexpr int kNavGroupHeaderRole = Qt::UserRole + 10;
 constexpr int kNavIconKindRole = Qt::UserRole + 11;
+
+struct SettingsNavEntry {
+	QString label;
+	AppTheme::Icon iconKind = AppTheme::Icon::Settings;
+	QString groupHeader;
+};
+
+class SettingsNavModel final : public QAbstractListModel {
+public:
+	explicit SettingsNavModel(QObject *parent = nullptr)
+		: QAbstractListModel(parent) {}
+
+	int rowCount(const QModelIndex &parent = QModelIndex()) const override {
+		return parent.isValid() ? 0 : static_cast<int>(_items.size());
+	}
+
+	QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
+		if (!index.isValid() || index.row() < 0 || index.row() >= static_cast<int>(_items.size())) {
+			return {};
+		}
+		const auto &entry = _items[static_cast<size_t>(index.row())];
+		switch (role) {
+		case Qt::DisplayRole:
+			return entry.label;
+		case kNavIconKindRole:
+			return static_cast<int>(entry.iconKind);
+		case kNavGroupHeaderRole:
+			return entry.groupHeader;
+		default:
+			return {};
+		}
+	}
+
+	void setEntries(std::vector<SettingsNavEntry> entries) {
+		beginResetModel();
+		_items = std::move(entries);
+		endResetModel();
+	}
+
+	QString labelAt(int row) const {
+		if (row < 0 || row >= static_cast<int>(_items.size())) {
+			return {};
+		}
+		return _items[static_cast<size_t>(row)].label;
+	}
+
+	void setGroupHeader(int row, const QString &groupHeader) {
+		if (row < 0 || row >= static_cast<int>(_items.size())) {
+			return;
+		}
+		auto &entry = _items[static_cast<size_t>(row)];
+		if (entry.groupHeader == groupHeader) {
+			return;
+		}
+		entry.groupHeader = groupHeader;
+		const QModelIndex idx = index(row, 0);
+		emit dataChanged(idx, idx, { kNavGroupHeaderRole });
+	}
+
+private:
+	std::vector<SettingsNavEntry> _items;
+};
 
 class SettingsNavDelegate final : public QStyledItemDelegate {
 public:
@@ -228,6 +294,8 @@ public:
 		p->restore();
 	}
 };
+
+namespace {
 
 QIcon buildThemeSwatchIcon(AppTheme::Theme theme, qreal dpr) {
 	const int size = 18;
@@ -296,7 +364,8 @@ int findData(const QComboBox *combo, const QString &value) {
 
 void populateVideoCodecChoices(QComboBox *combo, bool capabilitiesReady,
 		const livekit::VideoEncoderBackendCapability *hardware = nullptr,
-		bool screenShare = false) {
+		bool screenShare = false,
+		const QString &encoderPreference = {}) {
 	combo->clear();
 	const auto add = [combo](const QString &label, const QString &value,
 			bool available, const QString &reason = {}) {
@@ -321,15 +390,17 @@ void populateVideoCodecChoices(QComboBox *combo, bool capabilitiesReady,
 		if (hardware->h265) add(QStringLiteral("H.265"), QStringLiteral("h265"), true);
 		return;
 	}
+	const auto preferenceStd = encoderPreference.toStdString();
 	for (const auto &entry : std::array<std::pair<const char*, const char*>, 4>{
 			std::pair{"VP8", "vp8"}, std::pair{"H.264", "h264"},
 			std::pair{"VP9", "vp9"}, std::pair{"AV1", "av1"}}) {
-		const auto available = livekit::IsVideoEncoderFormatSupported(entry.second);
+		const auto available = livekit::IsVideoEncoderFormatSupported(
+			entry.second, {}, preferenceStd);
 		add(QString::fromLatin1(entry.first), QString::fromLatin1(entry.second), available,
 			QCoreApplication::translate(
 				"MeetingUI", "This codec is unavailable in the current WebRTC package."));
 	}
-	if (livekit::IsVideoEncoderFormatSupported("h265")) {
+	if (livekit::IsVideoEncoderFormatSupported("h265", {}, preferenceStd)) {
 		add(QStringLiteral("H.265"), QStringLiteral("h265"), true);
 	}
 }
@@ -623,7 +694,7 @@ void SettingsDialog::buildUi() {
 	layers->addWidget(surface);
 	layers->setCurrentWidget(surface);
 
-	// 1. 左侧分组导航栏（Plan 2：标题 + 快捷搜索 + 偏好/高级分组胶囊导航）
+	// 1. Left category navigation rail (Plan 2: title + quick search + preference/advanced pill nav)
 	auto *sidebar = new QFrame(surface);
 	sidebar->setObjectName(QStringLiteral("settingsSidebar"));
 	sidebar->setFixedWidth(206);
@@ -656,7 +727,8 @@ void SettingsDialog::buildUi() {
 	searchLayout->addWidget(_searchEdit);
 	sidebarLayout->addWidget(searchWrap);
 
-	_navigation = new QListWidget(sidebar);
+	_navigationModel = new SettingsNavModel(sidebar);
+	_navigation = new QListView(sidebar);
 	_navigation->viewport()->installEventFilter(this);
 	_navigation->setObjectName(QStringLiteral("settingsNavigation"));
 	_navigation->setAccessibleName(QCoreApplication::translate("MeetingUI", "Settings sections"));
@@ -666,17 +738,15 @@ void SettingsDialog::buildUi() {
 	_navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	_navigation->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	_navigation->setSelectionMode(QAbstractItemView::SingleSelection);
+	_navigation->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	_navigation->setMouseTracking(true);
 	_navigation->setSpacing(2);
+	_navigation->setModel(_navigationModel);
 	_navigation->setItemDelegate(new SettingsNavDelegate(_navigation));
 
-	const auto addNav = [this](AppTheme::Icon iconKind, const QString &label, const QString &groupHeader = QString()) {
-		auto *item = new QListWidgetItem(label);
-		item->setData(kNavIconKindRole, static_cast<int>(iconKind));
-		if (!groupHeader.isEmpty()) {
-			item->setData(kNavGroupHeaderRole, groupHeader);
-		}
-		_navigation->addItem(item);
+	std::vector<SettingsNavEntry> navEntries;
+	const auto addNav = [&navEntries](AppTheme::Icon iconKind, const QString &label, const QString &groupHeader = QString()) {
+		navEntries.push_back(SettingsNavEntry{ label, iconKind, groupHeader });
 	};
 	addNav(AppTheme::Icon::Settings, QCoreApplication::translate("MeetingUI", "General"),
 		QCoreApplication::translate("MeetingUI", "Preferences"));
@@ -686,10 +756,11 @@ void SettingsDialog::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Advanced & Integrations"));
 	addNav(AppTheme::Icon::Sparkle, QCoreApplication::translate("MeetingUI", "Copilot"));
 	addNav(AppTheme::Icon::Information, QCoreApplication::translate("MeetingUI", "About"));
+	_navigationModel->setEntries(std::move(navEntries));
 	sidebarLayout->addWidget(_navigation, 1);
 	surfaceLayout->addWidget(sidebar);
 
-	// 2. 右侧主内容区（柔和 Window 底色承载分组圆角卡片）
+	// 2. Right main content pane (soft Window background hosting grouped rounded cards)
 	auto *mainPane = new QWidget(surface);
 	mainPane->setObjectName(QStringLiteral("settingsMainPane"));
 	auto *mainPaneLayout = new QVBoxLayout(mainPane);
@@ -730,35 +801,41 @@ void SettingsDialog::buildUi() {
 	connect(_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
 		filterNavigation(text);
 	});
-	connect(_navigation, &QListWidget::currentRowChanged, this, [this](int row) {
-		if (row < 0 || row >= _pages->count()) {
-			return;
-		}
-		const auto wasVideo = _pages->currentIndex() == static_cast<int>(Page::Video);
-		_pages->setCurrentIndex(row);
-		syncNavigationHeader();
-		const auto isVideo = row == static_cast<int>(Page::Video);
-		if (isVideo) {
-			requestPreviewIfVisible();
-		} else if (wasVideo) {
-			_cameraPreview->stopPreview();
-			emit cameraPreviewStopped();
-		}
-		if (row != static_cast<int>(Page::Audio) && _microphoneTestActive) {
-			setMicrophoneTestActive(false);
-			emit microphoneTestStopped();
-		}
-		if (row == static_cast<int>(Page::Copilot) && _copilotPage) {
-			_copilotPage->maybeAutoRefreshModels();
-		}
-	});
-	connect(_navigation, &QListWidget::itemSelectionChanged, this, [this] {
-		const auto selected = _navigation->selectedItems();
-		if (!selected.isEmpty() && _navigation->currentItem() != selected.front()) {
-			_navigation->setCurrentItem(selected.front());
-		}
-	});
-	_navigation->setCurrentRow(static_cast<int>(Page::General));
+	if (auto *selModel = _navigation->selectionModel()) {
+		connect(selModel, &QItemSelectionModel::currentRowChanged, this,
+			[this](const QModelIndex &current, const QModelIndex &) {
+				const int row = current.row();
+				if (row < 0 || row >= _pages->count()) {
+					return;
+				}
+				const auto wasVideo = _pages->currentIndex() == static_cast<int>(Page::Video);
+				_pages->setCurrentIndex(row);
+				syncNavigationHeader();
+				const auto isVideo = row == static_cast<int>(Page::Video);
+				if (isVideo) {
+					requestPreviewIfVisible();
+				} else if (wasVideo) {
+					_cameraPreview->stopPreview();
+					emit cameraPreviewStopped();
+				}
+				if (row != static_cast<int>(Page::Audio) && _microphoneTestActive) {
+					setMicrophoneTestActive(false);
+					emit microphoneTestStopped();
+				}
+				if (row == static_cast<int>(Page::Copilot) && _copilotPage) {
+					_copilotPage->maybeAutoRefreshModels();
+				}
+			});
+		connect(selModel, &QItemSelectionModel::selectionChanged, this, [this] {
+			if (auto *sel = _navigation->selectionModel()) {
+				const auto selected = sel->selectedRows();
+				if (!selected.isEmpty() && _navigation->currentIndex() != selected.front()) {
+					_navigation->setCurrentIndex(selected.front());
+				}
+			}
+		});
+	}
+	selectNavigationRow(static_cast<int>(Page::General));
 	syncNavigationHeader();
 	for (auto *combo : findChildren<QComboBox *>()) {
 		combo->installEventFilter(this);
@@ -773,17 +850,40 @@ void SettingsDialog::buildUi() {
 	}
 }
 
-void SettingsDialog::syncNavigationHeader() {
-	if (!_pageHeaderLabel || !_navigation) {
+void SettingsDialog::selectNavigationRow(int row) {
+	if (!_navigation || !_navigationModel) {
 		return;
 	}
-	if (auto *item = _navigation->currentItem()) {
-		_pageHeaderLabel->setText(item->text());
+	const QModelIndex idx = _navigationModel->index(row, 0);
+	if (!idx.isValid()) {
+		return;
+	}
+	if (auto *sel = _navigation->selectionModel()) {
+		sel->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+	} else {
+		_navigation->setCurrentIndex(idx);
+	}
+}
+
+int SettingsDialog::currentNavigationRow() const {
+	if (!_navigation) {
+		return -1;
+	}
+	return _navigation->currentIndex().row();
+}
+
+void SettingsDialog::syncNavigationHeader() {
+	if (!_pageHeaderLabel || !_navigationModel) {
+		return;
+	}
+	const QString label = _navigationModel->labelAt(currentNavigationRow());
+	if (!label.isEmpty()) {
+		_pageHeaderLabel->setText(label);
 	}
 }
 
 void SettingsDialog::filterNavigation(const QString &query) {
-	if (!_navigation || !_pages) {
+	if (!_navigation || !_navigationModel || !_pages) {
 		return;
 	}
 	const QString needle = query.trimmed().toLower();
@@ -791,29 +891,29 @@ void SettingsDialog::filterNavigation(const QString &query) {
 	const auto refreshGroupHeaders = [this] {
 		bool seenPref = false;
 		bool seenAdv = false;
-		for (int i = 0; i < _navigation->count(); ++i) {
-			auto *item = _navigation->item(i);
-			if (!item) continue;
+		const int count = _navigationModel->rowCount();
+		for (int i = 0; i < count; ++i) {
 			if (_navigation->isRowHidden(i)) {
-				item->setData(kNavGroupHeaderRole, QString());
+				_navigationModel->setGroupHeader(i, QString());
 				continue;
 			}
 			if (i < 3) {
-				item->setData(kNavGroupHeaderRole, seenPref ? QString()
+				_navigationModel->setGroupHeader(i, seenPref ? QString()
 					: QCoreApplication::translate("MeetingUI", "Preferences"));
 				seenPref = true;
 			} else {
-				item->setData(kNavGroupHeaderRole, seenAdv ? QString()
+				_navigationModel->setGroupHeader(i, seenAdv ? QString()
 					: QCoreApplication::translate("MeetingUI", "Advanced & Integrations"));
 				seenAdv = true;
 			}
 		}
 	};
 
-	for (int i = 0; i < _navigation->count() && i < _pages->count(); ++i) {
-		auto *item = _navigation->item(i);
+	const int navCount = _navigationModel->rowCount();
+	for (int i = 0; i < navCount && i < _pages->count(); ++i) {
+		const QString label = _navigationModel->labelAt(i);
 		bool matched = needle.isEmpty();
-		if (!matched && item && item->text().toLower().contains(needle)) {
+		if (!matched && label.toLower().contains(needle)) {
 			matched = true;
 		}
 		if (!matched) {
@@ -836,8 +936,8 @@ void SettingsDialog::filterNavigation(const QString &query) {
 	}
 	refreshGroupHeaders();
 	_navigation->doItemsLayout();
-	if (firstVisibleRow >= 0 && _navigation->isRowHidden(_navigation->currentRow())) {
-		_navigation->setCurrentRow(firstVisibleRow);
+	if (firstVisibleRow >= 0 && _navigation->isRowHidden(currentNavigationRow())) {
+		selectNavigationRow(firstVisibleRow);
 	}
 	if (!needle.isEmpty() && _pages->currentIndex() == static_cast<int>(Page::Copilot) && _copilotPage) {
 		_copilotPage->focusSearchMatch(needle);
@@ -871,7 +971,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
 
-	// 卡片 1：外观与语言（内置可视化主题色卡 + 同步下拉 + 语言）
+	// Card 1: Appearance & Language (visual theme swatches + synced dropdown + language)
 	_themeCombo = createAccessibleComboBox(content);
 	_themeCombo->setObjectName(QStringLiteral("settingsThemeCombo"));
 	_themeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme"));
@@ -952,7 +1052,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	appearanceBody->addWidget(_languageCombo);
 	layout->addWidget(appearanceCard);
 
-	// 卡片 2：入会默认偏好
+	// Card 2: Default Join Preferences
 	QVBoxLayout *joinBody = nullptr;
 	auto *joinCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Default Join Preferences"), content, &joinBody);
@@ -966,7 +1066,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	joinBody->addWidget(_generalSpeaker);
 	layout->addWidget(joinCard);
 
-	// 卡片 3：会中显示与窗口行为
+	// Card 3: In-Meeting Display & Window Behavior
 	QVBoxLayout *meetingBody = nullptr;
 	auto *meetingCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Meeting Display & Window"), content, &meetingBody);
@@ -1140,7 +1240,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
 
-	// 卡片 1：摄像头预览与采集设备
+	// Card 1: Camera Preview & Capture Device
 	QVBoxLayout *cameraBody = nullptr;
 	auto *cameraCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Camera & Preview"), content, &cameraBody);
@@ -1153,6 +1253,15 @@ QWidget *SettingsDialog::buildVideoPage() {
 	auto *previewLayout = new QVBoxLayout(_previewHost);
 	previewLayout->setContentsMargins(0, 0, 0, 0);
 	_cameraPreview = new CameraPreviewWidget(_previewHost);
+	connect(_cameraPreview, &CameraPreviewWidget::firstFrameRendered, this, [this](const QString &id) {
+		_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Camera, id);
+	});
+	connect(_cameraPreview, &CameraPreviewWidget::previewStateChanged, this, [this](const QString &, bool error) {
+		if (error) {
+			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Camera,
+				preferences().cameraDeviceId, cohavora::media::DeviceCheckStatus::Failed);
+		}
+	});
 	previewLayout->addWidget(_cameraPreview, 1);
 	_previewMessage = new QLabel(QCoreApplication::translate("MeetingUI", "Camera Preview"), _previewHost);
 	_previewMessage->setObjectName(QStringLiteral("previewMessage"));
@@ -1183,7 +1292,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	cameraBody->addWidget(_resolutionCombo);
 	layout->addWidget(cameraCard);
 
-	// 卡片 2：发布编码与共享屏幕
+	// Card 2: Publish Encoding & Screen Sharing
 	QVBoxLayout *codecBody = nullptr;
 	auto *codecCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Publishing codec"), content, &codecBody);
@@ -1240,7 +1349,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	codecBody->addWidget(_screenShareFpsCombo);
 	layout->addWidget(codecCard);
 
-	// 卡片 3：接收质量与镜像
+	// Card 3: Receive Quality & Mirroring
 	QVBoxLayout *receiveBody = nullptr;
 	auto *receiveCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Receive quality & Mirror"), content, &receiveBody);
@@ -1318,7 +1427,7 @@ QWidget *SettingsDialog::buildAudioPage() {
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
 
-	// 卡片 1：扬声器与麦克风设备
+	// Card 1: Speaker & Microphone Devices
 	QVBoxLayout *deviceBody = nullptr;
 	auto *deviceCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Input & Output Devices"), content, &deviceBody);
@@ -1367,7 +1476,7 @@ QWidget *SettingsDialog::buildAudioPage() {
 	deviceBody->addWidget(_audioStatus);
 	layout->addWidget(deviceCard);
 
-	// 卡片 2：入会音频行为
+	// Card 2: Join Audio Behavior
 	QVBoxLayout *joinAudioBody = nullptr;
 	auto *joinAudioCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Audio Behavior"), content, &joinAudioBody);
@@ -1379,7 +1488,7 @@ QWidget *SettingsDialog::buildAudioPage() {
 	joinAudioBody->addWidget(_pushToTalk);
 	layout->addWidget(joinAudioCard);
 
-	// 卡片 3：降噪与音频增强
+	// Card 3: Noise Suppression & Audio Enhancement
 	QVBoxLayout *enhanceBody = nullptr;
 	QWidget *enhanceHeaderHint = nullptr;
 #ifndef Q_OS_WIN
@@ -1449,8 +1558,11 @@ void SettingsDialog::connectDeviceControllers() {
 	connect(
 		this,
 		&SettingsDialog::microphoneTestStarted,
-		_audioTestController,
-		&AudioDeviceTestController::startMicrophoneTest);
+		this,
+		[this](const QString &deviceId) {
+			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Microphone, {});
+			_audioTestController->startMicrophoneTest(deviceId);
+		});
 	connect(
 		this,
 		&SettingsDialog::microphoneTestStopped,
@@ -1461,6 +1573,7 @@ void SettingsDialog::connectDeviceControllers() {
 		&SettingsDialog::speakerTestRequested,
 		_audioTestController,
 		[this](const QString &deviceId) {
+			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Speaker, {});
 			_audioStatus->hide();
 			_audioTestController->playSpeakerTestTone(deviceId);
 		});
@@ -1469,6 +1582,17 @@ void SettingsDialog::connectDeviceControllers() {
 		&AudioDeviceTestController::microphoneLevelChanged,
 		this,
 		&SettingsDialog::setMicrophoneLevel);
+	connect(_audioTestController, &AudioDeviceTestController::microphoneSamplesReady,
+		this, [this](const QString &id) {
+			_microphoneLevel->setRange(0, 100);
+			_microphoneLevel->setAccessibleDescription(
+				QCoreApplication::translate("MeetingUI", "Receiving microphone samples"));
+			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Microphone, id);
+		});
+	connect(_audioTestController, &AudioDeviceTestController::speakerTonePlayed,
+		this, [this](const QString &id) {
+			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Speaker, id);
+		});
 	connect(
 		_audioTestController,
 		&AudioDeviceTestController::microphoneTestStateChanged,
@@ -1483,7 +1607,9 @@ void SettingsDialog::connectDeviceControllers() {
 		_audioTestController,
 		&AudioDeviceTestController::microphoneTestFailed,
 		this,
-		[this](const QString &message) {
+		[this](const QString &message, const QString &endpoint) {
+			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Microphone, endpoint,
+				cohavora::media::DeviceCheckStatus::Failed);
 			setMicrophoneTestActive(false);
 			MeetingUI::AppTheme::setStyleVariant(*_audioStatus, "settings-dialog-audiostatus");
 			_audioStatus->setText(message);
@@ -1493,7 +1619,11 @@ void SettingsDialog::connectDeviceControllers() {
 		_audioTestController,
 		&AudioDeviceTestController::speakerTestFinished,
 		this,
-		[this](bool success, const QString &message) {
+		[this](bool success, const QString &message, const QString &endpoint) {
+			if (!success) {
+				_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Speaker, endpoint,
+					cohavora::media::DeviceCheckStatus::Failed);
+			}
 			MeetingUI::AppTheme::setStyleVariant(*_audioStatus, success ? "settings-dialog-audiostatus-2-active" : "settings-dialog-audiostatus-2-normal");
 			_audioStatus->setText(success
 				? QCoreApplication::translate("MeetingUI", "Speaker test complete")
@@ -1596,7 +1726,7 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
 
-	// 卡片 1：端到端加密范围
+	// Card 1: End-to-End Encryption Scope
 	QVBoxLayout *scopeBody = nullptr;
 	auto *scopeCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE)"), content, &scopeBody);
@@ -1624,7 +1754,7 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	scopeBody->addLayout(makeTitleWithHintRow(_allE2ee, scopeHintIcon));
 	layout->addWidget(scopeCard);
 
-	// 卡片 2：会话加密密钥
+	// Card 2: Session Encryption Key
 	const QStringList keyHintLines = {
 		QCoreApplication::translate("MeetingUI", "Use the same encryption key as the other participants and share it through a trusted channel. Participant and connection metadata remain visible to the service."),
 		QCoreApplication::translate("MeetingUI", "The encryption key is kept only in memory for this sign-in and cleared on sign-out."),
@@ -2361,8 +2491,8 @@ void SettingsDialog::syncVideoCodecChoices(
 	const QSignalBlocker cameraBlocker(_cameraCodecCombo);
 	const QSignalBlocker screenShareBlocker(_screenShareCodecCombo);
 	if (_videoCodecChoicesDirty || _videoCodecBackend != preference) {
-		populateVideoCodecChoices(_cameraCodecCombo, true, hardware, false);
-		populateVideoCodecChoices(_screenShareCodecCombo, true, hardware, true);
+		populateVideoCodecChoices(_cameraCodecCombo, true, hardware, false, preference);
+		populateVideoCodecChoices(_screenShareCodecCombo, true, hardware, true, preference);
 		_videoCodecBackend = preference;
 		_videoCodecChoicesDirty = false;
 	}
@@ -2591,8 +2721,13 @@ void SettingsDialog::setPreferences(const OpenMeeting::MediaPreferences &value) 
 	const auto oldUpdating = _updatingUi;
 	_updatingUi = true;
 	_generalCamera->setChecked(value.enableVideo);
-	if (!_videoDevicesReady && _cameraCombo->count() > 0) {
-		_cameraCombo->setItemData(0, value.cameraDeviceId, kDeviceIdRole);
+	if (_cameraCombo && _cameraCombo->count() > 0) {
+		if (!_videoDevicesReady) {
+			_cameraCombo->setItemData(0, value.cameraDeviceId, kDeviceIdRole);
+		} else {
+			const auto selected = findData(_cameraCombo, value.cameraDeviceId);
+			if (selected >= 0) _cameraCombo->setCurrentIndex(selected);
+		}
 	}
 	_videoCamera->setChecked(value.enableVideo);
 	_generalMicrophone->setChecked(value.enableMicrophone);
@@ -2716,14 +2851,13 @@ QWidget *SettingsDialog::videoPreviewHost() const {
 }
 
 void SettingsDialog::showPage(Page page) {
-	if (_navigation) {
-		_navigation->setCurrentRow(static_cast<int>(page));
-	}
+	selectNavigationRow(static_cast<int>(page));
 }
 
 SettingsDialog::Page SettingsDialog::currentPage() const {
-	if (_navigation && _navigation->currentRow() >= 0) {
-		return static_cast<Page>(_navigation->currentRow());
+	const int row = currentNavigationRow();
+	if (row >= 0) {
+		return static_cast<Page>(row);
 	}
 	return Page::General;
 }
@@ -2855,6 +2989,7 @@ void SettingsDialog::applyVideoDevices(const CameraDeviceDiscovery::Devices &dev
 		}
 	}
 
+	bool matchedSavedCamera = false;
 	if (_cameraCombo->count() == 0) {
 		_cameraCombo->addItem(QCoreApplication::translate("MeetingUI", "No camera available"), QString());
 		_cameraCombo->setEnabled(false);
@@ -2862,6 +2997,7 @@ void SettingsDialog::applyVideoDevices(const CameraDeviceDiscovery::Devices &dev
 	} else {
 		_cameraCombo->setEnabled(true);
 		auto selectedIndex = findData(_cameraCombo, value.cameraDeviceId);
+		matchedSavedCamera = (selectedIndex >= 0);
 		if (selectedIndex < 0) {
 			selectedIndex = defaultIndex >= 0 ? defaultIndex : 0;
 		}
@@ -2870,7 +3006,7 @@ void SettingsDialog::applyVideoDevices(const CameraDeviceDiscovery::Devices &dev
 	rebuildResolutionChoices(value);
 	_updatingUi = oldUpdating;
 
-	if (_cameraCombo->isEnabled()) {
+	if (_cameraCombo->isEnabled() && matchedSavedCamera) {
 		const auto resolved = preferences();
 		if (resolved.cameraDeviceId != value.cameraDeviceId
 			|| resolved.videoCaptureWidth != value.videoCaptureWidth
@@ -3035,12 +3171,17 @@ void SettingsDialog::requestPreviewIfVisible() {
 	}
 	const auto value = preferences();
 	if (value.cameraDeviceId.isEmpty()) {
+		if (!_usingExternalPreview) {
+			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Camera, {},
+				cohavora::media::DeviceCheckStatus::Failed);
+		}
 		_cameraPreview->stopPreview();
 		setVideoPreviewMessage(QCoreApplication::translate("MeetingUI", "No camera available"), true);
 		return;
 	}
 	const auto format = selectedVideoFormat();
 	if (!_usingExternalPreview) {
+		_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Camera, {});
 		_previewMessage->hide();
 		_cameraPreview->show();
 		_cameraPreview->startPreview(
@@ -3073,7 +3214,13 @@ void SettingsDialog::setMicrophoneTestActive(bool active) {
 	_microphoneTestButton->setChecked(active);
 	_microphoneTestButton->setText(
 		active ? QCoreApplication::translate("MeetingUI", "Stop Test") : QCoreApplication::translate("MeetingUI", "Test Microphone"));
-	if (!active) {
+	if (active) {
+		_microphoneLevel->setRange(0, 0);
+		_microphoneLevel->setAccessibleDescription(
+			QCoreApplication::translate("MeetingUI", "Waiting for microphone samples"));
+	} else {
+		_microphoneLevel->setRange(0, 100);
+		_microphoneLevel->setAccessibleDescription({});
 		setMicrophoneLevel(0.0f);
 	}
 }

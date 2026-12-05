@@ -66,7 +66,7 @@ private:
     std::array<QPushButton *, 3> _segmentButtons{};
     QTabWidget *_tabWidget = nullptr;
 
-    // 账号密码登录
+    // Account password sign-in
     QFrame *_savedSessionCard = nullptr;
     QLabel *_savedAvatarLabel = nullptr;
     QLabel *_savedAccountLabel = nullptr;
@@ -83,7 +83,7 @@ private:
     bool _loading = false;
     quint64 _loginGeneration = 0;
 
-    // 用户注册
+    // User registration
     QLineEdit *_regAccountInput = nullptr;
     QLineEdit *_regNicknameInput = nullptr;
     QFrame *_regPwdBox = nullptr;
@@ -92,22 +92,22 @@ private:
     QPushButton *_toggleRegPwdBtn = nullptr;
     QPushButton *_registerBtn = nullptr;
 
-    // 高级设置
+    // Advanced settings
     QWidget *_advancedWidget = nullptr;
     QLineEdit *_serverUrlInput = nullptr;
     QLineEdit *_registrationServerUrlInput = nullptr;
     QPushButton *_advancedToggleBtn = nullptr;
 
-    // 访客入会
+    // Guest join
     QLineEdit *_guestNicknameInput = nullptr;
     QPushButton *_guestBtn = nullptr;
 
-    // 状态提示
+    // Status feedback
     QLabel *_errorLabel = nullptr;
     QLineEdit *_endpointErrorInput = nullptr;
     bool _formFitPending = false;
 
-    // 窗口拖动
+    // Window dragging
     QPoint _dragPosition;
     bool _isDragging = false;
 };

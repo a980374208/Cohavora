@@ -53,12 +53,12 @@ void AudioDeviceTestController::refreshDevices() {
         emit deviceEnumerationFailed(QCoreApplication::translate("MeetingUI", "Unable to enumerate audio devices"));
     }
 }
-void AudioDeviceTestController::startMicrophoneTest(const QString&) {
-    emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "Microphone testing is not available on Linux yet."));
+void AudioDeviceTestController::startMicrophoneTest(const QString &deviceId) {
+    emit microphoneTestFailed(QCoreApplication::translate("MeetingUI", "Microphone testing is not available on Linux yet."), deviceId);
 }
 void AudioDeviceTestController::stopMicrophoneTest() {}
-void AudioDeviceTestController::playSpeakerTestTone(const QString&, int) {
-    emit speakerTestFinished(false, QCoreApplication::translate("MeetingUI", "Speaker testing is not available on Linux yet."));
+void AudioDeviceTestController::playSpeakerTestTone(const QString &deviceId, int) {
+    emit speakerTestFinished(false, QCoreApplication::translate("MeetingUI", "Speaker testing is not available on Linux yet."), deviceId);
 }
 void AudioDeviceTestController::stopSpeakerTestTone() {}
 void AudioDeviceTestController::stopAll() {}

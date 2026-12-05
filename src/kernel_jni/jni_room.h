@@ -1,9 +1,13 @@
 #pragma once
 #include "cohavora_kernel_c.h"
 #include <jni.h>
+#include <atomic>
 #include <mutex>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <initializer_list>
+#include <set>
 #include <vector>
 
 namespace cohavora::jni {
@@ -67,16 +71,44 @@ struct WhiteboardListenerContext {
     jobject listener_ref = nullptr;
     jmethodID on_projection = nullptr;
     jmethodID on_command_rejected = nullptr;
+    ~WhiteboardListenerContext() {
+        if (listener_ref) {
+            ScopedJniEnv attached;
+            if (auto* env = attached.get()) {
+                env->DeleteGlobalRef(listener_ref);
+            }
+        }
+    }
 };
 
 struct CompletionContext;
 
+struct EventMethodCache {
+    jmethodID on_subscribed = nullptr;
+    jmethodID on_unsubscribed = nullptr;
+    jmethodID on_video = nullptr;
+    jmethodID on_audio = nullptr;
+    jmethodID on_packet = nullptr;
+    jmethodID on_text = nullptr;
+    jmethodID on_transcription = nullptr;
+    jmethodID on_data_track = nullptr;
+    jmethodID on_data_track_removed = nullptr;
+    jmethodID on_encryption = nullptr;
+    jmethodID on_rpc = nullptr;
+    jmethodID on_remote_catalog_changed = nullptr;
+    jmethodID on_remote_media_plan_applied = nullptr;
+    bool populated = false;
+};
+
 struct JniRoomWrapper {
-    cohavora_room* room = nullptr;
+    std::atomic<cohavora_room*> room{nullptr};
     RoomListenerContext* room_listener = nullptr;
-    WhiteboardListenerContext* wb_listener = nullptr;
+    std::mutex wb_config_mutex;
+    std::mutex wb_mutex;
+    std::shared_ptr<WhiteboardListenerContext> wb_listener;
     std::shared_ptr<TlsVerifierContext> tls_ctx;
     jobject events = nullptr; // Installed before handing the room to the caller.
+    EventMethodCache event_methods{};
     std::mutex completions_mutex;
     std::vector<CompletionContext*> pending_completions;
 };
@@ -89,6 +121,30 @@ struct CompletionContext {
 
 void ReleaseRoomCompletion(CompletionContext* ctx, JNIEnv* env);
 std::string JStringToUtf8(JNIEnv* env, jstring value);
+jstring SafeNewStringUtf(JNIEnv* env, std::string_view value);
 jstring SafeNewStringUtf(JNIEnv* env, const char* value);
 void ClearPendingJavaException(JNIEnv* env) noexcept;
+std::vector<std::string> JStringArrayToVector(JNIEnv* env, jobjectArray arr);
+std::set<std::string> JStringArrayToSet(JNIEnv* env, jobjectArray arr);
+jobjectArray StdVectorToJStringArray(JNIEnv* env, const std::vector<std::string>& items);
+jobjectArray PackStringArray(JNIEnv* env, std::initializer_list<std::string> vals);
+
+template <typename R, typename Fn>
+R JniBoundary(JNIEnv* env, R fallback, Fn&& fn) noexcept {
+    try {
+        return fn();
+    } catch (...) {
+        ClearPendingJavaException(env);
+        return fallback;
+    }
+}
+
+template <typename Fn>
+void JniBoundaryVoid(JNIEnv* env, Fn&& fn) noexcept {
+    try {
+        fn();
+    } catch (...) {
+        ClearPendingJavaException(env);
+    }
+}
 } // namespace cohavora::jni

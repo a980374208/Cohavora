@@ -29,21 +29,21 @@ struct CameraCapability {
 };
 
 struct CameraDeviceInfo {
-    std::string name;          // 友好显示名称 (如 "Integrated Camera")
-    std::string path;          // 硬件设备路径 DevicePath / Moniker 字符串
+    std::string name;          // Friendly display name (e.g., "Integrated Camera")
+    std::string path;          // Hardware DevicePath / Moniker string
     bool is_default = false;
     std::vector<CameraCapability> capabilities;
 };
 
 struct CameraCaptureConfig {
-    std::string device_path;   // 设备路径 (为空时默认打开第一个可用摄像头)
-    int width = 1280;          // 请求分辨率宽度
-    int height = 720;          // 请求分辨率高度
-    int fps = 30;              // 请求帧率 (如 30, 60)
-    CameraPixelFormat preferred_format = CameraPixelFormat::NV12; // 期望优先采集格式
-    VideoBufferType output_format = VideoBufferType::RGBA;      // 转换后输出给 LiveKit 的格式
-    bool flip_vertically = false;                               // 垂直翻转纠正
-    bool auto_reconnect = true;                                 // 设备拔插自动重连
+    std::string device_path;   // Device path (opens the first available camera when empty)
+    int width = 1280;          // Requested resolution width
+    int height = 720;          // Requested resolution height
+    int fps = 30;              // Requested frame rate (e.g., 30, 60)
+    CameraPixelFormat preferred_format = CameraPixelFormat::NV12; // Preferred capture pixel format
+    VideoBufferType output_format = VideoBufferType::RGBA;      // Converted output format for LiveKit
+    bool flip_vertically = false;                               // Vertical flip correction
+    bool auto_reconnect = true;                                 // Auto-reconnect on device hotplug
 };
 
 } // namespace livekit

@@ -33,7 +33,7 @@ class MeetingChatFilterProxyModel;
 class MeetingChatModel;
 
 // ----------------------------------------------------
-// ChatInputEdit: 支持 Enter 发送与剪贴板图片粘贴 (Ctrl+V) 的多行输入框
+// ChatInputEdit: Multi-line input box supporting Enter-to-send and clipboard image paste (Ctrl+V)
 // ----------------------------------------------------
 class ChatInputEdit : public QPlainTextEdit {
     Q_OBJECT
@@ -52,7 +52,7 @@ protected:
 };
 
 // ----------------------------------------------------
-// SendConfirmDialog: 拖拽发送文件/图片前的确认弹窗
+// SendConfirmDialog: Confirmation dialog before sending dragged files/images
 // ----------------------------------------------------
 class SendConfirmDialog : public QDialog {
     Q_OBJECT
@@ -65,7 +65,7 @@ private:
 };
 
 // ----------------------------------------------------
-// MeetingChatSidebarWidget: 会议聊天侧边栏主组件 (MVD 虚拟化架构)
+// MeetingChatSidebarWidget: Main meeting chat sidebar widget (virtualized MVD architecture)
 // ----------------------------------------------------
 class MeetingChatSidebarWidget : public QWidget {
     Q_OBJECT
@@ -81,7 +81,7 @@ public:
         int progress = 100,
         const QString &errorMessage = QString());
 
-    // 接收端多媒体分片管理
+    // Receiver-side media chunk management
     void startReceivingMedia(
         const QString &transferId,
         const QString &senderId,

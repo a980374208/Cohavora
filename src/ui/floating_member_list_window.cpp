@@ -395,8 +395,7 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
 FloatingMemberListWindow::~FloatingMemberListWindow() {
     savePreferences();
     if (_nativeFilter && qApp) qApp->removeNativeEventFilter(this);
-    clearFrames();
-    if (_canvas) _canvas->shutdownRenderer();
+    shutdownRenderer();
 }
 
 livekit::FloatingStripViewport FloatingMemberListWindow::viewport() const {
@@ -637,6 +636,11 @@ void FloatingMemberListWindow::clearFrames() {
     _canvasKeys.clear();
     if (_canvas) _canvas->clearUsers();
     if (_viewport) _viewport->update();
+}
+
+void FloatingMemberListWindow::shutdownRenderer() {
+    clearFrames();
+    if (_canvas) _canvas->shutdownRenderer();
 }
 
 void FloatingMemberListWindow::placeBeside(const QWidget* hostWindow) {
@@ -930,14 +934,27 @@ void FloatingMemberListWindow::refreshTheme() {
 
 void FloatingMemberListWindow::savePreferences() {
     if (!_persistPreferences || _shareSessionMode) return;
+    const QString currentScreenName = screen() ? screen()->name() : QString();
+    const bool geometryChanged = _normalGeometry.isValid() &&
+        (!_hasSavedPreferences || _normalGeometry != _lastSavedGeometry);
+    const bool screenChanged = !currentScreenName.isEmpty() &&
+        (!_hasSavedPreferences || currentScreenName != _lastSavedScreenName);
+    const bool onTopChanged = !_hasSavedPreferences || _onTop != _lastSavedOnTop;
+    if (!geometryChanged && !screenChanged && !onTopChanged) return;
     QSettings settings;
-    if (_normalGeometry.isValid()) {
+    if (geometryChanged) {
         settings.setValue(QStringLiteral("floatingMemberList/geometry"), _normalGeometry);
+        _lastSavedGeometry = _normalGeometry;
     }
-    if (screen()) {
-        settings.setValue(QStringLiteral("floatingMemberList/screen"), screen()->name());
+    if (screenChanged) {
+        settings.setValue(QStringLiteral("floatingMemberList/screen"), currentScreenName);
+        _lastSavedScreenName = currentScreenName;
     }
-    settings.setValue(QStringLiteral("floatingMemberList/onTop"), _onTop);
+    if (onTopChanged) {
+        settings.setValue(QStringLiteral("floatingMemberList/onTop"), _onTop);
+        _lastSavedOnTop = _onTop;
+    }
+    _hasSavedPreferences = true;
 }
 
 bool FloatingMemberListWindow::isTitleDragArea(const QPoint& windowPos) const {

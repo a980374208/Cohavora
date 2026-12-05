@@ -25,18 +25,18 @@ enum class GainControlMode {
 };
 
 struct ApmConfig {
-    bool enable_aec = true; // AEC: 回声消除
-    bool enable_ans = true; // ANS: 噪声抑制
-    bool enable_agc = true; // AGC: 自动增益
-    bool enable_hpf = true; // HPF: 高通滤波
+    bool enable_aec = true; // AEC: Acoustic Echo Cancellation
+    bool enable_ans = true; // ANS: Audio Noise Suppression
+    bool enable_agc = true; // AGC: Automatic Gain Control
+    bool enable_hpf = true; // HPF: High Pass Filter
     NoiseSuppressionLevel ns_level = NoiseSuppressionLevel::High;
     NoiseSuppressionMode ns_mode = NoiseSuppressionMode::Standard;
     std::string ai_filter_module_id;
     std::string ai_filter_library_path;
     std::string ai_filter_options_json = "{}";
     GainControlMode agc_mode = GainControlMode::AdaptiveDigital;
-    int target_gain_dbfs = 3;   // AGC 目标增益 (dBFS)
-    int compression_gain_db = 9; // AGC 压缩增益 (dB)
+    int target_gain_dbfs = 3;   // AGC target gain (dBFS)
+    int compression_gain_db = 9; // AGC compression gain (dB)
 };
 
 class AudioApmProcessor {
@@ -50,25 +50,25 @@ public:
     ApmConfig GetConfig() const;
     UplinkNoiseSuppressionStatus GetNoiseSuppressionStatus() const;
 
-    // 处理 10ms 麦克风采集音频帧 (AEC/ANS/AGC 3A 过滤)
+    // Process a 10ms microphone capture audio frame (AEC/ANS/AGC 3A filtering)
     AudioFrame ProcessCaptureFrame(const AudioFrame& capture_frame);
 
-    // 传入扬声器播放音频帧 (为 AEC 回声消除提供参考信号)
+    // Feed a speaker playback audio frame (provides far-end reference for AEC)
     void ProcessRenderFrame(const AudioFrame& render_frame);
 
-    // 重置 APM 引擎状态 (清空滤波器与内部延迟，用于设备切换、重连与断开)
+    // Reset APM engine state (clear filters and internal delay for device switching, reconnect, and disconnect)
     void Reset();
 
-    // 设置并查询回声消除参考流延迟 (ms)
+    // Set and query echo cancellation reference stream delay (ms)
     void SetStreamDelayMs(int delay_ms);
     void setStreamDelayMs(int delay_ms) { SetStreamDelayMs(delay_ms); }
     int StreamDelayMs() const;
     int streamDelayMs() const { return StreamDelayMs(); }
 
-    // 诊断状态：是否在最近时间窗口内收到过有效的下行渲染参考流
+    // Diagnostic status: whether a valid far-end render reference stream was received within the recent window
     bool HasActiveRenderReference(int64_t max_age_ms = 1000) const;
 
-    // 统计指标
+    // Statistics counters
     uint64_t GetRenderFramesProcessed() const noexcept { return render_frames_processed_.load(); }
     uint64_t GetCaptureFramesProcessed() const noexcept { return capture_frames_processed_.load(); }
 
@@ -81,7 +81,7 @@ private:
     int stream_delay_ms_{0};
     mutable std::mutex mutex_;
 
-    // 内部 10ms 帧划分与声道解分流缓冲区
+    // Internal 10ms frame slicing and channel de-interleaving buffers
     std::vector<int16_t> render_buffer_;
     std::vector<int16_t> capture_buffer_;
 

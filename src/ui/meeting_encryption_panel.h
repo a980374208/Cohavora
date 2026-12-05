@@ -136,6 +136,9 @@ public:
         label_->setText(installed ? trText("Key installed; media verification pending.") :
             trText("Key could not be installed. Re-enter the shared key."));
     }
+    [[nodiscard]] QString policyStatusText() const { return label_ ? label_->text() : QString(); }
+    [[nodiscard]] QString mediaStatusText() const { return media_ ? media_->text() : QString(); }
+    [[nodiscard]] bool recoverButtonVisible() const { return recover_ && recover_->isVisibleTo(const_cast<MeetingEncryptionPanel*>(this)); }
     void setMediaStatus(const livekit::MediaEncryptionStatus& status) {
         if (!required_ || !connected_) return;
         mediaStatus_ = status;

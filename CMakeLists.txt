@@ -155,8 +155,13 @@ else()
 endif()
 cohavora_compat_option(COHAVORA_BUILD_SAMPLES LIVEKIT_BUILD_SAMPLES
     "Build standalone sample applications" ${cohavora_samples_default})
+if(APPLE)
+    set(cohavora_meeting_app_default OFF)
+else()
+    set(cohavora_meeting_app_default ON)
+endif()
 cohavora_compat_option(COHAVORA_BUILD_MEETING_APP LIVEKIT_BUILD_MEETING_APP
-    "Build the Qt meeting application" ON)
+    "Build the Qt meeting application" ${cohavora_meeting_app_default})
 
 option(COHAVORA_LINUX_PRODUCT_UI "Build the shared product UI on Linux" OFF)
 option(COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED "Enable Linux shared audio after SDK multi-track isolation validation" OFF)
@@ -308,12 +313,17 @@ endif()
 if(NOT DEFINED WEBRTC_ROOT)
     if(DEFINED ENV{WEBRTC_ROOT})
         set(WEBRTC_ROOT "$ENV{WEBRTC_ROOT}")
+    elseif(ANDROID AND EXISTS "${DEPS_DIR}/webrtc-android-arm64")
+        set(WEBRTC_ROOT "${DEPS_DIR}/webrtc-android-arm64")
     else()
         set(WEBRTC_ROOT "${DEPS_DIR}/webrtc")
     endif()
 endif()
 
 include(cmake/CohavoraWhiteboardModel.cmake)
+include(cmake/CohavoraBusinessCore.cmake)
+include(cmake/CohavoraBusinessC.cmake)
+include(cmake/CohavoraAutomationWs.cmake)
 include(cmake/CohavoraKernel.cmake)
 
 if(WIN32)
@@ -417,7 +427,8 @@ endif()
 if(retained_vp8_sdk_hash STREQUAL "5f0cf912e593c9a279ee61a7e41400e38d633d0a8921216bed76cfd00d8b9022"
         OR retained_vp8_sdk_hash STREQUAL "e137514da1b5a61cb42657c11a66c2c65174900e6a1876dcf42a5d04a9127968"
         OR retained_vp8_sdk_hash STREQUAL "6a625fc50e05e4845ac3fe2fe69d2570c23b6df99b592abbf739f3b5d85db533"
-        OR retained_vp8_sdk_hash STREQUAL "c54378891a25c62be43e94ae72356de8436d8f4787c9f469705c24e9e1ce6029")
+        OR retained_vp8_sdk_hash STREQUAL "c54378891a25c62be43e94ae72356de8436d8f4787c9f469705c24e9e1ce6029"
+        OR retained_vp8_sdk_hash STREQUAL "86fb139c202b0e6940751a26973c14f2c730efe3e210faa50705d94cf6e68716")
     if(COHAVORA_DEBUG_DEPENDENCY_ABI STREQUAL "Debug")
         set_property(SOURCE src/rtc/retained_vp8_decoder.cpp APPEND PROPERTY COMPILE_DEFINITIONS
             "$<$<NOT:$<CONFIG:Debug>>:COHAVORA_CERTIFIED_VP8=1>")
@@ -588,19 +599,43 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 elseif(ANDROID)
     add_compile_definitions(WEBRTC_POSIX WEBRTC_ANDROID)
+    option(COHAVORA_ANDROID_NATIVE_H264 "Enable MediaCodec H.264 native receive on Android" OFF)
+    target_sources(cohavora_kernel_rtc PRIVATE
+        src/rtc/android/audio_device_android.cpp
+        src/rtc/android/h264_mediacodec_encoder.cpp
+        src/rtc/android/native_frame_painter.cpp
+        src/rtc/android/native_image_reader.cpp
+        src/rtc/android/surface_video_codec.cpp)
+    if(COHAVORA_ANDROID_NATIVE_H264)
+        target_sources(cohavora_kernel_rtc PRIVATE src/rtc/android/h264_surface_decoder.cpp)
+        target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_ANDROID_NATIVE_H264=1)
+    endif()
+    set_source_files_properties(
+        src/rtc/android/h264_mediacodec_encoder.cpp
+        src/rtc/android/native_frame_painter.cpp
+        src/rtc/android/native_image_reader.cpp
+        src/rtc/android/surface_video_codec.cpp
+        PROPERTIES COMPILE_DEFINITIONS __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__)
     find_package(Threads REQUIRED)
     find_library(COHAVORA_ANDROID_LOG_LIB log REQUIRED)
     find_library(COHAVORA_ANDROID_LIB android REQUIRED)
     find_library(COHAVORA_ANDROID_OPENSLES_LIB OpenSLES REQUIRED)
+    find_library(COHAVORA_ANDROID_MEDIA_LIB mediandk REQUIRED)
+    find_library(COHAVORA_ANDROID_EGL_LIB EGL REQUIRED)
+    find_library(COHAVORA_ANDROID_GLES_LIB GLESv2 REQUIRED)
     target_link_libraries(cohavora_webrtc_sdk INTERFACE
         Threads::Threads
         ${CMAKE_DL_LIBS}
         m
         "${COHAVORA_ANDROID_LOG_LIB}"
         "${COHAVORA_ANDROID_LIB}"
-        "${COHAVORA_ANDROID_OPENSLES_LIB}")
+        "${COHAVORA_ANDROID_OPENSLES_LIB}"
+        "${COHAVORA_ANDROID_MEDIA_LIB}"
+        "${COHAVORA_ANDROID_EGL_LIB}"
+        "${COHAVORA_ANDROID_GLES_LIB}")
     target_link_options(cohavora_kernel_rtc INTERFACE "-Wl,-z,max-page-size=16384")
 elseif(APPLE)
+    enable_language(OBJCXX)
     add_compile_definitions(WEBRTC_POSIX WEBRTC_MAC)
     find_package(Threads REQUIRED)
     target_link_libraries(cohavora_webrtc_sdk INTERFACE
@@ -611,16 +646,6 @@ elseif(APPLE)
         "-framework CoreFoundation")
     if(IOS)
         add_compile_definitions(WEBRTC_IOS)
-    elseif(NOT COHAVORA_BUILD_KERNEL_ONLY AND TARGET cohavora_desktop_media)
-        target_link_libraries(cohavora_desktop_media PRIVATE
-            "-framework CoreAudio"
-            "-framework AudioToolbox"
-            "-framework AVFoundation"
-            "-framework CoreMedia"
-            "-framework CoreVideo"
-            "-framework VideoToolbox"
-            "-framework Metal"
-            "-framework QuartzCore")
     endif()
 endif()
 
@@ -646,7 +671,6 @@ endif()
 include(cmake/CohavoraKernelC.cmake)
 include(cmake/CohavoraKernelJni.cmake)
 if(IOS)
-    enable_language(OBJCXX)
     add_subdirectory(samples/ios_kernel_host)
 endif()
 
@@ -735,29 +759,11 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         include(cmake/CohavoraMeetingUiTargets.cmake)
     endif()
     add_subdirectory(src/app)
-elseif(APPLE AND NOT IOS)
-    if(NOT DEFINED QT_ROOT OR QT_ROOT STREQUAL "")
-        if(DEFINED ENV{QT_ROOT} AND NOT "$ENV{QT_ROOT}" STREQUAL "")
-            set(QT_ROOT "$ENV{QT_ROOT}" CACHE PATH "macOS Qt installation root" FORCE)
-        else()
-            message(FATAL_ERROR
-                "macOS desktop build requires QT_ROOT (see build/prepare/WEBRTC-MACOS.md); "
-                "use preset 'kernel-macos-arm64-relwithdebinfo' for a pure headless kernel build")
-        endif()
-    endif()
-    if(NOT EXISTS "${QT_ROOT}/lib/cmake/Qt5/Qt5Config.cmake")
-        message(FATAL_ERROR
-            "Qt 5.15.18 CMake config not found under QT_ROOT='${QT_ROOT}' (see build/prepare/WEBRTC-MACOS.md)")
-    endif()
-    set(QT_PATH "${QT_ROOT}")
-    include(cmake/CohavoraQtDependencies.cmake)
-    cohavora_configure_qt_dependencies(QT_ROOT "${QT_ROOT}")
-    add_subdirectory(src/ui)
-    cohavora_define_desktop_ui_runtime()
-    include(cmake/CohavoraMeetingTargets.cmake)
-    add_subdirectory(src/render)
-    include(cmake/CohavoraMeetingUiTargets.cmake)
-    add_subdirectory(src/app)
+elseif(APPLE)
+    message(FATAL_ERROR
+        "Qt desktop meeting app is not supported on Apple platforms. "
+        "Use native Swift client with COHAVORA_BUILD_KERNEL_ONLY=ON "
+        "(preset 'kernel-macos-arm64-relwithdebinfo' or 'kernel-ios-arm64').")
 endif()
 endif()
 

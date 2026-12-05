@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Back</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + 16:9 Whiteboard Sync</string>
+    <string name="wb_demo_page2_title">Page 2 · Landscape Multi-View Sketch</string>
+    <string name="wb_title">Whiteboard</string>
+    <string name="wb_subtitle_locked">Locked · Only host can unlock</string>
+    <string name="wb_subtitle_readonly">Read-only · %s</string>
+    <string name="wb_subtitle_local">Local board · Multi-page &amp; PNG export</string>
+    <string name="wb_err_cannot_edit">Editing is currently disabled</string>
+    <string name="wb_undo_cd">Undo</string>
+    <string name="wb_redo_cd">Redo</string>
+    <string name="wb_err_only_host_lock">Only host or admin can lock the whiteboard</string>
+    <string name="wb_lock_cd">Collaboration lock</string>
+    <string name="wb_export_success">Exported page %1$d: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Export failed: %s</string>
+    <string name="wb_export_btn">Export</string>
+    <string name="wb_err_locked_edit">Whiteboard is locked; only host can edit</string>
+    <string name="wb_err_readonly_mode">Read-only mode</string>
+    <string name="wb_err_locked_draw">Whiteboard is locked; only host can draw</string>
+    <string name="wb_default_annotation_text">Note</string>
+    <string name="wb_prev_page_cd">Previous page</string>
+    <string name="wb_err_only_host_switch_page">Only host or admin can switch pages</string>
+    <string name="wb_next_page_cd">Next page</string>
+    <string name="wb_add_page_cd">Add page</string>
+    <string name="wb_zoom_reset">%d%% Reset</string>
+    <string name="wb_paper_mode">White</string>
+    <string name="wb_chalkboard_mode">Board</string>
+    <string name="wb_stroke_thin">Thin</string>
+    <string name="wb_stroke_medium">Med</string>
+    <string name="wb_stroke_thick">Bold</string>
+    <string name="wb_err_only_host_clear">Only host or admin can clear this page</string>
+    <string name="wb_cleared_toast">Cleared current page</string>
+    <string name="wb_clear_cd">Clear</string>
+    <string name="wb_text_dialog_title">Insert Text Annotation</string>
+    <string name="wb_text_dialog_placeholder">Enter annotation text</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Cancel</string>
+</resources>

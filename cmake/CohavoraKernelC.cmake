@@ -10,9 +10,23 @@ target_include_directories(cohavora_kernel_c PUBLIC
     "${PROJECT_SOURCE_DIR}/src"
 )
 
+target_include_directories(cohavora_kernel_c PRIVATE
+    "${PROJECT_SOURCE_DIR}"
+)
+
 target_link_libraries(cohavora_kernel_c PRIVATE
     cohavora_kernel
+    cohavora_business_c
 )
+
+if(COHAVORA_ENABLE_AUTOMATION_WS)
+    target_link_libraries(cohavora_kernel_c PRIVATE
+        cohavora_automation_ws
+    )
+    target_compile_definitions(cohavora_kernel_c PRIVATE
+        COHAVORA_ENABLE_AUTOMATION_WS=1
+    )
+endif()
 
 set_target_properties(cohavora_kernel_c PROPERTIES
     AUTOMOC OFF

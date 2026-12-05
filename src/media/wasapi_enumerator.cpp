@@ -83,7 +83,7 @@ static std::vector<WasapiDeviceInfo> EnumerateEndpoints(EDataFlow flow, WasapiCa
         return devices;
     }
 
-    // 获取当前默认设备的 ID 用于比较
+    // Query the current default device ID for comparison
     std::string default_id;
     ComPtr<IMMDevice> default_dev;
     // Match capture's system default and ADM kDefaultDevice for playback.

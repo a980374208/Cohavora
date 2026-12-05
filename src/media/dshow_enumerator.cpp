@@ -137,20 +137,20 @@ std::vector<DShowDeviceInfo> DShowEnumerator::EnumerateVideoDevices() {
             VARIANT var;
             VariantInit(&var);
 
-            // 读取 FriendlyName
+            // Read FriendlyName
             if (SUCCEEDED(prop_bag->Read(L"FriendlyName", &var, nullptr)) && var.vt == VT_BSTR && var.bstrVal) {
                 info.name = WStringToString(var.bstrVal);
                 VariantClear(&var);
             }
 
-            // 读取 DevicePath
+            // Read DevicePath
             if (SUCCEEDED(prop_bag->Read(L"DevicePath", &var, nullptr)) && var.vt == VT_BSTR && var.bstrVal) {
                 info.path = WStringToString(var.bstrVal);
                 VariantClear(&var);
             }
 
             if (info.path.empty()) {
-                // 如果没有 DevicePath，使用 Moniker DisplayName 代替
+                // Fall back to Moniker DisplayName if DevicePath is unavailable
                 LPOLESTR display_name = nullptr;
                 if (SUCCEEDED(moniker->GetDisplayName(nullptr, nullptr, &display_name)) && display_name) {
                     info.path = WStringToString(display_name);
@@ -158,7 +158,7 @@ std::vector<DShowDeviceInfo> DShowEnumerator::EnumerateVideoDevices() {
                 }
             }
 
-            // 查询 Filter 对应的视频格式能力
+            // Query supported video format capabilities for the Filter
             ComPtr<IBaseFilter> filter;
             if (SUCCEEDED(moniker->BindToObject(nullptr, nullptr, IID_PPV_ARGS(&filter))) && filter) {
                 info.capabilities = QueryFilterCapabilities(filter.Get());

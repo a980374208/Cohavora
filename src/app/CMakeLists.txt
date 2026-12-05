@@ -31,6 +31,8 @@ include(${PROJECT_SOURCE_DIR}/cmake/CohavoraUpdates.cmake)
 
 add_executable(cohavora_app
     main_meeting_app.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/automation_ws_options.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/automation_ws_options.h
     debug_login_options.cpp
     debug_login_options.h
     ${PROJECT_SOURCE_DIR}/src/ui/login_dialog.h
@@ -90,6 +92,13 @@ target_link_libraries(cohavora_app PRIVATE
     cohavora_ui_translations
     cohavora_updates
     cohavora_core)
+if(COHAVORA_ENABLE_AUTOMATION_WS)
+    target_sources(cohavora_app PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/app/automation_host_bridge.cpp
+        ${PROJECT_SOURCE_DIR}/src/app/automation_host_bridge.h)
+    target_link_libraries(cohavora_app PRIVATE cohavora_automation_ws)
+    target_compile_definitions(cohavora_app PRIVATE COHAVORA_ENABLE_AUTOMATION_WS=1)
+endif()
 if(WIN32)
     target_link_libraries(cohavora_app PRIVATE version)
 endif()

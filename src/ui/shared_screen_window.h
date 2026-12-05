@@ -17,6 +17,7 @@ class ParticipantWindowInspectionAccess;
 namespace livekit::render { class VideoCanvas; }
 namespace MeetingUI {
 class SharedScreenFrameView;
+class VideoTileWidget;
 
 // UI-owned viewing surface. It owns no Room, track, subscription or capture.
 class SharedScreenWindow final : public QWidget, public QAbstractNativeEventFilter {
@@ -34,6 +35,9 @@ public:
     void setGpuFrame(livekit::render::VideoRenderFrame::Ptr frame);
     void useCpu();
     void clearFrame();
+    void shutdownRenderer();
+    void setAnnotationTile(VideoTileWidget* tile);
+    void refreshAnnotations();
     void locate();
     bool usesGpu() const { return _gpu; }
     bool usesDx11() const;
@@ -94,6 +98,12 @@ private:
     QMenu* _menu = nullptr;
     ShareViewTransform _transform;
     QRect _normalGeometry;
+    QRect _savedGeometry;
+    QString _savedScreenName;
+    bool _savedPinnedToolbar = false;
+    bool _hasSavedGeometry = false;
+    bool _hasSavedScreenName = false;
+    bool _hasSavedPinnedToolbar = false;
     QRect _beforeFullscreen;
     bool _wasMaximized = false;
     bool _compact = false;

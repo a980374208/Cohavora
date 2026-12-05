@@ -263,6 +263,9 @@ QString inferLegacySpeechProfileName(const QString &url, AgentSpeechProtocolMode
 	if (isXaiAgentHost(parsed) || proto == AgentSpeechProtocolMode::XaiSttWs) {
 		return QStringLiteral("xAI");
 	}
+	if (isGoogleGeminiAgentHost(parsed) || proto == AgentSpeechProtocolMode::GeminiLiveWs) {
+		return QStringLiteral("Google Gemini Live");
+	}
 	if (!host.isEmpty()) {
 		return host;
 	}
@@ -322,6 +325,8 @@ QString defaultModelForProtocol(AgentSpeechProtocolMode proto) {
 		return QStringLiteral("scribe_v3_live");
 	case AgentSpeechProtocolMode::XaiSttWs:
 		return QStringLiteral("grok-voice-transcribe-2.0");
+	case AgentSpeechProtocolMode::GeminiLiveWs:
+		return QStringLiteral("gemini-3.5-transcribe-live");
 	default:
 		return {};
 	}
@@ -373,6 +378,10 @@ QStringList suggestedModelsForStreamingProtocol(AgentSpeechProtocolMode proto) {
 		return {
 			QStringLiteral("grok-voice-transcribe-2.0"),
 		};
+	case AgentSpeechProtocolMode::GeminiLiveWs:
+		return {
+			QStringLiteral("gemini-3.5-transcribe-live"),
+		};
 	default:
 		return {};
 	}
@@ -413,7 +422,9 @@ bool modelMatchesStreamingProtocol(const QString &modelId, AgentSpeechProtocolMo
 			 model == QStringLiteral("whisper-1"))) {
 			return true;
 		}
-		if (!dashInf && !dashQwen) {
+		if (!dashInf && !dashQwen &&
+			!isElevenLabsScribeRealtimeModelId(model) &&
+			!isGeminiLiveTranscribeModelId(model)) {
 			const AgentSpeechModelInfo info = classifySpeechModel(modelId);
 			return info.kind == AgentSpeechModelKind::RealtimeStream && info.dedicatedAsr;
 		}
@@ -442,6 +453,12 @@ bool modelMatchesStreamingProtocol(const QString &modelId, AgentSpeechProtocolMo
 		return model == QStringLiteral("grok-stt") ||
 			model.startsWith(QStringLiteral("grok-stt-")) ||
 			model.startsWith(QStringLiteral("grok-voice-transcribe"));
+	case AgentSpeechProtocolMode::GeminiLiveWs:
+		return isGeminiLiveTranscribeModelId(model) ||
+			model.startsWith(QStringLiteral("gemini-live")) ||
+			(model.startsWith(QStringLiteral("gemini-")) &&
+			 (model.endsWith(QStringLiteral("-live")) ||
+			  model.contains(QStringLiteral("-live-"))));
 	default:
 		return false;
 	}
@@ -465,6 +482,9 @@ QString fallbackDefaultSpeechModelForHost(const QString &hostLower) {
 	}
 	if (isXaiAgentHost(hostLower)) {
 		return QStringLiteral("grok-voice-transcribe-2.0");
+	}
+	if (isGoogleGeminiAgentHost(hostLower)) {
+		return QStringLiteral("gemini-3.5-transcribe");
 	}
 	if (isGroqAgentHost(hostLower)) {
 		return QStringLiteral("whisper-large-v3-turbo");
@@ -517,6 +537,11 @@ QString pickDefaultSpeechModelFromCatalog(
 				QStringLiteral("grok-stt"),
 			};
 		}
+		if (isGoogleGeminiAgentHost(hostLower)) {
+			return {
+				QStringLiteral("gemini-3.5-transcribe"),
+			};
+		}
 		return {
 			QStringLiteral("gpt-transcribe"),
 			QStringLiteral("gpt-4o-mini-transcribe"),
@@ -533,7 +558,7 @@ QString pickDefaultSpeechModelFromCatalog(
 			}
 		}
 	}
-	// 专用同步识别模型优先；实时流/异步文件转写/纯音频理解家族由 classifySpeechModel 统一排除。
+	// Prefer dedicated synchronous recognition models; realtime streaming, async file transcription, and audio-understanding-only families are uniformly excluded by classifySpeechModel.
 	for (const QString &m : catalog) {
 		const AgentSpeechModelInfo info = classifySpeechModel(m, hostLower, caps.value(m));
 		if (info.dedicatedAsr && info.usableForDictation) {
@@ -546,12 +571,12 @@ QString pickDefaultSpeechModelFromCatalog(
 			return m;
 		}
 	}
-	// 目录中没有可用的同步听写模型时，绝不盲取首项，改为按端点回退安全默认值。
+	// When no usable synchronous dictation model exists in the catalog, never blindly pick the first item; fall back to a safe endpoint-specific default instead.
 	return fallbackDefaultSpeechModelForHost(hostLower);
 }
 
 QByteArray buildSpeechProbeWav() {
-	// Decode the embedded ~1.08 s spoken speech clip ("你好测试") to 16 kHz mono 16-bit PCM WAV.
+	// Decode the embedded ~1.08 s spoken speech clip ("nihao ceshi", spoken Chinese test phrase) to 16 kHz mono 16-bit PCM WAV.
 	// Real spoken speech satisfies server-side neural VAD and ASR validators (e.g. Qwen-ASR /
 	// DashScope) that reject digital silence or synthetic tones with HTTP 400.
 	const std::vector<int16_t> pcm16k = detail::decodeSpeechProbePcm16k();
@@ -1497,6 +1522,11 @@ QStringList AgentCoordinator::suggestedSpeechModelsForEndpoint(
 			effectiveUrl = isXaiAgentHost(QUrl(cleanChat))
 				? cleanChat
 				: defaultStreamingSpeechEndpoint(effectiveStreamingProto);
+		} else if (effectiveStreamingProto == AgentSpeechProtocolMode::GeminiLiveWs) {
+			const QUrl parsedChat(cleanChat);
+			effectiveUrl = (isGoogleGeminiAgentHost(parsedChat) || isAgentLoopbackHost(parsedChat.host()))
+				? cleanChat
+				: defaultStreamingSpeechEndpoint(effectiveStreamingProto);
 		} else if (effectiveStreamingProto == AgentSpeechProtocolMode::OpenAiRealtimeWs) {
 			effectiveUrl = !cleanChat.isEmpty()
 				? cleanChat
@@ -1522,8 +1552,23 @@ QStringList AgentCoordinator::suggestedSpeechModelsForEndpoint(
 				filtered.push_back(m);
 			}
 		}
+		if (protocolMode == AgentSpeechProtocolMode::Auto &&
+			effectiveStreamingProto == AgentSpeechProtocolMode::GeminiLiveWs) {
+			for (const QString &m : discovered) {
+				if (isGeminiBatchTranscribeModelId(m) && !filtered.contains(m)) {
+					filtered.push_back(m);
+				}
+			}
+		}
 		if (!filtered.isEmpty()) {
 			return filtered;
+		}
+		if (protocolMode == AgentSpeechProtocolMode::Auto &&
+			effectiveStreamingProto == AgentSpeechProtocolMode::GeminiLiveWs) {
+			return {
+				QStringLiteral("gemini-3.5-transcribe-live"),
+				QStringLiteral("gemini-3.5-transcribe"),
+			};
 		}
 		const QStringList protoModels = suggestedModelsForStreamingProtocol(effectiveStreamingProto);
 		if (!protoModels.isEmpty()) {
@@ -1593,6 +1638,11 @@ QStringList AgentCoordinator::suggestedSpeechModelsForEndpoint(
 		return {
 			QStringLiteral("scribe_v3"),
 			QStringLiteral("scribe_v2"),
+		};
+	}
+	if (isGoogleGeminiAgentHost(host)) {
+		return {
+			QStringLiteral("gemini-3.5-transcribe"),
 		};
 	}
 	return {
@@ -2276,6 +2326,12 @@ QString AgentCoordinator::loadApiKeyForSpeech(QString *outError) {
 			effectiveSttUrl = isXaiAgentHost(QUrl(_profile.baseUrl))
 				? _profile.baseUrl.trimmed()
 				: defaultStreamingSpeechEndpoint(effectiveProto);
+		} else if (effectiveProto == AgentSpeechProtocolMode::GeminiLiveWs) {
+			effectiveSttUrl = (isGoogleGeminiAgentHost(QUrl(_profile.baseUrl)) ||
+				(_profile.protocol == AgentProtocolDialect::GoogleGeminiSse &&
+				 !_profile.baseUrl.trimmed().isEmpty()))
+				? _profile.baseUrl.trimmed()
+				: defaultStreamingSpeechEndpoint(effectiveProto);
 		} else if (effectiveProto == AgentSpeechProtocolMode::OpenAiRealtimeWs) {
 			effectiveSttUrl = _profile.baseUrl.trimmed().isEmpty()
 				? defaultStreamingSpeechEndpoint(effectiveProto)
@@ -2347,6 +2403,11 @@ StreamingAsrConfig AgentCoordinator::buildStreamingAsrConfig(QString *outError) 
 			effectiveUrl = _profile.baseUrl.trimmed();
 		} else if (proto == AgentSpeechProtocolMode::XaiSttWs &&
 				   isXaiAgentHost(QUrl(_profile.baseUrl))) {
+			effectiveUrl = _profile.baseUrl.trimmed();
+		} else if (proto == AgentSpeechProtocolMode::GeminiLiveWs &&
+				   (isGoogleGeminiAgentHost(QUrl(_profile.baseUrl)) ||
+					(_profile.protocol == AgentProtocolDialect::GoogleGeminiSse &&
+					 !_profile.baseUrl.trimmed().isEmpty()))) {
 			effectiveUrl = _profile.baseUrl.trimmed();
 		} else {
 			effectiveUrl = defaultStreamingSpeechEndpoint(proto);
@@ -4798,6 +4859,14 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 				: defaultStreamingSpeechEndpoint(effectiveProto);
 		} else if (effectiveProto == AgentSpeechProtocolMode::XaiSttWs) {
 			effectiveBase = isXaiAgentHost(QUrl(cleanChatUrl))
+				? cleanChatUrl
+				: defaultStreamingSpeechEndpoint(effectiveProto);
+		} else if (effectiveProto == AgentSpeechProtocolMode::GeminiLiveWs) {
+			const AgentProtocolDialect chatDialect = config.chatProfile.baseUrl.trimmed().isEmpty()
+				? _profile.protocol
+				: config.chatProfile.protocol;
+			effectiveBase = (isGoogleGeminiAgentHost(QUrl(cleanChatUrl)) ||
+				(chatDialect == AgentProtocolDialect::GoogleGeminiSse && !cleanChatUrl.isEmpty()))
 				? cleanChatUrl
 				: defaultStreamingSpeechEndpoint(effectiveProto);
 		} else if (effectiveProto == AgentSpeechProtocolMode::OpenAiRealtimeWs) {

@@ -10,14 +10,14 @@ namespace livekit {
 
 struct ChatMessage {
     std::string id;
-    int64_t timestamp = 0; // 发送毫秒时间戳
-    std::optional<int64_t> edit_timestamp; // 修改毫秒时间戳（若已修改）
-    std::string message; // 消息内容
-    std::string sender_identity; // 发送者 Identity
-    std::vector<std::string> destination_identities; // 指定接收者（若为空则广播给全房间）
+    int64_t timestamp = 0; // Send timestamp in milliseconds
+    std::optional<int64_t> edit_timestamp; // Edit timestamp in milliseconds (if edited)
+    std::string message; // Message text
+    std::string sender_identity; // Sender Identity
+    std::vector<std::string> destination_identities; // Target recipient identities (broadcast to whole room if empty)
     bool is_deleted = false;
 
-    // 序列化为 LiveKit lk.chat JSON 格式
+    // Serialize to LiveKit lk.chat JSON format
     std::string Encode() const {
         nlohmann::json j;
         j["id"] = id;
@@ -35,7 +35,7 @@ struct ChatMessage {
         return j.dump();
     }
 
-    // 从 LiveKit lk.chat JSON 格式反序列化
+    // Deserialize from LiveKit lk.chat JSON format
     static std::optional<ChatMessage> Decode(const std::string& payload, const std::string& sender = "") {
         try {
             auto j = nlohmann::json::parse(payload);

@@ -33,7 +33,11 @@ MeetingCatalogController::Backend MeetingCatalogController::defaultBackend(Sessi
     };
     backend.bookMeeting = [&session](const MeetingBookingRequest &request,
                                      ResultCallback<MeetingCatalogDetail> callback) {
-        session.httpClient().bookMeeting(request, std::move(callback));
+        auto effectiveRequest = request;
+        if (!effectiveRequest.e2eeRequired.has_value()) {
+            effectiveRequest.e2eeRequired = session.meetingSecurityPreferences().allMeetingsE2ee;
+        }
+        session.httpClient().bookMeeting(effectiveRequest, std::move(callback));
     };
     backend.updateMeeting = [&session](const MeetingUpdateRequest &request,
                                        ResultCallback<bool> callback) {
@@ -63,6 +67,7 @@ MeetingCatalogController::MeetingCatalogController(
             [this] { handleAccountChange(false); });
     connect(&_session, &SessionManager::sessionInvalidated, this,
             [this](SessionInvalidationReason) { handleAccountChange(false); });
+    _catalogCore.ResetForAuthGeneration(_session.authGeneration());
 }
 
 std::optional<MeetingCatalogController::RequestContext>
@@ -130,6 +135,14 @@ MeetingList MeetingCatalogController::projectUpcomingMeetings(
 void MeetingCatalogController::setActiveMeeting(const MeetingRecord &meeting) {
     const auto context = captureContext();
     if (!context || meeting.meetingId.isEmpty() || meeting.status != MeetingStatus::InProgress) return;
+    if (_catalogCore.authGeneration() != context->authGeneration) {
+        _catalogCore.ResetForAuthGeneration(context->authGeneration);
+    }
+    _catalogCore.BeginUpcomingRefresh(context->authGeneration);
+    _catalogCore.SetActiveMeeting(
+        context->authGeneration,
+        meeting.meetingId.toStdString(),
+        meeting.meetingId.toStdString());
     // Publish one coherent snapshot. Invalidating through the usual helper
     // would emit before the host change and permit observers to reenter it.
     ++_upcomingGeneration;
@@ -145,6 +158,7 @@ void MeetingCatalogController::setActiveMeeting(const MeetingRecord &meeting) {
 
 void MeetingCatalogController::clearActiveMeeting() {
     if (!_activeMeeting) return;
+    _catalogCore.SetActiveMeeting(_catalogCore.authGeneration(), {}, {});
     _activeMeeting.reset();
     // Keep the last visible snapshot until the caller refreshes from the
     // server; no known-meeting cache survives the room or account lifecycle.
@@ -165,7 +179,15 @@ bool MeetingCatalogController::startListQuery(bool history) {
         return false;
     }
 
+    if (_catalogCore.authGeneration() != context->authGeneration) {
+        _catalogCore.ResetForAuthGeneration(context->authGeneration);
+    }
+    const auto beginRes = history
+        ? _catalogCore.BeginHistoryRefresh(context->authGeneration)
+        : _catalogCore.BeginUpcomingRefresh(context->authGeneration);
+    if (!beginRes.accepted) return false;
     const auto requestGeneration = ++generation;
+    const quint64 coreGeneration = beginRes.generation;
     state.refreshing = true;
     state.error = {};
     if (!state.hasSnapshot) state.state = MeetingCatalogLoadState::Loading;
@@ -178,16 +200,20 @@ bool MeetingCatalogController::startListQuery(bool history) {
         : std::vector<MeetingStatus>{MeetingStatus::Scheduled, MeetingStatus::InProgress};
     auto request = _backend.getMeetings;
     request(statuses,
-        [self, context = *context, requestGeneration, history](
+        [self, context = *context, requestGeneration, coreGeneration, history](
                 bool ok, const MeetingList &meetings, const HttpError &error) {
             if (!self || !self->isContextCurrent(context)) return;
             auto &currentGeneration = history ? self->_historyGeneration : self->_upcomingGeneration;
             if (currentGeneration != requestGeneration) return;
+            const auto completeRes = history
+                ? self->_catalogCore.CompleteHistoryRefresh(context.authGeneration, coreGeneration, ok)
+                : self->_catalogCore.CompleteUpcomingRefresh(context.authGeneration, coreGeneration, ok);
+            if (!completeRes.accepted || completeRes.ignored_stale) return;
             ++currentGeneration;
             auto &current = history ? self->_history : self->_upcoming;
             current.refreshing = false;
             current.error = error;
-            if (ok) {
+            if (completeRes.commit_snapshot && ok) {
                 current.meetings = history ? meetings : self->projectUpcomingMeetings(meetings, context);
                 current.hasSnapshot = true;
                 current.state = current.meetings.empty() ? MeetingCatalogLoadState::Empty
@@ -196,6 +222,8 @@ bool MeetingCatalogController::startListQuery(bool history) {
             } else if (current.hasSnapshot) {
                 current.state = current.meetings.empty() ? MeetingCatalogLoadState::Empty
                                                          : MeetingCatalogLoadState::Ready;
+            } else if (completeRes.deferred_due_to_write) {
+                current.state = MeetingCatalogLoadState::Loading;
             } else {
                 current.state = MeetingCatalogLoadState::Error;
                 current.meetings.clear();
@@ -261,12 +289,14 @@ bool MeetingCatalogController::loadMeetingDetail(const QString &meetingId) {
 
 void MeetingCatalogController::clearMeetingDetail() {
     ++_detailGeneration;
+    _catalogCore.BeginDetailRefresh(_catalogCore.authGeneration(), _detail.meetingId.toStdString());
     _detail = {};
     emit detailChanged();
 }
 
 void MeetingCatalogController::invalidateUpcomingQuery() {
     ++_upcomingGeneration;
+    _catalogCore.BeginUpcomingRefresh(_catalogCore.authGeneration());
     if (!_upcoming.refreshing) return;
     _upcoming.refreshing = false;
     _upcoming.state = _upcoming.hasSnapshot
@@ -278,6 +308,7 @@ void MeetingCatalogController::invalidateUpcomingQuery() {
 void MeetingCatalogController::invalidateDetailQuery(const QString &meetingId) {
     if (_detail.meetingId != meetingId) return;
     ++_detailGeneration;
+    _catalogCore.BeginDetailRefresh(_catalogCore.authGeneration(), meetingId.toStdString());
     if (!_detail.refreshing) return;
     _detail.refreshing = false;
     _detail.state = _detail.hasSnapshot ? MeetingCatalogLoadState::Ready
@@ -313,23 +344,55 @@ bool MeetingCatalogController::bookMeeting(const MeetingBookingRequest &request)
         return false;
     }
 
+    if (_catalogCore.authGeneration() != context->authGeneration) {
+        _catalogCore.ResetForAuthGeneration(context->authGeneration);
+    }
+    const auto writeBegin = _catalogCore.BeginWriteOperation(context->authGeneration);
+    const quint64 coreWriteId = writeBegin.write_id;
+    struct WriteOpGuard {
+        QPointer<MeetingCatalogController> self;
+        quint64 authGen = 0;
+        quint64 writeId = 0;
+        bool completed = false;
+        ~WriteOpGuard() {
+            if (!completed && self && self->_catalogCore.authGeneration() == authGen) {
+                self->_catalogCore.CompleteWriteOperation(authGen, writeId, false);
+            }
+        }
+    };
+    const QPointer<MeetingCatalogController> self(this);
+    auto writeGuard = std::make_shared<WriteOpGuard>(
+        WriteOpGuard{self, context->authGeneration, coreWriteId, false});
     invalidateUpcomingQuery();
     const auto generation = ++_operationGeneration;
     _bookingGeneration = generation;
     _lastWrite = {MeetingWriteKind::Book, {}, true, false, {}};
-    const QPointer<MeetingCatalogController> self(this);
     emit writeStateChanged();
-    if (!self || !isContextCurrent(*context) || _bookingGeneration != generation) return false;
+    if (!self || !isContextCurrent(*context) || _bookingGeneration != generation) {
+        if (self && self->_catalogCore.authGeneration() == context->authGeneration) {
+            self->_catalogCore.CompleteWriteOperation(context->authGeneration, coreWriteId, false);
+        }
+        writeGuard->completed = true;
+        return false;
+    }
     auto operation = _backend.bookMeeting;
     operation(request,
-        [self, context = *context, generation](
+        [self, context = *context, generation, coreWriteId, writeGuard](
                 bool ok, const MeetingCatalogDetail &detail, const HttpError &error) {
             if (!self || !self->isContextCurrent(context) ||
-                self->_bookingGeneration != generation) return;
+                self->_bookingGeneration != generation) {
+                if (self && self->_catalogCore.authGeneration() == context.authGeneration) {
+                    self->_catalogCore.CompleteWriteOperation(context.authGeneration, coreWriteId, false);
+                }
+                writeGuard->completed = true;
+                return;
+            }
+            const auto writeDone = self->_catalogCore.CompleteWriteOperation(context.authGeneration, coreWriteId, ok);
+            writeGuard->completed = true;
             self->_bookingGeneration.reset();
             self->_lastWrite = {MeetingWriteKind::Book,
                                 ok ? detail.record.meetingId : QString(), false, ok, error};
-            if (ok) self->_upcomingRefreshPending = true;
+            if (ok || writeDone.should_refresh_upcoming) self->_upcomingRefreshPending = true;
             emit self->writeStateChanged();
             if (!self || !self->isContextCurrent(context)) return;
             self->refreshUpcomingWhenWritesSettle(context);
@@ -350,24 +413,56 @@ bool MeetingCatalogController::updateMeeting(const MeetingUpdateRequest &request
         return false;
     }
 
+    if (_catalogCore.authGeneration() != context->authGeneration) {
+        _catalogCore.ResetForAuthGeneration(context->authGeneration);
+    }
+    const auto writeBegin = _catalogCore.BeginWriteOperation(context->authGeneration);
+    const quint64 coreWriteId = writeBegin.write_id;
+    struct WriteOpGuard {
+        QPointer<MeetingCatalogController> self;
+        quint64 authGen = 0;
+        quint64 writeId = 0;
+        bool completed = false;
+        ~WriteOpGuard() {
+            if (!completed && self && self->_catalogCore.authGeneration() == authGen) {
+                self->_catalogCore.CompleteWriteOperation(authGen, writeId, false);
+            }
+        }
+    };
+    const QPointer<MeetingCatalogController> self(this);
+    auto writeGuard = std::make_shared<WriteOpGuard>(
+        WriteOpGuard{self, context->authGeneration, coreWriteId, false});
     invalidateUpcomingQuery();
     invalidateDetailQuery(request.meetingId);
     const auto generation = ++_operationGeneration;
     _meetingWriteGenerations.insert(request.meetingId, generation);
     _lastWrite = {MeetingWriteKind::Update, request.meetingId, true, false, {}};
-    const QPointer<MeetingCatalogController> self(this);
     emit writeStateChanged();
     if (!self || !isContextCurrent(*context) ||
-        _meetingWriteGenerations.value(request.meetingId) != generation) return false;
+        _meetingWriteGenerations.value(request.meetingId) != generation) {
+        if (self && self->_catalogCore.authGeneration() == context->authGeneration) {
+            self->_catalogCore.CompleteWriteOperation(context->authGeneration, coreWriteId, false);
+        }
+        writeGuard->completed = true;
+        return false;
+    }
     auto operation = _backend.updateMeeting;
     operation(request,
-        [self, context = *context, generation, meetingId = request.meetingId](
+        [self, context = *context, generation, coreWriteId, meetingId = request.meetingId, writeGuard](
                 bool ok, const bool &, const HttpError &error) {
             if (!self || !self->isContextCurrent(context) ||
-                self->_meetingWriteGenerations.value(meetingId) != generation) return;
+                self->_meetingWriteGenerations.value(meetingId) != generation) {
+                if (self && self->_catalogCore.authGeneration() == context.authGeneration) {
+                    self->_catalogCore.CompleteWriteOperation(context.authGeneration, coreWriteId, false);
+                }
+                writeGuard->completed = true;
+                return;
+            }
+            const auto writeDone = self->_catalogCore.CompleteWriteOperation(context.authGeneration, coreWriteId, ok);
+            writeGuard->completed = true;
             self->_meetingWriteGenerations.remove(meetingId);
             self->_lastWrite = {MeetingWriteKind::Update, meetingId, false, ok, error};
-            if (ok) self->_upcomingRefreshPending = true;
+            if (ok || writeDone.should_refresh_upcoming) self->_upcomingRefreshPending = true;
             emit self->writeStateChanged();
             if (!self || !self->isContextCurrent(context)) return;
             if (ok && !self->_meetingWriteGenerations.contains(meetingId) &&
@@ -394,24 +489,56 @@ bool MeetingCatalogController::cancelMeeting(const QString &meetingId) {
         return false;
     }
 
+    if (_catalogCore.authGeneration() != context->authGeneration) {
+        _catalogCore.ResetForAuthGeneration(context->authGeneration);
+    }
+    const auto writeBegin = _catalogCore.BeginWriteOperation(context->authGeneration);
+    const quint64 coreWriteId = writeBegin.write_id;
+    struct WriteOpGuard {
+        QPointer<MeetingCatalogController> self;
+        quint64 authGen = 0;
+        quint64 writeId = 0;
+        bool completed = false;
+        ~WriteOpGuard() {
+            if (!completed && self && self->_catalogCore.authGeneration() == authGen) {
+                self->_catalogCore.CompleteWriteOperation(authGen, writeId, false);
+            }
+        }
+    };
+    const QPointer<MeetingCatalogController> self(this);
+    auto writeGuard = std::make_shared<WriteOpGuard>(
+        WriteOpGuard{self, context->authGeneration, coreWriteId, false});
     invalidateUpcomingQuery();
     invalidateDetailQuery(meetingId);
     const auto generation = ++_operationGeneration;
     _meetingWriteGenerations.insert(meetingId, generation);
     _lastWrite = {MeetingWriteKind::Cancel, meetingId, true, false, {}};
-    const QPointer<MeetingCatalogController> self(this);
     emit writeStateChanged();
     if (!self || !isContextCurrent(*context) ||
-        _meetingWriteGenerations.value(meetingId) != generation) return false;
+        _meetingWriteGenerations.value(meetingId) != generation) {
+        if (self && self->_catalogCore.authGeneration() == context->authGeneration) {
+            self->_catalogCore.CompleteWriteOperation(context->authGeneration, coreWriteId, false);
+        }
+        writeGuard->completed = true;
+        return false;
+    }
     auto operation = _backend.cancelMeeting;
     operation(meetingId,
-        [self, context = *context, generation, meetingId](
+        [self, context = *context, generation, coreWriteId, meetingId, writeGuard](
                 bool ok, const bool &, const HttpError &error) {
             if (!self || !self->isContextCurrent(context) ||
-                self->_meetingWriteGenerations.value(meetingId) != generation) return;
+                self->_meetingWriteGenerations.value(meetingId) != generation) {
+                if (self && self->_catalogCore.authGeneration() == context.authGeneration) {
+                    self->_catalogCore.CompleteWriteOperation(context.authGeneration, coreWriteId, false);
+                }
+                writeGuard->completed = true;
+                return;
+            }
+            const auto writeDone = self->_catalogCore.CompleteWriteOperation(context.authGeneration, coreWriteId, ok);
+            writeGuard->completed = true;
             self->_meetingWriteGenerations.remove(meetingId);
             self->_lastWrite = {MeetingWriteKind::Cancel, meetingId, false, ok, error};
-            if (ok) self->_upcomingRefreshPending = true;
+            if (ok || writeDone.should_refresh_upcoming) self->_upcomingRefreshPending = true;
             if (ok && self->_detail.meetingId == meetingId) {
                 self->clearMeetingDetail();
                 if (!self || !self->isContextCurrent(context)) return;
@@ -424,6 +551,7 @@ bool MeetingCatalogController::cancelMeeting(const QString &meetingId) {
 }
 
 void MeetingCatalogController::handleAccountChange(bool reload) {
+    _catalogCore.ResetForAuthGeneration(_session.authGeneration());
     ++_upcomingGeneration;
     ++_historyGeneration;
     ++_detailGeneration;
