@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/update/update_service.h"
 #include "src/update/update_config.h"
 

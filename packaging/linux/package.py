@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Build local Ubuntu packages with source identity and dependency notices.
 
 This production packaging entry does not install, sign, or publish anything.

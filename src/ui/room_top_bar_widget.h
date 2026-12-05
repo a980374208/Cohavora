@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "ui/widgets/rp_window.h"
@@ -13,14 +16,14 @@ class ParticipantWindowInspectionAccess;
 namespace MeetingUI {
 
 enum class VideoViewMode {
-	Auto,       // 根据参会人数自动选择
-	Grid,       // 宫格分屏并排
-	Pip,        // 画中画悬浮窗
-	Speaker     // 演讲者单人聚焦
+	Auto,       // Auto-select based on participant count
+	Grid,       // Side-by-side grid layout
+	Pip,        // Picture-in-picture floating window
+	Speaker     // Active speaker spotlight
 };
 
 // ----------------------------------------------------
-// RoomTopBarWidget: 顶部状态栏与工具按钮
+// RoomTopBarWidget: Top status bar and tool buttons
 // ----------------------------------------------------
 class RoomTopBarWidget : public Ui::RpWidget {
 	Q_OBJECT

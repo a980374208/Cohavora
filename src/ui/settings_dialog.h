@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 #include "src/telemetry/ui_timing_measurement.h"
 
@@ -17,7 +20,7 @@ class QComboBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
-class QListWidget;
+class QListView;
 class QProgressBar;
 class QPushButton;
 class QRadioButton;
@@ -36,6 +39,7 @@ namespace MeetingUI {
 class AudioDeviceTestController;
 class CameraPreviewWidget;
 class CopilotSettingsPage;
+class SettingsNavModel;
 
 class SettingsDialog final : public QDialog {
 	Q_OBJECT
@@ -127,6 +131,8 @@ private:
 	void syncThemeControls();
 	void syncNavigationHeader();
 	void filterNavigation(const QString &query);
+	void selectNavigationRow(int row);
+	int currentNavigationRow() const;
 	void refreshDialogThemeVisuals();
 	void syncSecurityControls();
 	void commitSecurityPreferences();
@@ -166,7 +172,8 @@ private:
 	QString _videoCodecBackend;
 	bool _videoCodecChoicesDirty = true;
 	bool _closed = false;
-	QListWidget *_navigation = nullptr;
+	QListView *_navigation = nullptr;
+	SettingsNavModel *_navigationModel = nullptr;
 	QStackedWidget *_pages = nullptr;
 	QLabel *_pageHeaderLabel = nullptr;
 	QLineEdit *_searchEdit = nullptr;

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Preserve the reviewed VAAPI DSO while CPack splits application debug symbols."""
 from __future__ import annotations
 

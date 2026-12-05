@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "base/basic_types.h"
@@ -11,10 +14,10 @@
 namespace MeetingUI {
 
 enum class ActionCardType {
-	JoinMeeting,     // 加入会议 (+)
-	QuickMeeting,    // 快速会议 (⚡) ∨
-	ScheduleMeeting, // 预定会议 (✔) ∨
-	ShareScreen,     // 共享屏幕 (🗔)
+	JoinMeeting,     // Join Meeting (+)
+	QuickMeeting,    // Quick Meeting (lightning, dropdown)
+	ScheduleMeeting, // Schedule Meeting (check, dropdown)
+	ShareScreen,     // Share Screen (dual-window)
 };
 
 class ActionCardWidget : public Ui::RpWidget {

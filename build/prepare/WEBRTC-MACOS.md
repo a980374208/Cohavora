@@ -1,19 +1,25 @@
-# macOS Desktop (`macos-arm64`) Independent Build & Acceptance Milestone
+# Apple (`macos-arm64` / `ios-arm64` / `ios-arm64-simulator`) Native Architecture & Build Contract
 
-`macos-arm64` is tracked as an **independent desktop milestone** separate from `ios-arm64` and `linux-x86_64`.
+Apple platforms (**macOS** and **iOS**) share a **pure C++ kernel + dual C11 ABI** architecture (`cohavora_kernel_rtc` + `cohavora_kernel_c` + `cohavora_business_c`). Both platforms build **without Qt or `tdesktop`** (`COHAVORA_BUILD_KERNEL_ONLY=ON`) and host native **Swift / AppKit / UIKit / Metal** UIs.
 
 ## 1. Presets & Toolchain
 
-- **Headless Kernel + C ABI**:
+- **macOS (`macos-arm64`) — Pure Kernel + Dual C ABI**:
   - Configure preset: `kernel-macos-arm64-relwithdebinfo`
-  - Build preset: `kernel-macos-arm64-relwithdebinfo` (`cohavora_kernel`, `cohavora_kernel_c`)
+  - Build preset: `kernel-macos-arm64-relwithdebinfo` (`cohavora_kernel_rtc`, `cohavora_business_c`, `cohavora_kernel_c`)
   - vcpkg triplet: `arm64-osx`
-- **Full Desktop Meeting App (`Qt + tdesktop`)**:
-  - Configure preset: `macos-arm64-desktop-relwithdebinfo`
-  - Build preset: `macos-arm64-desktop-relwithdebinfo` (`cohavora_app`)
-  - Requires `QT_ROOT` pointing to the macOS arm64 Qt installation and a reviewed `macos-arm64` WebRTC package profile.
+- **iOS Device (`ios-arm64`) — Pure Kernel + Dual C ABI + ObjC++ Host**:
+  - Configure preset: `kernel-ios-arm64`
+  - Build preset: `kernel-ios-arm64` (`cohavora_kernel_rtc`, `cohavora_business_c`, `cohavora_kernel_c`, `cohavora_ios_host`)
+  - vcpkg triplet: `arm64-ios` (`CMAKE_OSX_SYSROOT=iphoneos`)
+- **iOS Simulator (`ios-arm64-simulator`) — Pure Kernel + Dual C ABI + ObjC++ Host**:
+  - Configure preset: `kernel-ios-arm64-simulator`
+  - Build preset: `kernel-ios-arm64-simulator` (`cohavora_kernel_rtc`, `cohavora_business_c`, `cohavora_kernel_c`, `cohavora_ios_host`)
+  - vcpkg triplet: `arm64-ios-simulator` (`CMAKE_OSX_SYSROOT=iphonesimulator`)
 
-## 2. Reviewed WebRTC SDK Profile Contract (`macos-arm64`)
+Qt desktop meeting app builds are explicitly unsupported and fail-closed on Apple platforms.
+
+## 2. Reviewed WebRTC SDK Profile Contract (`macos-arm64` / `ios-arm64` / `ios-arm64-simulator`)
 
 Pass `-DCOHAVORA_WEBRTC_PACKAGE_PROFILE=<profile.json>` with:
 
@@ -42,29 +48,21 @@ Pass `-DCOHAVORA_WEBRTC_PACKAGE_PROFILE=<profile.json>` with:
 }
 ```
 
-Archives are resolved at `${WEBRTC_ROOT}/lib/<Debug|Release>/libwebrtc.a`.
+For iOS (`ios-arm64` / `ios-arm64-simulator`), `compile_definitions` may be empty or contain `"RTC_ENABLE_H265"` and/or `"WEBRTC_IOS_VIDEOTOOLBOX_BINDING=1"`. Archives are resolved at `${WEBRTC_ROOT}/lib/<Debug|Release>/libwebrtc.a`.
 
-## 3. Native Media & Video Adapter Boundaries
+## 3. Native Hook Registration & Video Frame Boundaries
 
-macOS desktop capture and GPU frame paths implement the interfaces declared in:
-- [`src/media/macos/macos_media_adapter.h`](../../src/media/macos/macos_media_adapter.h)
-- [`src/render/api/render_native_frame_contract.h`](../../src/render/api/render_native_frame_contract.h)
-
-Platform mapping:
-- Audio: CoreAudio HAL / AudioUnit (`IMacOsAudioAdapter`)
-- Camera / Screen Capture: AVFoundation / ScreenCaptureKit -> `CVPixelBuffer` (`LK_NATIVE_FRAME_METAL_CVPIXELBUFFER` + `LK_NATIVE_SYNC_METAL_SHARED_EVENT`, bounded by `NativeFrameBudgetForPath`)
-- Hardware Codecs: VideoToolbox (`videotoolbox` explicit preference must never silently fall back when explicit hardware fails or retirement fails)
-- Presentation: Metal surface zero-copy import with bounded worker `I420` fallback
+Apple native Objective-C++ / Swift host glue registers platform implementations into `cohavora_kernel_rtc` at startup without pulling Objective-C / Metal / AppKit / UIKit headers into the shared core:
+- **Audio Device & Routing**: `RegisterPlatformAudioDeviceHooks(...)` (`src/rtc/webrtc_manager.h`)
+  - iOS uses `os_managed_routing = true` (`AVAudioSession` + `AudioDeviceIOS` / CallKit).
+  - macOS uses CoreAudio HAL / AudioUnit via `select_default_device` or custom ADM.
+- **Hardware Codecs (VideoToolbox)**: `RegisterPlatformVideoCodecHooks(...)` (`src/rtc/webrtc_manager.h`, `backend_name = "videotoolbox"`)
+  - Explicit `"videotoolbox"` encoder preference fails closed if hardware creation or retirement fails (`EvaluateHardwareEncoderFailurePolicy`).
+- **Zero-Copy Video Upload & Rendering**: `RegisterNativeVideoBufferFactory(LK_NATIVE_FRAME_METAL_CVPIXELBUFFER, ...)` (`src/rtc/video_frame.h`) + `COHAVORA_PIXEL_FORMAT_NATIVE` (`src/kernel_c/cohavora_kernel_c.h`)
+  - Uses `CVPixelBuffer` (`LK_NATIVE_FRAME_METAL_CVPIXELBUFFER`) paired with `MTLSharedEvent` (`LK_NATIVE_SYNC_METAL_SHARED_EVENT`), bounded by `NativeFrameBudgetForPath`.
+  - Apple presentation uses Metal (`CAMetalLayer`) natively in Swift/ObjC++.
+- **Business Logic**: Swift imports `CohavoraKernelC` (`src/kernel_c/module.modulemap`) and `CohavoraBusinessC` (`src/business_c/module.modulemap`). Hot-path remote audio recording attaches directly in C via `cohavora_room_attach_recorder`.
 
 ## 4. Per-Platform E2EE Admission
 
-An E2EE overlay for `macos-arm64` requires `"platform": "macos-arm64"` AND `"admission_status": "verified"` in its reviewed profile after passing behavioral encrypt/decrypt, key-ratchet, and `media-guard` fail-closed verification on an Apple Silicon host (SHA-256 fingerprint pass alone does not admit the platform).
-
-## 5. Current Host Verification Status
-
-| Gate | Status | Notes |
-|---|---|---|
-| CMake preset & profile validation contract | Verified (Windows host + `cmake --list-presets` / `e2ee_platform_admission_gate_test`) | Syntax and fail-closed admission rules verified |
-| Darwin arm64 Qt import module | PASS on Windows with a CMake package fixture | Configure and generate requested Qt 5.15.18 Core, Gui, Widgets, Svg and Network and created the application runtime targets. The fixture supplied package metadata only. Configure against an actual macOS Qt installation and launch with Cocoa on Apple Silicon remain pending. |
-| `kernel-macos-arm64-relwithdebinfo` build & CTest | `NOT_RUN` | Requires macOS host, `arm64-osx` vcpkg deps, and Apple Silicon `libwebrtc.a` |
-| `macos-arm64-desktop-relwithdebinfo` app link & VideoToolbox/Metal/E2EE runtime | `NOT_RUN` | Requires macOS host, Qt, and Apple Silicon hardware |
+An E2EE overlay for `macos-arm64`, `ios-arm64`, or `ios-arm64-simulator` requires matching `"platform"` AND `"admission_status": "verified"` in its reviewed profile after passing behavioral encrypt/decrypt, key-ratchet, and `media-guard` fail-closed verification on Apple Silicon / iOS hardware (SHA-256 fingerprint pass alone does not admit the platform).

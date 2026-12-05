@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 include_guard(GLOBAL)
 
 set(COHAVORA_DEBUG_DEPENDENCY_ABI "Release" CACHE STRING

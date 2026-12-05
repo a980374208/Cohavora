@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/core/meeting_coordinator.h"
 #include "src/platform/remote_input.h"
 #include <QtCore/QUuid>

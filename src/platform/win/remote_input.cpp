@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "remote_input.h"
 #include "src/core/remote_control/input_arbitration.h"
 #include <windows.h>

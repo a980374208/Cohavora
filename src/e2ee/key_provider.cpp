@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "key_provider.h"
 #include <algorithm>
 #include <stdexcept>

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 // Opt-in evidence bytes only. This is not a physical-volume capacity grant.

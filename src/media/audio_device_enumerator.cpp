@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "audio_device_enumerator.h"
 #ifdef _WIN32
 #include "wasapi_enumerator.h"

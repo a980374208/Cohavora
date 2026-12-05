@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <d3d11.h>
@@ -13,7 +16,7 @@ namespace dx11 {
 
 using Microsoft::WRL::ComPtr;
 
-// 顶点结构 (归一化 Quad)
+// Vertex structure (normalized Quad)
 struct Vertex {
     float x, y, z;
     float u, v;

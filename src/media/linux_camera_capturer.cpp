@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "camera_source_manager.h"
 #include "camera_enumerator.h"
 #include "linux_camera_capture.h"

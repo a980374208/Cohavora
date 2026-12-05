@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Offline Linux schema-2 DEB signing. Does not install, publish or configure APT."""
 from __future__ import annotations
 import argparse

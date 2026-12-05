@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/agent/agent_secret_store.h"
 
 #ifdef Q_OS_WIN

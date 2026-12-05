@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # Configure these when packaging the client. The signing private key stays with
 # the publisher; only the raw Ed25519 public key is embedded in the application.
 set(COHAVORA_UPDATE_PRIMARY_URL

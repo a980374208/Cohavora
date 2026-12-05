@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "render/api/render_backend_api.h"
 #include "render/api/render_backend_dx11_native.h"
 #include "render/api/render_backend_dx11_texture.h"

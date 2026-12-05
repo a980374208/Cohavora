@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../system_audio_capture.h"
 #include <pulse/pulseaudio.h>
 #include <algorithm>
@@ -447,6 +450,12 @@ std::vector<SystemAudioOutput> EnumerateSystemAudioOutputs() {
     query.done = false;
     if (!CompleteQuery(owner, pa_context_get_sink_info_list(owner.context, OutputInfo, &query), query)) return {};
     return query.outputs;
+}
+SystemAudioCapabilities QuerySystemAudioCapabilities() {
+    return SystemAudioCapabilities{
+        SystemAudioSharingAvailable(),
+        true,
+    };
 }
 bool SystemAudioSharingAvailable() {
 #if defined(COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED)

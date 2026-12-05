@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "base/platform/base_platform_file_utilities.h"
 
 #include <QtCore/QCoreApplication>

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "uplink_noise_suppressor.h"
 
 #include "modules/audio_processing/audio_buffer.h"

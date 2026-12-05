@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "audio_stream.h"
 #include <utility>
 
@@ -233,7 +236,7 @@ void AudioStream::pushFrame(const AudioFrame& frame) {
     ev.frame = std::move(processed);
 
     if (options_.capacity > 0 && queue_.size() >= options_.capacity) {
-        queue_.pop_front(); // 环形覆盖最旧点
+        queue_.pop_front(); // Ring-buffer overwrite of oldest entry
     }
 
     queue_.push_back(std::move(ev));

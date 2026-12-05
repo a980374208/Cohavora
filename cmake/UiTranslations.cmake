@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # The application can display its source language without Linguist tools.
 # Release configurations can opt into a strict, reproducible resource check.
 set(COHAVORA_LUPDATE_EXECUTABLE "" CACHE FILEPATH

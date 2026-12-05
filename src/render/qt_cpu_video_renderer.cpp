@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "qt_cpu_video_renderer.h"
 
 #include "libyuv/convert_argb.h"

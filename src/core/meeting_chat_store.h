@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/core/meeting_chat_types.h"
@@ -8,7 +11,7 @@
 namespace OpenMeeting {
 
 /**
- * @brief 按账号作用域 + 会议 ID 原子持久化会议聊天历史，并支持导出 Markdown。
+ * @brief Atomically persist meeting chat history scoped by account and meeting ID, with Markdown export support.
  */
 class MeetingChatStore final {
 public:

@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 cohavora_group_qt_generated_sources()
 
 add_library(cohavora_qt_video_render STATIC

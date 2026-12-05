@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #import "CohavoraRoomHost.h"
 #import <Security/Security.h>
 

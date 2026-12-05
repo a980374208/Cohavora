@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "telemetry/sdp_negotiation_trace.h"
 #include "signal_client.h"
 #include "kernel/kernel_runtime.h"

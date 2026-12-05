@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 add_library(cohavora_ios_host STATIC CohavoraRoomHost.mm)
 set_target_properties(cohavora_ios_host PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
 target_include_directories(cohavora_ios_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

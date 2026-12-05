@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # Validate against the repository's reviewed profile, not a self-asserted hash
 # supplied only by the package. Usable with cmake -P for the integrity and
 # per-platform behavioral admission gate.
@@ -31,7 +34,12 @@ elseif(ANDROID)
         set(cohavora_e2ee_target_platform "android-${ANDROID_ABI}")
     endif()
 elseif(APPLE AND IOS)
-    set(cohavora_e2ee_target_platform "ios-arm64")
+    if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator"
+            OR VCPKG_TARGET_TRIPLET MATCHES "simulator")
+        set(cohavora_e2ee_target_platform "ios-arm64-simulator")
+    else()
+        set(cohavora_e2ee_target_platform "ios-arm64")
+    endif()
 elseif(APPLE)
     if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
         set(cohavora_e2ee_target_platform "macos-x86_64")

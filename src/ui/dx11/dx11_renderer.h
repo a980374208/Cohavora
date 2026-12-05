@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "dx11_types.h"
@@ -77,7 +80,7 @@ private:
     ComPtr<IDXGISwapChain> swap_chain_;
     ComPtr<ID3D11RenderTargetView> render_target_view_;
 
-    // 管线状态与着色器
+    // Pipeline state and shaders
     ComPtr<ID3D11VertexShader> vertex_shader_;
     ComPtr<ID3D11InputLayout> input_layout_;
 

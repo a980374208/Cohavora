@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "participant.h"
 #include "local_audio_track.h"
 #include "local_video_track.h"
@@ -885,7 +888,7 @@ ChatMessage LocalParticipant::SendChatMessage(const std::string& text, const std
 ChatMessage LocalParticipant::EditChatMessage(const std::string& edit_text, const std::string& original_message_id) {
     ChatMessage msg;
     msg.id = original_message_id;
-    msg.timestamp = CurrentEpochMs(); // 可以保留原始时间
+    msg.timestamp = CurrentEpochMs(); // May preserve original timestamp
     msg.edit_timestamp = CurrentEpochMs();
     msg.message = edit_text;
     msg.sender_identity = identity();

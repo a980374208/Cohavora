@@ -1,4 +1,8 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "screen_share_session.h"
+#include "detail/bounded_idle_worker_pool.h"
 #include "room.h"
 #ifdef _WIN32
 #include "render/native_screen_preview_win.h"
@@ -1089,4 +1093,12 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
     self->pending_switch_.reset();
     self->SetState(failure == ScreenShareError::None ? ScreenShareState::Idle : ScreenShareState::Failed, failure);
 }
+
+namespace detail {
+void DispatchDefaultScreenShareCleanup(std::function<void()> job) {
+    static BoundedIdleWorkerPool cleanup_pool(1);
+    cleanup_pool.Post(std::move(job));
+}
+} // namespace detail
+
 } // namespace livekit

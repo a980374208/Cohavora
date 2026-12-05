@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "remote_video_frame_pipeline.h"
 #include "telemetry/session_telemetry.h"
 #include <algorithm>

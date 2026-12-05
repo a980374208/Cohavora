@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Package the reviewed native E2EE overlay, without editing the supplied SDK."""
 import argparse
 import hashlib

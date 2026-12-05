@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef LIVEKIT_RENDER_BACKEND_DX11_NATIVE_H
 #define LIVEKIT_RENDER_BACKEND_DX11_NATIVE_H
 #include "render_backend_api.h"

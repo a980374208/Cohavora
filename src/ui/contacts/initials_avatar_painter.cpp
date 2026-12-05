@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/ui/contacts/initials_avatar_painter.h"
 
 #include "src/ui/app_theme.h"

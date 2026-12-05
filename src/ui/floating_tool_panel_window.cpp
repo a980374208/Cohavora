@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/ui/floating_tool_panel_window.h"
 
 #include "src/platform/share_overlay_support.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "gl_video_canvas.h"
 #include "video_surface_input.h"
 #include "render/canvas_render_timing.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "remote_control_ui.h"
 #include "remote_control_key_mapping.h"
 #include "src/core/meeting_coordinator.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "retained_vp8_decoder.h"
 #include "api/make_ref_counted.h"
 #include "api/video/i420_buffer.h"

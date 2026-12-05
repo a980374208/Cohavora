@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/net/service_endpoint_policy.h"
@@ -39,6 +42,7 @@ enum class AgentSpeechProtocolMode {
 	VolcengineBigModelWs = 9,
 	ElevenLabsScribeWs = 10,
 	XaiSttWs = 11,
+	GeminiLiveWs = 12,
 };
 
 enum class AgentSpeechSourceMode {

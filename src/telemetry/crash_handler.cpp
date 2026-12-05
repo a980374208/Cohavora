@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "crash_handler.h"
 #include "diagnostic_pipeline.h"
 #include "log_redaction.h"
@@ -50,7 +53,7 @@ void CrashHandler::TriggerPanic(const std::string& message, bool raise_sigterm) 
         try {
             cb_copy(safe_message);
         } catch (...) {
-            // 防止回调再次崩溃
+            // Prevent callback from crashing again
         }
     }
 

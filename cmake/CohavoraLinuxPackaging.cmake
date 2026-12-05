@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # The Linux package uses system desktop/media libraries. Only the application
 # and its own renderer modules belong in the payload; never copy a dev sysroot.
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")

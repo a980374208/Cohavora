@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/net/http_types.h"
@@ -46,6 +49,7 @@ struct CallSession {
     QString meetingTitle;
     int participantCount = 0;
     bool e2eeRequired = false;
+    bool encryptionPolicyKnown = false;
     CallSessionState state = CallSessionState::Ringing;
     qint64 createdAtMs = 0;
     qint64 expiresAtMs = 0;

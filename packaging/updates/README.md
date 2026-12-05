@@ -172,3 +172,21 @@ python3 packaging/updates/linux_update_manifest.py verify \
 客户端当前仍按应用版本 `X.Y.Z` 判断是否有新版本；仅增加 Debian revision 不会自动提示更新。revision 升级需通过独立验收的系统包管理器流程完成，本地私有根 dpkg 验证不代表正式更新通道已验收。
 
 保存阶段只接受当前用户拥有、其他用户和组无写权限的个人目录。通过目录 fd 锚定新建的私有随机子目录，在提交前和完成前核对用户可见路径的 inode/device；使用同一个已打开的普通文件 fd 分块重验 SHA-256，并通过 `QSaveFile` 原子提交。源文件符号链接会被拒绝，取消或验证失败会清理未提交文件；不会覆盖用户已有文件。字节验证保证截至保存完成时，之后用户仍可自行修改已导出的文件。清单签名与摘要不能代替软件来源治理，也不能防止阻断或旧版本签名清单重放。真实 HTTPS、签名 APT 仓库、升级和回滚安装需要独立验收。
+
+## Android 直分发更新
+
+使用 `:app:assembleDirectRelease` 构建正式签名的 ARM64 APK。在生产签名配置之外，设置 `COHAVORA_ANDROID_UPDATE_PRIMARY_URL` 和 `COHAVORA_ANDROID_UPDATE_PUBLIC_KEY_HEX`，可选 `COHAVORA_ANDROID_UPDATE_FALLBACK_URL`。两处地址均为 HTTPS 清单地址，公钥为 64 位十六进制。Debug、LocalRelease 和标准 Release 构建没有 APK 安装权限，也没有该更新入口。
+
+Android 使用 `schema: 3`，复用相同的 Ed25519 签名信封。签名内容绑定 `android-arm64` 对象中的 `package`、`version_code`、`signer_sha256`、`size`、`sha256` 和 APK HTTPS 镜像 `urls`。发布每个新 APK 时递增 `android/app/build.gradle.kts` 中的 `versionCode`，设备以该值判断升级。包名和当前 APK 叶签名证书必须保持一致。签名证书轮换需独立设计升级路径。
+
+离线生成和核对清单，命令中的 SDK 工具位置及分发域名由渠道配置提供。私钥保存在仓库外。
+
+```bash
+python3 packaging/updates/android_update_manifest.py --aapt "$Aapt" --apksigner-jar "$ApksignerJar" create \
+  --apk "$Apk" --private-key "$AndroidPrivateKey" --signer-sha256 "$ApkSignerSha256" \
+  --url https://updates.example.invalid/cohavora.apk --output "$AndroidManifest"
+python3 packaging/updates/android_update_manifest.py --aapt "$Aapt" --apksigner-jar "$ApksignerJar" verify \
+  --apk "$Apk" --manifest "$AndroidManifest" --public-key-hex "$AndroidPublicKeyHex"
+```
+
+用户从设置页手动检查并下载。APK 下载到应用私有目录，复核后交给系统安装器，由用户确认安装。Android 8 及以上若未允许此来源，应用打开系统授权页面，用户返回后需再次选择安装。会中禁止打开安装器。清单中的 `force_update` 仅用于更新提示。

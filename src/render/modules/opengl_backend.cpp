@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "gl_dispatch.h"
 #include "render/api/render_backend_module_info.h"
 #include "render/render_color_conversion.h"

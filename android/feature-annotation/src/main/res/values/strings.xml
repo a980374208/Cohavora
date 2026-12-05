@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Annotating</string>
+    <string name="anno_mode_annotate">Annotate</string>
+    <string name="anno_mode_passthrough">Passthrough</string>
+    <string name="anno_undo_cd">Undo</string>
+    <string name="anno_exit_btn">Exit</string>
+    <string name="anno_demo_badge">Review Deck · Underlying Layer</string>
+    <string name="anno_hint_passthrough">Tap cards below through the overlay</string>
+    <string name="anno_hint_draw">Swipe anywhere to annotate on screen</string>
+    <string name="anno_card1_title">1. Android Zero-Copy Render &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Decoded frames stream straight to the SurfaceView GLES2 pipeline; local screen sharing pushes MediaProjection directly into SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Cross-App Overlay Permission (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Overlay permission granted. Keep the floating annotation orb active over other apps.</string>
+    <string name="anno_card2_perm_missing">Overlay permission is required to annotate over third-party apps.</string>
+    <string name="anno_passthrough_test_toast">Passthrough worked: underlying test button triggered!</string>
+    <string name="anno_test_passthrough_btn">Test Passthrough</string>
+    <string name="anno_grant_overlay_btn">Grant Overlay Permission</string>
+    <string name="anno_overlay_stopped_toast">Stopped cross-app overlay annotation</string>
+    <string name="anno_overlay_started_toast">Started overlay orb. Switch to any app to draw.</string>
+    <string name="anno_stop_overlay_btn">Stop Floating Orb</string>
+    <string name="anno_start_overlay_btn">Start Floating Orb</string>
+    <string name="anno_expand_tools_cd">Expand annotation tools</string>
+    <string name="anno_clear_cd">Clear</string>
+    <string name="anno_collapse_fab_cd">Collapse to orb</string>
+    <string name="anno_color_red">Red</string>
+    <string name="anno_color_blue">Blue</string>
+    <string name="anno_color_cyan">Cyan</string>
+    <string name="anno_color_orange">Orange</string>
+    <string name="anno_color_purple">Purple</string>
+    <string name="anno_overlay_mode_passthrough">Pass</string>
+    <string name="anno_overlay_mode_draw">Draw</string>
+    <string name="anno_overlay_undo">Undo</string>
+    <string name="anno_overlay_clear">Clear</string>
+    <string name="anno_overlay_collapse">Hide</string>
+    <string name="anno_overlay_close">Close</string>
+</resources>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_brand_tagline">Spatial Audio &amp; HD Collaboration</string>
+    <string name="auth_tab_account_login">Sign In</string>
+    <string name="auth_tab_register">Sign Up</string>
+    <string name="auth_resume_encrypted_session">Resume encrypted session · %s</string>
+    <string name="auth_resume_btn">Resume</string>
+    <string name="auth_account_label">Email / Employee ID</string>
+    <string name="auth_password_label">Password</string>
+    <string name="auth_toggle_password_cd">Toggle password visibility</string>
+    <string name="auth_remember_session">Remember session</string>
+    <string name="auth_auto_resume_login">Auto sign-in</string>
+    <string name="auth_login_btn">Sign In to Cohavora</string>
+    <string name="auth_biometric_login_btn">Fingerprint / Face Sign-In</string>
+    <string name="auth_reg_account_label">Work Email / Phone</string>
+    <string name="auth_reg_nickname_label">Display Name</string>
+    <string name="auth_reg_password_label">Password (at least 6 characters)</string>
+    <string name="auth_registering_btn">Creating account…</string>
+    <string name="auth_register_btn">Create Account</string>
+    <string name="auth_advanced_server_settings">Advanced Server Settings</string>
+    <string name="auth_server_url_label">App Server (REST / WS)</string>
+    <string name="auth_reg_server_url_label">Registration &amp; Auth Server</string>
+    <string name="auth_allow_http_title">Allow insecure HTTP (debug)</string>
+    <string name="auth_allow_http_subtitle">For localhost or LAN debugging only; keep off in production</string>
+</resources>

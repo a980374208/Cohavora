@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <QtCore/QJsonObject>
@@ -84,6 +87,7 @@ struct MeetingBookingRequest {
     MeetingRepeatRule repeatRule;
     std::vector<QString> inviteeUserIds;
     bool allowCustomRepeatRule = false;
+    std::optional<bool> e2eeRequired;
 };
 
 struct MeetingUpdateRequest {

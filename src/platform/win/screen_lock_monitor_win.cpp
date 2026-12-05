@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/platform/screen_lock_monitor.h"
 
 #ifndef WIN32_LEAN_AND_MEAN

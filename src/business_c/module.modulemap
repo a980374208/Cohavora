@@ -1,0 +1,7 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+module CohavoraBusinessC {
+    header "cohavora_business_c.h"
+    export *
+}

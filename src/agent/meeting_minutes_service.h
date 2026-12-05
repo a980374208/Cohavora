@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/agent/agent_transport.h"
@@ -16,7 +19,7 @@ namespace OpenMeeting {
 class AgentCoordinator;
 
 /**
- * @brief 基于会议多说话人转写记录异步生成结构化会议纪要（支持本地提取兜底与 E2EE 拦截）。
+ * @brief Asynchronously generates structured meeting minutes from multi-speaker meeting transcripts (supporting local extraction fallback and E2EE interception).
  */
 class MeetingMinutesService final : public QObject {
     Q_OBJECT

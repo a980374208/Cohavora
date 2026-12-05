@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/ui/app_theme.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/meeting_list_delegate.h"

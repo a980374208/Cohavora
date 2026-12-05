@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "base/platform/linux/base_screen_reader_state_linux.h"
 #include "base/platform/base_platform_info.h"
 

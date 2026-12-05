@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "linux_xcb_window_shadow.h"
 
 #include <QtCore/QCoreApplication>

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <QtCore/QByteArray>
@@ -63,6 +66,12 @@ enum class AgentSpeechSourceMode;
 [[nodiscard]] bool isElevenLabsScribeBatchModelId(const QString &modelId);
 [[nodiscard]] bool isXaiAgentHost(const QString &host);
 [[nodiscard]] bool isXaiAgentHost(const QUrl &url);
+[[nodiscard]] bool isGoogleGeminiAgentHost(const QString &host);
+[[nodiscard]] bool isGoogleGeminiAgentHost(const QUrl &url);
+[[nodiscard]] bool isGeminiXHighThinkingModelId(const QString &modelId);
+[[nodiscard]] bool isGeminiTranscribeModelId(const QString &modelId);
+[[nodiscard]] bool isGeminiLiveTranscribeModelId(const QString &modelId);
+[[nodiscard]] bool isGeminiBatchTranscribeModelId(const QString &modelId);
 [[nodiscard]] bool isXaiSttFormatSupportedLanguage(const QString &primaryLangLower);
 [[nodiscard]] QStringList parseXaiSttKeyterms(const QString &raw, int maxTotalChars = 0);
 [[nodiscard]] bool isSensitiveSpeechQueryParam(const QString &key);

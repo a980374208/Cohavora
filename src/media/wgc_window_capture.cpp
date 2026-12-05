@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "wgc_window_capture.h"
 #include "d3d11_nv12_frame_buffer.h"
 #include "desktop_frame_buffer_pool.h"

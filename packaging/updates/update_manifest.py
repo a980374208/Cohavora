@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Create and verify offline Cohavora update manifests using OpenSSL Ed25519."""
 
 from __future__ import annotations

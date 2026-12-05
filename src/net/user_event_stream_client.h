@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/net/call_types.h"
@@ -62,7 +65,7 @@ public:
 
     EventStreamState state() const { return _state; }
     qint64 lastSeq() const { return _lastSeq; }
-    void setInitialSinceSeq(qint64 seq);
+    void setInitialSinceSeq(qint64 seq, bool forceReset = false);
     void setManualPresenceStatus(PresenceStatus status); // Online or Away
 
     void start();
@@ -101,7 +104,8 @@ private:
     void handleSessionLoggedIn();
     void setState(EventStreamState next);
     void dispatchFrameOnUiThread(const QString &text, quint64 authGen);
-    void dispatchSingleEvent(const ParsedEventFrame &frame);
+    void dispatchSingleEvent(const ParsedEventFrame &frame, quint64 authGen);
+    void deliverEvent(const ParsedEventFrame &frame);
     void sendJsonFrame(const QJsonObject &frame);
 
     SessionManager &_session;

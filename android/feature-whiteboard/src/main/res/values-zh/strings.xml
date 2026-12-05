@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">返回</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + 16:9 白板同步</string>
+    <string name="wb_demo_page2_title">第 2 页 · 横屏多路视图草图</string>
+    <string name="wb_title">协作白板</string>
+    <string name="wb_subtitle_locked">画板已锁定 · 仅主持人可解锁</string>
+    <string name="wb_subtitle_readonly">只读权限 · %s</string>
+    <string name="wb_subtitle_local">本地协作画板 · 支持多页与导出</string>
+    <string name="wb_err_cannot_edit">当前不可编辑</string>
+    <string name="wb_undo_cd">撤销</string>
+    <string name="wb_redo_cd">重做</string>
+    <string name="wb_err_only_host_lock">仅主持人/管理员可锁定画板</string>
+    <string name="wb_lock_cd">协作锁</string>
+    <string name="wb_export_success">已导出第 %1$d 页：%2$s (%3$d KB)</string>
+    <string name="wb_export_failed">导出失败：%s</string>
+    <string name="wb_export_btn">导出</string>
+    <string name="wb_err_locked_edit">白板已锁定，仅主持人可编辑</string>
+    <string name="wb_err_readonly_mode">当前为只读模式</string>
+    <string name="wb_err_locked_draw">白板已锁定，仅主持人可绘制</string>
+    <string name="wb_default_annotation_text">标注文本</string>
+    <string name="wb_prev_page_cd">上一页</string>
+    <string name="wb_err_only_host_switch_page">仅主持人/管理员可切换白板页面</string>
+    <string name="wb_next_page_cd">下一页</string>
+    <string name="wb_add_page_cd">新增白板页</string>
+    <string name="wb_zoom_reset">%d%% 复位</string>
+    <string name="wb_paper_mode">白纸</string>
+    <string name="wb_chalkboard_mode">黑板</string>
+    <string name="wb_stroke_thin">细</string>
+    <string name="wb_stroke_medium">中</string>
+    <string name="wb_stroke_thick">粗</string>
+    <string name="wb_err_only_host_clear">仅主持人/管理员可清空当前页</string>
+    <string name="wb_cleared_toast">已清空当前画布</string>
+    <string name="wb_clear_cd">清空</string>
+    <string name="wb_text_dialog_title">插入白板文本标注</string>
+    <string name="wb_text_dialog_placeholder">输入需要标注的文本内容</string>
+    <string name="wb_confirm_btn">确定</string>
+    <string name="wb_cancel_btn">取消</string>
+</resources>

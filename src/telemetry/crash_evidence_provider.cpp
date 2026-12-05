@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "crash_evidence_provider.h"
 #include "../core/sensitive_memory_policy.h"
 

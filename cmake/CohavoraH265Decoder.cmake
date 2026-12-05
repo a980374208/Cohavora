@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # Keep the separately loaded HEVC decoder isolated from WebRTC's static FFmpeg.
 if(COHAVORA_BUILD_KERNEL_ONLY)
     return()

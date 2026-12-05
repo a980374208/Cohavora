@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/ui/screen_share_presentation_controller.h"
 
 #include "src/ui/floating_live_caption_window.h"

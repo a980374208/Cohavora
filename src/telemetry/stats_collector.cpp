@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "stats_collector.h"
 #include "webrtc_manager.h"
 #include "api/stats/rtcstats_objects.h"

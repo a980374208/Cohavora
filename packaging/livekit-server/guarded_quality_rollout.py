@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Run on the ECS host only. No credentials or room identities leave the host."""
 import base64
 import hashlib

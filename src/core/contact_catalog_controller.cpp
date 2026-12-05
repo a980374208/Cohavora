@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/core/contact_catalog_controller.h"
 
 #include "src/net/openmeeting_http_client.h"
@@ -710,6 +713,8 @@ void ContactCatalogController::applyOrgTreeUpdatedEvent(qint64 version) {
 }
 
 void ContactCatalogController::handleSyncResetRequired() {
+    _syncSeq = 0;
+    persistSnapshot();
     refreshAll();
 }
 

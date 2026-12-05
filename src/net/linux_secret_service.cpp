@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include <libsecret/secret.h>
 #include "src/net/linux_secret_service.h"
 #include <QtCore/QUuid>

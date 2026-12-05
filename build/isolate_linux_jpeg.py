@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Isolate the two data symbols missed by Chromium's JPEG function mangler.
 
 The SDK stays untouched. Fail closed if a different Qt/WebRTC pair has any

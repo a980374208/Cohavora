@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #import <Foundation/Foundation.h>
 #include "cohavora_kernel_c.h"
 

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/platform/qt_path.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/telemetry_dialogs.h"

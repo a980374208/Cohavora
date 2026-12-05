@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "h265_video_decoder.h"
 #include "rtc/webrtc_manager.h"
 #include "retained_vp8_decoder.h"

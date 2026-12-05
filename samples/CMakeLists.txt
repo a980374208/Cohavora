@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 if(WIN32)
     # This sample uses WASAPI, DirectShow and COM capture APIs.
     add_executable(cohavora_media_broadcaster

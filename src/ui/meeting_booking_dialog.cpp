@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include <QtCore/QCoreApplication>
 #include "src/ui/meeting_booking_dialog.h"
 
@@ -467,6 +470,7 @@ OpenMeeting::MeetingBookingRequest MeetingBookingDialog::createRequest(
 	request.settings.disableMicrophoneOnJoin = !_microphoneOnJoin->isChecked();
 	request.repeatRule = repeatRule;
 	request.inviteeUserIds.assign(_selectedInviteeIds.begin(), _selectedInviteeIds.end());
+	request.e2eeRequired = _session.meetingSecurityPreferences().allMeetingsE2ee;
 	return request;
 }
 

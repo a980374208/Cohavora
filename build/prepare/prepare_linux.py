@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 """Install the pinned Ubuntu Qt and WebRTC release archives into ./deps."""
 
 import argparse

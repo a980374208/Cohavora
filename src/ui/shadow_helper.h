@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <QtGui/QPainter>
@@ -11,7 +14,7 @@ namespace MeetingUI {
 
 class ShadowHelper {
 public:
-	// 绘制多层环境柔和阴影 (Ambient + Key Light Blur Shadow)
+	// Draw multi-layer soft ambient shadow (Ambient + Key Light Blur Shadow)
 	static void drawBoxShadow(
 			QPainter &p,
 			const QRect &box,
@@ -22,7 +25,7 @@ public:
 		p.save();
 		p.setRenderHint(QPainter::Antialiasing, true);
 
-		// 多层扩散渲染高斯逼真感
+		// Multi-layer diffusion for realistic Gaussian falloff
 		const int layers = qMax(4, blur / 2);
 		const qreal baseAlpha = color.alphaF();
 
@@ -37,7 +40,7 @@ public:
 			);
 
 			QColor layerColor = color;
-			// 越靠外层透明度越低，平方递减模拟光子衰减
+			// Lower alpha toward outer layers using quadratic falloff to approximate light attenuation
 			layerColor.setAlphaF(baseAlpha * (1.0 - factor * factor) / layers * 2.2);
 
 			QPainterPath path;
@@ -48,7 +51,7 @@ public:
 		p.restore();
 	}
 
-	// 绘制带内发光/微弱描边的抗锯齿圆角矩形
+	// Draw antialiased rounded rectangle with inner glow / subtle stroke
 	static void drawRoundedSurface(
 			QPainter &p,
 			const QRect &box,

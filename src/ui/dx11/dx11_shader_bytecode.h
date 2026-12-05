@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 // Precompiled DXBC shader bytecode generated from src/ui/dx11/dx11_shaders.h

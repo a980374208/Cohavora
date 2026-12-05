@@ -1,11 +1,16 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/platform/desktop_notification.h"
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtGui/QIcon>
 #include <QtWidgets/QSystemTrayIcon>
 
+#include <array>
 #include <memory>
 #include <optional>
 
@@ -92,6 +97,8 @@ private:
     int _trayFallbackDispatchedCount = 0;
     Platform::DesktopNotificationRequest _lastNotification;
     QString _lastNotificationContextId;
+    std::array<QIcon, 3> _cachedTrayIcons;
+    int _lastTrayIconState = -1;
 };
 
 } // namespace MeetingUI

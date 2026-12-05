@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/ui/system_tray_controller.h"
 
 #include "src/ui/app_branding.h"
@@ -191,7 +194,15 @@ void SystemTrayController::rebuildTrayIconGraphic() {
     if (!_trayIcon) {
         return;
     }
-    _trayIcon->setIcon(RenderTrayBadgeIcon(_inMeeting, _micMuted));
+    const int stateIndex = !_inMeeting ? 0 : (_micMuted ? 1 : 2);
+    if (_lastTrayIconState == stateIndex && !_cachedTrayIcons[stateIndex].isNull()) {
+        return;
+    }
+    if (_cachedTrayIcons[stateIndex].isNull()) {
+        _cachedTrayIcons[stateIndex] = RenderTrayBadgeIcon(_inMeeting, _micMuted);
+    }
+    _lastTrayIconState = stateIndex;
+    _trayIcon->setIcon(_cachedTrayIcons[stateIndex]);
 }
 
 void SystemTrayController::rebuildMenuTheme() {

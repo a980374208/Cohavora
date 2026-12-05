@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "retained_video_frame.h"
 #include "rtc/retained_vp8_decoder.h"
 

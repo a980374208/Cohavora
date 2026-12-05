@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "system_hardware_info.h"
 
 #include "telemetry/diagnostic_pipeline.h"

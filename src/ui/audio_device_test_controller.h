@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <QtCore/QMetaType>
@@ -53,10 +56,12 @@ signals:
 
 	void microphoneTestStateChanged(bool active);
 	void microphoneLevelChanged(float level);
-	void microphoneTestFailed(const QString &message);
+	void microphoneSamplesReady(const QString &endpoint);
+	void microphoneTestFailed(const QString &message, const QString &endpoint);
 
 	void speakerTestStateChanged(bool active);
-	void speakerTestFinished(bool success, const QString &message);
+	void speakerTestFinished(bool success, const QString &message, const QString &requestedEndpoint);
+	void speakerTonePlayed(const QString &endpoint);
 
 private:
 	struct Impl;

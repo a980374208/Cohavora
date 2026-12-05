@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "linux_video_encoder.h"
 #include "linux_encoder_probe_worker.h"
 #include "linux_software_fallback_guard.h"

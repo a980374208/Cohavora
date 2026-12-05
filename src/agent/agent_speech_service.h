@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/agent/agent_types.h"
@@ -199,6 +202,9 @@ public:
 		const QUrl &baseUrl);
 	[[nodiscard]] static QUrl resolveDashScopeMultimodalGenerationEndpointUrl(
 		const QUrl &baseUrl);
+	[[nodiscard]] static QUrl resolveGeminiGenerateContentEndpointUrl(
+		const QUrl &baseUrl,
+		const QString &modelId);
 	[[nodiscard]] static bool usesChatCompletionsProtocol(
 		const QString &modelId,
 		const QUrl &endpointBaseUrl,

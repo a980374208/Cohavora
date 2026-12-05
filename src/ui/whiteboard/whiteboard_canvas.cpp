@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "whiteboard_canvas.h"
 #include "src/ui/app_theme.h"
 #include <QtCore/QThread>

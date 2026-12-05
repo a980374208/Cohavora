@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "telemetry_report.h"
 #include "telemetry_checkpoint.h"
 #include "diagnostic_bundle.h"

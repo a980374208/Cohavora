@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/ui/call/outgoing_call_overlay.h"
 
 #include "src/ui/app_theme.h"

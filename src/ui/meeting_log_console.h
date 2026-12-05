@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <QtWidgets/QWidget>
@@ -158,7 +161,7 @@ private:
 	QTimer *_filterTimer = nullptr;
 };
 
-// 全局便捷日志输出宏
+// Global convenience log output helper
 void LogToConsole(LogCategory cat, const QString &tag, const QString &msg);
 
 } // namespace MeetingUI

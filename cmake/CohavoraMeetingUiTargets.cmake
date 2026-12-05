@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # The application and window fixtures need identical production UI objects.
 # OBJECT targets retain the previous direct-object link semantics while compiling
 # each implementation only once.

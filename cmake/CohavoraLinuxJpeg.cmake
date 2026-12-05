@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 include_guard(GLOBAL)
 
 # Chromium mangles JPEG functions, but its SDK leaves two data tables public.

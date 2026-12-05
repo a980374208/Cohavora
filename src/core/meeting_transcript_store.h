@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "src/core/meeting_transcript_types.h"
@@ -8,7 +11,7 @@
 namespace OpenMeeting {
 
 /**
- * @brief 按账号作用域 + 会议 ID 原子持久化多人转写与会后结构化纪要，并支持导出 Markdown。
+ * @brief Atomically persist multi-speaker transcripts and post-meeting structured minutes scoped by account and meeting ID, with Markdown export support.
  */
 class MeetingTranscriptStore final {
 public:

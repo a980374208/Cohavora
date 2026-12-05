@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "detail/room_internal.h"
 #include "detail/data_track_metadata.h"
 #include "livekit_rtc.pb.h"

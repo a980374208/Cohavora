@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "rtc_video_source.h"
 #include "../telemetry/session_telemetry.h"
 #include "api/scoped_refptr.h"
@@ -73,7 +76,8 @@ VideoFrameDiagnostics RtcVideoSource::frame_diagnostics() const noexcept {
 
 void RtcVideoSource::EnqueueFrame(const VideoFrame& frame, const VideoCaptureOptions& options) {
     input_frames_.fetch_add(1, std::memory_order_relaxed);
-    if (frame.width() <= 0 || frame.height() <= 0 || frame.dataSize() == 0) {
+    if (frame.width() <= 0 || frame.height() <= 0 ||
+        (!frame.hasNativeBuffer() && frame.dataSize() == 0)) {
         dropped_frames_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -117,7 +121,8 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
                                   std::int64_t arrival_system_us) {
     const int width = frame.width();
     const int height = frame.height();
-    if (width <= 0 || height <= 0 || frame.dataSize() == 0) {
+    if (width <= 0 || height <= 0 ||
+        (!frame.hasNativeBuffer() && frame.dataSize() == 0)) {
         dropped_frames_.fetch_add(1, std::memory_order_relaxed);
         return;
     }

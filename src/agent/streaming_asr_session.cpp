@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/agent/streaming_asr_session.h"
 
 #include "src/agent/streaming_asr_adapters.h"
@@ -69,6 +72,9 @@ std::unique_ptr<IStreamingAsrSession> createStreamingAsrSession(const StreamingA
 		break;
 	case AgentSpeechProtocolMode::XaiSttWs:
 		inner = std::make_shared<XaiSttAsrSession>(config);
+		break;
+	case AgentSpeechProtocolMode::GeminiLiveWs:
+		inner = std::make_shared<GeminiLiveAsrSession>(config);
 		break;
 	default:
 		return nullptr;

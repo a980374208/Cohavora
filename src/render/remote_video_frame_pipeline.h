@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 #include "latest_video_frame_worker.h"
 #include "retained_video_frame.h"

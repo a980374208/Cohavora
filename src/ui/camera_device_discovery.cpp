@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "src/ui/camera_device_discovery.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/media/camera_enumerator.h"

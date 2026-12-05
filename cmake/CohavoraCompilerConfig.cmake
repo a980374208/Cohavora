@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 include_guard(GLOBAL)
 
 # Cohavora Compiler Configuration Module
@@ -14,4 +17,8 @@ if(MSVC)
         "$<$<COMPILE_LANG_AND_ID:C,MSVC>:${_cohavora_msvc_c_options}>"
         "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:${_cohavora_msvc_cpp_options}>"
     )
+elseif(ANDROID)
+    # NDK's android.toolchain.cmake injects -DANDROID, which collides with
+    # livekit::proto::ClientInfo::ANDROID in generated livekit_models.pb.h.
+    add_compile_options(-UANDROID)
 endif()

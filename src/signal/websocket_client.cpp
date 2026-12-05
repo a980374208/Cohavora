@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "websocket_client.h"
 #include "kernel/kernel_runtime.h"
 #include "telemetry/log_redaction.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "ui/platform/ui_platform_window_title.h"
 #include "base/platform/linux/base_linux_xsettings.h"
 

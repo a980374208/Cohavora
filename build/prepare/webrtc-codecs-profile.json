@@ -7,14 +7,10 @@
   ],
   "configurations": {
     "Debug": {
-      "library_sha256": "1fe64ea7db8705c0944176898e3a6f1acea9d20686a1f1267710e60f688d56f9",
+      "library_sha256": "f1c3fc961524ed4621f90ab1696ed0ba59579897a299a3372f4e80fe8b684355",
       "runtime_library": "MTd_StaticDebug",
       "iterator_debug_level": 2,
       "external_static_libraries": {
-        "x265": {
-          "relative_path": "lib/Debug/x265-static.lib",
-          "sha256": "096574786449feabe7b51957ccf046c3133e41b7e756fc5dbce607c9a933969c"
-        },
         "vpl": {
           "relative_path": "lib/Debug/vpld.lib",
           "sha256": "f8fd166c3f5947e6605f6012846e0fdc34f080548a4af838c6ea9d6ded42b6dc"
@@ -22,14 +18,10 @@
       }
     },
     "Release": {
-      "library_sha256": "c54378891a25c62be43e94ae72356de8436d8f4787c9f469705c24e9e1ce6029",
+      "library_sha256": "86fb139c202b0e6940751a26973c14f2c730efe3e210faa50705d94cf6e68716",
       "runtime_library": "MT_StaticRelease",
       "iterator_debug_level": 0,
       "external_static_libraries": {
-        "x265": {
-          "relative_path": "lib/Release/x265-static.lib",
-          "sha256": "8075d390ac68db7f21467ba21264749b0646bcc647ac6b1a77bd50ce7aae69b8"
-        },
         "vpl": {
           "relative_path": "lib/Release/vpl.lib",
           "sha256": "52be5c04855e5ed4bb8244bd4c396a450a8f558f9fca7e9e8c5df7b7c8d58601"

@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "accessible_combo_box.h"
 
 #include <QtCore/QPersistentModelIndex>

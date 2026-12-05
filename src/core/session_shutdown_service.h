@@ -1,3 +1,6 @@
+// Copyright 2026 Cohavora Authors.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <QtCore/QCoreApplication>
@@ -226,6 +229,23 @@ public:
     // maintenance. Capture/history jobs must use SubmitCleanup instead.
     bool SubmitSessionCleanup(std::function<void()> job, Completion completed = {}) {
         return EnqueueCleanup(std::move(job), std::move(completed), true);
+    }
+
+    // Requests optional default-heap maintenance once current cleanup jobs drain
+    // (for example, after heavy screen-share encoding stops).
+    bool RequestHeapMaintenance() {
+        auto state = state_;
+        {
+            std::lock_guard lock(state->mutex);
+            if (!state->accepting || !state->heapMaintenanceAccepting ||
+                state->stopping || state->workerExiting) {
+                return false;
+            }
+            state->jobs.push_back({[] {}, {}, false, true});
+            ++state->pending;
+        }
+        state->wake.notify_one();
+        return true;
     }
 
     // Quit closes this before retiring session producers. Cleanup admission

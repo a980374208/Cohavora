@@ -1,3 +1,6 @@
+# Copyright 2026 Cohavora Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # Run after installation into CPack's staging tree, before generating any package.
 # Refuse incomplete release metadata even when CPack was invoked directly.
 set(payload "${CPACK_TEMPORARY_DIRECTORY}/usr")
