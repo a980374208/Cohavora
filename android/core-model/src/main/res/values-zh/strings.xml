@@ -83,6 +83,7 @@
     <string name="model_org_child_dept_count_one">%1$d 个子部门</string>
     <string name="model_org_loading_members">正在加载成员…</string>
     <string name="model_org_restricted_notice">仅同部门成员可见</string>
+    <string name="model_org_more_members">加载更多成员</string>
     <string name="model_org_empty_notice">该部门暂无直属成员</string>
 
     <!-- Meeting disconnect notices -->

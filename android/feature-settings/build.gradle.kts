@@ -32,5 +32,4 @@ dependencies {
     implementation(project(":core-storage"))
     implementation(project(":core-media"))
     implementation(libs.androidx.activity.compose)
-    testImplementation(libs.junit)
 }

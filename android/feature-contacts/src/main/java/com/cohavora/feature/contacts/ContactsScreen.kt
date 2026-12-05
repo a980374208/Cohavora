@@ -109,6 +109,7 @@ fun ContactsScreen(
     contactRequests: List<ContactRequestUi> = emptyList(),
     orgDepartments: List<OrgDepartmentUi> = emptyList(),
     deptMembers: Map<String, List<ContactUi>> = emptyMap(),
+    moreDeptIds: Set<String> = emptySet(),
     loadingDeptIds: Set<String> = emptySet(),
     restrictedDeptIds: Set<String> = emptySet(),
     directoryResults: List<ContactUi> = emptyList(),
@@ -170,6 +171,7 @@ fun ContactsScreen(
         expandedOrgSet,
         deptMembers,
         contacts,
+        moreDeptIds,
         loadingDeptIds,
         restrictedDeptIds,
         query
@@ -179,16 +181,15 @@ fun ContactsScreen(
             expandedDeptIds = expandedOrgSet,
             deptMembers = deptMembers,
             allContactsFallback = contacts,
+            moreDeptIds = moreDeptIds,
             loadingDeptIds = loadingDeptIds,
             restrictedDeptIds = restrictedDeptIds,
             query = query
         )
     }
 
-    // 300ms search debounce triggering server-side directory lookup
     LaunchedEffect(query) {
         val kw = query.trim()
-        delay(300L)
         onSearchDirectory(kw)
     }
 
@@ -226,6 +227,13 @@ fun ContactsScreen(
                 IconButton(onClick = { showRequests = !showRequests }) {
                     Icon(Icons.Rounded.Add, contentDescription = tr(S.contacts_requests_cd), tint = p.text)
                 }
+            }
+        }
+
+        LaunchedEffect(statusMessage) {
+            if (statusMessage != null) {
+                delay(5_000L)
+                onClearStatusMessage()
             }
         }
 
@@ -523,7 +531,11 @@ fun ContactsScreen(
                                 )
                             }
                             is OrgTreeRow.Notice -> {
-                                OrgTreeNoticeRow(row = row)
+                                if (row.kind == "more") {
+                                    TextButton(onClick = { onExpandDepartment(row.deptId) }) { Text(row.text) }
+                                } else {
+                                    OrgTreeNoticeRow(row = row)
+                                }
                             }
                         }
                     }

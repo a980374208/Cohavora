@@ -546,7 +546,10 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 		}
 		archive.minutes.rawMarkdown = minutesEditor->toPlainText().trimmed();
 		archive.minutes.generatedAtMs = QDateTime::currentMSecsSinceEpoch();
-		store.saveMinutes(scope, _meetingId, archive.minutes);
+		if (!store.saveMinutes(scope, _meetingId, archive.minutes)) {
+			minutesMeta->setText(QCoreApplication::translate("MeetingUI", "Could not save meeting history."));
+			return;
+		}
 		editing = false;
 		refreshMinutes();
 	});
@@ -561,7 +564,10 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	connect(minutesService, &OpenMeeting::MeetingMinutesService::minutesGenerated, &dialog,
 		[&](const OpenMeeting::MeetingMinutesDocument &doc) {
 			archive.minutes = doc;
-			store.saveMinutes(scope, _meetingId, archive.minutes);
+			if (!store.saveMinutes(scope, _meetingId, archive.minutes)) {
+				minutesMeta->setText(QCoreApplication::translate("MeetingUI", "Could not save meeting history."));
+				return;
+			}
 			editing = false;
 			refreshMinutes();
 		});

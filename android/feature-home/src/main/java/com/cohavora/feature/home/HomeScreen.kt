@@ -110,6 +110,7 @@ import com.cohavora.core.model.PresenceStatus
 import com.cohavora.core.model.ScheduleStatus
 import com.cohavora.core.model.UserProfileDetail
 import com.cohavora.core.model.normalizeMeetingId
+import kotlinx.coroutines.delay
 
 private enum class HomeSheet { Join, Schedule, MeetingDetail, ProfileEdit, Assistant }
 
@@ -196,6 +197,11 @@ fun HomeScreen(
 
     var activeSheet by rememberSaveable { mutableStateOf<HomeSheet?>(null) }
     var localToast by rememberSaveable { mutableStateOf<String?>(null) }
+    var localToastNonce by remember { mutableLongStateOf(0L) }
+    val showLocalToast: (String) -> Unit = { msg ->
+        localToast = msg
+        localToastNonce += 1L
+    }
     var joinCode by rememberSaveable { mutableStateOf("") }
     var joinPwd by rememberSaveable { mutableStateOf("") }
     var joinMicOn by rememberSaveable { mutableStateOf(defaultMicOnJoin) }
@@ -296,6 +302,15 @@ fun HomeScreen(
     }
 
     val displayedNotice = statusMessage ?: localToast
+    LaunchedEffect(statusMessage, localToast, localToastNonce) {
+        if (statusMessage != null || localToast != null) {
+            delay(5_000L)
+            localToast = null
+            if (statusMessage != null) {
+                onClearStatusMessage()
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -352,7 +367,7 @@ fun HomeScreen(
                             .clickable {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("ID", userMeetingCode))
-                                localToast = AppStrings.get(S.home_copied_id_toast, userMeetingCode)
+                                showLocalToast(AppStrings.get(S.home_copied_id_toast, userMeetingCode))
                             }
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -409,7 +424,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("COHAVORA SPACE", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(tr(S.home_hero_badge), color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(2.dp))
                             Text(tr(S.home_hero_tagline), color = p.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         }
@@ -1028,7 +1043,7 @@ fun HomeScreen(
                                     )
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("CohavoraInvite", shareText))
-                                    localToast = AppStrings.get(S.home_copied_invite_toast)
+                                    showLocalToast(AppStrings.get(S.home_copied_invite_toast))
                                 }) {
                                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -1176,7 +1191,7 @@ fun HomeScreen(
                             icon = Icons.Rounded.Check,
                             onClick = {
                                 if (profileNick.trim().isEmpty()) {
-                                    localToast = AppStrings.get(S.home_err_nickname_empty)
+                                    showLocalToast(AppStrings.get(S.home_err_nickname_empty))
                                 } else {
                                     activeSheet = null
                                     onUpdateProfile(profileNick, profileSig, profileEmail, profilePhone)

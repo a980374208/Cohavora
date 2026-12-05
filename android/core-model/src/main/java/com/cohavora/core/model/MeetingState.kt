@@ -458,7 +458,9 @@ data class ChatMessageUi(
     val fileHashHex: String = "",
     val localFilePath: String = "",
     val failureReason: String = "",
-    val isPrivate: Boolean = false
+    val isPrivate: Boolean = false,
+    val senderIdentity: String = "",
+    val attachmentSequence: Long = 0L
 )
 
 data class CopilotActionItemUi(

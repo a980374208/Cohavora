@@ -119,7 +119,8 @@ object OrgTreeBuilder {
         allContactsFallback: List<ContactUi>,
         loadingDeptIds: Set<String>,
         restrictedDeptIds: Set<String>,
-        query: String
+        query: String,
+        moreDeptIds: Set<String> = emptySet()
     ): List<OrgTreeRow> {
         val tree = normalize(departments)
         val roots = tree.childrenByParent[""].orEmpty()
@@ -239,6 +240,15 @@ object OrgTreeBuilder {
                             deptId = dept.deptId,
                             kind = "restricted",
                             text = AppStrings.get(S.model_org_restricted_notice),
+                            isLoading = false,
+                            depth = depth + 1,
+                            ancestorHasNextSibling = childAncestors,
+                            isLastSibling = true
+                        )
+                        dept.deptId in moreDeptIds -> OrgTreeRow.Notice(
+                            deptId = dept.deptId,
+                            kind = "more",
+                            text = AppStrings.get(S.model_org_more_members),
                             isLoading = false,
                             depth = depth + 1,
                             ancestorHasNextSibling = childAncestors,

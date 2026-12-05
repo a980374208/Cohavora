@@ -283,4 +283,7 @@
     <string name="meeting_chat_transfer_stopped">Transfer stopped</string>
     <string name="meeting_open">Open</string>
     <string name="meeting_save">Save</string>
+    <string name="meeting_code_clip_label">Meeting ID</string>
+    <string name="meeting_copy_code_action">Copy meeting ID</string>
+    <string name="meeting_copied_code_toast">Meeting ID copied: %s</string>
 </resources>

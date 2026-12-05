@@ -204,7 +204,7 @@
     <string name="media_chat_att_unsupported">Chat attachment transfer is not enabled in the current kernel</string>
     <string name="media_chat_att_size_limit">Attachment size must be between 1 B and 15 MB</string>
     <string name="media_chat_att_not_connected">Network disconnected; cannot send attachments right now</string>
-    <string name="media_chat_att_prepare_failed">Failed to prepare attachment (%d)</string>
+    <string name="media_chat_att_prepare_failed">Failed to prepare attachment (%s)</string>
     <string name="media_chat_att_cancelled">Transfer cancelled</string>
     <string name="media_chat_att_left_meeting">Left meeting</string>
     <string name="media_chat_att_encryption_changed">Encryption key changed; please resend</string>
@@ -393,4 +393,6 @@
     <string name="media_assistant_repeat_custom_days">Every %d day(s)</string>
     <string name="media_assistant_repeat_custom_weeks">Every %d week(s)</string>
     <string name="media_assistant_repeat_custom_months">Every %d month(s)</string>
+    <string name="media_rec_write_failed">Recording could not be saved.</string>
+    <string name="media_rec_partial">Recording failed. A partial file may be recoverable: %s</string>
 </resources>
