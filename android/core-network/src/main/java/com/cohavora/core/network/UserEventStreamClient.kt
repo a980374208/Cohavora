@@ -256,6 +256,24 @@ class UserEventStreamClient internal constructor(
     }
 
     @Synchronized
+    fun reconnectNow(forceProbeIfConnected: Boolean = true) {
+        if (activeToken.isBlank() || activeBaseUrl.isBlank()) return
+        if (mutableState.value == EventStreamConnectionState.Connected) {
+            if (forceProbeIfConnected) {
+                sendPingFrame()
+            }
+            return
+        }
+        val serial = connectionSerial.incrementAndGet()
+        wakeEnqueueWaiters()
+        cancelBackgroundJobs()
+        val prevWs = activeWs.also { activeWs = null }
+        prevWs?.cancel()
+        retryAttempt = 0
+        openConnection(serial, activeAuthGen, initial = false)
+    }
+
+    @Synchronized
     fun stop() {
         connectionSerial.incrementAndGet()
         wakeEnqueueWaiters()

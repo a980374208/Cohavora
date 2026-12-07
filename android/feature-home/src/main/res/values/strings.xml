@@ -88,7 +88,7 @@
     <string name="home_clear_btn">Clear</string>
     <string name="home_settings_btn">Settings</string>
     <string name="home_assistant_not_configured_title">AI model endpoint not configured</string>
-    <string name="home_assistant_not_configured_desc">Go to Settings to enter an OpenAI-compatible HTTPS endpoint (ending with /chat/completions), model name, and API key. The API key stays in memory for this session only and is never written to disk.</string>
+    <string name="home_assistant_not_configured_desc">Go to Settings to enter an OpenAI-compatible HTTPS endpoint, model name, and API key. The API key stays in memory for this session only and is never written to disk.</string>
     <string name="home_go_to_settings_btn">Configure in Settings ›</string>
     <string name="home_toggle_on">On</string>
     <string name="home_toggle_off">Off</string>
@@ -104,4 +104,21 @@
     <string name="home_assistant_input_placeholder">Ask a question or enter a command…</string>
     <string name="home_stop_btn">Stop</string>
     <string name="home_send_btn">Send</string>
+    <string name="home_voice_start_cd">Voice input</string>
+    <string name="home_voice_stop_cd">Stop voice input</string>
+    <string name="home_voice_listening">Listening…</string>
+    <string name="home_voice_listening_with_backend">Listening · %1$s</string>
+    <string name="home_voice_transcribing">Transcribing speech…</string>
+    <string name="home_voice_finish_btn">Done</string>
+    <string name="home_voice_cancel_btn">Cancel</string>
+    <string name="home_voice_dismiss_btn">Dismiss</string>
+    <string name="home_assistant_active_msgs">%1$d msgs</string>
+    <string name="home_wireless_share_sheet_title">Wireless Screen Share</string>
+    <string name="home_wireless_share_sheet_subtitle">Join or start a meeting with camera off and automatically launch screen sharing once connected.</string>
+    <string name="home_wireless_share_join_section_title">Join Existing Meeting to Share</string>
+    <string name="home_wireless_share_join_btn">Join &amp; Share Screen</string>
+    <string name="home_wireless_share_quick_section_title">Instant Wireless Share Meeting</string>
+    <string name="home_wireless_share_quick_section_subtitle">Start an instant room right away and open the screen share prompt as soon as connected.</string>
+    <string name="home_wireless_share_quick_e2ee_hint">Default E2EE is enabled without a saved shared key. Configure a key in Settings first before starting an instant encrypted room.</string>
+    <string name="home_wireless_share_quick_btn">Start Instant Share Meeting</string>
 </resources>

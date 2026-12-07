@@ -88,7 +88,7 @@
     <string name="home_clear_btn">清空</string>
     <string name="home_settings_btn">设置</string>
     <string name="home_assistant_not_configured_title">尚未配置 AI 模型端点</string>
-    <string name="home_assistant_not_configured_desc">请前往设置填写 OpenAI 兼容的 HTTPS 地址（以 /chat/completions 结尾）、模型名称与 API 密钥。API 密钥仅保存在当前内存会话中，不会落盘。</string>
+    <string name="home_assistant_not_configured_desc">请前往设置填写 OpenAI 兼容的 HTTPS 地址、模型名称与 API 密钥。API 密钥仅保存在当前内存会话中，不会落盘。</string>
     <string name="home_go_to_settings_btn">前往设置配置 ›</string>
     <string name="home_toggle_on">开</string>
     <string name="home_toggle_off">关</string>
@@ -104,4 +104,21 @@
     <string name="home_assistant_input_placeholder">输入问题或操作指令…</string>
     <string name="home_stop_btn">停止</string>
     <string name="home_send_btn">发送</string>
+    <string name="home_voice_start_cd">语音输入</string>
+    <string name="home_voice_stop_cd">停止语音输入</string>
+    <string name="home_voice_listening">正在聆听…</string>
+    <string name="home_voice_listening_with_backend">正在聆听 · %1$s</string>
+    <string name="home_voice_transcribing">正在转写语音…</string>
+    <string name="home_voice_finish_btn">完成</string>
+    <string name="home_voice_cancel_btn">取消</string>
+    <string name="home_voice_dismiss_btn">关闭</string>
+    <string name="home_assistant_active_msgs">%1$d 条消息</string>
+    <string name="home_wireless_share_sheet_title">无线屏幕共享</string>
+    <string name="home_wireless_share_sheet_subtitle">默认关闭摄像头加入或创建会议，连接成功后将自动拉起系统屏幕共享授权。</string>
+    <string name="home_wireless_share_join_section_title">加入已有会议共享</string>
+    <string name="home_wireless_share_join_btn">加入并共享屏幕</string>
+    <string name="home_wireless_share_quick_section_title">即时无线投屏会议</string>
+    <string name="home_wireless_share_quick_section_subtitle">立即创建新会议室，连接就绪后自动弹出屏幕采集选择框。</string>
+    <string name="home_wireless_share_quick_e2ee_hint">当前已开启默认端到端加密但尚未保存共享密钥，请先前往设置配置密钥后再发起即时加密投屏。</string>
+    <string name="home_wireless_share_quick_btn">发起即时共享会议</string>
 </resources>

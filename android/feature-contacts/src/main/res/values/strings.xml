@@ -53,4 +53,5 @@
     <string name="contacts_expand_cd">Expand</string>
     <string name="contacts_default_department">Organization Member</string>
     <string name="contacts_default_job_title">Member</string>
+    <string name="contacts_select_placeholder">Select a contact to view details</string>
 </resources>

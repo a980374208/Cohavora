@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -330,7 +331,13 @@ fun ScreenShareProtectionSheetContent(
     onRequestOverlayPermission: () -> Unit,
     onChangeQualityMode: (ShareQualityMode) -> Unit,
     onDismiss: () -> Unit,
-    onStartShare: (dontShowAgain: Boolean) -> Unit
+    onStartShare: (dontShowAgain: Boolean) -> Unit,
+    shareDndProtection: Boolean = false,
+    dndPermissionGranted: Boolean = false,
+    shareStatusBarMask: Boolean = false,
+    onToggleDndProtection: (Boolean) -> Unit = {},
+    onRequestDndPermission: () -> Unit = {},
+    onToggleStatusBarMask: (Boolean) -> Unit = {}
 ) {
     val p = CohavoraThemeTokens.palette
     var dontShowAgain by rememberSaveable { mutableStateOf(initialSkipPrompt) }
@@ -459,6 +466,41 @@ fun ScreenShareProtectionSheetContent(
                 )
             }
             HorizontalDivider(color = p.border)
+            ProtectionSwitchRow(
+                title = tr(S.meeting_share_protect_dnd_title),
+                subtitle = if (shareDndProtection && !dndPermissionGranted) {
+                    tr(S.meeting_share_protect_dnd_sub_perm)
+                } else {
+                    tr(S.meeting_share_protect_dnd_sub)
+                },
+                checked = shareDndProtection,
+                switchTag = CohavoraTestTags.SHARE_PROTECT_DND_SWITCH,
+                actionLabel = if (shareDndProtection && !dndPermissionGranted) {
+                    tr(S.meeting_share_grant_permission)
+                } else {
+                    null
+                },
+                actionTag = if (shareDndProtection && !dndPermissionGranted) {
+                    CohavoraTestTags.SHARE_PROTECT_DND_PERM_BTN
+                } else {
+                    null
+                },
+                onActionClick = if (shareDndProtection && !dndPermissionGranted) {
+                    onRequestDndPermission
+                } else {
+                    null
+                },
+                onCheckedChange = onToggleDndProtection
+            )
+            HorizontalDivider(color = p.border)
+            ProtectionSwitchRow(
+                title = tr(S.meeting_share_protect_status_bar_title),
+                subtitle = tr(S.meeting_share_protect_status_bar_sub),
+                checked = shareStatusBarMask,
+                switchTag = CohavoraTestTags.SHARE_PROTECT_STATUS_BAR_SWITCH,
+                onCheckedChange = onToggleStatusBarMask
+            )
+            HorizontalDivider(color = p.border)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -584,6 +626,9 @@ private fun ProtectionSwitchRow(
     checked: Boolean,
     enabled: Boolean = true,
     switchTag: String? = null,
+    actionLabel: String? = null,
+    actionTag: String? = null,
+    onActionClick: (() -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
@@ -608,6 +653,19 @@ private fun ProtectionSwitchRow(
                 color = if (enabled) p.textSub else p.textMuted,
                 fontSize = 11.5.sp
             )
+        }
+        if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .then(if (!actionTag.isNullOrBlank()) Modifier.testTag(actionTag) else Modifier)
+                    .background(p.accentSoft)
+                    .clickable(onClick = onActionClick)
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text(actionLabel, color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
         }
         Spacer(Modifier.width(10.dp))
         Switch(
@@ -645,10 +703,17 @@ fun ActiveShareSettingsSheetContent(
     onRequestOverlayPermission: () -> Unit,
     onToggleCrossAppAnnotation: () -> Unit,
     onOpenShareConsole: () -> Unit,
-    onStopShare: () -> Unit
+    onStopShare: () -> Unit,
+    shareDndProtection: Boolean = false,
+    dndPermissionGranted: Boolean = false,
+    shareStatusBarMask: Boolean = false,
+    onToggleDndProtection: (Boolean) -> Unit = {},
+    onRequestDndPermission: () -> Unit = {},
+    onToggleStatusBarMask: (Boolean) -> Unit = {}
 ) {
     val p = CohavoraThemeTokens.palette
     val duration = "%02d:%02d".format(shareState.elapsedSeconds / 60L, shareState.elapsedSeconds % 60L)
+    val contentHidden = !shareState.capturedContentVisible && !shareState.paused
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -675,9 +740,10 @@ fun ActiveShareSettingsSheetContent(
                 text = when {
                     shareState.pausedBySystemCall -> tr(S.meeting_share_status_paused_call)
                     shareState.paused -> tr(S.meeting_share_status_paused)
+                    contentHidden -> tr(S.meeting_share_status_content_hidden)
                     else -> tr(S.meeting_share_status_sharing)
                 },
-                tone = if (shareState.paused) BadgeTone.Warning else BadgeTone.Success
+                tone = if (shareState.paused || contentHidden) BadgeTone.Warning else BadgeTone.Success
             )
         }
 
@@ -688,6 +754,33 @@ fun ActiveShareSettingsSheetContent(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+        if (contentHidden) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.warningSoft)
+                    .border(1.dp, p.warning.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = p.warning,
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(15.dp)
+                )
+                Text(
+                    text = tr(S.meeting_share_content_hidden_banner),
+                    color = p.text,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+            }
+        }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CohavoraOutlineButton(
                 text = tr(if (shareState.paused) S.meeting_share_resume else S.meeting_share_pause),
@@ -782,6 +875,44 @@ fun ActiveShareSettingsSheetContent(
                     )
                 )
             }
+            HorizontalDivider(color = p.border)
+            ProtectionSwitchRow(
+                title = tr(S.meeting_share_protect_dnd_title),
+                subtitle = tr(
+                    if (shareDndProtection && !dndPermissionGranted) {
+                        S.meeting_share_active_dnd_sub_perm
+                    } else {
+                        S.meeting_share_active_dnd_sub
+                    }
+                ),
+                checked = shareDndProtection,
+                switchTag = CohavoraTestTags.SHARE_ACTIVE_DND_SWITCH,
+                actionLabel = if (shareDndProtection && !dndPermissionGranted) {
+                    tr(S.meeting_share_grant_permission)
+                } else {
+                    null
+                },
+                onActionClick = if (shareDndProtection && !dndPermissionGranted) {
+                    onRequestDndPermission
+                } else {
+                    null
+                },
+                onCheckedChange = onToggleDndProtection
+            )
+            HorizontalDivider(color = p.border)
+            ProtectionSwitchRow(
+                title = tr(S.meeting_share_protect_status_bar_title),
+                subtitle = tr(
+                    if (shareState.statusBarCropActive) {
+                        S.meeting_share_active_status_bar_sub_cropping
+                    } else {
+                        S.meeting_share_active_status_bar_sub
+                    }
+                ),
+                checked = shareStatusBarMask,
+                switchTag = CohavoraTestTags.SHARE_ACTIVE_STATUS_BAR_SWITCH,
+                onCheckedChange = onToggleStatusBarMask
+            )
             HorizontalDivider(color = p.border)
             Row(
                 modifier = Modifier

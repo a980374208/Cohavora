@@ -1,5 +1,7 @@
 package com.cohavora.core.network
 
+import com.cohavora.kernel.ProtocolNative
+
 /**
  * REST and WS endpoints strictly aligned with desktop src/net/openmeeting_http_client.cpp and src/net/user_event_stream_client.cpp.
  */
@@ -9,6 +11,8 @@ object OpenMeetingEndpoints {
     const val REGISTER = "/admin/user/register"
     const val USER_GET_PROFILE = "/user/get_profile"
     const val USER_UPDATE_PROFILE = "/user/update_profile"
+    const val USER_REGISTER_PUSH_TOKEN = "/user/register_push_token"
+    const val USER_UNREGISTER_PUSH_TOKEN = "/user/unregister_push_token"
 
     const val CREATE_IMMEDIATE_MEETING = "/meeting/create_immediate_meeting"
     const val JOIN_MEETING = "/meeting/join_meeting"
@@ -41,19 +45,8 @@ object OpenMeetingEndpoints {
     const val CALL_ACCEPT = "/call/accept"
     const val CALL_REJECT = "/call/reject"
     const val CALL_CANCEL = "/call/cancel"
+    const val CALL_ACTIVE = "/call/active"
 
-    fun buildUserEventsWebSocketUrl(httpBaseUrl: String, sinceSeq: Long): String {
-        val trimmed = httpBaseUrl.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return ""
-        val wsBase = when {
-            trimmed.startsWith("https://", ignoreCase = true) ->
-                "wss://" + trimmed.substring("https://".length)
-            trimmed.startsWith("http://", ignoreCase = true) ->
-                "ws://" + trimmed.substring("http://".length)
-            trimmed.startsWith("wss://", ignoreCase = true) || trimmed.startsWith("ws://", ignoreCase = true) ->
-                trimmed
-            else -> return ""
-        }
-        return if (sinceSeq > 0L) "$wsBase/ws/events?since_seq=$sinceSeq" else "$wsBase/ws/events"
-    }
+    fun buildUserEventsWebSocketUrl(httpBaseUrl: String, sinceSeq: Long): String =
+        ProtocolNative.buildUserEventsWebSocketUrl(httpBaseUrl, sinceSeq)
 }

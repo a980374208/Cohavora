@@ -2,7 +2,7 @@ package com.cohavora.kernel;
 
 import java.nio.ByteBuffer;
 
-/** v1-rc. Serialize operations with destruction on the host queue. */
+/** v1. Serialize operations with destruction on the host queue. */
 public final class KernelV1 {
     public static native int[] extractMeetingMinutes(String[] speakers, String[] texts, int[] kinds);
     public static native boolean validateRemoteControlPacket(String packet);
@@ -39,8 +39,8 @@ public final class KernelV1 {
     public static final int LOCAL_VIDEO_CAMERA = 1;
     public static final int LOCAL_VIDEO_SCREEN_SHARE = 2;
     static {
-        if (!"v1-rc".equals(CohavoraKernelBridge.nativeAbiTag())) {
-            throw new UnsatisfiedLinkError("Kernel ABI v1-rc required");
+        if (!"v1".equals(CohavoraKernelBridge.nativeAbiTag())) {
+            throw new UnsatisfiedLinkError("Kernel ABI v1 required");
         }
     }
     private KernelV1() {}

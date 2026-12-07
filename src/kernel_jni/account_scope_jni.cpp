@@ -1,8 +1,7 @@
 #include <jni.h>
 #include <new>
 
-#include "src/core/account_scope.h"
-#include "src/kernel_jni/jni_room.h"
+#include "jni_room.h"
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_AccountScopeNative_derive(JNIEnv* env, jclass, jbyteArray endpoint, jbyteArray account) {
@@ -23,7 +22,17 @@ Java_com_cohavora_kernel_AccountScopeNative_derive(JNIEnv* env, jclass, jbyteArr
             cohavora::jni::ClearPendingJavaException(env);
             return nullptr;
         }
-        const auto scope = cohavora::account::ServiceAccountScope(endpointBytes, accountBytes);
+        if (endpointBytes.find('\0') != std::string::npos ||
+            accountBytes.find('\0') != std::string::npos) {
+            return nullptr;
+        }
+        std::string scope;
+        if (!cohavora::jni::FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_account_service_scope(
+                    endpointBytes.c_str(), accountBytes.c_str(), buf, cap, out_len);
+            }, scope)) {
+            return nullptr;
+        }
         return scope.empty() ? nullptr : cohavora::jni::SafeNewStringUtf(env, scope);
     });
 }
@@ -32,6 +41,9 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_AccountScopeNative_evaluateSavedSession(JNIEnv*, jclass, jboolean bindingMatches,
                                                                jboolean hasToken, jboolean automatic,
                                                                jboolean autoLoginAllowed) {
-    return static_cast<jint>(cohavora::account::EvaluateSavedSession(
-        bindingMatches, hasToken, automatic, autoLoginAllowed));
+    return static_cast<jint>(cohavora_account_evaluate_saved_session(
+        bindingMatches == JNI_TRUE ? 1 : 0,
+        hasToken == JNI_TRUE ? 1 : 0,
+        automatic == JNI_TRUE ? 1 : 0,
+        autoLoginAllowed == JNI_TRUE ? 1 : 0));
 }

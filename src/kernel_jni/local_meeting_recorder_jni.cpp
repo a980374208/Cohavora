@@ -3,41 +3,35 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <filesystem>
-#include <memory>
 #include <string>
 #include <vector>
 
-#include "src/core/local_meeting_recorder.h"
-#include "src/kernel_jni/jni_room.h"
+#include "jni_room.h"
 
 namespace {
 
 using namespace cohavora::jni;
-using namespace cohavora::media;
 
 static_assert(sizeof(jshort) == sizeof(std::int16_t), "jshort must match int16_t");
 
 constexpr std::size_t kJniStackPcmSamples = 4096;
 
 struct LocalMeetingRecorderJniSession {
-    LocalMeetingRecorder recorder;
+    cohavora_recorder* handle = nullptr;
+
+    LocalMeetingRecorderJniSession() : handle(cohavora_recorder_create()) {}
+    ~LocalMeetingRecorderJniSession() {
+        if (handle) {
+            cohavora_recorder_destroy(handle);
+        }
+    }
 };
 
 LocalMeetingRecorderJniSession* SessionFromHandle(jlong handle) {
     return handle != 0 ? reinterpret_cast<LocalMeetingRecorderJniSession*>(handle) : nullptr;
 }
 
-std::filesystem::path PathFromUtf8(const std::string& utf8) {
-#if defined(_WIN32)
-    std::u8string u8(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size());
-    return std::filesystem::path(u8);
-#else
-    return std::filesystem::path(utf8);
-#endif
-}
-
-jobjectArray PackSnapshot(JNIEnv* env, const LocalRecordingSnapshot& snap) {
+jobjectArray PackSnapshot(JNIEnv* env, const cohavora_recorder_snapshot& snap, const char* lastError) {
     if (!env || env->ExceptionCheck()) return nullptr;
     jclass objCls = env->FindClass("java/lang/Object");
     if (!objCls || env->ExceptionCheck()) {
@@ -81,7 +75,7 @@ jobjectArray PackSnapshot(JNIEnv* env, const LocalRecordingSnapshot& snap) {
         return nullptr;
     }
 
-    jstring errStr = SafeNewStringUtf(env, snap.last_error);
+    jstring errStr = SafeNewStringUtf(env, lastError ? lastError : "");
     if (!errStr || env->ExceptionCheck()) {
         ClearPendingJavaException(env);
         if (errStr) env->DeleteLocalRef(errStr);
@@ -146,7 +140,12 @@ extern "C" {
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeCreate(JNIEnv* env, jclass) {
     return JniBoundary<jlong>(env, 0, []() -> jlong {
-        return reinterpret_cast<jlong>(new LocalMeetingRecorderJniSession());
+        auto* sess = new LocalMeetingRecorderJniSession();
+        if (!sess->handle) {
+            delete sess;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(sess);
     });
 }
 
@@ -175,19 +174,21 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeStart(
             return SafeNewStringUtf(env, "Recording output path is empty");
         }
 
-        LocalMeetingRecorder::Options opts;
-        opts.enable_background_thread = (enableBackgroundThread == JNI_TRUE);
-        if (frameMs > 0) {
-            opts.frame_ms = static_cast<int>(frameMs);
-        }
+        cohavora_recorder_options opts{};
+        opts.struct_size = sizeof(opts);
+        opts.enable_background_thread = (enableBackgroundThread == JNI_TRUE) ? 1 : 0;
+        opts.frame_ms = frameMs > 0 ? static_cast<int32_t>(frameMs) : 0;
 
-        if (sess->recorder.Start(PathFromUtf8(utf8Path), opts)) {
+        if (cohavora_recorder_start(sess->handle, utf8Path.c_str(), &opts) == COHAVORA_BIZ_STATUS_OK) {
             return nullptr;
         }
-        const auto snap = sess->recorder.Snapshot();
-        const char* err = snap.last_error.empty()
-            ? "Failed to start local meeting recorder"
-            : snap.last_error.c_str();
+        cohavora_recorder_snapshot snap{};
+        snap.struct_size = sizeof(snap);
+        char errBuf[512]{};
+        cohavora_recorder_get_snapshot(sess->handle, &snap, nullptr, 0, errBuf, sizeof(errBuf));
+        const char* err = errBuf[0] != '\0'
+            ? errBuf
+            : "Failed to start local meeting recorder";
         return SafeNewStringUtf(env, err);
     });
 }
@@ -198,7 +199,7 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativePause(
     return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return JNI_FALSE;
-        return sess->recorder.Pause() ? JNI_TRUE : JNI_FALSE;
+        return cohavora_recorder_pause(sess->handle) == COHAVORA_BIZ_STATUS_OK ? JNI_TRUE : JNI_FALSE;
     });
 }
 
@@ -208,7 +209,7 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeResume(
     return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return JNI_FALSE;
-        return sess->recorder.Resume() ? JNI_TRUE : JNI_FALSE;
+        return cohavora_recorder_resume(sess->handle) == COHAVORA_BIZ_STATUS_OK ? JNI_TRUE : JNI_FALSE;
     });
 }
 
@@ -226,11 +227,12 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeFeedLocalPcm(
         if (!sess || sampleRate <= 0 || channels <= 0) return;
         WithJniPcmSamples(env, pcm, length, channels,
             [sess, sampleRate, channels](const std::int16_t* data, std::size_t framesPerChannel) {
-                sess->recorder.FeedLocalPcm(
+                cohavora_recorder_feed_local_pcm(
+                    sess->handle,
                     data,
                     framesPerChannel,
-                    static_cast<int>(sampleRate),
-                    static_cast<int>(channels));
+                    static_cast<int32_t>(sampleRate),
+                    static_cast<int32_t>(channels));
             });
     });
 }
@@ -252,12 +254,13 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeFeedRemotePcm(
         if (key.empty()) return;
         WithJniPcmSamples(env, pcm, length, channels,
             [sess, &key, sampleRate, channels](const std::int16_t* data, std::size_t framesPerChannel) {
-                sess->recorder.FeedRemotePcm(
-                    key,
+                cohavora_recorder_feed_remote_pcm(
+                    sess->handle,
+                    key.c_str(),
                     data,
                     framesPerChannel,
-                    static_cast<int>(sampleRate),
-                    static_cast<int>(channels));
+                    static_cast<int32_t>(sampleRate),
+                    static_cast<int32_t>(channels));
             });
     });
 }
@@ -268,7 +271,12 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeFlushPendingFrames(
     return JniBoundary<jint>(env, 0, [&]() -> jint {
         auto* sess = SessionFromHandle(handle);
         if (!sess || maxFrames <= 0) return 0;
-        return static_cast<jint>(sess->recorder.FlushPendingFrames(static_cast<std::size_t>(maxFrames)));
+        size_t flushed = 0;
+        if (cohavora_recorder_flush_pending_frames(
+                sess->handle, static_cast<size_t>(maxFrames), &flushed) != COHAVORA_BIZ_STATUS_OK) {
+            return 0;
+        }
+        return static_cast<jint>(flushed);
     });
 }
 
@@ -278,7 +286,14 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeSnapshot(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
-        return PackSnapshot(env, sess->recorder.Snapshot());
+        cohavora_recorder_snapshot snap{};
+        snap.struct_size = sizeof(snap);
+        char errBuf[512]{};
+        if (cohavora_recorder_get_snapshot(sess->handle, &snap, nullptr, 0, errBuf, sizeof(errBuf)) !=
+            COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
+        return PackSnapshot(env, snap, errBuf);
     });
 }
 
@@ -288,7 +303,13 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeStop(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
-        return PackSnapshot(env, sess->recorder.Stop());
+        cohavora_recorder_snapshot snap{};
+        snap.struct_size = sizeof(snap);
+        char errBuf[512]{};
+        if (cohavora_recorder_stop(sess->handle, &snap, errBuf, sizeof(errBuf)) != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
+        return PackSnapshot(env, snap, errBuf);
     });
 }
 

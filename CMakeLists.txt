@@ -602,17 +602,23 @@ elseif(ANDROID)
     add_compile_definitions(WEBRTC_POSIX WEBRTC_ANDROID)
     option(COHAVORA_ANDROID_NATIVE_H264 "Enable MediaCodec H.264 native receive on Android" OFF)
     target_sources(cohavora_kernel_rtc PRIVATE
+        src/rtc/android/android_decoder_catalog.cpp
         src/rtc/android/audio_device_android.cpp
         src/rtc/android/h264_mediacodec_encoder.cpp
         src/rtc/android/native_frame_painter.cpp
         src/rtc/android/native_image_reader.cpp
         src/rtc/android/surface_video_codec.cpp)
     if(COHAVORA_ANDROID_NATIVE_H264)
-        target_sources(cohavora_kernel_rtc PRIVATE src/rtc/android/h264_surface_decoder.cpp)
+        target_sources(cohavora_kernel_rtc PRIVATE
+            src/rtc/android/android_hevc_software_decoder.cpp
+            src/rtc/android/h264_surface_decoder.cpp)
         target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_ANDROID_NATIVE_H264=1)
     endif()
     set_source_files_properties(
+        src/rtc/android/android_decoder_catalog.cpp
+        src/rtc/android/android_hevc_software_decoder.cpp
         src/rtc/android/h264_mediacodec_encoder.cpp
+        src/rtc/android/h264_surface_decoder.cpp
         src/rtc/android/native_frame_painter.cpp
         src/rtc/android/native_image_reader.cpp
         src/rtc/android/surface_video_codec.cpp

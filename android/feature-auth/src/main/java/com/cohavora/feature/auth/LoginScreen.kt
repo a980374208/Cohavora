@@ -522,7 +522,7 @@ fun LoginScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("AndroidKeyStore · TLS 1.3", color = p.textMuted, fontSize = 11.sp)
-                Text("Cohavora Kernel v1-rc", color = p.textMuted, fontSize = 11.sp)
+                Text("Cohavora Kernel v1", color = p.textMuted, fontSize = 11.sp)
             }
         }
     }

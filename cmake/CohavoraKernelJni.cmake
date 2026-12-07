@@ -24,17 +24,26 @@ add_library(cohavora_kernel_jni SHARED
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/local_meeting_recorder_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_intent_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/orchestration_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/protocol_bridge_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/remote_control_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/session_lifecycle_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/update_manifest_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/user_event_retry_jni.cpp
 )
 
+target_include_directories(cohavora_kernel_jni PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/kernel_jni"
+)
+if(ANDROID)
+    target_include_directories(cohavora_kernel_jni PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+endif()
+
 target_link_libraries(cohavora_kernel_jni PRIVATE
     cohavora_kernel_c
-    cohavora_business_core
+    cohavora_business_c
     nlohmann_json::nlohmann_json
-    OpenSSL::Crypto
 )
 
 if(COHAVORA_ENABLE_AUTOMATION_WS)

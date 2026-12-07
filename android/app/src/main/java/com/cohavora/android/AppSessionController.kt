@@ -2,6 +2,14 @@ package com.cohavora.android
 
 import android.content.Context
 import android.util.Log
+import com.cohavora.core.model.AiAgentProfile
+import com.cohavora.core.model.AiCaptionDisplayMode
+import com.cohavora.core.model.AiChatMode
+import com.cohavora.core.model.AiKeyStoragePolicy
+import com.cohavora.core.model.AiSpeechProfile
+import com.cohavora.core.model.AiSpeechSourceMode
+import com.cohavora.core.model.AiTranslationWorkingMode
+import com.cohavora.core.model.AppSettingsState
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.AppearanceMode
@@ -48,14 +56,20 @@ import com.cohavora.core.network.OpenMeetingHttpClient
 import com.cohavora.core.network.OpenMeetingJsonParsers
 import com.cohavora.core.network.PresenceWatchCoordinatorBridge
 import com.cohavora.core.network.S as NetworkS
+import com.cohavora.core.network.SafeLogRedactor
 import com.cohavora.core.network.ServiceEndpointPolicy
 import com.cohavora.core.network.UserEventStreamClient
 import com.cohavora.core.network.UserStreamEvent
 import com.cohavora.kernel.CallInviteNative
 import com.cohavora.kernel.PresenceWatchNative
+import com.cohavora.kernel.ProtocolNative
+import com.cohavora.core.storage.AiSecretStore
+import com.cohavora.core.storage.AiSessionHistoryStore
 import com.cohavora.core.storage.AppSettingsStore
 import com.cohavora.core.storage.ContactSnapshotCache
 import com.cohavora.core.storage.CredentialStore
+import com.cohavora.core.storage.PushRegistrationStore
+import com.cohavora.android.push.PushWakeSignal
 import com.cohavora.core.storage.SavedSessionMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -143,6 +157,9 @@ class AppSessionController(
     private val hostRefreshIntervalMs: Long = 5_000L,
     private val httpReadTimeoutMs: Long = 15_000L,
     private val httpRetryDelayMs: Long = 120L,
+    private val pushRegistrationStore: PushRegistrationStore = PushRegistrationStore(context.applicationContext),
+    private val aiSecretStore: AiSecretStore = AiSecretStore(context.applicationContext),
+    private val aiSessionHistoryStore: AiSessionHistoryStore = AiSessionHistoryStore(context.applicationContext),
 ) {
     private val appContext = context.applicationContext
     val deviceChecks = PrejoinDeviceChecks(context)
@@ -158,9 +175,463 @@ class AppSessionController(
     private var presenceFlushJob: kotlinx.coroutines.Job? = null
     private val mutableAiAssistantApiKey = MutableStateFlow("")
     val aiAssistantApiKey: StateFlow<String> = mutableAiAssistantApiKey.asStateFlow()
+    private val mutableAiApiKeyPersisted = MutableStateFlow(false)
+    val aiApiKeyPersisted: StateFlow<Boolean> = mutableAiApiKeyPersisted.asStateFlow()
+    private val mutableAiVoiceApiKey = MutableStateFlow("")
+    val aiVoiceApiKey: StateFlow<String> = mutableAiVoiceApiKey.asStateFlow()
+    private val mutableAiSpeechApiKeyPersisted = MutableStateFlow(false)
+    val aiSpeechApiKeyPersisted: StateFlow<Boolean> = mutableAiSpeechApiKeyPersisted.asStateFlow()
+    private val sessionFallbackKeyLock = Any()
+    private val sessionFallbackChatKeys = HashMap<String, String>()
+    private val sessionFallbackSpeechKeys = HashMap<String, String>()
+    private val mutablePendingWirelessShareNonce = MutableStateFlow(0L)
+    val pendingWirelessShareNonce: StateFlow<Long> = mutablePendingWirelessShareNonce.asStateFlow()
+
+    fun consumePendingWirelessShare() {
+        mutablePendingWirelessShareNonce.value = 0L
+    }
+
+    private fun nextNonZeroNonce(): Long {
+        val raw = System.nanoTime()
+        return if (raw == 0L) 1L else raw
+    }
+
+    data class ResolvedTranslationDefaults(
+        val endpoint: String = "",
+        val model: String = "",
+        val apiKey: String = "",
+        val targetLanguage: String = AppSettingsState.DEFAULT_TRANSLATION_TARGET_LANGUAGE,
+        val systemPrompt: String = "",
+        val customHeaders: Map<String, String> = emptyMap(),
+        val connectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+        val idleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+    )
+
+    private fun currentAccountScopeKey(user: AuthUserSession? = mutableUiState.value.currentUser): String? {
+        val uid = user?.userId?.trim().orEmpty()
+        if (uid.isEmpty()) return null
+        return aiSessionHistoryStore.accountScopeKey(user?.serverBaseUrl.orEmpty(), uid)
+    }
+
+    private fun secretStorageKey(scopeKey: String, profileId: String): String =
+        "${scopeKey}_$profileId"
+
+    private fun speechSecretProfileKey(scopeKey: String, speechProfileId: String): String =
+        "${scopeKey}_${speechProfileId}"
+
+    private fun reloadActiveAiSecretState(user: AuthUserSession? = mutableUiState.value.currentUser) {
+        val scopeKey = currentAccountScopeKey(user)
+        if (scopeKey == null) {
+            mutableAiAssistantApiKey.value = ""
+            mutableAiApiKeyPersisted.value = false
+            mutableAiVoiceApiKey.value = ""
+            mutableAiSpeechApiKeyPersisted.value = false
+            return
+        }
+        val state = settingsStore.state.value
+        val activeProfile = state.activeAiProfile()
+        val secretKey = secretStorageKey(scopeKey, activeProfile.id)
+        val fallbackChatKey = synchronized(sessionFallbackKeyLock) {
+            sessionFallbackChatKeys[secretKey].orEmpty()
+        }
+        val loaded = aiSecretStore.loadApiKey(secretKey, activeProfile.keyStoragePolicy)
+            .ifEmpty { fallbackChatKey }
+        mutableAiAssistantApiKey.value = loaded
+        mutableAiApiKeyPersisted.value = loaded.isNotEmpty() &&
+            activeProfile.keyStoragePolicy == AiKeyStoragePolicy.EncryptedStore &&
+            aiSecretStore.isPersistedOnDisk(secretKey)
+
+        val activeSpeech = state.activeAiSpeechProfile()
+        val speechKey = speechSecretProfileKey(scopeKey, activeSpeech.id)
+        val fallbackSpeechKey = synchronized(sessionFallbackKeyLock) {
+            sessionFallbackSpeechKeys[speechKey].orEmpty()
+        }
+        val loadedSpeech = aiSecretStore.readSpeechKey(speechKey, activeSpeech.keyStoragePolicy)
+            .ifEmpty { fallbackSpeechKey }
+        mutableAiVoiceApiKey.value = loadedSpeech
+        mutableAiSpeechApiKeyPersisted.value = loadedSpeech.isNotEmpty() &&
+            activeSpeech.keyStoragePolicy == AiKeyStoragePolicy.EncryptedStore &&
+            aiSecretStore.isSpeechPersistedOnDisk(speechKey)
+    }
 
     fun setAiAssistantApiKey(key: String) {
-        mutableAiAssistantApiKey.value = key
+        val clean = key.trim()
+        val scopeKey = currentAccountScopeKey()
+        if (scopeKey == null) {
+            mutableAiAssistantApiKey.value = clean
+            mutableAiApiKeyPersisted.value = false
+            return
+        }
+        val activeProfile = settingsStore.state.value.activeAiProfile()
+        val secretKey = secretStorageKey(scopeKey, activeProfile.id)
+        val saved = aiSecretStore.saveApiKey(secretKey, clean, activeProfile.keyStoragePolicy)
+        synchronized(sessionFallbackKeyLock) {
+            if (clean.isEmpty() || saved) {
+                sessionFallbackChatKeys.remove(secretKey)
+            } else {
+                sessionFallbackChatKeys[secretKey] = clean
+            }
+        }
+        mutableAiAssistantApiKey.value = clean
+        mutableAiApiKeyPersisted.value = clean.isNotEmpty() &&
+            saved &&
+            activeProfile.keyStoragePolicy == AiKeyStoragePolicy.EncryptedStore &&
+            aiSecretStore.isPersistedOnDisk(secretKey)
+    }
+
+    fun clearAiAssistantApiKey() {
+        setAiAssistantApiKey("")
+    }
+
+    fun setAiVoiceApiKey(key: String) {
+        val clean = key.trim()
+        val scopeKey = currentAccountScopeKey()
+        if (scopeKey == null) {
+            mutableAiVoiceApiKey.value = clean
+            mutableAiSpeechApiKeyPersisted.value = false
+            return
+        }
+        val activeSpeech = settingsStore.state.value.activeAiSpeechProfile()
+        val speechKey = speechSecretProfileKey(scopeKey, activeSpeech.id)
+        val saved = aiSecretStore.saveSpeechKey(speechKey, clean, activeSpeech.keyStoragePolicy)
+        synchronized(sessionFallbackKeyLock) {
+            if (clean.isEmpty() || saved) {
+                sessionFallbackSpeechKeys.remove(speechKey)
+            } else {
+                sessionFallbackSpeechKeys[speechKey] = clean
+            }
+        }
+        mutableAiVoiceApiKey.value = clean
+        mutableAiSpeechApiKeyPersisted.value = clean.isNotEmpty() &&
+            saved &&
+            activeSpeech.keyStoragePolicy == AiKeyStoragePolicy.EncryptedStore &&
+            aiSecretStore.isSpeechPersistedOnDisk(speechKey)
+    }
+
+    fun clearAiVoiceApiKey() {
+        setAiVoiceApiKey("")
+    }
+
+    fun setAiChatMode(mode: AiChatMode) {
+        settingsStore.setAiChatMode(mode)
+        meetingEngine.setAssistantChatMode(mode)
+    }
+
+    fun selectAiProfile(profileId: String) {
+        settingsStore.selectAiProfile(profileId)
+        reloadActiveAiSecretState()
+    }
+
+    fun createAiProfile(name: String = "") {
+        settingsStore.createAiProfile(name)
+        reloadActiveAiSecretState()
+    }
+
+    fun duplicateAiProfile(sourceId: String, nameSuffix: String = " 副本"): AiAgentProfile? {
+        val cleanSourceId = sourceId.trim()
+        val cloned = settingsStore.duplicateAiProfile(cleanSourceId, nameSuffix) ?: return null
+        currentAccountScopeKey()?.let { scopeKey ->
+            val fromKey = secretStorageKey(scopeKey, cleanSourceId)
+            val toKey = secretStorageKey(scopeKey, cloned.id)
+            val copied = aiSecretStore.copyKey(
+                fromProfileId = fromKey,
+                toProfileId = toKey,
+                targetPolicy = cloned.keyStoragePolicy,
+            )
+            if (!copied) {
+                val fallback = synchronized(sessionFallbackKeyLock) { sessionFallbackChatKeys[fromKey].orEmpty() }
+                if (fallback.isNotEmpty()) {
+                    val saved = aiSecretStore.saveApiKey(toKey, fallback, cloned.keyStoragePolicy)
+                    synchronized(sessionFallbackKeyLock) {
+                        if (saved) {
+                            sessionFallbackChatKeys.remove(toKey)
+                        } else {
+                            sessionFallbackChatKeys[toKey] = fallback
+                        }
+                    }
+                }
+            }
+        }
+        reloadActiveAiSecretState()
+        return cloned
+    }
+
+    fun deleteAiProfile(profileId: String) {
+        val existing = settingsStore.state.value.effectiveAiProfiles()
+        val targetId = profileId.trim()
+        if (existing.size <= 1 || existing.none { it.id == targetId }) return
+        currentAccountScopeKey()?.let { scopeKey ->
+            val secretKey = secretStorageKey(scopeKey, targetId)
+            aiSecretStore.clearApiKey(secretKey)
+            synchronized(sessionFallbackKeyLock) {
+                sessionFallbackChatKeys.remove(secretKey)
+            }
+        }
+        settingsStore.deleteAiProfile(targetId)
+        reloadActiveAiSecretState()
+    }
+
+    fun clearSavedAiChatHistory() {
+        meetingEngine.setAssistantSessions("", emptyList())
+        val scopeKey = currentAccountScopeKey() ?: return
+        aiSessionHistoryStore.clearSessions(scopeKey)
+    }
+
+    fun resetActiveAiProfileAdvancedDefaults() {
+        settingsStore.resetActiveAiProfileAdvancedDefaults()
+    }
+
+    fun setAiSpeechSourceMode(mode: AiSpeechSourceMode) {
+        settingsStore.setAiSpeechSourceMode(mode)
+    }
+
+    fun selectAiSpeechProfile(profileId: String) {
+        settingsStore.selectAiSpeechProfile(profileId)
+        reloadActiveAiSecretState()
+    }
+
+    fun createAiSpeechProfile(name: String = "") {
+        settingsStore.createAiSpeechProfile(name)
+        reloadActiveAiSecretState()
+    }
+
+    fun duplicateAiSpeechProfile(sourceId: String, nameSuffix: String = " 副本"): AiSpeechProfile? {
+        val cleanSourceId = sourceId.trim()
+        val cloned = settingsStore.duplicateAiSpeechProfile(cleanSourceId, nameSuffix) ?: return null
+        currentAccountScopeKey()?.let { scopeKey ->
+            val fromKey = speechSecretProfileKey(scopeKey, cleanSourceId)
+            val toKey = speechSecretProfileKey(scopeKey, cloned.id)
+            val copied = aiSecretStore.copySpeechKey(
+                fromProfileId = fromKey,
+                toProfileId = toKey,
+                targetPolicy = cloned.keyStoragePolicy,
+            )
+            if (!copied) {
+                val fallback = synchronized(sessionFallbackKeyLock) { sessionFallbackSpeechKeys[fromKey].orEmpty() }
+                if (fallback.isNotEmpty()) {
+                    val saved = aiSecretStore.saveSpeechKey(toKey, fallback, cloned.keyStoragePolicy)
+                    synchronized(sessionFallbackKeyLock) {
+                        if (saved) {
+                            sessionFallbackSpeechKeys.remove(toKey)
+                        } else {
+                            sessionFallbackSpeechKeys[toKey] = fallback
+                        }
+                    }
+                }
+            }
+        }
+        reloadActiveAiSecretState()
+        return cloned
+    }
+
+    fun deleteAiSpeechProfile(profileId: String) {
+        val existing = settingsStore.state.value.effectiveAiSpeechProfiles()
+        val targetId = profileId.trim()
+        if (existing.size <= 1 || existing.none { it.id == targetId }) return
+        currentAccountScopeKey()?.let { scopeKey ->
+            val speechKey = speechSecretProfileKey(scopeKey, targetId)
+            aiSecretStore.clearSpeechKey(speechKey)
+            synchronized(sessionFallbackKeyLock) {
+                sessionFallbackSpeechKeys.remove(speechKey)
+            }
+        }
+        settingsStore.deleteAiSpeechProfile(targetId)
+        reloadActiveAiSecretState()
+    }
+
+    fun saveAiSpeechProfile(updated: AiSpeechProfile) {
+        val before = settingsStore.state.value.effectiveAiSpeechProfiles().firstOrNull { it.id == updated.id }
+        val currentKey = if (before != null && before.id == settingsStore.state.value.activeAiSpeechProfileId) {
+            mutableAiVoiceApiKey.value
+        } else {
+            ""
+        }
+        settingsStore.saveAiSpeechProfile(updated)
+        if (before != null && before.keyStoragePolicy != updated.keyStoragePolicy) {
+            val scopeKey = currentAccountScopeKey()
+            if (scopeKey == null) {
+                mutableAiSpeechApiKeyPersisted.value = false
+            } else {
+                val speechKey = speechSecretProfileKey(scopeKey, updated.id)
+                aiSecretStore.migrateSpeechPolicy(speechKey, before.keyStoragePolicy, updated.keyStoragePolicy)
+                if (currentKey.isNotEmpty() &&
+                    (updated.keyStoragePolicy == AiKeyStoragePolicy.MemoryOnly ||
+                        !aiSecretStore.isSpeechPersistedOnDisk(speechKey))
+                ) {
+                    val saved = aiSecretStore.saveSpeechKey(speechKey, currentKey, updated.keyStoragePolicy)
+                    synchronized(sessionFallbackKeyLock) {
+                        if (saved) {
+                            sessionFallbackSpeechKeys.remove(speechKey)
+                        } else {
+                            sessionFallbackSpeechKeys[speechKey] = currentKey
+                        }
+                    }
+                }
+            }
+        }
+        reloadActiveAiSecretState()
+    }
+
+    fun changeAiSpeechKeyStoragePolicy(newPolicy: AiKeyStoragePolicy) {
+        val activeSpeech = settingsStore.state.value.activeAiSpeechProfile()
+        val oldPolicy = activeSpeech.keyStoragePolicy
+        val currentKey = mutableAiVoiceApiKey.value
+        settingsStore.updateActiveAiSpeechProfile { it.copy(keyStoragePolicy = newPolicy) }
+        val scopeKey = currentAccountScopeKey()
+        if (scopeKey == null) {
+            mutableAiSpeechApiKeyPersisted.value = false
+            return
+        }
+        val speechKey = speechSecretProfileKey(scopeKey, activeSpeech.id)
+        aiSecretStore.migrateSpeechPolicy(speechKey, oldPolicy, newPolicy)
+        if (currentKey.isNotEmpty() &&
+            (newPolicy == AiKeyStoragePolicy.MemoryOnly || !aiSecretStore.isSpeechPersistedOnDisk(speechKey))
+        ) {
+            val saved = aiSecretStore.saveSpeechKey(speechKey, currentKey, newPolicy)
+            synchronized(sessionFallbackKeyLock) {
+                if (saved) {
+                    sessionFallbackSpeechKeys.remove(speechKey)
+                } else {
+                    sessionFallbackSpeechKeys[speechKey] = currentKey
+                }
+            }
+        }
+        mutableAiVoiceApiKey.value = currentKey
+        mutableAiSpeechApiKeyPersisted.value = currentKey.isNotEmpty() &&
+            newPolicy == AiKeyStoragePolicy.EncryptedStore &&
+            aiSecretStore.isSpeechPersistedOnDisk(speechKey)
+    }
+
+    fun setAiVadConfig(autoSegment: Boolean, thresholdDb: Int, silenceCommitMs: Int) {
+        settingsStore.setAiVadConfig(autoSegment, thresholdDb, silenceCommitMs)
+    }
+
+    fun setAiVoiceLanguageAndPrompt(language: String, prompt: String) {
+        settingsStore.setAiVoiceInputLanguageAndPrompt(language, prompt)
+    }
+
+    fun resetSpeechAdvancedDefaults() {
+        settingsStore.resetSpeechAdvancedDefaults()
+    }
+
+    fun setAiCaptionDisplayMode(mode: AiCaptionDisplayMode) {
+        settingsStore.setAiCaptionDisplayMode(mode)
+    }
+
+    fun setAiTranslationConfig(
+        targetLanguage: String,
+        workingMode: AiTranslationWorkingMode,
+        preferRoomAgent: Boolean,
+        includeLocalMic: Boolean,
+        profileId: String,
+        modelOverride: String,
+        systemPrompt: String,
+    ) {
+        settingsStore.setAiTranslationConfig(targetLanguage, workingMode, preferRoomAgent, includeLocalMic)
+        settingsStore.setAiTranslationRouting(profileId, modelOverride, systemPrompt)
+        meetingEngine.setTranslationIncludeLocalMic(includeLocalMic)
+    }
+
+    fun resetTranslationAdvancedDefaults() {
+        settingsStore.resetTranslationAdvancedDefaults()
+    }
+
+    fun resolveTranslationDefaults(
+        settings: AppSettingsState = settingsStore.state.value,
+    ): ResolvedTranslationDefaults {
+        val profile = settings.resolveTranslationProfile()
+        val activeChat = settings.activeAiProfile()
+        val resolvedKey = if (profile.id == activeChat.id) {
+            mutableAiAssistantApiKey.value
+        } else {
+            val scopeKey = currentAccountScopeKey()
+            if (scopeKey == null) "" else {
+                val secretKey = secretStorageKey(scopeKey, profile.id)
+                aiSecretStore.loadApiKey(
+                    secretKey,
+                    profile.keyStoragePolicy,
+                ).ifEmpty {
+                    synchronized(sessionFallbackKeyLock) {
+                        sessionFallbackChatKeys[secretKey].orEmpty()
+                    }
+                }
+            }
+        }
+        val resolvedModel = settings.aiTranslationModelOverride.trim().ifBlank { profile.model }
+        val resolvedLang = settings.aiTranslationTargetLanguage.trim()
+            .ifBlank { AppSettingsState.DEFAULT_TRANSLATION_TARGET_LANGUAGE }
+        return ResolvedTranslationDefaults(
+            endpoint = profile.endpoint,
+            model = resolvedModel,
+            apiKey = resolvedKey,
+            targetLanguage = resolvedLang,
+            systemPrompt = settings.aiTranslationSystemPrompt,
+            customHeaders = profile.customHeaders,
+            connectTimeoutMs = profile.connectTimeoutMs,
+            idleTimeoutMs = profile.idleTimeoutMs,
+        )
+    }
+
+    fun changeAiKeyStoragePolicy(newPolicy: AiKeyStoragePolicy) {
+        val activeProfile = settingsStore.state.value.activeAiProfile()
+        val oldPolicy = activeProfile.keyStoragePolicy
+        val currentKey = mutableAiAssistantApiKey.value
+        settingsStore.updateActiveAiProfile { it.copy(keyStoragePolicy = newPolicy) }
+        val scopeKey = currentAccountScopeKey()
+        if (scopeKey == null) {
+            mutableAiApiKeyPersisted.value = false
+            return
+        }
+        val secretKey = secretStorageKey(scopeKey, activeProfile.id)
+        aiSecretStore.migratePolicy(secretKey, oldPolicy, newPolicy)
+        if (currentKey.isNotEmpty() &&
+            (newPolicy == AiKeyStoragePolicy.MemoryOnly || !aiSecretStore.isPersistedOnDisk(secretKey))
+        ) {
+            val saved = aiSecretStore.saveApiKey(secretKey, currentKey, newPolicy)
+            synchronized(sessionFallbackKeyLock) {
+                if (saved) {
+                    sessionFallbackChatKeys.remove(secretKey)
+                } else {
+                    sessionFallbackChatKeys[secretKey] = currentKey
+                }
+            }
+        }
+        mutableAiAssistantApiKey.value = currentKey
+        mutableAiApiKeyPersisted.value = currentKey.isNotEmpty() &&
+            newPolicy == AiKeyStoragePolicy.EncryptedStore &&
+            aiSecretStore.isPersistedOnDisk(secretKey)
+    }
+
+    fun updateActiveAiProfile(transform: (AiAgentProfile) -> AiAgentProfile) {
+        val before = settingsStore.state.value.activeAiProfile()
+        val currentKey = mutableAiAssistantApiKey.value
+        settingsStore.updateActiveAiProfile(transform)
+        val after = settingsStore.state.value.activeAiProfile()
+        if (before.keyStoragePolicy != after.keyStoragePolicy) {
+            val scopeKey = currentAccountScopeKey()
+            if (scopeKey == null) {
+                mutableAiApiKeyPersisted.value = false
+            } else {
+                val secretKey = secretStorageKey(scopeKey, after.id)
+                aiSecretStore.migratePolicy(secretKey, before.keyStoragePolicy, after.keyStoragePolicy)
+                if (currentKey.isNotEmpty() &&
+                    (after.keyStoragePolicy == AiKeyStoragePolicy.MemoryOnly || !aiSecretStore.isPersistedOnDisk(secretKey))
+                ) {
+                    val saved = aiSecretStore.saveApiKey(secretKey, currentKey, after.keyStoragePolicy)
+                    synchronized(sessionFallbackKeyLock) {
+                        if (saved) {
+                            sessionFallbackChatKeys.remove(secretKey)
+                        } else {
+                            sessionFallbackChatKeys[secretKey] = currentKey
+                        }
+                    }
+                }
+                mutableAiAssistantApiKey.value = currentKey
+                mutableAiApiKeyPersisted.value = currentKey.isNotEmpty() &&
+                    after.keyStoragePolicy == AiKeyStoragePolicy.EncryptedStore &&
+                    aiSecretStore.isPersistedOnDisk(secretKey)
+            }
+        }
     }
 
     internal inline fun <T> runSuspendCatching(block: () -> T): Result<T> = try {
@@ -227,7 +698,16 @@ class AppSessionController(
         syncCoordinatorsAuthGeneration()
         meetingKey?.fill(0)
         meetingKey = null
+        aiSecretStore.clearMemorySecrets()
+        synchronized(sessionFallbackKeyLock) {
+            sessionFallbackChatKeys.clear()
+            sessionFallbackSpeechKeys.clear()
+        }
         mutableAiAssistantApiKey.value = ""
+        mutableAiApiKeyPersisted.value = false
+        mutableAiVoiceApiKey.value = ""
+        mutableAiSpeechApiKeyPersisted.value = false
+        mutablePendingWirelessShareNonce.value = 0L
         mutableUiState.update { it.copy(hasMeetingKey = false) }
     }
 
@@ -266,6 +746,18 @@ class AppSessionController(
     private var lastLoadedOrgTreeVersion: Long = 0L
 
     init {
+        meetingEngine.setAssistantChatMode(settingsStore.state.value.aiChatMode)
+        meetingEngine.setTranslationIncludeLocalMic(settingsStore.state.value.aiTranslationIncludeLocalMic)
+        meetingEngine.setAssistantSessionPersistenceListener { activeId, sessions ->
+            val st = mutableUiState.value
+            val scopeKey = currentAccountScopeKey(st.currentUser)
+            if (st.isAuthenticated &&
+                scopeKey != null &&
+                settingsStore.state.value.activeAiProfile().persistHistory
+            ) {
+                aiSessionHistoryStore.saveSessions(scopeKey, activeId, sessions)
+            }
+        }
         observeAppLanguageChanges()
         observeEventStream()
         observeMeetingSessionEnded()
@@ -512,6 +1004,9 @@ class AppSessionController(
         val currentAccount = mutableUiState.value.currentUser
         retireAccountWork()
         val leavingSession = httpClient.currentSession()
+        val pushDeviceId = pushRegistrationStore.getOrCreateDeviceId()
+        val pushProvider = pushRegistrationStore.loadLocalToken()?.first.orEmpty()
+        pushRegistrationStore.clearSyncedFingerprint()
         meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
         eventStream.stop()
@@ -527,6 +1022,13 @@ class AppSessionController(
         }
         if (leavingSession != null) {
             scope.launch {
+                runSuspendCatching {
+                    httpClient.unregisterDetachedPushToken(
+                        session = leavingSession,
+                        deviceId = pushDeviceId,
+                        provider = pushProvider
+                    )
+                }
                 runSuspendCatching { httpClient.revokeDetachedSession(leavingSession) }
             }
         }
@@ -978,8 +1480,21 @@ class AppSessionController(
                     }
                 }
                 "call_contact" -> {
+                    val targetId = args.optString("target_user_id").trim()
+                    val displayName = args.optString("display_name").ifBlank { targetId }
+                    val mediaType = CallMediaType.fromWire(args.optString("media_type", "video"))
                     if (!inMeeting) {
-                        complete(false, AppStrings.get(S.app_assistant_invite_in_meeting_only))
+                        if (targetId.isEmpty()) {
+                            complete(false, AppStrings.get(S.app_assistant_user_not_found))
+                            return@launch
+                        }
+                        startDirectCallInternal(
+                            calleeUserId = targetId,
+                            mediaType = mediaType,
+                            displayNameOverride = displayName,
+                        ) { ok, msg ->
+                            if (isCurrent()) complete(ok, msg)
+                        }
                         return@launch
                     }
                     val activeMeetingId = mutableUiState.value.activeMeetingId
@@ -987,9 +1502,6 @@ class AppSessionController(
                         complete(false, AppStrings.get(S.app_assistant_no_active_meeting_to_invite))
                         return@launch
                     }
-                    val targetId = args.optString("target_user_id")
-                    val displayName = args.optString("display_name").ifBlank { targetId }
-                    val mediaType = CallMediaType.fromWire(args.optString("media_type", "video"))
                     val res = httpClient.startCall(
                         calleeUserId = targetId,
                         mode = CallMode.MeetingInvite,
@@ -1054,6 +1566,55 @@ class AppSessionController(
             AppStrings.get(S.app_quick_meeting_title_mine)
         }
         executeImmediateMeetingJoin(title = title, durationSeconds = 3600L)
+    }
+
+    fun startWirelessShareQuickMeeting() {
+        val st = mutableUiState.value
+        if (st.actionBusy) return
+        val displayName = st.currentUser?.displayName?.takeIf { it.isNotBlank() }
+        val title = if (displayName != null) {
+            AppStrings.get(S.app_quick_meeting_title_named, displayName)
+        } else {
+            AppStrings.get(S.app_quick_meeting_title_mine)
+        }
+        val nonce = nextNonZeroNonce()
+        mutablePendingWirelessShareNonce.value = nonce
+        executeImmediateMeetingJoin(
+            title = title,
+            durationSeconds = 3600L,
+            camOn = false,
+            onOutcome = { ok, _ ->
+                if (!ok && mutablePendingWirelessShareNonce.value == nonce) {
+                    mutablePendingWirelessShareNonce.value = 0L
+                }
+            },
+        )
+    }
+
+    fun joinMeetingAndWirelessShare(
+        meetingId: String,
+        password: String,
+        micOn: Boolean,
+        enableE2ee: Boolean,
+        e2eeKey: String,
+    ) {
+        val nonce = nextNonZeroNonce()
+        mutablePendingWirelessShareNonce.value = nonce
+        executeJoinMeeting(
+            meetingId = meetingId,
+            password = password,
+            titleOverride = null,
+            micOn = micOn,
+            camOn = false,
+            enableE2ee = enableE2ee.takeIf { it || settingsStore.state.value.e2eeDefault } ?: false,
+            e2eeKey = e2eeKey,
+            displayNameOverride = null,
+            onOutcome = { ok, _ ->
+                if (!ok && mutablePendingWirelessShareNonce.value == nonce) {
+                    mutablePendingWirelessShareNonce.value = 0L
+                }
+            },
+        )
     }
 
     private fun executeImmediateMeetingJoin(
@@ -2162,36 +2723,57 @@ class AppSessionController(
     }
 
     fun startCall(calleeUserId: String, mediaType: CallMediaType) {
+        startDirectCallInternal(calleeUserId = calleeUserId, mediaType = mediaType)
+    }
+
+    private fun startDirectCallInternal(
+        calleeUserId: String,
+        mediaType: CallMediaType,
+        displayNameOverride: String? = null,
+        onOutcome: ((Boolean, String) -> Unit)? = null,
+    ) {
+        val cleanCalleeId = calleeUserId.trim()
         val st = mutableUiState.value
-        val callee = st.contacts.firstOrNull { it.userId == calleeUserId }
-            ?: st.directoryResults.firstOrNull { it.userId == calleeUserId }
-        val calleeName = callee?.name ?: calleeUserId
+        val callee = st.contacts.firstOrNull { it.userId == cleanCalleeId }
+            ?: st.directoryResults.firstOrNull { it.userId == cleanCalleeId }
+        val calleeName = displayNameOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: callee?.name
+            ?: cleanCalleeId
 
         val authRev = httpClient.currentAuthRevision()
         val localInMeeting = st.activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting
-        val callerId = st.currentUser?.userId ?: return
-        val beginPlan = callCoordinator.beginOutgoing(authRev, callerId, calleeUserId, localInMeeting)
+        val callerId = st.currentUser?.userId
+        if (callerId == null) {
+            onOutcome?.invoke(false, AppStrings.get(S.app_assistant_session_stale))
+            return
+        }
+        val beginPlan = callCoordinator.beginOutgoing(authRev, callerId, cleanCalleeId, localInMeeting)
         if (!beginPlan.accepted) {
+            val blockedMsg = AppStrings.get(
+                if (localInMeeting) S.app_call_blocked_in_meeting else S.app_call_blocked_busy
+            )
             mutableUiState.update {
                 it.copy(
-                    statusMessage = AppStrings.get(
-                        if (localInMeeting) S.app_call_blocked_in_meeting else S.app_call_blocked_busy
-                    ),
+                    statusMessage = blockedMsg,
                     statusIsError = true
                 )
             }
+            onOutcome?.invoke(false, blockedMsg)
             return
         }
 
         val callGen = beginPlan.callGeneration
         sessionScope.launch {
             val res = httpClient.startCall(
-                calleeUserId,
+                cleanCalleeId,
                 CallMode.Direct,
                 mediaType,
                 e2eeRequired = settingsStore.state.value.e2eeDefault
             )
-            if (authRev != httpClient.currentAuthRevision()) return@launch
+            if (authRev != httpClient.currentAuthRevision()) {
+                onOutcome?.invoke(false, AppStrings.get(S.app_assistant_session_stale))
+                return@launch
+            }
             when (res) {
                 is ApiResult.Success -> {
                     val session = res.data.let { raw ->
@@ -2204,7 +2786,10 @@ class AppSessionController(
                         session = session,
                         nowMs = System.currentTimeMillis()
                     )
-                    if (startedPlan.ignoredStale) return@launch
+                    if (startedPlan.ignoredStale) {
+                        onOutcome?.invoke(false, AppStrings.get(S.app_assistant_session_stale))
+                        return@launch
+                    }
                     if (startedPlan.sendCancelCallId.isNotEmpty()) {
                         mutableUiState.update {
                             it.copy(
@@ -2224,39 +2809,46 @@ class AppSessionController(
                                 )
                             }
                         }
+                        onOutcome?.invoke(false, AppStrings.get(S.app_call_cancelled))
                         return@launch
                     }
                     if (startedPlan.emitAcceptedHandoff) {
                         val payload = earlyAcceptedPayloads.remove(startedPlan.sessionCallId)
                         if (payload != null) {
                             completeAcceptedCallHandoff(authRev, startedPlan.callGeneration, payload, matchedOutgoing = true)
+                            onOutcome?.invoke(true, AppStrings.get(S.app_assistant_direct_call_started, calleeName))
                         } else {
                             callCoordinator.completeMeetingHandoff(authRev, startedPlan.callGeneration)
+                            val err = AppStrings.get(S.app_call_answered_missing_media)
                             mutableUiState.update {
                                 it.copy(
                                     outgoingCall = null,
-                                    statusMessage = AppStrings.get(S.app_call_answered_missing_media),
+                                    statusMessage = err,
                                     statusIsError = true
                                 )
                             }
+                            onOutcome?.invoke(false, err)
                         }
                         return@launch
                     }
                     if (startedPlan.emitEnded) {
                         earlyAcceptedPayloads.remove(startedPlan.sessionCallId)
+                        val err = terminalReasonMessage(startedPlan.terminalReason)
                         mutableUiState.update {
                             it.copy(
                                 outgoingCall = null,
-                                statusMessage = terminalReasonMessage(startedPlan.terminalReason),
+                                statusMessage = err,
                                 statusIsError = startedPlan.terminalReason != CallInviteNative.REASON_CANCELLED
                             )
                         }
+                        onOutcome?.invoke(false, err)
                         return@launch
                     }
                     mutableUiState.update { it.copy(outgoingCall = session) }
                     if (startedPlan.armTimeout && startedPlan.timeoutMs > 0L) {
                         scheduleCallTimeout(authRev, startedPlan.callGeneration, startedPlan.timeoutMs, outgoing = true)
                     }
+                    onOutcome?.invoke(true, AppStrings.get(S.app_assistant_direct_call_started, calleeName))
                 }
                 is ApiResult.Failure -> {
                     callCoordinator.onOutgoingStarted(
@@ -2267,13 +2859,15 @@ class AppSessionController(
                         nowMs = System.currentTimeMillis(),
                         errorCode = res.error.code.toString()
                     )
+                    val err = formatApiError(AppStrings.get(S.app_err_prefix_start_call), res.error)
                     mutableUiState.update {
                         it.copy(
                             outgoingCall = null,
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_start_call), res.error),
+                            statusMessage = err,
                             statusIsError = true
                         )
                     }
+                    onOutcome?.invoke(false, err)
                 }
             }
         }
@@ -2391,6 +2985,17 @@ class AppSessionController(
             )
         }
 
+        reloadActiveAiSecretState(session)
+        val curSettings = settingsStore.state.value
+        meetingEngine.setAssistantChatMode(curSettings.aiChatMode)
+        if (curSettings.activeAiProfile().persistHistory) {
+            val historyScopeKey = aiSessionHistoryStore.accountScopeKey(session.serverBaseUrl, session.userId)
+            val (savedActiveId, savedSessions) = aiSessionHistoryStore.loadSessions(historyScopeKey)
+            meetingEngine.setAssistantSessions(savedActiveId, savedSessions)
+        } else {
+            meetingEngine.setAssistantSessions("", emptyList())
+        }
+
         eventStream.start(
             authGeneration = httpClient.currentAuthRevision(),
             httpBaseUrl = session.serverBaseUrl,
@@ -2402,7 +3007,151 @@ class AppSessionController(
         refreshMeetings()
         refreshContacts(includeRequests = true)
         refreshOrgTree(force = cachedTree == null)
+        syncPushTokenIfAuthenticated()
         mutableNavEvents.tryEmit(AppNavEvent.NavigateHome)
+    }
+
+    fun onAppReturnedToForeground() {
+        if (!mutableUiState.value.isAuthenticated) return
+        httpClient.evictIdleConnections()
+        eventStream.reconnectNow(forceProbeIfConnected = true)
+        syncPushTokenIfAuthenticated()
+    }
+
+    fun syncPushTokenIfAuthenticated() {
+        sessionScope.launch(mainDispatcher) {
+            val st = mutableUiState.value
+            val user = st.currentUser ?: return@launch
+            if (!st.isAuthenticated) return@launch
+            val local = pushRegistrationStore.loadLocalToken() ?: return@launch
+            val (provider, token) = local
+            if (!pushRegistrationStore.needsServerSync(user.userId, user.serverBaseUrl, provider, token)) {
+                return@launch
+            }
+            val deviceId = pushRegistrationStore.getOrCreateDeviceId()
+            val rev = httpClient.currentAuthRevision()
+            val appId = appContext.packageName.orEmpty().ifBlank { "com.cohavora.android" }
+            Log.i(E2E_LOG_TAG, "[Push] syncing device push token provider=$provider rev=$rev")
+            val resResult = runSuspendCatching {
+                httpClient.registerPushToken(
+                    deviceId = deviceId,
+                    provider = provider,
+                    token = token,
+                    appId = appId,
+                    platform = "android"
+                )
+            }
+            resResult.onFailure { err ->
+                Log.w(E2E_LOG_TAG, "[Push] sync push token exception=${err.javaClass.simpleName}")
+            }
+            val res = resResult.getOrNull()
+            if (rev == httpClient.currentAuthRevision() && res is ApiResult.Success) {
+                pushRegistrationStore.markServerSynced(user.userId, user.serverBaseUrl, provider, token)
+                Log.i(E2E_LOG_TAG, "[Push] synced device push token provider=$provider")
+            } else if (res is ApiResult.Failure) {
+                Log.w(
+                    E2E_LOG_TAG,
+                    "[Push] sync push token failed provider=$provider code=${res.error.code} layer=${res.error.layer} msg=${SafeLogRedactor.redactText(res.error.message)}"
+                )
+            } else if (rev != httpClient.currentAuthRevision()) {
+                Log.w(E2E_LOG_TAG, "[Push] sync push token discarded stale rev=$rev")
+            }
+        }
+    }
+
+    suspend fun handlePushWakeSignal(signal: PushWakeSignal): Boolean {
+        val nowMs = System.currentTimeMillis()
+        if (signal.callId.isBlank() || signal.type.isBlank() || signal.isExpired(nowMs)) {
+            return false
+        }
+        val authReady = kotlinx.coroutines.withContext(mainDispatcher) {
+            if (!mutableUiState.value.isAuthenticated &&
+                mutableUiState.value.savedMeta.autoLogin &&
+                credentialStore.hasSavedToken()
+            ) {
+                resumeSavedSession(automatic = true)
+            }
+            mutableUiState.value.isAuthenticated
+        }
+        if (!authReady) return false
+
+        val authRev = httpClient.currentAuthRevision()
+        return when (signal.type) {
+            PushWakeSignal.TYPE_CALL_INCOMING -> {
+                httpClient.evictIdleConnections()
+                eventStream.reconnectNow(forceProbeIfConnected = true)
+                val activeRes = runSuspendCatching { httpClient.getActiveIncomingCall() }.getOrNull()
+                if (activeRes !is ApiResult.Success) return false
+                val activeSession = activeRes.data
+                kotlinx.coroutines.withContext(mainDispatcher) {
+                    val st = mutableUiState.value
+                    if (authRev != httpClient.currentAuthRevision() || !st.isAuthenticated) {
+                        return@withContext false
+                    }
+                    val localInMeeting = st.activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting
+                    if (activeSession != null) {
+                        val plan = callCoordinator.applyStreamEvent(
+                            authGen = authRev,
+                            kind = CallInviteNative.EVENT_INCOMING,
+                            session = activeSession,
+                            nowMs = System.currentTimeMillis(),
+                            localInMeeting = localInMeeting
+                        )
+                        if (plan.emitIncoming) {
+                            mutableUiState.update { it.copy(incomingCall = activeSession) }
+                            if (plan.armTimeout && plan.timeoutMs > 0L) {
+                                scheduleCallTimeout(authRev, plan.callGeneration, plan.timeoutMs, outgoing = false)
+                            }
+                        } else if (plan.sendRejectCallId.isNotEmpty()) {
+                            sessionScope.launch {
+                                runSuspendCatching {
+                                    httpClient.rejectCall(plan.sendRejectCallId, plan.sendRejectReason.ifEmpty { "busy" })
+                                }
+                            }
+                        }
+                        return@withContext true
+                    }
+                    val currentIncoming = st.incomingCall
+                    if (currentIncoming != null && currentIncoming.callId == signal.callId) {
+                        handleTerminalCallStreamEvent(
+                            authRev = authRev,
+                            kind = CallInviteNative.EVENT_CANCELLED,
+                            session = currentIncoming,
+                            notice = AppStrings.get(S.app_call_cancelled),
+                            nowMs = System.currentTimeMillis(),
+                            localInMeeting = localInMeeting
+                        )
+                    }
+                    false
+                }
+            }
+            PushWakeSignal.TYPE_CALL_CANCELLED,
+            PushWakeSignal.TYPE_CALL_TIMEOUT,
+            PushWakeSignal.TYPE_CALL_ENDED -> {
+                kotlinx.coroutines.withContext(mainDispatcher) {
+                    val st = mutableUiState.value
+                    if (authRev != httpClient.currentAuthRevision() || !st.isAuthenticated) {
+                        return@withContext false
+                    }
+                    val currentIncoming = st.incomingCall ?: return@withContext false
+                    if (currentIncoming.callId != signal.callId) {
+                        return@withContext false
+                    }
+                    val localInMeeting = st.activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting
+                    val isTimeout = signal.type == PushWakeSignal.TYPE_CALL_TIMEOUT
+                    handleTerminalCallStreamEvent(
+                        authRev = authRev,
+                        kind = if (isTimeout) CallInviteNative.EVENT_TIMEOUT else CallInviteNative.EVENT_CANCELLED,
+                        session = currentIncoming,
+                        notice = AppStrings.get(if (isTimeout) S.app_call_timeout_no_answer else S.app_call_cancelled),
+                        nowMs = System.currentTimeMillis(),
+                        localInMeeting = localInMeeting
+                    )
+                    true
+                }
+            }
+            else -> false
+        }
     }
 
     private fun observeMeetingSessionEnded() {
@@ -2413,6 +3162,7 @@ class AppSessionController(
                 val normActive = normalizeMeetingId(st.activeMeetingId)
                 if (normEnded.isEmpty() || normEnded == normActive) {
                     stopHostRefresh()
+                    mutablePendingWirelessShareNonce.value = 0L
                     val notice = if (st.endingMeetingBusy) {
                         null
                     } else {
@@ -2451,6 +3201,7 @@ class AppSessionController(
                     presenceCoordinator.onStreamConnected(authRev)?.let { plan ->
                         eventStream.sendPresenceWatch(fixedUserIds = plan.fixedIds, viewportUserIds = plan.viewportIds)
                     }
+                    syncPushTokenIfAuthenticated()
                 } else if (connState == EventStreamConnectionState.Disconnected ||
                     connState == EventStreamConnectionState.Reconnecting) {
                     presenceCoordinator.onStreamDisconnected(authRev)
@@ -2742,6 +3493,7 @@ class AppSessionController(
 
     private fun forceKickToLogin(reason: String) {
         retireAccountWork()
+        pushRegistrationStore.clearSyncedFingerprint()
         Log.w(E2E_LOG_TAG, "[Auth] forceKickToLogin")
         meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
@@ -2860,6 +3612,7 @@ class AppSessionController(
     }
 
     internal fun closeForTest() {
+        meetingEngine.setAssistantSessionPersistenceListener(null)
         retireAccountWork()
         eventStream.stop()
         scope.cancel()
@@ -2868,7 +3621,14 @@ class AppSessionController(
     private fun teardownLocalSession(kickedNotice: String?) {
         stopOverlayAnnotationIfRunning()
         deviceChecks.clear()
+        synchronized(sessionFallbackKeyLock) {
+            sessionFallbackChatKeys.clear()
+            sessionFallbackSpeechKeys.clear()
+        }
         mutableAiAssistantApiKey.value = ""
+        mutableAiApiKeyPersisted.value = false
+        mutableAiVoiceApiKey.value = ""
+        mutableAiSpeechApiKeyPersisted.value = false
         mutableUiState.update {
             AppSessionUiState(
                 savedMeta = credentialStore.loadSavedMetadata(),
@@ -2876,6 +3636,7 @@ class AppSessionController(
                 kickedNotice = kickedNotice
             )
         }
+        meetingEngine.setAssistantSessions("", emptyList())
         mutableNavEvents.tryEmit(AppNavEvent.NavigateLogin)
     }
 
@@ -2898,8 +3659,16 @@ class AppSessionController(
         return clean
     }
 
-    private fun formatApiError(prefix: String, error: ApiError): String =
-        OpenMeetingErrorFormatter.format(prefix, error)
+    private fun formatApiError(prefix: String, error: ApiError): String {
+        val key = ProtocolNative.classifyOpenMeetingError(
+            error.layer.ordinal,
+            error.code,
+            error.businessCode,
+            error.message,
+            error.isTokenExpired
+        )
+        return OpenMeetingErrorFormatter.formatByErrorKey(prefix, key, error)
+    }
 
     private companion object {
         const val E2E_LOG_TAG = "CohavoraE2E"

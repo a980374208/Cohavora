@@ -44,6 +44,7 @@
 #include "android/h264_mediacodec_encoder.h"
 #endif
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
+#include <android/log.h>
 #include "android/h264_surface_decoder.h"
 #include "api/video_codecs/video_decoder_software_fallback_wrapper.h"
 #endif
@@ -1157,6 +1158,9 @@ public:
         for (auto& format : android::H264SurfaceFormats()) {
             if (!format.IsCodecInList(formats)) formats.push_back(std::move(format));
         }
+        for (auto& format : android::H265DecoderFormats()) {
+            if (!format.IsCodecInList(formats)) formats.push_back(std::move(format));
+        }
 #endif
         const auto platform_hooks = GetPlatformVideoCodecHooks();
         for (auto& format : PlatformDecoderFormats(platform_hooks)) {
@@ -1195,12 +1199,34 @@ public:
             }
         }
         if (CompareCodecName(format.name.c_str(), "VP8") == 0) {
-            return observed(render::CreateRetainedVp8Decoder(env));
+            auto sw = render::CreateRetainedVp8Decoder(env);
+#if defined(COHAVORA_ANDROID_NATIVE_H264)
+            if (auto hw = android::CreateAndroidHardwareDecoder(webrtc::kVideoCodecVP8, format)) {
+                __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                    "CreateVideoDecoder codec=VP8 path=hw+sw_fallback");
+                return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
+                    env, std::move(sw), std::move(hw)));
+            }
+            __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                "CreateVideoDecoder codec=VP8 path=sw_direct");
+#endif
+            return observed(std::move(sw));
         }
         if (CompareCodecName(format.name.c_str(), "VP9") == 0) {
             const auto supported_formats = webrtc::SupportedVP9DecoderCodecs();
             if (!format.IsCodecInList(supported_formats)) return nullptr;
-            return observed(webrtc::VP9Decoder::Create());
+            auto sw = webrtc::VP9Decoder::Create();
+#if defined(COHAVORA_ANDROID_NATIVE_H264)
+            if (auto hw = android::CreateAndroidHardwareDecoder(webrtc::kVideoCodecVP9, format)) {
+                __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                    "CreateVideoDecoder codec=VP9 path=hw+sw_fallback");
+                return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
+                    env, std::move(sw), std::move(hw)));
+            }
+            __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                "CreateVideoDecoder codec=VP9 path=sw_direct");
+#endif
+            return observed(std::move(sw));
         }
         if (CompareCodecName(format.name.c_str(), "H264") == 0) {
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
@@ -1210,9 +1236,13 @@ public:
                     ? webrtc::H264Decoder::Create()
                     : nullptr;
                 if (hw && sw) {
+                    __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                        "CreateVideoDecoder codec=H264 path=hw+sw_fallback");
                     return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
                         env, std::move(sw), std::move(hw)));
                 }
+                __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                    "CreateVideoDecoder codec=H264 path=%s", hw ? "hw_only" : (sw ? "sw_only" : "none"));
                 if (hw) return observed(std::move(hw));
                 return observed(std::move(sw));
             }
@@ -1222,6 +1252,16 @@ public:
                 : nullptr;
         }
         if (CodecNameEquals(format, "H265")) {
+#if defined(COHAVORA_ANDROID_NATIVE_H264)
+            if (auto android_h265 = android::CreateAndroidH265Decoder(env, format)) {
+                __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                    "CreateVideoDecoder codec=H265 path=android_h265 impl=%s",
+                    android_h265->GetDecoderInfo().implementation_name.c_str());
+                return observed(std::move(android_h265));
+            }
+            __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                "CreateVideoDecoder codec=H265 path=none");
+#endif
             const auto codec_hooks = GetDesktopCodecHooks();
             return codec_hooks.create_h265_video_decoder
                 ? observed(codec_hooks.create_h265_video_decoder(env, format))
@@ -1232,7 +1272,18 @@ public:
                 webrtc::SdpVideoFormat::AV1Profile0(),
                 webrtc::SdpVideoFormat::AV1Profile1()};
             if (!format.IsCodecInList(supported)) return nullptr;
-            return observed(webrtc::CreateDav1dDecoder(env));
+            auto sw = webrtc::CreateDav1dDecoder(env);
+#if defined(COHAVORA_ANDROID_NATIVE_H264)
+            if (auto hw = android::CreateAndroidHardwareDecoder(webrtc::kVideoCodecAV1, format)) {
+                __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                    "CreateVideoDecoder codec=AV1 path=hw+sw_fallback");
+                return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
+                    env, std::move(sw), std::move(hw)));
+            }
+            __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
+                "CreateVideoDecoder codec=AV1 path=sw_direct");
+#endif
+            return observed(std::move(sw));
         }
         return nullptr;
     }

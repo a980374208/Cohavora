@@ -1,6 +1,4 @@
 #include "jni_room.h"
-#include "src/core/prejoin_device_check.h"
-#include "src/core/meeting_minutes_policy.h"
 
 #include <algorithm>
 #include <cmath>
@@ -690,8 +688,14 @@ ENTRY(jintArray, extractMeetingMinutes)(JNIEnv *env, jclass, jobjectArray speake
             ClearPendingJavaException(env);
             return nullptr;
         }
-        std::vector<cohavora::minutes::Line> lines;
-        lines.reserve(size);
+        struct OwnedLine {
+            std::string speaker;
+            std::string text;
+            uint8_t final_caption = 0;
+            uint8_t is_caption = 0;
+        };
+        std::vector<OwnedLine> owned_lines;
+        owned_lines.reserve(size);
         for (jsize i = 0; i < size; ++i) {
             auto speaker = static_cast<jstring>(env->GetObjectArrayElement(speakers, i));
             auto text = !env->ExceptionCheck() ? static_cast<jstring>(env->GetObjectArrayElement(texts, i)) : nullptr;
@@ -701,15 +705,50 @@ ENTRY(jintArray, extractMeetingMinutes)(JNIEnv *env, jclass, jobjectArray speake
                 ClearPendingJavaException(env);
                 return nullptr;
             }
-            lines.push_back({JStringToUtf8(env, speaker), JStringToUtf8(env, text), flags[i] == 2, flags[i] != 0});
+            owned_lines.push_back({
+                JStringToUtf8(env, speaker),
+                JStringToUtf8(env, text),
+                static_cast<uint8_t>(flags[i] == 2 ? 1 : 0),
+                static_cast<uint8_t>(flags[i] != 0 ? 1 : 0),
+            });
             env->DeleteLocalRef(speaker);
             env->DeleteLocalRef(text);
         }
-        const auto selected = cohavora::minutes::Extract(lines, 5, 6);
+        std::vector<cohavora_minutes_line> c_lines;
+        c_lines.reserve(owned_lines.size());
+        for (const auto& line : owned_lines) {
+            c_lines.push_back({
+                line.speaker.c_str(),
+                line.text.c_str(),
+                line.final_caption,
+                line.is_caption,
+            });
+        }
         std::vector<jint> result;
-        for (const auto* section : {&selected.highlights, &selected.decisions, &selected.tasks}) {
-            result.push_back(static_cast<jint>(section->size()));
-            for (const auto index : *section) result.push_back(static_cast<jint>(index));
+        const auto status = cohavora_minutes_extract(
+            c_lines.empty() ? nullptr : c_lines.data(),
+            c_lines.size(),
+            5,
+            6,
+            [](const size_t* highlights, size_t highlight_count,
+               const size_t* decisions, size_t decision_count,
+               const size_t* tasks, size_t task_count,
+               void* user_data) {
+                auto* out_vec = static_cast<std::vector<jint>*>(user_data);
+                out_vec->reserve(3 + highlight_count + decision_count + task_count);
+                auto append_section = [out_vec](const size_t* items, size_t count) {
+                    out_vec->push_back(static_cast<jint>(count));
+                    for (size_t i = 0; i < count; ++i) {
+                        out_vec->push_back(static_cast<jint>(items[i]));
+                    }
+                };
+                append_section(highlights, highlight_count);
+                append_section(decisions, decision_count);
+                append_section(tasks, task_count);
+            },
+            &result);
+        if (status != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
         }
         auto out = env->NewIntArray(static_cast<jsize>(result.size()));
         if (!out || env->ExceptionCheck()) {
@@ -731,10 +770,11 @@ ENTRY(jintArray, extractMeetingMinutes)(JNIEnv *env, jclass, jobjectArray speake
 extern "C" JNIEXPORT jint JNICALL Java_com_cohavora_kernel_DeviceCheckNative_evaluate(
     JNIEnv* env, jclass, jint observation, jlong age_ms, jboolean same_device, jboolean available) {
     return JniBoundary<jint>(env, 0, [&]() -> jint {
-        using namespace cohavora::media;
-        return static_cast<jint>(EvaluateDeviceCheck(
-            static_cast<DeviceCheckStatus>(observation), age_ms,
-            same_device == JNI_TRUE, available == JNI_TRUE));
+        return static_cast<jint>(cohavora_prejoin_evaluate_device_check(
+            observation,
+            age_ms,
+            same_device == JNI_TRUE ? 1 : 0,
+            available == JNI_TRUE ? 1 : 0));
     });
 }
 ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {

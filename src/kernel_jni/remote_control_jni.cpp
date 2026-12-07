@@ -1,9 +1,8 @@
 #include "jni_room.h"
-#include "src/core/remote_control/remote_control.h"
-#include "src/core/remote_control/share_annotation.h"
+
+#include <cstring>
 
 namespace {
-namespace rc = livekit::remote_control;
 using cohavora::jni::ClearPendingJavaException;
 using cohavora::jni::JniBoundary;
 using cohavora::jni::JniBoundaryVoid;
@@ -12,8 +11,7 @@ using cohavora::jni::SafeNewStringUtf;
 
 class AndroidRuntime final {
 public:
-    AndroidRuntime(JNIEnv* env, jobject host)
-        : runtime(makeHooks()) {
+    AndroidRuntime(JNIEnv* env, jobject host) {
         if (!env || !host || env->ExceptionCheck()) return;
         const auto cls = env->GetObjectClass(host);
         if (!cls || env->ExceptionCheck()) {
@@ -33,98 +31,161 @@ public:
                 "(IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIJZZ)V")
             : nullptr;
         env->DeleteLocalRef(cls);
-        if (env->ExceptionCheck() || !ready()) {
+        if (env->ExceptionCheck() || !methodsReady()) {
             ClearPendingJavaException(env);
             send_ = nullptr;
             current_ = nullptr;
             newId_ = nullptr;
             project_ = nullptr;
+            return;
+        }
+        cohavora_rc_runtime_callbacks cb{};
+        cb.struct_size = sizeof(cb);
+        cb.user_data = this;
+        cb.send_wire = &OnSendWire;
+        cb.peer_current = &OnPeerCurrent;
+        cb.new_id = &OnNewId;
+        cb.on_projection = &OnProjection;
+        cb.query_capabilities = &OnQueryCapabilities;
+        runtime = cohavora_rc_runtime_create(&cb);
+    }
+
+    ~AndroidRuntime() {
+        if (runtime) {
+            cohavora_rc_runtime_destroy(runtime);
+            runtime = nullptr;
         }
     }
-    bool ready() const { return send_ && current_ && newId_ && project_; }
+
+    bool ready() const { return methodsReady() && runtime != nullptr; }
 
     struct Call {
-        Call(AndroidRuntime& runtime, JNIEnv* env, jobject host) : runtime(runtime) {
+        Call(AndroidRuntime& rt, JNIEnv* env, jobject host) : runtime(rt) {
             runtime.env_ = env;
             runtime.host_ = host;
         }
         ~Call() { runtime.host_ = nullptr; runtime.env_ = nullptr; }
         AndroidRuntime& runtime;
     };
-    rc::Runtime::Current currentCheck(rc::Peer peer) {
-        return [this, peer = std::move(peer)] {
-            if (!env_ || env_->ExceptionCheck() || env_->PushLocalFrame(8) != JNI_OK) {
-                ClearPendingJavaException(env_);
-                return false;
-            }
-            const auto identity = SafeNewStringUtf(env_, peer.identity);
-            const bool current = identity && !env_->ExceptionCheck() &&
-                env_->CallBooleanMethod(host_, current_, identity, jlong(peer.generation), jlong(peer.incarnation));
-            const bool ok = !env_->ExceptionCheck();
-            ClearPendingJavaException(env_);
-            env_->PopLocalFrame(nullptr);
-            return current && ok;
-        };
+
+    cohavora_rc_runtime* runtime = nullptr;
+
+private:
+    bool methodsReady() const { return send_ && current_ && newId_ && project_; }
+
+    static uint8_t OnSendWire(
+        const char* peer_identity,
+        const uint8_t* wire,
+        size_t wire_len,
+        void* user_data) {
+        auto* self = static_cast<AndroidRuntime*>(user_data);
+        if (!self || !self->env_ || !self->host_ || self->env_->ExceptionCheck() ||
+            self->env_->PushLocalFrame(10) != JNI_OK) {
+            if (self) ClearPendingJavaException(self->env_);
+            return 0;
+        }
+        JNIEnv* env = self->env_;
+        const auto identity = SafeNewStringUtf(env, peer_identity ? peer_identity : "");
+        const auto bytes = (identity && !env->ExceptionCheck())
+            ? env->NewByteArray(static_cast<jsize>(wire_len))
+            : nullptr;
+        if (bytes && !env->ExceptionCheck() && wire && wire_len > 0) {
+            env->SetByteArrayRegion(
+                bytes, 0, static_cast<jsize>(wire_len), reinterpret_cast<const jbyte*>(wire));
+        }
+        const bool sent = bytes && !env->ExceptionCheck() &&
+            env->CallBooleanMethod(self->host_, self->send_, identity, bytes);
+        const bool ok = !env->ExceptionCheck();
+        ClearPendingJavaException(env);
+        env->PopLocalFrame(nullptr);
+        return (sent && ok) ? 1 : 0;
     }
 
-    rc::Runtime runtime;
-private:
-    rc::Runtime::Hooks makeHooks() {
-        rc::Runtime::Hooks hooks;
-        hooks.capabilities = [] {
-            rc::Capabilities caps;
-            caps.controller.status = rc::CapabilityStatus::Available;
-            caps.controllerKeys = rc::NativeKeyEncoding::PointerOnly;
-            return caps;
-        };
-        hooks.send = [this](std::string_view peer, std::string_view wire) {
-            if (!env_ || env_->ExceptionCheck() || env_->PushLocalFrame(10) != JNI_OK) {
-                ClearPendingJavaException(env_);
-                return false;
-            }
-            const auto identity = SafeNewStringUtf(env_, peer);
-            const auto bytes = (identity && !env_->ExceptionCheck())
-                ? env_->NewByteArray(static_cast<jsize>(wire.size()))
-                : nullptr;
-            if (bytes && !env_->ExceptionCheck() && !wire.empty()) {
-                env_->SetByteArrayRegion(bytes, 0, static_cast<jsize>(wire.size()),
-                    reinterpret_cast<const jbyte*>(wire.data()));
-            }
-            const bool sent = bytes && !env_->ExceptionCheck() &&
-                env_->CallBooleanMethod(host_, send_, identity, bytes);
-            const bool ok = !env_->ExceptionCheck();
-            ClearPendingJavaException(env_);
-            env_->PopLocalFrame(nullptr);
-            return sent && ok;
-        };
-        hooks.newId = [this] {
-            if (!env_ || env_->ExceptionCheck() || env_->PushLocalFrame(8) != JNI_OK) {
-                ClearPendingJavaException(env_);
-                return std::string{};
-            }
-            const auto id = static_cast<jstring>(env_->CallObjectMethod(host_, newId_));
-            const auto result = env_->ExceptionCheck() ? std::string{} : JStringToUtf8(env_, id);
-            ClearPendingJavaException(env_);
-            env_->PopLocalFrame(nullptr);
-            return result;
-        };
-        hooks.project = [this](const rc::Projection& p) {
-            if (!env_ || env_->ExceptionCheck() || env_->PushLocalFrame(20) != JNI_OK) {
-                ClearPendingJavaException(env_);
-                return;
-            }
-            const auto peer = SafeNewStringUtf(env_, p.peer);
-            const auto grant = (peer && !env_->ExceptionCheck()) ? SafeNewStringUtf(env_, p.grant) : nullptr;
-            const auto track = (grant && !env_->ExceptionCheck()) ? SafeNewStringUtf(env_, p.track) : nullptr;
-            if (track && !env_->ExceptionCheck()) {
-                env_->CallVoidMethod(host_, project_, jint(p.state), jint(p.reason), peer, grant, track,
-                    jint(p.width), jint(p.height), jlong(p.inputEpoch), jboolean(p.inputPaused), jboolean(p.hosting));
-            }
-            ClearPendingJavaException(env_);
-            env_->PopLocalFrame(nullptr);
-        };
-        return hooks;
+    static uint8_t OnPeerCurrent(
+        const char* peer_identity,
+        uint64_t generation,
+        uint64_t incarnation,
+        void* user_data) {
+        auto* self = static_cast<AndroidRuntime*>(user_data);
+        if (!self || !self->env_ || !self->host_ || self->env_->ExceptionCheck() ||
+            self->env_->PushLocalFrame(8) != JNI_OK) {
+            if (self) ClearPendingJavaException(self->env_);
+            return 0;
+        }
+        JNIEnv* env = self->env_;
+        const auto identity = SafeNewStringUtf(env, peer_identity ? peer_identity : "");
+        const bool current = identity && !env->ExceptionCheck() &&
+            env->CallBooleanMethod(
+                self->host_,
+                self->current_,
+                identity,
+                static_cast<jlong>(generation),
+                static_cast<jlong>(incarnation));
+        const bool ok = !env->ExceptionCheck();
+        ClearPendingJavaException(env);
+        env->PopLocalFrame(nullptr);
+        return (current && ok) ? 1 : 0;
     }
+
+    static void OnNewId(char* out_buf, size_t out_cap, void* user_data) {
+        if (!out_buf || out_cap == 0) return;
+        out_buf[0] = '\0';
+        auto* self = static_cast<AndroidRuntime*>(user_data);
+        if (!self || !self->env_ || !self->host_ || self->env_->ExceptionCheck() ||
+            self->env_->PushLocalFrame(8) != JNI_OK) {
+            if (self) ClearPendingJavaException(self->env_);
+            return;
+        }
+        JNIEnv* env = self->env_;
+        const auto id = static_cast<jstring>(env->CallObjectMethod(self->host_, self->newId_));
+        const auto result = env->ExceptionCheck() ? std::string{} : JStringToUtf8(env, id);
+        ClearPendingJavaException(env);
+        env->PopLocalFrame(nullptr);
+        const size_t n = result.size() < (out_cap - 1u) ? result.size() : (out_cap - 1u);
+        if (n > 0) {
+            std::memcpy(out_buf, result.data(), n);
+        }
+        out_buf[n] = '\0';
+    }
+
+    static void OnProjection(const cohavora_rc_projection* p, void* user_data) {
+        auto* self = static_cast<AndroidRuntime*>(user_data);
+        if (!self || !p || !self->env_ || !self->host_ || self->env_->ExceptionCheck() ||
+            self->env_->PushLocalFrame(20) != JNI_OK) {
+            if (self) ClearPendingJavaException(self->env_);
+            return;
+        }
+        JNIEnv* env = self->env_;
+        const auto peer = SafeNewStringUtf(env, p->peer);
+        const auto grant = (peer && !env->ExceptionCheck()) ? SafeNewStringUtf(env, p->grant) : nullptr;
+        const auto track = (grant && !env->ExceptionCheck()) ? SafeNewStringUtf(env, p->track) : nullptr;
+        if (track && !env->ExceptionCheck()) {
+            env->CallVoidMethod(
+                self->host_,
+                self->project_,
+                static_cast<jint>(p->state),
+                static_cast<jint>(p->reason),
+                peer,
+                grant,
+                track,
+                static_cast<jint>(p->width),
+                static_cast<jint>(p->height),
+                static_cast<jlong>(p->input_epoch),
+                static_cast<jboolean>(p->input_paused != 0),
+                static_cast<jboolean>(p->hosting != 0));
+        }
+        ClearPendingJavaException(env);
+        env->PopLocalFrame(nullptr);
+    }
+
+    static void OnQueryCapabilities(cohavora_rc_capabilities* out_caps, void*) {
+        if (!out_caps) return;
+        out_caps->struct_size = sizeof(*out_caps);
+        out_caps->controller_status = COHAVORA_RC_CAP_AVAILABLE;
+        out_caps->host_status = COHAVORA_RC_CAP_UNSUPPORTED_PLATFORM;
+        out_caps->controller_keys = COHAVORA_RC_KEYS_POINTER_ONLY;
+    }
+
     JNIEnv* env_ = nullptr;
     jobject host_ = nullptr;
     jmethodID send_ = nullptr, current_ = nullptr, newId_ = nullptr, project_ = nullptr;
@@ -133,11 +194,11 @@ private:
 template<class Fn>
 void WithRuntime(JNIEnv* env, jobject host, jlong handle, Fn fn) {
     auto* bridge = reinterpret_cast<AndroidRuntime*>(handle);
-    if (!bridge || !host) return;
+    if (!bridge || !bridge->runtime || !host) return;
     AndroidRuntime::Call call(*bridge, env, host);
     try { fn(*bridge); }
     catch (...) {
-        try { bridge->runtime.stop(rc::Reason::Protocol); } catch (...) {}
+        cohavora_rc_runtime_stop(bridge->runtime, COHAVORA_RC_REASON_PROTOCOL);
     }
 }
 }
@@ -165,8 +226,10 @@ Java_com_cohavora_kernel_RemoteControlNative_request(JNIEnv* env, jclass, jlong 
     JniBoundaryVoid(env, [&] {
         if (generation <= 0 || incarnation <= 0 || now < 0) return;
         WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
-            rc::Peer peer{JStringToUtf8(env, identity), uint64_t(generation), uint64_t(incarnation)};
-            bridge.runtime.request(peer, bridge.currentCheck(peer), JStringToUtf8(env, track), now);
+            const std::string id = JStringToUtf8(env, identity);
+            const std::string trk = JStringToUtf8(env, track);
+            cohavora_rc_peer peer{id.c_str(), static_cast<uint64_t>(generation), static_cast<uint64_t>(incarnation)};
+            cohavora_rc_runtime_request(bridge.runtime, &peer, trk.c_str(), static_cast<uint64_t>(now));
         });
     });
 }
@@ -177,7 +240,7 @@ Java_com_cohavora_kernel_RemoteControlNative_receive(JNIEnv* env, jclass, jlong 
     JniBoundaryVoid(env, [&] {
         if (!wire || generation <= 0 || incarnation <= 0 || now < 0) return;
         const auto size = env->GetArrayLength(wire);
-        if (!size || size > rc::MaxWireBytes) return;
+        if (!size || size > COHAVORA_RC_MAX_WIRE_BYTES) return;
         WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
             std::string data(static_cast<size_t>(size), '\0');
             env->GetByteArrayRegion(wire, 0, size, reinterpret_cast<jbyte*>(data.data()));
@@ -185,10 +248,15 @@ Java_com_cohavora_kernel_RemoteControlNative_receive(JNIEnv* env, jclass, jlong 
                 ClearPendingJavaException(env);
                 return;
             }
-            const auto message = rc::Decode(data);
-            if (!message) return;
-            rc::Peer peer{JStringToUtf8(env, identity), uint64_t(generation), uint64_t(incarnation)};
-            bridge.runtime.receive(*message, peer, bridge.currentCheck(peer), now);
+            cohavora_rc_message msg{};
+            msg.struct_size = sizeof(msg);
+            if (cohavora_rc_decode_message(
+                    reinterpret_cast<const uint8_t*>(data.data()), data.size(), &msg) != COHAVORA_BIZ_STATUS_OK) {
+                return;
+            }
+            const std::string id = JStringToUtf8(env, identity);
+            cohavora_rc_peer peer{id.c_str(), static_cast<uint64_t>(generation), static_cast<uint64_t>(incarnation)};
+            cohavora_rc_runtime_receive(bridge.runtime, &msg, &peer, static_cast<uint64_t>(now));
         });
     });
 }
@@ -199,7 +267,8 @@ Java_com_cohavora_kernel_RemoteControlNative_activate(JNIEnv* env, jclass, jlong
     JniBoundaryVoid(env, [&] {
         if (now < 0) return;
         WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
-            bridge.runtime.activate(JStringToUtf8(env, grant), now);
+            const std::string grantId = JStringToUtf8(env, grant);
+            cohavora_rc_runtime_activate(bridge.runtime, grantId.c_str(), static_cast<uint64_t>(now));
         });
     });
 }
@@ -210,7 +279,9 @@ Java_com_cohavora_kernel_RemoteControlNative_pause(JNIEnv* env, jclass, jlong ha
     JniBoundaryVoid(env, [&] {
         if (now < 0) return;
         WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
-            bridge.runtime.pause(paused, JStringToUtf8(env, grant), now);
+            const std::string grantId = JStringToUtf8(env, grant);
+            cohavora_rc_runtime_pause(
+                bridge.runtime, paused == JNI_TRUE ? 1 : 0, grantId.c_str(), static_cast<uint64_t>(now));
         });
     });
 }
@@ -222,11 +293,26 @@ Java_com_cohavora_kernel_RemoteControlNative_click(JNIEnv* env, jclass, jlong ha
         if (epoch <= 0 || now < 0 || x < 0 || x > 65535 || y < 0 || y > 65535 || button < 1 || button > 3) return;
         WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
             const auto id = JStringToUtf8(env, grant);
-            bridge.runtime.input({rc::InputKind::Move, uint16_t(x), uint16_t(y)}, id, now, epoch);
-            rc::Input input{rc::InputKind::Button, uint16_t(x), uint16_t(y), button, true, false};
-            bridge.runtime.input(input, id, now, epoch);
-            input.down = false;
-            bridge.runtime.input(input, id, now, epoch);
+            const auto now_u = static_cast<uint64_t>(now);
+            const auto ep_u = static_cast<uint64_t>(epoch);
+            cohavora_rc_input move{};
+            move.struct_size = sizeof(move);
+            move.kind = COHAVORA_RC_INPUT_MOVE;
+            move.x = static_cast<uint16_t>(x);
+            move.y = static_cast<uint16_t>(y);
+            cohavora_rc_runtime_input(bridge.runtime, &move, id.c_str(), now_u, ep_u);
+
+            cohavora_rc_input btn{};
+            btn.struct_size = sizeof(btn);
+            btn.kind = COHAVORA_RC_INPUT_BUTTON;
+            btn.x = static_cast<uint16_t>(x);
+            btn.y = static_cast<uint16_t>(y);
+            btn.code = button;
+            btn.down = 1;
+            cohavora_rc_runtime_input(bridge.runtime, &btn, id.c_str(), now_u, ep_u);
+
+            btn.down = 0;
+            cohavora_rc_runtime_input(bridge.runtime, &btn, id.c_str(), now_u, ep_u);
         });
     });
 }
@@ -239,9 +325,22 @@ Java_com_cohavora_kernel_RemoteControlNative_scroll(JNIEnv* env, jclass, jlong h
             delta == 0 || delta < -1200 || delta > 1200) return;
         WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
             const auto id = JStringToUtf8(env, grant);
-            bridge.runtime.input({rc::InputKind::Move, uint16_t(x), uint16_t(y)}, id, now, epoch);
-            bridge.runtime.input({rc::InputKind::Wheel, uint16_t(x), uint16_t(y), delta},
-                id, now, epoch);
+            const auto now_u = static_cast<uint64_t>(now);
+            const auto ep_u = static_cast<uint64_t>(epoch);
+            cohavora_rc_input move{};
+            move.struct_size = sizeof(move);
+            move.kind = COHAVORA_RC_INPUT_MOVE;
+            move.x = static_cast<uint16_t>(x);
+            move.y = static_cast<uint16_t>(y);
+            cohavora_rc_runtime_input(bridge.runtime, &move, id.c_str(), now_u, ep_u);
+
+            cohavora_rc_input wheel{};
+            wheel.struct_size = sizeof(wheel);
+            wheel.kind = COHAVORA_RC_INPUT_WHEEL;
+            wheel.x = static_cast<uint16_t>(x);
+            wheel.y = static_cast<uint16_t>(y);
+            wheel.code = delta;
+            cohavora_rc_runtime_input(bridge.runtime, &wheel, id.c_str(), now_u, ep_u);
         });
     });
 }
@@ -250,41 +349,55 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_cohavora_kernel_RemoteControlNative_tick(JNIEnv* env, jclass, jlong handle, jobject host, jlong now) {
     JniBoundaryVoid(env, [&] {
         if (now < 0) return;
-        WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) { bridge.runtime.tick(now); });
+        WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
+            cohavora_rc_runtime_tick(bridge.runtime, static_cast<uint64_t>(now));
+        });
     });
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_cohavora_kernel_RemoteControlNative_stop(JNIEnv* env, jclass, jlong handle, jobject host) {
     JniBoundaryVoid(env, [&] {
-        WithRuntime(env, host, handle, [](AndroidRuntime& bridge) { bridge.runtime.stop(); });
+        WithRuntime(env, host, handle, [](AndroidRuntime& bridge) {
+            cohavora_rc_runtime_stop(bridge.runtime, COHAVORA_RC_REASON_CANCELLED);
+        });
     });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_cohavora_kernel_KernelV1_validateRemoteControlPacket(JNIEnv* env, jclass, jstring packet) {
     return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
-        using namespace livekit::remote_control;
-        if (!packet || env->GetStringLength(packet) > MaxWireBytes) return JNI_FALSE;
-        const auto decoded = Decode(cohavora::jni::JStringToUtf8(env, packet));
-        return decoded && (decoded->kind != Kind::Grant || AcceptsGrant(*decoded)) ? JNI_TRUE : JNI_FALSE;
+        if (!packet || env->GetStringLength(packet) > COHAVORA_RC_MAX_WIRE_BYTES) return JNI_FALSE;
+        const auto utf8 = JStringToUtf8(env, packet);
+        if (utf8.empty()) return JNI_FALSE;
+        cohavora_rc_message msg{};
+        msg.struct_size = sizeof(msg);
+        if (cohavora_rc_decode_message(
+                reinterpret_cast<const uint8_t*>(utf8.data()), utf8.size(), &msg) != COHAVORA_BIZ_STATUS_OK) {
+            return JNI_FALSE;
+        }
+        return (msg.kind != COHAVORA_RC_MSG_GRANT || cohavora_rc_accepts_grant(&msg) != 0)
+            ? JNI_TRUE : JNI_FALSE;
     });
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_KernelV1_classifyRemoteControlSequence(JNIEnv*, jclass, jlong previous, jlong incoming) {
-    using namespace livekit::remote_control;
     if (previous < 0 || incoming < 0) return 0;
-    return static_cast<jint>(ClassifySequence(previous, incoming));
+    return static_cast<jint>(cohavora_rc_classify_sequence(
+        static_cast<uint64_t>(previous), static_cast<uint64_t>(incoming)));
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_KernelV1_classifyRemoteControlInputAdmission(JNIEnv*, jclass, jlong focus,
         jlong incomingFocus, jlong epoch, jlong incomingEpoch) {
-    using namespace livekit::remote_control;
     if (focus < 0 || incomingFocus < 0 || epoch < 0 || incomingEpoch < 0)
-        return static_cast<jint>(InputAdmissionResult::Revoke);
-    return static_cast<jint>(ClassifyInputAdmission(focus, incomingFocus, epoch, incomingEpoch));
+        return COHAVORA_RC_ADMISSION_REVOKE;
+    return static_cast<jint>(cohavora_rc_classify_input_admission(
+        static_cast<uint64_t>(focus),
+        static_cast<uint64_t>(incomingFocus),
+        static_cast<uint64_t>(epoch),
+        static_cast<uint64_t>(incomingEpoch)));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -293,13 +406,20 @@ Java_com_cohavora_kernel_KernelV1_shouldProjectShareAnnotation(JNIEnv* env, jcla
         jstring track, jlong previous, jlong revision, jboolean inVideo) {
     if (previous < 0 || revision <= 0) return JNI_FALSE;
     try {
-        using cohavora::jni::JStringToUtf8;
         const auto author = JStringToUtf8(env, sender);
         const auto shareOwner = JStringToUtf8(env, owner);
         const auto shareTrack = JStringToUtf8(env, track);
-        return cohavora::annotation::validEnvelope(author, shareOwner, shareTrack, revision, inVideo)
-            && cohavora::annotation::shouldProject(JStringToUtf8(env, selectedOwner),
-                JStringToUtf8(env, selectedTrack), shareOwner, shareTrack, previous, revision, inVideo);
+        const auto selOwner = JStringToUtf8(env, selectedOwner);
+        const auto selTrack = JStringToUtf8(env, selectedTrack);
+        const uint8_t videoFlag = (inVideo == JNI_TRUE) ? 1 : 0;
+        const bool ok =
+            cohavora_annotation_valid_envelope(
+                author.c_str(), shareOwner.c_str(), shareTrack.c_str(),
+                static_cast<uint64_t>(revision), videoFlag) != 0 &&
+            cohavora_annotation_should_project(
+                selOwner.c_str(), selTrack.c_str(), shareOwner.c_str(), shareTrack.c_str(),
+                static_cast<uint64_t>(previous), static_cast<uint64_t>(revision), videoFlag) != 0;
+        return ok ? JNI_TRUE : JNI_FALSE;
     } catch (...) {
         return JNI_FALSE;
     }

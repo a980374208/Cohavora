@@ -56,8 +56,16 @@ class ScreenShareManager : ScreenShareController {
     private var elapsedFuture: ScheduledFuture<*>? = null
     private var rawScreenWidth: Int = 0
     private var rawScreenHeight: Int = 0
+    private var displayScreenWidth: Int = 0
+    private var displayScreenHeight: Int = 0
     private var rawDensityDpi: Int = 160
     private var currentScreenVideoSource: Long = 0L
+
+    @Volatile
+    private var statusBarMaskEnabled: Boolean = false
+
+    @Volatile
+    private var statusBarHeightPx: Int = 0
 
     @Volatile
     private var activeCaptureWidth: Int = 0
@@ -116,6 +124,8 @@ class ScreenShareManager : ScreenShareController {
         synchronized(lock) {
             pipelineState = ScreenShareCodecPipelineState.StartingSurfaceCodec
             mediaProjection = projection
+            displayScreenWidth = screenWidth
+            displayScreenHeight = screenHeight
             rawScreenWidth = screenWidth
             rawScreenHeight = screenHeight
             rawDensityDpi = normalizedDpi
@@ -123,7 +133,15 @@ class ScreenShareManager : ScreenShareController {
             activeCaptureWidth = encW
             activeCaptureHeight = encH
             captureGen = ++activeGeneration
-            mutableState.update { it.copy(starting = true, qualityMode = qualityMode) }
+            val initialCropActive = computeCropRowsLocked(encW, encH) > 0
+            mutableState.update {
+                it.copy(
+                    starting = true,
+                    qualityMode = qualityMode,
+                    capturedContentVisible = true,
+                    statusBarCropActive = initialCropActive
+                )
+            }
         }
 
         var firstFrameSeen = false
@@ -154,6 +172,23 @@ class ScreenShareManager : ScreenShareController {
                     rawScreenHeight = height
                 }
                 applyCaptureConfiguration(captureGen, onFirstFrame = ::reportFirstFrame)
+            }
+
+            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                synchronized(lock) {
+                    if (activeGeneration != captureGen) return
+                    val hiddenMsg = AppStrings.get(S.media_share_content_hidden)
+                    mutableState.update { st ->
+                        st.copy(
+                            capturedContentVisible = isVisible,
+                            statusMessage = when {
+                                !isVisible -> hiddenMsg
+                                st.statusMessage == hiddenMsg -> null
+                                else -> st.statusMessage
+                            }
+                        )
+                    }
+                }
             }
 
             override fun onStop() {
@@ -339,27 +374,36 @@ class ScreenShareManager : ScreenShareController {
         val rowBytes = w * 4
         val srcBuf = plane.buffer
         val requiredBytes = (h - 1).toLong() * rowStride + rowBytes
+        if (rowStride < rowBytes || srcBuf.remaining().toLong() < requiredBytes) return false
+
+        val cropRows = synchronized(lock) { computeCropRowsLocked(w, h) }
+        val croppedH = h - cropRows
+        val cropActive = cropRows > 0
 
         val pushBuf: ByteBuffer
         val pushStride: Int
-        if (rowStride >= rowBytes &&
-            srcBuf.isDirect &&
-            srcBuf.position() == 0 &&
-            srcBuf.remaining().toLong() >= requiredBytes
-        ) {
+        val sliced = if (cropRows > 0 && srcBuf.isDirect && srcBuf.position() == 0) {
+            ScreenSharePrivacyFrames.sliceTopRowsZeroCopy(srcBuf, rowStride, cropRows, croppedH, rowBytes)
+        } else {
+            null
+        }
+        if (cropRows == 0 && srcBuf.isDirect && srcBuf.position() == 0) {
             pushBuf = srcBuf
             pushStride = rowStride
+        } else if (sliced != null) {
+            pushBuf = sliced
+            pushStride = rowStride
         } else {
-            if (rowStride < rowBytes || srcBuf.remaining().toLong() < requiredBytes) return false
             val direct = fallback.value
             val src = srcBuf.duplicate()
             val base = src.position()
             direct.clear()
             if (rowStride == rowBytes) {
                 src.limit(base + rowBytes * h)
+                src.position(base + cropRows * rowBytes)
                 direct.put(src)
             } else {
-                for (row in 0 until h) {
+                for (row in cropRows until h) {
                     val start = base + row * rowStride
                     src.limit(start + rowBytes)
                     src.position(start)
@@ -375,7 +419,7 @@ class ScreenShareManager : ScreenShareController {
             videoSourceHandle,
             PIXEL_FORMAT_RGBA,
             w,
-            h,
+            croppedH,
             0,
             nowNs / 1_000L,
             arrayOf(pushBuf),
@@ -385,15 +429,44 @@ class ScreenShareManager : ScreenShareController {
             mutableState.update { st ->
                 val nextFrames = st.uplinkFrames + 1L
                 if (nextFrames == 1L || nextFrames % 30L == 0L) {
-                    Log.i("CohavoraE2E", "[ScreenShare] uplinkFrames=$nextFrames ${w}x${h}")
+                    Log.i("CohavoraE2E", "[ScreenShare] uplinkFrames=$nextFrames ${w}x${croppedH} cropRows=$cropRows")
                 }
-                st.copy(uplinkFrames = nextFrames)
+                st.copy(uplinkFrames = nextFrames, statusBarCropActive = cropActive)
             }
         }
         return status == 0
     }
 
+    override fun updateStatusBarMask(enabled: Boolean, statusBarHeightPx: Int) {
+        val normalizedHeight = statusBarHeightPx.coerceAtLeast(0)
+        synchronized(lock) {
+            statusBarMaskEnabled = enabled
+            this.statusBarHeightPx = normalizedHeight
+            if (pipelineState != ScreenShareCodecPipelineState.Idle) {
+                val cropActive = computeCropRowsLocked(activeCaptureWidth, activeCaptureHeight) > 0
+                mutableState.update { it.copy(statusBarCropActive = cropActive) }
+            }
+        }
+    }
+
+    private fun computeCropRowsLocked(encW: Int, encH: Int): Int =
+        ScreenSharePrivacyFrames.computeStatusBarCropRows(
+            maskEnabled = statusBarMaskEnabled,
+            statusBarHeightPx = statusBarHeightPx,
+            displayWidth = displayScreenWidth,
+            displayHeight = displayScreenHeight,
+            capturedWidth = rawScreenWidth,
+            capturedHeight = rawScreenHeight,
+            encWidth = encW,
+            encHeight = encH
+        )
+
     override fun setPaused(paused: Boolean, bySystemCall: Boolean) {
+        val videoSrc: Long
+        val w: Int
+        val pubH: Int
+        val gen: Long
+        val handler: Handler?
         synchronized(lock) {
             if (!mutableState.value.active) return
             pausedFlag = paused
@@ -411,6 +484,19 @@ class ScreenShareManager : ScreenShareController {
             }
             if (!paused) {
                 surfaceEncoder?.requestKeyFrame()
+                videoSrc = 0L
+                w = 0
+                pubH = 0
+                gen = 0L
+                handler = null
+            } else {
+                videoSrc = currentScreenVideoSource
+                w = activeCaptureWidth
+                val h = activeCaptureHeight
+                val cropRows = computeCropRowsLocked(w, h)
+                pubH = if (w > 0 && h > 0) (h - cropRows).coerceAtLeast(16) else 0
+                gen = activeGeneration
+                handler = readerHandler
             }
         }
         mutableState.update {
@@ -419,10 +505,38 @@ class ScreenShareManager : ScreenShareController {
                 pausedBySystemCall = pausedByCallFlag,
                 statusMessage = when {
                     paused && bySystemCall -> AppStrings.get(S.media_share_paused_by_call_privacy)
-                    !paused && it.pausedBySystemCall -> null
+                    !paused && it.pausedBySystemCall ->
+                        if (it.capturedContentVisible) null else AppStrings.get(S.media_share_content_hidden)
                     else -> it.statusMessage
                 }
             )
+        }
+        if (paused && videoSrc != 0L && w > 0 && pubH > 0) {
+            val title = AppStrings.get(S.media_share_paused_frame_title)
+            val subtitle = AppStrings.get(
+                if (bySystemCall) S.media_share_paused_frame_call_sub else S.media_share_paused_frame_manual_sub
+            )
+            val pushPausedFrame = {
+                val stillPaused = synchronized(lock) { activeGeneration == gen && pausedFlag }
+                if (stillPaused) {
+                    val buf = ScreenSharePrivacyFrames.buildPausedPrivacyFrameRgba(w, pubH, title, subtitle)
+                    KernelV1.pushVideo(
+                        videoSrc,
+                        PIXEL_FORMAT_RGBA,
+                        w,
+                        pubH,
+                        0,
+                        System.nanoTime() / 1_000L,
+                        arrayOf(buf),
+                        intArrayOf(w * 4)
+                    )
+                }
+            }
+            if (handler != null) {
+                handler.post(pushPausedFrame)
+            } else {
+                pushPausedFrame()
+            }
         }
         Log.i("CohavoraE2E", "[ScreenShare] paused=$paused bySystemCall=$bySystemCall")
     }
@@ -558,6 +672,7 @@ class ScreenShareManager : ScreenShareController {
                 targetMinIntervalNs = 1_000_000_000L / targetFpsFor(mode)
                 surfaceEncoder?.updateBitrate(targetBitrateKbpsFor(mode) * 1000)
             }
+            val cropActive = computeCropRowsLocked(activeCaptureWidth, activeCaptureHeight) > 0
             mutableState.update {
                 it.copy(
                     qualityMode = mode,
@@ -565,7 +680,8 @@ class ScreenShareManager : ScreenShareController {
                     height = activeCaptureHeight,
                     targetFps = targetFpsFor(mode),
                     estimatedBitrateKbps = if (mode != state.qualityMode) targetBitrateKbpsFor(mode)
-                        else it.estimatedBitrateKbps
+                        else it.estimatedBitrateKbps,
+                    statusBarCropActive = cropActive
                 )
             }
         }
@@ -603,6 +719,8 @@ class ScreenShareManager : ScreenShareController {
             prevThread = readerThread.also { readerThread = null }
             readerHandler = null
             prevTicker = elapsedFuture.also { elapsedFuture = null }
+            displayScreenWidth = 0
+            displayScreenHeight = 0
             rawScreenWidth = 0
             rawScreenHeight = 0
             rawDensityDpi = 160

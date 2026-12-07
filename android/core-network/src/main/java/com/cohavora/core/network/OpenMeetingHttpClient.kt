@@ -92,6 +92,10 @@ class OpenMeetingHttpClient internal constructor(
     fun currentBaseUrl(): String = baseUrl
     fun currentSession(): AuthUserSession? = currentSession
 
+    fun evictIdleConnections() {
+        client.connectionPool.evictAll()
+    }
+
     @Synchronized
     fun configureEndpoint(url: String, allowInsecure: Boolean): ServiceEndpointEvaluation {
         val eval = ServiceEndpointPolicy.evaluate(url, allowInsecure)
@@ -797,6 +801,79 @@ class OpenMeetingHttpClient internal constructor(
         }
     }
 
+    suspend fun getActiveIncomingCall(): ApiResult<CallSessionUi?> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CALL_ACTIVE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> {
+                val sessObj = res.data.optJSONObject("session")
+                if (sessObj == null || sessObj.safeString("callID").isBlank()) {
+                    ApiResult.Success(null)
+                } else {
+                    ApiResult.Success(OpenMeetingJsonParsers.parseCallSession(sessObj))
+                }
+            }
+        }
+    }
+
+    suspend fun registerPushToken(
+        deviceId: String,
+        provider: String,
+        token: String,
+        appId: String,
+        platform: String = "android",
+        sandbox: Boolean = false
+    ): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("userID", session.userId)
+            .put("deviceID", deviceId)
+            .put("platform", platform)
+            .put("provider", provider)
+            .put("token", token)
+        if (appId.isNotBlank()) body.put("appID", appId)
+        if (sandbox) body.put("sandbox", true)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.USER_REGISTER_PUSH_TOKEN, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun unregisterPushToken(deviceId: String, provider: String = ""): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("userID", session.userId)
+            .put("deviceID", deviceId)
+        if (provider.isNotBlank()) body.put("provider", provider)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.USER_UNREGISTER_PUSH_TOKEN, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun unregisterDetachedPushToken(
+        session: AuthUserSession,
+        deviceId: String,
+        provider: String = ""
+    ): ApiResult<Boolean> {
+        val body = JSONObject()
+            .put("userID", session.userId)
+            .put("deviceID", deviceId)
+        if (provider.isNotBlank()) body.put("provider", provider)
+        return when (val res = sendPost(
+            endpointBaseUrl = session.serverBaseUrl,
+            path = OpenMeetingEndpoints.USER_UNREGISTER_PUSH_TOKEN,
+            body = body,
+            authenticated = true,
+            sessionSnapshot = session,
+            detachedTokenRevocation = true
+        )) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
     private fun unauthenticatedFailure(): ApiResult.Failure =
         ApiResult.Failure(ApiError(code = 1502, message = AppStrings.get(S.net_err_not_logged_in), layer = ApiFailureLayer.Policy))
 
@@ -987,10 +1064,9 @@ class OpenMeetingHttpClient internal constructor(
                     layer = ApiFailureLayer.Network,
                     operationId = opId
                 )
-                val transient = when (ioe) {
-                    is ConnectException, is NoRouteToHostException -> false
-                    is SocketTimeoutException, is SocketException, is EOFException -> true
-                    else -> false
+                val transient = isTransientBeforeResponse(ioe)
+                if (!responseStarted && transient) {
+                    client.connectionPool.evictAll()
                 }
                 if (attempt < maxAttempts && !responseStarted && transient) {
                     if (retryDelayMs > 0L) kotlinx.coroutines.delay(retryDelayMs)
@@ -1000,6 +1076,20 @@ class OpenMeetingHttpClient internal constructor(
         }
 
         ApiResult.Failure(lastError ?: ApiError(OpenMeetingErrorCodes.NETWORK_ERROR, AppStrings.get(S.net_err_network_request_failed), layer = ApiFailureLayer.Network))
+    }
+
+    private fun isTransientBeforeResponse(ioe: IOException): Boolean {
+        var cur: Throwable? = ioe
+        var depth = 0
+        while (cur != null && depth < 4) {
+            when (cur) {
+                is ConnectException, is NoRouteToHostException -> return false
+                is SocketTimeoutException, is SocketException, is EOFException -> return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return ioe.message?.contains("unexpected end of stream", ignoreCase = true) == true
     }
 
     private companion object {

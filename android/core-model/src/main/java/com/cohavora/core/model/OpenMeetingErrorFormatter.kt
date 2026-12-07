@@ -122,6 +122,47 @@ object OpenMeetingErrorFormatter {
         }
     }
 
+    fun localizeByErrorKey(errorKey: Int, error: ApiError): String {
+        val raw = error.message.trim()
+        return when (errorKey) {
+            1 -> AppStrings.get(S.model_err_account_already_registered)
+            2 -> AppStrings.get(S.model_err_wrong_credentials)
+            3 -> AppStrings.get(S.model_err_account_not_found)
+            4 -> AppStrings.get(S.model_err_kicked_other_device)
+            5 -> AppStrings.get(S.model_err_session_expired)
+            6 -> AppStrings.get(S.model_err_already_in_meeting_elsewhere)
+            7 -> AppStrings.get(S.model_err_wrong_meeting_password)
+            8 -> AppStrings.get(S.model_err_no_meeting_permission)
+            9 -> AppStrings.get(S.model_err_meeting_ended_or_unavailable)
+            10 -> AppStrings.get(S.model_err_ai_already_online)
+            11 -> AppStrings.get(S.model_err_ai_busy)
+            12 -> AppStrings.get(S.model_err_contact_blocked)
+            13 -> AppStrings.get(S.model_err_contact_request_not_found)
+            14 -> AppStrings.get(S.model_err_contact_request_handled)
+            15 -> AppStrings.get(S.model_err_contact_not_found)
+            16 -> AppStrings.get(S.model_err_department_not_found)
+            17 -> AppStrings.get(S.model_err_call_busy)
+            18 -> AppStrings.get(S.model_err_call_not_found)
+            19 -> AppStrings.get(S.model_err_call_ended)
+            20 -> AppStrings.get(S.model_err_call_permission_denied)
+            21 -> AppStrings.get(S.model_err_record_or_meeting_not_found)
+            22 -> AppStrings.get(S.model_err_invalid_args)
+            23 -> AppStrings.get(S.model_err_internal_server)
+            24 -> AppStrings.get(S.model_err_server_database)
+            25 -> AppStrings.get(S.model_err_server_network)
+            26 -> AppStrings.get(S.model_err_server_data)
+            27 -> AppStrings.get(S.model_err_parse_failed)
+            28 -> raw.ifBlank { AppStrings.get(S.model_err_code_fallback, error.code) }
+            else -> raw.ifBlank { AppStrings.get(S.model_err_code_fallback, error.code) }
+        }
+    }
+
+    fun formatByErrorKey(prefix: String, errorKey: Int, error: ApiError): String {
+        val cleanPrefix = prefix.trim()
+        val detail = localizeByErrorKey(errorKey, error)
+        return if (cleanPrefix.isEmpty()) detail else AppStrings.get(S.model_error_format, cleanPrefix, detail)
+    }
+
     fun format(prefix: String, error: ApiError): String {
         val cleanPrefix = prefix.trim()
         val detail = localizeDetail(error)

@@ -37,9 +37,14 @@ std::unique_ptr<SurfaceVideoCodec> SurfaceVideoCodec::CreateEncoder(
 std::unique_ptr<SurfaceVideoCodec> SurfaceVideoCodec::CreateDecoder(
         const AMediaFormat& format, ANativeWindow* output, const char* codec_name) {
     if (!output) return {};
+    const char* mime = nullptr;
+    if (!AMediaFormat_getString(const_cast<AMediaFormat*>(&format), AMEDIAFORMAT_KEY_MIME, &mime) ||
+        !mime) {
+        mime = kMime;
+    }
     auto codec = std::unique_ptr<SurfaceVideoCodec>(new SurfaceVideoCodec(
         codec_name ? AMediaCodec_createCodecByName(codec_name)
-                   : AMediaCodec_createDecoderByType(kMime)));
+                   : AMediaCodec_createDecoderByType(mime)));
     if (!codec->codec_ ||
         AMediaCodec_configure(codec->codec_, &format, output, nullptr, 0) != AMEDIA_OK ||
         !codec->Start()) return {};

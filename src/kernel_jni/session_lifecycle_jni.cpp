@@ -3,31 +3,34 @@
 #include <cstdint>
 #include <mutex>
 
-#include "src/core/meeting_session_lifecycle.h"
-#include "src/core/os_network_hint.h"
-#include "src/kernel_jni/jni_room.h"
+#include "jni_room.h"
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_SessionLifecycleNative_observeOsNetworkPath(
         JNIEnv* env, jclass, jint previous, jint current, jboolean differentPath) {
     return cohavora::jni::JniBoundary<jint>(env, 0, [&]() -> jint {
-        using namespace cohavora::network;
         if (previous < 0 || previous > 2 || current < 0 || current > 2) return 0;
-        return static_cast<jint>(ObservePath(static_cast<PathPresence>(previous),
-            static_cast<PathPresence>(current), differentPath));
+        return static_cast<jint>(cohavora_network_observe_path(
+            previous, current, differentPath == JNI_TRUE ? 1 : 0));
     });
 }
 
 namespace {
 
 using namespace cohavora::jni;
-using namespace cohavora::session;
 
 constexpr jsize kResultArrayLength = 10;
 
 struct SessionLifecycleJniSession {
     std::mutex mutex;
-    MeetingSessionLifecycle lifecycle;
+    cohavora_session_lifecycle* handle = nullptr;
+
+    SessionLifecycleJniSession() : handle(cohavora_session_lifecycle_create()) {}
+    ~SessionLifecycleJniSession() {
+        if (handle) {
+            cohavora_session_lifecycle_destroy(handle);
+        }
+    }
 };
 
 SessionLifecycleJniSession* FromHandle(jlong handle) {
@@ -35,33 +38,33 @@ SessionLifecycleJniSession* FromHandle(jlong handle) {
 }
 
 bool ValidStartupMode(jint value) {
-    return value == static_cast<jint>(StartupMode::BatchAllOrNothing) ||
-        value == static_cast<jint>(StartupMode::PerTrackIndependent);
+    return value == COHAVORA_STARTUP_BATCH_ALL_OR_NOTHING ||
+        value == COHAVORA_STARTUP_PER_TRACK_INDEPENDENT;
 }
 
 bool ValidReconnectPolicy(jint value) {
-    return value == static_cast<jint>(ReconnectMediaPolicy::PreserveIntent) ||
-        value == static_cast<jint>(ReconnectMediaPolicy::MuteOnReconnect);
+    return value == COHAVORA_RECONNECT_PRESERVE_INTENT ||
+        value == COHAVORA_RECONNECT_MUTE_ON_RECONNECT;
 }
 
 bool ValidTrackReq(jint value) {
-    return value == static_cast<jint>(TrackStartupRequirement::NotRequested) ||
-        value == static_cast<jint>(TrackStartupRequirement::Optional) ||
-        value == static_cast<jint>(TrackStartupRequirement::Required);
+    return value == COHAVORA_TRACK_REQ_NOT_REQUESTED ||
+        value == COHAVORA_TRACK_REQ_OPTIONAL ||
+        value == COHAVORA_TRACK_REQ_REQUIRED;
 }
 
 bool ValidTrackKind(jint value) {
-    return value == static_cast<jint>(MediaTrackKind::Audio) ||
-        value == static_cast<jint>(MediaTrackKind::Video);
+    return value == COHAVORA_LIFECYCLE_TRACK_AUDIO ||
+        value == COHAVORA_LIFECYCLE_TRACK_VIDEO;
 }
 
 bool ValidTrackResult(jint value) {
-    return value == static_cast<jint>(TrackStartupState::Ready) ||
-        value == static_cast<jint>(TrackStartupState::PermissionDenied) ||
-        value == static_cast<jint>(TrackStartupState::Failed);
+    return value == COHAVORA_TRACK_STATE_READY ||
+        value == COHAVORA_TRACK_STATE_PERMISSION_DENIED ||
+        value == COHAVORA_TRACK_STATE_FAILED;
 }
 
-jlong PackFlags(const SessionLifecycleSnapshot& s) {
+jlong PackFlags(const cohavora_session_lifecycle_snapshot& s) {
     std::uint64_t flags = 0;
     if (s.encryption_required) flags |= (1ull << 0);
     if (s.room_presentable) flags |= (1ull << 1);
@@ -78,7 +81,7 @@ jlongArray PackResult(
     JNIEnv* env,
     bool accepted,
     std::uint32_t actions,
-    const SessionLifecycleSnapshot& snap) {
+    const cohavora_session_lifecycle_snapshot& snap) {
     if (!env || env->ExceptionCheck()) {
         return nullptr;
     }
@@ -109,8 +112,8 @@ jlongArray PackResult(
     return out;
 }
 
-jlongArray PackTransition(JNIEnv* env, const TransitionResult& res) {
-    return PackResult(env, res.accepted, res.actions, res.snapshot);
+jlongArray PackTransition(JNIEnv* env, const cohavora_session_transition_result& res) {
+    return PackResult(env, res.accepted != 0, res.actions, res.snapshot);
 }
 
 } // namespace
@@ -120,7 +123,12 @@ extern "C" {
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_SessionLifecycleNative_nativeCreate(JNIEnv* env, jclass /*cls*/) {
     return JniBoundary<jlong>(env, 0, []() -> jlong {
-        return reinterpret_cast<jlong>(new SessionLifecycleJniSession());
+        auto* sess = new SessionLifecycleJniSession();
+        if (!sess->handle) {
+            delete sess;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(sess);
     });
 }
 
@@ -142,7 +150,7 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeReset(
     JniBoundaryVoid(env, [&] {
         if (auto* sess = FromHandle(handle)) {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            sess->lifecycle.Reset();
+            cohavora_session_lifecycle_reset(sess->handle);
         }
     });
 }
@@ -155,8 +163,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeSnapshot(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackResult(env, true, kActionNone, sess->lifecycle.snapshot());
+        cohavora_session_lifecycle_snapshot snap{};
+        snap.struct_size = sizeof(snap);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_snapshot_get(sess->handle, &snap) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackResult(env, true, COHAVORA_SESSION_ACTION_NONE, snap);
     });
 }
 
@@ -174,22 +189,35 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeBeginSession(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        if (session_generation <= 0 ||
-            !ValidStartupMode(startup_mode) ||
-            !ValidReconnectPolicy(reconnect_policy) ||
-            !ValidTrackReq(audio_req) ||
-            !ValidTrackReq(video_req)) {
-            return PackResult(env, false, kActionNone, sess->lifecycle.snapshot());
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        bool valid_args = session_generation > 0 &&
+            ValidStartupMode(startup_mode) &&
+            ValidReconnectPolicy(reconnect_policy) &&
+            ValidTrackReq(audio_req) &&
+            ValidTrackReq(video_req);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (!valid_args) {
+                res.snapshot.struct_size = sizeof(res.snapshot);
+                if (cohavora_session_lifecycle_snapshot_get(sess->handle, &res.snapshot) != COHAVORA_BIZ_STATUS_OK) {
+                    return nullptr;
+                }
+                return PackResult(env, false, COHAVORA_SESSION_ACTION_NONE, res.snapshot);
+            }
+            cohavora_session_start_config cfg{};
+            cfg.struct_size = sizeof(cfg);
+            cfg.session_generation = static_cast<std::uint64_t>(session_generation);
+            cfg.startup_mode = startup_mode;
+            cfg.reconnect_policy = reconnect_policy;
+            cfg.encryption_required = (encryption_required == JNI_TRUE) ? 1 : 0;
+            cfg.audio_requirement = audio_req;
+            cfg.video_requirement = video_req;
+            if (cohavora_session_lifecycle_begin(sess->handle, &cfg, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
-        SessionStartConfig cfg;
-        cfg.session_generation = static_cast<std::uint64_t>(session_generation);
-        cfg.startup_mode = static_cast<StartupMode>(startup_mode);
-        cfg.reconnect_policy = static_cast<ReconnectMediaPolicy>(reconnect_policy);
-        cfg.encryption_required = (encryption_required == JNI_TRUE);
-        cfg.audio_requirement = static_cast<TrackStartupRequirement>(audio_req);
-        cfg.video_requirement = static_cast<TrackStartupRequirement>(video_req);
-        return PackTransition(env, sess->lifecycle.BeginSession(cfg));
+        return PackTransition(env, res);
     });
 }
 
@@ -203,8 +231,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnConnectFailed(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnConnectFailed(gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_connect_failed(sess->handle, gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -220,8 +255,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnRoomConnected(
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
         const std::uint64_t native_gen = native_room_generation > 0 ? static_cast<std::uint64_t>(native_room_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnRoomConnected(gen, native_gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_room_connected(sess->handle, gen, native_gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -235,8 +277,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnBatchMediaPublished(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnBatchMediaPublished(gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_batch_media_published(sess->handle, gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -250,8 +299,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnBatchMediaFailed(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnBatchMediaFailed(gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_batch_media_failed(sess->handle, gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -267,18 +323,29 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnTrackStartupResult(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        if (!ValidTrackKind(track_kind) || !ValidTrackResult(track_result)) {
-            return PackResult(env, false, kActionNone, sess->lifecycle.snapshot());
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (!ValidTrackKind(track_kind) || !ValidTrackResult(track_result)) {
+                res.snapshot.struct_size = sizeof(res.snapshot);
+                if (cohavora_session_lifecycle_snapshot_get(sess->handle, &res.snapshot) != COHAVORA_BIZ_STATUS_OK) {
+                    return nullptr;
+                }
+                return PackResult(env, false, COHAVORA_SESSION_ACTION_NONE, res.snapshot);
+            }
+            const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
+            if (cohavora_session_lifecycle_on_track_startup_result(
+                    sess->handle,
+                    gen,
+                    track_kind,
+                    track_result,
+                    fatal_encryption_error == JNI_TRUE ? 1 : 0,
+                    &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
-        const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        return PackTransition(
-            env,
-            sess->lifecycle.OnTrackStartupResult(
-                gen,
-                static_cast<MediaTrackKind>(track_kind),
-                static_cast<TrackStartupState>(track_result),
-                fatal_encryption_error == JNI_TRUE));
+        return PackTransition(env, res);
     });
 }
 
@@ -292,8 +359,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnReconnecting(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnReconnecting(gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_reconnecting(sess->handle, gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -309,8 +383,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnReconnected(
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
         const std::uint64_t native_gen = native_room_generation > 0 ? static_cast<std::uint64_t>(native_room_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnReconnected(gen, native_gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_reconnected(sess->handle, gen, native_gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -324,8 +405,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnCancelOrLeave(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnCancelOrLeave(gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_cancel_or_leave(sess->handle, gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -339,8 +427,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeOnDisconnected(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.OnDisconnected(gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_on_disconnected(sess->handle, gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 
@@ -354,8 +449,15 @@ Java_com_cohavora_kernel_SessionLifecycleNative_nativeCompleteTeardown(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::uint64_t gen = session_generation > 0 ? static_cast<std::uint64_t>(session_generation) : 0ull;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->lifecycle.CompleteTeardown(gen));
+        cohavora_session_transition_result res{};
+        res.struct_size = sizeof(res);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_session_lifecycle_complete_teardown(sess->handle, gen, &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, res);
     });
 }
 

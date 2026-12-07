@@ -10,15 +10,17 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.view.Surface
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -139,9 +141,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -168,17 +173,23 @@ import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
+import com.cohavora.core.designsystem.CopilotChatPanel
 import com.cohavora.core.designsystem.LocalAppLanguage
 import com.cohavora.core.designsystem.ShareInteractionMode
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.ZoomableShareViewportContainer
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.media.AiModelCatalogClient
 import com.cohavora.core.media.AnnotationSyncBus
 import com.cohavora.core.media.MediaOperationCapabilities
 import com.cohavora.core.media.MediaOperationCapability
 import com.cohavora.core.media.NativeVideoSurfaceView
+import com.cohavora.core.model.AiAgentProfile
+import com.cohavora.core.model.AiCaptionDisplayMode
+import com.cohavora.core.model.AiChatMode
+import com.cohavora.core.model.AiTranslationWorkingMode
 import com.cohavora.core.model.AppStringRef
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.AudioRoute
@@ -186,8 +197,12 @@ import com.cohavora.core.model.CameraPreviewGeometry
 import com.cohavora.core.model.ChatMessageKind
 import com.cohavora.core.model.ChatMessageUi
 import com.cohavora.core.model.ChatTransferStatus
+import com.cohavora.core.model.CopilotContextChipKind
+import com.cohavora.core.model.CopilotConversationUiState
+import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotSummaryUi
 import com.cohavora.core.model.FloatingDockState
+import com.cohavora.core.model.MeetingCaptionEntry
 import com.cohavora.core.model.MeetingLayoutMode
 import com.cohavora.core.model.MeetingLiveTickerUi
 import com.cohavora.core.model.MeetingQosMetrics
@@ -207,8 +222,12 @@ import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.core.model.StageSafeInsets
 import com.cohavora.core.model.VideoRendererMetrics
 import com.cohavora.core.model.ViewportIntentUi
+import com.cohavora.core.model.VoiceInputPhase
+import com.cohavora.core.model.VoiceInputTarget
+import com.cohavora.core.model.VoiceInputUiState
 import com.cohavora.core.model.WhiteboardStrokeUi
 import com.cohavora.core.model.WhiteboardTool
+import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -242,6 +261,11 @@ private enum class TelemetryTab(val labelRef: AppStringRef) {
     RendererDiag(S.meeting_telemetry_tab_renderer)
 }
 
+private enum class CopilotSheetTab {
+    Assistant,
+    Minutes,
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MeetingScreen(
@@ -272,6 +296,8 @@ fun MeetingScreen(
     onExportDiagnostics: () -> String? = { null },
     copilotAutoCaptions: Boolean = true,
     copilotTranslate: Boolean = false,
+    translationWorkingMode: AiTranslationWorkingMode = AiTranslationWorkingMode.RoomAgentIfAvailable,
+    captionDisplayMode: AiCaptionDisplayMode = AiCaptionDisplayMode.Bilingual,
     copilotAutoMinutes: Boolean = true,
     onToggleLocalRecording: () -> Unit = {},
     onExportLocalRecording: (String) -> Unit = {},
@@ -281,14 +307,58 @@ fun MeetingScreen(
     onStartDeviceCaptions: () -> Unit = {},
     onStartRoomCaptionAgent: (Boolean, RoomAgentTranslationConfig?) -> Unit = { _, _ -> },
     onStopMeetingSpeech: () -> Unit = {},
+    defaultTranslationEndpoint: String = "",
+    defaultTranslationModel: String = "",
+    defaultTranslationApiKey: String = "",
+    defaultTranslationTargetLanguage: String = "zh",
+    defaultTranslationSystemPrompt: String = "",
+    defaultTranslationCustomHeaders: Map<String, String> = emptyMap(),
+    defaultTranslationConnectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+    defaultTranslationIdleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
     aiAssistantEndpoint: String = "",
     aiAssistantModel: String = "",
     aiAssistantApiKey: String = "",
     aiAssistantAllowActions: Boolean = false,
     aiAssistantAllowDirectory: Boolean = false,
+    voiceInputState: VoiceInputUiState = VoiceInputUiState(),
+    onToggleAssistantVoiceInput: (endpoint: String, key: String) -> Unit = { _, _ -> },
+    onCancelVoiceInput: () -> Unit = {},
+    onClearVoiceInputError: () -> Unit = {},
     onAskMeetingAssistant: (String, String, String, String, String, Boolean, Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
     onResolveAssistantAction: (Long, Boolean) -> Unit = { _, _ -> },
     onCancelMeetingAssistant: () -> Unit = {},
+    aiAssistantConfigured: Boolean = AiModelCatalogClient.isValidChatConfig(
+        endpoint = aiAssistantEndpoint,
+        model = aiAssistantModel,
+        apiKey = aiAssistantApiKey,
+    ),
+    aiAssistantProfileSummary: String = "",
+    assistantConversation: CopilotConversationUiState = roomState.assistant.conversation,
+    pendingAssistantImages: List<CopilotImageAttachment> = emptyList(),
+    onPickAssistantImages: (() -> Unit)? = null,
+    onRemovePendingAssistantImage: (String) -> Unit = {},
+    onSendMeetingAssistantPrompt: (String, String, List<CopilotContextChipKind>) -> Unit = { meetingId, text, _ ->
+        onAskMeetingAssistant(
+            meetingId,
+            aiAssistantEndpoint,
+            aiAssistantModel,
+            aiAssistantApiKey,
+            text,
+            aiAssistantAllowActions,
+            aiAssistantAllowDirectory,
+        )
+    },
+    onChangeAssistantChatMode: (AiChatMode) -> Unit = {},
+    onToggleAssistantE2eeAuthorized: (Boolean) -> Unit = {},
+    onNewAssistantSession: () -> Unit = {},
+    onSelectAssistantSession: (String) -> Unit = {},
+    onRenameAssistantSession: (String, String) -> Unit = { _, _ -> },
+    onDeleteAssistantSession: (String) -> Unit = {},
+    onClearAssistantSession: () -> Unit = {},
+    onExportAssistantMarkdown: () -> Unit = {},
+    onRetryLastAssistantTurn: () -> Unit = {},
+    onRegenerateAssistantMessage: (String) -> Unit = {},
+    onEditAndResendAssistantMessage: (String, String) -> Unit = { _, _ -> },
     canEndMeetingForAll: Boolean = false,
     endingMeetingBusy: Boolean = false,
     onEndMeetingForAll: () -> Unit = {},
@@ -297,11 +367,18 @@ fun MeetingScreen(
     onOpenWhiteboard: () -> Unit,
     onOpenAnnotation: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAiAssistantSettings: () -> Unit = onOpenSettings,
+    onOpenAiVoiceSettings: () -> Unit = onOpenAiAssistantSettings,
+    reopenAssistantNonce: Long = 0L,
+    onConsumeReopenAssistant: () -> Unit = {},
     shareState: ScreenShareSessionState = ScreenShareSessionState(),
-    shareSystemAudioDefault: Boolean = true,
-    sharePrivacyShield: Boolean = true,
-    shareCallProtection: Boolean = true,
-    shareFloatingBar: Boolean = true,
+    shareSystemAudioDefault: Boolean = false,
+    sharePrivacyShield: Boolean = false,
+    shareCallProtection: Boolean = false,
+    shareFloatingBar: Boolean = false,
+    shareDndProtection: Boolean = false,
+    dndPermissionGranted: Boolean = false,
+    shareStatusBarMask: Boolean = false,
     skipSharePreSheet: Boolean = false,
     shareQualityMode: ShareQualityMode = shareState.qualityMode,
     overlayPermissionGranted: Boolean = false,
@@ -316,6 +393,9 @@ fun MeetingScreen(
     onUpdateSharePrivacyShield: (Boolean) -> Unit = {},
     onUpdateShareCallProtection: (Boolean) -> Unit = {},
     onUpdateShareFloatingBar: (Boolean) -> Unit = {},
+    onUpdateShareDndProtection: (Boolean) -> Unit = {},
+    onRequestDndPermission: () -> Unit = {},
+    onUpdateShareStatusBarMask: (Boolean) -> Unit = {},
     onUpdateSkipSharePreSheet: (Boolean) -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
     onToggleCrossAppAnnotation: () -> Unit = {},
@@ -331,6 +411,7 @@ fun MeetingScreen(
     onRemoteControlScroll: (nx: Float, ny: Float, delta: Int) -> Unit = { _, _, _ -> },
     onRecoverEncryptionKey: (keyMaterial: String, onFinished: (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
     onViewportIntentChanged: (ViewportIntentUi) -> Unit = {},
+    onVideoStageRectChanged: (android.graphics.Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
@@ -352,6 +433,12 @@ fun MeetingScreen(
     var captionsOn by rememberSaveable { mutableStateOf(copilotAutoCaptions) }
     val recordingOn = roomState.localRecordingActive
     var activeSheet by remember { mutableStateOf<MeetingSheet?>(null) }
+    LaunchedEffect(reopenAssistantNonce) {
+        if (reopenAssistantNonce > 0L) {
+            activeSheet = MeetingSheet.Copilot
+            onConsumeReopenAssistant()
+        }
+    }
     var chatDraft by rememberSaveable { mutableStateOf("") }
     var draftE2eeRecoveryKey by remember { mutableStateOf("") }
     var e2eeRecoveryBusy by remember { mutableStateOf(false) }
@@ -849,6 +936,19 @@ fun MeetingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag(CohavoraTestTags.MEETING_STAGE)
+                .onGloballyPositioned { coords ->
+                    val bounds = coords.boundsInWindow()
+                    if (bounds.width > 0f && bounds.height > 0f) {
+                        onVideoStageRectChanged(
+                            android.graphics.Rect(
+                                bounds.left.toInt(),
+                                bounds.top.toInt(),
+                                bounds.right.toInt(),
+                                bounds.bottom.toInt()
+                            )
+                        )
+                    }
+                }
         ) {
             if (hasRemoteShare) {
                 val remoteShareKey = roomState.activeScreenShareTrackKey!!
@@ -1234,9 +1334,16 @@ fun MeetingScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
+                                val localContentHidden = !shareState.capturedContentVisible && !shareState.paused
                                 Text(
-                                    text = tr(if (shareState.paused) S.meeting_local_share_paused else S.meeting_local_share_active),
-                                    color = Color(0xFF9CA3AF),
+                                    text = tr(
+                                        when {
+                                            shareState.paused -> S.meeting_local_share_paused
+                                            localContentHidden -> S.meeting_local_share_content_hidden
+                                            else -> S.meeting_local_share_active
+                                        }
+                                    ),
+                                    color = if (localContentHidden) Color(0xFFFCD34D) else Color(0xFF9CA3AF),
                                     fontSize = 11.5.sp
                                 )
                             }
@@ -1377,6 +1484,24 @@ fun MeetingScreen(
                                 S.meeting_share_paused_banner
                             }
                         ),
+                        color = Color(0xFFFEF3C7),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else if (!shareState.capturedContentVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = padBottomDp + 14.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xD978350F))
+                        .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(999.dp))
+                        .clickable { activeSheet = MeetingSheet.ActiveShareControl }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = tr(S.meeting_share_top_hidden_banner),
                         color = Color(0xFFFEF3C7),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1555,14 +1680,20 @@ fun MeetingScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (shareState.active) {
+                                val shareContentHidden = !shareState.capturedContentVisible && !shareState.paused
+                                val shareWarningVisual = shareState.paused || shareContentHidden
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
                                         .testTag(CohavoraTestTags.MEETING_SHARE_STATUS_PILL)
                                         .semantics {
-                                            stateDescription = if (shareState.paused) "paused" else "active"
+                                            stateDescription = when {
+                                                shareState.paused -> "paused"
+                                                shareContentHidden -> "hidden"
+                                                else -> "active"
+                                            }
                                         }
-                                        .background(if (shareState.paused) Color(0xCC92400E) else Color(0xCC065F46))
+                                        .background(if (shareWarningVisual) Color(0xCC92400E) else Color(0xCC065F46))
                                         .clickable { activeSheet = MeetingSheet.ActiveShareControl }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1572,10 +1703,16 @@ fun MeetingScreen(
                                         modifier = Modifier
                                             .size(7.dp)
                                             .clip(CircleShape)
-                                            .background(if (shareState.paused) Color(0xFFFCD34D) else Color(0xFF34D399))
+                                            .background(if (shareWarningVisual) Color(0xFFFCD34D) else Color(0xFF34D399))
                                     )
                                     Text(
-                                        text = tr(if (shareState.paused) S.meeting_top_share_paused else S.meeting_top_share_active),
+                                        text = tr(
+                                            when {
+                                                shareState.paused -> S.meeting_top_share_paused
+                                                shareContentHidden -> S.meeting_share_status_content_hidden
+                                                else -> S.meeting_top_share_active
+                                            }
+                                        ),
                                         color = Color.White,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
@@ -1773,18 +1910,21 @@ fun MeetingScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            val allowCaptionTranslation = copilotTranslate ||
+                                roomState.speechTargetLanguage.isNotBlank() ||
+                                captionDisplayMode == AiCaptionDisplayMode.TranslatedOnly
                             recentCaptions.forEach { entry ->
-                                val suffix = if (entry.isFinal) "" else "…"
+                                val lines = resolveCaptionLines(entry, captionDisplayMode, allowCaptionTranslation)
                                 Text(
-                                    text = tr(S.meeting_caption_line, entry.speakerName, "${entry.text}$suffix"),
+                                    text = lines.primaryText,
                                     color = Color(0xFFF1F5F9),
                                     fontSize = 11.5.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (copilotTranslate && entry.translatedText.isNotBlank()) {
+                                lines.translatedLine?.let { translated ->
                                     Text(
-                                        text = tr(S.meeting_caption_translated, entry.translatedText),
+                                        text = translated,
                                         color = Color(0xFF7DD3FC),
                                         fontSize = 11.sp,
                                         maxLines = 1,
@@ -2086,535 +2226,494 @@ fun MeetingScreen(
                     }
 
                     MeetingSheet.Copilot -> {
-                        val activeCopilot: CopilotSummaryUi? =
-                            roomState.copilotAiSummary?.takeUnless { roomState.e2eeEnabled } ?: roomState.copilotSummary
-                        var configureAi by remember(roomState.meetingId) { mutableStateOf(false) }
-                        var askAssistant by remember(roomState.meetingId) { mutableStateOf(false) }
-                        var confirmRoomAgent by remember(roomState.meetingId, roomState.speechMode) { mutableStateOf(false) }
+                        var copilotTab by rememberSaveable { mutableStateOf(CopilotSheetTab.Assistant) }
+                        val latestVoiceInputState by rememberUpdatedState(voiceInputState)
+                        val latestCancelVoiceInput by rememberUpdatedState(onCancelVoiceInput)
+                        DisposableEffect(Unit) {
+                            onDispose {
+                                if (latestVoiceInputState.target == VoiceInputTarget.MEETING &&
+                                    latestVoiceInputState.phase != VoiceInputPhase.Idle
+                                ) {
+                                    latestCancelVoiceInput()
+                                }
+                            }
+                        }
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 500.dp)
-                                .verticalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(tr(S.meeting_copilot_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                StatusBadgePill(
-                                    text = tr(
-                                        when {
-                                            activeCopilot?.isAiGenerated == true -> S.meeting_copilot_badge_ai
-                                            copilotAutoMinutes -> S.meeting_copilot_badge_local
-                                            else -> S.meeting_copilot_badge_manual
-                                        }
+                                listOf(
+                                    Triple(
+                                        CopilotSheetTab.Assistant,
+                                        S.meeting_copilot_tab_assistant,
+                                        CohavoraTestTags.MEETING_COPILOT_TAB_ASSISTANT
                                     ),
-                                    tone = if (copilotAutoMinutes) BadgeTone.Success else BadgeTone.Accent
-                                )
-                            }
-                            activeCopilot?.overview?.takeIf(String::isNotBlank)?.let {
-                                Text(it, color = p.text, fontSize = 13.sp)
-                            }
-                            if (roomState.connectionState == RoomConnectionBannerState.Connected) {
-                                roomState.speechStatus?.let { Text(it, color = p.textSub, fontSize = 12.sp) }
-                                when (roomState.speechMode) {
-                                    MeetingSpeechMode.Starting, MeetingSpeechMode.Device, MeetingSpeechMode.RoomAgent -> {
-                                        val mode = when (roomState.speechMode) {
-                                            MeetingSpeechMode.Starting -> tr(S.meeting_speech_starting)
-                                            MeetingSpeechMode.RoomAgent -> if (roomState.speechTargetLanguage.isNotBlank()) {
-                                                tr(S.meeting_speech_room_agent_translated, roomState.speechTargetLanguage)
-                                            } else {
-                                                tr(S.meeting_speech_room_agent)
-                                            }
-                                            else -> tr(S.meeting_speech_device)
-                                        }
-                                        Text(mode, color = p.textSub, fontSize = 12.sp)
-                                        CohavoraPrimaryButton(tr(S.meeting_speech_stop), onStopMeetingSpeech)
-                                    }
-                                    else -> {
-                                        CohavoraPrimaryButton(tr(S.meeting_speech_start_device), onStartDeviceCaptions)
-                                        if (!roomState.e2eeEnabled) {
-                                            val takeover = roomState.speechMode == MeetingSpeechMode.Conflict
-                                            if (confirmRoomAgent) {
-                                                var enableAgentTranslate by remember(roomState.meetingId) { mutableStateOf(false) }
-                                                var targetLang by remember(roomState.meetingId) { mutableStateOf("en") }
-                                                var transEndpoint by remember(roomState.meetingId) { mutableStateOf("") }
-                                                var transModel by remember(roomState.meetingId) { mutableStateOf("") }
-                                                var transKey by remember(roomState.meetingId) { mutableStateOf("") }
-                                                val languageOptions = listOf("zh" to tr(S.meeting_lang_opt_zh), "en" to "English", "ja" to "日本語", "ko" to "한국어", "fr" to "Français", "de" to "Deutsch", "es" to "Español")
-                                                Text(
-                                                    tr(if (takeover) S.meeting_room_agent_takeover_hint else S.meeting_room_agent_local_hint),
-                                                    color = p.textSub, fontSize = 12.sp,
-                                                )
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    androidx.compose.material3.Checkbox(enableAgentTranslate, { enableAgentTranslate = it })
-                                                    Text(tr(S.meeting_room_agent_translate_toggle), fontSize = 12.sp)
-                                                }
-                                                if (enableAgentTranslate) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    ) {
-                                                        languageOptions.forEach { (code, label) ->
-                                                            val selected = targetLang == code
-                                                            Surface(
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                color = if (selected) p.accent else p.surfaceAlt,
-                                                                modifier = Modifier.clickable { targetLang = code },
-                                                            ) {
-                                                                Text(
-                                                                    label,
-                                                                    color = if (selected) p.onAccent else p.text,
-                                                                    fontSize = 11.5.sp,
-                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                    OutlinedTextField(transEndpoint, { if (it.length <= 2048) transEndpoint = it },
-                                                        label = { Text(tr(S.meeting_room_agent_trans_endpoint)) }, singleLine = true)
-                                                    OutlinedTextField(transModel, { if (it.length <= 160) transModel = it },
-                                                        label = { Text(tr(S.meeting_room_agent_trans_model)) }, singleLine = true)
-                                                    OutlinedTextField(transKey, { if (it.length <= 4096) transKey = it },
-                                                        label = { Text(tr(S.meeting_room_agent_trans_key)) }, singleLine = true,
-                                                        visualTransformation = PasswordVisualTransformation())
-                                                }
-                                                CohavoraPrimaryButton(
-                                                    text = tr(if (takeover) S.meeting_room_agent_confirm_takeover else S.meeting_room_agent_confirm_publish),
-                                                    enabled = !enableAgentTranslate ||
-                                                        (transEndpoint.isNotBlank() && transModel.isNotBlank() && transKey.isNotBlank()),
-                                                    onClick = {
-                                                        val config = if (enableAgentTranslate) {
-                                                            RoomAgentTranslationConfig(
-                                                                endpoint = transEndpoint.trim(),
-                                                                model = transModel.trim(),
-                                                                key = transKey.trim(),
-                                                                targetLanguage = targetLang,
-                                                            )
-                                                        } else null
-                                                        transKey = ""
-                                                        confirmRoomAgent = false
-                                                        onStartRoomCaptionAgent(takeover, config)
-                                                    },
-                                                )
-                                            } else {
-                                                CohavoraPrimaryButton(tr(if (takeover) S.meeting_room_agent_takeover else S.meeting_room_agent_serve),
-                                                    { confirmRoomAgent = true })
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            CohavoraCard(containerColor = p.accentSoft, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
-                                Text(tr(S.meeting_copilot_highlights_title), color = p.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                Spacer(Modifier.height(6.dp))
-                                if (activeCopilot == null || activeCopilot.highlights.isEmpty()) {
-                                    Text(
-                                        tr(if (copilotAutoMinutes) S.meeting_copilot_waiting else S.meeting_copilot_auto_off),
-                                        color = p.textSub,
-                                        fontSize = 12.sp,
-                                        lineHeight = 18.sp
-                                    )
-                                } else {
-                                    activeCopilot.highlights.forEach { h ->
-                                        Text("• $h", color = p.text, fontSize = 12.sp, lineHeight = 18.sp)
-                                        Spacer(Modifier.height(4.dp))
-                                    }
-                                }
-                            }
-                            activeCopilot?.decisions?.takeIf { it.isNotEmpty() }?.let { decisions ->
-                                Text(tr(S.meeting_copilot_decisions_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                decisions.forEach { Text("• $it", color = p.text, fontSize = 12.sp) }
-                            }
-                            if (activeCopilot != null && activeCopilot.actionItems.isNotEmpty()) {
-                                Text(tr(S.meeting_copilot_actions_title, activeCopilot.actionItems.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                activeCopilot.actionItems.forEach { todo ->
-                                    CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
-                                        Text(tr(S.meeting_copilot_action_item, todo.owner, todo.task), color = p.text, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                            if (roomState.captions.isNotEmpty()) {
-                                Text(tr(S.meeting_copilot_transcript_title, roomState.captions.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
-                                    roomState.captions.takeLast(6).forEachIndexed { idx, entry ->
-                                        if (idx > 0) Spacer(Modifier.height(5.dp))
-                                        Text(
-                                            text = tr(S.meeting_caption_line, entry.speakerName, "${entry.text}${if (entry.isFinal) "" else "…"}"),
-                                            color = p.text,
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 16.sp
-                                        )
-                                        if (copilotTranslate && entry.translatedText.isNotBlank()) {
-                                            Text(
-                                                text = tr(S.meeting_caption_translated, entry.translatedText),
-                                                color = p.accent,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (!roomState.e2eeEnabled) {
-                                val assistant = roomState.assistant
-                                assistant.answer?.let { Text(it, color = p.text, fontSize = 13.sp) }
-                                assistant.pending?.let { pending ->
-                                    Text(pending, color = p.text, fontSize = 13.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        CohavoraPrimaryButton(tr(S.meeting_assistant_confirm_action), { onResolveAssistantAction(assistant.pendingId, true) })
-                                        CohavoraPrimaryButton(tr(S.meeting_assistant_reject_action), { onResolveAssistantAction(assistant.pendingId, false) })
-                                    }
-                                }
-                                roomState.copilotAiMessage?.let { Text(it, color = p.textSub, fontSize = 12.sp) }
-                                if (assistant.busy) {
-                                    CohavoraPrimaryButton(tr(S.meeting_assistant_cancel), onCancelMeetingAssistant)
-                                } else if (roomState.copilotAiBusy) {
-                                    CohavoraPrimaryButton(text = tr(S.meeting_ai_cancel), onClick = onCancelAiMinutes)
-                                } else if (configureAi) {
-                                    var endpoint by remember(roomState.meetingId, aiAssistantEndpoint) {
-                                        mutableStateOf(aiAssistantEndpoint)
-                                    }
-                                    var model by remember(roomState.meetingId, aiAssistantModel) {
-                                        mutableStateOf(aiAssistantModel)
-                                    }
-                                    var key by remember(roomState.meetingId, aiAssistantApiKey) {
-                                        mutableStateOf(aiAssistantApiKey)
-                                    }
-                                    var question by remember { mutableStateOf("") }
-                                    var allowActions by remember(roomState.meetingId, aiAssistantAllowActions) {
-                                        mutableStateOf(aiAssistantAllowActions)
-                                    }
-                                    var allowDirectory by remember(roomState.meetingId, aiAssistantAllowDirectory) {
-                                        mutableStateOf(aiAssistantAllowDirectory)
-                                    }
-                                    var fetchedModels by remember(roomState.meetingId) {
-                                        mutableStateOf<List<String>>(emptyList())
-                                    }
-                                    var filteredNonChatCount by remember(roomState.meetingId) {
-                                        mutableIntStateOf(0)
-                                    }
-                                    var fetchingModels by remember(roomState.meetingId) {
-                                        mutableStateOf(false)
-                                    }
-                                    var modelFetchError by remember(roomState.meetingId) {
-                                        mutableStateOf<String?>(null)
-                                    }
-                                    var hasFetchedModels by remember(roomState.meetingId) {
-                                        mutableStateOf(false)
-                                    }
-                                    var showModelPicker by remember(roomState.meetingId) {
-                                        mutableStateOf(false)
-                                    }
-                                    var modelFilterQuery by remember(roomState.meetingId) {
-                                        mutableStateOf("")
-                                    }
-                                    var fetchEpoch by remember(roomState.meetingId) {
-                                        mutableIntStateOf(0)
-                                    }
-                                    var activeFetchCancel by remember(roomState.meetingId) {
-                                        mutableStateOf<(() -> Unit)?>(null)
-                                    }
-                                    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-                                    val cancelModelFetch: () -> Unit = {
-                                        fetchEpoch++
-                                        activeFetchCancel?.invoke()
-                                        activeFetchCancel = null
-                                        fetchingModels = false
-                                    }
-                                    val startFetchModels: () -> Unit = {
-                                        val ep = endpoint.trim()
-                                        if (ep.isEmpty()) {
-                                            modelFetchError = AppStrings.get(S.meeting_ai_err_missing_endpoint)
-                                        } else {
-                                            val resolved = runCatching { AiModelCatalogClient.resolveModelsUrl(ep) }
-                                            if (resolved.isFailure) {
-                                                modelFetchError = resolved.exceptionOrNull()?.message
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?: AppStrings.get(S.meeting_ai_err_invalid_endpoint)
-                                            } else {
-                                                fetchEpoch++
-                                                val reqEpoch = fetchEpoch
-                                                activeFetchCancel?.invoke()
-                                                activeFetchCancel = null
-                                                fetchingModels = true
-                                                modelFetchError = null
-                                                val cancelFn = AiModelCatalogClient.fetchModels(
-                                                    endpoint = ep,
-                                                    apiKey = key.trim(),
-                                                    onComplete = { result ->
-                                                        mainHandler.post {
-                                                            if (reqEpoch != fetchEpoch) return@post
-                                                            fetchingModels = false
-                                                            activeFetchCancel = null
-                                                            result.onSuccess { catalog ->
-                                                                fetchedModels = catalog.models
-                                                                filteredNonChatCount = catalog.filteredNonChatCount
-                                                                hasFetchedModels = true
-                                                                modelFetchError = null
-                                                                if (catalog.models.isNotEmpty()) {
-                                                                    modelFilterQuery = ""
-                                                                    showModelPicker = true
-                                                                }
-                                                            }.onFailure { err ->
-                                                                modelFetchError = err.message
-                                                                    ?.takeIf { it.isNotBlank() }
-                                                                    ?: AppStrings.get(S.meeting_ai_err_fetch_models)
-                                                            }
-                                                        }
-                                                    }
-                                                )
-                                                if (reqEpoch == fetchEpoch && fetchingModels) {
-                                                    activeFetchCancel = cancelFn
-                                                }
-                                            }
-                                        }
-                                    }
-                                    DisposableEffect(Unit) {
-                                        onDispose { cancelModelFetch() }
-                                    }
-                                    Text(
-                                        tr(if (askAssistant) S.meeting_ai_assistant_privacy_hint else S.meeting_ai_minutes_privacy_hint),
-                                        color = p.textSub, fontSize = 12.sp,
-                                    )
-                                    OutlinedTextField(
-                                        value = endpoint,
-                                        onValueChange = { raw ->
-                                            val clean = raw.take(2048)
-                                            if (clean != endpoint) {
-                                                endpoint = clean
-                                                cancelModelFetch()
-                                                fetchedModels = emptyList()
-                                                filteredNonChatCount = 0
-                                                hasFetchedModels = false
-                                                modelFetchError = null
-                                                showModelPicker = false
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        label = { Text(tr(S.meeting_ai_endpoint_label)) },
-                                        singleLine = true
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Triple(
+                                        CopilotSheetTab.Minutes,
+                                        S.meeting_copilot_tab_minutes,
+                                        CohavoraTestTags.MEETING_COPILOT_TAB_MINUTES
+                                    ),
+                                ).forEach { (tab, labelRef, tag) ->
+                                    val selected = copilotTab == tab
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .testTag(tag)
+                                            .semantics { this.selected = selected }
+                                            .clickable { copilotTab = tab },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (selected) p.accent else p.surfaceAlt,
+                                        border = BorderStroke(1.dp, if (selected) p.accent else p.border)
                                     ) {
-                                        OutlinedTextField(
-                                            value = model,
-                                            onValueChange = { if (it.length <= 160) model = it },
-                                            modifier = Modifier.weight(1f),
-                                            label = { Text(tr(S.meeting_ai_model_label)) },
-                                            singleLine = true
+                                        Text(
+                                            text = tr(labelRef),
+                                            color = if (selected) p.onAccent else p.textSub,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .padding(top = 6.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (fetchingModels) p.surfaceAlt else p.accent)
-                                                .clickable(enabled = !fetchingModels, onClick = startFetchModels)
-                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    }
+                                }
+                            }
+
+                            when (copilotTab) {
+                                CopilotSheetTab.Assistant -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 380.dp, max = 560.dp),
+                                        propagateMinConstraints = true
+                                    ) {
+                                        CopilotChatPanel(
+                                            title = tr(S.meeting_copilot_tab_assistant),
+                                            inMeeting = true,
+                                            configured = aiAssistantConfigured,
+                                            profileSummary = aiAssistantProfileSummary,
+                                            conversation = assistantConversation,
+                                            e2eeActive = roomState.e2eeEnabled,
+                                            voiceInputState = voiceInputState,
+                                            voiceButtonTestTag = CohavoraTestTags.MEETING_ASSISTANT_VOICE_BTN,
+                                            pendingImages = pendingAssistantImages,
+                                            onPickImages = onPickAssistantImages,
+                                            onRemovePendingImage = onRemovePendingAssistantImage,
+                                            onSendPrompt = { text, chips -> onSendMeetingAssistantPrompt(roomState.meetingId, text, chips) },
+                                            onStopGenerating = onCancelMeetingAssistant,
+                                            onResolvePendingAction = onResolveAssistantAction,
+                                            onChangeChatMode = onChangeAssistantChatMode,
+                                            onToggleE2eeAuthorized = onToggleAssistantE2eeAuthorized,
+                                            onNewSession = onNewAssistantSession,
+                                            onSelectSession = onSelectAssistantSession,
+                                            onRenameSession = onRenameAssistantSession,
+                                            onDeleteSession = onDeleteAssistantSession,
+                                            onClearSession = onClearAssistantSession,
+                                            onExportSessionMarkdown = onExportAssistantMarkdown,
+                                            onRetryLastTurn = onRetryLastAssistantTurn,
+                                            onRegenerateMessage = onRegenerateAssistantMessage,
+                                            onEditAndResendMessage = onEditAndResendAssistantMessage,
+                                            onToggleVoiceInput = { onToggleAssistantVoiceInput(aiAssistantEndpoint, aiAssistantApiKey) },
+                                            onCancelVoiceInput = onCancelVoiceInput,
+                                            onClearVoiceInputError = onClearVoiceInputError,
+                                            onOpenSettings = {
+                                                activeSheet = null
+                                                onOpenAiAssistantSettings()
+                                            },
+                                            onOpenVoiceSettings = {
+                                                activeSheet = null
+                                                onOpenAiVoiceSettings()
+                                            },
+                                        )
+                                    }
+                                }
+
+                                CopilotSheetTab.Minutes -> {
+                                    val activeCopilot: CopilotSummaryUi? =
+                                        roomState.copilotAiSummary?.takeUnless { roomState.e2eeEnabled } ?: roomState.copilotSummary
+                                    var confirmRoomAgent by remember(roomState.meetingId, roomState.speechMode) { mutableStateOf(false) }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 500.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Text(
-                                                text = tr(if (fetchingModels) S.meeting_ai_fetching_models else S.meeting_ai_fetch_models),
-                                                color = if (fetchingModels) p.textMuted else p.onAccent,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1
+                                            Text(tr(S.meeting_copilot_minutes_section_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                            StatusBadgePill(
+                                                text = tr(
+                                                    when {
+                                                        activeCopilot?.isAiGenerated == true -> S.meeting_copilot_badge_ai
+                                                        copilotAutoMinutes -> S.meeting_copilot_badge_local
+                                                        else -> S.meeting_copilot_badge_manual
+                                                    }
+                                                ),
+                                                tone = if (copilotAutoMinutes) BadgeTone.Success else BadgeTone.Accent
                                             )
                                         }
-                                        if (fetchedModels.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 6.dp)
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(p.accentSoft)
-                                                    .border(1.dp, p.accent, RoundedCornerShape(999.dp))
-                                                    .clickable { showModelPicker = !showModelPicker }
-                                                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (showModelPicker) tr(S.meeting_collapse) else tr(S.meeting_ai_select_model, fetchedModels.size),
-                                                    color = p.accent,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1
-                                                )
-                                            }
+                                        activeCopilot?.overview?.takeIf(String::isNotBlank)?.let {
+                                            Text(it, color = p.text, fontSize = 13.sp)
                                         }
-                                    }
-                                    if (fetchingModels) {
-                                        LinearProgressIndicator(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(3.dp)
-                                                .clip(RoundedCornerShape(999.dp)),
-                                            color = p.accent,
-                                            trackColor = p.surfaceAlt
-                                        )
-                                        Text(tr(S.meeting_ai_fetching_models_hint), color = p.accent, fontSize = 11.5.sp)
-                                    } else if (!modelFetchError.isNullOrBlank()) {
-                                        Text(
-                                            text = modelFetchError.orEmpty(),
-                                            color = p.danger,
-                                            fontSize = 11.5.sp
-                                        )
-                                    } else if (hasFetchedModels) {
-                                        val fetchSummary = when {
-                                            fetchedModels.isEmpty() -> tr(S.meeting_ai_models_empty)
-                                            filteredNonChatCount > 0 ->
-                                                tr(S.meeting_ai_models_fetched_filtered, fetchedModels.size, filteredNonChatCount)
-                                            else -> tr(S.meeting_ai_models_fetched, fetchedModels.size)
-                                        }
-                                        Text(
-                                            text = fetchSummary,
-                                            color = if (fetchedModels.isEmpty()) p.warning else p.success,
-                                            fontSize = 11.5.sp
-                                        )
-                                    }
-                                    if (showModelPicker && fetchedModels.isNotEmpty()) {
-                                        val needle = modelFilterQuery.trim().lowercase()
-                                        val filteredModels = remember(fetchedModels, needle) {
-                                            if (needle.isEmpty()) fetchedModels
-                                            else fetchedModels.filter { it.lowercase().contains(needle) }
-                                        }
-                                        CohavoraCard(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            containerColor = p.surfaceAlt,
-                                            cornerRadius = 12.dp,
-                                            contentPadding = PaddingValues(10.dp)
-                                        ) {
-                                            if (fetchedModels.size > 5) {
-                                                OutlinedTextField(
-                                                    value = modelFilterQuery,
-                                                    onValueChange = { modelFilterQuery = it },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    label = { Text(tr(S.meeting_ai_filter_models)) },
-                                                    singleLine = true
-                                                )
-                                                Spacer(Modifier.height(6.dp))
-                                            }
-                                            if (filteredModels.isEmpty()) {
-                                                Text(
-                                                    text = tr(S.meeting_ai_no_matching_model, modelFilterQuery),
-                                                    color = p.textMuted,
-                                                    fontSize = 12.sp
-                                                )
-                                            } else {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(max = 180.dp)
-                                                        .verticalScroll(rememberScrollState()),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    filteredModels.forEach { modelId ->
-                                                        val picked = model.trim() == modelId
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(if (picked) p.accentSoft else p.surface)
-                                                                .border(
-                                                                    1.dp,
-                                                                    if (picked) p.accent else p.border,
-                                                                    RoundedCornerShape(10.dp)
-                                                                )
-                                                                .clickable {
-                                                                    model = modelId
-                                                                    showModelPicker = false
-                                                                }
-                                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.SpaceBetween
-                                                        ) {
-                                                            Text(
-                                                                text = modelId,
-                                                                color = if (picked) p.accent else p.text,
-                                                                fontSize = 12.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                fontFamily = FontFamily.Monospace,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
+                                        if (roomState.connectionState == RoomConnectionBannerState.Connected) {
+                                            roomState.speechStatus?.let { Text(it, color = p.textSub, fontSize = 12.sp) }
+                                            when (roomState.speechMode) {
+                                                MeetingSpeechMode.Starting, MeetingSpeechMode.Device, MeetingSpeechMode.RoomAgent -> {
+                                                    val mode = when (roomState.speechMode) {
+                                                        MeetingSpeechMode.Starting -> tr(S.meeting_speech_starting)
+                                                        MeetingSpeechMode.RoomAgent -> if (roomState.speechTargetLanguage.isNotBlank()) {
+                                                            tr(S.meeting_speech_room_agent_translated, roomState.speechTargetLanguage)
+                                                        } else {
+                                                            tr(S.meeting_speech_room_agent)
+                                                        }
+                                                        else -> tr(S.meeting_speech_device)
+                                                    }
+                                                    Text(mode, color = p.textSub, fontSize = 12.sp)
+                                                    CohavoraPrimaryButton(tr(S.meeting_speech_stop), onStopMeetingSpeech)
+                                                }
+                                                else -> {
+                                                    val preferRoomAgent = !roomState.e2eeEnabled &&
+                                                        translationWorkingMode == AiTranslationWorkingMode.RoomAgentIfAvailable
+                                                    if (!preferRoomAgent) {
+                                                        CohavoraPrimaryButton(
+                                                            text = tr(S.meeting_speech_start_device),
+                                                            onClick = onStartDeviceCaptions,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                    if (!roomState.e2eeEnabled) {
+                                                        val takeover = roomState.speechMode == MeetingSpeechMode.Conflict
+                                                        if (preferRoomAgent) {
+                                                            StatusBadgePill(
+                                                                text = tr(S.meeting_room_agent_recommended_badge),
+                                                                tone = BadgeTone.Accent
                                                             )
-                                                            if (picked) {
-                                                                Spacer(Modifier.width(6.dp))
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Check,
-                                                                    contentDescription = tr(S.meeting_selected_desc),
-                                                                    tint = p.accent,
-                                                                    modifier = Modifier.size(16.dp)
+                                                        }
+                                                        if (confirmRoomAgent) {
+                                                            val languageOptions = listOf(
+                                                                "zh" to tr(S.meeting_lang_opt_zh),
+                                                                "en" to "English",
+                                                                "ja" to "日本語",
+                                                                "ko" to "한국어",
+                                                                "fr" to "Français",
+                                                                "de" to "Deutsch",
+                                                                "es" to "Español",
+                                                            )
+                                                            val prefillEndpoint = defaultTranslationEndpoint.trim()
+                                                                .ifBlank { aiAssistantEndpoint.trim() }
+                                                            val prefillModel = defaultTranslationModel.trim()
+                                                                .ifBlank { aiAssistantModel.trim() }
+                                                            val prefillKey = defaultTranslationApiKey.trim()
+                                                                .ifBlank { aiAssistantApiKey.trim() }
+                                                            val rawPrefillLang = defaultTranslationTargetLanguage.trim().ifBlank { "zh" }
+                                                            val prefillTargetLang = languageOptions.firstOrNull {
+                                                                it.first.equals(rawPrefillLang, ignoreCase = true)
+                                                            }?.first ?: rawPrefillLang
+                                                            val prefillSystemPrompt = defaultTranslationSystemPrompt.trim()
+
+                                                            var enableAgentTranslate by remember(
+                                                                roomState.meetingId,
+                                                                copilotTranslate,
+                                                                translationWorkingMode,
+                                                            ) {
+                                                                mutableStateOf(
+                                                                    copilotTranslate ||
+                                                                        translationWorkingMode == AiTranslationWorkingMode.RoomAgentIfAvailable
+                                                                )
+                                                            }
+                                                            var targetLang by remember(roomState.meetingId) { mutableStateOf(prefillTargetLang) }
+                                                            var targetLangEdited by remember(roomState.meetingId) { mutableStateOf(false) }
+                                                            var transEndpoint by remember(roomState.meetingId) { mutableStateOf(prefillEndpoint) }
+                                                            var transModel by remember(roomState.meetingId) { mutableStateOf(prefillModel) }
+                                                            var transKey by remember(roomState.meetingId) { mutableStateOf(prefillKey) }
+                                                            var transSystemPrompt by remember(roomState.meetingId) { mutableStateOf(prefillSystemPrompt) }
+
+                                                            LaunchedEffect(
+                                                                prefillEndpoint,
+                                                                prefillModel,
+                                                                prefillKey,
+                                                                prefillTargetLang,
+                                                                prefillSystemPrompt,
+                                                            ) {
+                                                                if (transEndpoint.isBlank() && prefillEndpoint.isNotBlank()) {
+                                                                    transEndpoint = prefillEndpoint
+                                                                }
+                                                                if (transModel.isBlank() && prefillModel.isNotBlank()) {
+                                                                    transModel = prefillModel
+                                                                }
+                                                                if (transKey.isBlank() && prefillKey.isNotBlank()) {
+                                                                    transKey = prefillKey
+                                                                }
+                                                                if (!targetLangEdited) {
+                                                                    targetLang = prefillTargetLang
+                                                                }
+                                                                if (transSystemPrompt.isBlank() && prefillSystemPrompt.isNotBlank()) {
+                                                                    transSystemPrompt = prefillSystemPrompt
+                                                                }
+                                                            }
+
+                                                            Text(
+                                                                tr(if (takeover) S.meeting_room_agent_takeover_hint else S.meeting_room_agent_local_hint),
+                                                                color = p.textSub, fontSize = 12.sp,
+                                                            )
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                androidx.compose.material3.Checkbox(enableAgentTranslate, { enableAgentTranslate = it })
+                                                                Text(tr(S.meeting_room_agent_translate_toggle), fontSize = 12.sp)
+                                                            }
+                                                            if (enableAgentTranslate) {
+                                                                val isLoopbackEndpoint = isLoopbackTranslationEndpoint(transEndpoint)
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                ) {
+                                                                    languageOptions.forEach { (code, label) ->
+                                                                        val selectedLang = targetLang == code
+                                                                        Surface(
+                                                                            shape = RoundedCornerShape(8.dp),
+                                                                            color = if (selectedLang) p.accent else p.surfaceAlt,
+                                                                            modifier = Modifier.clickable {
+                                                                                targetLang = code
+                                                                                targetLangEdited = true
+                                                                            },
+                                                                        ) {
+                                                                            Text(
+                                                                                label,
+                                                                                color = if (selectedLang) p.onAccent else p.text,
+                                                                                fontSize = 11.5.sp,
+                                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                                OutlinedTextField(
+                                                                    value = transEndpoint,
+                                                                    onValueChange = { if (it.length <= 2048) transEndpoint = it },
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    label = { Text(tr(S.meeting_room_agent_trans_endpoint)) },
+                                                                    singleLine = true,
+                                                                )
+                                                                OutlinedTextField(
+                                                                    value = transModel,
+                                                                    onValueChange = { if (it.length <= 160) transModel = it },
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    label = { Text(tr(S.meeting_room_agent_trans_model)) },
+                                                                    singleLine = true,
+                                                                )
+                                                                OutlinedTextField(
+                                                                    value = transKey,
+                                                                    onValueChange = { if (it.length <= 4096) transKey = it },
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    label = { Text(tr(S.meeting_room_agent_trans_key)) },
+                                                                    placeholder = if (isLoopbackEndpoint) {
+                                                                        { Text(tr(S.meeting_room_agent_trans_key_loopback_hint), fontSize = 11.5.sp) }
+                                                                    } else {
+                                                                        null
+                                                                    },
+                                                                    singleLine = true,
+                                                                    visualTransformation = PasswordVisualTransformation(),
+                                                                )
+                                                                OutlinedTextField(
+                                                                    value = transSystemPrompt,
+                                                                    onValueChange = { if (it.length <= 4096) transSystemPrompt = it },
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    label = { Text(tr(S.meeting_room_agent_trans_system_prompt)) },
+                                                                    placeholder = {
+                                                                        Text(tr(S.meeting_room_agent_trans_system_prompt_hint), fontSize = 11.5.sp)
+                                                                    },
+                                                                    minLines = 1,
+                                                                    maxLines = 3,
+                                                                )
+                                                                if (transSystemPrompt.isNotBlank()) {
+                                                                    Text(
+                                                                        text = tr(S.meeting_room_agent_trans_prompt_override_note),
+                                                                        color = p.accent,
+                                                                        fontSize = 11.sp,
+                                                                    )
+                                                                }
+                                                            }
+                                                            val canConfirmAgent = !enableAgentTranslate || (
+                                                                transEndpoint.isNotBlank() &&
+                                                                    transModel.isNotBlank() &&
+                                                                    (transKey.isNotBlank() || isLoopbackTranslationEndpoint(transEndpoint))
+                                                                )
+                                                            CohavoraPrimaryButton(
+                                                                text = tr(if (takeover) S.meeting_room_agent_confirm_takeover else S.meeting_room_agent_confirm_publish),
+                                                                enabled = canConfirmAgent,
+                                                                onClick = {
+                                                                    val config = if (enableAgentTranslate) {
+                                                                        RoomAgentTranslationConfig(
+                                                                            endpoint = transEndpoint.trim(),
+                                                                            model = transModel.trim(),
+                                                                            key = transKey.trim(),
+                                                                            targetLanguage = targetLang.trim().ifBlank { "zh" },
+                                                                            systemPrompt = transSystemPrompt.trim(),
+                                                                            customHeaders = defaultTranslationCustomHeaders,
+                                                                            connectTimeoutMs = defaultTranslationConnectTimeoutMs,
+                                                                            idleTimeoutMs = defaultTranslationIdleTimeoutMs,
+                                                                        )
+                                                                    } else null
+                                                                    transKey = ""
+                                                                    confirmRoomAgent = false
+                                                                    onStartRoomCaptionAgent(takeover, config)
+                                                                },
+                                                            )
+                                                        } else {
+                                                            val agentBtnText = tr(
+                                                                if (takeover) S.meeting_room_agent_takeover else S.meeting_room_agent_serve
+                                                            )
+                                                            if (preferRoomAgent) {
+                                                                CohavoraPrimaryButton(
+                                                                    text = agentBtnText,
+                                                                    onClick = { confirmRoomAgent = true },
+                                                                    modifier = Modifier.fillMaxWidth()
+                                                                )
+                                                            } else {
+                                                                CohavoraOutlineButton(
+                                                                    text = agentBtnText,
+                                                                    onClick = { confirmRoomAgent = true },
+                                                                    modifier = Modifier.fillMaxWidth()
                                                                 )
                                                             }
                                                         }
                                                     }
+                                                    if (preferRoomAgent) {
+                                                        CohavoraOutlineButton(
+                                                            text = tr(S.meeting_speech_start_device),
+                                                            onClick = onStartDeviceCaptions,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    OutlinedTextField(
-                                        value = key,
-                                        onValueChange = { if (it.length <= 4096) key = it },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        label = { Text(tr(S.meeting_ai_api_key_label)) },
-                                        singleLine = true,
-                                        visualTransformation = PasswordVisualTransformation()
-                                    )
-                                    if (askAssistant) {
-                                        OutlinedTextField(question, { if (it.length <= 2000) question = it },
-                                            label = { Text(tr(S.meeting_ai_question_label)) }, maxLines = 3)
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            androidx.compose.material3.Checkbox(allowActions, { allowActions = it })
-                                            Text(tr(S.meeting_ai_allow_actions))
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            androidx.compose.material3.Checkbox(allowDirectory, { allowDirectory = it })
-                                            Text(tr(S.meeting_ai_allow_directory))
-                                        }
-                                    }
-                                    CohavoraPrimaryButton(
-                                        text = tr(if (askAssistant) S.meeting_ai_send_question else S.meeting_ai_generate_minutes),
-                                        enabled = roomState.connectionState == RoomConnectionBannerState.Connected &&
-                                            endpoint.isNotBlank() && model.isNotBlank() && key.isNotBlank() &&
-                                            (!askAssistant || question.isNotBlank()),
-                                        onClick = {
-                                            cancelModelFetch()
-                                            if (askAssistant) {
-                                                onAskMeetingAssistant(roomState.meetingId, endpoint.trim(), model.trim(),
-                                                    key.trim(), question, allowActions, allowDirectory)
+                                        CohavoraCard(containerColor = p.accentSoft, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                                            Text(tr(S.meeting_copilot_highlights_title), color = p.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                            Spacer(Modifier.height(6.dp))
+                                            if (activeCopilot == null || activeCopilot.highlights.isEmpty()) {
+                                                Text(
+                                                    tr(if (copilotAutoMinutes) S.meeting_copilot_waiting else S.meeting_copilot_auto_off),
+                                                    color = p.textSub,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 18.sp
+                                                )
                                             } else {
-                                                onGenerateAiMinutes(roomState.meetingId, endpoint.trim(), model.trim(), key.trim())
+                                                activeCopilot.highlights.forEach { h ->
+                                                    Text("• $h", color = p.text, fontSize = 12.sp, lineHeight = 18.sp)
+                                                    Spacer(Modifier.height(4.dp))
+                                                }
                                             }
-                                            key = ""
-                                            configureAi = false
-                                        },
-                                    )
-                                } else if (assistant.pending == null &&
-                                    roomState.connectionState == RoomConnectionBannerState.Connected) {
-                                    CohavoraPrimaryButton(tr(S.meeting_ai_ask_assistant), {
-                                        askAssistant = true
-                                        configureAi = true
-                                    })
-                                    if (roomState.captions.any { it.isFinal }) {
-                                        CohavoraPrimaryButton(tr(S.meeting_ai_generate_with_ai), {
-                                            askAssistant = false
-                                            configureAi = true
-                                        })
+                                        }
+                                        activeCopilot?.decisions?.takeIf { it.isNotEmpty() }?.let { decisions ->
+                                            Text(tr(S.meeting_copilot_decisions_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            decisions.forEach { Text("• $it", color = p.text, fontSize = 12.sp) }
+                                        }
+                                        if (activeCopilot != null && activeCopilot.actionItems.isNotEmpty()) {
+                                            Text(tr(S.meeting_copilot_actions_title, activeCopilot.actionItems.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            activeCopilot.actionItems.forEach { todo ->
+                                                CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
+                                                    Text(tr(S.meeting_copilot_action_item, todo.owner, todo.task), color = p.text, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                        if (roomState.captions.isNotEmpty()) {
+                                            Text(tr(S.meeting_copilot_transcript_title, roomState.captions.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
+                                                val allowCaptionTranslation = copilotTranslate ||
+                                                    roomState.speechTargetLanguage.isNotBlank() ||
+                                                    captionDisplayMode == AiCaptionDisplayMode.TranslatedOnly
+                                                roomState.captions.takeLast(6).forEachIndexed { idx, entry ->
+                                                    if (idx > 0) Spacer(Modifier.height(5.dp))
+                                                    val lines = resolveCaptionLines(entry, captionDisplayMode, allowCaptionTranslation)
+                                                    Text(
+                                                        text = lines.primaryText,
+                                                        color = p.text,
+                                                        fontSize = 11.5.sp,
+                                                        lineHeight = 16.sp
+                                                    )
+                                                    lines.translatedLine?.let { translated ->
+                                                        Text(
+                                                            text = translated,
+                                                            color = p.accent,
+                                                            fontSize = 11.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (!roomState.e2eeEnabled) {
+                                            roomState.copilotAiMessage?.let { Text(it, color = p.textSub, fontSize = 12.sp) }
+                                            if (roomState.copilotAiBusy) {
+                                                CohavoraPrimaryButton(
+                                                    text = tr(S.meeting_ai_cancel),
+                                                    onClick = onCancelAiMinutes,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            } else if (roomState.connectionState == RoomConnectionBannerState.Connected) {
+                                                if (!aiAssistantConfigured) {
+                                                    CohavoraCard(
+                                                        containerColor = p.surfaceAlt,
+                                                        cornerRadius = 12.dp,
+                                                        contentPadding = PaddingValues(10.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = tr(S.meeting_ai_minutes_unconfigured_hint),
+                                                            color = p.textSub,
+                                                            fontSize = 12.sp,
+                                                            lineHeight = 17.sp
+                                                        )
+                                                        Spacer(Modifier.height(8.dp))
+                                                        CohavoraOutlineButton(
+                                                            text = tr(S.meeting_ai_open_settings_btn),
+                                                            icon = Icons.Rounded.Settings,
+                                                            onClick = {
+                                                                activeSheet = null
+                                                                onOpenAiAssistantSettings()
+                                                            },
+                                                            height = 38.dp,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                } else if (roomState.captions.any { it.isFinal }) {
+                                                    if (aiAssistantProfileSummary.isNotBlank()) {
+                                                        Text(aiAssistantProfileSummary, color = p.textSub, fontSize = 11.5.sp)
+                                                    }
+                                                    CohavoraPrimaryButton(
+                                                        text = tr(S.meeting_ai_generate_with_ai),
+                                                        onClick = {
+                                                            onGenerateAiMinutes(
+                                                                roomState.meetingId,
+                                                                aiAssistantEndpoint.trim(),
+                                                                aiAssistantModel.trim(),
+                                                                aiAssistantApiKey.trim()
+                                                            )
+                                                        },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        CohavoraPrimaryButton(
+                                            text = tr(S.meeting_copilot_export_md),
+                                            onClick = {
+                                                minutesExportResult = onExportMeetingMinutes() ?: AppStrings.get(S.meeting_copilot_export_failed)
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        minutesExportResult?.let { tip ->
+                                            Text(tip, color = p.accent, fontSize = 11.5.sp)
+                                        }
                                     }
                                 }
-                            }
-                            CohavoraPrimaryButton(
-                                text = tr(S.meeting_copilot_export_md),
-                                onClick = {
-                                    minutesExportResult = onExportMeetingMinutes() ?: AppStrings.get(S.meeting_copilot_export_failed)
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            minutesExportResult?.let { tip ->
-                                Text(tip, color = p.accent, fontSize = 11.5.sp)
                             }
                         }
                     }
@@ -3027,7 +3126,13 @@ fun MeetingScreen(
                                 onUpdateSkipSharePreSheet(dontShowAgain)
                                 activeSheet = null
                                 launchScreenShareFlow(shareSystemAudioDefault, shareQualityMode)
-                            }
+                            },
+                            shareDndProtection = shareDndProtection,
+                            dndPermissionGranted = dndPermissionGranted,
+                            shareStatusBarMask = shareStatusBarMask,
+                            onToggleDndProtection = onUpdateShareDndProtection,
+                            onRequestDndPermission = onRequestDndPermission,
+                            onToggleStatusBarMask = onUpdateShareStatusBarMask
                         )
                     }
 
@@ -3054,7 +3159,13 @@ fun MeetingScreen(
                             onStopShare = {
                                 activeSheet = null
                                 onStopScreenShare()
-                            }
+                            },
+                            shareDndProtection = shareDndProtection,
+                            dndPermissionGranted = dndPermissionGranted,
+                            shareStatusBarMask = shareStatusBarMask,
+                            onToggleDndProtection = onUpdateShareDndProtection,
+                            onRequestDndPermission = onRequestDndPermission,
+                            onToggleStatusBarMask = onUpdateShareStatusBarMask
                         )
                     }
 
@@ -3726,6 +3837,18 @@ private fun VideoTileCard(
     val shape = RoundedCornerShape(18.dp)
     val accentCol = Color(participant.accentHex)
     val effectiveTrackKey = trackKeyOverride ?: participant.cameraTrackKey ?: participant.videoTrackKey
+    val reduceMotion = rememberReduceMotionEnabled()
+    val borderCol by animateColorAsState(
+        targetValue = if (participant.speaking) Color(0xFF2DD4BF) else Color(0x1AFFFFFF),
+        animationSpec = if (reduceMotion) snap() else tween(150),
+        label = "speakerBorder"
+    )
+    var firstFrameArrived by remember(effectiveTrackKey, attachSurface) { mutableStateOf(false) }
+    val avatarCoverAlpha by animateFloatAsState(
+        targetValue = if (attachSurface && firstFrameArrived) 0f else 1f,
+        animationSpec = if (reduceMotion) snap() else tween(150),
+        label = "avatarCoverAlpha"
+    )
     Box(
         modifier = modifier
             .clip(shape)
@@ -3737,7 +3860,7 @@ private fun VideoTileCard(
             )
             .border(
                 width = if (participant.speaking) 2.dp else 1.dp,
-                color = if (participant.speaking) Color(0xFF2DD4BF) else Color(0x1AFFFFFF),
+                color = borderCol,
                 shape = shape
             )
     ) {
@@ -3750,15 +3873,23 @@ private fun VideoTileCard(
                 onSurfaceAvailable = onAttachSurface,
                 onSurfaceResized = onResizeSurface,
                 onSurfaceDestroyed = onDetachSurface,
+                onFirstFrameRendered = { firstFrameArrived = true },
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            AvatarCircle(
-                initials = participant.shortName,
-                backgroundColor = accentCol,
-                size = if (compact) 42.dp else 66.dp,
-                modifier = Modifier.align(Alignment.Center)
-            )
+        }
+        if (!attachSurface || avatarCoverAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = avatarCoverAlpha },
+                contentAlignment = Alignment.Center
+            ) {
+                AvatarCircle(
+                    initials = participant.shortName,
+                    backgroundColor = accentCol,
+                    size = if (compact) 42.dp else 66.dp
+                )
+            }
         }
 
         if (onDoubleTap != null) {
@@ -3991,6 +4122,55 @@ private fun ChatAttachmentCard(
             }
         }
     }
+}
+
+private data class ResolvedCaptionLines(
+    val primaryText: String,
+    val translatedLine: String? = null,
+)
+
+@Composable
+private fun resolveCaptionLines(
+    entry: MeetingCaptionEntry,
+    displayMode: AiCaptionDisplayMode,
+    allowTranslation: Boolean = true,
+): ResolvedCaptionLines {
+    val suffix = if (entry.isFinal) "" else "…"
+    val original = "${entry.text}$suffix"
+    val hasTranslated = entry.translatedText.isNotBlank()
+    return when (displayMode) {
+        AiCaptionDisplayMode.Bilingual -> ResolvedCaptionLines(
+            primaryText = tr(S.meeting_caption_line, entry.speakerName, original),
+            translatedLine = if (allowTranslation && hasTranslated) {
+                tr(S.meeting_caption_translated, entry.translatedText)
+            } else {
+                null
+            },
+        )
+        AiCaptionDisplayMode.TranslatedOnly -> ResolvedCaptionLines(
+            primaryText = tr(
+                S.meeting_caption_line,
+                entry.speakerName,
+                if (hasTranslated) entry.translatedText else original,
+            ),
+            translatedLine = null,
+        )
+        AiCaptionDisplayMode.OriginalOnly -> ResolvedCaptionLines(
+            primaryText = tr(S.meeting_caption_line, entry.speakerName, original),
+            translatedLine = null,
+        )
+    }
+}
+
+private fun isLoopbackTranslationEndpoint(rawEndpoint: String): Boolean {
+    val trimmed = rawEndpoint.trim()
+    if (trimmed.isEmpty() || '\\' in trimmed) return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme != "http" && scheme != "https") return false
+    if (!uri.rawUserInfo.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null) return false
+    val host = uri.host?.lowercase().orEmpty().removeSurrounding("[", "]")
+    return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 private fun decodeScaledImageBitmap(path: String, maxDimPx: Int): ImageBitmap? {

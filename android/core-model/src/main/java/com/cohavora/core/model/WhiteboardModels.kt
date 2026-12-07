@@ -136,5 +136,7 @@ data class ScreenShareSessionState(
     val uplinkFrames: Long = 0L,
     val estimatedBitrateKbps: Int = 0,
     val elapsedSeconds: Long = 0L,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val capturedContentVisible: Boolean = true,
+    val statusBarCropActive: Boolean = false,
 )

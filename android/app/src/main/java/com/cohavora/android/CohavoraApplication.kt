@@ -2,25 +2,61 @@ package com.cohavora.android
 
 import android.app.Application
 import android.content.res.Configuration
+import android.os.Process
 import com.cohavora.core.media.CrashEvidenceStore
 import com.cohavora.core.media.MeetingRoomEngine
 import com.cohavora.core.model.AppLanguage
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.FloatingDockState
 import com.cohavora.core.storage.AppSettingsStore
+import com.cohavora.core.storage.PushRegistrationStore
+import com.cohavora.android.push.PushWakeManager
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class CohavoraApplication : Application() {
     lateinit var settingsStore: AppSettingsStore
         private set
 
-    lateinit var meetingEngine: MeetingRoomEngine
-        private set
+    val pushRegistrationStore: PushRegistrationStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        PushRegistrationStore(this)
+    }
 
-    lateinit var sessionController: AppSessionController
-        private set
+    private val mutableStartupReady = MutableStateFlow(false)
+    val startupReady: StateFlow<Boolean> = mutableStartupReady.asStateFlow()
+    val isStartupReady: Boolean
+        get() = mutableStartupReady.value
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val callObserverInstalled = AtomicBoolean(false)
+
+    @Volatile
+    private var callNotificationController: CallNotificationController? = null
+
+    val meetingEngine: MeetingRoomEngine by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MeetingRoomEngine(this)
+    }
+
+    val sessionController: AppSessionController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        AppSessionController(
+            context = this,
+            settingsStore = settingsStore,
+            meetingEngine = meetingEngine,
+            pushRegistrationStore = pushRegistrationStore
+        ).also { controller ->
+            installIncomingCallNotificationObserver(controller)
+            markStartupReady()
+        }
+    }
 
     private val startedActivityTokens = LinkedHashSet<Int>()
     private val mutableAppInForeground = MutableStateFlow(false)
@@ -32,8 +68,12 @@ class CohavoraApplication : Application() {
     val shareFloatingDockState: StateFlow<FloatingDockState> = mutableShareFloatingDockState.asStateFlow()
 
     fun onActivityStarted(activityToken: Int) {
+        val wasBackground = startedActivityTokens.isEmpty()
         startedActivityTokens.add(activityToken)
         mutableAppInForeground.value = startedActivityTokens.isNotEmpty()
+        if (wasBackground && isStartupReady) {
+            sessionController.onAppReturnedToForeground()
+        }
     }
 
     fun onActivityStopped(activityToken: Int) {
@@ -68,8 +108,53 @@ class CohavoraApplication : Application() {
         AppLocale.init(this, initialLang)
         AppLocale.syncPlatformPerAppLocale(this, initialLang)
         lastSyncedPlatformLanguage = initialLang
-        meetingEngine = MeetingRoomEngine(this)
-        sessionController = AppSessionController(this, settingsStore, meetingEngine)
+        Thread(
+            {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                Class.forName("com.cohavora.kernel.CohavoraKernelBridge")
+                sessionController
+                markStartupReady()
+                PushWakeManager.initialize(this)
+            },
+            "cohavora-cold-warmup"
+        ).apply {
+            priority = Thread.MAX_PRIORITY - 1
+            start()
+        }
+    }
+
+    private fun markStartupReady() {
+        mutableStartupReady.value = true
+    }
+
+    fun dismissIncomingCallNotification() {
+        callNotificationController?.cancel()
+    }
+
+    private fun installIncomingCallNotificationObserver(controller: AppSessionController) {
+        if (!callObserverInstalled.compareAndSet(false, true)) return
+        appScope.launch {
+            val notifController = CallNotificationController(
+                context = this@CohavoraApplication,
+                onAcceptCall = { controller.acceptIncomingCall() },
+                onDeclineCall = { controller.rejectIncomingCall() }
+            ).also {
+                it.register()
+                callNotificationController = it
+            }
+            combine(
+                controller.uiState.map { it.incomingCall }.distinctUntilChanged(),
+                appInForeground
+            ) { incomingCall, inForeground ->
+                incomingCall to inForeground
+            }.collect { (incomingCall, inForeground) ->
+                if (incomingCall != null && !inForeground) {
+                    notifController.showIncomingCall(incomingCall)
+                } else {
+                    notifController.cancel()
+                }
+            }
+        }
     }
 
     fun syncExternalPlatformLocale() {
@@ -83,8 +168,12 @@ class CohavoraApplication : Application() {
             AppLocale.setSelectedLanguage(platformLang)
             markSyncedPlatformLanguage(platformLang)
         }
-        if (::sessionController.isInitialized) {
+        if (isStartupReady) {
             sessionController.refreshLocalizedDefaults()
+            val incoming = sessionController.uiState.value.incomingCall
+            if (incoming != null && !appInForeground.value) {
+                callNotificationController?.showIncomingCall(incoming)
+            }
         }
     }
 

@@ -48,6 +48,10 @@
     <string name="app_call_reject">拒绝</string>
     <string name="app_call_accept">接听</string>
     <string name="app_call_cancel">取消呼叫</string>
+    <string name="app_call_notif_channel_name">来电提醒</string>
+    <string name="app_call_notif_channel_desc">在后台或锁屏时提供 1v1 与会议邀请来电响铃及全屏接听控制</string>
+    <string name="app_call_notif_unknown_caller">Cohavora 来电</string>
+    <string name="app_call_notif_body_with_title">%1$s · %2$s</string>
 
     <!-- Foreground Services & Floating Overlay -->
     <string name="app_fgs_meeting_default_title">Cohavora 会议进行中</string>
@@ -60,6 +64,7 @@
     <string name="app_overlay_audio_off">共享音频：关</string>
     <string name="app_overlay_return_meeting">回会议</string>
     <string name="app_overlay_share_active">屏幕共享中</string>
+    <string name="app_overlay_share_hidden">共享画面已隐藏</string>
     <string name="app_overlay_share_paused">屏幕共享已暂停</string>
     <string name="app_share_service_unsupported">当前设备不支持屏幕共享服务</string>
     <string name="app_share_permission_required">请重新授予屏幕共享权限</string>
@@ -71,6 +76,7 @@
     <string name="app_fgs_share_title_starting">正在启动屏幕共享 · Cohavora</string>
     <string name="app_fgs_share_title_paused_call">屏幕共享已暂停（系统通话中）</string>
     <string name="app_fgs_share_title_paused">屏幕共享已暂停 · Cohavora</string>
+    <string name="app_fgs_share_title_content_hidden">共享画面已隐藏（应用切入后台）</string>
     <string name="app_fgs_share_title_active">屏幕共享中 · Cohavora</string>
     <string name="app_fgs_share_action_mute_audio">关闭音频</string>
     <string name="app_fgs_share_action_unmute_audio">开启音频</string>
@@ -211,4 +217,10 @@
     <string name="app_session_cred_replaced">当前会话已被替换，请重新登录</string>
     <string name="app_meeting_e2ee_unknown_policy">无法确认会议加密策略，已阻止明文入会</string>
     <string name="app_meeting_e2ee_key_missing_join">此次入会需要会议共享密钥，请配置后重试</string>
+    <string name="app_assistant_direct_call_started">已向「%s」发起 1v1 呼叫。</string>
+    <string name="app_copilot_export_label">AI 对话已导出</string>
+    <string name="app_copilot_export_empty">当前没有可导出的对话内容。</string>
+    <string name="app_copilot_export_failed">导出 AI 对话失败。</string>
+    <string name="app_copilot_image_limit_reached">每条消息最多可附加 %d 张图片。</string>
+    <string name="app_share_dnd_settings_failed">无法打开系统勿扰权限设置页</string>
 </resources>
