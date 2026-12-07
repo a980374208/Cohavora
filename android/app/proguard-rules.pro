@@ -5,3 +5,5 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+-dontwarn com.xiaomi.mipush.**
+-keep class com.cohavora.android.push.** { *; }

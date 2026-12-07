@@ -5,41 +5,46 @@
 #include <string>
 #include <vector>
 
-#include "src/core/call_invite_policy.h"
-#include "src/core/meeting_catalog_policy.h"
-#include "src/core/presence_watch_policy.h"
-#include "src/kernel_jni/jni_room.h"
+#include "jni_room.h"
 
 namespace {
 
 using namespace cohavora::jni;
-using cohavora::call::CallInviteCoordinator;
-using cohavora::call::CallLiveKitMeta;
-using cohavora::call::CallSessionMeta;
-using cohavora::call::CallStreamEventKind;
-using cohavora::call::CallTransitionResult;
-using cohavora::catalog::MeetingCatalogCoordinator;
-using cohavora::catalog::RefreshBeginResult;
-using cohavora::catalog::RefreshCompleteResult;
-using cohavora::catalog::WriteBeginResult;
-using cohavora::catalog::WriteCompleteResult;
-using cohavora::presence::PresenceWatchCoordinator;
-using cohavora::presence::ViewportSource;
-using cohavora::presence::WatchDispatchPlan;
 
 struct CallInviteJniSession {
     std::mutex mutex;
-    CallInviteCoordinator coordinator;
+    cohavora_call_invite* handle = nullptr;
+
+    CallInviteJniSession() : handle(cohavora_call_invite_create()) {}
+    ~CallInviteJniSession() {
+        if (handle) {
+            cohavora_call_invite_destroy(handle);
+        }
+    }
 };
 
 struct MeetingCatalogJniSession {
     std::mutex mutex;
-    MeetingCatalogCoordinator coordinator;
+    cohavora_catalog* handle = nullptr;
+
+    MeetingCatalogJniSession() : handle(cohavora_catalog_create()) {}
+    ~MeetingCatalogJniSession() {
+        if (handle) {
+            cohavora_catalog_destroy(handle);
+        }
+    }
 };
 
 struct PresenceWatchJniSession {
     std::mutex mutex;
-    PresenceWatchCoordinator coordinator;
+    cohavora_presence* handle = nullptr;
+
+    PresenceWatchJniSession() : handle(cohavora_presence_create()) {}
+    ~PresenceWatchJniSession() {
+        if (handle) {
+            cohavora_presence_destroy(handle);
+        }
+    }
 };
 
 CallInviteJniSession* CallFromHandle(jlong handle) {
@@ -54,7 +59,60 @@ PresenceWatchJniSession* WatchFromHandle(jlong handle) {
     return handle != 0 ? reinterpret_cast<PresenceWatchJniSession*>(handle) : nullptr;
 }
 
-jobjectArray PackCallTransition(JNIEnv* env, const CallTransitionResult& r) {
+struct CallTransitionCopy {
+    bool visited = false;
+    std::uint64_t flags = 0;
+    int32_t phase = COHAVORA_CALL_PHASE_IDLE;
+    std::uint64_t auth_generation = 0;
+    std::uint64_t call_generation = 0;
+    std::uint64_t stale_event_count = 0;
+    int32_t timeout_ms = 0;
+    int32_t terminal_reason = COHAVORA_CALL_TERM_NONE;
+    std::string send_cancel_call_id;
+    std::string send_reject_call_id;
+    std::string send_reject_reason;
+    std::string notice_code;
+    std::string session_call_id;
+};
+
+void VisitCopyCallTransition(const cohavora_call_transition_view* r, void* user_data) {
+    if (!r || !user_data) return;
+    auto* out = static_cast<CallTransitionCopy*>(user_data);
+    out->visited = true;
+    std::uint64_t flags = 0;
+    if (r->accepted) flags |= (1ull << 0);
+    if (r->ignored_stale) flags |= (1ull << 1);
+    if (r->buffered) flags |= (1ull << 2);
+    if (r->state_changed) flags |= (1ull << 3);
+    if (r->start_ringtone) flags |= (1ull << 4);
+    if (r->stop_ringtone) flags |= (1ull << 5);
+    if (r->start_ringback) flags |= (1ull << 6);
+    if (r->stop_ringback) flags |= (1ull << 7);
+    if (r->arm_timeout) flags |= (1ull << 8);
+    if (r->disarm_timeout) flags |= (1ull << 9);
+    if (r->emit_incoming) flags |= (1ull << 10);
+    if (r->emit_silent_missed) flags |= (1ull << 11);
+    if (r->emit_accepted_handoff) flags |= (1ull << 12);
+    if (r->matched_outgoing) flags |= (1ull << 13);
+    if (r->matched_incoming) flags |= (1ull << 14);
+    if (r->emit_ended) flags |= (1ull << 15);
+    if (r->acquire_entry_reservation) flags |= (1ull << 16);
+    if (r->release_entry_reservation) flags |= (1ull << 17);
+    out->flags = flags;
+    out->phase = r->phase;
+    out->auth_generation = r->auth_generation;
+    out->call_generation = r->call_generation;
+    out->stale_event_count = r->stale_event_count;
+    out->timeout_ms = r->timeout_ms;
+    out->terminal_reason = r->terminal_reason;
+    out->send_cancel_call_id = r->send_cancel_call_id ? r->send_cancel_call_id : "";
+    out->send_reject_call_id = r->send_reject_call_id ? r->send_reject_call_id : "";
+    out->send_reject_reason = r->send_reject_reason ? r->send_reject_reason : "";
+    out->notice_code = r->notice_code ? r->notice_code : "";
+    out->session_call_id = (r->has_session && r->session.call_id) ? r->session.call_id : "";
+}
+
+jobjectArray PackCallTransition(JNIEnv* env, const CallTransitionCopy& r) {
     if (!env) return nullptr;
     jclass objCls = env->FindClass("java/lang/Object");
     if (!objCls || env->ExceptionCheck()) {
@@ -68,29 +126,9 @@ jobjectArray PackCallTransition(JNIEnv* env, const CallTransitionResult& r) {
         return nullptr;
     }
 
-    std::uint64_t flags = 0;
-    if (r.accepted) flags |= (1ull << 0);
-    if (r.ignored_stale) flags |= (1ull << 1);
-    if (r.buffered) flags |= (1ull << 2);
-    if (r.state_changed) flags |= (1ull << 3);
-    if (r.start_ringtone) flags |= (1ull << 4);
-    if (r.stop_ringtone) flags |= (1ull << 5);
-    if (r.start_ringback) flags |= (1ull << 6);
-    if (r.stop_ringback) flags |= (1ull << 7);
-    if (r.arm_timeout) flags |= (1ull << 8);
-    if (r.disarm_timeout) flags |= (1ull << 9);
-    if (r.emit_incoming) flags |= (1ull << 10);
-    if (r.emit_silent_missed) flags |= (1ull << 11);
-    if (r.emit_accepted_handoff) flags |= (1ull << 12);
-    if (r.matched_outgoing) flags |= (1ull << 13);
-    if (r.matched_incoming) flags |= (1ull << 14);
-    if (r.emit_ended) flags |= (1ull << 15);
-    if (r.acquire_entry_reservation) flags |= (1ull << 16);
-    if (r.release_entry_reservation) flags |= (1ull << 17);
-
     constexpr jsize kScalarLen = 7;
     const jlong scalars[kScalarLen] = {
-        static_cast<jlong>(flags),
+        static_cast<jlong>(r.flags),
         static_cast<jlong>(r.phase),
         static_cast<jlong>(r.auth_generation),
         static_cast<jlong>(r.call_generation),
@@ -135,14 +173,43 @@ jobjectArray PackCallTransition(JNIEnv* env, const CallTransitionResult& r) {
         !setStr(2, r.send_reject_call_id) ||
         !setStr(3, r.send_reject_reason) ||
         !setStr(4, r.notice_code) ||
-        !setStr(5, r.session ? r.session->call_id : std::string{})) {
+        !setStr(5, r.session_call_id)) {
         env->DeleteLocalRef(envelope);
         return nullptr;
     }
     return envelope;
 }
 
-jobjectArray PackWatchPlan(JNIEnv* env, const WatchDispatchPlan& plan) {
+struct WatchPlanCopy {
+    bool should_send = false;
+    std::vector<std::string> fixed_ids;
+    std::vector<std::string> viewport_ids;
+};
+
+void VisitCopyWatchPlan(
+    uint8_t should_send,
+    const char* const* fixed_ids,
+    size_t fixed_count,
+    const char* const* viewport_ids,
+    size_t viewport_count,
+    void* user_data) {
+    if (!user_data) return;
+    auto* plan = static_cast<WatchPlanCopy*>(user_data);
+    plan->should_send = (should_send != 0);
+    plan->fixed_ids.clear();
+    plan->viewport_ids.clear();
+    if (!plan->should_send) return;
+    plan->fixed_ids.reserve(fixed_count);
+    for (size_t i = 0; i < fixed_count; ++i) {
+        plan->fixed_ids.emplace_back(fixed_ids && fixed_ids[i] ? fixed_ids[i] : "");
+    }
+    plan->viewport_ids.reserve(viewport_count);
+    for (size_t i = 0; i < viewport_count; ++i) {
+        plan->viewport_ids.emplace_back(viewport_ids && viewport_ids[i] ? viewport_ids[i] : "");
+    }
+}
+
+jobjectArray PackWatchPlan(JNIEnv* env, const WatchPlanCopy& plan) {
     if (!env || !plan.should_send) return nullptr;
     jclass objCls = env->FindClass("java/lang/Object");
     if (!objCls || env->ExceptionCheck()) {
@@ -179,7 +246,7 @@ jobjectArray PackWatchPlan(JNIEnv* env, const WatchDispatchPlan& plan) {
     return out;
 }
 
-jlongArray PackRefreshBegin(JNIEnv* env, const RefreshBeginResult& res) {
+jlongArray PackRefreshBegin(JNIEnv* env, const cohavora_catalog_refresh_begin_result& res) {
     if (!env) return nullptr;
     jlongArray out = env->NewLongArray(3);
     if (!out || env->ExceptionCheck()) {
@@ -200,7 +267,7 @@ jlongArray PackRefreshBegin(JNIEnv* env, const RefreshBeginResult& res) {
     return out;
 }
 
-jlongArray PackRefreshComplete(JNIEnv* env, const RefreshCompleteResult& res) {
+jlongArray PackRefreshComplete(JNIEnv* env, const cohavora_catalog_refresh_complete_result& res) {
     if (!env) return nullptr;
     jlongArray out = env->NewLongArray(6);
     if (!out || env->ExceptionCheck()) {
@@ -224,6 +291,15 @@ jlongArray PackRefreshComplete(JNIEnv* env, const RefreshCompleteResult& res) {
     return out;
 }
 
+std::vector<const char*> ToCStringPointers(const std::vector<std::string>& items) {
+    std::vector<const char*> ptrs;
+    ptrs.reserve(items.size());
+    for (const auto& s : items) {
+        ptrs.push_back(s.c_str());
+    }
+    return ptrs;
+}
+
 } // namespace
 
 extern "C" {
@@ -233,7 +309,12 @@ extern "C" {
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_CallInviteNative_nativeCreate(JNIEnv* env, jclass) {
     return JniBoundary<jlong>(env, 0, [&]() -> jlong {
-        return reinterpret_cast<jlong>(new CallInviteJniSession());
+        auto* sess = new CallInviteJniSession();
+        if (!sess->handle) {
+            delete sess;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(sess);
     });
 }
 
@@ -250,11 +331,14 @@ Java_com_cohavora_kernel_CallInviteNative_nativeSetAuthGeneration(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.SetAuthGeneration(static_cast<std::uint64_t>(authGen));
+            st = cohavora_call_invite_set_auth_generation(
+                c->handle, static_cast<std::uint64_t>(authGen), &VisitCopyCallTransition, &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -268,15 +352,20 @@ Java_com_cohavora_kernel_CallInviteNative_nativeBeginOutgoing(
         if (!c) return nullptr;
         const auto caller = JStringToUtf8(env, callerId);
         const auto callee = JStringToUtf8(env, calleeId);
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.BeginOutgoing(
+            st = cohavora_call_invite_begin_outgoing(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
-                caller,
-                callee,
-                localInMeeting == JNI_TRUE);
+                caller.c_str(),
+                callee.c_str(),
+                localInMeeting == JNI_TRUE ? 1 : 0,
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -290,27 +379,40 @@ Java_com_cohavora_kernel_CallInviteNative_nativeOnOutgoingStarted(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallSessionMeta meta;
-        meta.call_id = JStringToUtf8(env, callId);
-        meta.meeting_id = JStringToUtf8(env, meetingId);
-        meta.caller_user_id = JStringToUtf8(env, callerId);
-        meta.callee_user_id = JStringToUtf8(env, calleeId);
-        meta.media_type = JStringToUtf8(env, mediaType);
-        meta.e2ee_required = (e2eeRequired == JNI_TRUE);
+        const std::string call_id = JStringToUtf8(env, callId);
+        const std::string meeting_id = JStringToUtf8(env, meetingId);
+        const std::string caller_id = JStringToUtf8(env, callerId);
+        const std::string callee_id = JStringToUtf8(env, calleeId);
+        const std::string media_type = JStringToUtf8(env, mediaType);
+        const std::string err = JStringToUtf8(env, errorCode);
+
+        cohavora_call_session_meta meta{};
+        meta.struct_size = sizeof(meta);
+        meta.call_id = call_id.c_str();
+        meta.meeting_id = meeting_id.c_str();
+        meta.caller_user_id = caller_id.c_str();
+        meta.callee_user_id = callee_id.c_str();
+        meta.media_type = media_type.c_str();
+        meta.e2ee_required = (e2eeRequired == JNI_TRUE) ? 1 : 0;
         meta.expires_at_ms = static_cast<std::int64_t>(expiresAtMs);
         meta.timeout_sec = static_cast<std::int32_t>(timeoutSec);
-        const auto err = JStringToUtf8(env, errorCode);
-        CallTransitionResult res;
+
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.OnOutgoingStarted(
+            st = cohavora_call_invite_on_outgoing_started(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
                 static_cast<std::uint64_t>(callGen),
-                ok == JNI_TRUE,
-                std::move(meta),
+                ok == JNI_TRUE ? 1 : 0,
+                &meta,
                 static_cast<std::int64_t>(nowMs),
-                err);
+                err.c_str(),
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -321,11 +423,14 @@ Java_com_cohavora_kernel_CallInviteNative_nativeBeginCancelOutgoing(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.BeginCancelOutgoing(static_cast<std::uint64_t>(authGen));
+            st = cohavora_call_invite_begin_cancel_outgoing(
+                c->handle, static_cast<std::uint64_t>(authGen), &VisitCopyCallTransition, &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -338,15 +443,20 @@ Java_com_cohavora_kernel_CallInviteNative_nativeOnCancelOutgoingFinished(
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
         const auto err = JStringToUtf8(env, errorCode);
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.OnCancelOutgoingFinished(
+            st = cohavora_call_invite_on_cancel_outgoing_finished(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
                 static_cast<std::uint64_t>(callGen),
-                ok == JNI_TRUE,
-                err);
+                ok == JNI_TRUE ? 1 : 0,
+                err.c_str(),
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -357,13 +467,18 @@ Java_com_cohavora_kernel_CallInviteNative_nativeOnOutgoingTimeout(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.OnOutgoingTimeout(
+            st = cohavora_call_invite_on_outgoing_timeout(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
-                static_cast<std::uint64_t>(callGen));
+                static_cast<std::uint64_t>(callGen),
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -374,11 +489,14 @@ Java_com_cohavora_kernel_CallInviteNative_nativeBeginAcceptIncoming(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.BeginAcceptIncoming(static_cast<std::uint64_t>(authGen));
+            st = cohavora_call_invite_begin_accept_incoming(
+                c->handle, static_cast<std::uint64_t>(authGen), &VisitCopyCallTransition, &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -391,27 +509,43 @@ Java_com_cohavora_kernel_CallInviteNative_nativeOnIncomingAccepted(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallSessionMeta meta;
-        meta.call_id = JStringToUtf8(env, callId);
-        meta.meeting_id = JStringToUtf8(env, meetingId);
-        meta.caller_user_id = JStringToUtf8(env, callerId);
-        meta.callee_user_id = JStringToUtf8(env, calleeId);
-        CallLiveKitMeta lk;
-        lk.url = JStringToUtf8(env, lkUrl);
-        lk.token = JStringToUtf8(env, lkToken);
-        lk.meeting_id = meta.meeting_id;
-        const auto err = JStringToUtf8(env, errorCode);
-        CallTransitionResult res;
+        const std::string call_id = JStringToUtf8(env, callId);
+        const std::string meeting_id = JStringToUtf8(env, meetingId);
+        const std::string caller_id = JStringToUtf8(env, callerId);
+        const std::string callee_id = JStringToUtf8(env, calleeId);
+        const std::string lk_url = JStringToUtf8(env, lkUrl);
+        const std::string lk_token = JStringToUtf8(env, lkToken);
+        const std::string err = JStringToUtf8(env, errorCode);
+
+        cohavora_call_session_meta meta{};
+        meta.struct_size = sizeof(meta);
+        meta.call_id = call_id.c_str();
+        meta.meeting_id = meeting_id.c_str();
+        meta.caller_user_id = caller_id.c_str();
+        meta.callee_user_id = callee_id.c_str();
+
+        cohavora_call_livekit_meta lk{};
+        lk.struct_size = sizeof(lk);
+        lk.url = lk_url.c_str();
+        lk.token = lk_token.c_str();
+        lk.meeting_id = meeting_id.c_str();
+
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.OnIncomingAccepted(
+            st = cohavora_call_invite_on_incoming_accepted(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
                 static_cast<std::uint64_t>(callGen),
-                ok == JNI_TRUE,
-                std::move(meta),
-                std::move(lk),
-                err);
+                ok == JNI_TRUE ? 1 : 0,
+                &meta,
+                &lk,
+                err.c_str(),
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -422,11 +556,14 @@ Java_com_cohavora_kernel_CallInviteNative_nativeRejectIncoming(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.RejectIncoming(static_cast<std::uint64_t>(authGen));
+            st = cohavora_call_invite_reject_incoming(
+                c->handle, static_cast<std::uint64_t>(authGen), &VisitCopyCallTransition, &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -437,13 +574,18 @@ Java_com_cohavora_kernel_CallInviteNative_nativeOnIncomingTimeout(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.OnIncomingTimeout(
+            st = cohavora_call_invite_on_incoming_timeout(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
-                static_cast<std::uint64_t>(callGen));
+                static_cast<std::uint64_t>(callGen),
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -457,29 +599,46 @@ Java_com_cohavora_kernel_CallInviteNative_nativeApplyStreamEvent(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallSessionMeta meta;
-        meta.call_id = JStringToUtf8(env, callId);
-        meta.meeting_id = JStringToUtf8(env, meetingId);
-        meta.caller_user_id = JStringToUtf8(env, callerId);
-        meta.callee_user_id = JStringToUtf8(env, calleeId);
-        meta.state = JStringToUtf8(env, stateStr);
+        const std::string call_id = JStringToUtf8(env, callId);
+        const std::string meeting_id = JStringToUtf8(env, meetingId);
+        const std::string caller_id = JStringToUtf8(env, callerId);
+        const std::string callee_id = JStringToUtf8(env, calleeId);
+        const std::string state_str = JStringToUtf8(env, stateStr);
+        const std::string lk_url = JStringToUtf8(env, lkUrl);
+        const std::string lk_token = JStringToUtf8(env, lkToken);
+
+        cohavora_call_session_meta meta{};
+        meta.struct_size = sizeof(meta);
+        meta.call_id = call_id.c_str();
+        meta.meeting_id = meeting_id.c_str();
+        meta.caller_user_id = caller_id.c_str();
+        meta.callee_user_id = callee_id.c_str();
+        meta.state = state_str.c_str();
         meta.expires_at_ms = static_cast<std::int64_t>(expiresAtMs);
         meta.timeout_sec = static_cast<std::int32_t>(timeoutSec);
-        CallLiveKitMeta lk;
-        lk.url = JStringToUtf8(env, lkUrl);
-        lk.token = JStringToUtf8(env, lkToken);
-        lk.meeting_id = meta.meeting_id;
-        CallTransitionResult res;
+
+        cohavora_call_livekit_meta lk{};
+        lk.struct_size = sizeof(lk);
+        lk.url = lk_url.c_str();
+        lk.token = lk_token.c_str();
+        lk.meeting_id = meeting_id.c_str();
+
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.ApplyStreamEvent(
+            st = cohavora_call_invite_apply_stream_event(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
-                static_cast<CallStreamEventKind>(kind),
-                std::move(meta),
-                std::move(lk),
+                static_cast<int32_t>(kind),
+                &meta,
+                &lk,
                 static_cast<std::int64_t>(nowMs),
-                localInMeeting == JNI_TRUE);
+                localInMeeting == JNI_TRUE ? 1 : 0,
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -490,13 +649,18 @@ Java_com_cohavora_kernel_CallInviteNative_nativeCompleteMeetingHandoff(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = CallFromHandle(handle);
         if (!c) return nullptr;
-        CallTransitionResult res;
+        CallTransitionCopy res;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.CompleteMeetingHandoff(
+            st = cohavora_call_invite_complete_meeting_handoff(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
-                static_cast<std::uint64_t>(callGen));
+                static_cast<std::uint64_t>(callGen),
+                &VisitCopyCallTransition,
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackCallTransition(env, res);
     });
 }
@@ -506,7 +670,12 @@ Java_com_cohavora_kernel_CallInviteNative_nativeCompleteMeetingHandoff(
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_MeetingCatalogNative_nativeCreate(JNIEnv* env, jclass) {
     return JniBoundary<jlong>(env, 0, [&]() -> jlong {
-        return reinterpret_cast<jlong>(new MeetingCatalogJniSession());
+        auto* sess = new MeetingCatalogJniSession();
+        if (!sess->handle) {
+            delete sess;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(sess);
     });
 }
 
@@ -523,7 +692,7 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeResetForAuthGeneration(
     JniBoundaryVoid(env, [&]() {
         if (auto* c = CatalogFromHandle(handle)) {
             std::lock_guard<std::mutex> lock(c->mutex);
-            c->coordinator.ResetForAuthGeneration(static_cast<std::uint64_t>(authGen));
+            cohavora_catalog_reset_for_auth_generation(c->handle, static_cast<std::uint64_t>(authGen));
         }
     });
 }
@@ -534,10 +703,14 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeBeginUpcomingRefresh(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
-        RefreshBeginResult res;
+        cohavora_catalog_refresh_begin_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.BeginUpcomingRefresh(static_cast<std::uint64_t>(authGen));
+            if (cohavora_catalog_begin_upcoming_refresh(
+                    c->handle, static_cast<std::uint64_t>(authGen), &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         return PackRefreshBegin(env, res);
     });
@@ -549,13 +722,18 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeCompleteUpcomingRefresh(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
-        RefreshCompleteResult res;
+        cohavora_catalog_refresh_complete_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.CompleteUpcomingRefresh(
-                static_cast<std::uint64_t>(authGen),
-                static_cast<std::uint64_t>(listGen),
-                ok == JNI_TRUE);
+            if (cohavora_catalog_complete_upcoming_refresh(
+                    c->handle,
+                    static_cast<std::uint64_t>(authGen),
+                    static_cast<std::uint64_t>(listGen),
+                    ok == JNI_TRUE ? 1 : 0,
+                    &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         return PackRefreshComplete(env, res);
     });
@@ -567,10 +745,14 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeBeginHistoryRefresh(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
-        RefreshBeginResult res;
+        cohavora_catalog_refresh_begin_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.BeginHistoryRefresh(static_cast<std::uint64_t>(authGen));
+            if (cohavora_catalog_begin_history_refresh(
+                    c->handle, static_cast<std::uint64_t>(authGen), &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         return PackRefreshBegin(env, res);
     });
@@ -582,13 +764,18 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeCompleteHistoryRefresh(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
-        RefreshCompleteResult res;
+        cohavora_catalog_refresh_complete_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.CompleteHistoryRefresh(
-                static_cast<std::uint64_t>(authGen),
-                static_cast<std::uint64_t>(listGen),
-                ok == JNI_TRUE);
+            if (cohavora_catalog_complete_history_refresh(
+                    c->handle,
+                    static_cast<std::uint64_t>(authGen),
+                    static_cast<std::uint64_t>(listGen),
+                    ok == JNI_TRUE ? 1 : 0,
+                    &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         return PackRefreshComplete(env, res);
     });
@@ -601,12 +788,14 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeBeginDetailRefresh(
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
         const auto id = JStringToUtf8(env, meetingId);
-        RefreshBeginResult res;
+        cohavora_catalog_refresh_begin_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.BeginDetailRefresh(
-                static_cast<std::uint64_t>(authGen),
-                id);
+            if (cohavora_catalog_begin_detail_refresh(
+                    c->handle, static_cast<std::uint64_t>(authGen), id.c_str(), &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         return PackRefreshBegin(env, res);
     });
@@ -619,14 +808,19 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeCompleteDetailRefresh(
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
         const auto id = JStringToUtf8(env, meetingId);
-        RefreshCompleteResult res;
+        cohavora_catalog_refresh_complete_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.CompleteDetailRefresh(
-                static_cast<std::uint64_t>(authGen),
-                id,
-                static_cast<std::uint64_t>(detailGen),
-                ok == JNI_TRUE);
+            if (cohavora_catalog_complete_detail_refresh(
+                    c->handle,
+                    static_cast<std::uint64_t>(authGen),
+                    id.c_str(),
+                    static_cast<std::uint64_t>(detailGen),
+                    ok == JNI_TRUE ? 1 : 0,
+                    &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         return PackRefreshComplete(env, res);
     });
@@ -638,10 +832,14 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeBeginWriteOperation(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
-        WriteBeginResult res;
+        cohavora_catalog_write_begin_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.BeginWriteOperation(static_cast<std::uint64_t>(authGen));
+            if (cohavora_catalog_begin_write(
+                    c->handle, static_cast<std::uint64_t>(authGen), &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         jlongArray out = env->NewLongArray(3);
         if (!out || env->ExceptionCheck()) {
@@ -670,14 +868,19 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeCompleteWriteOperation(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* c = CatalogFromHandle(handle);
         if (!c) return nullptr;
-        WriteCompleteResult res;
+        cohavora_catalog_write_complete_result res{};
+        res.struct_size = sizeof(res);
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            res = c->coordinator.CompleteWriteOperation(
-                static_cast<std::uint64_t>(authGen),
-                static_cast<std::uint64_t>(writeId),
-                ok == JNI_TRUE,
-                alsoRefreshHistory == JNI_TRUE);
+            if (cohavora_catalog_complete_write(
+                    c->handle,
+                    static_cast<std::uint64_t>(authGen),
+                    static_cast<std::uint64_t>(writeId),
+                    ok == JNI_TRUE ? 1 : 0,
+                    alsoRefreshHistory == JNI_TRUE ? 1 : 0,
+                    &res) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
         jlongArray out = env->NewLongArray(4);
         if (!out || env->ExceptionCheck()) {
@@ -709,10 +912,9 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeSetActiveMeeting(
         const auto id = JStringToUtf8(env, meetingId);
         const auto code = JStringToUtf8(env, meetingCode);
         std::lock_guard<std::mutex> lock(c->mutex);
-        return c->coordinator.SetActiveMeeting(
-            static_cast<std::uint64_t>(authGen),
-            id,
-            code) ? JNI_TRUE : JNI_FALSE;
+        return cohavora_catalog_set_active_meeting(
+            c->handle, static_cast<std::uint64_t>(authGen), id.c_str(), code.c_str()) != 0
+            ? JNI_TRUE : JNI_FALSE;
     });
 }
 
@@ -723,13 +925,15 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeMatchesActiveMeeting(
     jstring engineActiveId, jstring engineActiveCode,
     jstring candidateId, jstring candidateCode) {
     return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
-        return cohavora::catalog::MatchesActiveMeeting(
-            JStringToUtf8(env, sessionActiveId),
-            JStringToUtf8(env, sessionActiveCode),
-            JStringToUtf8(env, engineActiveId),
-            JStringToUtf8(env, engineActiveCode),
-            JStringToUtf8(env, candidateId),
-            JStringToUtf8(env, candidateCode)) ? JNI_TRUE : JNI_FALSE;
+        const auto sId = JStringToUtf8(env, sessionActiveId);
+        const auto sCode = JStringToUtf8(env, sessionActiveCode);
+        const auto eId = JStringToUtf8(env, engineActiveId);
+        const auto eCode = JStringToUtf8(env, engineActiveCode);
+        const auto cId = JStringToUtf8(env, candidateId);
+        const auto cCode = JStringToUtf8(env, candidateCode);
+        return cohavora_catalog_matches_active_meeting(
+            sId.c_str(), sCode.c_str(), eId.c_str(), eCode.c_str(), cId.c_str(), cCode.c_str()) != 0
+            ? JNI_TRUE : JNI_FALSE;
     });
 }
 
@@ -738,7 +942,12 @@ Java_com_cohavora_kernel_MeetingCatalogNative_nativeMatchesActiveMeeting(
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_PresenceWatchNative_nativeCreate(JNIEnv* env, jclass) {
     return JniBoundary<jlong>(env, 0, [&]() -> jlong {
-        return reinterpret_cast<jlong>(new PresenceWatchJniSession());
+        auto* sess = new PresenceWatchJniSession();
+        if (!sess->handle) {
+            delete sess;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(sess);
     });
 }
 
@@ -754,7 +963,7 @@ Java_com_cohavora_kernel_PresenceWatchNative_nativeReset(JNIEnv* env, jclass, jl
     JniBoundaryVoid(env, [&]() {
         if (auto* c = WatchFromHandle(handle)) {
             std::lock_guard<std::mutex> lock(c->mutex);
-            c->coordinator.Reset(static_cast<std::uint64_t>(authGen));
+            cohavora_presence_reset(c->handle, static_cast<std::uint64_t>(authGen));
         }
     });
 }
@@ -765,15 +974,22 @@ Java_com_cohavora_kernel_PresenceWatchNative_nativeSetFixedIds(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = WatchFromHandle(handle);
         if (!c) return nullptr;
-        auto fixedIds = JStringArrayToVector(env, ids);
-        WatchDispatchPlan plan;
+        const auto fixedIds = JStringArrayToVector(env, ids);
+        const auto ptrs = ToCStringPointers(fixedIds);
+        WatchPlanCopy plan;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            plan = c->coordinator.SetFixedIds(
+            st = cohavora_presence_set_fixed_ids(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
-                std::move(fixedIds),
-                streamConnected == JNI_TRUE);
+                ptrs.empty() ? nullptr : ptrs.data(),
+                ptrs.size(),
+                streamConnected == JNI_TRUE ? 1 : 0,
+                &VisitCopyWatchPlan,
+                &plan);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return PackWatchPlan(env, plan);
     });
 }
@@ -784,12 +1000,15 @@ Java_com_cohavora_kernel_PresenceWatchNative_nativeSetViewportIds(
     return JniBoundary<jlong>(env, -1, [&]() -> jlong {
         auto* c = WatchFromHandle(handle);
         if (!c) return -1;
-        auto viewportIds = JStringArrayToVector(env, ids);
+        const auto viewportIds = JStringArrayToVector(env, ids);
+        const auto ptrs = ToCStringPointers(viewportIds);
         std::lock_guard<std::mutex> lock(c->mutex);
-        return static_cast<jlong>(c->coordinator.SetViewportIds(
+        return static_cast<jlong>(cohavora_presence_set_viewport_ids(
+            c->handle,
             static_cast<std::uint64_t>(authGen),
-            static_cast<ViewportSource>(source),
-            std::move(viewportIds),
+            static_cast<int32_t>(source),
+            ptrs.empty() ? nullptr : ptrs.data(),
+            ptrs.size(),
             static_cast<std::int64_t>(nowMs)));
     });
 }
@@ -801,9 +1020,10 @@ Java_com_cohavora_kernel_PresenceWatchNative_nativeClearViewportSource(
         auto* c = WatchFromHandle(handle);
         if (!c) return -1;
         std::lock_guard<std::mutex> lock(c->mutex);
-        return static_cast<jlong>(c->coordinator.ClearViewportSource(
+        return static_cast<jlong>(cohavora_presence_clear_viewport_source(
+            c->handle,
             static_cast<std::uint64_t>(authGen),
-            static_cast<ViewportSource>(source),
+            static_cast<int32_t>(source),
             static_cast<std::int64_t>(nowMs)));
     });
 }
@@ -814,15 +1034,20 @@ Java_com_cohavora_kernel_PresenceWatchNative_nativeFlushIfDue(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = WatchFromHandle(handle);
         if (!c) return nullptr;
-        WatchDispatchPlan plan;
+        WatchPlanCopy plan;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            plan = c->coordinator.FlushIfDue(
+            st = cohavora_presence_flush_if_due(
+                c->handle,
                 static_cast<std::uint64_t>(authGen),
                 static_cast<std::int64_t>(nowMs),
-                streamConnected == JNI_TRUE,
-                force == JNI_TRUE);
+                streamConnected == JNI_TRUE ? 1 : 0,
+                force == JNI_TRUE ? 1 : 0,
+                &VisitCopyWatchPlan,
+                &plan);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return PackWatchPlan(env, plan);
     });
 }
@@ -833,11 +1058,17 @@ Java_com_cohavora_kernel_PresenceWatchNative_nativeOnStreamConnected(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* c = WatchFromHandle(handle);
         if (!c) return nullptr;
-        WatchDispatchPlan plan;
+        WatchPlanCopy plan;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(c->mutex);
-            plan = c->coordinator.OnStreamConnected(static_cast<std::uint64_t>(authGen));
+            st = cohavora_presence_on_stream_connected(
+                c->handle,
+                static_cast<std::uint64_t>(authGen),
+                &VisitCopyWatchPlan,
+                &plan);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return PackWatchPlan(env, plan);
     });
 }
@@ -848,7 +1079,7 @@ Java_com_cohavora_kernel_PresenceWatchNative_nativeOnStreamDisconnected(
     JniBoundaryVoid(env, [&]() {
         if (auto* c = WatchFromHandle(handle)) {
             std::lock_guard<std::mutex> lock(c->mutex);
-            c->coordinator.OnStreamDisconnected(static_cast<std::uint64_t>(authGen));
+            cohavora_presence_on_stream_disconnected(c->handle, static_cast<std::uint64_t>(authGen));
         }
     });
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "cohavora_business_c.h"
 #include "cohavora_kernel_c.h"
 #include <jni.h>
 #include <atomic>
@@ -128,6 +129,28 @@ std::vector<std::string> JStringArrayToVector(JNIEnv* env, jobjectArray arr);
 std::set<std::string> JStringArrayToSet(JNIEnv* env, jobjectArray arr);
 jobjectArray StdVectorToJStringArray(JNIEnv* env, const std::vector<std::string>& items);
 jobjectArray PackStringArray(JNIEnv* env, std::initializer_list<std::string> vals);
+
+template <typename Fn>
+inline bool FetchBusinessString(Fn&& fn, std::string& out) {
+    out.clear();
+    char stack_buf[1024];
+    size_t len = 0;
+    const cohavora_business_status st = fn(stack_buf, sizeof(stack_buf), &len);
+    if (st == COHAVORA_BIZ_STATUS_OK) {
+        out.assign(stack_buf, len);
+        return true;
+    }
+    if (st == COHAVORA_BIZ_STATUS_BUFFER_TOO_SMALL && len > 0) {
+        std::string buf(len + 1u, '\0');
+        size_t len2 = 0;
+        if (fn(buf.data(), buf.size(), &len2) == COHAVORA_BIZ_STATUS_OK) {
+            buf.resize(len2);
+            out = std::move(buf);
+            return true;
+        }
+    }
+    return false;
+}
 
 template <typename R, typename Fn>
 R JniBoundary(JNIEnv* env, R fallback, Fn&& fn) noexcept {

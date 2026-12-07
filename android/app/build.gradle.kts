@@ -23,6 +23,19 @@ val releaseSigner = releaseSetting("COHAVORA_SIGNER_SHA256", "cohavoraSignerSha2
 val directUpdatePrimary = releaseSetting("COHAVORA_ANDROID_UPDATE_PRIMARY_URL", "cohavoraAndroidUpdatePrimaryUrl")
 val directUpdateFallback = releaseSetting("COHAVORA_ANDROID_UPDATE_FALLBACK_URL", "cohavoraAndroidUpdateFallbackUrl")
 val directUpdateKey = releaseSetting("COHAVORA_ANDROID_UPDATE_PUBLIC_KEY_HEX", "cohavoraAndroidUpdatePublicKeyHex")
+val miPushAppId = releaseSetting("COHAVORA_MIPUSH_APP_ID", "cohavoraMiPushAppId")
+val miPushAppKey = releaseSetting("COHAVORA_MIPUSH_APP_KEY", "cohavoraMiPushAppKey")
+val fcmAppId = releaseSetting("COHAVORA_FCM_APP_ID", "cohavoraFcmAppId")
+val fcmApiKey = releaseSetting("COHAVORA_FCM_API_KEY", "cohavoraFcmApiKey")
+val fcmProjectId = releaseSetting("COHAVORA_FCM_PROJECT_ID", "cohavoraFcmProjectId")
+val fcmSenderId = releaseSetting("COHAVORA_FCM_SENDER_ID", "cohavoraFcmSenderId")
+
+val miPushLibsDir = file("libs")
+val hasMiPushSdk = miPushLibsDir.isDirectory &&
+    (miPushLibsDir.listFiles()?.any { f ->
+        f.isFile && f.name.startsWith("MiPush_SDK_Client", ignoreCase = true) &&
+            (f.name.endsWith(".aar", ignoreCase = true) || f.name.endsWith(".jar", ignoreCase = true))
+    } == true)
 
 fun buildStringLiteral(value: String?) =
     "\"" + value.orEmpty().replace("\\", "\\\\").replace("\"", "\\\"")
@@ -43,6 +56,22 @@ android {
         buildConfigField("String", "UPDATE_PRIMARY_URL", "\"\"")
         buildConfigField("String", "UPDATE_FALLBACK_URL", "\"\"")
         buildConfigField("String", "UPDATE_PUBLIC_KEY_HEX", "\"\"")
+        buildConfigField("String", "MIPUSH_APP_ID", buildStringLiteral(miPushAppId))
+        buildConfigField("String", "MIPUSH_APP_KEY", buildStringLiteral(miPushAppKey))
+        buildConfigField("String", "FCM_APP_ID", buildStringLiteral(fcmAppId))
+        buildConfigField("String", "FCM_API_KEY", buildStringLiteral(fcmApiKey))
+        buildConfigField("String", "FCM_PROJECT_ID", buildStringLiteral(fcmProjectId))
+        buildConfigField("String", "FCM_SENDER_ID", buildStringLiteral(fcmSenderId))
+    }
+
+    sourceSets {
+        getByName("main") {
+            if (hasMiPushSdk) {
+                java.srcDir("src/mipushEnabled/java")
+            } else {
+                java.srcDir("src/mipushStub/java")
+            }
+        }
     }
 
     signingConfigs {
@@ -179,4 +208,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
+    implementation(libs.firebase.messaging)
+    if (hasMiPushSdk) {
+        implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("MiPush_SDK_Client*.aar", "MiPush_SDK_Client*.jar"))))
+    }
 }

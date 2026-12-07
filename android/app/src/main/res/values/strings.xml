@@ -48,6 +48,10 @@
     <string name="app_call_reject">Decline</string>
     <string name="app_call_accept">Answer</string>
     <string name="app_call_cancel">Cancel Call</string>
+    <string name="app_call_notif_channel_name">Incoming Calls</string>
+    <string name="app_call_notif_channel_desc">Alerts you with ringtone and full-screen call controls for incoming 1v1 and meeting invite calls</string>
+    <string name="app_call_notif_unknown_caller">Cohavora Caller</string>
+    <string name="app_call_notif_body_with_title">%1$s · %2$s</string>
 
     <!-- Foreground Services & Floating Overlay -->
     <string name="app_fgs_meeting_default_title">Cohavora Meeting in Progress</string>
@@ -60,6 +64,7 @@
     <string name="app_overlay_audio_off">Audio: Off</string>
     <string name="app_overlay_return_meeting">Return</string>
     <string name="app_overlay_share_active">Screen sharing</string>
+    <string name="app_overlay_share_hidden">Screen sharing hidden</string>
     <string name="app_overlay_share_paused">Screen sharing paused</string>
     <string name="app_share_service_unsupported">Screen sharing is not supported on this device</string>
     <string name="app_share_permission_required">Please grant screen sharing permission again</string>
@@ -71,6 +76,7 @@
     <string name="app_fgs_share_title_starting">Starting screen share · Cohavora</string>
     <string name="app_fgs_share_title_paused_call">Screen share paused (In system call)</string>
     <string name="app_fgs_share_title_paused">Screen share paused · Cohavora</string>
+    <string name="app_fgs_share_title_content_hidden">Screen share hidden (app in background)</string>
     <string name="app_fgs_share_title_active">Screen sharing · Cohavora</string>
     <string name="app_fgs_share_action_mute_audio">Mute Audio</string>
     <string name="app_fgs_share_action_unmute_audio">Enable Audio</string>
@@ -211,4 +217,10 @@
     <string name="app_session_cred_replaced">Current session has been replaced; please sign in again</string>
     <string name="app_meeting_e2ee_unknown_policy">Unable to verify meeting encryption policy; plaintext join blocked</string>
     <string name="app_meeting_e2ee_key_missing_join">A shared meeting key is required to join; please configure it and try again</string>
+    <string name="app_assistant_direct_call_started">Started 1v1 call to \"%s\".</string>
+    <string name="app_copilot_export_label">AI conversation exported</string>
+    <string name="app_copilot_export_empty">There is no conversation content to export.</string>
+    <string name="app_copilot_export_failed">Failed to export AI conversation.</string>
+    <string name="app_copilot_image_limit_reached">At most %d images can be attached per message.</string>
+    <string name="app_share_dnd_settings_failed">Unable to open Do Not Disturb settings</string>
 </resources>

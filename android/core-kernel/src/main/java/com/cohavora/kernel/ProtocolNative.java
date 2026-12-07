@@ -1,0 +1,87 @@
+package com.cohavora.kernel;
+
+public final class ProtocolNative {
+    static { CohavoraKernelBridge.nativeAbiTag(); }
+    private ProtocolNative() {}
+
+    public static native String evaluateEndpointJson(String rawUrl, boolean allowInsecureHttp);
+    public static native boolean isSameOrigin(String baseUrl, String targetUrl);
+    public static native String buildUserEventsWebSocketUrl(String baseUrl, long sinceSeq);
+    public static native String redactUrl(String rawUrl);
+    public static native String redactLogText(String rawText);
+    public static native int classifyOpenMeetingError(
+        int failureLayer,
+        int clientCode,
+        int businessCode,
+        String rawMessage,
+        boolean forceTokenExpired);
+
+    public static native String annotationEncodeJson(
+        int action,
+        String shareOwner,
+        String shareTrackSid,
+        long revision,
+        boolean inVideo,
+        boolean scoped,
+        String authorId,
+        boolean hasStroke,
+        String strokeId,
+        int tool,
+        long colorArgb,
+        double width,
+        float[] pointsXy,
+        boolean hasStart,
+        float startX,
+        float startY,
+        boolean hasEnd,
+        float endX,
+        float endY,
+        String text,
+        boolean hasLaser,
+        float laserX,
+        float laserY);
+
+    public static native String annotationDecodeJson(String senderIdentity, byte[] payload, boolean scoped);
+
+    public static native byte[] moderationEncodeStreamOperate(
+        String operatorUserId,
+        String[] targetUserIds,
+        boolean hasCamera,
+        boolean cameraOn,
+        boolean hasMic,
+        boolean micOn);
+
+    public static native String moderationDecodeStreamOperateLocalJson(byte[] payload, String localUserId);
+
+    public static native long transcriptCreate(int maxEntries);
+    public static native void transcriptDestroy(long handle);
+    public static native void transcriptClear(long handle);
+
+    public static native boolean transcriptIngestNative(
+        long handle,
+        String speakerIdentity,
+        String segmentId,
+        String text,
+        String sourceText,
+        String sourceLanguage,
+        String language,
+        String trackSid,
+        long timestampMs,
+        long endTimeMs,
+        boolean isFinal,
+        boolean isTranslated,
+        boolean isLocalSpeaker,
+        boolean isAgentGenerated,
+        String resolvedSpeakerName);
+
+    public static native boolean transcriptIngestRaw(
+        long handle,
+        String participantIdentity,
+        String defaultSegmentId,
+        byte[] payload,
+        boolean isLocalSpeaker,
+        long nowMs,
+        String resolvedSpeakerName);
+
+    public static native String transcriptEntriesJson(long handle);
+}

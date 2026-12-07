@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Cohavora.Launch" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cohavora_launch_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@color/cohavora_launch_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/avd_cohavora_splash</item>
+        <item name="android:windowSplashScreenAnimationDuration">280</item>
+    </style>
+</resources>

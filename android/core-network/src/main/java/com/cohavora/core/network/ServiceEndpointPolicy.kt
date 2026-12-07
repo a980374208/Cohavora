@@ -1,7 +1,9 @@
 package com.cohavora.core.network
 
 import com.cohavora.core.model.AppStrings
+import com.cohavora.kernel.ProtocolNative
 import java.net.URI
+import org.json.JSONObject
 
 enum class ServiceEndpointStatus {
     Ok,
@@ -34,40 +36,40 @@ data class ServiceEndpointEvaluation(
  */
 object ServiceEndpointPolicy {
     fun evaluate(rawUrl: String, allowInsecureHttp: Boolean): ServiceEndpointEvaluation {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) {
-            return ServiceEndpointEvaluation(ServiceEndpointStatus.Unconfigured, "")
+        val obj = runCatching {
+            JSONObject(ProtocolNative.evaluateEndpointJson(rawUrl, allowInsecureHttp))
+        }.getOrNull() ?: return ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
+        val statusCode = obj.optInt("status", 1)
+        val canonical = obj.optString("canonicalUrl", "")
+        return when (statusCode) {
+            0 -> ServiceEndpointEvaluation(ServiceEndpointStatus.Unconfigured, "")
+            4 -> ServiceEndpointEvaluation(ServiceEndpointStatus.InsecureTransportBlocked, "")
+            2, 3 -> {
+                val uri = runCatching { URI(canonical) }.getOrNull()
+                    ?: return ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                val host = uri.host.orEmpty().lowercase()
+                if (scheme.isEmpty() || host.isEmpty()) {
+                    return ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
+                }
+                val effectivePort = when {
+                    uri.port > 0 -> uri.port
+                    scheme == "https" -> 443
+                    else -> 80
+                }
+                ServiceEndpointEvaluation(
+                    status = ServiceEndpointStatus.Ok,
+                    canonicalUrl = canonical,
+                    scheme = scheme,
+                    host = host,
+                    port = effectivePort
+                )
+            }
+            else -> ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
         }
-        val uri = runCatching { URI(trimmed) }.getOrNull()
-            ?: return ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
-        val scheme = uri.scheme?.lowercase().orEmpty()
-        val host = uri.host.orEmpty()
-        if ((scheme != "https" && scheme != "http") || host.isEmpty() || !uri.userInfo.isNullOrEmpty()) {
-            return ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
-        }
-        if (scheme == "http" && !allowInsecureHttp) {
-            return ServiceEndpointEvaluation(ServiceEndpointStatus.InsecureTransportBlocked, "")
-        }
-        val path = uri.rawPath.orEmpty().trimEnd('/')
-        val portPart = if (uri.port > 0) ":${uri.port}" else ""
-        val canonical = "$scheme://$host$portPart$path"
-        val effectivePort = when {
-            uri.port > 0 -> uri.port
-            scheme == "https" -> 443
-            else -> 80
-        }
-        return ServiceEndpointEvaluation(
-            status = ServiceEndpointStatus.Ok,
-            canonicalUrl = canonical,
-            scheme = scheme,
-            host = host.lowercase(),
-            port = effectivePort
-        )
     }
 
     fun isSameOrigin(base: ServiceEndpointEvaluation, target: ServiceEndpointEvaluation): Boolean =
         base.requestAllowed && target.requestAllowed &&
-            base.scheme == target.scheme &&
-            base.host == target.host &&
-            base.port == target.port
+            ProtocolNative.isSameOrigin(base.canonicalUrl, target.canonicalUrl)
 }

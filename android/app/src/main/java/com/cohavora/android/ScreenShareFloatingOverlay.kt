@@ -373,10 +373,14 @@ internal class ScreenShareFloatingOverlay(
         )
         audioLabelView.text = audioLabel
         collapsedPill.contentDescription = AppStrings.get(
-            if (shareState.paused) S.app_overlay_share_paused else S.app_overlay_share_active
+            when {
+                shareState.paused -> S.app_overlay_share_paused
+                !shareState.capturedContentVisible -> S.app_overlay_share_hidden
+                else -> S.app_overlay_share_active
+            }
         )
         (collapsedStatusDot.background as? GradientDrawable)?.setColor(
-            if (shareState.paused) 0xFFFBBF24.toInt() else 0xFF07C160.toInt()
+            if (shareState.paused || !shareState.capturedContentVisible) 0xFFFBBF24.toInt() else 0xFF07C160.toInt()
         )
         expandedCard.requestLayout()
     }

@@ -3,7 +3,16 @@ package com.cohavora.feature.home
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +39,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,9 +59,7 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.ScreenShare
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,22 +69,29 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -95,27 +110,34 @@ import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraSwitchRow
 import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
+import com.cohavora.core.designsystem.CopilotChatPanel
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.rememberIsExpandedLayout
+import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
+import com.cohavora.core.model.AiChatMode
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.ContactUi
+import com.cohavora.core.model.CopilotContextChipKind
+import com.cohavora.core.model.CopilotConversationUiState
+import com.cohavora.core.model.CopilotImageAttachment
+import com.cohavora.core.model.CopilotMessageRole
+import com.cohavora.core.model.CopilotMessageUi
+import com.cohavora.core.model.CopilotPendingActionUi
 import com.cohavora.core.model.MeetingAssistantUi
 import com.cohavora.core.model.MeetingRepeatOption
 import com.cohavora.core.model.MeetingScheduleItem
 import com.cohavora.core.model.PresenceStatus
 import com.cohavora.core.model.ScheduleStatus
 import com.cohavora.core.model.UserProfileDetail
+import com.cohavora.core.model.VoiceInputPhase
+import com.cohavora.core.model.VoiceInputTarget
+import com.cohavora.core.model.VoiceInputUiState
 import com.cohavora.core.model.normalizeMeetingId
 import kotlinx.coroutines.delay
 
-private enum class HomeSheet { Join, Schedule, MeetingDetail, ProfileEdit, Assistant }
-
-private data class LobbyAssistantMessage(
-    val id: Long,
-    val isUser: Boolean,
-    val text: String,
-)
+private enum class HomeSheet { Join, WirelessShare, Schedule, MeetingDetail, ProfileEdit, Assistant }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -168,6 +190,16 @@ fun HomeScreen(
     onCancelMeeting: (meetingId: String) -> Unit = {},
     onUpdateProfile: (nickname: String, signature: String, email: String, phone: String) -> Unit = { _, _, _, _ -> },
     onOpenShare: () -> Unit = {},
+    onStartWirelessShareQuickMeeting: () -> Unit = onCreateImmediateMeeting,
+    onJoinMeetingAndWirelessShare: (
+        meetingId: String,
+        password: String,
+        micOn: Boolean,
+        enableE2ee: Boolean,
+        e2eeKey: String,
+    ) -> Unit = { id, pwd, mic, e2ee, key ->
+        onJoinMeeting(id, pwd, mic, false, e2ee, key)
+    },
     onClearStatusMessage: () -> Unit = {},
     assistantState: MeetingAssistantUi = MeetingAssistantUi(),
     aiAssistantEndpoint: String = "",
@@ -175,7 +207,15 @@ fun HomeScreen(
     aiAssistantApiKey: String = "",
     aiAssistantAllowActions: Boolean = false,
     aiAssistantAllowDirectory: Boolean = false,
+    aiAssistantConfigured: Boolean = aiAssistantEndpoint.isNotBlank() &&
+        aiAssistantModel.isNotBlank() &&
+        aiAssistantApiKey.isNotBlank(),
+    voiceInputState: VoiceInputUiState = VoiceInputUiState(),
+    onToggleVoiceInput: () -> Unit = {},
+    onCancelVoiceInput: () -> Unit = {},
+    onClearVoiceInputError: () -> Unit = {},
     onOpenAiAssistantSettings: () -> Unit = {},
+    onOpenAiVoiceSettings: () -> Unit = onOpenAiAssistantSettings,
     onAskLobbyAssistant: (
         endpoint: String,
         model: String,
@@ -186,6 +226,24 @@ fun HomeScreen(
     ) -> Unit = { _, _, _, _, _, _ -> },
     onResolveLobbyAssistantAction: (pendingId: Long, approved: Boolean) -> Unit = { _, _ -> },
     onCancelLobbyAssistant: () -> Unit = {},
+    assistantConversation: CopilotConversationUiState = assistantState.conversation,
+    assistantProfileSummary: String = "",
+    pendingAssistantImages: List<CopilotImageAttachment> = emptyList(),
+    onPickAssistantImages: (() -> Unit)? = null,
+    onRemovePendingAssistantImage: (String) -> Unit = {},
+    onChangeAssistantChatMode: (AiChatMode) -> Unit = {},
+    onNewAssistantSession: () -> Unit = {},
+    onSelectAssistantSession: (String) -> Unit = {},
+    onRenameAssistantSession: (String, String) -> Unit = { _, _ -> },
+    onDeleteAssistantSession: (String) -> Unit = {},
+    onClearAssistantSession: () -> Unit = {},
+    onExportAssistantMarkdown: () -> Unit = {},
+    onRetryLastAssistantTurn: () -> Unit = {},
+    onRegenerateAssistantMessage: (String) -> Unit = {},
+    onEditAndResendAssistantMessage: (String, String) -> Unit = { _, _ -> },
+    onSendLobbyAssistantPrompt: ((text: String, chips: List<CopilotContextChipKind>) -> Unit)? = null,
+    reopenAssistantNonce: Long = 0L,
+    onConsumeReopenAssistant: () -> Unit = {},
     bottomBarPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier
 ) {
@@ -193,6 +251,14 @@ fun HomeScreen(
     val context = LocalContext.current
 
     var activeSheet by rememberSaveable { mutableStateOf<HomeSheet?>(null) }
+    LaunchedEffect(reopenAssistantNonce) {
+        if (reopenAssistantNonce > 0L) {
+            if (activeMeetingId == null) {
+                activeSheet = HomeSheet.Assistant
+            }
+            onConsumeReopenAssistant()
+        }
+    }
     var localToast by rememberSaveable { mutableStateOf<String?>(null) }
     var localToastNonce by remember { mutableLongStateOf(0L) }
     val showLocalToast: (String) -> Unit = { msg ->
@@ -206,6 +272,12 @@ fun HomeScreen(
     var joinE2ee by rememberSaveable { mutableStateOf(defaultE2eeEnabled) }
     var joinE2eeKey by rememberSaveable { mutableStateOf("") }
     var joinSheetError by rememberSaveable { mutableStateOf<String?>(null) }
+    var wsCode by rememberSaveable { mutableStateOf("") }
+    var wsPwd by rememberSaveable { mutableStateOf("") }
+    var wsMicOn by rememberSaveable { mutableStateOf(defaultMicOnJoin) }
+    var wsE2ee by rememberSaveable { mutableStateOf(defaultE2eeEnabled) }
+    var wsE2eeKey by remember { mutableStateOf("") }
+    var wsError by rememberSaveable { mutableStateOf<String?>(null) }
     val defaultScheduleTitle = tr(S.home_default_schedule_title)
     var scheduleTitle by rememberSaveable { mutableStateOf(defaultScheduleTitle) }
     var scheduleDelayMin by rememberSaveable { mutableStateOf("30") }
@@ -221,21 +293,42 @@ fun HomeScreen(
     var profileSig by rememberSaveable { mutableStateOf("") }
     var profileEmail by rememberSaveable { mutableStateOf("") }
     var profilePhone by rememberSaveable { mutableStateOf("") }
-    var assistantPrompt by remember { mutableStateOf("") }
-    var assistantMessages by remember { mutableStateOf<List<LobbyAssistantMessage>>(emptyList()) }
-    var assistantNextMsgId by remember { mutableLongStateOf(1L) }
-    var assistantSeenAnswerSeq by remember { mutableLongStateOf(0L) }
+    var legacyAssistantMessages by remember { mutableStateOf<List<CopilotMessageUi>>(emptyList()) }
+    var legacyAssistantNextMsgId by remember { mutableLongStateOf(1L) }
+    var assistantSeenAnswerSeq by remember { mutableLongStateOf(assistantState.answerSeq) }
+    val latestVoiceInputState by rememberUpdatedState(voiceInputState)
+    val latestCancelVoiceInput by rememberUpdatedState(onCancelVoiceInput)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestVoiceInputState.target == VoiceInputTarget.LOBBY &&
+                latestVoiceInputState.phase != VoiceInputPhase.Idle
+            ) {
+                latestCancelVoiceInput()
+            }
+        }
+    }
+
+    LaunchedEffect(activeSheet, activeMeetingId) {
+        if ((activeSheet != HomeSheet.Assistant || activeMeetingId != null) &&
+            voiceInputState.target == VoiceInputTarget.LOBBY &&
+            voiceInputState.phase != VoiceInputPhase.Idle
+        ) {
+            onCancelVoiceInput()
+        }
+    }
 
     LaunchedEffect(currentUserId) {
-        assistantPrompt = ""
-        assistantMessages = emptyList()
+        legacyAssistantMessages = emptyList()
         assistantSeenAnswerSeq = assistantState.answerSeq
     }
 
     LaunchedEffect(activeMeetingId) {
-        assistantMessages = emptyList()
+        legacyAssistantMessages = emptyList()
         assistantSeenAnswerSeq = assistantState.answerSeq
-        if (activeMeetingId != null && activeSheet == HomeSheet.Assistant) {
+        if (activeMeetingId != null &&
+            (activeSheet == HomeSheet.Assistant || activeSheet == HomeSheet.WirelessShare)
+        ) {
             activeSheet = null
         }
     }
@@ -244,11 +337,13 @@ fun HomeScreen(
         val text = assistantState.answer?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (assistantState.answerSeq > assistantSeenAnswerSeq) {
             assistantSeenAnswerSeq = assistantState.answerSeq
-            assistantMessages = assistantMessages + LobbyAssistantMessage(
-                id = assistantNextMsgId++,
-                isUser = false,
-                text = text,
-            )
+            if (onSendLobbyAssistantPrompt == null && assistantConversation.messages.isEmpty()) {
+                legacyAssistantMessages = legacyAssistantMessages + CopilotMessageUi(
+                    id = "lobby-assistant-${legacyAssistantNextMsgId++}",
+                    role = CopilotMessageRole.Assistant,
+                    content = text,
+                )
+            }
         }
     }
 
@@ -296,6 +391,20 @@ fun HomeScreen(
         joinE2eeKey = ""
         joinSheetError = null
         activeSheet = HomeSheet.Join
+    }
+
+    val handleWirelessShareEntry: () -> Unit = {
+        if (activeMeetingId != null) {
+            onOpenShare()
+        } else {
+            wsCode = ""
+            wsPwd = ""
+            wsMicOn = defaultMicOnJoin
+            wsE2ee = defaultE2eeEnabled
+            wsE2eeKey = ""
+            wsError = null
+            activeSheet = HomeSheet.WirelessShare
+        }
     }
 
     val displayedNotice = statusMessage ?: localToast
@@ -401,256 +510,111 @@ fun HomeScreen(
             }
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = bottomBarPadding.calculateBottomPadding() + 14.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                CohavoraHeroCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(tr(S.home_hero_badge), color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(2.dp))
-                            Text(tr(S.home_hero_tagline), color = p.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        if (actionBusy) {
-                            CircularProgressIndicator(color = p.accent, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            StatusBadgePill(text = tr(S.home_e2ee_ready), tone = BadgeTone.Success, icon = Icons.Rounded.Lock)
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CohavoraPrimaryButton(
-                            text = tr(S.home_quick_meeting),
-                            icon = Icons.Rounded.Videocam,
-                            onClick = { if (!actionBusy) onCreateImmediateMeeting() },
-                            height = 42.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag(CohavoraTestTags.HOME_QUICK_MEETING_BTN)
-                        )
-                        CohavoraOutlineButton(
-                            text = tr(S.home_join_by_id),
-                            icon = Icons.Rounded.Add,
-                            onClick = openJoinSheet,
-                            height = 42.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag(CohavoraTestTags.HOME_JOIN_MEETING_BTN)
-                        )
-                    }
-                }
-            }
+        val isWide = rememberIsExpandedLayout()
+        val listBottomPad = bottomBarPadding.calculateBottomPadding() + 14.dp
+        val inspectMeetingItem: (MeetingScheduleItem) -> Unit = { m ->
+            inspectedMeetingId = m.id
+            cancelConfirmMeetingId = null
+            onInspectMeeting(m.id)
+            activeSheet = HomeSheet.MeetingDetail
+        }
+        val joinScheduledMeeting: (String) -> Unit = { targetJoinId ->
+            onJoinMeeting(targetJoinId, "", null, null, null, null)
+        }
 
-            // Two equal-width action pills (Schedule Meeting / Wireless Share)
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+        if (isWide) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(0.44f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 12.dp, bottom = listBottomPad),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    HomeActionPill(
-                        label = tr(S.home_schedule_pill),
-                        icon = Icons.Rounded.CalendarMonth,
-                        onClick = openCreateScheduleSheet,
-                        modifier = Modifier.weight(1f)
+                    HomeHeroCard(
+                        actionBusy = actionBusy,
+                        onCreateImmediateMeeting = onCreateImmediateMeeting,
+                        onOpenJoinSheet = openJoinSheet
                     )
-                    HomeActionPill(
-                        label = tr(S.home_wireless_share),
-                        icon = Icons.Rounded.ScreenShare,
-                        onClick = onOpenShare,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag(CohavoraTestTags.HOME_WIRELESS_SHARE_BTN)
+                    HomeQuickActionsRow(
+                        onOpenScheduleSheet = openCreateScheduleSheet,
+                        onOpenShare = handleWirelessShareEntry
+                    )
+                    HomeAssistantEntryCard(
+                        assistantState = assistantState,
+                        assistantConversation = assistantConversation,
+                        onClick = { activeSheet = HomeSheet.Assistant }
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(0.56f)
+                        .fillMaxHeight(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = listBottomPad),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    upcomingScheduleSection(
+                        meetings = meetings,
+                        meetingsLoading = meetingsLoading,
+                        activeMeetingId = activeMeetingId,
+                        activeMeetingCode = activeMeetingCode,
+                        actionBusy = actionBusy,
+                        onNewSchedule = openCreateScheduleSheet,
+                        onInspectMeeting = inspectMeetingItem,
+                        onJoinMeeting = joinScheduledMeeting
                     )
                 }
             }
-
-            item {
-                CohavoraCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 16.dp,
-                    onClick = { activeSheet = HomeSheet.Assistant },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(p.accentSoft),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tr(S.home_ai_assistant), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                Text(
-                                    tr(S.home_assistant_card_subtitle),
-                                    color = p.textSub,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        StatusBadgePill(
-                            text = if (assistantState.pending != null) tr(S.home_status_pending_confirm) else if (assistantState.busy) tr(S.home_status_processing) else tr(S.home_action_open),
-                            tone = if (assistantState.pending != null) BadgeTone.Warning else BadgeTone.Accent
-                        )
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(tr(S.home_upcoming_schedule_count, meetings.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        if (meetingsLoading) {
-                            CircularProgressIndicator(color = p.accent, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        }
-                    }
-                    Text(
-                        tr(S.home_new_schedule_link),
-                        color = p.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(onClick = openCreateScheduleSheet)
-                    )
-                }
-            }
-
-            if (meetings.isEmpty() && !meetingsLoading) {
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = listBottomPad
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 item {
-                    CohavoraCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(18.dp)
-                    ) {
-                        Text(tr(S.home_empty_meetings_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(tr(S.home_empty_meetings_hint), color = p.textSub, fontSize = 12.sp)
-                    }
+                    HomeHeroCard(
+                        actionBusy = actionBusy,
+                        onCreateImmediateMeeting = onCreateImmediateMeeting,
+                        onOpenJoinSheet = openJoinSheet
+                    )
                 }
-            }
-
-            items(meetings, key = { it.id }) { m ->
-                val tone = when (m.status) {
-                    ScheduleStatus.Live -> BadgeTone.Success
-                    ScheduleStatus.Upcoming -> BadgeTone.Accent
-                    ScheduleStatus.Scheduled -> BadgeTone.Warning
+                item {
+                    HomeQuickActionsRow(
+                        onOpenScheduleSheet = openCreateScheduleSheet,
+                        onOpenShare = handleWirelessShareEntry
+                    )
                 }
-                val statusText = when (m.status) {
-                    ScheduleStatus.Live -> tr(S.home_meeting_status_live)
-                    ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
-                    ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
+                item {
+                    HomeAssistantEntryCard(
+                        assistantState = assistantState,
+                        assistantConversation = assistantConversation,
+                        onClick = { activeSheet = HomeSheet.Assistant }
+                    )
                 }
-                val normItemId = normalizeMeetingId(m.id)
-                val normItemCode = normalizeMeetingId(m.meetingCode)
-                val normActiveId = activeMeetingId?.let(::normalizeMeetingId).orEmpty()
-                val normActiveCode = activeMeetingCode?.let(::normalizeMeetingId).orEmpty()
-                val isLocalActive = (normActiveId.isNotEmpty() && (normItemId == normActiveId || normItemCode == normActiveId)) ||
-                    (normActiveCode.isNotEmpty() && (normItemId == normActiveCode || normItemCode == normActiveCode))
-                val targetJoinId = m.id.ifBlank { m.meetingCode }
-                val canClickEntry = isLocalActive || !actionBusy
-                val triggerEntry: () -> Unit = {
-                    if (canClickEntry) {
-                        onJoinMeeting(targetJoinId, "", null, null, null, null)
-                    }
-                }
-                CohavoraCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 18.dp,
-                    onClick = {
-                        inspectedMeetingId = m.id
-                        cancelConfirmMeetingId = null
-                        onInspectMeeting(m.id)
-                        activeSheet = HomeSheet.MeetingDetail
-                    },
-                    contentPadding = PaddingValues(13.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatusBadgePill(statusText, tone)
-                                if (m.e2eeEnabled) {
-                                    StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                m.title,
-                                color = p.text,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                tr(S.home_meeting_meta_line, m.timeRange, m.hostName, m.meetingCode),
-                                color = p.textSub,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (isLocalActive || m.status == ScheduleStatus.Live) p.accent else p.accentSoft)
-                                .clickable(enabled = canClickEntry, onClick = triggerEntry)
-                                .padding(horizontal = 13.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    isLocalActive -> tr(S.home_btn_return_meeting)
-                                    m.status == ScheduleStatus.Live -> tr(S.home_btn_join_now)
-                                    else -> tr(S.home_btn_enter)
-                                },
-                                color = if (isLocalActive || m.status == ScheduleStatus.Live) p.onAccent else p.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
+                upcomingScheduleSection(
+                    meetings = meetings,
+                    meetingsLoading = meetingsLoading,
+                    activeMeetingId = activeMeetingId,
+                    activeMeetingCode = activeMeetingCode,
+                    actionBusy = actionBusy,
+                    onNewSchedule = openCreateScheduleSheet,
+                    onInspectMeeting = inspectMeetingItem,
+                    onJoinMeeting = joinScheduledMeeting
+                )
             }
         }
     }
@@ -671,8 +635,11 @@ fun HomeScreen(
                     .then(if (isAssistantSheet) Modifier.fillMaxHeight(0.86f) else Modifier)
                     .cohavoraSemanticsRoot()
                     .then(
-                        if (sheet == HomeSheet.Join) Modifier.testTag(CohavoraTestTags.HOME_JOIN_SHEET)
-                        else Modifier
+                        when (sheet) {
+                            HomeSheet.Join -> Modifier.testTag(CohavoraTestTags.HOME_JOIN_SHEET)
+                            HomeSheet.WirelessShare -> Modifier.testTag(CohavoraTestTags.HOME_WIRELESS_SHARE_SHEET)
+                            else -> Modifier
+                        }
                     )
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .then(if (isAssistantSheet) Modifier else Modifier.verticalScroll(rememberScrollState()))
@@ -796,6 +763,177 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .testTag(CohavoraTestTags.HOME_JOIN_SUBMIT_BTN)
                         )
+                    }
+
+                    HomeSheet.WirelessShare -> {
+                        Text(
+                            tr(S.home_wireless_share_sheet_title),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = p.text
+                        )
+                        Text(
+                            tr(S.home_wireless_share_sheet_subtitle),
+                            color = p.textSub,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                        Text(
+                            tr(S.home_wireless_share_join_section_title),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = p.text
+                        )
+                        OutlinedTextField(
+                            value = wsCode,
+                            onValueChange = {
+                                wsCode = it
+                                wsError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(tr(S.home_meeting_code_label)) },
+                            placeholder = { Text(tr(S.home_join_code_placeholder)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        OutlinedTextField(
+                            value = wsPwd,
+                            onValueChange = { wsPwd = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(tr(S.home_join_password_label)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        CohavoraCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 16.dp,
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            CohavoraSwitchRow(
+                                tr(S.home_join_mic_on),
+                                null,
+                                wsMicOn,
+                                { wsMicOn = it }
+                            )
+                            CohavoraSwitchRow(
+                                tr(S.home_join_e2ee),
+                                null,
+                                wsE2ee,
+                                { enabled ->
+                                    wsE2ee = enabled
+                                    wsError = null
+                                }
+                            )
+                        }
+                        if (wsE2ee) {
+                            OutlinedTextField(
+                                value = wsE2eeKey,
+                                onValueChange = {
+                                    wsE2eeKey = it.take(4096)
+                                    wsError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = {
+                                    Text(
+                                        if (hasMeetingKey) tr(S.home_join_e2ee_key_optional)
+                                        else tr(S.home_join_e2ee_key_required)
+                                    )
+                                },
+                                placeholder = { Text(tr(S.home_join_e2ee_key_placeholder)) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
+                        if (!wsError.isNullOrBlank()) {
+                            Text(
+                                text = wsError!!,
+                                color = p.danger,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        CohavoraPrimaryButton(
+                            text = tr(S.home_wireless_share_join_btn),
+                            icon = Icons.Rounded.ScreenShare,
+                            enabled = !actionBusy,
+                            onClick = {
+                                val clean = normalizeMeetingId(wsCode)
+                                val trimmedKey = wsE2eeKey.trim()
+                                when {
+                                    clean.isEmpty() -> {
+                                        wsError = AppStrings.get(S.home_err_invalid_meeting_code)
+                                    }
+                                    wsE2ee && trimmedKey.isEmpty() && !hasMeetingKey -> {
+                                        wsError = AppStrings.get(S.home_err_e2ee_key_required)
+                                    }
+                                    trimmedKey.isNotEmpty() &&
+                                        (trimmedKey.length > 4096 || trimmedKey.any { it.code !in 0x20..0x7e }) -> {
+                                        wsError = AppStrings.get(S.home_err_e2ee_key_format)
+                                    }
+                                    else -> {
+                                        wsError = null
+                                        wsE2eeKey = ""
+                                        activeSheet = null
+                                        onJoinMeetingAndWirelessShare(
+                                            clean,
+                                            wsPwd,
+                                            wsMicOn,
+                                            wsE2ee,
+                                            trimmedKey,
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(CohavoraTestTags.HOME_WIRELESS_SHARE_JOIN_BTN)
+                        )
+                        HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            tr(S.home_wireless_share_quick_section_title),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = p.text
+                        )
+                        Text(
+                            tr(S.home_wireless_share_quick_section_subtitle),
+                            color = p.textSub,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                        if (defaultE2eeEnabled && !hasMeetingKey) {
+                            Text(
+                                text = tr(S.home_wireless_share_quick_e2ee_hint),
+                                color = p.warning,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                wsError = null
+                                wsE2eeKey = ""
+                                activeSheet = null
+                                onStartWirelessShareQuickMeeting()
+                            },
+                            enabled = !actionBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .testTag(CohavoraTestTags.HOME_WIRELESS_SHARE_QUICK_BTN),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, if (!actionBusy) p.accent else p.border),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = p.surface,
+                                contentColor = p.accent,
+                                disabledContentColor = p.textMuted
+                            )
+                        ) {
+                            Icon(Icons.Rounded.ScreenShare, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr(S.home_wireless_share_quick_btn), fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        }
                     }
 
                     HomeSheet.Schedule -> {
@@ -1199,299 +1337,470 @@ fun HomeScreen(
                     }
 
                     HomeSheet.Assistant -> {
-                        val endpointConfigured = aiAssistantEndpoint.isNotBlank() &&
-                            aiAssistantModel.isNotBlank() &&
-                            aiAssistantApiKey.isNotBlank()
-                        val lobbyBlockedReason = if (activeMeetingId != null) {
-                            tr(S.home_assistant_paused_in_meeting)
-                        } else {
-                            null
+                        val resolvedProfileSummary = assistantProfileSummary.ifBlank {
+                            if (aiAssistantConfigured) {
+                                val onLabel = tr(S.home_toggle_on)
+                                val offLabel = tr(S.home_toggle_off)
+                                tr(
+                                    S.home_assistant_config_summary,
+                                    aiAssistantModel.trim(),
+                                    if (aiAssistantAllowActions) onLabel else offLabel,
+                                    if (aiAssistantAllowDirectory) onLabel else offLabel
+                                )
+                            } else {
+                                ""
+                            }
                         }
-                        val canInteract = lobbyBlockedReason == null
-                        val navigateToAiSettings: () -> Unit = {
-                            activeSheet = null
-                            onOpenAiAssistantSettings()
+                        val useStructuredConversation = onSendLobbyAssistantPrompt != null ||
+                            assistantConversation.messages.isNotEmpty() ||
+                            assistantConversation.pendingActions.isNotEmpty() ||
+                            assistantConversation.sessions.isNotEmpty() ||
+                            assistantConversation.busy
+                        val effectiveConversation = if (useStructuredConversation) {
+                            assistantConversation
+                        } else {
+                            assistantConversation.copy(
+                                messages = legacyAssistantMessages,
+                                pendingActions = listOfNotNull(
+                                    assistantState.pending?.let { preview ->
+                                        CopilotPendingActionUi(
+                                            pendingId = assistantState.pendingId,
+                                            preview = preview,
+                                            inMeeting = false,
+                                        )
+                                    }
+                                ),
+                                busy = assistantState.busy,
+                            )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
-                                Text(tr(S.home_lobby_assistant_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
-                                StatusBadgePill(
-                                    text = when {
-                                        activeMeetingId != null -> tr(S.home_assistant_status_paused)
-                                        endpointConfigured -> tr(S.home_assistant_status_configured)
-                                        else -> tr(S.home_assistant_status_unconfigured)
-                                    },
-                                    tone = when {
-                                        activeMeetingId != null -> BadgeTone.Warning
-                                        endpointConfigured -> BadgeTone.Success
-                                        else -> BadgeTone.Accent
-                                    }
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (assistantMessages.isNotEmpty() && !assistantState.busy) {
-                                    TextButton(onClick = { assistantMessages = emptyList() }) {
-                                        Text(tr(S.home_clear_btn), fontSize = 12.sp, color = p.textSub)
-                                    }
-                                }
-                                TextButton(onClick = navigateToAiSettings) {
-                                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(tr(S.home_settings_btn), fontSize = 12.sp)
-                                }
-                            }
-                        }
-
-                        if (lobbyBlockedReason != null) {
-                            CohavoraCard(
-                                containerColor = p.warningSoft,
-                                borderColor = p.warning,
-                                cornerRadius = 14.dp,
-                                contentPadding = PaddingValues(12.dp)
-                            ) {
-                                Text(lobbyBlockedReason, color = p.text, fontSize = 12.5.sp, lineHeight = 18.sp)
-                            }
-                        } else if (!endpointConfigured) {
-                            CohavoraCard(
-                                containerColor = p.accentSoft,
-                                borderColor = p.accent,
-                                cornerRadius = 14.dp,
-                                contentPadding = PaddingValues(12.dp)
-                            ) {
-                                Text(tr(S.home_assistant_not_configured_title), color = p.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    tr(S.home_assistant_not_configured_desc),
-                                    color = p.text,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                CohavoraOutlineButton(
-                                    text = tr(S.home_go_to_settings_btn),
-                                    icon = Icons.Rounded.Settings,
-                                    onClick = navigateToAiSettings,
-                                    height = 38.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        } else {
-                            CohavoraCard(
-                                containerColor = p.surfaceAlt,
-                                cornerRadius = 12.dp,
-                                onClick = navigateToAiSettings,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    val onLabel = tr(S.home_toggle_on)
-                                    val offLabel = tr(S.home_toggle_off)
-                                    Text(
-                                        text = tr(
-                                            S.home_assistant_config_summary,
-                                            aiAssistantModel.trim(),
-                                            if (aiAssistantAllowActions) onLabel else offLabel,
-                                            if (aiAssistantAllowDirectory) onLabel else offLabel
-                                        ),
-                                        color = p.textSub,
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                        CopilotChatPanel(
+                            title = tr(S.home_lobby_assistant_title),
+                            inMeeting = false,
+                            configured = aiAssistantConfigured,
+                            profileSummary = resolvedProfileSummary,
+                            conversation = effectiveConversation,
+                            e2eeActive = false,
+                            blockedReason = if (activeMeetingId != null) tr(S.home_assistant_paused_in_meeting) else null,
+                            voiceInputState = voiceInputState,
+                            voiceButtonTestTag = CohavoraTestTags.HOME_ASSISTANT_VOICE_BTN,
+                            pendingImages = pendingAssistantImages,
+                            onPickImages = onPickAssistantImages,
+                            onRemovePendingImage = onRemovePendingAssistantImage,
+                            onSendPrompt = { text, chips ->
+                                val customSender = onSendLobbyAssistantPrompt
+                                if (customSender != null) {
+                                    customSender(text, chips)
+                                } else {
+                                    legacyAssistantMessages = legacyAssistantMessages + CopilotMessageUi(
+                                        id = "lobby-user-${legacyAssistantNextMsgId++}",
+                                        role = CopilotMessageRole.User,
+                                        content = text,
+                                        contextChips = chips,
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = tr(S.home_edit_link),
-                                        color = p.accent,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                    onAskLobbyAssistant(
+                                        aiAssistantEndpoint.trim(),
+                                        aiAssistantModel.trim(),
+                                        aiAssistantApiKey.trim(),
+                                        text,
+                                        aiAssistantAllowActions,
+                                        aiAssistantAllowDirectory,
                                     )
                                 }
-                            }
-                        }
-
-                        LazyColumn(
+                            },
+                            onStopGenerating = onCancelLobbyAssistant,
+                            onResolvePendingAction = onResolveLobbyAssistantAction,
+                            onChangeChatMode = onChangeAssistantChatMode,
+                            onNewSession = {
+                                legacyAssistantMessages = emptyList()
+                                onNewAssistantSession()
+                            },
+                            onSelectSession = onSelectAssistantSession,
+                            onRenameSession = onRenameAssistantSession,
+                            onDeleteSession = onDeleteAssistantSession,
+                            onClearSession = {
+                                legacyAssistantMessages = emptyList()
+                                onClearAssistantSession()
+                            },
+                            onExportSessionMarkdown = onExportAssistantMarkdown,
+                            onRetryLastTurn = onRetryLastAssistantTurn,
+                            onRegenerateMessage = onRegenerateAssistantMessage,
+                            onEditAndResendMessage = onEditAndResendAssistantMessage,
+                            onToggleVoiceInput = onToggleVoiceInput,
+                            onCancelVoiceInput = onCancelVoiceInput,
+                            onClearVoiceInputError = onClearVoiceInputError,
+                            onOpenSettings = {
+                                activeSheet = null
+                                onOpenAiAssistantSettings()
+                            },
+                            onOpenVoiceSettings = {
+                                activeSheet = null
+                                onOpenAiVoiceSettings()
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(vertical = 4.dp)
-                        ) {
-                            if (assistantMessages.isEmpty() && !assistantState.busy && assistantState.pending == null) {
-                                item(key = "empty_hint") {
-                                    CohavoraCard(
-                                        containerColor = p.surfaceAlt,
-                                        cornerRadius = 14.dp,
-                                        contentPadding = PaddingValues(12.dp)
-                                    ) {
-                                        Text(tr(S.home_assistant_capabilities_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            tr(S.home_assistant_capabilities_desc),
-                                            color = p.textSub,
-                                            fontSize = 12.sp,
-                                            lineHeight = 18.sp
-                                        )
-                                    }
-                                }
-                            }
-
-                            items(assistantMessages, key = { it.id }) { msg ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
-                                ) {
-                                    CohavoraCard(
-                                        modifier = Modifier.fillMaxWidth(0.92f),
-                                        containerColor = if (msg.isUser) p.accentSoft else p.surfaceAlt,
-                                        borderColor = if (msg.isUser) p.accent.copy(alpha = 0.45f) else p.border,
-                                        cornerRadius = 14.dp,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                                    ) {
-                                        Text(
-                                            text = if (msg.isUser) tr(S.home_assistant_sender_me) else tr(S.home_ai_assistant),
-                                            color = if (msg.isUser) p.accent else p.textSub,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Spacer(Modifier.height(3.dp))
-                                        Text(
-                                            text = msg.text,
-                                            color = p.text,
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 18.sp
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (assistantState.busy) {
-                                item(key = "assistant_busy") {
-                                    CohavoraCard(
-                                        containerColor = p.surfaceAlt,
-                                        cornerRadius = 14.dp,
-                                        contentPadding = PaddingValues(12.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = p.accent,
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Text(tr(S.home_assistant_processing), color = p.textSub, fontSize = 12.5.sp)
-                                        }
-                                    }
-                                }
-                            }
-
-                            assistantState.pending?.let { pendingPreview ->
-                                item(key = "assistant_pending_${assistantState.pendingId}") {
-                                    CohavoraCard(
-                                        containerColor = p.surfaceAlt,
-                                        borderColor = p.warning,
-                                        cornerRadius = 14.dp,
-                                        contentPadding = PaddingValues(12.dp)
-                                    ) {
-                                        Text(tr(S.home_assistant_pending_action_title), color = p.warning, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(pendingPreview, color = p.text, fontSize = 12.5.sp, lineHeight = 18.sp)
-                                        Spacer(Modifier.height(10.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            CohavoraOutlineButton(
-                                                text = tr(S.home_reject_btn),
-                                                onClick = { onResolveLobbyAssistantAction(assistantState.pendingId, false) },
-                                                height = 40.dp,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            CohavoraPrimaryButton(
-                                                text = tr(S.home_approve_btn),
-                                                icon = Icons.Rounded.Check,
-                                                onClick = { onResolveLobbyAssistantAction(assistantState.pendingId, true) },
-                                                height = 40.dp,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = assistantPrompt,
-                                onValueChange = { if (it.length <= 2000) assistantPrompt = it },
-                                modifier = Modifier.weight(1f),
-                                enabled = canInteract && !assistantState.busy && assistantState.pending == null,
-                                placeholder = { Text(tr(S.home_assistant_input_placeholder)) },
-                                maxLines = 3,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            if (assistantState.busy) {
-                                Button(
-                                    onClick = onCancelLobbyAssistant,
-                                    modifier = Modifier.height(48.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = p.danger,
-                                        contentColor = androidx.compose.ui.graphics.Color.White
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(tr(S.home_stop_btn), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                            } else {
-                                CohavoraPrimaryButton(
-                                    text = tr(S.home_send_btn),
-                                    enabled = canInteract &&
-                                        endpointConfigured &&
-                                        assistantPrompt.isNotBlank() &&
-                                        assistantState.pending == null,
-                                    onClick = {
-                                        val cleanPrompt = assistantPrompt.trim()
-                                        if (cleanPrompt.isNotEmpty()) {
-                                            assistantMessages = assistantMessages + LobbyAssistantMessage(
-                                                id = assistantNextMsgId++,
-                                                isUser = true,
-                                                text = cleanPrompt,
-                                            )
-                                            assistantPrompt = ""
-                                            onAskLobbyAssistant(
-                                                aiAssistantEndpoint.trim(),
-                                                aiAssistantModel.trim(),
-                                                aiAssistantApiKey.trim(),
-                                                cleanPrompt,
-                                                aiAssistantAllowActions,
-                                                aiAssistantAllowDirectory,
-                                            )
-                                        }
-                                    },
-                                    height = 48.dp
-                                )
-                            }
-                        }
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeHeroCard(
+    actionBusy: Boolean,
+    onCreateImmediateMeeting: () -> Unit,
+    onOpenJoinSheet: () -> Unit
+) {
+    val p = CohavoraThemeTokens.palette
+    CohavoraHeroCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(tr(S.home_hero_badge), color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
+                Text(tr(S.home_hero_tagline), color = p.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(8.dp))
+            if (actionBusy) {
+                CircularProgressIndicator(color = p.accent, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                StatusBadgePill(text = tr(S.home_e2ee_ready), tone = BadgeTone.Success, icon = Icons.Rounded.Lock)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            CohavoraPrimaryButton(
+                text = tr(S.home_quick_meeting),
+                icon = Icons.Rounded.Videocam,
+                onClick = { if (!actionBusy) onCreateImmediateMeeting() },
+                height = 42.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(CohavoraTestTags.HOME_QUICK_MEETING_BTN)
+            )
+            CohavoraOutlineButton(
+                text = tr(S.home_join_by_id),
+                icon = Icons.Rounded.Add,
+                onClick = onOpenJoinSheet,
+                height = 42.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(CohavoraTestTags.HOME_JOIN_MEETING_BTN)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeQuickActionsRow(
+    onOpenScheduleSheet: () -> Unit,
+    onOpenShare: () -> Unit
+) {
+    // Two equal-width action pills (Schedule Meeting / Wireless Share)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HomeActionPill(
+            label = tr(S.home_schedule_pill),
+            icon = Icons.Rounded.CalendarMonth,
+            onClick = onOpenScheduleSheet,
+            modifier = Modifier.weight(1f)
+        )
+        HomeActionPill(
+            label = tr(S.home_wireless_share),
+            icon = Icons.Rounded.ScreenShare,
+            onClick = onOpenShare,
+            modifier = Modifier
+                .weight(1f)
+                .testTag(CohavoraTestTags.HOME_WIRELESS_SHARE_BTN)
+        )
+    }
+}
+
+@Composable
+private fun HomeAssistantEntryCard(
+    assistantState: MeetingAssistantUi,
+    assistantConversation: CopilotConversationUiState,
+    onClick: () -> Unit
+) {
+    val p = CohavoraThemeTokens.palette
+    val hasPendingConfirm = assistantConversation.pendingActions.isNotEmpty() || assistantState.pending != null
+    val isAssistantBusy = assistantConversation.busy || assistantState.busy
+    val badgeText = when {
+        hasPendingConfirm -> tr(S.home_status_pending_confirm)
+        isAssistantBusy -> tr(S.home_status_processing)
+        assistantConversation.messages.isNotEmpty() -> tr(S.home_assistant_active_msgs, assistantConversation.messages.size)
+        else -> tr(S.home_action_open)
+    }
+    CohavoraCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp,
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(p.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(tr(S.home_ai_assistant), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    Text(
+                        tr(S.home_assistant_card_subtitle),
+                        color = p.textSub,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusBadgePill(
+                text = badgeText,
+                tone = if (hasPendingConfirm) BadgeTone.Warning else BadgeTone.Accent
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun LazyListScope.upcomingScheduleSection(
+    meetings: List<MeetingScheduleItem>,
+    meetingsLoading: Boolean,
+    activeMeetingId: String?,
+    activeMeetingCode: String?,
+    actionBusy: Boolean,
+    onNewSchedule: () -> Unit,
+    onInspectMeeting: (MeetingScheduleItem) -> Unit,
+    onJoinMeeting: (String) -> Unit
+) {
+    item {
+        val p = CohavoraThemeTokens.palette
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(tr(S.home_upcoming_schedule_count, meetings.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                if (meetingsLoading && meetings.isNotEmpty()) {
+                    CircularProgressIndicator(color = p.accent, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                }
+            }
+            Text(
+                tr(S.home_new_schedule_link),
+                color = p.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(onClick = onNewSchedule)
+            )
+        }
+    }
+
+    if (meetings.isEmpty()) {
+        item(key = "home-schedule-empty-or-loading") {
+            val p = CohavoraThemeTokens.palette
+            val reduceMotion = rememberReduceMotionEnabled()
+            Crossfade(
+                targetState = meetingsLoading,
+                animationSpec = if (reduceMotion) snap() else tween(150),
+                label = "scheduleEmptyCrossfade"
+            ) { isInitialLoading ->
+                if (isInitialLoading) {
+                    CohavoraShimmerSkeletonList(reduceMotion = reduceMotion)
+                } else {
+                    CohavoraCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 16.dp,
+                        contentPadding = PaddingValues(18.dp)
+                    ) {
+                        Text(tr(S.home_empty_meetings_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(tr(S.home_empty_meetings_hint), color = p.textSub, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    items(meetings, key = { it.id }) { m ->
+        Box(modifier = Modifier.animateItemPlacement()) {
+            UpcomingMeetingCard(
+                meeting = m,
+                activeMeetingId = activeMeetingId,
+                activeMeetingCode = activeMeetingCode,
+                actionBusy = actionBusy,
+                onInspect = { onInspectMeeting(m) },
+                onJoin = onJoinMeeting
+            )
+        }
+    }
+}
+
+@Composable
+private fun CohavoraShimmerSkeletonList(reduceMotion: Boolean) {
+    val p = CohavoraThemeTokens.palette
+    val phaseState = if (reduceMotion) {
+        rememberUpdatedState(0.5f)
+    } else {
+        val transition = rememberInfiniteTransition(label = "shimmerSkeleton")
+        transition.animateFloat(
+            initialValue = -0.4f,
+            targetValue = 1.4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1150, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "shimmerX"
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        repeat(3) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp)
+                    .drawWithCache {
+                        val radius = 16.dp.toPx()
+                        val w = size.width
+                        val h = size.height
+                        val bandW = (w * 0.45f).coerceAtLeast(120f)
+                        val staticBrush = Brush.horizontalGradient(listOf(p.surface, p.surface))
+                        val shimmerColors = listOf(p.surface, p.surfaceAlt, p.surface)
+                        onDrawBehind {
+                            val brush = if (reduceMotion) {
+                                staticBrush
+                            } else {
+                                val startX = phaseState.value * (w + bandW) - bandW
+                                Brush.linearGradient(
+                                    colors = shimmerColors,
+                                    start = Offset(startX, 0f),
+                                    end = Offset(startX + bandW, h * 0.45f)
+                                )
+                            }
+                            drawRoundRect(
+                                brush = brush,
+                                cornerRadius = CornerRadius(radius, radius)
+                            )
+                        }
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpcomingMeetingCard(
+    meeting: MeetingScheduleItem,
+    activeMeetingId: String?,
+    activeMeetingCode: String?,
+    actionBusy: Boolean,
+    onInspect: () -> Unit,
+    onJoin: (String) -> Unit
+) {
+    val p = CohavoraThemeTokens.palette
+    val tone = when (meeting.status) {
+        ScheduleStatus.Live -> BadgeTone.Success
+        ScheduleStatus.Upcoming -> BadgeTone.Accent
+        ScheduleStatus.Scheduled -> BadgeTone.Warning
+    }
+    val statusText = when (meeting.status) {
+        ScheduleStatus.Live -> tr(S.home_meeting_status_live)
+        ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
+        ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
+    }
+    val normItemId = normalizeMeetingId(meeting.id)
+    val normItemCode = normalizeMeetingId(meeting.meetingCode)
+    val normActiveId = activeMeetingId?.let(::normalizeMeetingId).orEmpty()
+    val normActiveCode = activeMeetingCode?.let(::normalizeMeetingId).orEmpty()
+    val isLocalActive = (normActiveId.isNotEmpty() && (normItemId == normActiveId || normItemCode == normActiveId)) ||
+        (normActiveCode.isNotEmpty() && (normItemId == normActiveCode || normItemCode == normActiveCode))
+    val targetJoinId = meeting.id.ifBlank { meeting.meetingCode }
+    val canClickEntry = isLocalActive || !actionBusy
+    val triggerEntry: () -> Unit = {
+        if (canClickEntry) {
+            onJoin(targetJoinId)
+        }
+    }
+    CohavoraCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 18.dp,
+        onClick = onInspect,
+        contentPadding = PaddingValues(13.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusBadgePill(statusText, tone)
+                    if (meeting.e2eeEnabled) {
+                        StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    meeting.title,
+                    color = p.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    tr(S.home_meeting_meta_line, meeting.timeRange, meeting.hostName, meeting.meetingCode),
+                    color = p.textSub,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isLocalActive || meeting.status == ScheduleStatus.Live) p.accent else p.accentSoft)
+                    .clickable(enabled = canClickEntry, onClick = triggerEntry)
+                    .padding(horizontal = 13.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = when {
+                        isLocalActive -> tr(S.home_btn_return_meeting)
+                        meeting.status == ScheduleStatus.Live -> tr(S.home_btn_join_now)
+                        else -> tr(S.home_btn_enter)
+                    },
+                    color = if (isLocalActive || meeting.status == ScheduleStatus.Live) p.onAccent else p.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

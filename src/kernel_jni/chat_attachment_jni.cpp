@@ -1,24 +1,29 @@
 #include <jni.h>
 
 #include <cstdint>
-#include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
-#include "src/core/chat_attachment_core.h"
-#include "src/kernel_jni/jni_room.h"
+#include "jni_room.h"
 
 namespace {
 
 using namespace cohavora::jni;
-using namespace cohavora::chat;
 
 struct ChatAttachmentJniSession {
     std::mutex mutex;
-    InboundAttachmentAssembler inbound;
-    OutboundAttachmentQueue outbound;
+    cohavora_attachment_assembler* inbound = nullptr;
+    cohavora_outbound_attachment_queue* outbound = nullptr;
+
+    ChatAttachmentJniSession()
+        : inbound(cohavora_attachment_assembler_create()),
+          outbound(cohavora_outbound_queue_create()) {}
+
+    ~ChatAttachmentJniSession() {
+        if (inbound) cohavora_attachment_assembler_destroy(inbound);
+        if (outbound) cohavora_outbound_queue_destroy(outbound);
+    }
 };
 
 ChatAttachmentJniSession* SessionFromHandle(jlong handle) {
@@ -61,7 +66,47 @@ jbyteArray SafeBytesToJByteArray(JNIEnv* env, const std::vector<std::uint8_t>& b
     return out;
 }
 
-jobjectArray PackInboundStep(JNIEnv* env, const InboundStepResult& step) {
+struct InboundStepCopy {
+    int32_t status = COHAVORA_INBOUND_IGNORED;
+    int32_t failure_code = COHAVORA_INBOUND_FAIL_NONE;
+    int64_t total_size = 0;
+    int64_t seq = 0;
+    int32_t progress = 0;
+    bool is_private = false;
+    std::string ui_transfer_id;
+    std::string sender_identity;
+    std::string sender_name;
+    std::string media_type;
+    std::string file_name;
+    std::string file_hash_hex;
+    std::string recipient_identity;
+    std::vector<std::uint8_t> completed_bytes;
+};
+
+void VisitCopyInboundStep(const cohavora_attachment_step_view* step, void* user_data) {
+    if (!step || !user_data) return;
+    auto* out = static_cast<InboundStepCopy*>(user_data);
+    out->status = step->status;
+    out->failure_code = step->failure_code;
+    out->total_size = step->total_size;
+    out->seq = step->seq;
+    out->progress = step->progress;
+    out->is_private = (step->is_private != 0);
+    out->ui_transfer_id = step->ui_transfer_id ? step->ui_transfer_id : "";
+    out->sender_identity = step->sender_identity ? step->sender_identity : "";
+    out->sender_name = step->sender_name ? step->sender_name : "";
+    out->media_type = step->media_type ? step->media_type : "";
+    out->file_name = step->file_name ? step->file_name : "";
+    out->file_hash_hex = step->file_hash_hex ? step->file_hash_hex : "";
+    out->recipient_identity = step->recipient_identity ? step->recipient_identity : "";
+    out->completed_bytes.clear();
+    if (step->status == COHAVORA_INBOUND_COMPLETED && step->completed_bytes && step->completed_bytes_len > 0) {
+        out->completed_bytes.assign(
+            step->completed_bytes, step->completed_bytes + step->completed_bytes_len);
+    }
+}
+
+jobjectArray PackInboundStep(JNIEnv* env, const InboundStepCopy& step) {
     if (!env) return nullptr;
     jclass objCls = env->FindClass("java/lang/Object");
     if (!objCls || env->ExceptionCheck()) {
@@ -121,7 +166,7 @@ jobjectArray PackInboundStep(JNIEnv* env, const InboundStepResult& step) {
         return nullptr;
     }
 
-    if (step.status == InboundStatus::Completed && !step.completed_bytes.empty()) {
+    if (step.status == COHAVORA_INBOUND_COMPLETED && !step.completed_bytes.empty()) {
         jbyteArray dataArr = SafeBytesToJByteArray(env, step.completed_bytes);
         if (!dataArr) {
             env->DeleteLocalRef(out);
@@ -138,6 +183,45 @@ jobjectArray PackInboundStep(JNIEnv* env, const InboundStepResult& step) {
     return out;
 }
 
+struct ParsedPacketCopy {
+    int32_t kind = COHAVORA_CHAT_PACKET_IGNORE;
+    bool is_private = false;
+    int64_t seq = 0;
+    int64_t total_size = 0;
+    std::string to_identity;
+    std::string message_id;
+    std::string text;
+    std::string transfer_id;
+    std::string media_type;
+    std::string file_name;
+    std::string file_hash_hex;
+};
+
+void VisitCopyParsedPacket(const cohavora_chat_parsed_packet_view* view, void* user_data) {
+    if (!view || !user_data) return;
+    auto* out = static_cast<ParsedPacketCopy*>(user_data);
+    out->kind = view->kind;
+    out->is_private = (view->is_private != 0);
+    out->seq = view->seq;
+    out->total_size = view->total_size;
+    out->to_identity = view->to_identity ? view->to_identity : "";
+    out->message_id = view->message_id ? view->message_id : "";
+    out->text = view->text ? view->text : "";
+    out->transfer_id = view->transfer_id ? view->transfer_id : "";
+    out->media_type = view->media_type ? view->media_type : "";
+    out->file_name = view->file_name ? view->file_name : "";
+    out->file_hash_hex = view->file_hash_hex ? view->file_hash_hex : "";
+}
+
+std::vector<const char*> ToCStringPointers(const std::vector<std::string>& items) {
+    std::vector<const char*> ptrs;
+    ptrs.reserve(items.size());
+    for (const auto& s : items) {
+        ptrs.push_back(s.c_str());
+    }
+    return ptrs;
+}
+
 } // namespace
 
 extern "C" {
@@ -145,7 +229,12 @@ extern "C" {
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_ChatAttachmentNative_nativeCreate(JNIEnv* env, jclass) {
     return JniBoundary<jlong>(env, 0, [&]() -> jlong {
-        return reinterpret_cast<jlong>(new ChatAttachmentJniSession());
+        auto* sess = new ChatAttachmentJniSession();
+        if (!sess->inbound || !sess->outbound) {
+            delete sess;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(sess);
     });
 }
 
@@ -161,10 +250,15 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeSha256Hex(
     JNIEnv* env, jclass, jbyteArray data) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
         const std::string raw = BytesToStdString(env, data);
-        const auto digest = ComputeSha256Bytes(
-            reinterpret_cast<const std::uint8_t*>(raw.data()),
-            raw.size());
-        const std::string hex = FormatSha256HexLower(digest);
+        uint8_t digest[32]{};
+        cohavora_chat_compute_sha256(
+            raw.empty() ? nullptr : reinterpret_cast<const uint8_t*>(raw.data()),
+            raw.size(),
+            digest);
+        char hex[65]{};
+        if (cohavora_chat_format_sha256_hex_lower(digest, hex, sizeof(hex)) != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
         return SafeNewStringUtf(env, hex);
     });
 }
@@ -174,12 +268,23 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeBuildChatTextJson(
     JNIEnv* env, jclass, jstring messageId, jstring text, jlong seq,
     jboolean isPrivate, jstring toIdentity) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        const std::string json = BuildChatTextJson(
-            JStringToUtf8(env, messageId),
-            JStringToUtf8(env, text),
-            static_cast<std::int64_t>(seq),
-            isPrivate == JNI_TRUE,
-            JStringToUtf8(env, toIdentity));
+        const auto msgId = JStringToUtf8(env, messageId);
+        const auto body = JStringToUtf8(env, text);
+        const auto toId = JStringToUtf8(env, toIdentity);
+        std::string json;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_chat_build_text_json(
+                    msgId.c_str(),
+                    body.c_str(),
+                    static_cast<int64_t>(seq),
+                    isPrivate == JNI_TRUE ? 1 : 0,
+                    toId.c_str(),
+                    buf,
+                    cap,
+                    out_len);
+            }, json)) {
+            return nullptr;
+        }
         return SafeNewStringUtf(env, json);
     });
 }
@@ -188,10 +293,20 @@ JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_ChatAttachmentNative_nativeBuildChatRecallJson(
     JNIEnv* env, jclass, jstring messageId, jboolean isPrivate, jstring toIdentity) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        const std::string json = BuildChatRecallJson(
-            JStringToUtf8(env, messageId),
-            isPrivate == JNI_TRUE,
-            JStringToUtf8(env, toIdentity));
+        const auto msgId = JStringToUtf8(env, messageId);
+        const auto toId = JStringToUtf8(env, toIdentity);
+        std::string json;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_chat_build_recall_json(
+                    msgId.c_str(),
+                    isPrivate == JNI_TRUE ? 1 : 0,
+                    toId.c_str(),
+                    buf,
+                    cap,
+                    out_len);
+            }, json)) {
+            return nullptr;
+        }
         return SafeNewStringUtf(env, json);
     });
 }
@@ -202,7 +317,15 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeParsePacket(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         const std::string raw = BytesToStdString(env, rawBytes);
         const std::string localId = JStringToUtf8(env, localIdentity);
-        const ParsedChatPacket pkt = ParseChatPacket(raw, localId);
+        ParsedPacketCopy pkt;
+        if (cohavora_chat_parse_packet(
+                raw.empty() ? "" : raw.data(),
+                raw.size(),
+                localId.c_str(),
+                &VisitCopyParsedPacket,
+                &pkt) != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
 
         jclass objCls = env->FindClass("java/lang/Object");
         if (!objCls || env->ExceptionCheck()) {
@@ -291,23 +414,49 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeEnqueueOutgoing(
         const auto mType = JStringToUtf8(env, mediaType);
         const auto fName = JStringToUtf8(env, fileName);
         const auto recip = JStringToUtf8(env, recipientIdentity);
-        const auto authSet = JStringArrayToSet(env, authorizedRecipients);
+        const auto authVec = JStringArrayToVector(env, authorizedRecipients);
+        const auto authPtrs = ToCStringPointers(authVec);
 
-        OutboundEnqueueResult res;
+        struct EnqueueCopy {
+            bool accepted = false;
+            std::string error_code;
+            std::string transfer_id;
+            std::string file_hash_hex;
+            int32_t total_chunks = 0;
+            std::string start_packet_json;
+        } res;
+
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            res = sess->outbound.Enqueue(
-                msgId,
-                mType,
-                fName,
-                buf.data(),
+            st = cohavora_outbound_queue_enqueue(
+                sess->outbound,
+                msgId.c_str(),
+                mType.c_str(),
+                fName.c_str(),
+                buf.empty() ? nullptr : buf.data(),
                 buf.size(),
-                static_cast<std::int64_t>(seq),
-                recip,
-                authSet,
-                static_cast<std::int64_t>(nowMs));
+                static_cast<int64_t>(seq),
+                recip.c_str(),
+                authPtrs.empty() ? nullptr : authPtrs.data(),
+                authPtrs.size(),
+                static_cast<int64_t>(nowMs),
+                [](const cohavora_outbound_enqueue_view* view, void* user_data) {
+                    if (!view || !user_data) return;
+                    auto* dst = static_cast<EnqueueCopy*>(user_data);
+                    dst->accepted = (view->accepted != 0);
+                    dst->error_code = view->error_code ? view->error_code : "";
+                    dst->transfer_id = view->transfer_id ? view->transfer_id : "";
+                    dst->file_hash_hex = view->file_hash_hex ? view->file_hash_hex : "";
+                    dst->total_chunks = view->total_chunks;
+                    if (view->start_packet_json && view->start_packet_json_len > 0) {
+                        dst->start_packet_json.assign(view->start_packet_json, view->start_packet_json_len);
+                    }
+                },
+                &res);
         }
         std::vector<std::uint8_t>{}.swap(buf);
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
 
         return PackStringArray(env, {
             res.accepted ? "1" : "0",
@@ -327,16 +476,52 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativePollNextOutbound(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
-        const auto peers = JStringArrayToSet(env, activePeerIdentities);
+        const auto peersVec = JStringArrayToVector(env, activePeerIdentities);
+        const auto peerPtrs = ToCStringPointers(peersVec);
 
-        OutboundSendStep step;
+        struct SendStepCopy {
+            int32_t action = COHAVORA_OUTBOUND_IDLE;
+            int32_t progress = 0;
+            bool completed = false;
+            int64_t total_size = 0;
+            std::string message_id;
+            std::string transfer_id;
+            std::string media_type;
+            std::string packet_json;
+            std::vector<std::string> destinations;
+        } step;
+
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            step = sess->outbound.PollNextPacket(
-                static_cast<std::int64_t>(nowMs),
-                static_cast<std::uint64_t>(sctpBufferedBytes > 0 ? sctpBufferedBytes : 0),
-                peers);
+            st = cohavora_outbound_queue_poll_next_packet(
+                sess->outbound,
+                static_cast<int64_t>(nowMs),
+                static_cast<uint64_t>(sctpBufferedBytes > 0 ? sctpBufferedBytes : 0),
+                peerPtrs.empty() ? nullptr : peerPtrs.data(),
+                peerPtrs.size(),
+                [](const cohavora_outbound_send_step_view* view, void* user_data) {
+                    if (!view || !user_data) return;
+                    auto* dst = static_cast<SendStepCopy*>(user_data);
+                    dst->action = view->action;
+                    dst->progress = view->progress;
+                    dst->completed = (view->completed != 0);
+                    dst->total_size = view->total_size;
+                    dst->message_id = view->message_id ? view->message_id : "";
+                    dst->transfer_id = view->transfer_id ? view->transfer_id : "";
+                    dst->media_type = view->media_type ? view->media_type : "";
+                    if (view->packet_json && view->packet_json_len > 0) {
+                        dst->packet_json.assign(view->packet_json, view->packet_json_len);
+                    }
+                    dst->destinations.reserve(view->destination_count);
+                    for (size_t i = 0; i < view->destination_count; ++i) {
+                        dst->destinations.emplace_back(
+                            view->destinations && view->destinations[i] ? view->destinations[i] : "");
+                    }
+                },
+                &step);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
 
         jclass objCls = env->FindClass("java/lang/Object");
         if (!objCls || env->ExceptionCheck()) {
@@ -414,7 +599,7 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeMarkCurrentPacketSent(
         auto* sess = SessionFromHandle(handle);
         if (!sess) return;
         std::lock_guard<std::mutex> lock(sess->mutex);
-        sess->outbound.MarkCurrentPacketSent(static_cast<std::int64_t>(nowMs));
+        cohavora_outbound_queue_mark_current_packet_sent(sess->outbound, static_cast<int64_t>(nowMs));
     });
 }
 
@@ -425,16 +610,41 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeHandleMediaResume(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
-        const ParsedChatPacket pkt = ParseChatPacket(
-            BytesToStdString(env, rawBytes),
-            JStringToUtf8(env, localIdentity));
+        const std::string raw = BytesToStdString(env, rawBytes);
+        const std::string localId = JStringToUtf8(env, localIdentity);
         const std::string senderId = JStringToUtf8(env, senderIdentity);
 
-        OutboundResumeHandleResult res;
+        struct ResumeCopy {
+            bool queued_replay = false;
+            bool emit_unavailable = false;
+            std::string destination_identity;
+            std::string unavailable_packet_json;
+        } res;
+
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            res = sess->outbound.HandleResumeRequest(senderId, pkt, static_cast<std::int64_t>(nowMs));
+            st = cohavora_outbound_queue_handle_resume_request_raw(
+                sess->outbound,
+                senderId.c_str(),
+                localId.c_str(),
+                raw.empty() ? "" : raw.data(),
+                raw.size(),
+                static_cast<int64_t>(nowMs),
+                [](const cohavora_outbound_resume_view* view, void* user_data) {
+                    if (!view || !user_data) return;
+                    auto* dst = static_cast<ResumeCopy*>(user_data);
+                    dst->queued_replay = (view->queued_replay != 0);
+                    dst->emit_unavailable = (view->emit_unavailable != 0);
+                    dst->destination_identity = view->destination_identity ? view->destination_identity : "";
+                    if (view->unavailable_packet_json && view->unavailable_packet_json_len > 0) {
+                        dst->unavailable_packet_json.assign(
+                            view->unavailable_packet_json, view->unavailable_packet_json_len);
+                    }
+                },
+                &res);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return PackStringArray(env, {
             res.queued_replay ? "1" : "0",
             res.emit_unavailable ? "1" : "0",
@@ -451,17 +661,38 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeCancelOutboundById(
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
         const auto cancelId = JStringToUtf8(env, id);
-        std::optional<OutboundCancelledItem> res;
+
+        struct CancelledCopy {
+            bool visited = false;
+            std::string message_id;
+            std::string transfer_id;
+            std::string media_type;
+            int64_t total_size = 0;
+        } res;
+
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_NOT_FOUND;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            res = sess->outbound.CancelById(cancelId);
+            st = cohavora_outbound_queue_cancel_by_id(
+                sess->outbound,
+                cancelId.c_str(),
+                [](const cohavora_outbound_cancelled_view* item, void* user_data) {
+                    if (!item || !user_data) return;
+                    auto* dst = static_cast<CancelledCopy*>(user_data);
+                    dst->visited = true;
+                    dst->message_id = item->message_id ? item->message_id : "";
+                    dst->transfer_id = item->transfer_id ? item->transfer_id : "";
+                    dst->media_type = item->media_type ? item->media_type : "";
+                    dst->total_size = item->total_size;
+                },
+                &res);
         }
-        if (!res) return nullptr;
+        if (st != COHAVORA_BIZ_STATUS_OK || !res.visited) return nullptr;
         return PackStringArray(env, {
-            res->message_id,
-            res->transfer_id,
-            res->media_type,
-            std::to_string(res->total_size),
+            res.message_id,
+            res.transfer_id,
+            res.media_type,
+            std::to_string(res.total_size),
         });
     });
 }
@@ -479,35 +710,56 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeOnInboundPacket(
 
         const std::string raw = BytesToStdString(env, rawBytes);
         const std::string localId = JStringToUtf8(env, localIdentity);
-        const ParsedChatPacket pkt = ParseChatPacket(raw, localId);
-        ParticipantIdentityKey sender{
-            static_cast<std::uint64_t>(senderRoomGen),
-            static_cast<std::uint64_t>(senderIncarnation),
-            JStringToUtf8(env, senderSid),
-            JStringToUtf8(env, senderIdentity),
-        };
-        const std::string sName = JStringToUtf8(env, senderName);
+        ParsedPacketCopy pkt;
+        if (cohavora_chat_parse_packet(
+                raw.empty() ? "" : raw.data(),
+                raw.size(),
+                localId.c_str(),
+                &VisitCopyParsedPacket,
+                &pkt) != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
 
-        InboundStepResult step;
+        const std::string sSid = JStringToUtf8(env, senderSid);
+        const std::string sIdent = JStringToUtf8(env, senderIdentity);
+        const std::string sName = JStringToUtf8(env, senderName);
+        cohavora_participant_identity_key sender{
+            static_cast<uint64_t>(senderRoomGen),
+            static_cast<uint64_t>(senderIncarnation),
+            sSid.c_str(),
+            sIdent.c_str(),
+        };
+
+        InboundStepCopy step;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            if (pkt.kind == ChatPacketKind::MediaUnavailable) {
-                step = sess->inbound.OnMediaUnavailable(
-                    static_cast<std::uint64_t>(coordinatorSession),
-                    static_cast<std::uint64_t>(encryptionRevision),
-                    sender,
-                    pkt.transfer_id,
-                    static_cast<std::int64_t>(nowMs));
+            if (pkt.kind == COHAVORA_CHAT_PACKET_MEDIA_UNAVAILABLE) {
+                st = cohavora_attachment_assembler_on_media_unavailable(
+                    sess->inbound,
+                    static_cast<uint64_t>(coordinatorSession),
+                    static_cast<uint64_t>(encryptionRevision),
+                    &sender,
+                    pkt.transfer_id.c_str(),
+                    static_cast<int64_t>(nowMs),
+                    &VisitCopyInboundStep,
+                    &step);
             } else {
-                step = sess->inbound.OnMediaPacket(
-                    static_cast<std::uint64_t>(coordinatorSession),
-                    static_cast<std::uint64_t>(encryptionRevision),
-                    sender,
-                    sName,
-                    pkt,
-                    static_cast<std::int64_t>(nowMs));
+                st = cohavora_attachment_assembler_on_media_packet_raw(
+                    sess->inbound,
+                    static_cast<uint64_t>(coordinatorSession),
+                    static_cast<uint64_t>(encryptionRevision),
+                    &sender,
+                    sName.c_str(),
+                    localId.c_str(),
+                    raw.empty() ? "" : raw.data(),
+                    raw.size(),
+                    static_cast<int64_t>(nowMs),
+                    &VisitCopyInboundStep,
+                    &step);
             }
         }
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return PackInboundStep(env, step);
     });
 }
@@ -519,14 +771,18 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeCancelInboundTransfer(
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
         const auto tid = JStringToUtf8(env, uiTransferId);
-        InboundStepResult step;
+        InboundStepCopy step;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            step = sess->inbound.CancelTransfer(
-                tid,
-                static_cast<std::int64_t>(nowMs));
+            st = cohavora_attachment_assembler_cancel_transfer(
+                sess->inbound,
+                tid.c_str(),
+                static_cast<int64_t>(nowMs),
+                &VisitCopyInboundStep,
+                &step);
         }
-        if (step.status == InboundStatus::Ignored) return nullptr;
+        if (st != COHAVORA_BIZ_STATUS_OK || step.status == COHAVORA_INBOUND_IGNORED) return nullptr;
         return PackInboundStep(env, step);
     });
 }
@@ -539,20 +795,31 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeCancelInboundParticipant(
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
-        ParticipantIdentityKey key{
-            static_cast<std::uint64_t>(senderRoomGen),
-            static_cast<std::uint64_t>(senderIncarnation),
-            JStringToUtf8(env, senderSid),
-            JStringToUtf8(env, senderIdentity),
+        const std::string sSid = JStringToUtf8(env, senderSid);
+        const std::string sIdent = JStringToUtf8(env, senderIdentity);
+        cohavora_participant_identity_key key{
+            static_cast<uint64_t>(senderRoomGen),
+            static_cast<uint64_t>(senderIncarnation),
+            sSid.c_str(),
+            sIdent.c_str(),
         };
-        std::vector<InboundStepResult> steps;
+        std::vector<std::string> ids;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            steps = sess->inbound.CancelParticipantTransfers(key, static_cast<std::int64_t>(nowMs));
+            st = cohavora_attachment_assembler_cancel_participant_transfers(
+                sess->inbound,
+                &key,
+                static_cast<int64_t>(nowMs),
+                [](const cohavora_attachment_step_view* s, void* user_data) {
+                    if (s && user_data) {
+                        static_cast<std::vector<std::string>*>(user_data)->emplace_back(
+                            s->ui_transfer_id ? s->ui_transfer_id : "");
+                    }
+                },
+                &ids);
         }
-        std::vector<std::string> ids;
-        ids.reserve(steps.size());
-        for (const auto& s : steps) ids.push_back(s.ui_transfer_id);
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return StdVectorToJStringArray(env, ids);
     });
 }
@@ -566,27 +833,38 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeRestoreParticipant(
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
         const std::string ident = JStringToUtf8(env, identity);
-        ParticipantIdentityKey oldKey{
-            static_cast<std::uint64_t>(oldRoomGen),
-            static_cast<std::uint64_t>(oldIncarnation),
-            JStringToUtf8(env, oldSid),
-            ident,
+        const std::string oldSidStr = JStringToUtf8(env, oldSid);
+        const std::string newSidStr = JStringToUtf8(env, newSid);
+        cohavora_participant_identity_key oldKey{
+            static_cast<uint64_t>(oldRoomGen),
+            static_cast<uint64_t>(oldIncarnation),
+            oldSidStr.c_str(),
+            ident.c_str(),
         };
-        ParticipantIdentityKey newKey{
-            static_cast<std::uint64_t>(newRoomGen),
-            static_cast<std::uint64_t>(newIncarnation),
-            JStringToUtf8(env, newSid),
-            ident,
+        cohavora_participant_identity_key newKey{
+            static_cast<uint64_t>(newRoomGen),
+            static_cast<uint64_t>(newIncarnation),
+            newSidStr.c_str(),
+            ident.c_str(),
         };
-        std::vector<InboundStepResult> steps;
+        std::vector<std::string> ids;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            steps = sess->inbound.RestoreParticipantTransfers(
-                oldKey, newKey, static_cast<std::int64_t>(nowMs));
+            st = cohavora_attachment_assembler_restore_participant_transfers(
+                sess->inbound,
+                &oldKey,
+                &newKey,
+                static_cast<int64_t>(nowMs),
+                [](const cohavora_attachment_step_view* s, void* user_data) {
+                    if (s && user_data) {
+                        static_cast<std::vector<std::string>*>(user_data)->emplace_back(
+                            s->ui_transfer_id ? s->ui_transfer_id : "");
+                    }
+                },
+                &ids);
         }
-        std::vector<std::string> ids;
-        ids.reserve(steps.size());
-        for (const auto& s : steps) ids.push_back(s.ui_transfer_id);
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return StdVectorToJStringArray(env, ids);
     });
 }
@@ -598,14 +876,30 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeResetOnLeave(
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
         std::vector<std::string> cancelledIds;
+        cohavora_business_status st1 = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+        cohavora_business_status st2 = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            const auto out = sess->outbound.ClearAll();
-            const auto in = sess->inbound.ClearAll();
-            cancelledIds.reserve(out.size() + in.size());
-            for (const auto& item : out) cancelledIds.push_back(item.message_id);
-            for (const auto& item : in) cancelledIds.push_back(item.ui_transfer_id);
+            st1 = cohavora_outbound_queue_clear_all(
+                sess->outbound,
+                [](const cohavora_outbound_cancelled_view* item, void* user_data) {
+                    if (item && user_data) {
+                        static_cast<std::vector<std::string>*>(user_data)->emplace_back(
+                            item->message_id ? item->message_id : "");
+                    }
+                },
+                &cancelledIds);
+            st2 = cohavora_attachment_assembler_clear_all(
+                sess->inbound,
+                [](const cohavora_attachment_step_view* s, void* user_data) {
+                    if (s && user_data) {
+                        static_cast<std::vector<std::string>*>(user_data)->emplace_back(
+                            s->ui_transfer_id ? s->ui_transfer_id : "");
+                    }
+                },
+                &cancelledIds);
         }
+        if (st1 != COHAVORA_BIZ_STATUS_OK || st2 != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return StdVectorToJStringArray(env, cancelledIds);
     });
 }
@@ -617,14 +911,30 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeOnEncryptionChanged(
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
         std::vector<std::string> cancelledIds;
+        cohavora_business_status st1 = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+        cohavora_business_status st2 = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            const auto out = sess->outbound.ClearAll();
-            const auto in = sess->inbound.OnEncryptionChanged();
-            cancelledIds.reserve(out.size() + in.size());
-            for (const auto& item : out) cancelledIds.push_back(item.message_id);
-            for (const auto& item : in) cancelledIds.push_back(item.ui_transfer_id);
+            st1 = cohavora_outbound_queue_clear_all(
+                sess->outbound,
+                [](const cohavora_outbound_cancelled_view* item, void* user_data) {
+                    if (item && user_data) {
+                        static_cast<std::vector<std::string>*>(user_data)->emplace_back(
+                            item->message_id ? item->message_id : "");
+                    }
+                },
+                &cancelledIds);
+            st2 = cohavora_attachment_assembler_on_encryption_changed(
+                sess->inbound,
+                [](const cohavora_attachment_step_view* s, void* user_data) {
+                    if (s && user_data) {
+                        static_cast<std::vector<std::string>*>(user_data)->emplace_back(
+                            s->ui_transfer_id ? s->ui_transfer_id : "");
+                    }
+                },
+                &cancelledIds);
         }
+        if (st1 != COHAVORA_BIZ_STATUS_OK || st2 != COHAVORA_BIZ_STATUS_OK) return nullptr;
         return StdVectorToJStringArray(env, cancelledIds);
     });
 }
@@ -637,7 +947,8 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeTickInboundRecovery(
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
 
-        std::map<std::string, std::string> activePeers;
+        std::vector<std::string> peerIds;
+        std::vector<std::string> peerSids;
         if (activePeerIdentitySidPairs) {
             const jsize len = env->GetArrayLength(activePeerIdentitySidPairs);
             if (env->ExceptionCheck()) {
@@ -659,20 +970,57 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeTickInboundRecovery(
                 std::string sid = JStringToUtf8(env, sidObj);
                 if (idObj) env->DeleteLocalRef(idObj);
                 if (sidObj) env->DeleteLocalRef(sidObj);
-                if (!id.empty() && !sid.empty()) activePeers.emplace(std::move(id), std::move(sid));
+                if (!id.empty() && !sid.empty()) {
+                    peerIds.push_back(std::move(id));
+                    peerSids.push_back(std::move(sid));
+                }
             }
         }
-        const auto validSenders = JStringArrayToSet(env, validSenderIdentities);
+        const auto peerIdPtrs = ToCStringPointers(peerIds);
+        const auto peerSidPtrs = ToCStringPointers(peerSids);
+        const auto validSenders = JStringArrayToVector(env, validSenderIdentities);
+        const auto validSenderPtrs = ToCStringPointers(validSenders);
 
-        InboundRecoveryTickResult tick;
+        struct TickCopy {
+            std::vector<std::string> failed_ids;
+            std::vector<jint> failed_codes;
+            std::vector<std::string> resume_targets;
+            std::vector<std::string> resume_jsons;
+        } tick;
+
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            tick = sess->inbound.TickRecovery(
-                static_cast<std::int64_t>(nowMs),
-                force == JNI_TRUE,
-                activePeers,
-                validSenders);
+            st = cohavora_attachment_assembler_tick_recovery(
+                sess->inbound,
+                static_cast<int64_t>(nowMs),
+                force == JNI_TRUE ? 1 : 0,
+                peerIdPtrs.empty() ? nullptr : peerIdPtrs.data(),
+                peerSidPtrs.empty() ? nullptr : peerSidPtrs.data(),
+                peerIdPtrs.size(),
+                validSenderPtrs.empty() ? nullptr : validSenderPtrs.data(),
+                validSenderPtrs.size(),
+                nullptr,
+                nullptr,
+                [](const cohavora_attachment_step_view* f, void* user_data) {
+                    if (!f || !user_data) return;
+                    auto* dst = static_cast<TickCopy*>(user_data);
+                    dst->failed_ids.emplace_back(f->ui_transfer_id ? f->ui_transfer_id : "");
+                    dst->failed_codes.push_back(static_cast<jint>(f->failure_code));
+                },
+                [](const cohavora_attachment_resume_view* r, void* user_data) {
+                    if (!r || !user_data) return;
+                    auto* dst = static_cast<TickCopy*>(user_data);
+                    dst->resume_targets.emplace_back(r->sender_key.identity ? r->sender_key.identity : "");
+                    if (r->request_json && r->request_json_len > 0) {
+                        dst->resume_jsons.emplace_back(r->request_json, r->request_json_len);
+                    } else {
+                        dst->resume_jsons.emplace_back();
+                    }
+                },
+                &tick);
         }
+        if (st != COHAVORA_BIZ_STATUS_OK) return nullptr;
 
         jclass objCls = env->FindClass("java/lang/Object");
         if (!objCls || env->ExceptionCheck()) {
@@ -686,34 +1034,16 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeTickInboundRecovery(
             return nullptr;
         }
 
-        std::vector<std::string> failedIds;
-        std::vector<jint> failedCodes;
-        failedIds.reserve(tick.failures.size());
-        failedCodes.reserve(tick.failures.size());
-        for (const auto& f : tick.failures) {
-            failedIds.push_back(f.ui_transfer_id);
-            failedCodes.push_back(static_cast<jint>(f.failure_code));
-        }
-
-        std::vector<std::string> resumeTargets;
-        std::vector<std::string> resumeJsons;
-        resumeTargets.reserve(tick.resume_requests.size());
-        resumeJsons.reserve(tick.resume_requests.size());
-        for (const auto& r : tick.resume_requests) {
-            resumeTargets.push_back(r.sender_key.identity);
-            resumeJsons.push_back(r.request_json);
-        }
-
-        jobjectArray fIdArr = StdVectorToJStringArray(env, failedIds);
-        jintArray fCodeArr = fIdArr ? env->NewIntArray(static_cast<jsize>(failedCodes.size())) : nullptr;
+        jobjectArray fIdArr = StdVectorToJStringArray(env, tick.failed_ids);
+        jintArray fCodeArr = fIdArr ? env->NewIntArray(static_cast<jsize>(tick.failed_codes.size())) : nullptr;
         if (!fCodeArr || env->ExceptionCheck()) {
             ClearPendingJavaException(env);
             if (fIdArr) env->DeleteLocalRef(fIdArr);
             env->DeleteLocalRef(out);
             return nullptr;
         }
-        if (!failedCodes.empty()) {
-            env->SetIntArrayRegion(fCodeArr, 0, static_cast<jsize>(failedCodes.size()), failedCodes.data());
+        if (!tick.failed_codes.empty()) {
+            env->SetIntArrayRegion(fCodeArr, 0, static_cast<jsize>(tick.failed_codes.size()), tick.failed_codes.data());
             if (env->ExceptionCheck()) {
                 ClearPendingJavaException(env);
                 env->DeleteLocalRef(fCodeArr);
@@ -722,8 +1052,8 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeTickInboundRecovery(
                 return nullptr;
             }
         }
-        jobjectArray rTgtArr = StdVectorToJStringArray(env, resumeTargets);
-        jobjectArray rJsonArr = rTgtArr ? StdVectorToJStringArray(env, resumeJsons) : nullptr;
+        jobjectArray rTgtArr = StdVectorToJStringArray(env, tick.resume_targets);
+        jobjectArray rJsonArr = rTgtArr ? StdVectorToJStringArray(env, tick.resume_jsons) : nullptr;
         if (!rTgtArr || !rJsonArr) {
             if (rTgtArr) env->DeleteLocalRef(rTgtArr);
             if (rJsonArr) env->DeleteLocalRef(rJsonArr);

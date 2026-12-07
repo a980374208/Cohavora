@@ -48,6 +48,22 @@ enum class ShareQualityMode {
         get() = AppStrings.get(labelRef)
 }
 
+enum class AiVoiceInputMode {
+    Auto,
+    System,
+    Cloud;
+
+    val labelRef: AppStringRef
+        get() = when (this) {
+            Auto -> S.model_ai_voice_mode_auto
+            System -> S.model_ai_voice_mode_system
+            Cloud -> S.model_ai_voice_mode_cloud
+        }
+
+    val label: String
+        get() = AppStrings.get(labelRef)
+}
+
 data class AppSettingsState(
     val appearanceMode: AppearanceMode = AppearanceMode.Obsidian,
     val appLanguage: AppLanguage = AppLanguage.System,
@@ -60,17 +76,115 @@ data class AppSettingsState(
     val codecPreference: VideoCodecPreference = VideoCodecPreference.H264Hardware,
     val audioRoute: AudioRoute = AudioRoute.SystemDefault,
     val e2eeDefault: Boolean = false,
-    val sharePrivacyShield: Boolean = true,
+    val sharePrivacyShield: Boolean = false,
     val shareQualityMode: ShareQualityMode = ShareQualityMode.Smooth,
-    val shareSystemAudioDefault: Boolean = true,
-    val shareCallProtection: Boolean = true,
-    val shareFloatingBar: Boolean = true,
+    val shareSystemAudioDefault: Boolean = false,
+    val shareCallProtection: Boolean = false,
+    val shareFloatingBar: Boolean = false,
     val skipSharePreSheet: Boolean = false,
+    val shareDndProtection: Boolean = false,
+    val shareStatusBarMask: Boolean = false,
     val copilotAutoCaptions: Boolean = true,
     val copilotTranslate: Boolean = false,
     val copilotAutoMinutes: Boolean = true,
     val aiAssistantEndpoint: String = "",
     val aiAssistantModel: String = "",
     val aiAssistantAllowActions: Boolean = false,
-    val aiAssistantAllowDirectory: Boolean = false
-)
+    val aiAssistantAllowDirectory: Boolean = false,
+    val aiVoiceInputMode: AiVoiceInputMode = AiVoiceInputMode.Auto,
+    val aiVoiceInputEndpoint: String = "",
+    val aiVoiceInputModel: String = "",
+    val aiProfiles: List<AiAgentProfile> = emptyList(),
+    val activeAiProfileId: String = AiAgentProfile.DEFAULT_PROFILE_ID,
+    val aiChatMode: AiChatMode = AiChatMode.Agent,
+    val aiVadAutoSegment: Boolean = true,
+    val aiVadThresholdDb: Int = DEFAULT_VAD_THRESHOLD_DB,
+    val aiVadSilenceCommitMs: Int = DEFAULT_VAD_SILENCE_COMMIT_MS,
+    val aiVoiceInputLanguage: String = "auto",
+    val aiVoiceInputPrompt: String = "",
+    val aiSpeechSourceMode: AiSpeechSourceMode = AiSpeechSourceMode.FollowChat,
+    val aiSpeechProfiles: List<AiSpeechProfile> = emptyList(),
+    val activeAiSpeechProfileId: String = AiSpeechProfile.DEFAULT_SPEECH_PROFILE_ID,
+    val aiCaptionDisplayMode: AiCaptionDisplayMode = AiCaptionDisplayMode.Bilingual,
+    val aiTranslationTargetLanguage: String = DEFAULT_TRANSLATION_TARGET_LANGUAGE,
+    val aiTranslationWorkingMode: AiTranslationWorkingMode = AiTranslationWorkingMode.RoomAgentIfAvailable,
+    val aiPreferRoomAgentTranslation: Boolean = true,
+    val aiTranslationIncludeLocalMic: Boolean = true,
+    val aiTranslationProfileId: String = "",
+    val aiTranslationModelOverride: String = "",
+    val aiTranslationSystemPrompt: String = "",
+) {
+    fun effectiveAiProfiles(): List<AiAgentProfile> {
+        if (aiProfiles.isNotEmpty()) return aiProfiles
+        return listOf(
+            AiAgentProfile(
+                id = AiAgentProfile.DEFAULT_PROFILE_ID,
+                name = "",
+                protocol = AiProtocolDialect.OpenAiChatSse,
+                endpoint = aiAssistantEndpoint,
+                model = aiAssistantModel,
+            )
+        )
+    }
+
+    fun activeAiProfile(): AiAgentProfile {
+        val list = effectiveAiProfiles()
+        return list.firstOrNull { it.id == activeAiProfileId } ?: list.first()
+    }
+
+    fun effectiveAiSpeechProfiles(): List<AiSpeechProfile> {
+        if (aiSpeechProfiles.isNotEmpty()) return aiSpeechProfiles
+        return listOf(
+            AiSpeechProfile(
+                id = AiSpeechProfile.DEFAULT_SPEECH_PROFILE_ID,
+                name = "",
+                endpoint = aiVoiceInputEndpoint,
+                model = aiVoiceInputModel,
+                language = aiVoiceInputLanguage,
+                prompt = aiVoiceInputPrompt,
+            )
+        )
+    }
+
+    fun activeAiSpeechProfile(): AiSpeechProfile {
+        val list = effectiveAiSpeechProfiles()
+        return list.firstOrNull { it.id == activeAiSpeechProfileId } ?: list.first()
+    }
+
+    fun resolveSpeechProfileForRuntime(): AiSpeechProfile {
+        return when (aiSpeechSourceMode) {
+            AiSpeechSourceMode.FollowChat -> {
+                val chat = activeAiProfile()
+                val speech = activeAiSpeechProfile()
+                val resolvedEndpoint = chat.endpoint.trim().ifBlank {
+                    if (aiSpeechProfiles.isEmpty()) aiVoiceInputEndpoint.trim() else ""
+                }
+                AiSpeechProfile(
+                    id = chat.id,
+                    name = chat.name,
+                    endpoint = resolvedEndpoint,
+                    model = speech.model,
+                    language = speech.language,
+                    prompt = speech.prompt,
+                    keyStoragePolicy = chat.keyStoragePolicy,
+                    customHeaders = chat.customHeaders,
+                    connectTimeoutMs = chat.connectTimeoutMs,
+                    idleTimeoutMs = speech.idleTimeoutMs,
+                )
+            }
+            AiSpeechSourceMode.CustomProfile -> activeAiSpeechProfile()
+        }
+    }
+
+    fun resolveTranslationProfile(): AiAgentProfile {
+        val targetId = aiTranslationProfileId.trim()
+        if (targetId.isEmpty()) return activeAiProfile()
+        return effectiveAiProfiles().firstOrNull { it.id == targetId } ?: activeAiProfile()
+    }
+
+    companion object {
+        const val DEFAULT_VAD_THRESHOLD_DB = -42
+        const val DEFAULT_VAD_SILENCE_COMMIT_MS = 600
+        const val DEFAULT_TRANSLATION_TARGET_LANGUAGE = "zh"
+    }
+}

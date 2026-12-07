@@ -2,24 +2,27 @@
 
 #include <cstdint>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <vector>
 
-#include "src/core/meeting_media_intent.h"
-#include "src/kernel_jni/jni_room.h"
+#include "jni_room.h"
 
 namespace {
 
 using namespace cohavora::jni;
-using namespace cohavora::media;
-using cohavora::session::ReconnectMediaPolicy;
 
 constexpr jsize kResultArrayLength = 11;
 
 struct MediaIntentJniSession {
     std::mutex mutex;
-    MeetingMediaIntentController controller;
+    cohavora_media_intent* handle = nullptr;
+
+    MediaIntentJniSession() : handle(cohavora_media_intent_create()) {}
+    ~MediaIntentJniSession() {
+        if (handle) {
+            cohavora_media_intent_destroy(handle);
+        }
+    }
 };
 
 MediaIntentJniSession* FromHandle(jlong handle) {
@@ -27,16 +30,16 @@ MediaIntentJniSession* FromHandle(jlong handle) {
 }
 
 bool ValidReconnectPolicy(jint value) {
-    return value == static_cast<jint>(ReconnectMediaPolicy::PreserveIntent) ||
-        value == static_cast<jint>(ReconnectMediaPolicy::MuteOnReconnect);
+    return value == COHAVORA_RECONNECT_PRESERVE_INTENT ||
+        value == COHAVORA_RECONNECT_MUTE_ON_RECONNECT;
 }
 
 bool ValidShareQualityStatus(jint value) {
-    return value >= static_cast<jint>(ShareQualityStatus::Idle) &&
-        value <= static_cast<jint>(ShareQualityStatus::Rejected);
+    return value >= COHAVORA_SHARE_QUALITY_IDLE &&
+        value <= COHAVORA_SHARE_QUALITY_REJECTED;
 }
 
-jlong PackFlags(const MediaIntentSnapshot& s) {
+jlong PackFlags(const cohavora_media_intent_snapshot& s) {
     std::uint64_t flags = 0;
     if (s.mic_desired) flags |= (1ull << 0);
     if (s.mic_effective) flags |= (1ull << 1);
@@ -58,7 +61,7 @@ jlongArray PackResult(
     JNIEnv* env,
     bool accepted,
     std::uint32_t actions,
-    const MediaIntentSnapshot& snap) {
+    const cohavora_media_intent_snapshot& snap) {
     if (!env || env->ExceptionCheck()) {
         return nullptr;
     }
@@ -90,8 +93,8 @@ jlongArray PackResult(
     return out;
 }
 
-jlongArray PackTransition(JNIEnv* env, const MediaIntentTransition& res) {
-    return PackResult(env, res.accepted, res.actions, res.snapshot);
+jlongArray PackTransition(JNIEnv* env, const cohavora_media_intent_transition& res) {
+    return PackResult(env, res.accepted != 0, res.actions, res.snapshot);
 }
 
 std::uint64_t ToGen(jlong gen) {
@@ -105,7 +108,12 @@ extern "C" {
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_MediaIntentNative_nativeCreate(JNIEnv* env, jclass /*cls*/) {
     return JniBoundary<jlong>(env, 0, []() -> jlong {
-        return reinterpret_cast<jlong>(new MediaIntentJniSession());
+        auto* sess = new MediaIntentJniSession();
+        if (!sess->handle) {
+            delete sess;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(sess);
     });
 }
 
@@ -127,7 +135,7 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeReset(
     JniBoundaryVoid(env, [&] {
         if (auto* sess = FromHandle(handle)) {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            sess->controller.Reset();
+            cohavora_media_intent_reset(sess->handle);
         }
     });
 }
@@ -140,8 +148,15 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeSnapshot(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackResult(env, true, kMediaActionNone, sess->controller.snapshot());
+        cohavora_media_intent_snapshot snap{};
+        snap.struct_size = sizeof(snap);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_snapshot_get(sess->handle, &snap) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackResult(env, true, COHAVORA_MEDIA_ACTION_NONE, snap);
     });
 }
 
@@ -155,12 +170,15 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeSelectedCameraId(
         if (!sess) {
             return SafeNewStringUtf(env, std::string_view{});
         }
-        std::string selected;
+        cohavora_media_intent_snapshot snap{};
+        snap.struct_size = sizeof(snap);
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            selected = sess->controller.snapshot().selected_camera_id;
+            if (cohavora_media_intent_snapshot_get(sess->handle, &snap) != COHAVORA_BIZ_STATUS_OK) {
+                return SafeNewStringUtf(env, std::string_view{});
+            }
         }
-        return SafeNewStringUtf(env, selected);
+        return SafeNewStringUtf(env, snap.selected_camera_id);
     });
 }
 
@@ -174,12 +192,15 @@ Java_com_cohavora_kernel_MediaIntentNative_nativePreferredCameraId(
         if (!sess) {
             return SafeNewStringUtf(env, std::string_view{});
         }
-        std::string preferred;
+        cohavora_media_intent_snapshot snap{};
+        snap.struct_size = sizeof(snap);
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            preferred = sess->controller.snapshot().preferred_camera_id;
+            if (cohavora_media_intent_snapshot_get(sess->handle, &snap) != COHAVORA_BIZ_STATUS_OK) {
+                return SafeNewStringUtf(env, std::string_view{});
+            }
         }
-        return SafeNewStringUtf(env, preferred);
+        return SafeNewStringUtf(env, snap.preferred_camera_id);
     });
 }
 
@@ -197,18 +218,29 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeBeginSession(
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
         const std::string pref = JStringToUtf8(env, preferred_camera_id);
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        if (session_generation <= 0 || !ValidReconnectPolicy(reconnect_policy)) {
-            return PackResult(env, false, kMediaActionNone, sess->controller.snapshot());
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (session_generation <= 0 || !ValidReconnectPolicy(reconnect_policy)) {
+                tr.snapshot.struct_size = sizeof(tr.snapshot);
+                if (cohavora_media_intent_snapshot_get(sess->handle, &tr.snapshot) != COHAVORA_BIZ_STATUS_OK) {
+                    return nullptr;
+                }
+                return PackResult(env, false, COHAVORA_MEDIA_ACTION_NONE, tr.snapshot);
+            }
+            if (cohavora_media_intent_begin_session(
+                    sess->handle,
+                    ToGen(session_generation),
+                    reconnect_policy,
+                    initial_mic_desired == JNI_TRUE ? 1 : 0,
+                    initial_cam_desired == JNI_TRUE ? 1 : 0,
+                    pref.c_str(),
+                    &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
-        return PackTransition(
-            env,
-            sess->controller.BeginSession(
-                ToGen(session_generation),
-                static_cast<ReconnectMediaPolicy>(reconnect_policy),
-                initial_mic_desired == JNI_TRUE,
-                initial_cam_desired == JNI_TRUE,
-                pref));
+        return PackTransition(env, tr);
     });
 }
 
@@ -222,10 +254,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeSetUserMicDesired(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.SetUserMicDesired(ToGen(session_generation), desired == JNI_TRUE));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_set_user_mic_desired(
+                    sess->handle, ToGen(session_generation), desired == JNI_TRUE ? 1 : 0, &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -241,14 +279,26 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeSetUserCamDesired(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::optional<std::string> pref;
-        if (has_preferred_camera == JNI_TRUE) {
+        std::string pref;
+        const bool has_pref = (has_preferred_camera == JNI_TRUE);
+        if (has_pref) {
             pref = JStringToUtf8(env, preferred_camera_id);
         }
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.SetUserCamDesired(ToGen(session_generation), desired == JNI_TRUE, std::move(pref)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_set_user_cam_desired(
+                    sess->handle,
+                    ToGen(session_generation),
+                    desired == JNI_TRUE ? 1 : 0,
+                    has_pref ? 1 : 0,
+                    has_pref ? pref.c_str() : nullptr,
+                    &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -262,10 +312,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnPermissionDenied(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.OnPermissionDenied(ToGen(session_generation), is_video == JNI_TRUE));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_permission_denied(
+                    sess->handle, ToGen(session_generation), is_video == JNI_TRUE ? 1 : 0, &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -280,13 +336,20 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnSystemInterrupt(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.OnSystemInterrupt(
-                ToGen(session_generation),
-                static_cast<std::uint32_t>(reasons),
-                pause_share_on_interrupt == JNI_TRUE));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_system_interrupt(
+                    sess->handle,
+                    ToGen(session_generation),
+                    static_cast<std::uint32_t>(reasons),
+                    pause_share_on_interrupt == JNI_TRUE ? 1 : 0,
+                    &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -300,10 +363,19 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnSystemResume(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.OnSystemResume(ToGen(session_generation), static_cast<std::uint32_t>(reasons)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_system_resume(
+                    sess->handle,
+                    ToGen(session_generation),
+                    static_cast<std::uint32_t>(reasons),
+                    &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -339,14 +411,27 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnCameraDevicesChanged(
                 }
             }
         }
+        std::vector<const char*> ptrs;
+        ptrs.reserve(ids.size());
+        for (const auto& id : ids) {
+            ptrs.push_back(id.c_str());
+        }
         const std::string active = JStringToUtf8(env, active_camera_id);
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.OnCameraDevicesChanged(
-                ToGen(session_generation),
-                ids,
-                active));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_camera_devices_changed(
+                    sess->handle,
+                    ToGen(session_generation),
+                    ptrs.empty() ? nullptr : ptrs.data(),
+                    ptrs.size(),
+                    active.c_str(),
+                    &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -360,10 +445,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnShareStarted(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.OnShareStarted(ToGen(session_generation), static_cast<std::int32_t>(initial_quality_code)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_share_started(
+                    sess->handle, ToGen(session_generation), static_cast<std::int32_t>(initial_quality_code), &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -376,8 +467,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnShareStopped(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->controller.OnShareStopped(ToGen(session_generation)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_share_stopped(
+                    sess->handle, ToGen(session_generation), &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -391,10 +490,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeSetUserSharePaused(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.SetUserSharePaused(ToGen(session_generation), paused == JNI_TRUE));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_set_user_share_paused(
+                    sess->handle, ToGen(session_generation), paused == JNI_TRUE ? 1 : 0, &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -408,10 +513,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeRequestShareQuality(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(
-            env,
-            sess->controller.RequestShareQuality(ToGen(session_generation), static_cast<std::int32_t>(quality_code)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_request_share_quality(
+                    sess->handle, ToGen(session_generation), static_cast<std::int32_t>(quality_code), &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -427,17 +538,28 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnShareQualityResult(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        if (!ValidShareQualityStatus(status)) {
-            return PackResult(env, false, kMediaActionNone, sess->controller.snapshot());
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (!ValidShareQualityStatus(status)) {
+                tr.snapshot.struct_size = sizeof(tr.snapshot);
+                if (cohavora_media_intent_snapshot_get(sess->handle, &tr.snapshot) != COHAVORA_BIZ_STATUS_OK) {
+                    return nullptr;
+                }
+                return PackResult(env, false, COHAVORA_MEDIA_ACTION_NONE, tr.snapshot);
+            }
+            if (cohavora_media_intent_on_share_quality_result(
+                    sess->handle,
+                    ToGen(session_generation),
+                    revision > 0 ? static_cast<std::uint64_t>(revision) : 0ull,
+                    static_cast<std::int32_t>(applied_quality_code),
+                    status,
+                    &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
         }
-        return PackTransition(
-            env,
-            sess->controller.OnShareQualityResult(
-                ToGen(session_generation),
-                revision > 0 ? static_cast<std::uint64_t>(revision) : 0ull,
-                static_cast<std::int32_t>(applied_quality_code),
-                static_cast<ShareQualityStatus>(status)));
+        return PackTransition(env, tr);
     });
 }
 
@@ -450,8 +572,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnReconnectStarted(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->controller.OnReconnectStarted(ToGen(session_generation)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_reconnect_started(
+                    sess->handle, ToGen(session_generation), &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -464,8 +594,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeOnReconnected(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->controller.OnReconnected(ToGen(session_generation)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_on_reconnected(
+                    sess->handle, ToGen(session_generation), &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 
@@ -478,8 +616,16 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeEndSession(
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
         auto* sess = FromHandle(handle);
         if (!sess) return nullptr;
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        return PackTransition(env, sess->controller.EndSession(ToGen(session_generation)));
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (cohavora_media_intent_end_session(
+                    sess->handle, ToGen(session_generation), &tr) != COHAVORA_BIZ_STATUS_OK) {
+                return nullptr;
+            }
+        }
+        return PackTransition(env, tr);
     });
 }
 

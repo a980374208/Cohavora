@@ -1,5 +1,5 @@
 #include <jni.h>
-#include "src/update/ed25519_signature.h"
+#include "cohavora_business_c.h"
 
 #include <nlohmann/json.hpp>
 #include <set>
@@ -37,18 +37,31 @@ Json ParseObject(std::string_view bytes) {
 
 std::string DecodeCanonicalBase64(const std::string& text, std::size_t limit) {
     if (text.empty() || text.size() % 4 != 0 || text.size() > 4 * ((limit + 2) / 3)) return {};
-    std::string decoded(text.size() / 4 * 3, '\0');
-    auto size = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(decoded.data()),
-        reinterpret_cast<const unsigned char*>(text.data()), static_cast<int>(text.size()));
-    if (size < 0) return {};
-    if (text.back() == '=') --size;
-    if (text[text.size() - 2] == '=') --size;
-    if (size <= 0 || static_cast<std::size_t>(size) > limit) return {};
-    decoded.resize(static_cast<std::size_t>(size));
+    std::string decoded((text.size() / 4) * 3, '\0');
+    size_t decoded_len = 0;
+    if (cohavora_chat_decode_base64_strict(
+            text.data(),
+            text.size(),
+            reinterpret_cast<uint8_t*>(decoded.data()),
+            decoded.size(),
+            &decoded_len) != COHAVORA_BIZ_STATUS_OK ||
+        decoded_len == 0 ||
+        decoded_len > limit) {
+        return {};
+    }
+    decoded.resize(decoded_len);
     std::string encoded(text.size() + 1, '\0');
-    const auto length = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()),
-        reinterpret_cast<const unsigned char*>(decoded.data()), size);
-    if (length != static_cast<int>(text.size()) || std::string_view(encoded.data(), text.size()) != text) return {};
+    size_t encoded_len = 0;
+    if (cohavora_chat_encode_base64(
+            reinterpret_cast<const uint8_t*>(decoded.data()),
+            decoded.size(),
+            encoded.data(),
+            encoded.size(),
+            &encoded_len) != COHAVORA_BIZ_STATUS_OK ||
+        encoded_len != text.size() ||
+        std::string_view(encoded.data(), encoded_len) != text) {
+        return {};
+    }
     return decoded;
 }
 }
@@ -65,7 +78,13 @@ Java_com_cohavora_kernel_UpdateManifestNative_authenticate(
         if (root.size() != 2) return nullptr;
         const auto payload = DecodeCanonicalBase64(root.at("payload").get<std::string>(), MaxPayload);
         const auto signature = DecodeCanonicalBase64(root.at("signature").get<std::string>(), 64);
-        if (payload.empty() || !Cohavora::Update::VerifyEd25519(payload, signature, key)) return nullptr;
+        if (payload.empty() ||
+            cohavora_ed25519_verify(
+                reinterpret_cast<const uint8_t*>(payload.data()), payload.size(),
+                reinterpret_cast<const uint8_t*>(signature.data()), signature.size(),
+                reinterpret_cast<const uint8_t*>(key.data()), key.size()) != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
         (void)ParseObject(payload); // Reject ambiguous JSON before passing authenticated bytes to the app.
         const auto result = env->NewByteArray(static_cast<jsize>(payload.size()));
         if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(payload.size()),

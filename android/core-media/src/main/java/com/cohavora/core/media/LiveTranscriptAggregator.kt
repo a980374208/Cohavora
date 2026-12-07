@@ -8,12 +8,12 @@ import com.cohavora.core.model.CopilotSummaryUi
 import com.cohavora.core.model.MeetingCaptionEntry
 import com.cohavora.core.network.SafeLogRedactor
 import com.cohavora.kernel.KernelV1
+import com.cohavora.kernel.ProtocolNative
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * LiveKit real-time caption stream and AI in-meeting minutes aggregator:
@@ -24,10 +24,21 @@ import org.json.JSONObject
 class LiveTranscriptAggregator(
     private val maxEntries: Int = MAX_ENTRIES,
     private val maxRetainedMinutesFiles: Int = MAX_RETAINED_MINUTES_FILES,
-) {
-    private val items = ArrayList<MeetingCaptionEntry>()
-    private var autoSegSeq: Long = 0L
+) : AutoCloseable {
+    private var nativeHandle: Long = ProtocolNative.transcriptCreate(maxEntries)
     private var exportSeq: Long = 0L
+
+    @Synchronized
+    override fun close() {
+        if (nativeHandle != 0L) {
+            ProtocolNative.transcriptDestroy(nativeHandle)
+            nativeHandle = 0L
+        }
+    }
+
+    protected fun finalize() {
+        close()
+    }
 
     @Synchronized
     fun ingestTextStream(
@@ -37,14 +48,18 @@ class LiveTranscriptAggregator(
         speakerNameResolver: (String) -> String,
         isLocalSpeaker: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
-    ): Boolean = ingestRawPayload(
-        participantIdentity = participantIdentity,
-        defaultSegmentId = streamId,
-        rawPayload = utf8.toString(Charsets.UTF_8),
-        speakerNameResolver = speakerNameResolver,
-        isLocalSpeaker = isLocalSpeaker,
-        nowMs = nowMs
-    )
+    ): Boolean {
+        if (nativeHandle == 0L || utf8.isEmpty()) return false
+        return ProtocolNative.transcriptIngestRaw(
+            nativeHandle,
+            participantIdentity,
+            streamId,
+            utf8,
+            isLocalSpeaker,
+            nowMs,
+            resolveFallbackName(participantIdentity, speakerNameResolver)
+        )
+    }
 
     @Synchronized
     fun ingestPacket(
@@ -53,41 +68,90 @@ class LiveTranscriptAggregator(
         speakerNameResolver: (String) -> String,
         isLocalSpeaker: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
-    ): Boolean = ingestRawPayload(
-        participantIdentity = participantIdentity,
-        defaultSegmentId = "",
-        rawPayload = payload.toString(Charsets.UTF_8),
-        speakerNameResolver = speakerNameResolver,
-        isLocalSpeaker = isLocalSpeaker,
-        nowMs = nowMs
-    )
+    ): Boolean {
+        if (nativeHandle == 0L || payload.isEmpty()) return false
+        return ProtocolNative.transcriptIngestRaw(
+            nativeHandle,
+            participantIdentity,
+            "",
+            payload,
+            isLocalSpeaker,
+            nowMs,
+            resolveFallbackName(participantIdentity, speakerNameResolver)
+        )
+    }
 
     @Synchronized
-    fun entries(): List<MeetingCaptionEntry> = items.toList()
+    fun entries(): List<MeetingCaptionEntry> {
+        val handle = nativeHandle
+        if (handle == 0L) return emptyList()
+        val raw = ProtocolNative.transcriptEntriesJson(handle)
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<MeetingCaptionEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val speakerId = obj.optString("speakerIdentity", "")
+            val rawName = obj.optString("speakerName", "")
+            val displayName = if (rawName == "Participant" && speakerId.isBlank()) {
+                AppStrings.get(S.media_participant_fallback)
+            } else {
+                rawName
+            }
+            out.add(
+                MeetingCaptionEntry(
+                    segmentId = obj.optString("segmentId", ""),
+                    speakerIdentity = speakerId,
+                    speakerName = displayName,
+                    text = obj.optString("text", ""),
+                    translatedText = obj.optString("translatedText", ""),
+                    language = obj.optString("language", ""),
+                    isFinal = obj.optBoolean("isFinal", true),
+                    isLocalSpeaker = obj.optBoolean("isLocalSpeaker", false),
+                    timestampMs = obj.optLong("timestampMs", 0L),
+                )
+            )
+        }
+        return out
+    }
 
     @Synchronized
     fun ingestNativeSegment(
         speakerIdentity: String, segmentId: String, text: String, sourceText: String, language: String,
         timestampMs: Long, isFinal: Boolean, translated: Boolean, isLocalSpeaker: Boolean,
         speakerNameResolver: (String) -> String,
-    ): Boolean = upsertEntry(
-        segmentId.trim(), speakerIdentity.trim(), resolveSpeakerName(speakerIdentity, "", speakerNameResolver),
-        if (translated) sourceText.ifBlank { text } else text,
-        if (translated && sourceText.isNotBlank() && sourceText != text) text else "",
-        language, isFinal, isLocalSpeaker, timestampMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
-    )
+    ): Boolean {
+        if (nativeHandle == 0L) return false
+        return ProtocolNative.transcriptIngestNative(
+            nativeHandle,
+            speakerIdentity,
+            segmentId,
+            text,
+            sourceText,
+            "",
+            language,
+            "",
+            timestampMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            0L,
+            isFinal,
+            translated,
+            isLocalSpeaker,
+            false,
+            resolveFallbackName(speakerIdentity, speakerNameResolver)
+        )
+    }
 
     @Synchronized
     fun clear() {
-        items.clear()
-        autoSegSeq = 0L
+        if (nativeHandle != 0L) {
+            ProtocolNative.transcriptClear(nativeHandle)
+        }
     }
 
     @Synchronized
     fun buildCopilotSummary(
         chatMessages: List<ChatMessageUi>,
         enabled: Boolean = true,
-        captions: List<MeetingCaptionEntry> = items,
+        captions: List<MeetingCaptionEntry> = entries(),
     ): CopilotSummaryUi? {
         if (!enabled) return null
         val publicText = chatMessages.filter { !it.isPrivate && it.kind == ChatMessageKind.Text }
@@ -129,7 +193,7 @@ class LiveTranscriptAggregator(
         summary: CopilotSummaryUi?,
         chatMessages: List<ChatMessageUi>,
         generatedAtMs: Long = System.currentTimeMillis(),
-        captions: List<MeetingCaptionEntry> = items,
+        captions: List<MeetingCaptionEntry> = entries(),
     ): String {
         val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(generatedAtMs))
         val safeTitle = SafeLogRedactor.redactText(meetingTitle.ifBlank { AppStrings.get(S.media_meeting_default_title) })
@@ -225,7 +289,7 @@ class LiveTranscriptAggregator(
         summary: CopilotSummaryUi?,
         chatMessages: List<ChatMessageUi>,
         generatedAtMs: Long = System.currentTimeMillis(),
-        captions: List<MeetingCaptionEntry> = items,
+        captions: List<MeetingCaptionEntry> = entries(),
     ): File {
         check(dir.isDirectory || dir.mkdirs())
 
@@ -256,201 +320,13 @@ class LiveTranscriptAggregator(
         return outFile
     }
 
-    private fun ingestRawPayload(
-        participantIdentity: String,
-        defaultSegmentId: String,
-        rawPayload: String,
-        speakerNameResolver: (String) -> String,
-        isLocalSpeaker: Boolean,
-        nowMs: Long
-    ): Boolean {
-        if (rawPayload.length > 65536) return false
-        val trimmed = rawPayload.trim()
-        if (trimmed.isEmpty()) return false
-
-        if (trimmed.startsWith("{")) {
-            val obj = runCatching { JSONObject(trimmed) }.getOrNull()
-            if (obj != null) {
-                return ingestJsonObject(
-                    obj = obj,
-                    fallbackSpeakerId = participantIdentity,
-                    defaultSegmentId = defaultSegmentId,
-                    speakerNameResolver = speakerNameResolver,
-                    fallbackIsLocal = isLocalSpeaker,
-                    nowMs = nowMs
-                )
-            }
-        } else if (trimmed.startsWith("[")) {
-            val arr = runCatching { JSONArray(trimmed) }.getOrNull()
-            if (arr != null) {
-                var changed = false
-                for (i in 0 until arr.length()) {
-                    val segObj = arr.optJSONObject(i) ?: continue
-                    if (ingestJsonObject(segObj, participantIdentity, defaultSegmentId, speakerNameResolver, isLocalSpeaker, nowMs)) {
-                        changed = true
-                    }
-                }
-                return changed
-            }
-        }
-
-        val segId = defaultSegmentId.ifBlank { "seg-${++autoSegSeq}" }
-        return upsertEntry(
-            segmentId = segId,
-            speakerIdentity = participantIdentity.trim(),
-            speakerName = resolveSpeakerName(participantIdentity, "", speakerNameResolver),
-            rawText = trimmed,
-            rawTranslated = "",
-            language = "",
-            isFinal = true,
-            isLocalSpeaker = isLocalSpeaker,
-            timestampMs = nowMs
-        )
-    }
-
-    private fun ingestJsonObject(
-        obj: JSONObject,
-        fallbackSpeakerId: String,
-        defaultSegmentId: String,
-        speakerNameResolver: (String) -> String,
-        fallbackIsLocal: Boolean,
-        nowMs: Long
-    ): Boolean {
-        val segments = obj.optJSONArray("segments")
-        if (segments != null && segments.length() > 0) {
-            val outerSpeakerId = obj.optString("transcribedParticipantIdentity")
-                .ifBlank { obj.optString("speakerIdentity") }
-                .ifBlank { obj.optString("participant") }
-                .ifBlank { fallbackSpeakerId }
-            val outerSpeakerName = obj.optString("speakerName").ifBlank { obj.optString("speaker") }
-            var changed = false
-            for (i in 0 until segments.length()) {
-                val seg = segments.optJSONObject(i) ?: continue
-                if (ingestSingleSegmentJson(seg, outerSpeakerId, outerSpeakerName, defaultSegmentId, speakerNameResolver, fallbackIsLocal, nowMs)) {
-                    changed = true
-                }
-            }
-            return changed
-        }
-        return ingestSingleSegmentJson(
-            obj = obj,
-            fallbackSpeakerId = fallbackSpeakerId,
-            fallbackSpeakerName = "",
-            defaultSegmentId = defaultSegmentId,
-            speakerNameResolver = speakerNameResolver,
-            fallbackIsLocal = fallbackIsLocal,
-            nowMs = nowMs
-        )
-    }
-
-    private fun ingestSingleSegmentJson(
-        obj: JSONObject,
-        fallbackSpeakerId: String,
-        fallbackSpeakerName: String,
-        defaultSegmentId: String,
-        speakerNameResolver: (String) -> String,
-        fallbackIsLocal: Boolean,
-        nowMs: Long
-    ): Boolean {
-        val rawText = obj.optString("text").ifBlank { obj.optString("transcript") }
-        val rawTranslated = obj.optString("translatedText")
-            .ifBlank { obj.optString("translation") }
-            .ifBlank { obj.optString("translated_text") }
-        val speakerIdentity = obj.optString("speakerIdentity")
-            .ifBlank { obj.optString("transcribedParticipantIdentity") }
-            .ifBlank { obj.optString("participant") }
-            .ifBlank { fallbackSpeakerId }
-            .trim()
-        val rawSpeakerName = obj.optString("speakerName")
-            .ifBlank { obj.optString("speaker") }
-            .ifBlank { fallbackSpeakerName }
-        val segId = obj.optString("segmentId")
-            .ifBlank { obj.optString("id") }
-            .ifBlank { defaultSegmentId }
-            .ifBlank { "seg-${++autoSegSeq}" }
-        val lang = obj.optString("language").trim()
-        val isFinal = obj.optBoolean("isFinal", obj.optBoolean("final", true))
-        val isLocal = obj.optBoolean("isLocalSpeaker", fallbackIsLocal)
-        val ts = obj.optLong("timestampMs", 0L).takeIf { it > 0L } ?: nowMs
-
-        return upsertEntry(
-            segmentId = segId,
-            speakerIdentity = speakerIdentity,
-            speakerName = resolveSpeakerName(speakerIdentity, rawSpeakerName, speakerNameResolver),
-            rawText = rawText,
-            rawTranslated = rawTranslated,
-            language = lang,
-            isFinal = isFinal,
-            isLocalSpeaker = isLocal,
-            timestampMs = ts
-        )
-    }
-
-    private fun resolveSpeakerName(
+    private fun resolveFallbackName(
         speakerIdentity: String,
-        explicitName: String,
         speakerNameResolver: (String) -> String
     ): String {
-        val cleanedExplicit = SafeLogRedactor.redactText(explicitName).trim()
-        if (cleanedExplicit.isNotEmpty()) return cleanedExplicit
-        if (speakerIdentity.isNotBlank()) {
-            val resolved = SafeLogRedactor.redactText(speakerNameResolver(speakerIdentity)).trim()
-            if (resolved.isNotEmpty()) return resolved
-            return SafeLogRedactor.redactText(speakerIdentity).trim()
-        }
-        return AppStrings.get(S.media_participant_fallback)
-    }
-
-    private fun upsertEntry(
-        segmentId: String,
-        speakerIdentity: String,
-        speakerName: String,
-        rawText: String,
-        rawTranslated: String,
-        language: String,
-        isFinal: Boolean,
-        isLocalSpeaker: Boolean,
-        timestampMs: Long
-    ): Boolean {
-        val cleanText = SafeLogRedactor.redactText(rawText).trim().take(MAX_SEGMENT_CHARS)
-        if (cleanText.isEmpty()) return false
-        val cleanTranslated = SafeLogRedactor.redactText(rawTranslated).trim().take(MAX_SEGMENT_CHARS)
-
-        val nextEntry = MeetingCaptionEntry(
-            segmentId = segmentId,
-            speakerIdentity = speakerIdentity,
-            speakerName = speakerName,
-            text = cleanText,
-            translatedText = cleanTranslated,
-            language = language,
-            isFinal = isFinal,
-            isLocalSpeaker = isLocalSpeaker,
-            timestampMs = timestampMs
-        )
-
-        var existingIdx = -1
-        if (segmentId.isNotEmpty()) {
-            for (idx in items.lastIndex downTo 0) {
-                val cur = items[idx]
-                if (cur.segmentId == segmentId && cur.speakerIdentity == speakerIdentity) {
-                    existingIdx = idx
-                    break
-                }
-            }
-        }
-        if (existingIdx >= 0) {
-            val previous = items[existingIdx]
-            if (previous.isFinal && !isFinal) return false
-            val updated = nextEntry.copy(timestampMs = previous.timestampMs)
-            if (previous == updated) return false
-            items[existingIdx] = updated
-        } else {
-            items.add(nextEntry)
-            while (items.size > maxEntries) {
-                items.removeAt(0)
-            }
-        }
-        return true
+        val cleanId = speakerIdentity.trim()
+        if (cleanId.isEmpty()) return ""
+        return speakerNameResolver(cleanId).trim()
     }
 
     companion object {

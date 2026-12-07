@@ -293,6 +293,10 @@ data class RoomAgentTranslationConfig(
     val model: String,
     val key: String,
     val targetLanguage: String,
+    val systemPrompt: String = "",
+    val customHeaders: Map<String, String> = emptyMap(),
+    val connectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+    val idleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
 )
 
 data class MeetingAssistantUi(
@@ -301,7 +305,52 @@ data class MeetingAssistantUi(
     val pending: String? = null,
     val pendingId: Long = 0,
     val answerSeq: Long = 0,
+    val conversation: CopilotConversationUiState = CopilotConversationUiState(),
 )
+
+enum class VoiceInputPhase {
+    Idle,
+    Listening,
+    Transcribing,
+}
+
+object VoiceInputTarget {
+    const val LOBBY = "lobby"
+    const val MEETING = "meeting"
+}
+
+data class VoiceInputUiState(
+    val phase: VoiceInputPhase = VoiceInputPhase.Idle,
+    val target: String = "",
+    val partialText: String = "",
+    val audioLevel: Float = 0f,
+    val backendLabel: String = "",
+    val errorMessage: String? = null,
+    val committedSeq: Long = 0L,
+    val committedText: String = "",
+    val committedTarget: String = "",
+)
+
+fun appendVoiceInputText(existing: String, recognized: String, maxLength: Int = 2000): String {
+    val cleanRecognized = recognized.trim()
+    if (cleanRecognized.isEmpty() || maxLength <= 0) {
+        return existing.take(maxLength.coerceAtLeast(0))
+    }
+    if (existing.isBlank()) {
+        return cleanRecognized.take(maxLength)
+    }
+    val trimmedEnd = existing.trimEnd()
+    if (trimmedEnd.isEmpty()) {
+        return cleanRecognized.take(maxLength)
+    }
+    val lastCh = trimmedEnd.last()
+    val firstCh = cleanRecognized.first()
+    fun isAsciiWord(c: Char): Boolean = c in '0'..'9' || c in 'a'..'z' || c in 'A'..'Z'
+    val needsSpace = (isAsciiWord(lastCh) && isAsciiWord(firstCh)) ||
+        (lastCh in charArrayOf(',', '.', '!', '?', ';', ':') && isAsciiWord(firstCh))
+    val joined = if (needsSpace) "$trimmedEnd $cleanRecognized" else "$trimmedEnd$cleanRecognized"
+    return joined.take(maxLength)
+}
 
 data class AssistantMediaDeviceInfo(
     val id: String,

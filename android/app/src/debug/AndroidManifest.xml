@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name=".DebugPushWakeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.cohavora.android.debug.PUSH_WAKE" />
+                <action android:name="com.cohavora.android.debug.PUSH_REGISTER_TEST_TOKEN" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".DebugPushWakeService"
+            android:exported="true" />
+    </application>
+</manifest>

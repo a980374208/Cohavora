@@ -33,6 +33,7 @@ enum class ShareSecuritySubTab(val labelRef: AppStringRef) {
 
 enum class AiSubTab(val labelRef: AppStringRef) {
     Config(S.settings_tab_ai_config),
+    Speech(S.settings_tab_ai_speech),
     Copilot(S.settings_tab_ai_copilot);
 
     val label: String
@@ -50,7 +51,9 @@ enum class AboutSubTab(val labelRef: AppStringRef) {
 data class SettingsNavRequest(
     val page: SettingsPage,
     val aiSubTab: AiSubTab? = null,
-    val nonce: Long = 0L
+    val returnToCallerOnBack: Boolean = false,
+    val nonce: Long = 0L,
+    val highlightItemId: String? = null
 )
 
 data class SettingsSearchEntry(
@@ -300,6 +303,28 @@ object SettingsSearchIndex {
             )
         ),
         EntrySpec(
+            id = "share_dnd_protection",
+            titleRef = S.settings_search_share_dnd_title,
+            subtitleRef = S.settings_search_share_dnd_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.Share,
+            keywords = listOf(
+                "share", "screen", "dnd", "do not disturb", "notification", "notifications", "privacy", "silent", "permission",
+                "屏幕共享", "共享", "勿扰", "勿扰模式", "系统勿扰", "通知", "弹窗", "隐私", "权限", "屏蔽"
+            )
+        ),
+        EntrySpec(
+            id = "share_status_bar_mask",
+            titleRef = S.settings_search_share_status_bar_title,
+            subtitleRef = S.settings_search_share_status_bar_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.Share,
+            keywords = listOf(
+                "share", "screen", "status", "bar", "status bar", "statusbar", "crop", "mask", "privacy", "notification",
+                "屏幕共享", "共享", "状态栏", "裁剪", "遮罩", "隐私", "顶部", "通知"
+            )
+        ),
+        EntrySpec(
             id = "share_floating_bar",
             titleRef = S.settings_share_floating_bar_title,
             subtitleRef = S.settings_share_floating_bar_sub,
@@ -355,6 +380,19 @@ object SettingsSearchIndex {
             )
         ),
         EntrySpec(
+            id = "ai_profiles",
+            titleRef = S.settings_search_ai_profiles_title,
+            subtitleRef = S.settings_search_ai_profiles_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "assistant", "profile", "profiles", "preset", "protocol", "dialect",
+                "openai", "anthropic", "claude", "gemini", "reasoning", "effort", "probe",
+                "test", "connection", "system", "prompt", "temperature", "duplicate",
+                "配置档", "多配置", "复制", "预设", "协议", "方言", "思考", "深度", "连接测试", "探测", "提示词", "温度"
+            )
+        ),
+        EntrySpec(
             id = "ai_endpoint",
             titleRef = S.settings_search_ai_endpoint_title,
             subtitleRef = S.settings_search_ai_endpoint_sub,
@@ -362,7 +400,8 @@ object SettingsSearchIndex {
             aiSubTab = AiSubTab.Config,
             keywords = listOf(
                 "ai", "assistant", "copilot", "endpoint", "url", "https", "openai", "baseurl", "api",
-                "助手", "地址", "接口", "端点", "服务端点", "大模型"
+                "loopback", "localhost", "127.0.0.1",
+                "助手", "地址", "接口", "端点", "服务端点", "大模型", "本地回环"
             )
         ),
         EntrySpec(
@@ -372,8 +411,20 @@ object SettingsSearchIndex {
             page = SettingsPage.AiAssistant,
             aiSubTab = AiSubTab.Config,
             keywords = listOf(
-                "ai", "assistant", "api", "key", "token", "bearer", "secret", "memory",
-                "助手", "密钥", "令牌", "内存", "密码"
+                "ai", "assistant", "api", "key", "token", "bearer", "secret", "memory", "save", "clear",
+                "助手", "密钥", "令牌", "内存", "密码", "保存密钥", "清除密钥"
+            )
+        ),
+        EntrySpec(
+            id = "ai_key_storage",
+            titleRef = S.settings_search_ai_key_storage_title,
+            subtitleRef = S.settings_search_ai_key_storage_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "assistant", "api", "key", "keystore", "aes", "gcm", "encrypt", "encrypted",
+                "persist", "persistence", "storage", "policy", "memory", "security",
+                "密钥", "加密", "持久", "持久化", "策略", "内存", "保存", "存储", "安全"
             )
         ),
         EntrySpec(
@@ -383,8 +434,75 @@ object SettingsSearchIndex {
             page = SettingsPage.AiAssistant,
             aiSubTab = AiSubTab.Config,
             keywords = listOf(
-                "ai", "assistant", "model", "models", "fetch", "catalog", "llm", "gpt", "qwen", "claude", "deepseek",
-                "模型", "获取模型", "拉取模型", "选择模型", "模型选择", "对话模型", "助手"
+                "ai", "assistant", "model", "models", "fetch", "refresh", "catalog", "llm", "gpt", "qwen",
+                "claude", "deepseek", "capabilities", "vision", "reasoning",
+                "模型", "获取模型", "拉取模型", "刷新模型", "选择模型", "模型选择", "对话模型", "视觉", "助手"
+            )
+        ),
+        EntrySpec(
+            id = "ai_reasoning_effort",
+            titleRef = S.settings_search_ai_reasoning_title,
+            subtitleRef = S.settings_search_ai_reasoning_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "reasoning", "effort", "xhigh", "extra", "max", "thinking", "system", "prompt",
+                "思考强度", "推理", "极限", "系统提示词", "角色提示词"
+            )
+        ),
+        EntrySpec(
+            id = "ai_advanced_runtime",
+            titleRef = S.settings_search_ai_advanced_title,
+            subtitleRef = S.settings_search_ai_advanced_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "advanced", "runtime", "temperature", "reset", "defaults", "privacy",
+                "高级参数", "运行参数", "温度", "采样温度", "恢复默认", "隐私"
+            )
+        ),
+        EntrySpec(
+            id = "ai_context_history",
+            titleRef = S.settings_search_ai_context_history_title,
+            subtitleRef = S.settings_search_ai_context_history_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "context", "history", "persist", "turns", "messages", "memory",
+                "上下文", "消息数", "对话历史", "会话历史", "持久化", "本地保存"
+            )
+        ),
+        EntrySpec(
+            id = "ai_clear_history",
+            titleRef = S.settings_search_ai_clear_history_title,
+            subtitleRef = S.settings_search_ai_clear_history_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "clear", "history", "delete", "sessions", "privacy",
+                "清除历史", "清空历史", "删除历史", "会话记录"
+            )
+        ),
+        EntrySpec(
+            id = "ai_custom_headers",
+            titleRef = S.settings_search_ai_custom_headers_title,
+            subtitleRef = S.settings_search_ai_custom_headers_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "header", "headers", "custom", "http", "gateway", "proxy", "auth",
+                "请求头", "自定义请求头", "网关", "代理"
+            )
+        ),
+        EntrySpec(
+            id = "ai_timeouts",
+            titleRef = S.settings_search_ai_timeouts_title,
+            subtitleRef = S.settings_search_ai_timeouts_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Config,
+            keywords = listOf(
+                "ai", "timeout", "timeouts", "connect", "idle", "seconds", "network",
+                "超时", "连接超时", "空闲超时", "网络超时"
             )
         ),
         EntrySpec(
@@ -410,6 +528,74 @@ object SettingsSearchIndex {
             )
         ),
         EntrySpec(
+            id = "ai_voice_input",
+            titleRef = S.settings_search_ai_voice_title,
+            subtitleRef = S.settings_search_ai_voice_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Speech,
+            keywords = listOf(
+                "ai", "assistant", "voice", "dictation", "speech", "mic", "microphone", "asr", "stt", "whisper",
+                "glm-asr", "sensevoice", "speech key", "system speech",
+                "语音", "语音输入", "听写", "转写", "麦克风", "转写密钥", "服务商", "语音识别"
+            )
+        ),
+        EntrySpec(
+            id = "ai_speech_source",
+            titleRef = S.settings_search_ai_speech_source_title,
+            subtitleRef = S.settings_search_ai_speech_source_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Speech,
+            keywords = listOf(
+                "ai", "speech", "asr", "stt", "source", "profile", "custom", "follow", "whisper",
+                "sensevoice", "glm-asr", "same origin",
+                "语音来源", "语音配置", "独立语音", "复用对话", "转写地址", "配置档"
+            )
+        ),
+        EntrySpec(
+            id = "ai_vad_segmentation",
+            titleRef = S.settings_search_ai_vad_title,
+            subtitleRef = S.settings_search_ai_vad_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Speech,
+            keywords = listOf(
+                "ai", "vad", "silence", "threshold", "db", "segment", "auto-segment", "continuous", "commit",
+                "自动断句", "静音", "断句", "连续转写", "语音阈值", "静音延迟"
+            )
+        ),
+        EntrySpec(
+            id = "ai_speech_language",
+            titleRef = S.settings_search_ai_speech_lang_title,
+            subtitleRef = S.settings_search_ai_speech_lang_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Speech,
+            keywords = listOf(
+                "ai", "speech", "asr", "language", "prompt", "hotword", "auto", "zh", "en", "ja",
+                "识别语言", "热词", "听写提示词", "语音语言"
+            )
+        ),
+        EntrySpec(
+            id = "ai_speech_advanced",
+            titleRef = S.settings_search_ai_speech_advanced_title,
+            subtitleRef = S.settings_search_ai_speech_advanced_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Speech,
+            keywords = listOf(
+                "ai", "speech", "asr", "advanced", "headers", "timeout", "idle", "connect",
+                "语音高级", "语音请求头", "语音超时", "恢复默认"
+            )
+        ),
+        EntrySpec(
+            id = "ai_chat_mode",
+            titleRef = S.settings_search_ai_chat_mode_title,
+            subtitleRef = S.settings_search_ai_chat_mode_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Copilot,
+            keywords = listOf(
+                "ai", "mode", "agent", "ask", "read-only", "tools", "conversation",
+                "对话模式", "操作模式", "只读问答", "代理模式"
+            )
+        ),
+        EntrySpec(
             id = "copilot_captions",
             titleRef = S.settings_copilot_captions_title,
             subtitleRef = S.settings_search_copilot_captions_sub,
@@ -429,6 +615,42 @@ object SettingsSearchIndex {
             keywords = listOf(
                 "copilot", "translate", "translation", "bilingual", "language", "caption",
                 "翻译", "双语", "实时翻译", "字幕", "中英"
+            )
+        ),
+        EntrySpec(
+            id = "ai_translation_config",
+            titleRef = S.settings_search_ai_translation_config_title,
+            subtitleRef = S.settings_search_ai_translation_config_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Copilot,
+            keywords = listOf(
+                "translation", "caption", "display", "bilingual", "translated", "original", "target",
+                "language", "local mic",
+                "实时转译", "字幕显示", "目标语言", "本端麦克风", "双语对照", "仅译文", "仅原文"
+            )
+        ),
+        EntrySpec(
+            id = "ai_translation_mode",
+            titleRef = S.settings_search_ai_translation_mode_title,
+            subtitleRef = S.settings_search_ai_translation_mode_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Copilot,
+            keywords = listOf(
+                "translation", "working mode", "room agent", "prefer room agent", "prefer agent",
+                "local only", "local translation", "server agent", "fallback",
+                "翻译工作模式", "工作模式", "房间Agent", "房间 AI Agent", "优先使用房间",
+                "服务端转译", "仅本机翻译", "本地翻译", "回退本地"
+            )
+        ),
+        EntrySpec(
+            id = "ai_translation_override",
+            titleRef = S.settings_search_ai_translation_override_title,
+            subtitleRef = S.settings_search_ai_translation_override_sub,
+            page = SettingsPage.AiAssistant,
+            aiSubTab = AiSubTab.Copilot,
+            keywords = listOf(
+                "translation", "override", "profile", "prompt", "dedicated", "custom",
+                "翻译覆盖", "专用配置", "翻译提示词", "翻译模型"
             )
         ),
         EntrySpec(

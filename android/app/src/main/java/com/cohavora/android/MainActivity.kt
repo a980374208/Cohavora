@@ -20,8 +20,10 @@ import android.graphics.Color
 import android.graphics.drawable.Icon as AndroidDrawableIcon
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Rational
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -34,6 +36,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.RequiresApi
@@ -43,14 +46,21 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,24 +68,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.cohavora.core.designsystem.CohavoraNavigationRail
 import com.cohavora.core.designsystem.CohavoraTheme
 import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.FloatingGlassNavBar
@@ -83,19 +101,37 @@ import com.cohavora.core.designsystem.LocalAppLanguage
 import com.cohavora.core.designsystem.MainNavTab
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
 import com.cohavora.core.designsystem.paletteFor
+import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.kernel.KernelInfoProvider
+import com.cohavora.core.media.AiImageAttachmentProcessor
+import com.cohavora.core.media.AiModelCapabilitiesResolver
+import com.cohavora.core.media.AiModelCatalogClient
+import com.cohavora.core.media.AiStreamingTransport
 import com.cohavora.core.media.AndroidDiagnosticsExporter
 import com.cohavora.core.media.AnnotationSyncBus
+import com.cohavora.core.media.AssistantVoiceInputController
 import com.cohavora.core.media.DiagnosticEventRingBuffer
 import com.cohavora.core.media.MeetingRoomEngine
 import com.cohavora.core.media.SurfaceVideoCodecEncoder
+import com.cohavora.core.media.VoiceInputSupport
+import com.cohavora.core.model.AiAgentProfile
+import com.cohavora.core.model.AiSpeechSourceMode
 import com.cohavora.core.model.AppLanguage
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.CallMediaType
+import com.cohavora.core.model.CallSessionUi
+import com.cohavora.core.model.CopilotConversationUiState
+import com.cohavora.core.model.CopilotImageAttachment
+import com.cohavora.core.model.CopilotProbeResultUi
+import com.cohavora.core.model.MeetingEndedNotice
 import com.cohavora.core.model.MeetingPipPolicy
+import com.cohavora.core.model.MeetingRoomUiState
+import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.VideoFrameSize
+import com.cohavora.core.model.VoiceInputPhase
+import com.cohavora.core.model.VoiceInputTarget
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import com.cohavora.core.storage.AppSettingsStore
@@ -113,6 +149,10 @@ import com.cohavora.feature.settings.SettingsScreen
 import com.cohavora.feature.share.ShareScreen
 import com.cohavora.feature.whiteboard.WhiteboardScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -127,6 +167,84 @@ private object Routes {
     const val Settings = "settings"
 }
 
+private enum class SettingsReturnTarget {
+    LobbyAssistant,
+    MeetingAssistant,
+}
+
+private fun isMainTabRoute(route: String?): Boolean =
+    route == Routes.Home || route == Routes.Contacts || route == Routes.Settings
+
+private fun isSecondaryPushRoute(route: String?): Boolean =
+    route == Routes.Meeting || route == Routes.Share || route == Routes.Whiteboard || route == Routes.Annotation
+
+@Composable
+private fun <T> Flow<T>.collectWithLifecycle(initial: T): State<T> {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    return produceState(initialValue = initial, key1 = this, key2 = lifecycleOwner.lifecycle) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            this@collectWithLifecycle.collect { value = it }
+        }
+    }
+}
+
+@Composable
+private fun <T> StateFlow<T>.collectWithLifecycle(): State<T> =
+    collectWithLifecycle(initial = this.value)
+
+private data class NavRootSessionSlice(
+    val isAuthenticated: Boolean,
+    val userId: String,
+    val incomingCall: CallSessionUi?,
+    val outgoingCall: CallSessionUi?,
+    val meetingEndedNotice: MeetingEndedNotice?
+) {
+    companion object {
+        fun from(state: AppSessionUiState) = NavRootSessionSlice(
+            isAuthenticated = state.isAuthenticated,
+            userId = state.currentUser?.userId.orEmpty(),
+            incomingCall = state.incomingCall,
+            outgoingCall = state.outgoingCall,
+            meetingEndedNotice = state.meetingEndedNotice
+        )
+    }
+}
+
+private data class NavRootRoomSlice(
+    val isRealMeetingActive: Boolean,
+    val operationalReady: Boolean,
+    val meetingTitle: String,
+    val micEnabled: Boolean,
+    val camEnabled: Boolean,
+    val activeScreenShareSize: VideoFrameSize?
+) {
+    val hasActiveMeeting: Boolean
+        get() = isRealMeetingActive
+
+    companion object {
+        fun from(state: MeetingRoomUiState) = NavRootRoomSlice(
+            isRealMeetingActive = state.isRealMeetingActive,
+            operationalReady = state.operationalReady,
+            meetingTitle = state.meetingTitle,
+            micEnabled = state.micEnabled,
+            camEnabled = state.camEnabled,
+            activeScreenShareSize = state.activeScreenShareSize
+        )
+    }
+}
+
+private data class NavRootShareSlice(
+    val active: Boolean,
+    val starting: Boolean
+) {
+    companion object {
+        fun from(state: ScreenShareSessionState) = NavRootShareSlice(
+            active = state.active,
+            starting = state.starting
+        )
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private val inPipModeState = mutableStateOf(false)
     private val pipLeaveTriggerState = mutableStateOf(0)
@@ -135,10 +253,12 @@ class MainActivity : ComponentActivity() {
     private val pipEligibleState = AtomicBoolean(false)
     private val pipMicEnabledState = AtomicBoolean(false)
     private val pipShareSizeState = AtomicReference<VideoFrameSize?>(null)
+    private val pipSourceRectState = AtomicReference<android.graphics.Rect?>(null)
     private var meetingEngineRef: MeetingRoomEngine? = null
     private var sessionControllerRef: AppSessionController? = null
     private var orientationController: MeetingOrientationController? = null
     private var automationWsHost: AutomationWsHost? = null
+    private var lockscreenCallWakeActive = false
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -158,21 +278,36 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Api31SplashHelper.installExitAnimation(this)
+        }
         super.onCreate(savedInstanceState)
         val app = application as CohavoraApplication
         val settingsStore = app.settingsStore
-        val meetingEngine = app.meetingEngine
-        val sessionController = app.sessionController
-        meetingEngineRef = meetingEngine
-        meetingEngine.setRemoteControlWindowFocused(hasWindowFocus())
-        sessionControllerRef = sessionController
-        maybeStartAutomationWs(intent)
+        val splashHoldDeadlineMs = SystemClock.uptimeMillis() + 350L
+        val decorView = window.decorView
+        decorView.viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    return if (app.isStartupReady || SystemClock.uptimeMillis() >= splashHoldDeadlineMs) {
+                        decorView.viewTreeObserver.removeOnPreDrawListener(this)
+                        true
+                    } else {
+                        decorView.postInvalidateOnAnimation()
+                        false
+                    }
+                }
+            }
+        )
+
         val orientationCtrl = MeetingOrientationController(this)
         orientationController = orientationCtrl
         inPipModeState.value = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
-        if (intent?.action == ScreenShareForegroundService.ACTION_OPEN_MEETING) {
-            openMeetingTriggerState.value += 1
+        if (AutomationWsHost.isOptInBuild() && intent?.hasExtra(AutomationWsHost.EXTRA_PORT) == true) {
+            bindEngineAndSessionRefs(app)
+            maybeStartAutomationWs(intent)
         }
+        handleIncomingActivityIntent(intent, app)
 
         val filter = IntentFilter().apply {
             addAction(ACTION_PIP_TOGGLE_MIC)
@@ -186,12 +321,23 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by settingsStore.state.collectAsState()
+            val startupReady by app.startupReady.collectAsState()
             val palette = paletteFor(settings.appearanceMode)
             val systemLocale = systemLocaleState.value
             val effectiveLanguage = AppLocale.resolveEffectiveLanguage(settings.appLanguage, systemLocale)
             val effectiveLocale = AppLocale.localeFor(settings.appLanguage, systemLocale)
             AppLocale.setSelectedLanguage(settings.appLanguage)
-            val localizedContext = remember(effectiveLocale) {
+            val hostConfig = LocalConfiguration.current
+            val localizedConfig = remember(effectiveLocale, hostConfig) {
+                Configuration(hostConfig).apply {
+                    setLocale(effectiveLocale)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        setLocales(android.os.LocaleList(effectiveLocale))
+                    }
+                    setLayoutDirection(effectiveLocale)
+                }
+            }
+            val localizedContext = remember(effectiveLocale, hostConfig) {
                 AppLocale.localizedContext(this@MainActivity, effectiveLocale)
             }
 
@@ -206,27 +352,41 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(
                 LocalContext provides localizedContext,
-                LocalConfiguration provides localizedContext.resources.configuration,
+                LocalConfiguration provides localizedConfig,
                 LocalAppLanguage provides effectiveLanguage
             ) {
                 CohavoraTheme(appearanceMode = settings.appearanceMode) {
-                    CohavoraNavRoot(
-                        settingsStore = settingsStore,
-                        meetingEngine = meetingEngine,
-                        sessionController = sessionController,
-                        orientationController = orientationCtrl,
-                        isInPipMode = inPipModeState.value,
-                        pipLeaveTrigger = pipLeaveTriggerState.value,
-                        openMeetingTrigger = openMeetingTriggerState.value,
-                        onSyncPipPolicy = { eligible, micOn, shareSize -> syncPipParams(eligible, micOn, shareSize) },
-                        onEnterPip = { enterMeetingPip() },
-                        onSelectLanguage = { lang ->
-                            settingsStore.setAppLanguage(lang)
-                            AppLocale.setSelectedLanguage(lang)
-                            AppLocale.syncPlatformPerAppLocale(this@MainActivity, lang)
-                            app.markSyncedPlatformLanguage(lang)
+                    if (startupReady) {
+                        val (meetingEngine, sessionController) = remember(app) {
+                            bindEngineAndSessionRefs(app)
                         }
-                    )
+                        CohavoraNavRoot(
+                            settingsStore = settingsStore,
+                            meetingEngine = meetingEngine,
+                            sessionController = sessionController,
+                            orientationController = orientationCtrl,
+                            isInPipMode = inPipModeState.value,
+                            pipLeaveTrigger = pipLeaveTriggerState.value,
+                            openMeetingTrigger = openMeetingTriggerState.value,
+                            onSyncPipPolicy = { eligible, micOn, shareSize, sourceRect ->
+                                syncPipParams(eligible, micOn, shareSize, sourceRect)
+                            },
+                            onEnterPip = { enterMeetingPip() },
+                            onSyncLockscreenCallWake = { active -> setLockscreenCallWake(active) },
+                            onSelectLanguage = { lang ->
+                                settingsStore.setAppLanguage(lang)
+                                AppLocale.setSelectedLanguage(lang)
+                                AppLocale.syncPlatformPerAppLocale(this@MainActivity, lang)
+                                app.markSyncedPlatformLanguage(lang)
+                            }
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(CohavoraThemeTokens.palette.bg)
+                        )
+                    }
                 }
             }
         }
@@ -235,9 +395,66 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        maybeStartAutomationWs(intent)
-        if (intent.action == ScreenShareForegroundService.ACTION_OPEN_MEETING) {
-            openMeetingTriggerState.value += 1
+        val app = application as CohavoraApplication
+        if (AutomationWsHost.isOptInBuild() && intent.hasExtra(AutomationWsHost.EXTRA_PORT)) {
+            bindEngineAndSessionRefs(app)
+            maybeStartAutomationWs(intent)
+        }
+        handleIncomingActivityIntent(intent, app)
+    }
+
+    private fun bindEngineAndSessionRefs(
+        app: CohavoraApplication
+    ): Pair<MeetingRoomEngine, AppSessionController> {
+        val engine = meetingEngineRef ?: app.meetingEngine.also { eng ->
+            meetingEngineRef = eng
+            eng.setRemoteControlWindowFocused(hasWindowFocus())
+            val inPip = inPipModeState.value
+            if (isActivityStarted) {
+                eng.onAppForegroundChanged(inForeground = !inPip, inPipMode = inPip)
+            }
+        }
+        val controller = sessionControllerRef ?: app.sessionController.also { ctrl ->
+            sessionControllerRef = ctrl
+        }
+        return engine to controller
+    }
+
+    private fun handleIncomingActivityIntent(intent: Intent?, app: CohavoraApplication) {
+        when (intent?.action) {
+            ScreenShareForegroundService.ACTION_OPEN_MEETING -> {
+                intent.action = null
+                openMeetingTriggerState.value += 1
+            }
+            CallNotificationController.ACTION_OPEN_INCOMING_CALL -> {
+                intent.action = null
+                setLockscreenCallWake(true)
+                app.dismissIncomingCallNotification()
+            }
+            CallNotificationController.ACTION_CALL_ACCEPT -> {
+                intent.action = null
+                setLockscreenCallWake(true)
+                app.dismissIncomingCallNotification()
+                val (_, controller) = bindEngineAndSessionRefs(app)
+                controller.acceptIncomingCall()
+            }
+        }
+    }
+
+    private fun setLockscreenCallWake(active: Boolean) {
+        if (lockscreenCallWakeActive == active) return
+        lockscreenCallWakeActive = active
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            Api27LockscreenHelper.setShowAndTurnScreenOn(this, active)
+        } else {
+            @Suppress("DEPRECATION")
+            val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (active) {
+                window.addFlags(flags)
+            } else {
+                window.clearFlags(flags)
+            }
         }
     }
 
@@ -353,10 +570,18 @@ class MainActivity : ComponentActivity() {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
-    private fun syncPipParams(eligible: Boolean, micEnabled: Boolean, shareSize: VideoFrameSize?) {
+    private fun syncPipParams(
+        eligible: Boolean,
+        micEnabled: Boolean,
+        shareSize: VideoFrameSize?,
+        sourceRect: android.graphics.Rect? = null
+    ) {
         pipEligibleState.set(eligible)
         pipMicEnabledState.set(micEnabled)
         pipShareSizeState.set(shareSize)
+        if (sourceRect != null && !sourceRect.isEmpty) {
+            pipSourceRectState.set(android.graphics.Rect(sourceRect))
+        }
         if (!canUseSystemPip()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
@@ -365,7 +590,8 @@ class MainActivity : ComponentActivity() {
                         context = this,
                         micEnabled = micEnabled,
                         autoEnter = eligible,
-                        shareSize = shareSize
+                        shareSize = shareSize,
+                        sourceRect = pipSourceRectState.get()
                     )
                 )
             }
@@ -381,7 +607,8 @@ class MainActivity : ComponentActivity() {
                         context = this,
                         micEnabled = pipMicEnabledState.get(),
                         autoEnter = pipEligibleState.get(),
-                        shareSize = pipShareSizeState.get()
+                        shareSize = pipShareSizeState.get(),
+                        sourceRect = pipSourceRectState.get()
                     )
                 )
             }.getOrDefault(false)
@@ -395,7 +622,8 @@ class MainActivity : ComponentActivity() {
             context: Context,
             micEnabled: Boolean,
             autoEnter: Boolean,
-            shareSize: VideoFrameSize?
+            shareSize: VideoFrameSize?,
+            sourceRect: android.graphics.Rect? = null
         ): PictureInPictureParams {
             val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val micIntent = PendingIntent.getBroadcast(
@@ -437,11 +665,37 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                 )
+            if (sourceRect != null && !sourceRect.isEmpty) {
+                builder.setSourceRectHint(sourceRect)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 builder.setAutoEnterEnabled(autoEnter)
                 builder.setSeamlessResizeEnabled(true)
             }
             return builder.build()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O_MR1)
+    private object Api27LockscreenHelper {
+        fun setShowAndTurnScreenOn(activity: Activity, active: Boolean) {
+            activity.setShowWhenLocked(active)
+            activity.setTurnScreenOn(active)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private object Api31SplashHelper {
+        fun installExitAnimation(activity: Activity) {
+            activity.splashScreen.setOnExitAnimationListener { splashScreenView ->
+                splashScreenView.animate()
+                    .alpha(0f)
+                    .scaleX(1.05f)
+                    .scaleY(1.05f)
+                    .setDuration(140L)
+                    .withEndAction { splashScreenView.remove() }
+                    .start()
+            }
         }
     }
 
@@ -460,28 +714,71 @@ private fun CohavoraNavRoot(
     isInPipMode: Boolean,
     pipLeaveTrigger: Int,
     openMeetingTrigger: Int,
-    onSyncPipPolicy: (eligible: Boolean, micEnabled: Boolean, shareSize: VideoFrameSize?) -> Unit,
+    onSyncPipPolicy: (
+        eligible: Boolean,
+        micEnabled: Boolean,
+        shareSize: VideoFrameSize?,
+        sourceRect: android.graphics.Rect?
+    ) -> Unit,
     onEnterPip: () -> Unit,
+    onSyncLockscreenCallWake: (active: Boolean) -> Unit = {},
     onSelectLanguage: (AppLanguage) -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as CohavoraApplication
     val navController = rememberNavController()
-    val settings by settingsStore.state.collectAsState()
-    val appInForeground by app.appInForeground.collectAsState()
-    val shareFloatingDockState by app.shareFloatingDockState.collectAsState()
-    val sessionState by sessionController.uiState.collectAsState()
-    val aiAssistantApiKey by sessionController.aiAssistantApiKey.collectAsState()
-    val roomState by meetingEngine.uiState.collectAsState()
-    val shareState by meetingEngine.screenShareState.collectAsState()
-    val wbState by meetingEngine.whiteboardState.collectAsState()
-    val overlayRunning by AnnotationSyncBus.overlayRunning.collectAsState()
+    val settings by settingsStore.state.collectWithLifecycle()
+    val appInForeground by app.appInForeground.collectWithLifecycle()
+    val rootSessionFlow = remember(sessionController) {
+        sessionController.uiState.map(NavRootSessionSlice::from).distinctUntilChanged()
+    }
+    val rootSession by rootSessionFlow.collectWithLifecycle(
+        initial = NavRootSessionSlice.from(sessionController.uiState.value)
+    )
+    val rootRoomFlow = remember(meetingEngine) {
+        meetingEngine.uiState.map(NavRootRoomSlice::from).distinctUntilChanged()
+    }
+    val rootRoom by rootRoomFlow.collectWithLifecycle(
+        initial = NavRootRoomSlice.from(meetingEngine.uiState.value)
+    )
+    val rootShareFlow = remember(meetingEngine) {
+        meetingEngine.screenShareState.map(NavRootShareSlice::from).distinctUntilChanged()
+    }
+    val rootShare by rootShareFlow.collectWithLifecycle(
+        initial = NavRootShareSlice.from(meetingEngine.screenShareState.value)
+    )
+    val overlayRunning by AnnotationSyncBus.overlayRunning.collectWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Routes.Login
     var settingsNavRequest by remember { mutableStateOf<SettingsNavRequest?>(null) }
     var settingsInSubPage by remember { mutableStateOf(false) }
+    var settingsReturnTarget by remember { mutableStateOf<SettingsReturnTarget?>(null) }
+    var reopenLobbyAssistantNonce by remember { mutableLongStateOf(0L) }
+    var reopenMeetingAssistantNonce by remember { mutableLongStateOf(0L) }
+    var previousRouteForSettingsReturn by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentRoute) {
+        if (previousRouteForSettingsReturn == Routes.Settings && currentRoute != Routes.Settings) {
+            settingsReturnTarget = null
+        }
+        previousRouteForSettingsReturn = currentRoute
+    }
     var projectionDialogPending by remember { mutableStateOf(false) }
-    val pendingStartupPerms by meetingEngine.pendingStartupPermissions.collectAsState()
+    var requestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(rootSession.isAuthenticated, currentRoute) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            rootSession.isAuthenticated &&
+            currentRoute != Routes.Login &&
+            !requestedNotificationPermission &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    val pendingStartupPerms by meetingEngine.pendingStartupPermissions.collectWithLifecycle()
     var startupPermissionDialogPending by remember { mutableStateOf(false) }
     var inFlightStartupPermEpoch by remember { mutableLongStateOf(0L) }
     var handledStartupPermEpoch by remember { mutableLongStateOf(0L) }
@@ -549,6 +846,25 @@ private fun CohavoraNavRoot(
     val overlayPermissionGranted = remember(appInForeground, currentRoute) {
         OverlayAnnotationContract.canDrawOverlays(context)
     }
+    val dndPermissionGranted = remember(appInForeground, currentRoute) {
+        ScreenShareDndController.isPolicyAccessGranted(context)
+    }
+    val requestDndPermission: () -> Unit = {
+        runCatching {
+            context.startActivity(ScreenShareDndController.createPolicyAccessIntent())
+        }.onFailure {
+            Toast.makeText(context, AppStrings.get(S.app_share_dnd_settings_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+    val statusBarResPx = remember(context) {
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        if (resId > 0) runCatching { context.resources.getDimensionPixelSize(resId) }.getOrDefault(0) else 0
+    }
+    val statusBarInsetPx = WindowInsets.statusBars.getTop(LocalDensity.current)
+    val effectiveStatusBarHeightPx = if (statusBarInsetPx > 0) statusBarInsetPx else statusBarResPx
+    LaunchedEffect(settings.shareStatusBarMask, effectiveStatusBarHeightPx) {
+        meetingEngine.updateShareStatusBarMask(settings.shareStatusBarMask, effectiveStatusBarHeightPx)
+    }
     val canSystemPip = remember(context) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
@@ -559,13 +875,28 @@ private fun CohavoraNavRoot(
     }
     val pipEligible = MeetingPipPolicy.shouldAutoEnterPip(
         isOnMeetingRoute = currentRoute == Routes.Meeting,
-        hasActiveMeeting = roomState.hasActiveMeeting,
+        hasActiveMeeting = rootRoom.hasActiveMeeting,
         isAlreadyInPip = isInPipMode,
         systemDialogPending = projectionDialogPending || startupPermissionDialogPending,
-        isLocalScreenSharing = shareState.active
+        isLocalScreenSharing = rootShare.active
     )
-    LaunchedEffect(pipEligible, roomState.micEnabled, roomState.activeScreenShareSize, effectiveLanguage, settings.appLanguage) {
-        onSyncPipPolicy(pipEligible, roomState.micEnabled, roomState.activeScreenShareSize)
+    var pipStageRect by remember { mutableStateOf<android.graphics.Rect?>(null) }
+    LaunchedEffect(
+        pipEligible,
+        rootRoom.micEnabled,
+        rootRoom.activeScreenShareSize,
+        pipStageRect,
+        effectiveLanguage,
+        settings.appLanguage
+    ) {
+        onSyncPipPolicy(pipEligible, rootRoom.micEnabled, rootRoom.activeScreenShareSize, pipStageRect)
+    }
+    LaunchedEffect(rootSession.incomingCall != null, rootRoom.hasActiveMeeting) {
+        if (rootSession.incomingCall != null) {
+            onSyncLockscreenCallWake(true)
+        } else if (!rootRoom.hasActiveMeeting) {
+            onSyncLockscreenCallWake(false)
+        }
     }
     LaunchedEffect(currentRoute, isInPipMode) {
         if (currentRoute != Routes.Settings) {
@@ -592,15 +923,295 @@ private fun CohavoraNavRoot(
             !meetingEngine.uiState.value.hasActiveMeeting
         }
     }
-    val updateUi by updater.ui.collectAsState()
     DisposableEffect(updater) { onDispose { updater.cancel() } }
+    val voiceInputController = remember(context, meetingEngine) {
+        AssistantVoiceInputController(context, meetingEngine)
+    }
+    DisposableEffect(voiceInputController) {
+        onDispose { voiceInputController.release() }
+    }
+    val voiceInputState by voiceInputController.state.collectWithLifecycle()
+    val aiAssistantApiKeyRoot by sessionController.aiAssistantApiKey.collectWithLifecycle()
+    val aiVoiceApiKeyRoot by sessionController.aiVoiceApiKey.collectWithLifecycle()
+    val pendingWirelessShareNonce by sessionController.pendingWirelessShareNonce.collectWithLifecycle()
+    var autoLaunchShareProjectionNonce by remember { mutableStateOf(0L) }
+    var pendingVoiceLaunch by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val voicePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingVoiceLaunch
+        pendingVoiceLaunch = null
+        if (pending != null) {
+            if (granted) {
+                pending.second()
+            } else {
+                voiceInputController.reportPermissionDenied(pending.first)
+            }
+        }
+    }
+    var pendingAssistantImages by remember { mutableStateOf<List<CopilotImageAttachment>>(emptyList()) }
+    var aiProbeResult by remember { mutableStateOf(CopilotProbeResultUi()) }
+    val activeProbeCanceller = remember { AtomicReference<(() -> Unit)?>(null) }
+    var aiVoiceProbeResult by remember { mutableStateOf(CopilotProbeResultUi()) }
+    val activeVoiceProbeCanceller = remember { AtomicReference<(() -> Unit)?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            activeProbeCanceller.getAndSet(null)?.invoke()
+            activeVoiceProbeCanceller.getAndSet(null)?.invoke()
+        }
+    }
+    val activeAiProfileRoot = settings.activeAiProfile()
+    LaunchedEffect(
+        rootSession.userId,
+        settings.activeAiProfileId,
+        activeAiProfileRoot.protocol,
+        activeAiProfileRoot.endpoint,
+        activeAiProfileRoot.model,
+        activeAiProfileRoot.reasoningEffort,
+        activeAiProfileRoot.customHeaders,
+        activeAiProfileRoot.connectTimeoutMs,
+        activeAiProfileRoot.idleTimeoutMs,
+        aiAssistantApiKeyRoot,
+    ) {
+        activeProbeCanceller.getAndSet(null)?.invoke()
+        aiProbeResult = CopilotProbeResultUi()
+    }
+    val activeSpeechRuntimeRoot = settings.resolveSpeechProfileForRuntime()
+    LaunchedEffect(
+        rootSession.userId,
+        settings.aiSpeechSourceMode,
+        settings.activeAiSpeechProfileId,
+        settings.activeAiProfileId,
+        activeSpeechRuntimeRoot.endpoint,
+        activeSpeechRuntimeRoot.model,
+        activeSpeechRuntimeRoot.language,
+        activeSpeechRuntimeRoot.prompt,
+        activeSpeechRuntimeRoot.customHeaders,
+        activeSpeechRuntimeRoot.connectTimeoutMs,
+        activeSpeechRuntimeRoot.idleTimeoutMs,
+        aiAssistantApiKeyRoot,
+        aiVoiceApiKeyRoot,
+    ) {
+        activeVoiceProbeCanceller.getAndSet(null)?.invoke()
+        aiVoiceProbeResult = CopilotProbeResultUi()
+    }
+    LaunchedEffect(rootSession.userId) {
+        pendingAssistantImages = emptyList()
+    }
+    LaunchedEffect(appInForeground, rootSession.isAuthenticated, rootSession.userId) {
+        if (!appInForeground || !rootSession.isAuthenticated || rootSession.userId.isBlank()) {
+            pendingVoiceLaunch = null
+            voiceInputController.cancel()
+        }
+        if (!rootSession.isAuthenticated || rootSession.userId.isBlank()) {
+            pendingAssistantImages = emptyList()
+        }
+    }
+    val pickAssistantImagesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(AiImageAttachmentProcessor.MAX_IMAGES_PER_MESSAGE)
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        exportScope.launch {
+            val remaining = AiImageAttachmentProcessor.MAX_IMAGES_PER_MESSAGE - pendingAssistantImages.size
+            if (remaining <= 0) {
+                Toast.makeText(
+                    context,
+                    AppStrings.get(S.app_copilot_image_limit_reached, AiImageAttachmentProcessor.MAX_IMAGES_PER_MESSAGE),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            val chosen = uris.take(remaining)
+            val loaded = mutableListOf<CopilotImageAttachment>()
+            var firstError: String? = null
+            withContext(Dispatchers.IO) {
+                for (uri in chosen) {
+                    AiImageAttachmentProcessor.loadFromUri(context, uri)
+                        .onSuccess { loaded.add(it) }
+                        .onFailure { err -> if (firstError == null) firstError = err.message }
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                pendingAssistantImages = (pendingAssistantImages + loaded)
+                    .take(AiImageAttachmentProcessor.MAX_IMAGES_PER_MESSAGE)
+            }
+            if (uris.size > remaining) {
+                Toast.makeText(
+                    context,
+                    AppStrings.get(S.app_copilot_image_limit_reached, AiImageAttachmentProcessor.MAX_IMAGES_PER_MESSAGE),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (loaded.isEmpty() && !firstError.isNullOrBlank()) {
+                Toast.makeText(context, firstError, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val onPickAssistantImages: () -> Unit = {
+        if (pendingAssistantImages.size >= AiImageAttachmentProcessor.MAX_IMAGES_PER_MESSAGE) {
+            Toast.makeText(
+                context,
+                AppStrings.get(S.app_copilot_image_limit_reached, AiImageAttachmentProcessor.MAX_IMAGES_PER_MESSAGE),
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            runCatching {
+                pickAssistantImagesLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }.onFailure {
+                Toast.makeText(context, AppStrings.get(S.app_export_picker_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val probeAiWithDraftCallback: (String?) -> Unit = { draftKeyOverride ->
+        activeProbeCanceller.getAndSet(null)?.invoke()
+        val curSettings = settingsStore.state.value
+        val curProfile = curSettings.activeAiProfile()
+        val curKey = draftKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: sessionController.aiAssistantApiKey.value
+        val expectedUserId = sessionController.uiState.value.currentUser?.userId
+        val expectedProfileId = curProfile.id
+        val expectedProtocol = curProfile.protocol
+        val expectedEndpoint = curProfile.endpoint
+        val expectedModel = curProfile.model
+        aiProbeResult = CopilotProbeResultUi(probing = true)
+        val cancelFn = AiStreamingTransport.probeConnection(curProfile, curKey) { res ->
+            exportScope.launch {
+                val curUserId = sessionController.uiState.value.currentUser?.userId
+                val latestProfile = settingsStore.state.value.activeAiProfile()
+                if (curUserId == expectedUserId &&
+                    latestProfile.id == expectedProfileId &&
+                    latestProfile.protocol == expectedProtocol &&
+                    latestProfile.endpoint == expectedEndpoint &&
+                    latestProfile.model == expectedModel
+                ) {
+                    aiProbeResult = res
+                }
+            }
+        }
+        activeProbeCanceller.set(cancelFn)
+    }
+    val probeAiConnectionCallback: () -> Unit = {
+        probeAiWithDraftCallback(null)
+    }
+    val probeAiVoiceWithDraftCallback: (String?) -> Unit = { draftKeyOverride ->
+        activeVoiceProbeCanceller.getAndSet(null)?.invoke()
+        val curSettings = settingsStore.state.value
+        val curSpeech = curSettings.resolveSpeechProfileForRuntime()
+        val usingCustom = curSettings.aiSpeechSourceMode == AiSpeechSourceMode.CustomProfile
+        val effectiveEp = curSpeech.endpoint.trim()
+        val effectiveKey = if (usingCustom) {
+            draftKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: sessionController.aiVoiceApiKey.value.trim().ifEmpty {
+                    if (AiModelCapabilitiesResolver.isSameSpeechOrigin(effectiveEp, curSettings.activeAiProfile().endpoint)) {
+                        sessionController.aiAssistantApiKey.value.trim()
+                    } else {
+                        ""
+                    }
+                }
+        } else {
+            draftKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: sessionController.aiAssistantApiKey.value.trim()
+        }
+        val customModel = curSpeech.model.trim()
+        val langTag = if (effectiveLanguage == com.cohavora.core.model.ResolvedAppLanguage.English) "en-US" else "zh-CN"
+        val expectedUserId = sessionController.uiState.value.currentUser?.userId
+        val expectedMode = curSettings.aiSpeechSourceMode
+        val expectedEp = effectiveEp
+        val expectedModel = curSpeech.model
+        aiVoiceProbeResult = CopilotProbeResultUi(probing = true)
+        val cancelFn = VoiceInputSupport.probeTranscriptionEndpoint(
+            endpoint = effectiveEp,
+            apiKey = effectiveKey,
+            model = customModel,
+            languageTag = langTag,
+            usedCustomEndpoint = usingCustom && effectiveEp.isNotEmpty(),
+            prompt = curSpeech.prompt,
+            customHeaders = curSpeech.customHeaders,
+            connectTimeoutMs = curSpeech.connectTimeoutMs,
+            idleTimeoutMs = curSpeech.idleTimeoutMs,
+        ) { res ->
+            exportScope.launch {
+                val curUserId = sessionController.uiState.value.currentUser?.userId
+                val nowSettings = settingsStore.state.value
+                val nowSpeech = nowSettings.resolveSpeechProfileForRuntime()
+                if (curUserId == expectedUserId &&
+                    nowSettings.aiSpeechSourceMode == expectedMode &&
+                    nowSpeech.endpoint.trim() == expectedEp &&
+                    nowSpeech.model == expectedModel
+                ) {
+                    aiVoiceProbeResult = res
+                }
+            }
+        }
+        activeVoiceProbeCanceller.set(cancelFn)
+    }
+    val probeAiVoiceConnectionCallback: () -> Unit = {
+        probeAiVoiceWithDraftCallback(null)
+    }
+    val toggleAssistantVoiceInput: (
+        target: String,
+        endpointOverride: String?,
+        keyOverride: String?,
+        inMeeting: Boolean,
+        meetingMicActive: Boolean,
+        e2eeEnabled: Boolean,
+    ) -> Unit = { target, endpointOverride, keyOverride, inMeeting, meetingMicActive, e2eeEnabled ->
+        val currentVoice = voiceInputController.state.value
+        if (currentVoice.target == target && currentVoice.phase == VoiceInputPhase.Listening) {
+            voiceInputController.stop()
+        } else if (currentVoice.phase != VoiceInputPhase.Transcribing) {
+            val langTag = if (effectiveLanguage == com.cohavora.core.model.ResolvedAppLanguage.English) "en-US" else "zh-CN"
+            val curSettings = settingsStore.state.value
+            val curProfile = curSettings.activeAiProfile()
+            val curSpeech = curSettings.resolveSpeechProfileForRuntime()
+            val usingCustomSpeech = curSettings.aiSpeechSourceMode == AiSpeechSourceMode.CustomProfile
+            val curKey = keyOverride ?: sessionController.aiAssistantApiKey.value
+            val curEndpoint = endpointOverride?.takeIf { it.isNotBlank() } ?: curSpeech.endpoint.ifBlank { curProfile.endpoint }
+            val customEp = if (usingCustomSpeech) curSpeech.endpoint else ""
+            val doStart = {
+                voiceInputController.start(
+                    target = target,
+                    mode = curSettings.aiVoiceInputMode,
+                    endpoint = curEndpoint,
+                    customSpeechEndpoint = customEp,
+                    apiKey = curKey,
+                    customSpeechModel = curSpeech.model,
+                    inMeeting = inMeeting,
+                    meetingMicActive = meetingMicActive,
+                    e2eeEnabled = e2eeEnabled,
+                    languageTag = langTag,
+                    vadAutoSegment = curSettings.aiVadAutoSegment,
+                    customSpeechApiKey = if (usingCustomSpeech) sessionController.aiVoiceApiKey.value else "",
+                    vadThresholdDb = curSettings.aiVadThresholdDb,
+                    vadSilenceCommitMs = curSettings.aiVadSilenceCommitMs,
+                    language = curSpeech.language,
+                    prompt = curSpeech.prompt,
+                    customHeaders = curSpeech.customHeaders,
+                    connectTimeoutMs = curSpeech.connectTimeoutMs,
+                    idleTimeoutMs = curSpeech.idleTimeoutMs,
+                )
+            }
+            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                doStart()
+            } else {
+                pendingVoiceLaunch = target to doStart
+                runCatching {
+                    voicePermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }.onFailure {
+                    pendingVoiceLaunch = null
+                    voiceInputController.reportPermissionDenied(target)
+                }
+            }
+        }
+    }
     val saveDiagnostics = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             val savedSettings = settings
             val savedRoom = meetingEngine.uiState.value
             val savedLiveTicker = meetingEngine.liveTicker.value
             val savedRendererMetrics = meetingEngine.rendererMetrics.value
-            val savedShare = shareState
+            val savedShare = meetingEngine.screenShareState.value
             exportScope.launch {
                 val saved = withContext(Dispatchers.IO) {
                     runCatching {
@@ -683,6 +1294,29 @@ private fun CohavoraNavRoot(
                     context.startActivity(Intent.createChooser(shareIntent, file.name))
                     AppStrings.get(S.app_export_share_sheet_opened, file.name)
                 }.getOrDefault(AppStrings.get(S.app_export_picker_failed))
+            }
+        }
+    }
+    val exportAssistantMarkdownCallback: () -> Unit = {
+        val md = meetingEngine.exportCurrentAssistantSessionMarkdown()
+        if (md.isBlank()) {
+            Toast.makeText(context, AppStrings.get(S.app_copilot_export_empty), Toast.LENGTH_SHORT).show()
+        } else {
+            exportScope.launch {
+                val file = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                        val target = File(dir, "cohavora-ai-session-${System.currentTimeMillis()}.md")
+                        target.writeText(md, Charsets.UTF_8)
+                        target
+                    }.getOrNull()
+                }
+                if (file == null) {
+                    Toast.makeText(context, AppStrings.get(S.app_copilot_export_failed), Toast.LENGTH_SHORT).show()
+                } else {
+                    val tip = launchFileExport(file, "text/markdown", AppStrings.get(S.app_copilot_export_label))
+                    Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -808,16 +1442,16 @@ private fun CohavoraNavRoot(
         }
     }
 
-    LaunchedEffect(roomState.isRealMeetingActive, roomState.meetingTitle, roomState.micEnabled, roomState.camEnabled, appInForeground, effectiveLanguage) {
+    LaunchedEffect(rootRoom.isRealMeetingActive, rootRoom.meetingTitle, rootRoom.micEnabled, rootRoom.camEnabled, appInForeground, effectiveLanguage) {
         MeetingForegroundService.sync(
             context = context,
-            active = roomState.isRealMeetingActive,
-            title = roomState.meetingTitle
+            active = rootRoom.isRealMeetingActive,
+            title = rootRoom.meetingTitle
         )
     }
 
-    LaunchedEffect(roomState.isRealMeetingActive, overlayRunning) {
-        if (!roomState.isRealMeetingActive && overlayRunning) {
+    LaunchedEffect(rootRoom.isRealMeetingActive, overlayRunning) {
+        if (!rootRoom.isRealMeetingActive && overlayRunning) {
             OverlayAnnotationService.stop(context)
         }
     }
@@ -830,12 +1464,31 @@ private fun CohavoraNavRoot(
         meetingEngine.updateCopilotAutoMinutes(settings.copilotAutoMinutes)
     }
 
+    LaunchedEffect(settings.aiTranslationIncludeLocalMic) {
+        meetingEngine.setTranslationIncludeLocalMic(settings.aiTranslationIncludeLocalMic)
+    }
+
+    LaunchedEffect(pendingWirelessShareNonce, rootRoom.hasActiveMeeting, rootRoom.operationalReady) {
+        if (pendingWirelessShareNonce != 0L && rootRoom.hasActiveMeeting && rootRoom.operationalReady) {
+            sessionController.consumePendingWirelessShare()
+            val n = System.nanoTime()
+            autoLaunchShareProjectionNonce = if (n == 0L) 1L else n
+            if (navController.currentDestination?.route != Routes.Share) {
+                navController.navigate(Routes.Share) {
+                    launchSingleTop = true
+                }
+            }
+        } else if (pendingWirelessShareNonce == 0L && !rootRoom.hasActiveMeeting) {
+            autoLaunchShareProjectionNonce = 0L
+        }
+    }
+
     LaunchedEffect(settings.shareCallProtection) {
         meetingEngine.updateShareCallProtection(settings.shareCallProtection)
     }
 
-    LaunchedEffect(shareState.active) {
-        if (shareState.active) {
+    LaunchedEffect(rootShare.active) {
+        if (rootShare.active) {
             sawActiveShare = true
         } else if (sawActiveShare) {
             sawActiveShare = false
@@ -843,7 +1496,7 @@ private fun CohavoraNavRoot(
         }
     }
 
-    val captureInProgress = shareState.active || shareState.starting
+    val captureInProgress = rootShare.active || rootShare.starting
     DisposableEffect(captureInProgress, settings.sharePrivacyShield) {
         val window = context.findActivity()?.window
         val secure = captureInProgress && settings.sharePrivacyShield
@@ -916,16 +1569,16 @@ private fun CohavoraNavRoot(
     }
 
     LaunchedEffect(openMeetingTrigger) {
-        if (openMeetingTrigger > 0 && roomState.hasActiveMeeting && navController.currentDestination?.route != Routes.Meeting) {
+        if (openMeetingTrigger > 0 && rootRoom.hasActiveMeeting && navController.currentDestination?.route != Routes.Meeting) {
             navigateMeetingOnce()
         }
     }
 
-    LaunchedEffect(sessionState.isAuthenticated) {
+    LaunchedEffect(rootSession.isAuthenticated) {
         val activeRoute = navController.currentDestination?.route
-        if (sessionState.isAuthenticated && activeRoute == Routes.Login) {
+        if (rootSession.isAuthenticated && activeRoute == Routes.Login) {
             navigateHomeOnce()
-        } else if (!sessionState.isAuthenticated && activeRoute != null && activeRoute != Routes.Login) {
+        } else if (!rootSession.isAuthenticated && activeRoute != null && activeRoute != Routes.Login) {
             navigateLoginOnce()
         }
     }
@@ -937,13 +1590,32 @@ private fun CohavoraNavRoot(
         else -> null
     }
 
-    val navBarInset = PaddingValues(bottom = 86.dp)
-    val currentUser = sessionState.currentUser
-    val displayName = currentUser?.displayName ?: sessionState.savedMeta.displayName
-    val initials = currentUser?.initials
-        ?: (displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "C")
-    val userRoleOrAccount = currentUser?.account?.ifBlank { currentUser.userId } ?: sessionState.savedMeta.accountEmail
-    val userMeetingCode = currentUser?.userId?.ifBlank { "-" } ?: "-"
+    val useNavRail = rememberIsExpandedLayout()
+    val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBarInset = if (useNavRail) {
+        PaddingValues(bottom = navBarsBottom)
+    } else {
+        PaddingValues(bottom = navBarsBottom + 78.dp)
+    }
+
+    var lastMainTab by remember { mutableStateOf(MainNavTab.Home) }
+    if (currentMainTab != null) {
+        lastMainTab = currentMainTab
+    }
+
+    val onSelectMainTab: (MainNavTab) -> Unit = { tab ->
+        settingsReturnTarget = null
+        when (tab) {
+            MainNavTab.Meeting -> {
+                if (rootRoom.hasActiveMeeting) navigateMeetingOnce()
+            }
+            else -> navController.navigate(tab.route) {
+                popUpTo(Routes.Home) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     val initialDestination = remember {
         if (sessionController.uiState.value.isAuthenticated) Routes.Home else Routes.Login
@@ -973,6 +1645,21 @@ private fun CohavoraNavRoot(
     val checkUpdatesForAssistant: ((com.cohavora.core.model.AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)? = { finish ->
         updater.checkForAssistant(appVersionName, onComplete = finish)
     }
+    val snapshotAccountMatch: (String?, String?) -> (() -> Boolean) = { accountId, serverUrl ->
+        {
+            val st = sessionController.uiState.value
+            val user = st.currentUser
+            st.isAuthenticated && user != null &&
+                user.userId == accountId && user.serverBaseUrl == serverUrl
+        }
+    }
+    val buildAiProfileSummary: (AiAgentProfile) -> String = { profile ->
+        listOf(
+            profile.displayName.trim(),
+            profile.model.trim(),
+            profile.protocol.label.trim(),
+        ).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
 
     Box(
         modifier = Modifier
@@ -980,14 +1667,96 @@ private fun CohavoraNavRoot(
             .cohavoraSemanticsRoot()
             .background(CohavoraThemeTokens.palette.bg)
     ) {
-        NavHost(
-            navController = navController,
-            startDestination = initialDestination,
-            modifier = Modifier.fillMaxSize(),
-            enterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
-            exitTransition = { fadeOut(tween(130, easing = FastOutLinearInEasing)) },
-            popEnterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
-            popExitTransition = { fadeOut(tween(140, easing = FastOutLinearInEasing)) }
+        Row(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = useNavRail && currentMainTab != null,
+                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                    slideInHorizontally(
+                        initialOffsetX = { -it },
+                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                    ),
+                exit = fadeOut(tween(120, easing = FastOutLinearInEasing)) +
+                    slideOutHorizontally(
+                        targetOffsetX = { -it },
+                        animationSpec = tween(150, easing = FastOutLinearInEasing)
+                    )
+            ) {
+                CohavoraNavigationRail(
+                    currentTab = currentMainTab ?: lastMainTab,
+                    showMeetingTab = rootRoom.hasActiveMeeting,
+                    onSelectTab = onSelectMainTab
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = initialDestination,
+                    modifier = Modifier.fillMaxSize(),
+            enterTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isMainTabRoute(from) && isMainTabRoute(to) ->
+                        fadeIn(tween(120, easing = FastOutSlowInEasing))
+                    isSecondaryPushRoute(to) || (isSecondaryPushRoute(from) && to == Routes.Settings) ->
+                        slideInHorizontally(
+                            initialOffsetX = { it / 6 },
+                            animationSpec = tween(220, easing = FastOutSlowInEasing)
+                        ) + fadeIn(tween(180, easing = FastOutSlowInEasing))
+                    else ->
+                        fadeIn(tween(180, easing = FastOutSlowInEasing))
+                }
+            },
+            exitTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isMainTabRoute(from) && isMainTabRoute(to) ->
+                        fadeOut(tween(120, easing = FastOutLinearInEasing))
+                    isSecondaryPushRoute(to) || (isSecondaryPushRoute(from) && to == Routes.Settings) ->
+                        slideOutHorizontally(
+                            targetOffsetX = { -it / 18 },
+                            animationSpec = tween(200, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(150, easing = FastOutLinearInEasing))
+                    else ->
+                        fadeOut(tween(140, easing = FastOutLinearInEasing))
+                }
+            },
+            popEnterTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isMainTabRoute(from) && isMainTabRoute(to) ->
+                        fadeIn(tween(120, easing = FastOutSlowInEasing))
+                    isSecondaryPushRoute(from) || (from == Routes.Settings && isSecondaryPushRoute(to)) ->
+                        slideInHorizontally(
+                            initialOffsetX = { -it / 18 },
+                            animationSpec = tween(200, easing = FastOutSlowInEasing)
+                        ) + fadeIn(tween(160, easing = FastOutSlowInEasing))
+                    else ->
+                        fadeIn(tween(160, easing = FastOutSlowInEasing))
+                }
+            },
+            popExitTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isMainTabRoute(from) && isMainTabRoute(to) ->
+                        fadeOut(tween(120, easing = FastOutLinearInEasing))
+                    isSecondaryPushRoute(from) || (from == Routes.Settings && isSecondaryPushRoute(to)) ->
+                        slideOutHorizontally(
+                            targetOffsetX = { it / 6 },
+                            animationSpec = tween(200, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(150, easing = FastOutLinearInEasing))
+                    else ->
+                        fadeOut(tween(140, easing = FastOutLinearInEasing))
+                }
+            }
         ) {
             composable(
                 route = Routes.Login,
@@ -997,6 +1766,7 @@ private fun CohavoraNavRoot(
                         scaleOut(targetScale = 0.97f, animationSpec = tween(160, easing = FastOutSlowInEasing))
                 }
             ) {
+                val sessionState by sessionController.uiState.collectWithLifecycle()
                 LoginScreen(
                     savedMeta = sessionState.savedMeta,
                     hasSavedToken = sessionState.hasSavedToken,
@@ -1010,17 +1780,17 @@ private fun CohavoraNavRoot(
                 )
             }
 
-            composable(
-                route = Routes.Home,
-                enterTransition = {
-                    if (initialState.destination.route == Routes.Login) {
-                        fadeIn(tween(220, delayMillis = 50, easing = FastOutSlowInEasing)) +
-                            scaleIn(initialScale = 0.985f, animationSpec = tween(240, delayMillis = 40, easing = FastOutSlowInEasing))
-                    } else {
-                        fadeIn(tween(160, easing = FastOutSlowInEasing))
-                    }
-                }
-            ) {
+            composable(Routes.Home) {
+                val sessionState by sessionController.uiState.collectWithLifecycle()
+                val roomState by meetingEngine.uiState.collectWithLifecycle()
+                val aiAssistantApiKey by sessionController.aiAssistantApiKey.collectWithLifecycle()
+                val currentUser = sessionState.currentUser
+                val displayName = currentUser?.displayName ?: sessionState.savedMeta.displayName
+                val initials = currentUser?.initials
+                    ?: (displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "C")
+                val userRoleOrAccount = currentUser?.account?.ifBlank { currentUser.userId } ?: sessionState.savedMeta.accountEmail
+                val userMeetingCode = currentUser?.userId?.ifBlank { "-" } ?: "-"
+                val activeAiProfile = settings.activeAiProfile()
                 HomeScreen(
                     userName = displayName,
                     userRole = userRoleOrAccount,
@@ -1042,6 +1812,8 @@ private fun CohavoraNavRoot(
                     onRefreshMeetings = sessionController::refreshMeetings,
                     onCreateImmediateMeeting = sessionController::createImmediateMeeting,
                     onJoinMeeting = sessionController::joinMeeting,
+                    onStartWirelessShareQuickMeeting = sessionController::startWirelessShareQuickMeeting,
+                    onJoinMeetingAndWirelessShare = sessionController::joinMeetingAndWirelessShare,
                     onBookMeeting = sessionController::bookMeeting,
                     onInspectMeeting = sessionController::refreshMeetingDetail,
                     onUpdateMeeting = sessionController::updateScheduledMeeting,
@@ -1054,15 +1826,49 @@ private fun CohavoraNavRoot(
                     } else {
                         roomState.assistant
                     },
-                    aiAssistantEndpoint = settings.aiAssistantEndpoint,
-                    aiAssistantModel = settings.aiAssistantModel,
+                    aiAssistantEndpoint = activeAiProfile.endpoint,
+                    aiAssistantModel = activeAiProfile.model,
                     aiAssistantApiKey = aiAssistantApiKey,
                     aiAssistantAllowActions = settings.aiAssistantAllowActions,
                     aiAssistantAllowDirectory = settings.aiAssistantAllowDirectory,
+                    aiAssistantConfigured = AiStreamingTransport.isValidProfileConfig(
+                        profile = activeAiProfile,
+                        apiKey = aiAssistantApiKey,
+                    ),
+                    voiceInputState = voiceInputState,
+                    onToggleVoiceInput = {
+                        toggleAssistantVoiceInput(
+                            VoiceInputTarget.LOBBY,
+                            null,
+                            null,
+                            false,
+                            false,
+                            false,
+                        )
+                    },
+                    onCancelVoiceInput = voiceInputController::cancel,
+                    onClearVoiceInputError = voiceInputController::clearError,
                     onOpenAiAssistantSettings = {
+                        settingsReturnTarget = SettingsReturnTarget.LobbyAssistant
                         settingsNavRequest = SettingsNavRequest(
                             page = SettingsPage.AiAssistant,
                             aiSubTab = AiSubTab.Config,
+                            returnToCallerOnBack = true,
+                            nonce = System.nanoTime()
+                        )
+                        navController.navigate(Routes.Settings) {
+                            popUpTo(Routes.Home) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    onOpenAiVoiceSettings = {
+                        settingsReturnTarget = SettingsReturnTarget.LobbyAssistant
+                        settingsNavRequest = SettingsNavRequest(
+                            page = SettingsPage.AiAssistant,
+                            aiSubTab = AiSubTab.Speech,
+                            returnToCallerOnBack = true,
+                            highlightItemId = "ai_voice_input",
                             nonce = System.nanoTime()
                         )
                         navController.navigate(Routes.Settings) {
@@ -1075,6 +1881,8 @@ private fun CohavoraNavRoot(
                         val accountState = sessionController.uiState.value
                         val accountId = accountState.currentUser?.userId
                         val serverUrl = accountState.currentUser?.serverBaseUrl
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
                         val contextData = buildAssistantContext(allowDirectory)
                         meetingEngine.askLobbyAssistant(
                             endpoint = endpoint,
@@ -1084,12 +1892,10 @@ private fun CohavoraNavRoot(
                             allowActions = allowActions,
                             context = contextData,
                             onCheckUpdates = checkUpdatesForAssistant,
-                        ) {
-                            val st = sessionController.uiState.value
-                            val user = st.currentUser
-                            st.isAuthenticated && user != null &&
-                                user.userId == accountId && user.serverBaseUrl == serverUrl
-                        }
+                            profile = curProfile,
+                            chatMode = curSettings.aiChatMode,
+                            accountCurrent = snapshotAccountMatch(accountId, serverUrl),
+                        )
                     },
                     onResolveLobbyAssistantAction = { id, approved ->
                         meetingEngine.resolveLobbyAssistantAction(id, approved) { command, epoch, complete ->
@@ -1113,11 +1919,120 @@ private fun CohavoraNavRoot(
                             meetingEngine.cancelMeetingAssistant()
                         }
                     },
+                    assistantConversation = if (roomState.hasActiveMeeting) {
+                        CopilotConversationUiState()
+                    } else {
+                        roomState.assistant.conversation
+                    },
+                    assistantProfileSummary = buildAiProfileSummary(activeAiProfile),
+                    pendingAssistantImages = pendingAssistantImages,
+                    onPickAssistantImages = onPickAssistantImages,
+                    onRemovePendingAssistantImage = { imgId ->
+                        pendingAssistantImages = pendingAssistantImages.filterNot { it.id == imgId }
+                    },
+                    onChangeAssistantChatMode = sessionController::setAiChatMode,
+                    onNewAssistantSession = { meetingEngine.createAssistantSession() },
+                    onSelectAssistantSession = { sid -> meetingEngine.switchAssistantSession(sid) },
+                    onRenameAssistantSession = { sid, title -> meetingEngine.renameAssistantSession(sid, title) },
+                    onDeleteAssistantSession = { sid -> meetingEngine.deleteAssistantSession(sid) },
+                    onClearAssistantSession = { meetingEngine.clearCurrentAssistantSession() },
+                    onExportAssistantMarkdown = exportAssistantMarkdownCallback,
+                    onRetryLastAssistantTurn = {
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        meetingEngine.retryLastAssistantTurn(
+                            profile = curProfile,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = false,
+                            context = buildAssistantContext(curSettings.aiAssistantAllowDirectory),
+                            inMeeting = false,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    onRegenerateAssistantMessage = { msgId ->
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        meetingEngine.regenerateAssistantMessage(
+                            messageId = msgId,
+                            profile = curProfile,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = false,
+                            context = buildAssistantContext(curSettings.aiAssistantAllowDirectory),
+                            inMeeting = false,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    onEditAndResendAssistantMessage = { msgId, newText ->
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        meetingEngine.editAndResendAssistantMessage(
+                            messageId = msgId,
+                            newPrompt = newText,
+                            profile = curProfile,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = false,
+                            context = buildAssistantContext(curSettings.aiAssistantAllowDirectory),
+                            inMeeting = false,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    onSendLobbyAssistantPrompt = { text, chips ->
+                        val imgs = pendingAssistantImages
+                        pendingAssistantImages = emptyList()
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        val contextData = buildAssistantContext(curSettings.aiAssistantAllowDirectory)
+                        meetingEngine.askLobbyAssistant(
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            prompt = text,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            context = contextData,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            profile = curProfile,
+                            images = imgs,
+                            contextChips = chips,
+                            chatMode = curSettings.aiChatMode,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    reopenAssistantNonce = reopenLobbyAssistantNonce,
+                    onConsumeReopenAssistant = { reopenLobbyAssistantNonce = 0L },
                     bottomBarPadding = navBarInset
                 )
             }
 
             composable(Routes.Contacts) {
+                val sessionState by sessionController.uiState.collectWithLifecycle()
                 ContactsScreen(
                     onVisibleContacts = sessionController::watchVisibleContacts,
                     contacts = sessionState.contacts,
@@ -1152,6 +2067,11 @@ private fun CohavoraNavRoot(
             }
 
             composable(Routes.Meeting) {
+                val sessionState by sessionController.uiState.collectWithLifecycle()
+                val roomState by meetingEngine.uiState.collectWithLifecycle()
+                val shareState by meetingEngine.screenShareState.collectWithLifecycle()
+                val aiAssistantApiKey by sessionController.aiAssistantApiKey.collectWithLifecycle()
+                val shareFloatingDockState by app.shareFloatingDockState.collectWithLifecycle()
                 val exitMeetingRoute: () -> Unit = {
                     val target = if (sessionState.isAuthenticated) Routes.Home else Routes.Login
                     val popped = navController.popBackStack(target, inclusive = false)
@@ -1162,6 +2082,8 @@ private fun CohavoraNavRoot(
                         }
                     }
                 }
+                val activeAiProfile = settings.activeAiProfile()
+                val translationDefaults = sessionController.resolveTranslationDefaults(settings)
                 MeetingScreen(
                     roomState = roomState,
                     liveTickerFlow = meetingEngine.liveTicker,
@@ -1219,13 +2141,49 @@ private fun CohavoraNavRoot(
                     onStartDeviceCaptions = meetingEngine::startDeviceCaptions,
                     onStartRoomCaptionAgent = sessionController::startRoomCaptionAgent,
                     onStopMeetingSpeech = meetingEngine::stopMeetingSpeech,
-                    aiAssistantEndpoint = settings.aiAssistantEndpoint,
-                    aiAssistantModel = settings.aiAssistantModel,
+                    captionDisplayMode = settings.aiCaptionDisplayMode,
+                    translationWorkingMode = settings.aiTranslationWorkingMode,
+                    defaultTranslationEndpoint = translationDefaults.endpoint,
+                    defaultTranslationModel = translationDefaults.model,
+                    defaultTranslationApiKey = translationDefaults.apiKey,
+                    defaultTranslationTargetLanguage = translationDefaults.targetLanguage,
+                    defaultTranslationSystemPrompt = translationDefaults.systemPrompt,
+                    defaultTranslationCustomHeaders = translationDefaults.customHeaders,
+                    defaultTranslationConnectTimeoutMs = translationDefaults.connectTimeoutMs,
+                    defaultTranslationIdleTimeoutMs = translationDefaults.idleTimeoutMs,
+                    aiAssistantEndpoint = activeAiProfile.endpoint,
+                    aiAssistantModel = activeAiProfile.model,
                     aiAssistantApiKey = aiAssistantApiKey,
                     aiAssistantAllowActions = settings.aiAssistantAllowActions,
                     aiAssistantAllowDirectory = settings.aiAssistantAllowDirectory,
+                    aiAssistantConfigured = AiStreamingTransport.isValidProfileConfig(
+                        profile = activeAiProfile,
+                        apiKey = aiAssistantApiKey,
+                    ),
+                    aiAssistantProfileSummary = buildAiProfileSummary(activeAiProfile),
+                    assistantConversation = roomState.assistant.conversation,
+                    pendingAssistantImages = pendingAssistantImages,
+                    onPickAssistantImages = onPickAssistantImages,
+                    onRemovePendingAssistantImage = { imgId ->
+                        pendingAssistantImages = pendingAssistantImages.filterNot { it.id == imgId }
+                    },
+                    voiceInputState = voiceInputState,
+                    onToggleAssistantVoiceInput = { ep, k ->
+                        toggleAssistantVoiceInput(
+                            VoiceInputTarget.MEETING,
+                            ep.ifBlank { null },
+                            k.ifBlank { null },
+                            true,
+                            roomState.micEnabled,
+                            roomState.e2eeEnabled,
+                        )
+                    },
+                    onCancelVoiceInput = voiceInputController::cancel,
+                    onClearVoiceInputError = voiceInputController::clearError,
                     onAskMeetingAssistant = { id, endpoint, model, key, question, allowActions, allowDirectory ->
                         val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
                         val accountId = accountState.currentUser?.userId
                         val serverUrl = accountState.currentUser?.serverBaseUrl
                         val contextData = buildAssistantContext(allowDirectory)
@@ -1239,10 +2197,108 @@ private fun CohavoraNavRoot(
                             host = accountState.isActiveMeetingHost,
                             context = contextData,
                             onCheckUpdates = checkUpdatesForAssistant,
-                        ) {
-                            val currentUser = sessionController.uiState.value.currentUser
-                            currentUser?.userId == accountId && currentUser?.serverBaseUrl == serverUrl
-                        }
+                            profile = curProfile,
+                            chatMode = curSettings.aiChatMode,
+                            accountCurrent = snapshotAccountMatch(accountId, serverUrl),
+                        )
+                    },
+                    onSendMeetingAssistantPrompt = { id, text, chips ->
+                        val imgs = pendingAssistantImages
+                        pendingAssistantImages = emptyList()
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        val contextData = buildAssistantContext(curSettings.aiAssistantAllowDirectory)
+                        meetingEngine.askMeetingAssistant(
+                            meetingId = id,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            prompt = text,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = accountState.isActiveMeetingHost,
+                            context = contextData,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            profile = curProfile,
+                            images = imgs,
+                            contextChips = chips,
+                            chatMode = curSettings.aiChatMode,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    onChangeAssistantChatMode = sessionController::setAiChatMode,
+                    onToggleAssistantE2eeAuthorized = meetingEngine::setAssistantE2eeAuthorized,
+                    onNewAssistantSession = { meetingEngine.createAssistantSession() },
+                    onSelectAssistantSession = { sid -> meetingEngine.switchAssistantSession(sid) },
+                    onRenameAssistantSession = { sid, title -> meetingEngine.renameAssistantSession(sid, title) },
+                    onDeleteAssistantSession = { sid -> meetingEngine.deleteAssistantSession(sid) },
+                    onClearAssistantSession = { meetingEngine.clearCurrentAssistantSession() },
+                    onExportAssistantMarkdown = exportAssistantMarkdownCallback,
+                    onRetryLastAssistantTurn = {
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        meetingEngine.retryLastAssistantTurn(
+                            profile = curProfile,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = accountState.isActiveMeetingHost,
+                            context = buildAssistantContext(curSettings.aiAssistantAllowDirectory),
+                            inMeeting = true,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    onRegenerateAssistantMessage = { msgId ->
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        meetingEngine.regenerateAssistantMessage(
+                            messageId = msgId,
+                            profile = curProfile,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = accountState.isActiveMeetingHost,
+                            context = buildAssistantContext(curSettings.aiAssistantAllowDirectory),
+                            inMeeting = true,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    onEditAndResendAssistantMessage = { msgId, newText ->
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        meetingEngine.editAndResendAssistantMessage(
+                            messageId = msgId,
+                            newPrompt = newText,
+                            profile = curProfile,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = accountState.isActiveMeetingHost,
+                            context = buildAssistantContext(curSettings.aiAssistantAllowDirectory),
+                            inMeeting = true,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
                     },
                     onResolveAssistantAction = { id, approved ->
                         meetingEngine.resolveMeetingAssistantAction(id, approved,
@@ -1304,11 +2360,41 @@ private fun CohavoraNavRoot(
                     onOpenWhiteboard = { navController.navigate(Routes.Whiteboard) },
                     onOpenAnnotation = { navController.navigate(Routes.Annotation) },
                     onOpenSettings = { navController.navigate(Routes.Settings) },
+                    onOpenAiAssistantSettings = {
+                        settingsReturnTarget = SettingsReturnTarget.MeetingAssistant
+                        settingsNavRequest = SettingsNavRequest(
+                            page = SettingsPage.AiAssistant,
+                            aiSubTab = AiSubTab.Config,
+                            returnToCallerOnBack = true,
+                            nonce = System.nanoTime()
+                        )
+                        navController.navigate(Routes.Settings) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenAiVoiceSettings = {
+                        settingsReturnTarget = SettingsReturnTarget.MeetingAssistant
+                        settingsNavRequest = SettingsNavRequest(
+                            page = SettingsPage.AiAssistant,
+                            aiSubTab = AiSubTab.Speech,
+                            returnToCallerOnBack = true,
+                            highlightItemId = "ai_voice_input",
+                            nonce = System.nanoTime()
+                        )
+                        navController.navigate(Routes.Settings) {
+                            launchSingleTop = true
+                        }
+                    },
+                    reopenAssistantNonce = reopenMeetingAssistantNonce,
+                    onConsumeReopenAssistant = { reopenMeetingAssistantNonce = 0L },
                     shareState = shareState,
                     shareSystemAudioDefault = settings.shareSystemAudioDefault,
                     sharePrivacyShield = settings.sharePrivacyShield,
                     shareCallProtection = settings.shareCallProtection,
                     shareFloatingBar = settings.shareFloatingBar,
+                    shareDndProtection = settings.shareDndProtection,
+                    dndPermissionGranted = dndPermissionGranted,
+                    shareStatusBarMask = settings.shareStatusBarMask,
                     skipSharePreSheet = settings.skipSharePreSheet,
                     shareQualityMode = settings.shareQualityMode,
                     overlayPermissionGranted = overlayPermissionGranted,
@@ -1341,6 +2427,9 @@ private fun CohavoraNavRoot(
                     onUpdateSharePrivacyShield = settingsStore::setSharePrivacyShield,
                     onUpdateShareCallProtection = settingsStore::setShareCallProtection,
                     onUpdateShareFloatingBar = settingsStore::setShareFloatingBar,
+                    onUpdateShareDndProtection = settingsStore::setShareDndProtection,
+                    onRequestDndPermission = requestDndPermission,
+                    onUpdateShareStatusBarMask = settingsStore::setShareStatusBarMask,
                     onUpdateSkipSharePreSheet = settingsStore::setSkipSharePreSheet,
                     onRequestOverlayPermission = {
                         runCatching {
@@ -1379,17 +2468,33 @@ private fun CohavoraNavRoot(
                     onRemoteControlRightClick = meetingEngine::sendRemoteControlRightClick,
                     onRemoteControlScroll = meetingEngine::sendRemoteControlScroll,
                     onRecoverEncryptionKey = sessionController::recoverInMeetingEncryptionKey,
-                    onViewportIntentChanged = sessionController::updateMeetingViewportIntent
+                    onViewportIntentChanged = sessionController::updateMeetingViewportIntent,
+                    onVideoStageRectChanged = { rect ->
+                        if (pipStageRect != rect) {
+                            pipStageRect = rect
+                        }
+                    }
                 )
             }
 
             composable(Routes.Share) {
+                val sessionState by sessionController.uiState.collectWithLifecycle()
+                val roomState by meetingEngine.uiState.collectWithLifecycle()
+                val shareState by meetingEngine.screenShareState.collectWithLifecycle()
+                val activeMeetingMeta = sessionState.meetings.firstOrNull { it.id == roomState.meetingId }
                 ShareScreen(
                     roomState = roomState,
                     liveTickerFlow = meetingEngine.liveTicker,
                     shareState = shareState,
                     overlayRunning = overlayRunning,
+                    canParticipantsShareScreen = activeMeetingMeta?.canParticipantsShareScreen ?: true,
+                    isMeetingHost = sessionState.isActiveMeetingHost,
+                    autoLaunchProjectionNonce = autoLaunchShareProjectionNonce,
+                    onConsumeAutoLaunchProjection = { autoLaunchShareProjectionNonce = 0L },
                     initialPrivacyShield = settings.sharePrivacyShield,
+                    initialDndProtection = settings.shareDndProtection,
+                    dndPermissionGranted = dndPermissionGranted,
+                    initialStatusBarMask = settings.shareStatusBarMask,
                     initialQualityMode = settings.shareQualityMode,
                     initialSystemAudio = settings.shareSystemAudioDefault,
                     onToggleMic = meetingEngine::setMicrophone,
@@ -1413,6 +2518,9 @@ private fun CohavoraNavRoot(
                     },
                     onUpdateShareQuality = meetingEngine::setScreenShareQuality,
                     onPrivacyShieldChanged = settingsStore::setSharePrivacyShield,
+                    onDndProtectionChanged = settingsStore::setShareDndProtection,
+                    onRequestDndPermission = requestDndPermission,
+                    onStatusBarMaskChanged = settingsStore::setShareStatusBarMask,
                     onQualityModeChanged = settingsStore::setShareQualityMode,
                     onToggleCrossAppOverlay = {
                         if (overlayRunning) {
@@ -1440,6 +2548,7 @@ private fun CohavoraNavRoot(
             }
 
             composable(Routes.Whiteboard) {
+                val wbState by meetingEngine.whiteboardState.collectWithLifecycle()
                 WhiteboardScreen(
                     wbState = wbState,
                     onOpenWhiteboardSession = meetingEngine::openWhiteboardSession,
@@ -1466,6 +2575,18 @@ private fun CohavoraNavRoot(
             }
 
             composable(Routes.Settings) {
+                val sessionState by sessionController.uiState.collectWithLifecycle()
+                val roomState by meetingEngine.uiState.collectWithLifecycle()
+                val aiAssistantApiKey by sessionController.aiAssistantApiKey.collectWithLifecycle()
+                val aiApiKeyPersisted by sessionController.aiApiKeyPersisted.collectWithLifecycle()
+                val aiVoiceApiKey by sessionController.aiVoiceApiKey.collectWithLifecycle()
+                val aiSpeechApiKeyPersisted by sessionController.aiSpeechApiKeyPersisted.collectWithLifecycle()
+                val updateUi by updater.ui.collectWithLifecycle()
+                val currentUser = sessionState.currentUser
+                val displayName = currentUser?.displayName ?: sessionState.savedMeta.displayName
+                val initials = currentUser?.initials
+                    ?: (displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "C")
+                val userRoleOrAccount = currentUser?.account?.ifBlank { currentUser.userId } ?: sessionState.savedMeta.accountEmail
                 SettingsScreen(
                     deviceChecks = sessionController.deviceChecks,
                     settings = settings,
@@ -1504,21 +2625,83 @@ private fun CohavoraNavRoot(
                     onLogout = sessionController::logout,
                     aiAssistantApiKey = aiAssistantApiKey,
                     onUpdateAiAssistantApiKey = sessionController::setAiAssistantApiKey,
+                    aiProbeResult = aiProbeResult,
+                    aiApiKeyPersisted = aiApiKeyPersisted,
+                    onProbeAiConnection = probeAiConnectionCallback,
+                    aiVoiceApiKey = aiVoiceApiKey,
+                    onUpdateAiVoiceApiKey = sessionController::setAiVoiceApiKey,
+                    aiVoiceProbeResult = aiVoiceProbeResult,
+                    onProbeAiVoiceConnection = probeAiVoiceConnectionCallback,
+                    onSelectAiProfile = sessionController::selectAiProfile,
+                    onCreateAiProfile = sessionController::createAiProfile,
+                    onDeleteAiProfile = sessionController::deleteAiProfile,
+                    onChangeAiKeyStoragePolicy = sessionController::changeAiKeyStoragePolicy,
+                    onUpdateActiveAiProfile = sessionController::updateActiveAiProfile,
+                    aiHasSavedKey = aiApiKeyPersisted || aiAssistantApiKey.isNotBlank(),
+                    onSaveAiApiKey = sessionController::setAiAssistantApiKey,
+                    onClearAiApiKey = sessionController::clearAiAssistantApiKey,
+                    onProbeAiConfig = probeAiWithDraftCallback,
+                    onDuplicateAiProfile = { sourceId -> sessionController.duplicateAiProfile(sourceId) },
+                    onClearSavedAiHistory = sessionController::clearSavedAiChatHistory,
+                    onResetAiAdvancedDefaults = sessionController::resetActiveAiProfileAdvancedDefaults,
+                    aiVoiceHasSavedKey = aiSpeechApiKeyPersisted || aiVoiceApiKey.isNotBlank(),
+                    aiSpeechApiKeyPersisted = aiSpeechApiKeyPersisted,
+                    onSetAiSpeechSourceMode = sessionController::setAiSpeechSourceMode,
+                    onSelectAiSpeechProfile = sessionController::selectAiSpeechProfile,
+                    onCreateAiSpeechProfile = sessionController::createAiSpeechProfile,
+                    onDuplicateAiSpeechProfile = { sourceId -> sessionController.duplicateAiSpeechProfile(sourceId) },
+                    onDeleteAiSpeechProfile = sessionController::deleteAiSpeechProfile,
+                    onSaveAiSpeechProfile = sessionController::saveAiSpeechProfile,
+                    onSaveAiSpeechKey = sessionController::setAiVoiceApiKey,
+                    onClearAiSpeechKey = sessionController::clearAiVoiceApiKey,
+                    onChangeAiSpeechKeyStoragePolicy = sessionController::changeAiSpeechKeyStoragePolicy,
+                    onProbeAiSpeechConfig = probeAiVoiceWithDraftCallback,
+                    onSetAiVadConfig = sessionController::setAiVadConfig,
+                    onSetAiVoiceLanguageAndPrompt = sessionController::setAiVoiceLanguageAndPrompt,
+                    onResetAiSpeechAdvancedDefaults = sessionController::resetSpeechAdvancedDefaults,
+                    onSetAiChatMode = sessionController::setAiChatMode,
+                    onSetAiCaptionDisplayMode = sessionController::setAiCaptionDisplayMode,
+                    onSetAiTranslationConfig = sessionController::setAiTranslationConfig,
+                    onResetAiTranslationAdvancedDefaults = sessionController::resetTranslationAdvancedDefaults,
                     navRequest = settingsNavRequest,
                     onConsumeNavRequest = { settingsNavRequest = null },
                     onSubPageActiveChanged = { settingsInSubPage = it },
-                    bottomBarPadding = if (settingsInSubPage) PaddingValues(0.dp) else navBarInset
+                    dndPermissionGranted = dndPermissionGranted,
+                    onRequestDndPermission = requestDndPermission,
+                    onNavigateBackToCaller = {
+                        val target = settingsReturnTarget
+                        settingsReturnTarget = null
+                        when (target) {
+                            SettingsReturnTarget.LobbyAssistant -> {
+                                reopenLobbyAssistantNonce = System.nanoTime()
+                                if (!navController.popBackStack(Routes.Home, inclusive = false)) {
+                                    navController.navigate(Routes.Home) {
+                                        popUpTo(Routes.Home) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            }
+                            SettingsReturnTarget.MeetingAssistant -> {
+                                reopenMeetingAssistantNonce = System.nanoTime()
+                                if (!navController.popBackStack(Routes.Meeting, inclusive = false) &&
+                                    meetingEngine.uiState.value.hasActiveMeeting
+                                ) {
+                                    navigateMeetingOnce()
+                                }
+                            }
+                            null -> Unit
+                        }
+                    },
+                    bottomBarPadding = navBarInset
                 )
             }
         }
-
-        var lastMainTab by remember { mutableStateOf(MainNavTab.Home) }
-        if (currentMainTab != null) {
-            lastMainTab = currentMainTab
+        }
         }
 
         AnimatedVisibility(
-            visible = currentMainTab != null && !(currentRoute == Routes.Settings && settingsInSubPage),
+            visible = !useNavRail && currentMainTab != null && !(currentRoute == Routes.Settings && settingsInSubPage),
             enter = fadeIn(tween(200, delayMillis = 60, easing = FastOutSlowInEasing)) +
                 slideInVertically(
                     initialOffsetY = { it / 2 },
@@ -1533,31 +2716,21 @@ private fun CohavoraNavRoot(
         ) {
             FloatingGlassNavBar(
                 currentTab = currentMainTab ?: lastMainTab,
-                showMeetingTab = roomState.hasActiveMeeting,
-                onSelectTab = { tab ->
-                    when (tab) {
-                        MainNavTab.Meeting -> {
-                            if (roomState.hasActiveMeeting) navigateMeetingOnce()
-                        }
-                        else -> navController.navigate(tab.route) {
-                            popUpTo(Routes.Home) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                }
+                showMeetingTab = rootRoom.hasActiveMeeting,
+                onSelectTab = onSelectMainTab
             )
         }
 
         CallOverlay(
-            incomingCall = sessionState.incomingCall,
-            outgoingCall = sessionState.outgoingCall,
+            incomingCall = rootSession.incomingCall,
+            outgoingCall = rootSession.outgoingCall,
             onAcceptIncoming = sessionController::acceptIncomingCall,
             onRejectIncoming = sessionController::rejectIncomingCall,
-            onCancelOutgoing = sessionController::cancelOutgoingCall
+            onCancelOutgoing = sessionController::cancelOutgoingCall,
+            inForeground = appInForeground
         )
 
-        sessionState.meetingEndedNotice?.let { notice ->
+        rootSession.meetingEndedNotice?.let { notice ->
             AlertDialog(
                 onDismissRequest = sessionController::dismissMeetingEndedNotice,
                 title = {

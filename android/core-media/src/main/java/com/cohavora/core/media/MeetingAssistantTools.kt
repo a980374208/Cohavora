@@ -58,28 +58,28 @@ internal object MeetingAssistantTools {
         OrgDepartments("list_org_departments", "List enterprise organization departments and cached members", account = true, availability = Availability.Always),
         ContactRequests("list_contact_requests", "List pending incoming contact requests", account = true, availability = Availability.Always),
         MyProfile("get_my_profile", "Read the signed-in user's personal profile and edit rules", account = true, availability = Availability.Always),
-        Mic("set_microphone_muted", "Set your microphone mute state after confirmation", true),
-        Camera("set_camera_enabled", "Set your camera state after confirmation", true),
-        Send("send_meeting_chat", "Send public meeting chat after confirmation", true),
-        Collaboration("control_collaboration_state", "Stop sharing, set supported share quality, or open whiteboard after confirmation", true),
-        Leave("leave_meeting", "Leave the meeting or, for the host, end it for all after confirmation", true),
-        Moderation("moderate_participants", "Host only. Mute all, request participant mic/camera, transfer host, remove participant, or update whiteboard permissions after confirmation", true),
-        UpdatePreferences("update_client_preferences", "Update supported Android client preferences after confirmation", true, availability = Availability.Always),
-        SetJoinMediaPreferences("set_join_media_preferences", "Update join microphone, camera, camera mirror, or preferred front camera preferences after confirmation", true, availability = Availability.Always),
-        ControlAppUpdate("control_app_update", "Download, install, or cancel a client software update after confirmation", true, availability = Availability.Always),
-        JoinOrStartMeeting("join_or_start_meeting", "Join an existing meeting by ID or start an instant quick meeting when not currently in a meeting after confirmation", true, availability = Availability.LobbyOnly),
-        ScheduleMeeting("schedule_meeting", "Schedule a new one-time or recurring meeting after confirmation", true, account = true, availability = Availability.Always),
-        UpdateScheduledMeeting("update_scheduled_meeting", "Update an existing scheduled meeting after confirmation", true, account = true, availability = Availability.Always),
-        CancelScheduledMeeting("cancel_scheduled_meeting", "Cancel a scheduled meeting by meeting_id after confirmation", true, account = true, availability = Availability.Always),
-        ManageContactGroup("manage_contact_group", "Create, rename, reorder, or delete a contact group after confirmation", true, account = true, availability = Availability.Always),
-        UpdateContactRelation("update_contact_relation", "Update a contact's star, remark, block state, groups, or remove contact after confirmation", true, account = true, availability = Availability.Always),
-        ManageContactRequest("manage_contact_request", "Send, accept, or reject a contact request after confirmation", true, account = true, availability = Availability.Always),
-        UpdateMyProfile("update_my_profile", "Update your personal profile (nickname, email, phone, signature) after confirmation", true, account = true, availability = Availability.Always),
-        CallContact("call_contact", "Invite a contact into the active meeting after confirmation", true, account = true);
+        Mic("set_microphone_muted", "Set your microphone mute state (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
+        Camera("set_camera_enabled", "Set your camera state (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
+        Send("send_meeting_chat", "Send public meeting chat (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
+        Collaboration("control_collaboration_state", "Stop sharing, set supported share quality, or open whiteboard (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
+        Leave("leave_meeting", "Leave the meeting or, for the host, end it for all (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
+        Moderation("moderate_participants", "Host only. Mute all, request participant mic/camera, transfer host, remove participant, or update whiteboard permissions (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
+        UpdatePreferences("update_client_preferences", "Update supported Android client preferences (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.Always),
+        SetJoinMediaPreferences("set_join_media_preferences", "Update join microphone, camera, camera mirror, or preferred front camera preferences (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.Always),
+        ControlAppUpdate("control_app_update", "Download, install, or cancel a client software update (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.Always),
+        JoinOrStartMeeting("join_or_start_meeting", "Join an existing meeting by ID or start an instant quick meeting when not currently in a meeting (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.LobbyOnly),
+        ScheduleMeeting("schedule_meeting", "Schedule a new one-time or recurring meeting (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
+        UpdateScheduledMeeting("update_scheduled_meeting", "Update an existing scheduled meeting (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
+        CancelScheduledMeeting("cancel_scheduled_meeting", "Cancel a scheduled meeting by meeting_id (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
+        ManageContactGroup("manage_contact_group", "Create, rename, reorder, or delete a contact group (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
+        UpdateContactRelation("update_contact_relation", "Update a contact's star, remark, block state, groups, or remove contact (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
+        ManageContactRequest("manage_contact_request", "Send, accept, or reject a contact request (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
+        UpdateMyProfile("update_my_profile", "Update your personal profile (nickname, email, phone, signature) (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
+        CallContact("call_contact", "Call a contact directly in the lobby or invite a contact into the active meeting (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always);
 
-        fun isAvailableIn(inMeeting: Boolean): Boolean = when (availability) {
-            Availability.Always -> true
-            Availability.InMeetingOnly -> inMeeting
+        fun isAvailableIn(inMeeting: Boolean, allowInMeetingTools: Boolean = inMeeting): Boolean = when (availability) {
+            Availability.Always -> if (this == CallContact && inMeeting) allowInMeetingTools else true
+            Availability.InMeetingOnly -> inMeeting && allowInMeetingTools
             Availability.LobbyOnly -> !inMeeting
         }
     }
@@ -105,10 +105,16 @@ internal object MeetingAssistantTools {
         "yyyy-MM-dd'T'HH:mm:ss.SSS",
     )
 
-    fun catalog(writes: Boolean, host: Boolean, account: Boolean, inMeeting: Boolean = true): JSONArray = JSONArray().apply {
+    fun catalog(
+        writes: Boolean,
+        host: Boolean,
+        account: Boolean,
+        inMeeting: Boolean = true,
+        allowInMeetingTools: Boolean = inMeeting,
+    ): JSONArray = JSONArray().apply {
         for (tool in Tool.entries) {
-            if (!tool.isAvailableIn(inMeeting)) continue
-            if ((tool.write && !writes) || (tool == Tool.Moderation && (!host || !inMeeting)) || (tool.account && !account)) continue
+            if (!tool.isAvailableIn(inMeeting, allowInMeetingTools)) continue
+            if ((tool.write && !writes) || (tool == Tool.Moderation && (!host || !inMeeting || !allowInMeetingTools)) || (tool.account && !account)) continue
             val properties = JSONObject()
             val required = JSONArray()
             fun field(key: String, type: String, isRequired: Boolean = false, choices: List<String> = emptyList()) {
@@ -220,7 +226,7 @@ internal object MeetingAssistantTools {
                 }
                 Tool.ScheduleMeeting -> {
                     scheduleFields()
-                    required.put("title").put("start_time")
+                    required.put("start_time")
                 }
                 Tool.UpdateScheduledMeeting -> {
                     scheduleFields()
@@ -277,26 +283,59 @@ internal object MeetingAssistantTools {
         }
     }
 
-    fun invocation(calls: JSONArray, writes: Boolean, host: Boolean, account: Boolean, inMeeting: Boolean = true): Invocation {
+    fun invocation(
+        calls: JSONArray,
+        writes: Boolean,
+        host: Boolean,
+        account: Boolean,
+        inMeeting: Boolean = true,
+    ): Invocation {
         require(calls.length() == 1)
-        val call = calls.getJSONObject(0)
+        return parseSingleInvocation(calls.getJSONObject(0), writes, host, account, inMeeting, inMeeting)
+    }
+
+    fun invocations(
+        calls: JSONArray,
+        writes: Boolean,
+        host: Boolean,
+        account: Boolean,
+        inMeeting: Boolean = true,
+        allowInMeetingTools: Boolean = inMeeting,
+    ): List<Invocation> {
+        require(calls.length() in 1..6)
+        return (0 until calls.length()).map { idx ->
+            parseSingleInvocation(calls.getJSONObject(idx), writes, host, account, inMeeting, allowInMeetingTools)
+        }
+    }
+
+    internal fun parseSingleInvocation(
+        call: JSONObject,
+        writes: Boolean,
+        host: Boolean,
+        account: Boolean,
+        inMeeting: Boolean = true,
+        allowInMeetingTools: Boolean = inMeeting,
+    ): Invocation {
         require(call.opt("type") == "function")
         val id = call.opt("id") as? String ?: error("call ID")
         require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
         val function = call.getJSONObject("function")
         val name = function.opt("name") as? String ?: error("tool name")
         val tool = Tool.entries.firstOrNull { it.id == name } ?: error("tool unavailable")
-        if (!tool.isAvailableIn(inMeeting)) {
+        if (!tool.isAvailableIn(inMeeting, allowInMeetingTools)) {
             if (tool == Tool.JoinOrStartMeeting) {
                 throw AssistantPolicyException(AppStrings.get(S.media_assistant_err_already_in_meeting))
             }
             throw AssistantPolicyException(AppStrings.get(S.media_assistant_err_not_in_meeting))
         }
-        require((writes || !tool.write) && ((host && inMeeting) || tool != Tool.Moderation) && (account || !tool.account))
+        require((writes || !tool.write) && ((host && inMeeting && allowInMeetingTools) || tool != Tool.Moderation) && (account || !tool.account))
         val raw = function.opt("arguments") as? String ?: error("arguments")
         require(raw.length <= 4096)
         return Invocation(id, tool, JSONObject(raw))
     }
+
+    internal fun formatToolDisplayName(toolId: String): String =
+        toolId.trim().replace('_', ' ').ifBlank { "tool" }
 
     fun action(call: Invocation, host: Boolean): Action = action(
         call = call,
@@ -312,8 +351,9 @@ internal object MeetingAssistantTools {
         host: Boolean,
         context: MeetingAssistantReadContext,
         inMeeting: Boolean = true,
+        allowInMeetingTools: Boolean = inMeeting,
     ): Action {
-        if (!call.tool.isAvailableIn(inMeeting)) {
+        if (!call.tool.isAvailableIn(inMeeting, allowInMeetingTools)) {
             if (call.tool == Tool.JoinOrStartMeeting) {
                 throw AssistantPolicyException(AppStrings.get(S.media_assistant_err_already_in_meeting))
             }
@@ -424,13 +464,21 @@ internal object MeetingAssistantTools {
                 val displayName = contact?.name?.ifBlank { targetId }
                     ?: findOrgMemberName(context, targetId)
                     ?: targetId
+                val safeName = safe(displayName)
+                val mode = if (inMeeting) "meeting_invite" else "direct_call"
+                val preview = when {
+                    inMeeting -> AppStrings.get(S.media_assistant_preview_call_contact, safeName)
+                    mediaRaw == "audio" -> AppStrings.get(S.media_assistant_preview_direct_audio_call, safeName)
+                    else -> AppStrings.get(S.media_assistant_preview_direct_video_call, safeName)
+                }
                 Action(
                     call.tool,
-                    AppStrings.get(S.media_assistant_preview_call_contact, safe(displayName)),
+                    preview,
                     args = JSONObject()
                         .put("target_user_id", targetId)
                         .put("media_type", mediaRaw)
-                        .put("display_name", safe(displayName)),
+                        .put("display_name", safeName)
+                        .put("mode", mode),
                 )
             }
             else -> error("read-only tool")
@@ -913,11 +961,31 @@ internal object MeetingAssistantTools {
         }
 
         val hasTitle = args.has("title") && !args.isNull("title")
-        if (!isUpdate || hasTitle) {
-            val title = (args.opt("title") as? String ?: error("missing title")).trim()
-            require(title.length in 1..128 && title.none { it.isISOControl() })
-            norm.put("title", title)
-            lines.add(AppStrings.get(S.media_assistant_field_title, safe(title)))
+        if (isUpdate) {
+            if (hasTitle) {
+                val title = (args.opt("title") as? String ?: error("missing title")).trim()
+                require(title.length in 1..128 && title.none { it.isISOControl() })
+                norm.put("title", title)
+                lines.add(AppStrings.get(S.media_assistant_field_title, safe(title)))
+            }
+        } else {
+            val rawTitle = if (hasTitle) {
+                val provided = (args.opt("title") as? String ?: error("invalid title")).trim()
+                require(provided.length <= 128 && provided.none { it.isISOControl() })
+                provided
+            } else {
+                ""
+            }
+            val effectiveTitle = rawTitle.ifEmpty {
+                val owner = context.accountDisplayName.trim()
+                if (owner.isNotEmpty()) {
+                    AppStrings.get(S.media_assistant_scheduled_meeting_title_named, owner)
+                } else {
+                    AppStrings.get(S.media_assistant_scheduled_meeting_title_default)
+                }
+            }
+            norm.put("title", effectiveTitle)
+            lines.add(AppStrings.get(S.media_assistant_field_title, safe(effectiveTitle)))
         }
 
         var startSec: Long? = null
@@ -1339,8 +1407,9 @@ internal object MeetingAssistantTools {
         host: Boolean,
         context: MeetingAssistantReadContext,
         inMeeting: Boolean = true,
+        allowInMeetingTools: Boolean = inMeeting,
     ): JSONObject {
-        require(call.tool.isAvailableIn(inMeeting) && !call.tool.write && (!call.tool.account || context.accountDirectoryAllowed))
+        require(call.tool.isAvailableIn(inMeeting, allowInMeetingTools) && !call.tool.write && (!call.tool.account || context.accountDirectoryAllowed))
         val args = call.arguments
         fun only(vararg keys: String) = require(args.keys().asSequence().all { it in keys })
         fun limit(default: Int, vararg others: String): Int {

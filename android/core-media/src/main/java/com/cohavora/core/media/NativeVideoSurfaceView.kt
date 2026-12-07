@@ -87,12 +87,14 @@ fun NativeVideoSurfaceView(
     onSurfaceAvailable: (trackKey: String, surface: Surface, width: Int, height: Int) -> Unit = { _, _, _, _ -> },
     onSurfaceResized: (trackKey: String, width: Int, height: Int) -> Unit = { _, _, _ -> },
     onSurfaceDestroyed: (trackKey: String, surface: Surface?, onDetached: () -> Unit) -> Unit = { _, _, done -> done() },
+    onFirstFrameRendered: (trackKey: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val appContext = LocalContext.current.applicationContext
     val latestAvailable by rememberUpdatedState(onSurfaceAvailable)
     val latestResized by rememberUpdatedState(onSurfaceResized)
     val latestDestroyed by rememberUpdatedState(onSurfaceDestroyed)
+    val latestFirstFrame by rememberUpdatedState(onFirstFrameRendered)
     val latestAspect by rememberUpdatedState(cameraPreviewAspectRatio)
     val latestGeometry by rememberUpdatedState(cameraPreviewGeometry)
     val latestMirror by rememberUpdatedState(mirrorHorizontal)
@@ -158,12 +160,14 @@ fun NativeVideoSurfaceView(
                 TextureView(context).apply {
                     isOpaque = false
                     state.activeTextureView = this
+                    var firstFrameNotified = false
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(
                             surfaceTexture: SurfaceTexture,
                             width: Int,
                             height: Int
                         ) {
+                            firstFrameNotified = false
                             detachActiveSurface()
                             state.activeTextureView = this@apply
                             val geom = latestGeometry
@@ -249,7 +253,12 @@ fun NativeVideoSurfaceView(
                             }
                         }
 
-                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
+                            if (!firstFrameNotified) {
+                                firstFrameNotified = true
+                                latestFirstFrame(trackKey)
+                            }
+                        }
                     }
                 }
             },

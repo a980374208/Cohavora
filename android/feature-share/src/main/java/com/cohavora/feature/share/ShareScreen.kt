@@ -36,16 +36,18 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.PictureInPicture
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,11 +73,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cohavora.core.designsystem.AvatarCircle
-import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraSwitchRow
@@ -82,7 +85,6 @@ import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.DraggableFloatingContainer
 import com.cohavora.core.designsystem.ShareInteractionMode
-import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.ZoomableShareViewportContainer
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.media.MediaOperationCapabilities
@@ -109,9 +111,12 @@ fun ShareScreen(
     liveTickerFlow: StateFlow<MeetingLiveTickerUi>? = null,
     shareState: ScreenShareSessionState = ScreenShareSessionState(),
     overlayRunning: Boolean = false,
-    initialPrivacyShield: Boolean = true,
+    initialPrivacyShield: Boolean = false,
+    initialDndProtection: Boolean = false,
+    dndPermissionGranted: Boolean = false,
+    initialStatusBarMask: Boolean = false,
     initialQualityMode: ShareQualityMode = shareState.qualityMode,
-    initialSystemAudio: Boolean = true,
+    initialSystemAudio: Boolean = false,
     onToggleMic: (Boolean) -> Unit = {},
     onProjectionDialogPendingChanged: (Boolean) -> Unit = {},
     onStartScreenShare: (resultCode: Int, data: Intent, shareSystemAudio: Boolean, qualityMode: ShareQualityMode) -> Unit = { _, _, _, _ -> },
@@ -120,6 +125,9 @@ fun ShareScreen(
     onStopScreenShare: () -> Unit = {},
     onUpdateShareQuality: (ShareQualityMode) -> Unit = {},
     onPrivacyShieldChanged: (Boolean) -> Unit = {},
+    onDndProtectionChanged: (Boolean) -> Unit = {},
+    onRequestDndPermission: () -> Unit = {},
+    onStatusBarMaskChanged: (Boolean) -> Unit = {},
     onQualityModeChanged: (ShareQualityMode) -> Unit = {},
     onToggleCrossAppOverlay: () -> Unit = {},
     onAttachSurface: (trackKey: String, surface: Surface, width: Int, height: Int) -> Unit = { _, _, _, _ -> },
@@ -133,12 +141,17 @@ fun ShareScreen(
     onBackToMeeting: () -> Unit,
     onOpenAnnotation: () -> Unit,
     onOpenWhiteboard: () -> Unit,
+    canParticipantsShareScreen: Boolean = true,
+    isMeetingHost: Boolean = true,
+    autoLaunchProjectionNonce: Long = 0L,
+    onConsumeAutoLaunchProjection: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
     val context = LocalContext.current
 
     var viewingOthers by rememberSaveable { mutableStateOf(roomState.activeScreenShareTrackKey != null && !shareState.active) }
+    var userManuallySelectedViewTab by rememberSaveable { mutableStateOf(false) }
     var viewportTransform by remember { mutableStateOf(ShareViewportTransform()) }
     var viewportResetNonce by remember { mutableIntStateOf(0) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
@@ -151,11 +164,19 @@ fun ShareScreen(
     var shareSystemAudio by rememberSaveable { mutableStateOf(initialSystemAudio) }
     var pendingShareAudio by rememberSaveable { mutableStateOf(false) }
     var privacyShield by rememberSaveable { mutableStateOf(initialPrivacyShield) }
+    var dndProtection by rememberSaveable { mutableStateOf(initialDndProtection) }
+    var statusBarMask by rememberSaveable { mutableStateOf(initialStatusBarMask) }
     var qualityMode by rememberSaveable { mutableStateOf(initialQualityMode) }
     var statusBanner by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(initialPrivacyShield) {
         privacyShield = initialPrivacyShield
+    }
+    LaunchedEffect(initialDndProtection) {
+        dndProtection = initialDndProtection
+    }
+    LaunchedEffect(initialStatusBarMask) {
+        statusBarMask = initialStatusBarMask
     }
     LaunchedEffect(initialQualityMode) {
         qualityMode = initialQualityMode
@@ -174,6 +195,7 @@ fun ShareScreen(
         val data = res.data
         if (res.resultCode == Activity.RESULT_OK && data != null) {
             onStartScreenShare(res.resultCode, data, pendingShareAudio, qualityMode)
+            userManuallySelectedViewTab = false
             viewingOthers = false
             statusBanner = null
         } else {
@@ -220,6 +242,60 @@ fun ShareScreen(
     val remoteSharer = roomState.participants.firstOrNull { it.screenShareActive }
     val rc = roomState.remoteControl
     val rcInteractive = rc.canSendInput && remoteShareKey != null
+    val roomReady = roomState.hasActiveMeeting && roomState.operationalReady
+    val sharePermitted = isMeetingHost || canParticipantsShareScreen
+
+    fun triggerStartScreenShare() {
+        if (!roomReady) {
+            statusBanner = AppStrings.get(S.share_err_not_in_meeting)
+            return
+        }
+        if (!sharePermitted) {
+            statusBanner = AppStrings.get(S.share_err_host_disabled_share)
+            return
+        }
+        statusBanner = null
+        if (!shareSystemAudio) {
+            launchProjectionPicker(false)
+        } else {
+            when (MediaOperationCapabilities.systemAudioCapture(context)) {
+                MediaOperationCapability.Available -> launchProjectionPicker(true)
+                MediaOperationCapability.NeedsMicrophonePermission -> {
+                    onProjectionDialogPendingChanged(true)
+                    startShareAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                else -> launchProjectionPicker(false)
+            }
+        }
+    }
+
+    LaunchedEffect(remoteShareKey, shareState.active) {
+        when {
+            shareState.active -> {
+                userManuallySelectedViewTab = false
+                viewingOthers = false
+            }
+            remoteShareKey != null -> {
+                viewingOthers = true
+            }
+            viewingOthers && !userManuallySelectedViewTab -> {
+                viewingOthers = false
+            }
+        }
+    }
+
+    LaunchedEffect(autoLaunchProjectionNonce, roomReady, sharePermitted, shareState.active, shareState.starting) {
+        if (autoLaunchProjectionNonce != 0L && roomReady) {
+            onConsumeAutoLaunchProjection()
+            userManuallySelectedViewTab = false
+            viewingOthers = false
+            if (!shareState.active && !shareState.starting && sharePermitted) {
+                triggerStartScreenShare()
+            } else if (!sharePermitted) {
+                statusBanner = AppStrings.get(S.share_err_host_disabled_share)
+            }
+        }
+    }
 
     LaunchedEffect(rc.isActive) {
         if (rc.isActive) {
@@ -261,7 +337,10 @@ fun ShareScreen(
                             .weight(1f)
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (active) p.accent else Color.Transparent)
-                            .clickable { viewingOthers = isView }
+                            .clickable {
+                                userManuallySelectedViewTab = isView
+                                viewingOthers = isView
+                            }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -282,7 +361,12 @@ fun ShareScreen(
                     .clickable(onClick = onBackToMeeting)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Text(tr(S.share_back_to_meeting_btn), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    tr(if (roomState.hasActiveMeeting) S.share_back_to_meeting_btn else S.share_back_btn),
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
@@ -304,26 +388,28 @@ fun ShareScreen(
                     }
                     Text(headerText, color = Color.White, fontSize = 11.5.sp)
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(p.accentSoft)
-                        .clickable {
-                            if (rc.isActive) return@clickable
-                            viewportResetNonce += 1
-                        }
-                        .padding(horizontal = 9.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        when {
-                            rc.isActive -> tr(S.share_rc_inverse_mapping)
-                            viewportTransform.scale > 1.05f -> tr(S.share_zoom_reset, (viewportTransform.scale * 100).roundToInt())
-                            else -> tr(S.share_zoom_default)
-                        },
-                        color = p.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (remoteShareKey != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(p.accentSoft)
+                            .clickable {
+                                if (rc.isActive) return@clickable
+                                viewportResetNonce += 1
+                            }
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            when {
+                                rc.isActive -> tr(S.share_rc_inverse_mapping)
+                                viewportTransform.scale > 1.05f -> tr(S.share_zoom_reset, (viewportTransform.scale * 100).roundToInt())
+                                else -> tr(S.share_zoom_default)
+                            },
+                            color = p.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
@@ -373,20 +459,20 @@ fun ShareScreen(
                     .background(Color(0xFF0D131A))
                     .onSizeChanged { stageSize = it }
             ) {
-                val shareAspect = roomState.activeScreenShareSize?.takeIf { it.isValid }?.aspectRatio ?: (16f / 9f)
-                val mode = if (rcInteractive) ShareInteractionMode.RemoteControl else ShareInteractionMode.Viewing
+                if (remoteShareKey != null) {
+                    val shareAspect = roomState.activeScreenShareSize?.takeIf { it.isValid }?.aspectRatio ?: (16f / 9f)
+                    val mode = if (rcInteractive) ShareInteractionMode.RemoteControl else ShareInteractionMode.Viewing
 
-                ZoomableShareViewportContainer(
-                    contentAspectRatio = if (remoteShareKey != null) shareAspect else null,
-                    interactionMode = mode,
-                    resetKey = Triple(remoteShareKey, rc.isActive, viewportResetNonce),
-                    badgeTopPaddingDp = 12,
-                    onRemoteTap = onRemoteControlTap,
-                    onRemoteRightClick = onRemoteControlRightClick,
-                    onRemoteScroll = onRemoteControlScroll,
-                    onTransformStateChanged = { viewportTransform = it },
-                    videoContent = {
-                        if (remoteShareKey != null) {
+                    ZoomableShareViewportContainer(
+                        contentAspectRatio = shareAspect,
+                        interactionMode = mode,
+                        resetKey = Triple(remoteShareKey, rc.isActive, viewportResetNonce),
+                        badgeTopPaddingDp = 12,
+                        onRemoteTap = onRemoteControlTap,
+                        onRemoteRightClick = onRemoteControlRightClick,
+                        onRemoteScroll = onRemoteControlScroll,
+                        onTransformStateChanged = { viewportTransform = it },
+                        videoContent = {
                             NativeVideoSurfaceView(
                                 trackKey = remoteShareKey,
                                 onSurfaceAvailable = onAttachSurface,
@@ -394,58 +480,74 @@ fun ShareScreen(
                                 onSurfaceDestroyed = onDetachSurface,
                                 modifier = Modifier.fillMaxSize()
                             )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(14.dp),
-                                contentAlignment = Alignment.Center
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFF151E29),
+                            border = BorderStroke(1.dp, Color(0x26FFFFFF)),
+                            shadowElevation = 8.dp
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = Color.White,
-                                    shadowElevation = 12.dp
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(p.accent.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            StatusBadgePill("Cohavora · SurfaceVideoCodec", BadgeTone.Accent)
-                                            Text("Slide 4 / 12", color = Color(0xFF64748B), fontSize = 11.sp)
-                                        }
-                                        Text(
-                                            tr(S.share_demo_slide_title),
-                                            color = Color(0xFF1F2329),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp
-                                        )
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            SlideMetricBox("SurfaceView", "NativeFramePainter\nGLES2 + SyncFd", Modifier.weight(1f))
-                                            SlideMetricBox("SurfaceCodec", tr(S.share_demo_metric_codec), Modifier.weight(1f))
-                                            SlideMetricBox(tr(S.share_demo_metric_overlay_title), tr(S.share_demo_metric_overlay_desc), Modifier.weight(1f))
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFFECFDF5))
-                                                .border(1.dp, Color(0xFFA7F3D0), RoundedCornerShape(8.dp))
-                                                .padding(9.dp)
-                                        ) {
-                                            Text(
-                                                tr(S.share_demo_hint_banner),
-                                                color = Color(0xFF065F46),
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ScreenShare,
+                                        contentDescription = null,
+                                        tint = p.accent,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Text(
+                                    text = tr(S.share_no_remote_share),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = tr(S.share_no_remote_share_sub),
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (roomState.hasActiveMeeting) {
+                                    Spacer(Modifier.height(2.dp))
+                                    CohavoraPrimaryButton(
+                                        text = tr(S.share_go_local_console_btn),
+                                        icon = Icons.AutoMirrored.Rounded.ScreenShare,
+                                        onClick = {
+                                            userManuallySelectedViewTab = false
+                                            viewingOthers = false
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
                             }
                         }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                    }
+                }
 
-                if (pipExpanded) {
+                if (pipExpanded && remoteShareKey != null) {
                     val pipPerson = remoteSharer ?: roomState.participants.firstOrNull { !it.isLocal }
                     val dock = FloatingDockState(
                         collapsed = pipCollapsed,
@@ -543,8 +645,18 @@ fun ShareScreen(
                 }
             }
 
-            (shareState.statusMessage ?: statusBanner ?: rc.statusNotice ?: roomState.bannerMessage)?.let { msg ->
-                Text(msg, color = Color(0xFF7DD3FC), fontSize = 11.5.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            val hiddenWarn = if (shareState.active && !shareState.capturedContentVisible && !shareState.paused) {
+                tr(S.share_content_hidden_warning)
+            } else {
+                null
+            }
+            (hiddenWarn ?: shareState.statusMessage ?: statusBanner ?: rc.statusNotice ?: roomState.bannerMessage)?.let { msg ->
+                Text(
+                    text = msg,
+                    color = if (hiddenWarn != null) Color(0xFFFBBF24) else Color(0xFF7DD3FC),
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
             }
 
             Surface(
@@ -555,11 +667,17 @@ fun ShareScreen(
                 color = Color(0xE0111721),
                 border = BorderStroke(1.dp, Color(0x24FFFFFF))
             ) {
+                val hasShareContext = remoteShareKey != null || shareState.active
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceAround
                 ) {
-                    ShareControlBtn(if (micMuted) tr(S.share_ctrl_muted) else tr(S.share_ctrl_mute), if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic, danger = micMuted) {
+                    ShareControlBtn(
+                        label = if (micMuted) tr(S.share_ctrl_muted) else tr(S.share_ctrl_mute),
+                        icon = if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        danger = micMuted && roomReady,
+                        enabled = roomReady
+                    ) {
                         if (!roomState.micEnabled &&
                             MediaOperationCapabilities.microphone(context) ==
                                 MediaOperationCapability.NeedsMicrophonePermission
@@ -578,11 +696,25 @@ fun ShareScreen(
                             if (rc.isActive) onStopRemoteControl() else onRequestRemoteControl()
                         }
                     }
-                    ShareControlBtn(tr(S.share_ctrl_annotate), Icons.Rounded.Edit, active = true) { onOpenAnnotation() }
-                    ShareControlBtn(if (pipExpanded) tr(S.share_ctrl_hide_pip) else tr(S.share_ctrl_pip), Icons.Rounded.PictureInPicture) {
+                    ShareControlBtn(
+                        label = tr(S.share_ctrl_annotate),
+                        icon = Icons.Rounded.Edit,
+                        active = hasShareContext,
+                        enabled = hasShareContext
+                    ) { onOpenAnnotation() }
+                    ShareControlBtn(
+                        label = if (pipExpanded && remoteShareKey != null) tr(S.share_ctrl_hide_pip) else tr(S.share_ctrl_pip),
+                        icon = Icons.Rounded.PictureInPicture,
+                        enabled = remoteShareKey != null
+                    ) {
                         pipExpanded = !pipExpanded
                     }
-                    ShareControlBtn(tr(S.share_ctrl_overlay), Icons.Rounded.TouchApp, active = overlayRunning) {
+                    ShareControlBtn(
+                        label = tr(S.share_ctrl_overlay),
+                        icon = Icons.Rounded.TouchApp,
+                        active = overlayRunning,
+                        enabled = hasShareContext || overlayRunning
+                    ) {
                         onToggleCrossAppOverlay()
                     }
                 }
@@ -599,7 +731,6 @@ fun ShareScreen(
 
                 val sources = listOf(
                     Triple(ScreenShareSourceKind.FullScreen, tr(S.share_source_fullscreen_title), tr(S.share_source_fullscreen_sub)),
-                    Triple(ScreenShareSourceKind.PhotoOrPdf, tr(S.share_source_media_title), tr(S.share_source_media_sub)),
                     Triple(ScreenShareSourceKind.Whiteboard, tr(S.share_source_whiteboard_title), tr(S.share_source_whiteboard_sub))
                 )
                 sources.forEach { (kind, title, sub) ->
@@ -609,13 +740,20 @@ fun ShareScreen(
                         borderColor = if (selected) p.accent else p.border,
                         cornerRadius = 16.dp,
                         onClick = {
-                            selectedSource = kind
                             when (kind) {
-                                ScreenShareSourceKind.Whiteboard -> onOpenWhiteboard()
-                                ScreenShareSourceKind.PhotoOrPdf -> {
-                                    statusBanner = AppStrings.get(S.share_source_scope_banner)
+                                ScreenShareSourceKind.Whiteboard -> {
+                                    if (roomReady) {
+                                        selectedSource = kind
+                                        statusBanner = null
+                                        onOpenWhiteboard()
+                                    } else {
+                                        statusBanner = AppStrings.get(S.share_err_not_in_meeting)
+                                    }
                                 }
-                                else -> statusBanner = null
+                                else -> {
+                                    selectedSource = ScreenShareSourceKind.FullScreen
+                                    statusBanner = null
+                                }
                             }
                         },
                         contentPadding = PaddingValues(13.dp)
@@ -639,9 +777,8 @@ fun ShareScreen(
                                 ) {
                                     Icon(
                                         when (kind) {
-                                            ScreenShareSourceKind.FullScreen -> Icons.AutoMirrored.Rounded.ScreenShare
-                                            ScreenShareSourceKind.PhotoOrPdf -> Icons.Rounded.Layers
                                             ScreenShareSourceKind.Whiteboard -> Icons.Rounded.Brush
+                                            else -> Icons.AutoMirrored.Rounded.ScreenShare
                                         },
                                         contentDescription = null,
                                         tint = p.onAccent,
@@ -681,6 +818,77 @@ fun ShareScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable {
+                                val next = !dndProtection
+                                dndProtection = next
+                                onDndProtectionChanged(next)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr(S.share_dnd_protection_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tr(
+                                    if (dndProtection && !dndPermissionGranted) {
+                                        S.share_dnd_protection_sub_perm
+                                    } else {
+                                        S.share_dnd_protection_sub
+                                    }
+                                ),
+                                color = p.textSub,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (dndProtection && !dndPermissionGranted) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(p.accentSoft)
+                                    .clickable(onClick = onRequestDndPermission)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(tr(S.share_grant_permission), color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = dndProtection,
+                            onCheckedChange = {
+                                dndProtection = it
+                                onDndProtectionChanged(it)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = p.accent,
+                                uncheckedThumbColor = Color.White,
+                                uncheckedTrackColor = p.border
+                            )
+                        )
+                    }
+                    HorizontalDivider(color = p.border)
+                    CohavoraSwitchRow(
+                        title = tr(S.share_status_bar_mask_title),
+                        subtitle = tr(
+                            if (shareState.active && shareState.statusBarCropActive) {
+                                S.share_status_bar_mask_sub_cropping
+                            } else {
+                                S.share_status_bar_mask_sub
+                            }
+                        ),
+                        checked = statusBarMask,
+                        onCheckedChange = {
+                            statusBarMask = it
+                            onStatusBarMaskChanged(it)
+                        }
+                    )
+                    HorizontalDivider(color = p.border)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -711,7 +919,41 @@ fun ShareScreen(
                     }
                 }
 
-                (statusBanner ?: shareState.statusMessage)?.let { msg ->
+                val guardWarning = when {
+                    shareState.active -> null
+                    !roomReady -> tr(S.share_err_not_in_meeting)
+                    !sharePermitted -> tr(S.share_err_host_disabled_share)
+                    else -> null
+                }
+                if (guardWarning != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.warningSoft)
+                            .border(1.dp, p.warning.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = p.warning,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(15.dp)
+                        )
+                        Text(
+                            text = guardWarning,
+                            color = p.text,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+
+                (statusBanner ?: shareState.statusMessage)?.takeIf { it != guardWarning }?.let { msg ->
                     Text(msg, color = p.accent, fontSize = 11.5.sp)
                 }
 
@@ -720,26 +962,42 @@ fun ShareScreen(
                 } else if (!shareState.active) {
                     CohavoraPrimaryButton(
                         text = tr(S.share_start_btn),
-                        onClick = {
-                            statusBanner = null
-                            if (!shareSystemAudio) {
-                                launchProjectionPicker(false)
-                            } else {
-                                when (MediaOperationCapabilities.systemAudioCapture(context)) {
-                                    MediaOperationCapability.Available -> launchProjectionPicker(true)
-                                    MediaOperationCapability.NeedsMicrophonePermission -> {
-                                        onProjectionDialogPendingChanged(true)
-                                        startShareAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                    else -> launchProjectionPicker(false)
-                                }
-                            }
-                        },
+                        enabled = roomReady && sharePermitted,
+                        onClick = { triggerStartScreenShare() },
                         icon = Icons.AutoMirrored.Rounded.ScreenShare,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag(CohavoraTestTags.SHARE_CONSOLE_START_BTN)
                     )
+                }
+
+                val contentHidden = shareState.active && !shareState.capturedContentVisible && !shareState.paused
+                if (contentHidden) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.warningSoft)
+                            .border(1.dp, p.warning.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = p.warning,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(15.dp)
+                        )
+                        Text(
+                            text = tr(S.share_content_hidden_warning),
+                            color = p.text,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
                 }
 
                 CohavoraCard(containerColor = p.stageBg, cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
@@ -748,12 +1006,17 @@ fun ShareScreen(
                     val durationStr = "%02d:%02d".format(m, s)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
-                            if (shareState.active) {
-                                if (shareState.paused) tr(S.share_status_paused) else tr(S.share_status_encoding)
-                            } else {
-                                tr(S.share_status_encoder_ready, shareState.encoderName)
+                            when {
+                                shareState.active && shareState.paused -> tr(S.share_status_paused)
+                                contentHidden -> tr(S.share_status_content_hidden)
+                                shareState.active -> tr(S.share_status_encoding)
+                                else -> tr(S.share_status_encoder_ready, shareState.encoderName)
                             },
-                            color = if (shareState.active) Color(0xFF4ADE80) else Color(0xFF7DD3FC),
+                            color = when {
+                                contentHidden || (shareState.active && shareState.paused) -> Color(0xFFFBBF24)
+                                shareState.active -> Color(0xFF4ADE80)
+                                else -> Color(0xFF7DD3FC)
+                            },
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -856,39 +1119,27 @@ fun ShareScreen(
 }
 
 @Composable
-private fun SlideMetricBox(title: String, desc: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFFF3F7FB))
-            .border(1.dp, Color(0xFFD5E1EE), RoundedCornerShape(10.dp))
-            .padding(8.dp)
-    ) {
-        Text(title, color = Color(0xFF0969DA), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-        Spacer(Modifier.height(3.dp))
-        Text(desc, color = Color(0xFF334155), fontSize = 10.sp, lineHeight = 14.sp)
-    }
-}
-
-@Composable
 private fun ShareControlBtn(
     label: String,
     icon: ImageVector,
     active: Boolean = false,
     danger: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
     val bg = when {
+        !enabled -> Color(0x14FFFFFF)
         danger -> Color(0xFFDC2626)
         active -> p.accent
         else -> Color(0x1FFFFFFF)
     }
-    val fg = if (active && !danger) p.onAccent else Color.White
+    val fg = if (active && !danger && enabled) p.onAccent else Color.White
     Column(
         modifier = Modifier
+            .alpha(if (enabled) 1f else 0.42f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

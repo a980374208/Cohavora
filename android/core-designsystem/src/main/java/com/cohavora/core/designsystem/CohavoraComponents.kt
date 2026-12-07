@@ -1,5 +1,9 @@
 package com.cohavora.core.designsystem
 
+import android.provider.Settings
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -12,14 +16,20 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Contacts
@@ -34,14 +44,27 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -370,6 +393,86 @@ fun CohavoraSwitchRow(
     }
 }
 
+const val EXPANDED_LAYOUT_MIN_WIDTH_DP = 600
+
+@Composable
+fun rememberIsExpandedLayout(): Boolean =
+    LocalConfiguration.current.screenWidthDp >= EXPANDED_LAYOUT_MIN_WIDTH_DP
+
+private data class NavBarItemSpec(
+    val tab: MainNavTab,
+    val icon: ImageVector,
+    val testTag: String
+)
+
+private fun buildNavBarItems(showMeetingTab: Boolean): List<NavBarItemSpec> = buildList {
+    add(NavBarItemSpec(MainNavTab.Home, Icons.Rounded.CalendarMonth, CohavoraTestTags.NAV_TAB_HOME))
+    add(NavBarItemSpec(MainNavTab.Contacts, Icons.Rounded.Contacts, CohavoraTestTags.NAV_TAB_CONTACTS))
+    if (showMeetingTab) {
+        add(NavBarItemSpec(MainNavTab.Meeting, Icons.Rounded.Videocam, CohavoraTestTags.NAV_TAB_MEETING))
+    }
+    add(NavBarItemSpec(MainNavTab.Settings, Icons.Rounded.Settings, CohavoraTestTags.NAV_TAB_SETTINGS))
+}
+
+@Composable
+fun rememberReduceMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+}
+
+@Composable
+private fun NavBarItemContent(
+    item: NavBarItemSpec,
+    isSelected: Boolean,
+    singleLineEllipsis: Boolean = false,
+    drawSelectionPill: Boolean = true
+) {
+    val p = CohavoraThemeTokens.palette
+    val tabLabel = tr(item.tab.labelRef)
+    Box(
+        modifier = Modifier
+            .width(48.dp)
+            .height(28.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (drawSelectionPill && isSelected) p.accentSoft else Color.Transparent),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = item.icon,
+            contentDescription = tabLabel,
+            tint = if (isSelected) p.accent else p.textMuted,
+            modifier = Modifier.size(19.dp)
+        )
+        if (item.tab == MainNavTab.Meeting) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 8.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(p.success)
+            )
+        }
+    }
+    Spacer(Modifier.height(2.dp))
+    Text(
+        text = tabLabel,
+        color = if (isSelected) p.accent else p.textMuted,
+        fontSize = 10.5.sp,
+        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = if (singleLineEllipsis) TextOverflow.Ellipsis else TextOverflow.Clip
+    )
+}
+
 /**
  * Variant C bottom floating rounded frosted-glass pill navigation island (automatically adapts light/dark palette and border across all three themes).
  */
@@ -381,86 +484,188 @@ fun FloatingGlassNavBar(
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .testTag(CohavoraTestTags.NAV_BAR),
-        shape = RoundedCornerShape(999.dp),
-        color = p.glassBg,
-        border = BorderStroke(1.dp, p.glassBorder),
-        shadowElevation = if (p.isDark) 14.dp else 8.dp
+    val haptic = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotionEnabled()
+    val items = remember(showMeetingTab) { buildNavBarItems(showMeetingTab) }
+    val selectedIndex = items.indexOfFirst { it.tab == currentTab }.coerceAtLeast(0)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "floatingNavPill"
+    )
+    val pillBg = p.accentSoft
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        Row(
+        Surface(
             modifier = Modifier
+                .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag(CohavoraTestTags.NAV_BAR),
+            shape = RoundedCornerShape(999.dp),
+            color = p.glassBg,
+            border = BorderStroke(1.dp, p.glassBorder),
+            shadowElevation = if (p.isDark) 14.dp else 8.dp
         ) {
-            val items = buildList {
-                add(MainNavTab.Home to Icons.Rounded.CalendarMonth)
-                add(MainNavTab.Contacts to Icons.Rounded.Contacts)
-                if (showMeetingTab) {
-                    add(MainNavTab.Meeting to Icons.Rounded.Videocam)
-                }
-                add(MainNavTab.Settings to Icons.Rounded.Settings)
-            }
-            items.forEach { (tab, icon) ->
-                val isSelected = tab == currentTab
-                val tabTag = when (tab) {
-                    MainNavTab.Home -> CohavoraTestTags.NAV_TAB_HOME
-                    MainNavTab.Contacts -> CohavoraTestTags.NAV_TAB_CONTACTS
-                    MainNavTab.Meeting -> CohavoraTestTags.NAV_TAB_MEETING
-                    MainNavTab.Settings -> CohavoraTestTags.NAV_TAB_SETTINGS
-                }
-                val tabLabel = tr(tab.labelRef)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(999.dp))
-                        .testTag(tabTag)
-                        .semantics { selected = isSelected }
-                        .clickable { onSelectTab(tab) }
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(48.dp)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (isSelected) p.accentSoft else Color.Transparent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = tabLabel,
-                            tint = if (isSelected) p.accent else p.textMuted,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        if (tab == MainNavTab.Meeting) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 4.dp, end = 8.dp)
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(p.success)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .drawBehind {
+                        if (items.isNotEmpty() && size.width > 0f) {
+                            val slotWidth = size.width / items.size.toFloat()
+                            val pillW = 48.dp.toPx()
+                            val pillH = 28.dp.toPx()
+                            val centerX = (animatedIndex.coerceIn(0f, (items.size - 1).toFloat()) + 0.5f) * slotWidth
+                            val topY = 4.dp.toPx()
+                            val radius = pillH * 0.5f
+                            drawRoundRect(
+                                color = pillBg,
+                                topLeft = Offset(centerX - pillW * 0.5f, topY),
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(radius, radius)
                             )
                         }
+                    },
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEach { item ->
+                    val isSelected = item.tab == currentTab
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .testTag(item.testTag)
+                            .semantics { selected = isSelected }
+                            .clickable {
+                                if (item.tab != currentTab) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectTab(item.tab)
+                                }
+                            }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        NavBarItemContent(
+                            item = item,
+                            isSelected = isSelected,
+                            drawSelectionPill = false
+                        )
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = tabLabel,
-                        color = if (isSelected) p.accent else p.textMuted,
-                        fontSize = 10.5.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1
-                    )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Vertical left navigation rail for expanded screens (tablets, foldables, and landscape devices >= 600dp).
+ */
+@Composable
+fun CohavoraNavigationRail(
+    currentTab: MainNavTab,
+    onSelectTab: (MainNavTab) -> Unit,
+    showMeetingTab: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val p = CohavoraThemeTokens.palette
+    val haptic = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotionEnabled()
+    val items = remember(showMeetingTab) { buildNavBarItems(showMeetingTab) }
+    val selectedIndex = items.indexOfFirst { it.tab == currentTab }.coerceAtLeast(0)
+    val slotTopsPx = remember { FloatArray(4) { -1f } }
+    val itemTopPadPx = with(LocalDensity.current) { 6.dp.toPx() }
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "navRailPill"
+    )
+    val pillBg = p.accentSoft
+    Surface(
+        modifier = modifier
+            .width(80.dp)
+            .fillMaxHeight()
+            .testTag(CohavoraTestTags.NAV_BAR),
+        color = p.surface
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 14.dp)
+                    .drawBehind {
+                        if (items.isNotEmpty() && size.width > 0f) {
+                            val clamped = animatedIndex.coerceIn(0f, (items.size - 1).toFloat())
+                            val idxLow = clamped.toInt().coerceIn(0, items.size - 1)
+                            val idxHigh = (idxLow + 1).coerceIn(0, items.size - 1)
+                            val frac = clamped - idxLow
+                            val yLow = slotTopsPx[idxLow]
+                            val yHigh = slotTopsPx[idxHigh]
+                            if (yLow >= 0f) {
+                                val resolvedHigh = if (yHigh >= 0f) yHigh else yLow
+                                val topY = yLow + (resolvedHigh - yLow) * frac
+                                val pillW = 48.dp.toPx()
+                                val pillH = 28.dp.toPx()
+                                val leftX = (size.width - pillW) * 0.5f
+                                val radius = pillH * 0.5f
+                                drawRoundRect(
+                                    color = pillBg,
+                                    topLeft = Offset(leftX, topY),
+                                    size = Size(pillW, pillH),
+                                    cornerRadius = CornerRadius(radius, radius)
+                                )
+                            }
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items.forEachIndexed { index, item ->
+                    val isSelected = item.tab == currentTab
+                    val fallbackPillActive = slotTopsPx.getOrElse(index) { -1f } < 0f
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                if (index in slotTopsPx.indices) {
+                                    slotTopsPx[index] = coords.positionInParent().y + itemTopPadPx
+                                }
+                            }
+                            .clip(RoundedCornerShape(16.dp))
+                            .testTag(item.testTag)
+                            .semantics { selected = isSelected }
+                            .clickable {
+                                if (item.tab != currentTab) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectTab(item.tab)
+                                }
+                            }
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        NavBarItemContent(
+                            item = item,
+                            isSelected = isSelected,
+                            singleLineEllipsis = true,
+                            drawSelectionPill = fallbackPillActive
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(p.glassBorder)
+            )
         }
     }
 }

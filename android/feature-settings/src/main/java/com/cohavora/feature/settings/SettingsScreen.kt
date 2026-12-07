@@ -12,8 +12,16 @@ import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,10 +35,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -44,6 +52,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -64,8 +73,6 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,8 +82,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +95,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -103,7 +112,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -119,23 +127,38 @@ import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.LocalAppLanguage
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.kernel.KernelInfoProvider
+import com.cohavora.core.media.AiModelCapabilitiesResolver
 import com.cohavora.core.media.AiModelCatalogClient
+import com.cohavora.core.media.AiStreamingTransport
 import com.cohavora.core.media.MicrophoneLevelMonitor
 import com.cohavora.core.media.NativeSurfaceRendererBridge
 import com.cohavora.core.media.PrejoinDeviceChecks
 import com.cohavora.core.media.SettingsCameraPreviewView
 import com.cohavora.core.media.SpeakerTestPlayer
 import com.cohavora.core.media.SurfaceVideoCodecEncoder
+import com.cohavora.core.model.AiAgentProfile
+import com.cohavora.core.model.AiCaptionDisplayMode
+import com.cohavora.core.model.AiChatMode
+import com.cohavora.core.model.AiKeyStoragePolicy
+import com.cohavora.core.model.AiModelCapabilities
+import com.cohavora.core.model.AiProtocolDialect
+import com.cohavora.core.model.AiReasoningEffort
+import com.cohavora.core.model.AiSpeechProfile
+import com.cohavora.core.model.AiSpeechSourceMode
+import com.cohavora.core.model.AiTranslationWorkingMode
 import com.cohavora.core.model.AppLanguage
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.AppSettingsState
+import com.cohavora.core.model.AppStringRef
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.AppUpdateStage
 import com.cohavora.core.model.AppUpdateUi
 import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.AudioRoute
+import com.cohavora.core.model.CopilotProbeResultUi
 import com.cohavora.core.model.EventStreamConnectionState
 import com.cohavora.core.model.PresenceStatus
 import com.cohavora.core.model.ResolvedAppLanguage
@@ -144,7 +167,47 @@ import com.cohavora.core.model.VideoCodecPreference
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-private enum class SettingsPickerSheet { Language, Codec, AudioRoute, ProfileEdit, AiModel }
+private enum class SettingsPickerSheet {
+    Language,
+    Codec,
+    AudioRoute,
+    ProfileEdit,
+    AiModel,
+    AiSpeechModel,
+    AiProfile,
+    AiSpeechProfile,
+    AiTranslationProfile,
+    AiProtocol,
+    AiProviderPreset,
+    AiVoicePreset,
+    AiReasoning,
+}
+
+private val CHAT_ADVANCED_ENTRY_IDS = setOf(
+    "ai_advanced_runtime",
+    "ai_custom_headers",
+    "ai_timeouts",
+    "ai_context_history",
+    "ai_clear_history",
+)
+
+private val SPEECH_ENTRY_IDS = setOf(
+    "ai_voice_input",
+    "ai_speech_source",
+    "ai_vad_segmentation",
+    "ai_speech_language",
+    "ai_speech_advanced",
+)
+
+private val SPEECH_ADVANCED_ENTRY_IDS = setOf(
+    "ai_vad_segmentation",
+    "ai_speech_language",
+    "ai_speech_advanced",
+)
+
+private val TRANSLATION_ADVANCED_ENTRY_IDS = setOf(
+    "ai_translation_override",
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -182,9 +245,232 @@ fun SettingsScreen(
     onCancelUpdate: () -> Unit = {},
     aiAssistantApiKey: String = "",
     onUpdateAiAssistantApiKey: (String) -> Unit = {},
+    aiProbeResult: CopilotProbeResultUi = CopilotProbeResultUi(),
+    aiApiKeyPersisted: Boolean = false,
+    onProbeAiConnection: () -> Unit = {},
+    onSelectAiProfile: (String) -> Unit = {},
+    onCreateAiProfile: (String) -> Unit = {},
+    onDeleteAiProfile: (String) -> Unit = {},
+    onChangeAiKeyStoragePolicy: (AiKeyStoragePolicy) -> Unit = {},
+    onUpdateActiveAiProfile: ((AiAgentProfile) -> AiAgentProfile) -> Unit = { transform ->
+        onUpdateSettings { cur ->
+            val p = transform(cur.activeAiProfile())
+            val list = cur.effectiveAiProfiles().map { if (it.id == p.id) p else it }
+            cur.copy(aiProfiles = list, aiAssistantEndpoint = p.endpoint, aiAssistantModel = p.model)
+        }
+    },
     navRequest: SettingsNavRequest? = null,
     onConsumeNavRequest: () -> Unit = {},
     onSubPageActiveChanged: (Boolean) -> Unit = {},
+    onNavigateBackToCaller: (() -> Unit)? = null,
+    dndPermissionGranted: Boolean = false,
+    onRequestDndPermission: () -> Unit = {},
+    aiVoiceApiKey: String = "",
+    onUpdateAiVoiceApiKey: (String) -> Unit = {},
+    aiVoiceProbeResult: CopilotProbeResultUi = CopilotProbeResultUi(),
+    onProbeAiVoiceConnection: () -> Unit = {},
+    aiHasSavedKey: Boolean = aiAssistantApiKey.isNotBlank() || aiApiKeyPersisted,
+    onSaveAiApiKey: (String) -> Unit = { key -> onUpdateAiAssistantApiKey(key) },
+    onClearAiApiKey: () -> Unit = { onUpdateAiAssistantApiKey("") },
+    onProbeAiConfig: ((draftKeyOverride: String?) -> Unit)? = null,
+    onDuplicateAiProfile: (String) -> Unit = { sourceId ->
+        onUpdateSettings { cur ->
+            val list = cur.effectiveAiProfiles()
+            if (list.size >= AiAgentProfile.MAX_PROFILES) return@onUpdateSettings cur
+            val src = list.firstOrNull { it.id == sourceId } ?: cur.activeAiProfile()
+            val newId = "profile_${System.currentTimeMillis()}"
+            val copySuffix = AppStrings.get(S.settings_ai_profile_copy_suffix)
+            val cloned = src.copy(id = newId, name = "${src.displayName} ($copySuffix)")
+            cur.copy(
+                aiProfiles = list + cloned,
+                activeAiProfileId = newId,
+                aiAssistantEndpoint = cloned.endpoint,
+                aiAssistantModel = cloned.model,
+            )
+        }
+    },
+    onClearSavedAiHistory: () -> Unit = {},
+    onResetAiAdvancedDefaults: () -> Unit = {
+        onUpdateActiveAiProfile { cur ->
+            cur.copy(
+                temperature = AiAgentProfile.DEFAULT_TEMPERATURE,
+                maxContextMessages = AiAgentProfile.DEFAULT_MAX_CONTEXT_MESSAGES,
+                persistHistory = true,
+                customHeaders = emptyMap(),
+                connectTimeoutMs = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+                idleTimeoutMs = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+            )
+        }
+    },
+    aiVoiceHasSavedKey: Boolean = aiVoiceApiKey.isNotBlank(),
+    aiSpeechApiKeyPersisted: Boolean = false,
+    onSetAiSpeechSourceMode: (AiSpeechSourceMode) -> Unit = { mode ->
+        onUpdateSettings { it.copy(aiSpeechSourceMode = mode) }
+    },
+    onSelectAiSpeechProfile: (String) -> Unit = { profileId ->
+        onUpdateSettings { cur ->
+            val target = cur.effectiveAiSpeechProfiles().firstOrNull { it.id == profileId }
+                ?: return@onUpdateSettings cur
+            cur.copy(
+                activeAiSpeechProfileId = target.id,
+                aiVoiceInputEndpoint = target.endpoint,
+                aiVoiceInputModel = target.model,
+                aiVoiceInputLanguage = target.language,
+                aiVoiceInputPrompt = target.prompt,
+            )
+        }
+    },
+    onCreateAiSpeechProfile: (String) -> Unit = { name ->
+        onUpdateSettings { cur ->
+            val list = cur.effectiveAiSpeechProfiles()
+            if (list.size >= AiSpeechProfile.MAX_SPEECH_PROFILES) return@onUpdateSettings cur
+            val clean = name.trim().take(64).ifBlank { return@onUpdateSettings cur }
+            val newId = "speech_${System.currentTimeMillis()}"
+            val created = AiSpeechProfile(id = newId, name = clean)
+            cur.copy(
+                aiSpeechProfiles = list + created,
+                activeAiSpeechProfileId = newId,
+                aiVoiceInputEndpoint = created.endpoint,
+                aiVoiceInputModel = created.model,
+                aiVoiceInputLanguage = created.language,
+                aiVoiceInputPrompt = created.prompt,
+            )
+        }
+    },
+    onDuplicateAiSpeechProfile: (String) -> Unit = { sourceId ->
+        onUpdateSettings { cur ->
+            val list = cur.effectiveAiSpeechProfiles()
+            if (list.size >= AiSpeechProfile.MAX_SPEECH_PROFILES) return@onUpdateSettings cur
+            val src = list.firstOrNull { it.id == sourceId } ?: cur.activeAiSpeechProfile()
+            val newId = "speech_${System.currentTimeMillis()}"
+            val copySuffix = AppStrings.get(S.settings_ai_profile_copy_suffix)
+            val cloned = src.copy(id = newId, name = "${src.displayName} ($copySuffix)")
+            cur.copy(
+                aiSpeechProfiles = list + cloned,
+                activeAiSpeechProfileId = newId,
+                aiVoiceInputEndpoint = cloned.endpoint,
+                aiVoiceInputModel = cloned.model,
+                aiVoiceInputLanguage = cloned.language,
+                aiVoiceInputPrompt = cloned.prompt,
+            )
+        }
+    },
+    onDeleteAiSpeechProfile: (String) -> Unit = { profileId ->
+        onUpdateSettings { cur ->
+            val list = cur.effectiveAiSpeechProfiles()
+            if (list.size <= 1 || list.none { it.id == profileId }) {
+                return@onUpdateSettings cur
+            }
+            val next = list.filterNot { it.id == profileId }
+            val active = next.firstOrNull { it.id == cur.activeAiSpeechProfileId } ?: next.first()
+            cur.copy(
+                aiSpeechProfiles = next,
+                activeAiSpeechProfileId = active.id,
+                aiVoiceInputEndpoint = active.endpoint,
+                aiVoiceInputModel = active.model,
+                aiVoiceInputLanguage = active.language,
+                aiVoiceInputPrompt = active.prompt,
+            )
+        }
+    },
+    onSaveAiSpeechProfile: (AiSpeechProfile) -> Unit = { updated ->
+        onUpdateSettings { cur ->
+            val list = cur.effectiveAiSpeechProfiles()
+            val nextList = list.map { if (it.id == updated.id) updated else it }
+            cur.copy(
+                aiSpeechProfiles = nextList,
+                activeAiSpeechProfileId = updated.id,
+                aiVoiceInputEndpoint = updated.endpoint,
+                aiVoiceInputModel = updated.model,
+                aiVoiceInputLanguage = updated.language,
+                aiVoiceInputPrompt = updated.prompt,
+            )
+        }
+    },
+    onSaveAiSpeechKey: (String) -> Unit = { key -> onUpdateAiVoiceApiKey(key) },
+    onClearAiSpeechKey: () -> Unit = { onUpdateAiVoiceApiKey("") },
+    onChangeAiSpeechKeyStoragePolicy: (AiKeyStoragePolicy) -> Unit = {},
+    onProbeAiSpeechConfig: ((draftKeyOverride: String?) -> Unit)? = null,
+    onSetAiVadConfig: (autoSegment: Boolean, thresholdDb: Int, silenceCommitMs: Int) -> Unit = { autoSeg, thresh, silenceMs ->
+        onUpdateSettings {
+            it.copy(
+                aiVadAutoSegment = autoSeg,
+                aiVadThresholdDb = thresh.coerceIn(-70, -15),
+                aiVadSilenceCommitMs = silenceMs.coerceIn(200, 3000),
+            )
+        }
+    },
+    onSetAiVoiceLanguageAndPrompt: (language: String, prompt: String) -> Unit = { lang, prompt ->
+        onUpdateSettings { cur ->
+            val cleanLang = lang.trim().ifBlank { "auto" }
+            val cleanPrompt = prompt.take(500)
+            val list = cur.effectiveAiSpeechProfiles()
+            val active = cur.activeAiSpeechProfile()
+            val updated = active.copy(language = cleanLang, prompt = cleanPrompt)
+            cur.copy(
+                aiSpeechProfiles = list.map { if (it.id == updated.id) updated else it },
+                aiVoiceInputLanguage = cleanLang,
+                aiVoiceInputPrompt = cleanPrompt,
+            )
+        }
+    },
+    onResetAiSpeechAdvancedDefaults: () -> Unit = {
+        onUpdateSettings { cur ->
+            val list = cur.effectiveAiSpeechProfiles()
+            val active = cur.activeAiSpeechProfile()
+            val updated = active.copy(
+                language = "auto",
+                prompt = "",
+                customHeaders = emptyMap(),
+                connectTimeoutMs = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+                idleTimeoutMs = AiSpeechProfile.DEFAULT_SPEECH_IDLE_TIMEOUT_MS,
+            )
+            cur.copy(
+                aiSpeechProfiles = list.map { if (it.id == updated.id) updated else it },
+                aiVadAutoSegment = true,
+                aiVadThresholdDb = AppSettingsState.DEFAULT_VAD_THRESHOLD_DB,
+                aiVadSilenceCommitMs = AppSettingsState.DEFAULT_VAD_SILENCE_COMMIT_MS,
+                aiVoiceInputLanguage = "auto",
+                aiVoiceInputPrompt = "",
+            )
+        }
+    },
+    onSetAiChatMode: (AiChatMode) -> Unit = { mode ->
+        onUpdateSettings { it.copy(aiChatMode = mode) }
+    },
+    onSetAiCaptionDisplayMode: (AiCaptionDisplayMode) -> Unit = { mode ->
+        onUpdateSettings { it.copy(aiCaptionDisplayMode = mode) }
+    },
+    onSetAiTranslationConfig: (
+        targetLanguage: String,
+        workingMode: AiTranslationWorkingMode,
+        preferRoomAgent: Boolean,
+        includeLocalMic: Boolean,
+        profileId: String,
+        modelOverride: String,
+        systemPrompt: String,
+    ) -> Unit = { targetLanguage, workingMode, preferRoomAgent, includeLocalMic, profileId, modelOverride, systemPrompt ->
+        onUpdateSettings {
+            it.copy(
+                aiTranslationTargetLanguage = targetLanguage.trim().ifBlank { AppSettingsState.DEFAULT_TRANSLATION_TARGET_LANGUAGE },
+                aiTranslationWorkingMode = workingMode,
+                aiPreferRoomAgentTranslation = preferRoomAgent,
+                aiTranslationIncludeLocalMic = includeLocalMic,
+                aiTranslationProfileId = profileId.trim(),
+                aiTranslationModelOverride = modelOverride.trim().take(160),
+                aiTranslationSystemPrompt = systemPrompt.take(2000),
+            )
+        }
+    },
+    onResetAiTranslationAdvancedDefaults: () -> Unit = {
+        onUpdateSettings {
+            it.copy(
+                aiTranslationProfileId = "",
+                aiTranslationModelOverride = "",
+                aiTranslationSystemPrompt = "",
+            )
+        }
+    },
 ) {
     val p = CohavoraThemeTokens.palette
     val currentLanguage = LocalAppLanguage.current
@@ -205,6 +491,7 @@ fun SettingsScreen(
     var rendererReady by remember { mutableStateOf(NativeSurfaceRendererBridge.isAvailable) }
 
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.Root) }
+    var returnFromPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var avSubTab by rememberSaveable { mutableStateOf(AvSubTab.Audio) }
     var shareSecuritySubTab by rememberSaveable { mutableStateOf(ShareSecuritySubTab.Share) }
     var aiSubTab by rememberSaveable { mutableStateOf(AiSubTab.Config) }
@@ -245,17 +532,73 @@ fun SettingsScreen(
     var profileEmail by rememberSaveable { mutableStateOf("") }
     var profilePhone by rememberSaveable { mutableStateOf("") }
 
-    // AI assistant model catalog fetch state
+    val latestSettings by rememberUpdatedState(settings)
+    val aiProfiles = settings.effectiveAiProfiles()
+    val activeProfile = settings.activeAiProfile()
+    val aiSpeechProfiles = settings.effectiveAiSpeechProfiles()
+    val activeSpeechProfile = settings.activeAiSpeechProfile()
+
+    // Non-prefilled per-profile key drafts and P0/P1/P2 AI UI state
+    var draftAiApiKey by rememberSaveable(activeProfile.id) { mutableStateOf("") }
     var showAiApiKey by rememberSaveable { mutableStateOf(false) }
+    var draftSpeechApiKey by rememberSaveable(activeSpeechProfile.id) { mutableStateOf("") }
+    var showAiVoiceApiKey by rememberSaveable { mutableStateOf(false) }
+
+    val latestDraftAiApiKey by rememberUpdatedState(draftAiApiKey)
+    val latestDraftSpeechApiKey by rememberUpdatedState(draftSpeechApiKey)
+    val latestAiAssistantApiKey by rememberUpdatedState(aiAssistantApiKey)
+    val latestAiVoiceApiKey by rememberUpdatedState(aiVoiceApiKey)
+    val latestOnSaveAiApiKey by rememberUpdatedState(onSaveAiApiKey)
+    val latestOnSaveAiSpeechKey by rememberUpdatedState(onSaveAiSpeechKey)
+
+    val commitPendingChatApiKey: () -> String? = {
+        val valid = normalizeCommitableAiApiKey(latestDraftAiApiKey)
+        if (valid != null) {
+            latestOnSaveAiApiKey(valid)
+            draftAiApiKey = ""
+        }
+        valid
+    }
+    val commitPendingSpeechApiKey: () -> String? = {
+        val valid = normalizeCommitableAiApiKey(latestDraftSpeechApiKey)
+        if (valid != null) {
+            latestOnSaveAiSpeechKey(valid)
+            draftSpeechApiKey = ""
+        }
+        valid
+    }
+    val commitAllPendingAiApiKeys: () -> Unit = {
+        commitPendingChatApiKey()
+        commitPendingSpeechApiKey()
+    }
+
+    var showAdvancedAiParams by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedSpeechParams by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedTranslationParams by rememberSaveable { mutableStateOf(false) }
+
+    var showCreateChatProfileDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteChatProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreateSpeechProfileDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteSpeechProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showClearHistoryDialog by rememberSaveable { mutableStateOf(false) }
+    var historyClearedFeedback by rememberSaveable { mutableStateOf(false) }
+    var activeAiInfoDialog by remember { mutableStateOf<Pair<AppStringRef, AppStringRef>?>(null) }
+
     var fetchingModels by remember { mutableStateOf(false) }
     var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchedCapabilities by remember { mutableStateOf<Map<String, AiModelCapabilities>>(emptyMap()) }
+    var fetchedChatSpeechModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var hasFetchedChatSpeechModels by remember { mutableStateOf(false) }
     var filteredNonChatCount by remember { mutableIntStateOf(0) }
     var hasFetchedModels by remember { mutableStateOf(false) }
     var modelFetchError by remember { mutableStateOf<String?>(null) }
     var modelFilterQuery by remember { mutableStateOf("") }
     var activeFetchCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
     var fetchEpoch by remember { mutableIntStateOf(0) }
-    var lastCachedEndpoint by remember { mutableStateOf(settings.aiAssistantEndpoint) }
+    var lastCachedEndpoint by remember { mutableStateOf(activeProfile.endpoint) }
+    var lastCachedProfileId by remember { mutableStateOf(activeProfile.id) }
+    var lastCachedProtocol by remember { mutableStateOf(activeProfile.protocol) }
+    var lastAutoFetchSignature by remember { mutableStateOf<String?>(null) }
 
     val cancelInFlightModelFetch = {
         fetchEpoch++
@@ -264,15 +607,125 @@ fun SettingsScreen(
         fetchingModels = false
     }
 
-    LaunchedEffect(settings.aiAssistantEndpoint) {
-        if (settings.aiAssistantEndpoint != lastCachedEndpoint) {
-            lastCachedEndpoint = settings.aiAssistantEndpoint
+    LaunchedEffect(activeProfile.id, activeProfile.endpoint, activeProfile.protocol) {
+        if (activeProfile.endpoint != lastCachedEndpoint ||
+            activeProfile.id != lastCachedProfileId ||
+            activeProfile.protocol != lastCachedProtocol
+        ) {
+            lastCachedEndpoint = activeProfile.endpoint
+            lastCachedProfileId = activeProfile.id
+            lastCachedProtocol = activeProfile.protocol
+            lastAutoFetchSignature = null
             cancelInFlightModelFetch()
             fetchedModels = emptyList()
+            fetchedCapabilities = emptyMap()
+            fetchedChatSpeechModels = emptyList()
+            hasFetchedChatSpeechModels = false
             filteredNonChatCount = 0
             hasFetchedModels = false
             modelFetchError = null
             if (activePicker == SettingsPickerSheet.AiModel) {
+                activePicker = null
+            }
+        }
+    }
+
+    var fetchingSpeechModels by remember { mutableStateOf(false) }
+    var fetchedSpeechModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var hasFetchedSpeechModels by remember { mutableStateOf(false) }
+    var speechModelFetchError by remember { mutableStateOf<String?>(null) }
+    var speechModelFilterQuery by remember { mutableStateOf("") }
+    var activeSpeechFetchCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var speechFetchEpoch by remember { mutableIntStateOf(0) }
+    var lastSpeechAutoFetchSignature by remember { mutableStateOf<String?>(null) }
+
+    val effectiveSpeechSourceMode = settings.aiSpeechSourceMode
+    val effectiveSpeechOwnerId = if (effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
+        "chat:${activeProfile.id}"
+    } else {
+        "speech:${activeSpeechProfile.id}"
+    }
+    val effectiveSpeechEndpoint = if (effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
+        activeProfile.endpoint
+    } else {
+        activeSpeechProfile.endpoint
+    }
+    val effectiveSpeechProtocol = if (effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
+        activeProfile.protocol
+    } else {
+        AiProtocolDialect.OpenAiChatSse
+    }
+    val effectiveSpeechKeyForFetch = resolveEffectiveSpeechApiKey(
+        sourceMode = effectiveSpeechSourceMode,
+        chatEndpoint = activeProfile.endpoint,
+        speechEndpoint = activeSpeechProfile.endpoint,
+        draftChatKey = draftAiApiKey,
+        savedChatKey = aiAssistantApiKey,
+        draftSpeechKey = draftSpeechApiKey,
+        savedSpeechKey = aiVoiceApiKey,
+    )
+    val effectiveSpeechHeadersForFetch = if (effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
+        activeProfile.customHeaders
+    } else {
+        activeSpeechProfile.customHeaders
+    }
+    val effectiveSpeechConnectTimeoutMs = if (effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
+        activeProfile.connectTimeoutMs
+    } else {
+        activeSpeechProfile.connectTimeoutMs
+    }
+    val effectiveSpeechIdleTimeoutMs = activeSpeechProfile.idleTimeoutMs
+
+    var lastCachedSpeechSourceMode by remember { mutableStateOf(effectiveSpeechSourceMode) }
+    var lastCachedSpeechOwnerId by remember { mutableStateOf(effectiveSpeechOwnerId) }
+    var lastCachedSpeechEndpoint by remember { mutableStateOf(effectiveSpeechEndpoint) }
+    var lastCachedSpeechProtocol by remember { mutableStateOf(effectiveSpeechProtocol) }
+
+    val cancelInFlightSpeechModelFetch = {
+        speechFetchEpoch++
+        activeSpeechFetchCancel?.invoke()
+        activeSpeechFetchCancel = null
+        fetchingSpeechModels = false
+    }
+
+    LaunchedEffect(
+        effectiveSpeechSourceMode,
+        effectiveSpeechOwnerId,
+        effectiveSpeechEndpoint,
+        effectiveSpeechProtocol,
+    ) {
+        if (effectiveSpeechSourceMode != lastCachedSpeechSourceMode ||
+            effectiveSpeechOwnerId != lastCachedSpeechOwnerId ||
+            effectiveSpeechEndpoint != lastCachedSpeechEndpoint ||
+            effectiveSpeechProtocol != lastCachedSpeechProtocol
+        ) {
+            lastCachedSpeechSourceMode = effectiveSpeechSourceMode
+            lastCachedSpeechOwnerId = effectiveSpeechOwnerId
+            lastCachedSpeechEndpoint = effectiveSpeechEndpoint
+            lastCachedSpeechProtocol = effectiveSpeechProtocol
+            lastSpeechAutoFetchSignature = null
+            cancelInFlightSpeechModelFetch()
+            val canReuseChatSpeechCache =
+                effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat &&
+                    hasFetchedChatSpeechModels &&
+                    activeProfile.id == lastCachedProfileId &&
+                    activeProfile.endpoint == lastCachedEndpoint &&
+                    activeProfile.protocol == lastCachedProtocol
+            if (canReuseChatSpeechCache) {
+                fetchedSpeechModels = fetchedChatSpeechModels
+                hasFetchedSpeechModels = true
+                speechModelFetchError = null
+                val ep = effectiveSpeechEndpoint.trim()
+                if (ep.isNotEmpty()) {
+                    lastSpeechAutoFetchSignature =
+                        "${effectiveSpeechSourceMode.name}|$effectiveSpeechOwnerId|$ep|${effectiveSpeechProtocol.wireId}|${effectiveSpeechKeyForFetch.hashCode()}|${effectiveSpeechHeadersForFetch.hashCode()}"
+                }
+            } else {
+                fetchedSpeechModels = emptyList()
+                hasFetchedSpeechModels = false
+                speechModelFetchError = null
+            }
+            if (activePicker == SettingsPickerSheet.AiSpeechModel) {
                 activePicker = null
             }
         }
@@ -307,37 +760,82 @@ fun SettingsScreen(
         }
     }
 
+    val isWide = rememberIsExpandedLayout()
+    val activeDetailPage = if (isWide && currentPage == SettingsPage.Root) SettingsPage.General else currentPage
+
     LaunchedEffect(navRequest) {
         val req = navRequest ?: return@LaunchedEffect
+        commitAllPendingAiApiKeys()
         currentPage = req.page
-        if (req.page == SettingsPage.AiAssistant && req.aiSubTab != null) {
-            aiSubTab = req.aiSubTab
+        val targetHighlight = req.highlightItemId
+        if (req.page == SettingsPage.AiAssistant) {
+            val resolvedTab = when {
+                targetHighlight in SPEECH_ENTRY_IDS &&
+                    (req.aiSubTab == null || req.aiSubTab == AiSubTab.Config) -> AiSubTab.Speech
+                req.aiSubTab != null -> req.aiSubTab
+                !targetHighlight.isNullOrBlank() -> SettingsSearchIndex.entryById(targetHighlight)?.aiSubTab
+                else -> null
+            }
+            if (resolvedTab != null) {
+                aiSubTab = resolvedTab
+            }
         }
+        returnFromPage = if (req.returnToCallerOnBack) req.page else null
         searchQuery = ""
-        highlightedItemId = null
+        highlightedItemId = targetHighlight
+        if (targetHighlight != null) {
+            if (targetHighlight in CHAT_ADVANCED_ENTRY_IDS) {
+                showAdvancedAiParams = true
+            }
+            if (targetHighlight in SPEECH_ADVANCED_ENTRY_IDS) {
+                showAdvancedSpeechParams = true
+            }
+            if (targetHighlight in TRANSLATION_ADVANCED_ENTRY_IDS) {
+                showAdvancedTranslationParams = true
+            }
+            highlightNonce++
+        }
         onConsumeNavRequest()
     }
 
-    LaunchedEffect(currentPage) {
-        onSubPageActiveChanged(currentPage != SettingsPage.Root)
+    LaunchedEffect(isWide, currentPage) {
+        onSubPageActiveChanged(!isWide && currentPage != SettingsPage.Root)
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            commitAllPendingAiApiKeys()
             onSubPageActiveChanged(false)
+            returnFromPage = null
             fetchEpoch++
             activeFetchCancel?.invoke()
             activeFetchCancel = null
+            speechFetchEpoch++
+            activeSpeechFetchCancel?.invoke()
+            activeSpeechFetchCancel = null
         }
     }
 
-    BackHandler(enabled = currentPage != SettingsPage.Root) {
-        currentPage = SettingsPage.Root
+    val canReturnToCaller = returnFromPage != null && currentPage == returnFromPage && onNavigateBackToCaller != null
+    val handleSubPageBack: () -> Unit = {
+        commitAllPendingAiApiKeys()
+        if (canReturnToCaller) {
+            returnFromPage = null
+            currentPage = SettingsPage.Root
+            onNavigateBackToCaller?.invoke()
+        } else {
+            returnFromPage = null
+            currentPage = SettingsPage.Root
+        }
     }
 
-    LaunchedEffect(currentPage, avSubTab) {
-        val onVideoTab = currentPage == SettingsPage.AudioVideo && avSubTab == AvSubTab.Video
-        val onAudioTab = currentPage == SettingsPage.AudioVideo && avSubTab == AvSubTab.Audio
+    BackHandler(enabled = (!isWide && currentPage != SettingsPage.Root) || (isWide && canReturnToCaller)) {
+        handleSubPageBack()
+    }
+
+    LaunchedEffect(activeDetailPage, avSubTab) {
+        val onVideoTab = activeDetailPage == SettingsPage.AudioVideo && avSubTab == AvSubTab.Video
+        val onAudioTab = activeDetailPage == SettingsPage.AudioVideo && avSubTab == AvSubTab.Audio
         if (!onVideoTab && camPreviewEnabled) {
             camPreviewEnabled = false
         }
@@ -451,7 +949,39 @@ fun SettingsScreen(
     }
 
     val rootListState = rememberLazyListState()
-    val subListState = rememberLazyListState()
+    val generalListState = rememberLazyListState()
+    val avAudioListState = rememberLazyListState()
+    val avVideoListState = rememberLazyListState()
+    val shareListState = rememberLazyListState()
+    val e2eeListState = rememberLazyListState()
+    val aiConfigListState = rememberLazyListState()
+    val aiSpeechListState = rememberLazyListState()
+    val aiCopilotListState = rememberLazyListState()
+    val aboutUpdateListState = rememberLazyListState()
+    val aboutDiagListState = rememberLazyListState()
+    val subListStateForPage: (SettingsPage) -> LazyListState = { target ->
+        when (target) {
+            SettingsPage.General -> generalListState
+            SettingsPage.AudioVideo -> when (avSubTab) {
+                AvSubTab.Audio -> avAudioListState
+                AvSubTab.Video -> avVideoListState
+            }
+            SettingsPage.ShareSecurity -> when (shareSecuritySubTab) {
+                ShareSecuritySubTab.Share -> shareListState
+                ShareSecuritySubTab.E2ee -> e2eeListState
+            }
+            SettingsPage.AiAssistant -> when (aiSubTab) {
+                AiSubTab.Config -> aiConfigListState
+                AiSubTab.Speech -> aiSpeechListState
+                AiSubTab.Copilot -> aiCopilotListState
+            }
+            SettingsPage.About -> when (aboutSubTab) {
+                AboutSubTab.Update -> aboutUpdateListState
+                AboutSubTab.Diagnostics -> aboutDiagListState
+            }
+            SettingsPage.Root -> rootListState
+        }
+    }
 
     val openProfileSheet: () -> Unit = {
         profileNick = userProfile.nickname.ifBlank { userName }
@@ -462,6 +992,7 @@ fun SettingsScreen(
     }
 
     val navigateFromSearch: (SettingsSearchEntry) -> Unit = { entry ->
+        commitAllPendingAiApiKeys()
         if (entry.opensProfileSheet) {
             currentPage = SettingsPage.Root
             openProfileSheet()
@@ -474,32 +1005,39 @@ fun SettingsScreen(
             if (entry.page == SettingsPage.Root) {
                 searchQuery = ""
             }
+            if (entry.id in CHAT_ADVANCED_ENTRY_IDS) {
+                showAdvancedAiParams = true
+            }
+            if (entry.id in SPEECH_ADVANCED_ENTRY_IDS) {
+                showAdvancedSpeechParams = true
+            }
+            if (entry.id in TRANSLATION_ADVANCED_ENTRY_IDS) {
+                showAdvancedTranslationParams = true
+            }
             highlightedItemId = entry.id
             highlightNonce++
         }
     }
 
-    val visibleSubKeys = remember(currentPage, avSubTab, shareSecuritySubTab, aiSubTab, aboutSubTab) {
-        subPageScrollKeys(currentPage, avSubTab, shareSecuritySubTab, aiSubTab, aboutSubTab)
+    val visibleSubKeys = remember(activeDetailPage, avSubTab, shareSecuritySubTab, aiSubTab, aboutSubTab) {
+        subPageScrollKeys(activeDetailPage, avSubTab, shareSecuritySubTab, aiSubTab, aboutSubTab)
     }
 
-    LaunchedEffect(currentPage, avSubTab, shareSecuritySubTab, aiSubTab, aboutSubTab) {
-        if (highlightedItemId == null && currentPage != SettingsPage.Root) {
-            subListState.scrollToItem(0)
+    LaunchedEffect(activeDetailPage, avSubTab, shareSecuritySubTab, aiSubTab, aboutSubTab) {
+        if (highlightedItemId == null && activeDetailPage != SettingsPage.Root) {
+            subListStateForPage(activeDetailPage).scrollToItem(0)
         }
     }
 
-    LaunchedEffect(highlightedItemId, highlightNonce, currentPage, visibleSubKeys) {
+    LaunchedEffect(highlightedItemId, highlightNonce, currentPage, activeDetailPage, visibleSubKeys) {
         val targetId = highlightedItemId ?: return@LaunchedEffect
-        if (currentPage == SettingsPage.Root) {
-            if (targetId == "logout") {
-                runCatching { rootListState.animateScrollToItem(4) }
-            }
-        } else {
+        if (currentPage == SettingsPage.Root && targetId == "logout") {
+            runCatching { rootListState.animateScrollToItem(4) }
+        } else if (activeDetailPage != SettingsPage.Root) {
             val targetKey = scrollKeyForEntry(targetId)
             val idx = visibleSubKeys.indexOf(targetKey)
             if (idx >= 0) {
-                runCatching { subListState.animateScrollToItem(idx) }
+                runCatching { subListStateForPage(activeDetailPage).animateScrollToItem(idx) }
             }
         }
         delay(1800L)
@@ -508,25 +1046,42 @@ fun SettingsScreen(
         }
     }
 
-    val startFetchModels: () -> Unit = {
-        val ep = settings.aiAssistantEndpoint.trim()
+    val runFetchModels: (openPickerOnSuccess: Boolean, silentOnError: Boolean) -> Unit = { openPickerOnSuccess, silentOnError ->
+        val profileSnapshot = latestSettings.activeAiProfile()
+        val ep = profileSnapshot.endpoint.trim()
+        val committedKey = if (!silentOnError) commitPendingChatApiKey() else null
+        val keyForFetch = committedKey ?: latestDraftAiApiKey.trim().ifBlank { latestAiAssistantApiKey.trim() }
         if (ep.isEmpty()) {
-            modelFetchError = AppStrings.get(S.settings_ai_endpoint_required)
+            if (!silentOnError) {
+                modelFetchError = AppStrings.get(S.settings_ai_endpoint_required)
+            }
+        } else if (!AiModelCapabilitiesResolver.isAllowedAiEndpointUri(ep)) {
+            if (!silentOnError) {
+                modelFetchError = AppStrings.get(S.settings_ai_invalid_url_hint)
+            }
         } else {
-            val resolved = runCatching { AiModelCatalogClient.resolveModelsUrl(ep) }
+            val resolved = runCatching { AiModelCatalogClient.resolveModelsUrl(ep, profileSnapshot.protocol) }
             if (resolved.isFailure) {
-                modelFetchError = resolved.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                    ?: AppStrings.get(S.settings_ai_invalid_url_for_models)
+                if (!silentOnError) {
+                    modelFetchError = resolved.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: AppStrings.get(S.settings_ai_invalid_url_for_models)
+                }
             } else {
                 fetchEpoch++
                 val reqEpoch = fetchEpoch
                 activeFetchCancel?.invoke()
                 activeFetchCancel = null
                 fetchingModels = true
-                modelFetchError = null
+                if (!silentOnError) {
+                    modelFetchError = null
+                }
                 val cancelFn = AiModelCatalogClient.fetchModels(
                     endpoint = ep,
-                    apiKey = aiAssistantApiKey.trim(),
+                    apiKey = keyForFetch,
+                    protocol = profileSnapshot.protocol,
+                    customHeaders = profileSnapshot.customHeaders,
+                    connectTimeoutMs = profileSnapshot.connectTimeoutMs,
+                    idleTimeoutMs = profileSnapshot.idleTimeoutMs,
                     onComplete = { result ->
                         postToMain {
                             if (reqEpoch != fetchEpoch) return@postToMain
@@ -534,16 +1089,51 @@ fun SettingsScreen(
                             activeFetchCancel = null
                             result.onSuccess { catalog ->
                                 fetchedModels = catalog.models
+                                fetchedCapabilities = catalog.capabilities
+                                fetchedChatSpeechModels = catalog.speechModels
+                                hasFetchedChatSpeechModels = true
                                 filteredNonChatCount = catalog.filteredNonChatCount
                                 hasFetchedModels = true
                                 modelFetchError = null
+                                val liveNow = latestSettings
+                                if (liveNow.aiSpeechSourceMode == AiSpeechSourceMode.FollowChat &&
+                                    liveNow.activeAiProfile().id == profileSnapshot.id &&
+                                    liveNow.activeAiProfile().endpoint.trim() == ep &&
+                                    liveNow.activeAiProfile().protocol == profileSnapshot.protocol
+                                ) {
+                                    fetchedSpeechModels = catalog.speechModels
+                                    hasFetchedSpeechModels = true
+                                    speechModelFetchError = null
+                                    lastSpeechAutoFetchSignature =
+                                        "${AiSpeechSourceMode.FollowChat.name}|chat:${profileSnapshot.id}|$ep|${profileSnapshot.protocol.wireId}|${keyForFetch.hashCode()}|${profileSnapshot.customHeaders.hashCode()}"
+                                }
                                 if (catalog.models.isNotEmpty()) {
-                                    modelFilterQuery = ""
-                                    activePicker = SettingsPickerSheet.AiModel
+                                    val liveProfile = latestSettings.activeAiProfile()
+                                    val curModel = liveProfile.model.trim()
+                                    if (liveProfile.id == profileSnapshot.id &&
+                                        (curModel.isEmpty() || catalog.models.none { it == curModel })
+                                    ) {
+                                        onUpdateActiveAiProfile { cur ->
+                                            val latestModel = cur.model.trim()
+                                            if (cur.id == profileSnapshot.id &&
+                                                (latestModel.isEmpty() || catalog.models.none { it == latestModel })
+                                            ) {
+                                                cur.copy(model = catalog.models.first())
+                                            } else {
+                                                cur
+                                            }
+                                        }
+                                    }
+                                    if (openPickerOnSuccess) {
+                                        modelFilterQuery = ""
+                                        activePicker = SettingsPickerSheet.AiModel
+                                    }
                                 }
                             }.onFailure { err ->
-                                modelFetchError = err.message?.takeIf { it.isNotBlank() }
-                                    ?: AppStrings.get(S.settings_ai_fetch_failed)
+                                if (!silentOnError) {
+                                    modelFetchError = err.message?.takeIf { it.isNotBlank() }
+                                        ?: AppStrings.get(S.settings_ai_fetch_failed)
+                                }
                             }
                         }
                     }
@@ -555,18 +1145,242 @@ fun SettingsScreen(
         }
     }
 
+    val effectiveChatKeyForFetch = draftAiApiKey.trim().ifBlank { aiAssistantApiKey.trim() }
+    LaunchedEffect(
+        activeDetailPage,
+        aiSubTab,
+        activeProfile.id,
+        activeProfile.endpoint,
+        activeProfile.protocol,
+        effectiveChatKeyForFetch,
+        activeProfile.customHeaders,
+        activeProfile.connectTimeoutMs,
+        activeProfile.idleTimeoutMs,
+    ) {
+        if (activeDetailPage != SettingsPage.AiAssistant || aiSubTab != AiSubTab.Config) {
+            return@LaunchedEffect
+        }
+        val ep = activeProfile.endpoint.trim()
+        if (ep.isEmpty() || !AiModelCapabilitiesResolver.isAllowedAiEndpointUri(ep)) {
+            return@LaunchedEffect
+        }
+        if (runCatching { AiModelCatalogClient.resolveModelsUrl(ep, activeProfile.protocol) }.isFailure) {
+            return@LaunchedEffect
+        }
+        val keyOk = (effectiveChatKeyForFetch.isNotEmpty() &&
+            runCatching { AiModelCatalogClient.validateApiKey(effectiveChatKeyForFetch) }.isSuccess) ||
+            isLoopbackAiEndpoint(ep)
+        if (!keyOk) return@LaunchedEffect
+
+        val sig = "${activeProfile.id}|$ep|${activeProfile.protocol.wireId}|${effectiveChatKeyForFetch.hashCode()}|${activeProfile.customHeaders.hashCode()}"
+        if (sig == lastAutoFetchSignature && hasFetchedModels) return@LaunchedEffect
+
+        delay(750L)
+        lastAutoFetchSignature = sig
+        runFetchModels(false, true)
+    }
+
+    val runFetchSpeechModels: (manualTrigger: Boolean, autoCorrectIfMissing: Boolean) -> Unit = { manualTrigger, autoCorrectIfMissing ->
+        val curSettings = latestSettings
+        val sourceModeSnapshot = curSettings.aiSpeechSourceMode
+        val chatSnapshot = curSettings.activeAiProfile()
+        val speechSnapshot = curSettings.activeAiSpeechProfile()
+        val ep = (if (sourceModeSnapshot == AiSpeechSourceMode.FollowChat) chatSnapshot.endpoint else speechSnapshot.endpoint).trim()
+        val committedChatKey = if (manualTrigger && sourceModeSnapshot == AiSpeechSourceMode.FollowChat) {
+            commitPendingChatApiKey()
+        } else {
+            null
+        }
+        val committedSpeechKey = if (manualTrigger && sourceModeSnapshot == AiSpeechSourceMode.CustomProfile) {
+            commitPendingSpeechApiKey()
+        } else {
+            null
+        }
+        val keyForFetch = resolveEffectiveSpeechApiKey(
+            sourceMode = sourceModeSnapshot,
+            chatEndpoint = chatSnapshot.endpoint,
+            speechEndpoint = speechSnapshot.endpoint,
+            draftChatKey = committedChatKey ?: latestDraftAiApiKey,
+            savedChatKey = committedChatKey ?: latestAiAssistantApiKey,
+            draftSpeechKey = committedSpeechKey ?: latestDraftSpeechApiKey,
+            savedSpeechKey = committedSpeechKey ?: latestAiVoiceApiKey,
+        )
+        val protocolForFetch = if (sourceModeSnapshot == AiSpeechSourceMode.FollowChat) {
+            chatSnapshot.protocol
+        } else {
+            AiProtocolDialect.OpenAiChatSse
+        }
+        val headersForFetch = if (sourceModeSnapshot == AiSpeechSourceMode.FollowChat) {
+            chatSnapshot.customHeaders
+        } else {
+            speechSnapshot.customHeaders
+        }
+        val connectTimeoutForFetch = if (sourceModeSnapshot == AiSpeechSourceMode.FollowChat) {
+            chatSnapshot.connectTimeoutMs
+        } else {
+            speechSnapshot.connectTimeoutMs
+        }
+        val idleTimeoutForFetch = speechSnapshot.idleTimeoutMs
+
+        val isWsEndpoint = ep.startsWith("ws://", ignoreCase = true) || ep.startsWith("wss://", ignoreCase = true)
+        if (ep.isEmpty()) {
+            if (manualTrigger) {
+                speechModelFetchError = AppStrings.get(
+                    if (sourceModeSnapshot == AiSpeechSourceMode.FollowChat) S.settings_ai_endpoint_required
+                    else S.settings_ai_speech_endpoint_required
+                )
+            }
+        } else if (isWsEndpoint) {
+            if (!AiModelCapabilitiesResolver.isAllowedSpeechEndpointUri(ep)) {
+                if (manualTrigger) {
+                    speechModelFetchError = AppStrings.get(S.settings_ai_invalid_url_hint)
+                }
+            } else {
+                fetchedSpeechModels = AiModelCatalogClient.suggestedSpeechModelsForEndpoint(ep)
+                hasFetchedSpeechModels = false
+                speechModelFetchError = null
+            }
+        } else if (!AiModelCapabilitiesResolver.isAllowedAiEndpointUri(ep)) {
+            if (manualTrigger) {
+                speechModelFetchError = AppStrings.get(S.settings_ai_invalid_url_hint)
+            }
+        } else if (keyForFetch.isBlank() && !isLoopbackAiEndpoint(ep)) {
+            if (manualTrigger) {
+                speechModelFetchError = AppStrings.get(S.settings_ai_speech_key_required_for_models)
+            }
+        } else {
+            speechFetchEpoch++
+            val reqEpoch = speechFetchEpoch
+            activeSpeechFetchCancel?.invoke()
+            activeSpeechFetchCancel = null
+            fetchingSpeechModels = true
+            if (manualTrigger) {
+                speechModelFetchError = null
+            }
+            val cancelResult = runCatching {
+                AiModelCatalogClient.fetchSpeechModels(
+                    endpoint = ep,
+                    apiKey = keyForFetch,
+                    protocol = protocolForFetch,
+                    customHeaders = headersForFetch,
+                    connectTimeoutMs = connectTimeoutForFetch,
+                    idleTimeoutMs = idleTimeoutForFetch,
+                    onComplete = { result ->
+                        postToMain {
+                            if (reqEpoch != speechFetchEpoch) return@postToMain
+                            fetchingSpeechModels = false
+                            activeSpeechFetchCancel = null
+                            result.onSuccess { catalog ->
+                                fetchedSpeechModels = catalog.models
+                                hasFetchedSpeechModels = true
+                                speechModelFetchError = null
+                                if (sourceModeSnapshot == AiSpeechSourceMode.FollowChat) {
+                                    val liveNow = latestSettings
+                                    if (liveNow.activeAiProfile().id == chatSnapshot.id &&
+                                        liveNow.activeAiProfile().endpoint.trim() == ep &&
+                                        liveNow.activeAiProfile().protocol == protocolForFetch
+                                    ) {
+                                        fetchedChatSpeechModels = catalog.models
+                                        hasFetchedChatSpeechModels = true
+                                    }
+                                }
+                                if (autoCorrectIfMissing && catalog.models.isNotEmpty()) {
+                                    val liveSpeech = latestSettings.activeAiSpeechProfile()
+                                    val curModel = liveSpeech.model.trim()
+                                    if (liveSpeech.id == speechSnapshot.id &&
+                                        curModel.isNotEmpty() &&
+                                        catalog.models.none { it.equals(curModel, ignoreCase = true) }
+                                    ) {
+                                        onSaveAiSpeechProfile(liveSpeech.copy(model = catalog.models.first()))
+                                    }
+                                }
+                            }.onFailure { err ->
+                                if (manualTrigger) {
+                                    speechModelFetchError = err.message?.takeIf { it.isNotBlank() }
+                                        ?: AppStrings.get(S.settings_ai_fetch_failed)
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+            cancelResult.onSuccess { cancelFn ->
+                if (reqEpoch == speechFetchEpoch && fetchingSpeechModels) {
+                    activeSpeechFetchCancel = cancelFn
+                } else if (reqEpoch != speechFetchEpoch) {
+                    cancelFn.invoke()
+                }
+            }.onFailure { err ->
+                if (reqEpoch == speechFetchEpoch) {
+                    fetchingSpeechModels = false
+                    activeSpeechFetchCancel = null
+                    if (manualTrigger) {
+                        speechModelFetchError = err.message?.takeIf { it.isNotBlank() }
+                            ?: AppStrings.get(S.settings_ai_fetch_failed)
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(
+        currentPage,
+        activeDetailPage,
+        aiSubTab,
+        effectiveSpeechSourceMode,
+        effectiveSpeechOwnerId,
+        effectiveSpeechEndpoint,
+        effectiveSpeechProtocol,
+        effectiveSpeechKeyForFetch,
+        effectiveSpeechHeadersForFetch,
+        effectiveSpeechConnectTimeoutMs,
+        effectiveSpeechIdleTimeoutMs,
+    ) {
+        if (currentPage != SettingsPage.AiAssistant && activeDetailPage != SettingsPage.AiAssistant) {
+            return@LaunchedEffect
+        }
+        val ep = effectiveSpeechEndpoint.trim()
+        if (ep.isEmpty() ||
+            ep.startsWith("ws://", ignoreCase = true) ||
+            ep.startsWith("wss://", ignoreCase = true) ||
+            !AiModelCapabilitiesResolver.isAllowedAiEndpointUri(ep)
+        ) {
+            return@LaunchedEffect
+        }
+        val keyOk = (effectiveSpeechKeyForFetch.isNotBlank() &&
+            runCatching { AiModelCatalogClient.validateApiKey(effectiveSpeechKeyForFetch) }.isSuccess) ||
+            isLoopbackAiEndpoint(ep)
+        if (!keyOk) return@LaunchedEffect
+
+        val sig = "${effectiveSpeechSourceMode.name}|$effectiveSpeechOwnerId|$ep|${effectiveSpeechProtocol.wireId}|${effectiveSpeechKeyForFetch.hashCode()}|${effectiveSpeechHeadersForFetch.hashCode()}"
+        if (sig == lastSpeechAutoFetchSignature && hasFetchedSpeechModels) return@LaunchedEffect
+        if (aiSubTab != AiSubTab.Speech && sig == lastSpeechAutoFetchSignature) return@LaunchedEffect
+
+        delay(750L)
+        lastSpeechAutoFetchSignature = sig
+        runFetchSpeechModels(false, false)
+    }
+
+    LaunchedEffect(effectiveChatKeyForFetch) {
+        if (effectiveChatKeyForFetch.isNotEmpty() || isLoopbackAiEndpoint(activeProfile.endpoint)) {
+            modelFetchError = null
+        }
+    }
+
+    LaunchedEffect(effectiveSpeechKeyForFetch) {
+        if (effectiveSpeechKeyForFetch.isNotEmpty() || isLoopbackAiEndpoint(effectiveSpeechEndpoint)) {
+            speechModelFetchError = null
+        }
+    }
+
     val effectiveName = userName.ifBlank { tr(S.settings_account_signed_out) }
     val effectiveSubtitle = userSubtitle.ifBlank { tr(S.settings_tap_edit_profile) }
     val effectiveInitials = userInitials.ifBlank {
         effectiveName.firstOrNull()?.uppercaseChar()?.toString() ?: "C"
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(p.bg)
-    ) {
-        if (currentPage == SettingsPage.Root) {
+    val renderRootPane: @Composable (selectedCategory: SettingsPage?, paneModifier: Modifier) -> Unit = { selectedCategory, paneModifier ->
+        Column(modifier = paneModifier) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -841,14 +1655,22 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Tune,
                                 title = tr(SettingsPage.General.titleRef),
                                 summary = generalSummary,
-                                onClick = { currentPage = SettingsPage.General }
+                                selected = selectedCategory == SettingsPage.General,
+                                onClick = {
+                                    commitAllPendingAiApiKeys()
+                                    currentPage = SettingsPage.General
+                                }
                             )
                             HorizontalDivider(color = p.border, modifier = Modifier.padding(start = 54.dp))
                             SettingsDirectoryRow(
                                 icon = Icons.Rounded.Videocam,
                                 title = tr(SettingsPage.AudioVideo.titleRef),
                                 summary = "${audioRouteLabel(settings.audioRoute)} · ${shortCodecSummary(settings.codecPreference)}",
-                                onClick = { currentPage = SettingsPage.AudioVideo }
+                                selected = selectedCategory == SettingsPage.AudioVideo,
+                                onClick = {
+                                    commitAllPendingAiApiKeys()
+                                    currentPage = SettingsPage.AudioVideo
+                                }
                             )
                             HorizontalDivider(color = p.border, modifier = Modifier.padding(start = 54.dp))
                             val securitySummary = when {
@@ -861,7 +1683,11 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Security,
                                 title = tr(SettingsPage.ShareSecurity.titleRef),
                                 summary = securitySummary,
-                                onClick = { currentPage = SettingsPage.ShareSecurity }
+                                selected = selectedCategory == SettingsPage.ShareSecurity,
+                                onClick = {
+                                    commitAllPendingAiApiKeys()
+                                    currentPage = SettingsPage.ShareSecurity
+                                }
                             )
                         }
                     }
@@ -870,8 +1696,11 @@ fun SettingsScreen(
                         SectionLabel(tr(S.settings_section_ai_collab))
                         CohavoraCard(cornerRadius = 18.dp, contentPadding = PaddingValues(0.dp)) {
                             val aiSummary = when {
-                                settings.aiAssistantModel.isNotBlank() -> settings.aiAssistantModel
-                                settings.aiAssistantEndpoint.isNotBlank() -> tr(S.settings_ai_summary_select_model)
+                                activeProfile.model.isNotBlank() -> {
+                                    if (aiProfiles.size > 1) "${activeProfile.displayName} · ${activeProfile.model}"
+                                    else activeProfile.model
+                                }
+                                activeProfile.endpoint.isNotBlank() -> tr(S.settings_ai_summary_select_model)
                                 settings.copilotAutoCaptions -> tr(S.settings_ai_summary_captions_on)
                                 else -> tr(S.settings_ai_summary_unconfigured)
                             }
@@ -879,7 +1708,11 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.SmartToy,
                                 title = tr(SettingsPage.AiAssistant.titleRef),
                                 summary = aiSummary,
-                                onClick = { currentPage = SettingsPage.AiAssistant }
+                                selected = selectedCategory == SettingsPage.AiAssistant,
+                                onClick = {
+                                    commitAllPendingAiApiKeys()
+                                    currentPage = SettingsPage.AiAssistant
+                                }
                             )
                         }
                     }
@@ -897,7 +1730,11 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Info,
                                 title = tr(SettingsPage.About.titleRef),
                                 summary = aboutSummary,
-                                onClick = { currentPage = SettingsPage.About }
+                                selected = selectedCategory == SettingsPage.About,
+                                onClick = {
+                                    commitAllPendingAiApiKeys()
+                                    currentPage = SettingsPage.About
+                                }
                             )
                         }
                     }
@@ -916,14 +1753,21 @@ fun SettingsScreen(
                     }
                 }
             }
-        } else {
-            // Secondary subpage top bar: Back + title
+        }
+    }
+
+    val renderDetailPane: @Composable (page: SettingsPage, showBackButton: Boolean, paneModifier: Modifier) -> Unit = { page, showBackButton, paneModifier ->
+        Column(modifier = paneModifier) {
+            // Secondary subpage top bar: optional Back + title + status badge
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(p.surface.copy(alpha = 0.92f))
                     .statusBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(
+                        horizontal = if (showBackButton) 10.dp else 16.dp,
+                        vertical = if (showBackButton) 8.dp else 10.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -932,37 +1776,44 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .testTag(CohavoraTestTags.SETTINGS_BACK_BTN)
-                            .clickable { currentPage = SettingsPage.Root }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = tr(S.settings_back),
-                            tint = p.accent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Text(tr(S.settings_back), color = p.accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    if (showBackButton) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .testTag(CohavoraTestTags.SETTINGS_BACK_BTN)
+                                .clickable { handleSubPageBack() }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = tr(S.settings_back),
+                                tint = p.accent,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(tr(S.settings_back), color = p.accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                     Text(
-                        text = tr(currentPage.titleRef),
+                        text = tr(page.titleRef),
                         color = p.text,
-                        fontSize = 17.sp,
+                        fontSize = if (showBackButton) 17.sp else 19.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                when (currentPage) {
+                when (page) {
                     SettingsPage.AiAssistant -> {
-                        val ready = settings.aiAssistantEndpoint.isNotBlank() &&
-                            settings.aiAssistantModel.isNotBlank() &&
-                            aiAssistantApiKey.isNotBlank()
+                        val ready = AiStreamingTransport.isValidProfileConfig(
+                            profile = activeProfile,
+                            apiKey = resolveAiReadinessKey(
+                                draftKey = draftAiApiKey,
+                                savedKey = aiAssistantApiKey,
+                                hasSavedKey = aiHasSavedKey,
+                            ),
+                        )
                         StatusBadgePill(
                             text = if (ready) tr(S.settings_ai_status_ready) else tr(S.settings_ai_status_pending),
                             tone = if (ready) BadgeTone.Success else BadgeTone.Accent
@@ -976,7 +1827,7 @@ fun SettingsScreen(
                 }
             }
 
-            when (currentPage) {
+            when (page) {
                 SettingsPage.AudioVideo -> SubTabCapsuleRow(
                     tabs = AvSubTab.entries,
                     selected = avSubTab,
@@ -993,7 +1844,17 @@ fun SettingsScreen(
                     tabs = AiSubTab.entries,
                     selected = aiSubTab,
                     labelOf = { tr(it.labelRef) },
-                    onSelect = { aiSubTab = it }
+                    tagOf = { tab ->
+                        when (tab) {
+                            AiSubTab.Config -> AiLocalTestTags.AI_TAB_CONFIG
+                            AiSubTab.Speech -> AiLocalTestTags.AI_TAB_SPEECH
+                            AiSubTab.Copilot -> AiLocalTestTags.AI_TAB_TRANSLATION
+                        }
+                    },
+                    onSelect = {
+                        commitAllPendingAiApiKeys()
+                        aiSubTab = it
+                    }
                 )
                 SettingsPage.About -> SubTabCapsuleRow(
                     tabs = AboutSubTab.entries,
@@ -1004,17 +1865,30 @@ fun SettingsScreen(
                 else -> Unit
             }
 
+            val hasSubTabs = page == SettingsPage.AudioVideo ||
+                page == SettingsPage.ShareSecurity ||
+                page == SettingsPage.AiAssistant ||
+                page == SettingsPage.About
+            if (hasSubTabs) {
+                HorizontalDivider(color = p.border.copy(alpha = 0.55f))
+            }
+
             LazyColumn(
-                state = subListState,
+                state = subListStateForPage(page),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .imePadding()
                     .navigationBarsPadding(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 22.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = if (hasSubTabs) 14.dp else 12.dp,
+                    bottom = bottomBarPadding.calculateBottomPadding() + 22.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                when (currentPage) {
+                when (page) {
                     SettingsPage.General -> {
                         item(key = "appearance_mode") {
                             SectionLabel(tr(S.settings_appearance_section))
@@ -1603,6 +2477,68 @@ fun SettingsScreen(
                                             { v -> onUpdateSettings { it.copy(shareCallProtection = v) } }
                                         )
                                     }
+                                    HorizontalDivider(color = p.border)
+                                    HighlightRow(highlighted = highlightedItemId == "share_dnd_protection") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    onUpdateSettings { it.copy(shareDndProtection = !it.shareDndProtection) }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tr(S.settings_share_dnd_title),
+                                                    color = p.text,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.5.sp
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = tr(
+                                                        if (settings.shareDndProtection && !dndPermissionGranted) {
+                                                            S.settings_share_dnd_sub_perm
+                                                        } else {
+                                                            S.settings_share_dnd_sub
+                                                        }
+                                                    ),
+                                                    color = p.textSub,
+                                                    fontSize = 11.5.sp
+                                                )
+                                            }
+                                            if (settings.shareDndProtection && !dndPermissionGranted) {
+                                                Spacer(Modifier.width(8.dp))
+                                                SmallPillButton(tr(S.settings_share_grant_perm)) {
+                                                    onRequestDndPermission()
+                                                }
+                                            }
+                                            Spacer(Modifier.width(10.dp))
+                                            Switch(
+                                                checked = settings.shareDndProtection,
+                                                onCheckedChange = { v ->
+                                                    onUpdateSettings { it.copy(shareDndProtection = v) }
+                                                },
+                                                colors = SwitchDefaults.colors(
+                                                    checkedThumbColor = Color.White,
+                                                    checkedTrackColor = p.accent,
+                                                    uncheckedThumbColor = Color.White,
+                                                    uncheckedTrackColor = p.border
+                                                )
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = p.border)
+                                    HighlightRow(highlighted = highlightedItemId == "share_status_bar_mask") {
+                                        CohavoraSwitchRow(
+                                            tr(S.settings_share_status_bar_title),
+                                            tr(S.settings_share_status_bar_sub),
+                                            settings.shareStatusBarMask,
+                                            { v -> onUpdateSettings { it.copy(shareStatusBarMask = v) } }
+                                        )
+                                    }
                                 }
                             }
 
@@ -1722,280 +2658,274 @@ fun SettingsScreen(
 
                     SettingsPage.AiAssistant -> when (aiSubTab) {
                         AiSubTab.Config -> {
+                            item(key = "ai_readiness_card") {
+                                val epTrimmed = activeProfile.endpoint.trim()
+                                val readinessKey = resolveAiReadinessKey(
+                                    draftKey = draftAiApiKey,
+                                    savedKey = aiAssistantApiKey,
+                                    hasSavedKey = aiHasSavedKey,
+                                )
+                                val isReady = AiStreamingTransport.isValidProfileConfig(activeProfile, readinessKey)
+                                AiReadinessSummaryCard(
+                                    activeProfile = activeProfile,
+                                    isReady = isReady,
+                                    isLoopback = isLoopbackAiEndpoint(epTrimmed),
+                                    hasSavedKey = aiHasSavedKey || draftAiApiKey.isNotBlank(),
+                                    apiKeyPersisted = aiApiKeyPersisted,
+                                )
+                            }
+
+                            item(key = "ai_profiles_card") {
+                                AiProfileToolbarCard(
+                                    sectionTitle = tr(S.settings_ai_profiles_label),
+                                    displayName = activeProfile.displayName,
+                                    subtitle = "${activeProfile.model.trim().ifBlank { tr(S.settings_ai_profile_model_unset) }} · ${activeProfile.protocol.label}",
+                                    profileCount = aiProfiles.size,
+                                    maxProfiles = AiAgentProfile.MAX_PROFILES,
+                                    highlighted = highlightedItemId == "ai_profiles",
+                                    addBtnTag = CohavoraTestTags.SETTINGS_AI_PROFILE_ADD_BTN,
+                                    duplicateBtnTag = CohavoraTestTags.SETTINGS_AI_PROFILE_DUPLICATE_BTN,
+                                    deleteBtnTag = CohavoraTestTags.SETTINGS_AI_PROFILE_DELETE_BTN,
+                                    onOpenPicker = { activePicker = SettingsPickerSheet.AiProfile },
+                                    onCreateClick = { showCreateChatProfileDialog = true },
+                                    onDuplicateClick = {
+                                        commitPendingChatApiKey()
+                                        onDuplicateAiProfile(activeProfile.id)
+                                    },
+                                    onDeleteClick = {
+                                        if (aiProfiles.size > 1) {
+                                            pendingDeleteChatProfileId = activeProfile.id
+                                        }
+                                    },
+                                )
+                            }
+
                             item(key = "ai_connection_card") {
-                                // Automatically cancel any in-flight /models request when leaving the assistant config tab or page
                                 DisposableEffect(Unit) {
                                     onDispose {
                                         cancelInFlightModelFetch()
                                     }
                                 }
-                                SectionLabel(tr(S.settings_ai_connection_section))
-                                CohavoraCard(cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
-                                    val endpointTrimmed = settings.aiAssistantEndpoint.trim()
-                                    val resolvedModelsResult = remember(endpointTrimmed) {
-                                        if (endpointTrimmed.isEmpty()) null
-                                        else runCatching { AiModelCatalogClient.resolveModelsUrl(endpointTrimmed) }
-                                    }
+                                AiConnectionAndModelCard(
+                                    activeProfile = activeProfile,
+                                    draftApiKey = draftAiApiKey,
+                                    onDraftApiKeyChange = { draftAiApiKey = it },
+                                    savedApiKey = aiAssistantApiKey,
+                                    hasSavedKey = aiHasSavedKey,
+                                    apiKeyPersisted = aiApiKeyPersisted,
+                                    showApiKey = showAiApiKey,
+                                    onToggleShowApiKey = { showAiApiKey = !showAiApiKey },
+                                    aiProbeResult = aiProbeResult,
+                                    fetchingModels = fetchingModels,
+                                    fetchedModels = fetchedModels,
+                                    fetchedCapabilities = fetchedCapabilities,
+                                    hasFetchedModels = hasFetchedModels,
+                                    modelFetchError = modelFetchError,
+                                    highlightedItemId = highlightedItemId,
+                                    onOpenPresetPicker = { activePicker = SettingsPickerSheet.AiProviderPreset },
+                                    onOpenProtocolPicker = { activePicker = SettingsPickerSheet.AiProtocol },
+                                    onOpenReasoningPicker = { activePicker = SettingsPickerSheet.AiReasoning },
+                                    onOpenModelPicker = {
+                                        modelFilterQuery = ""
+                                        activePicker = SettingsPickerSheet.AiModel
+                                    },
+                                    onOpenInfo = { titleRef, bodyRef -> activeAiInfoDialog = titleRef to bodyRef },
+                                    onUpdateActiveProfile = onUpdateActiveAiProfile,
+                                    onSaveApiKey = onSaveAiApiKey,
+                                    onClearApiKey = onClearAiApiKey,
+                                    onChangeKeyStoragePolicy = onChangeAiKeyStoragePolicy,
+                                    onRefreshModels = { runFetchModels(true, false) },
+                                    onProbeConnection = {
+                                        val committed = commitPendingChatApiKey()
+                                        val overrideKey = committed ?: draftAiApiKey.trim().takeIf { it.isNotEmpty() }
+                                        if (onProbeAiConfig != null) onProbeAiConfig(overrideKey) else onProbeAiConnection()
+                                    },
+                                )
+                            }
 
-                                    HighlightRow(
-                                        highlighted = highlightedItemId == "ai_endpoint",
-                                        cornerRadius = 14.dp
-                                    ) {
-                                        OutlinedTextField(
-                                            value = settings.aiAssistantEndpoint,
-                                            onValueChange = { raw ->
-                                                val clean = raw.take(2048)
-                                                if (clean != settings.aiAssistantEndpoint) {
-                                                    lastCachedEndpoint = clean
-                                                    cancelInFlightModelFetch()
-                                                    fetchedModels = emptyList()
-                                                    filteredNonChatCount = 0
-                                                    hasFetchedModels = false
-                                                    modelFetchError = null
-                                                    if (activePicker == SettingsPickerSheet.AiModel) {
-                                                        activePicker = null
-                                                    }
-                                                    onUpdateSettings { it.copy(aiAssistantEndpoint = clean) }
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            label = { Text(tr(S.settings_ai_endpoint_label)) },
-                                            placeholder = { Text("https://api.openai.com/v1/chat/completions", fontSize = 12.sp) },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(10.dp))
-
-                                    HighlightRow(
-                                        highlighted = highlightedItemId == "ai_api_key",
-                                        cornerRadius = 14.dp
-                                    ) {
-                                        OutlinedTextField(
-                                            value = aiAssistantApiKey,
-                                            onValueChange = { onUpdateAiAssistantApiKey(it.take(4096)) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            label = { Text(tr(S.settings_ai_api_key_label)) },
-                                            placeholder = { Text("sk-...", fontSize = 12.sp) },
-                                            singleLine = true,
-                                            visualTransformation = if (showAiApiKey) {
-                                                VisualTransformation.None
-                                            } else {
-                                                PasswordVisualTransformation()
-                                            },
-                                            trailingIcon = {
-                                                IconButton(onClick = { showAiApiKey = !showAiApiKey }) {
-                                                    Icon(
-                                                        imageVector = if (showAiApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                        contentDescription = tr(S.settings_ai_toggle_key_cd),
-                                                        tint = p.textSub
-                                                    )
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(10.dp))
-
-                                    HighlightRow(
-                                        highlighted = highlightedItemId == "ai_model",
-                                        cornerRadius = 14.dp
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            OutlinedTextField(
-                                                value = settings.aiAssistantModel,
-                                                onValueChange = { raw ->
-                                                    val clean = raw.take(160)
-                                                    onUpdateSettings { it.copy(aiAssistantModel = clean) }
-                                                },
-                                                modifier = Modifier.weight(1f),
-                                                label = { Text(tr(S.settings_ai_model_label)) },
-                                                placeholder = { Text(tr(S.settings_ai_model_placeholder), fontSize = 11.5.sp) },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(14.dp)
-                                            )
-                                            Row(
-                                                modifier = Modifier.padding(top = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .testTag(CohavoraTestTags.SETTINGS_AI_FETCH_MODELS_BTN)
-                                                        .background(if (fetchingModels) p.surfaceAlt else p.accent)
-                                                        .clickable(enabled = !fetchingModels, onClick = startFetchModels)
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                                                ) {
-                                                    Text(
-                                                        text = if (fetchingModels) tr(S.settings_ai_fetching_btn) else tr(S.settings_ai_fetch_btn),
-                                                        color = if (fetchingModels) p.textMuted else p.onAccent,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                                if (fetchedModels.isNotEmpty()) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(999.dp))
-                                                            .background(p.accentSoft)
-                                                            .border(1.dp, p.accent, RoundedCornerShape(999.dp))
-                                                            .clickable {
-                                                                modelFilterQuery = ""
-                                                                activePicker = SettingsPickerSheet.AiModel
-                                                            }
-                                                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = tr(S.settings_ai_select_count_btn, fetchedModels.size),
-                                                            color = p.accent,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            maxLines = 1
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(Modifier.height(8.dp))
-
-                                    when {
-                                        endpointTrimmed.isEmpty() -> {
-                                            Text(
-                                                text = tr(S.settings_ai_endpoint_empty_hint),
-                                                color = p.textSub,
-                                                fontSize = 11.5.sp,
-                                                lineHeight = 16.sp
-                                            )
-                                        }
-                                        resolvedModelsResult?.isFailure == true -> {
-                                            val errMsg = resolvedModelsResult.exceptionOrNull()?.message
-                                                ?.takeIf { it.isNotBlank() }
-                                                ?: tr(S.settings_ai_invalid_url_hint)
-                                            Text(
-                                                text = errMsg,
-                                                color = p.danger,
-                                                fontSize = 11.5.sp,
-                                                lineHeight = 16.sp
-                                            )
-                                        }
-                                        resolvedModelsResult?.isSuccess == true -> {
-                                            val modelsUrl = resolvedModelsResult.getOrNull().orEmpty()
-                                            Text(
-                                                text = tr(S.settings_ai_models_endpoint_preview, modelsUrl),
-                                                color = p.textMuted,
-                                                fontSize = 11.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-
-                                    if (fetchingModels) {
-                                        Spacer(Modifier.height(6.dp))
-                                        LinearProgressIndicator(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(3.dp)
-                                                .clip(RoundedCornerShape(999.dp)),
-                                            color = p.accent,
-                                            trackColor = p.surfaceAlt
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(tr(S.settings_ai_fetching_progress), color = p.accent, fontSize = 11.5.sp)
-                                    } else if (!modelFetchError.isNullOrBlank()) {
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            text = modelFetchError.orEmpty(),
-                                            color = p.danger,
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 16.sp
-                                        )
-                                    } else if (hasFetchedModels) {
-                                        Spacer(Modifier.height(6.dp))
-                                        val fetchSummary = when {
-                                            fetchedModels.isEmpty() -> tr(S.settings_ai_fetch_empty_chat)
-                                            filteredNonChatCount > 0 -> tr(
-                                                S.settings_ai_fetch_filtered_summary,
-                                                fetchedModels.size,
-                                                filteredNonChatCount
-                                            )
-                                            else -> tr(S.settings_ai_fetch_summary, fetchedModels.size)
-                                        }
-                                        Text(
-                                            text = fetchSummary,
-                                            color = if (fetchedModels.isEmpty()) p.warning else p.success,
-                                            fontSize = 11.5.sp
-                                        )
-                                    }
-                                }
+                            item(key = "ai_advanced_card") {
+                                AiAdvancedRuntimeCard(
+                                    activeProfile = activeProfile,
+                                    expanded = showAdvancedAiParams,
+                                    onToggleExpanded = { showAdvancedAiParams = !showAdvancedAiParams },
+                                    highlightedItemId = highlightedItemId,
+                                    onUpdateActiveProfile = onUpdateActiveAiProfile,
+                                    onResetDefaults = onResetAiAdvancedDefaults,
+                                    onRequestClearHistory = { showClearHistoryDialog = true },
+                                    historyClearedFeedback = historyClearedFeedback,
+                                )
                             }
 
                             item(key = "ai_permissions_card") {
-                                SectionLabel(tr(S.settings_ai_permissions_section))
-                                CohavoraCard(cornerRadius = 18.dp, contentPadding = PaddingValues(0.dp)) {
-                                    HighlightRow(highlighted = highlightedItemId == "ai_allow_actions") {
-                                        CohavoraSwitchRow(
-                                            tr(S.settings_ai_allow_actions_title),
-                                            tr(S.settings_ai_allow_actions_sub),
-                                            settings.aiAssistantAllowActions,
-                                            { v -> onUpdateSettings { it.copy(aiAssistantAllowActions = v) } }
-                                        )
-                                    }
-                                    HorizontalDivider(color = p.border)
-                                    HighlightRow(highlighted = highlightedItemId == "ai_allow_directory") {
-                                        CohavoraSwitchRow(
-                                            tr(S.settings_ai_allow_directory_title),
-                                            tr(S.settings_ai_allow_directory_sub),
-                                            settings.aiAssistantAllowDirectory,
-                                            { v -> onUpdateSettings { it.copy(aiAssistantAllowDirectory = v) } }
-                                        )
-                                    }
-                                }
+                                AiPermissionsCard(
+                                    allowActions = settings.aiAssistantAllowActions,
+                                    allowDirectory = settings.aiAssistantAllowDirectory,
+                                    highlightedItemId = highlightedItemId,
+                                    onToggleActions = { v -> onUpdateSettings { it.copy(aiAssistantAllowActions = v) } },
+                                    onToggleDirectory = { v -> onUpdateSettings { it.copy(aiAssistantAllowDirectory = v) } },
+                                    onInfoClick = {
+                                        activeAiInfoDialog = S.settings_ai_info_permissions_title to S.settings_ai_info_permissions_body
+                                    },
+                                )
+                            }
+                        }
+
+                        AiSubTab.Speech -> {
+                            item(key = "ai_voice_input_card") {
+                                AiVoiceModeCard(
+                                    voiceInputMode = settings.aiVoiceInputMode,
+                                    speechSourceMode = settings.aiSpeechSourceMode,
+                                    highlighted = highlightedItemId == "ai_voice_input",
+                                    onSelectMode = { mode -> onUpdateSettings { it.copy(aiVoiceInputMode = mode) } },
+                                    onInfoClick = {
+                                        activeAiInfoDialog = S.settings_ai_info_voice_title to S.settings_ai_info_voice_body
+                                    },
+                                )
+                            }
+
+                            item(key = "ai_speech_source_card") {
+                                AiSpeechSourceCard(
+                                    settings = settings,
+                                    activeChatProfile = activeProfile,
+                                    activeSpeechProfile = activeSpeechProfile,
+                                    speechProfiles = aiSpeechProfiles,
+                                    chatHasSavedKey = aiHasSavedKey,
+                                    savedChatKey = aiAssistantApiKey,
+                                    draftChatKey = draftAiApiKey,
+                                    draftSpeechKey = draftSpeechApiKey,
+                                    onDraftSpeechKeyChange = { draftSpeechApiKey = it },
+                                    savedSpeechKey = aiVoiceApiKey,
+                                    speechHasSavedKey = aiVoiceHasSavedKey,
+                                    speechKeyPersisted = aiSpeechApiKeyPersisted,
+                                    showSpeechKey = showAiVoiceApiKey,
+                                    onToggleShowSpeechKey = { showAiVoiceApiKey = !showAiVoiceApiKey },
+                                    voiceProbeResult = aiVoiceProbeResult,
+                                    fetchingSpeechModels = fetchingSpeechModels,
+                                    fetchedSpeechModels = fetchedSpeechModels,
+                                    hasFetchedSpeechModels = hasFetchedSpeechModels,
+                                    speechModelFetchError = speechModelFetchError,
+                                    highlighted = highlightedItemId == "ai_speech_source",
+                                    onSetSourceMode = { mode ->
+                                        commitAllPendingAiApiKeys()
+                                        onSetAiSpeechSourceMode(mode)
+                                    },
+                                    onOpenSpeechProfilePicker = { activePicker = SettingsPickerSheet.AiSpeechProfile },
+                                    onCreateSpeechProfileClick = { showCreateSpeechProfileDialog = true },
+                                    onDuplicateSpeechProfileClick = {
+                                        commitPendingSpeechApiKey()
+                                        onDuplicateAiSpeechProfile(activeSpeechProfile.id)
+                                    },
+                                    onDeleteSpeechProfileClick = {
+                                        if (aiSpeechProfiles.size > 1) {
+                                            pendingDeleteSpeechProfileId = activeSpeechProfile.id
+                                        }
+                                    },
+                                    onOpenVoicePresetPicker = { activePicker = SettingsPickerSheet.AiVoicePreset },
+                                    onOpenSpeechModelPicker = {
+                                        speechModelFilterQuery = ""
+                                        activePicker = SettingsPickerSheet.AiSpeechModel
+                                        if (!hasFetchedSpeechModels && !fetchingSpeechModels) {
+                                            runFetchSpeechModels(false, false)
+                                        }
+                                    },
+                                    onRefreshSpeechModels = { runFetchSpeechModels(true, false) },
+                                    onSaveSpeechProfile = onSaveAiSpeechProfile,
+                                    onSaveSpeechKey = onSaveAiSpeechKey,
+                                    onClearSpeechKey = onClearAiSpeechKey,
+                                    onChangeSpeechKeyStoragePolicy = onChangeAiSpeechKeyStoragePolicy,
+                                    onProbeSpeech = {
+                                        val overrideKey = if (settings.aiSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
+                                            commitPendingChatApiKey() ?: draftAiApiKey.trim().takeIf { it.isNotEmpty() }
+                                        } else {
+                                            commitPendingSpeechApiKey() ?: draftSpeechApiKey.trim().takeIf { it.isNotEmpty() }
+                                        }
+                                        if (onProbeAiSpeechConfig != null) onProbeAiSpeechConfig(overrideKey) else onProbeAiVoiceConnection()
+                                    },
+                                )
+                            }
+
+                            item(key = "ai_speech_advanced_card") {
+                                AiSpeechAdvancedCard(
+                                    settings = settings,
+                                    activeSpeechProfile = activeSpeechProfile,
+                                    expanded = showAdvancedSpeechParams,
+                                    onToggleExpanded = { showAdvancedSpeechParams = !showAdvancedSpeechParams },
+                                    highlightedItemId = highlightedItemId,
+                                    onSetVadConfig = onSetAiVadConfig,
+                                    onSetLanguageAndPrompt = onSetAiVoiceLanguageAndPrompt,
+                                    onSaveSpeechProfile = onSaveAiSpeechProfile,
+                                    onResetDefaults = onResetAiSpeechAdvancedDefaults,
+                                )
                             }
                         }
 
                         AiSubTab.Copilot -> {
+                            item(key = "ai_chat_mode_card") {
+                                AiChatModeCard(
+                                    chatMode = settings.aiChatMode,
+                                    highlighted = highlightedItemId == "ai_chat_mode",
+                                    onSelectMode = onSetAiChatMode,
+                                    onInfoClick = {
+                                        activeAiInfoDialog = S.settings_ai_info_chat_mode_title to S.settings_ai_info_chat_mode_body
+                                    },
+                                )
+                            }
+
                             item(key = "copilot_card") {
-                                SectionLabel(tr(S.settings_copilot_section))
-                                CohavoraCard(cornerRadius = 18.dp, contentPadding = PaddingValues(0.dp)) {
-                                    HighlightRow(highlighted = highlightedItemId == "copilot_captions") {
-                                        CohavoraSwitchRow(
-                                            tr(S.settings_copilot_captions_title),
-                                            tr(S.settings_copilot_captions_sub),
-                                            settings.copilotAutoCaptions,
-                                            { v -> onUpdateSettings { it.copy(copilotAutoCaptions = v) } }
+                                AiCopilotTogglesCard(
+                                    settings = settings,
+                                    highlightedItemId = highlightedItemId,
+                                    onUpdateSettings = onUpdateSettings,
+                                )
+                            }
+
+                            item(key = "ai_translation_card") {
+                                AiLiveTranslationCard(
+                                    settings = settings,
+                                    highlighted = highlightedItemId == "ai_translation_config" ||
+                                        highlightedItemId == "ai_translation_mode",
+                                    highlightWorkingMode = highlightedItemId == "ai_translation_mode",
+                                    onSetCaptionDisplayMode = onSetAiCaptionDisplayMode,
+                                    onUpdateTranslationConfig = { targetLang, workingMode, _, includeLocalMic ->
+                                        onSetAiTranslationConfig(
+                                            targetLang,
+                                            workingMode,
+                                            workingMode == AiTranslationWorkingMode.RoomAgentIfAvailable,
+                                            includeLocalMic,
+                                            settings.aiTranslationProfileId,
+                                            settings.aiTranslationModelOverride,
+                                            settings.aiTranslationSystemPrompt,
                                         )
-                                    }
-                                    HorizontalDivider(color = p.border)
-                                    HighlightRow(highlighted = highlightedItemId == "copilot_translate") {
-                                        CohavoraSwitchRow(
-                                            tr(S.settings_copilot_translate_title),
-                                            tr(S.settings_copilot_translate_sub),
-                                            settings.copilotTranslate,
-                                            { v -> onUpdateSettings { it.copy(copilotTranslate = v) } }
+                                    },
+                                    onInfoClick = {
+                                        activeAiInfoDialog = S.settings_ai_info_translation_title to S.settings_ai_info_translation_body
+                                    },
+                                )
+                            }
+
+                            item(key = "ai_translation_override_card") {
+                                AiTranslationOverrideCard(
+                                    settings = settings,
+                                    chatProfiles = aiProfiles,
+                                    fetchedModels = fetchedModels,
+                                    expanded = showAdvancedTranslationParams,
+                                    highlighted = highlightedItemId == "ai_translation_override",
+                                    onToggleExpanded = { showAdvancedTranslationParams = !showAdvancedTranslationParams },
+                                    onOpenProfilePicker = { activePicker = SettingsPickerSheet.AiTranslationProfile },
+                                    onUpdateOverride = { profileId, modelOverride, systemPrompt ->
+                                        val mode = settings.aiTranslationWorkingMode
+                                        onSetAiTranslationConfig(
+                                            settings.aiTranslationTargetLanguage,
+                                            mode,
+                                            mode == AiTranslationWorkingMode.RoomAgentIfAvailable,
+                                            settings.aiTranslationIncludeLocalMic,
+                                            profileId,
+                                            modelOverride,
+                                            systemPrompt,
                                         )
-                                    }
-                                    HorizontalDivider(color = p.border)
-                                    HighlightRow(highlighted = highlightedItemId == "copilot_minutes") {
-                                        CohavoraSwitchRow(
-                                            tr(S.settings_copilot_minutes_title),
-                                            tr(S.settings_copilot_minutes_sub),
-                                            settings.copilotAutoMinutes,
-                                            { v -> onUpdateSettings { it.copy(copilotAutoMinutes = v) } }
-                                        )
-                                    }
-                                }
+                                    },
+                                    onResetDefaults = onResetAiTranslationAdvancedDefaults,
+                                )
                             }
                         }
                     }
@@ -2197,10 +3127,90 @@ fun SettingsScreen(
         }
     }
 
+    if (isWide) {
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .background(p.bg)
+        ) {
+            renderRootPane(
+                activeDetailPage,
+                Modifier
+                    .weight(0.38f)
+                    .fillMaxHeight()
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(p.border)
+            )
+            AnimatedContent(
+                targetState = activeDetailPage,
+                modifier = Modifier
+                    .weight(0.62f)
+                    .fillMaxHeight(),
+                transitionSpec = {
+                    fadeIn(tween(140, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(100, easing = FastOutLinearInEasing))
+                },
+                label = "settingsWideDetailTransition"
+            ) { page ->
+                renderDetailPane(page, returnFromPage == page && onNavigateBackToCaller != null, Modifier.fillMaxSize())
+            }
+        }
+    } else {
+        AnimatedContent(
+            targetState = currentPage,
+            modifier = modifier
+                .fillMaxSize()
+                .background(p.bg),
+            transitionSpec = {
+                val enteringSubPage = initialState == SettingsPage.Root && targetState != SettingsPage.Root
+                val returningToRoot = initialState != SettingsPage.Root && targetState == SettingsPage.Root
+                when {
+                    enteringSubPage -> {
+                        (slideInHorizontally(
+                            initialOffsetX = { it / 5 },
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        ) + fadeIn(tween(150, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(
+                                targetOffsetX = { -it / 12 },
+                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                            ) + fadeOut(tween(130, easing = FastOutLinearInEasing)))
+                    }
+                    returningToRoot -> {
+                        (slideInHorizontally(
+                            initialOffsetX = { -it / 12 },
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        ) + fadeIn(tween(150, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(
+                                targetOffsetX = { it / 5 },
+                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                            ) + fadeOut(tween(130, easing = FastOutLinearInEasing)))
+                    }
+                    else -> {
+                        fadeIn(tween(150, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(120, easing = FastOutLinearInEasing))
+                    }
+                }
+            },
+            label = "settingsPageTransition"
+        ) { page ->
+            if (page == SettingsPage.Root) {
+                renderRootPane(null, Modifier.fillMaxSize())
+            } else {
+                renderDetailPane(page, true, Modifier.fillMaxSize())
+            }
+        }
+    }
+
     activePicker?.let { picker ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { activePicker = null },
+            onDismissRequest = {
+                activePicker = null
+            },
             sheetState = sheetState,
             windowInsets = WindowInsets.statusBars,
             containerColor = p.surface,
@@ -2211,7 +3221,11 @@ fun SettingsScreen(
                 .cohavoraSemanticsRoot()
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .let { mod ->
-                    if (picker == SettingsPickerSheet.AiModel) mod else mod.verticalScroll(rememberScrollState())
+                    if (picker == SettingsPickerSheet.AiModel || picker == SettingsPickerSheet.AiSpeechModel) {
+                        mod
+                    } else {
+                        mod.verticalScroll(rememberScrollState())
+                    }
                 }
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 18.dp)
@@ -2220,6 +3234,10 @@ fun SettingsScreen(
                 modifier = baseColMod,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val sheetProfiles = settings.effectiveAiProfiles()
+                val sheetActiveProfile = settings.activeAiProfile()
+                val sheetSpeechProfiles = settings.effectiveAiSpeechProfiles()
+                val sheetActiveSpeechProfile = settings.activeAiSpeechProfile()
                 when (picker) {
                     SettingsPickerSheet.Language -> {
                         Text(tr(S.settings_picker_language_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -2260,6 +3278,226 @@ fun SettingsScreen(
                                 selected = selected,
                                 onClick = {
                                     onSelectCodec(pref)
+                                    activePicker = null
+                                }
+                            )
+                        }
+                    }
+
+                    SettingsPickerSheet.AiProfile -> {
+                        Text(tr(S.settings_picker_ai_profile_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        sheetProfiles.forEach { profile ->
+                            val selected = profile.id == sheetActiveProfile.id
+                            val subtitle = "${profile.protocol.label} · ${
+                                profile.model.trim().ifBlank { tr(S.settings_ai_profile_model_unset) }
+                            }"
+                            AiProfilePickerRowCard(
+                                title = profile.displayName,
+                                subtitle = subtitle,
+                                selected = selected,
+                                canDelete = sheetProfiles.size > 1,
+                                onSelect = {
+                                    commitPendingChatApiKey()
+                                    onSelectAiProfile(profile.id)
+                                    activePicker = null
+                                },
+                                onDelete = {
+                                    pendingDeleteChatProfileId = profile.id
+                                },
+                            )
+                        }
+                        if (sheetProfiles.size < AiAgentProfile.MAX_PROFILES) {
+                            CohavoraCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                containerColor = p.accentSoft,
+                                borderColor = p.accent,
+                                cornerRadius = 14.dp,
+                                onClick = {
+                                    activePicker = null
+                                    showCreateChatProfileDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = tr(S.settings_ai_profile_add_btn),
+                                    color = p.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsPickerSheet.AiSpeechProfile -> {
+                        Text(tr(S.settings_picker_ai_speech_profile_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        sheetSpeechProfiles.forEach { profile ->
+                            val selected = profile.id == sheetActiveSpeechProfile.id
+                            val subtitle = profile.model.trim().ifBlank { tr(S.settings_ai_profile_model_unset) }
+                            AiProfilePickerRowCard(
+                                title = profile.displayName,
+                                subtitle = subtitle,
+                                selected = selected,
+                                canDelete = sheetSpeechProfiles.size > 1,
+                                onSelect = {
+                                    commitPendingSpeechApiKey()
+                                    onSelectAiSpeechProfile(profile.id)
+                                    activePicker = null
+                                },
+                                onDelete = {
+                                    pendingDeleteSpeechProfileId = profile.id
+                                },
+                            )
+                        }
+                        if (sheetSpeechProfiles.size < AiSpeechProfile.MAX_SPEECH_PROFILES) {
+                            CohavoraCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                containerColor = p.accentSoft,
+                                borderColor = p.accent,
+                                cornerRadius = 14.dp,
+                                onClick = {
+                                    activePicker = null
+                                    showCreateSpeechProfileDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = tr(S.settings_ai_profile_add_btn),
+                                    color = p.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsPickerSheet.AiTranslationProfile -> {
+                        Text(tr(S.settings_picker_ai_translation_profile_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        val selectedId = settings.aiTranslationProfileId.trim()
+                        val mode = settings.aiTranslationWorkingMode
+                        val derivedPreferAgent = mode == AiTranslationWorkingMode.RoomAgentIfAvailable
+                        PickerOptionCard(
+                            title = tr(S.settings_ai_translation_profile_follow),
+                            subtitle = "${sheetActiveProfile.displayName} · ${sheetActiveProfile.model.trim().ifBlank { tr(S.settings_ai_profile_model_unset) }}",
+                            selected = selectedId.isEmpty(),
+                            onClick = {
+                                onSetAiTranslationConfig(
+                                    settings.aiTranslationTargetLanguage,
+                                    mode,
+                                    derivedPreferAgent,
+                                    settings.aiTranslationIncludeLocalMic,
+                                    "",
+                                    settings.aiTranslationModelOverride,
+                                    settings.aiTranslationSystemPrompt,
+                                )
+                                activePicker = null
+                            },
+                        )
+                        sheetProfiles.forEach { profile ->
+                            PickerOptionCard(
+                                title = profile.displayName,
+                                subtitle = "${profile.protocol.label} · ${profile.model.trim().ifBlank { tr(S.settings_ai_profile_model_unset) }}",
+                                selected = selectedId == profile.id,
+                                onClick = {
+                                    onSetAiTranslationConfig(
+                                        settings.aiTranslationTargetLanguage,
+                                        mode,
+                                        derivedPreferAgent,
+                                        settings.aiTranslationIncludeLocalMic,
+                                        profile.id,
+                                        settings.aiTranslationModelOverride,
+                                        settings.aiTranslationSystemPrompt,
+                                    )
+                                    activePicker = null
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsPickerSheet.AiProviderPreset -> {
+                        val matched = AiProviderPresets.matchChatProviderPreset(
+                            endpoint = sheetActiveProfile.endpoint,
+                            protocol = sheetActiveProfile.protocol,
+                        )
+                        Text(tr(S.settings_picker_ai_provider_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        AiProviderPresets.CHAT_PROVIDER_PRESETS.forEach { preset ->
+                            PickerOptionCard(
+                                title = preset.title,
+                                subtitle = preset.subtitle,
+                                selected = matched?.id == preset.id,
+                                onClick = {
+                                    onUpdateActiveAiProfile {
+                                        it.copy(
+                                            protocol = preset.protocol,
+                                            endpoint = preset.endpoint,
+                                            model = preset.defaultModel,
+                                        )
+                                    }
+                                    activePicker = null
+                                }
+                            )
+                        }
+                    }
+
+                    SettingsPickerSheet.AiVoicePreset -> {
+                        val matched = AiProviderPresets.matchVoiceProviderPreset(
+                            endpoint = sheetActiveSpeechProfile.endpoint,
+                            model = sheetActiveSpeechProfile.model,
+                        )
+                        Text(tr(S.settings_picker_ai_voice_preset_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        AiProviderPresets.VOICE_PROVIDER_PRESETS.forEach { preset ->
+                            val isReuse = preset.id == "reuse_chat"
+                            PickerOptionCard(
+                                title = preset.title,
+                                subtitle = preset.subtitle,
+                                selected = if (isReuse) {
+                                    settings.aiSpeechSourceMode == AiSpeechSourceMode.FollowChat
+                                } else {
+                                    settings.aiSpeechSourceMode == AiSpeechSourceMode.CustomProfile && matched?.id == preset.id
+                                },
+                                onClick = {
+                                    commitAllPendingAiApiKeys()
+                                    if (isReuse) {
+                                        onSetAiSpeechSourceMode(AiSpeechSourceMode.FollowChat)
+                                    } else {
+                                        onSetAiSpeechSourceMode(AiSpeechSourceMode.CustomProfile)
+                                        onSaveAiSpeechProfile(
+                                            sheetActiveSpeechProfile.copy(
+                                                endpoint = preset.endpoint,
+                                                model = preset.defaultModel,
+                                            )
+                                        )
+                                    }
+                                    activePicker = null
+                                }
+                            )
+                        }
+                    }
+
+                    SettingsPickerSheet.AiReasoning -> {
+                        Text(tr(S.settings_picker_ai_reasoning_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        AiReasoningEffort.entries.forEach { effort ->
+                            PickerOptionCard(
+                                title = effort.label,
+                                subtitle = tr(aiReasoningDescRef(effort)),
+                                selected = sheetActiveProfile.reasoningEffort == effort,
+                                onClick = {
+                                    onUpdateActiveAiProfile { it.copy(reasoningEffort = effort) }
+                                    activePicker = null
+                                }
+                            )
+                        }
+                    }
+
+                    SettingsPickerSheet.AiProtocol -> {
+                        Text(tr(S.settings_picker_ai_protocol_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        AiProtocolDialect.entries.forEach { dialect ->
+                            val selected = sheetActiveProfile.protocol == dialect
+                            PickerOptionCard(
+                                title = dialect.label,
+                                subtitle = tr(aiProtocolHintRef(dialect)),
+                                selected = selected,
+                                onClick = {
+                                    onUpdateActiveAiProfile { it.copy(protocol = dialect) }
                                     activePicker = null
                                 }
                             )
@@ -2339,123 +3577,136 @@ fun SettingsScreen(
                     }
 
                     SettingsPickerSheet.AiModel -> {
-                        val needle = modelFilterQuery.trim().lowercase()
-                        val filteredModels = remember(fetchedModels, needle) {
-                            if (needle.isEmpty()) fetchedModels
-                            else fetchedModels.filter { it.lowercase().contains(needle) }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(tr(S.settings_picker_ai_model_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            StatusBadgePill(
-                                text = "${filteredModels.size} / ${fetchedModels.size}",
-                                tone = BadgeTone.Accent
-                            )
-                        }
-                        if (filteredNonChatCount > 0) {
-                            Text(
-                                text = tr(S.settings_ai_picker_filtered_note, filteredNonChatCount),
-                                color = p.textSub,
-                                fontSize = 11.5.sp
-                            )
-                        }
-                        OutlinedTextField(
-                            value = modelFilterQuery,
-                            onValueChange = { modelFilterQuery = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text(tr(S.settings_ai_picker_filter_label)) },
-                            placeholder = { Text(tr(S.settings_ai_picker_filter_placeholder), fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            trailingIcon = {
-                                if (modelFilterQuery.isNotEmpty()) {
-                                    IconButton(onClick = { modelFilterQuery = "" }) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = tr(S.settings_ai_picker_clear_filter_cd),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
+                        AiModelPickerSheetContent(
+                            selectedModel = sheetActiveProfile.model,
+                            fetchedModels = fetchedModels,
+                            fetchedCapabilities = fetchedCapabilities,
+                            filteredNonChatCount = filteredNonChatCount,
+                            modelFilterQuery = modelFilterQuery,
+                            onFilterChange = { modelFilterQuery = it },
+                            onSelectModel = { modelId ->
+                                onUpdateActiveAiProfile { it.copy(model = modelId) }
+                                activePicker = null
                             },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp)
+                            onClose = { activePicker = null },
                         )
-                        if (filteredModels.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 18.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (needle.isEmpty()) tr(S.settings_ai_picker_empty)
-                                    else tr(S.settings_ai_picker_no_match, modelFilterQuery),
-                                    color = p.textMuted,
-                                    fontSize = 12.5.sp
-                                )
-                            }
+                    }
+
+                    SettingsPickerSheet.AiSpeechModel -> {
+                        val sheetSpeechEndpoint = if (settings.aiSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
+                            sheetActiveProfile.endpoint
                         } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 120.dp, max = 380.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(filteredModels, key = { it }) { modelId ->
-                                    val selected = settings.aiAssistantModel == modelId
-                                    CohavoraCard(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        containerColor = if (selected) p.accentSoft else p.surfaceAlt,
-                                        borderColor = if (selected) p.accent else p.border,
-                                        cornerRadius = 14.dp,
-                                        onClick = {
-                                            onUpdateSettings { it.copy(aiAssistantModel = modelId) }
-                                            activePicker = null
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = modelId,
-                                                color = if (selected) p.accent else p.text,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.5.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (selected) {
-                                                Spacer(Modifier.width(8.dp))
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = tr(S.settings_selected_cd),
-                                                    tint = p.accent,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            sheetActiveSpeechProfile.endpoint
                         }
-                        TextButton(
-                            onClick = { activePicker = null },
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text(tr(S.settings_close), color = p.textSub)
+                        val inferredDefaultModel = remember(sheetSpeechEndpoint) {
+                            inferDefaultSpeechModelForEndpoint(sheetSpeechEndpoint)
                         }
+                        AiSpeechModelPickerSheetContent(
+                            selectedModel = sheetActiveSpeechProfile.model,
+                            effectiveSpeechEndpoint = sheetSpeechEndpoint,
+                            inferredDefaultModel = inferredDefaultModel,
+                            fetchingSpeechModels = fetchingSpeechModels,
+                            fetchedSpeechModels = fetchedSpeechModels,
+                            hasFetchedSpeechModels = hasFetchedSpeechModels,
+                            speechModelFetchError = speechModelFetchError,
+                            filterQuery = speechModelFilterQuery,
+                            onFilterChange = { speechModelFilterQuery = it },
+                            onRefreshModels = { runFetchSpeechModels(true, false) },
+                            onSelectModel = { chosenModel ->
+                                onSaveAiSpeechProfile(sheetActiveSpeechProfile.copy(model = chosenModel))
+                                activePicker = null
+                            },
+                            onClose = { activePicker = null },
+                        )
                     }
                 }
             }
         }
+    }
+
+    if (showCreateChatProfileDialog) {
+        AiCreateProfileDialog(
+            title = tr(S.settings_ai_profile_new_title),
+            onConfirm = { name ->
+                commitPendingChatApiKey()
+                onCreateAiProfile(name)
+                showCreateChatProfileDialog = false
+            },
+            onDismiss = { showCreateChatProfileDialog = false },
+        )
+    }
+
+    pendingDeleteChatProfileId?.let { targetId ->
+        val target = aiProfiles.firstOrNull { it.id == targetId }
+        if (target == null || aiProfiles.size <= 1) {
+            pendingDeleteChatProfileId = null
+        } else {
+            AiConfirmActionDialog(
+                title = tr(S.settings_ai_profile_delete_confirm_title),
+                body = tr(S.settings_ai_profile_delete_confirm_body, target.displayName),
+                onConfirm = {
+                    if (target.id == activeProfile.id) {
+                        draftAiApiKey = ""
+                    }
+                    onDeleteAiProfile(target.id)
+                    pendingDeleteChatProfileId = null
+                },
+                onDismiss = { pendingDeleteChatProfileId = null },
+            )
+        }
+    }
+
+    if (showCreateSpeechProfileDialog) {
+        AiCreateProfileDialog(
+            title = tr(S.settings_ai_speech_profile_new_title),
+            onConfirm = { name ->
+                commitPendingSpeechApiKey()
+                onCreateAiSpeechProfile(name)
+                showCreateSpeechProfileDialog = false
+            },
+            onDismiss = { showCreateSpeechProfileDialog = false },
+        )
+    }
+
+    pendingDeleteSpeechProfileId?.let { targetId ->
+        val target = aiSpeechProfiles.firstOrNull { it.id == targetId }
+        if (target == null || aiSpeechProfiles.size <= 1) {
+            pendingDeleteSpeechProfileId = null
+        } else {
+            AiConfirmActionDialog(
+                title = tr(S.settings_ai_profile_delete_confirm_title),
+                body = tr(S.settings_ai_profile_delete_confirm_body, target.displayName),
+                onConfirm = {
+                    if (target.id == activeSpeechProfile.id) {
+                        draftSpeechApiKey = ""
+                    }
+                    onDeleteAiSpeechProfile(target.id)
+                    pendingDeleteSpeechProfileId = null
+                },
+                onDismiss = { pendingDeleteSpeechProfileId = null },
+            )
+        }
+    }
+
+    if (showClearHistoryDialog) {
+        AiConfirmActionDialog(
+            title = tr(S.settings_ai_clear_history_confirm_title),
+            body = tr(S.settings_ai_clear_history_confirm_body),
+            onConfirm = {
+                onClearSavedAiHistory()
+                historyClearedFeedback = true
+                showClearHistoryDialog = false
+            },
+            onDismiss = { showClearHistoryDialog = false },
+        )
+    }
+
+    activeAiInfoDialog?.let { (titleRef, bodyRef) ->
+        AiInfoDialog(
+            title = tr(titleRef),
+            body = tr(bodyRef),
+            onDismiss = { activeAiInfoDialog = null },
+        )
     }
 }
 
@@ -2468,12 +3719,20 @@ private fun scrollKeyForEntry(entryId: String): String = when (entryId) {
     "speaker_test" -> "speaker_test"
     "camera_preview", "camera_lens", "cam_mirror" -> "camera_card"
     "video_codec" -> "video_codec"
-    "share_privacy_shield", "share_system_audio", "share_call_protection" -> "share_privacy_card"
+    "share_privacy_shield", "share_system_audio", "share_call_protection", "share_dnd_protection", "share_status_bar_mask" -> "share_privacy_card"
     "share_floating_bar", "share_pre_sheet" -> "share_overlay_card"
     "e2ee_default", "e2ee_key", "e2ee_status" -> "e2ee_config_card"
-    "ai_endpoint", "ai_api_key", "ai_model" -> "ai_connection_card"
+    "ai_profiles" -> "ai_profiles_card"
+    "ai_endpoint", "ai_api_key", "ai_model", "ai_key_storage", "ai_reasoning_effort" -> "ai_connection_card"
+    "ai_advanced_runtime", "ai_custom_headers", "ai_timeouts", "ai_context_history", "ai_clear_history" -> "ai_advanced_card"
     "ai_allow_actions", "ai_allow_directory" -> "ai_permissions_card"
+    "ai_voice_input" -> "ai_voice_input_card"
+    "ai_speech_source" -> "ai_speech_source_card"
+    "ai_vad_segmentation", "ai_speech_language", "ai_speech_advanced" -> "ai_speech_advanced_card"
+    "ai_chat_mode" -> "ai_chat_mode_card"
     "copilot_captions", "copilot_translate", "copilot_minutes" -> "copilot_card"
+    "ai_translation_config", "ai_translation_mode" -> "ai_translation_card"
+    "ai_translation_override" -> "ai_translation_override_card"
     "app_update" -> "app_update"
     "kernel_diag" -> "kernel_diag"
     "export_diag" -> "export_diag"
@@ -2498,8 +3757,24 @@ private fun subPageScrollKeys(
         ShareSecuritySubTab.E2ee -> listOf("e2ee_config_card")
     }
     SettingsPage.AiAssistant -> when (aiSubTab) {
-        AiSubTab.Config -> listOf("ai_connection_card", "ai_permissions_card")
-        AiSubTab.Copilot -> listOf("copilot_card")
+        AiSubTab.Config -> listOf(
+            "ai_readiness_card",
+            "ai_profiles_card",
+            "ai_connection_card",
+            "ai_advanced_card",
+            "ai_permissions_card",
+        )
+        AiSubTab.Speech -> listOf(
+            "ai_voice_input_card",
+            "ai_speech_source_card",
+            "ai_speech_advanced_card",
+        )
+        AiSubTab.Copilot -> listOf(
+            "ai_chat_mode_card",
+            "copilot_card",
+            "ai_translation_card",
+            "ai_translation_override_card",
+        )
     }
     SettingsPage.About -> when (aboutSubTab) {
         AboutSubTab.Update -> listOf("app_update")
@@ -2518,6 +3793,7 @@ private fun <T> SubTabCapsuleRow(
     tabs: List<T>,
     selected: T,
     labelOf: @Composable (T) -> String,
+    tagOf: ((T) -> String)? = null,
     onSelect: (T) -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
@@ -2530,9 +3806,11 @@ private fun <T> SubTabCapsuleRow(
     ) {
         items(tabs) { tab ->
             val active = tab == selected
+            val tag = tagOf?.invoke(tab)
             Surface(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
+                    .let { if (tag != null) it.testTag(tag) else it }
                     .clickable { onSelect(tab) },
                 shape = RoundedCornerShape(999.dp),
                 color = if (active) p.accent else p.surface,
@@ -2555,12 +3833,14 @@ private fun SettingsDirectoryRow(
     icon: ImageVector,
     title: String,
     summary: String,
+    selected: Boolean = false,
     onClick: () -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(if (selected) p.accentSoft else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2575,19 +3855,19 @@ private fun SettingsDirectoryRow(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(p.accentSoft),
+                    .background(if (selected) p.accent else p.accentSoft),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = p.accent,
+                    tint = if (selected) p.onAccent else p.accent,
                     modifier = Modifier.size(17.dp)
                 )
             }
             Text(
                 text = title,
-                color = p.text,
+                color = if (selected) p.accent else p.text,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp,
                 maxLines = 1,
@@ -2610,7 +3890,7 @@ private fun SettingsDirectoryRow(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = p.textMuted,
+                tint = if (selected) p.accent else p.textMuted,
                 modifier = Modifier.size(18.dp)
             )
         }
