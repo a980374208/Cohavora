@@ -1,0 +1,386 @@
+import { audio } from '@kit.AudioKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { KernelNativeBridge } from 'core_kernel';
+import { AppStrings } from 'core_model';
+
+export enum AudioRouteKind {
+  SPEAKER = 'speaker',
+  EARPIECE = 'earpiece',
+  BLUETOOTH = 'bluetooth',
+  NEARLINK = 'nearlink',
+  WIRED_HEADSET = 'wired_headset',
+  USB_AUDIO = 'usb_audio'
+}
+
+export interface AudioRouteEndpoint {
+  kind: AudioRouteKind;
+  label: string;
+  deviceId: number;
+  selected: boolean;
+}
+
+export type AudioRouteChangeListener = (
+  activeRoute: AudioRouteKind,
+  routes: Array<AudioRouteEndpoint>
+) => void;
+
+/**
+ * HarmonyOS audio communication routing controller backed by @kit.AudioKit AudioSessionManager & AudioRoutingManager.
+ */
+export class OhosAudioRouteController {
+  private routingManager: audio.AudioRoutingManager | null = null;
+  private sessionManager: audio.AudioSessionManager | null = null;
+  private activeRoute: AudioRouteKind = AudioRouteKind.SPEAKER;
+  private preferredSpeakerDefault: boolean = true;
+  private outputMuted: boolean = false;
+  private listeners: Array<AudioRouteChangeListener> = [];
+  private outputListenerBound: boolean = false;
+  private inputListenerBound: boolean = false;
+  private availableListenerBound: boolean = false;
+
+  private readonly onCurrentOutputDeviceChanged = (ev: audio.CurrentOutputDeviceChangedEvent): void => {
+    if (ev.devices.length > 0) {
+      const mapped: AudioRouteKind | null = this.mapDeviceType(ev.devices[0].deviceType);
+      if (mapped !== null) {
+        this.activeRoute = mapped;
+      }
+    }
+    this.notify();
+  };
+
+  private readonly onCurrentInputDeviceChanged = (_ev: audio.CurrentInputDeviceChangedEvent): void => {
+    this.notify();
+  };
+
+  private readonly onAvailableDeviceChange = (_action: audio.DeviceChangeAction): void => {
+    this.syncPreferredOutputDevice();
+  };
+
+  public async start(defaultSpeaker: boolean = true): Promise<void> {
+    this.preferredSpeakerDefault = defaultSpeaker;
+    try {
+      const manager: audio.AudioManager = audio.getAudioManager();
+      const routing: audio.AudioRoutingManager = manager.getRoutingManager();
+      const session: audio.AudioSessionManager = manager.getSessionManager();
+      this.routingManager = routing;
+      this.sessionManager = session;
+
+      if (deviceInfo.sdkApiVersion >= 26) {
+        try {
+          routing.declareDeviceTypesCompatibility([
+            audio.DeviceType.NEARLINK,
+            audio.DeviceType.HEARING_AID
+          ]);
+        } catch (_) {
+        }
+      }
+
+      if (!this.outputListenerBound) {
+        this.outputListenerBound = true;
+        session.on('currentOutputDeviceChanged', this.onCurrentOutputDeviceChanged);
+      }
+      if (!this.availableListenerBound) {
+        this.availableListenerBound = true;
+        routing.on('availableDeviceChange', audio.DeviceUsage.CALL_OUTPUT_DEVICES, this.onAvailableDeviceChange);
+      }
+      if (deviceInfo.sdkApiVersion >= 21 && !this.inputListenerBound) {
+        this.inputListenerBound = true;
+        session.on('currentInputDeviceChanged', this.onCurrentInputDeviceChanged);
+      }
+
+      await this.setSpeakerphoneOn(defaultSpeaker);
+      this.syncPreferredOutputDevice();
+    } catch (_) {
+      // Allow call flow to proceed gracefully on virtual/headless targets.
+    }
+  }
+
+  private mapDeviceType(deviceType: audio.DeviceType): AudioRouteKind | null {
+    if (
+      deviceType === audio.DeviceType.BLUETOOTH_SCO ||
+      deviceType === audio.DeviceType.BLUETOOTH_A2DP
+    ) {
+      return AudioRouteKind.BLUETOOTH;
+    }
+    if (deviceType === audio.DeviceType.NEARLINK) {
+      return AudioRouteKind.NEARLINK;
+    }
+    if (
+      deviceType === audio.DeviceType.USB_HEADSET ||
+      deviceType === audio.DeviceType.USB_DEVICE
+    ) {
+      return AudioRouteKind.USB_AUDIO;
+    }
+    if (
+      deviceType === audio.DeviceType.WIRED_HEADSET ||
+      deviceType === audio.DeviceType.WIRED_HEADPHONES
+    ) {
+      return AudioRouteKind.WIRED_HEADSET;
+    }
+    if (deviceType === audio.DeviceType.EARPIECE) {
+      return AudioRouteKind.EARPIECE;
+    }
+    if (deviceType === audio.DeviceType.SPEAKER) {
+      return AudioRouteKind.SPEAKER;
+    }
+    return null;
+  }
+
+  private deviceSupportsEarpiece(): boolean {
+    if (this.routingManager !== null) {
+      try {
+        const descriptors: audio.AudioDeviceDescriptors =
+          this.routingManager.getAvailableDevices(audio.DeviceUsage.CALL_OUTPUT_DEVICES);
+        for (let i: number = 0; i < descriptors.length; i++) {
+          if (descriptors[i].deviceType === audio.DeviceType.EARPIECE) {
+            return true;
+          }
+        }
+        return false;
+      } catch (_) {
+      }
+    }
+    const dtype: string = deviceInfo.deviceType;
+    return dtype !== 'tablet' && dtype !== '2in1' && dtype !== 'pc' && dtype !== 'tv';
+  }
+
+  public syncPreferredOutputDevice(): void {
+    if (this.sessionManager === null && this.routingManager === null) {
+      this.notify();
+      return;
+    }
+    const routes: Array<AudioRouteEndpoint> = this.listAvailableRoutes();
+    let hasNearlink: boolean = false;
+    let hasBt: boolean = false;
+    let hasUsb: boolean = false;
+    let hasWired: boolean = false;
+    let hasEarpiece: boolean = false;
+    for (let i: number = 0; i < routes.length; i++) {
+      const k: AudioRouteKind = routes[i].kind;
+      if (k === AudioRouteKind.NEARLINK) hasNearlink = true;
+      else if (k === AudioRouteKind.BLUETOOTH) hasBt = true;
+      else if (k === AudioRouteKind.USB_AUDIO) hasUsb = true;
+      else if (k === AudioRouteKind.WIRED_HEADSET) hasWired = true;
+      else if (k === AudioRouteKind.EARPIECE) hasEarpiece = true;
+    }
+
+    if (hasNearlink) {
+      this.activeRoute = AudioRouteKind.NEARLINK;
+      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+    } else if (hasBt) {
+      this.activeRoute = AudioRouteKind.BLUETOOTH;
+      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+    } else if (hasUsb) {
+      this.activeRoute = AudioRouteKind.USB_AUDIO;
+      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+    } else if (hasWired) {
+      this.activeRoute = AudioRouteKind.WIRED_HEADSET;
+      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+    } else if (
+      this.activeRoute === AudioRouteKind.NEARLINK ||
+      this.activeRoute === AudioRouteKind.BLUETOOTH ||
+      this.activeRoute === AudioRouteKind.USB_AUDIO ||
+      this.activeRoute === AudioRouteKind.WIRED_HEADSET ||
+      (this.activeRoute === AudioRouteKind.EARPIECE && !hasEarpiece)
+    ) {
+      const wantEarpiece: boolean = !this.preferredSpeakerDefault && hasEarpiece;
+      this.activeRoute = wantEarpiece ? AudioRouteKind.EARPIECE : AudioRouteKind.SPEAKER;
+      this.applySessionDefaultDevice(wantEarpiece ? audio.DeviceType.EARPIECE : audio.DeviceType.SPEAKER);
+    }
+    this.notify();
+  }
+
+  private applySessionDefaultDevice(deviceType: audio.DeviceType): void {
+    if (this.sessionManager === null) {
+      return;
+    }
+    try {
+      this.sessionManager.setDefaultOutputDevice(deviceType).catch(() => {});
+    } catch (_) {
+    }
+  }
+
+  public isAudioOutputMuted(): boolean {
+    return this.outputMuted;
+  }
+
+  public setAudioOutputMuted(roomHandle: number, muted: boolean): void {
+    this.outputMuted = muted;
+    if (roomHandle > 0) {
+      try {
+        KernelNativeBridge.roomSetAudioOutputMuted(roomHandle, muted);
+      } catch (_) {
+      }
+    }
+  }
+
+  public stop(): void {
+    const sm: audio.AudioSessionManager | null = this.sessionManager;
+    const rm: audio.AudioRoutingManager | null = this.routingManager;
+    this.sessionManager = null;
+    this.routingManager = null;
+
+    if (sm !== null) {
+      if (this.outputListenerBound) {
+        try {
+          sm.off('currentOutputDeviceChanged', this.onCurrentOutputDeviceChanged);
+        } catch (_) {
+        }
+      }
+      if (this.inputListenerBound) {
+        try {
+          sm.off('currentInputDeviceChanged', this.onCurrentInputDeviceChanged);
+        } catch (_) {
+        }
+      }
+    }
+    if (rm !== null && this.availableListenerBound) {
+      try {
+        rm.off('availableDeviceChange', this.onAvailableDeviceChange);
+      } catch (_) {
+      }
+    }
+    this.outputListenerBound = false;
+    this.inputListenerBound = false;
+    this.availableListenerBound = false;
+  }
+
+  public async setSpeakerphoneOn(enabled: boolean): Promise<void> {
+    const allowEarpiece: boolean = !enabled && this.deviceSupportsEarpiece();
+    this.activeRoute = allowEarpiece ? AudioRouteKind.EARPIECE : AudioRouteKind.SPEAKER;
+    if (this.sessionManager !== null) {
+      try {
+        await this.sessionManager.setDefaultOutputDevice(
+          allowEarpiece ? audio.DeviceType.EARPIECE : audio.DeviceType.SPEAKER
+        );
+      } catch (_) {
+        // Non-fatal on emulators or devices without earpiece.
+      }
+    }
+    this.notify();
+  }
+
+  public getActiveRoute(): AudioRouteKind {
+    return this.activeRoute;
+  }
+
+  public listAvailableRoutes(): Array<AudioRouteEndpoint> {
+    const out: Array<AudioRouteEndpoint> = [
+      {
+        kind: AudioRouteKind.SPEAKER,
+        label: AppStrings.get('media_route_speaker'),
+        deviceId: 2,
+        selected: this.activeRoute === AudioRouteKind.SPEAKER
+      }
+    ];
+    let hasEarpiece: boolean = this.deviceSupportsEarpiece();
+    let seenBt: boolean = false;
+    let seenNearlink: boolean = false;
+    let seenWired: boolean = false;
+    let seenUsb: boolean = false;
+
+    if (this.routingManager !== null) {
+      try {
+        const descriptors: audio.AudioDeviceDescriptors =
+          this.routingManager.getAvailableDevices(audio.DeviceUsage.CALL_OUTPUT_DEVICES);
+        for (let i: number = 0; i < descriptors.length; i++) {
+          const d: audio.AudioDeviceDescriptor = descriptors[i];
+          if (d.deviceType === audio.DeviceType.EARPIECE) {
+            hasEarpiece = true;
+          } else if (
+            !seenNearlink &&
+            d.deviceType === audio.DeviceType.NEARLINK
+          ) {
+            seenNearlink = true;
+            out.push({
+              kind: AudioRouteKind.NEARLINK,
+              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_nearlink'),
+              deviceId: d.id,
+              selected: this.activeRoute === AudioRouteKind.NEARLINK
+            });
+          } else if (
+            !seenBt &&
+            (d.deviceType === audio.DeviceType.BLUETOOTH_SCO ||
+              d.deviceType === audio.DeviceType.BLUETOOTH_A2DP)
+          ) {
+            seenBt = true;
+            out.push({
+              kind: AudioRouteKind.BLUETOOTH,
+              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_bluetooth'),
+              deviceId: d.id,
+              selected: this.activeRoute === AudioRouteKind.BLUETOOTH
+            });
+          } else if (
+            !seenUsb &&
+            (d.deviceType === audio.DeviceType.USB_HEADSET ||
+              d.deviceType === audio.DeviceType.USB_DEVICE)
+          ) {
+            seenUsb = true;
+            out.push({
+              kind: AudioRouteKind.USB_AUDIO,
+              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_usb'),
+              deviceId: d.id,
+              selected: this.activeRoute === AudioRouteKind.USB_AUDIO
+            });
+          } else if (
+            !seenWired &&
+            (d.deviceType === audio.DeviceType.WIRED_HEADSET ||
+              d.deviceType === audio.DeviceType.WIRED_HEADPHONES)
+          ) {
+            seenWired = true;
+            out.push({
+              kind: AudioRouteKind.WIRED_HEADSET,
+              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_wired'),
+              deviceId: d.id,
+              selected: this.activeRoute === AudioRouteKind.WIRED_HEADSET
+            });
+          }
+        }
+      } catch (_) {
+        // Return baseline routes if querying devices fails.
+      }
+    }
+
+    if (hasEarpiece) {
+      out.splice(1, 0, {
+        kind: AudioRouteKind.EARPIECE,
+        label: AppStrings.get('media_route_earpiece'),
+        deviceId: 1,
+        selected: this.activeRoute === AudioRouteKind.EARPIECE
+      });
+    }
+    return out;
+  }
+
+  public selectRoute(kind: AudioRouteKind): void {
+    if (kind === AudioRouteKind.SPEAKER) {
+      this.setSpeakerphoneOn(true).catch(() => {});
+    } else if (kind === AudioRouteKind.EARPIECE) {
+      this.setSpeakerphoneOn(false).catch(() => {});
+    } else {
+      this.activeRoute = kind;
+      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.notify();
+    }
+  }
+
+  public addListener(listener: AudioRouteChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  public removeListener(listener: AudioRouteChangeListener): void {
+    const idx: number = this.listeners.indexOf(listener);
+    if (idx >= 0) {
+      this.listeners.splice(idx, 1);
+    }
+  }
+
+  private notify(): void {
+    const routes: Array<AudioRouteEndpoint> = this.listAvailableRoutes();
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i](this.activeRoute, routes);
+    }
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "app": {
+    "signingConfigs": [],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compatibleSdkVersion": "6.0.0(20)",
+        "runtimeOS": "HarmonyOS",
+        "targetSdkVersion": "26.0.1"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "core_kernel",
+      "srcPath": "./core_kernel"
+    },
+    {
+      "name": "core_model",
+      "srcPath": "./core_model"
+    },
+    {
+      "name": "core_designsystem",
+      "srcPath": "./core_designsystem"
+    },
+    {
+      "name": "core_storage",
+      "srcPath": "./core_storage"
+    },
+    {
+      "name": "core_network",
+      "srcPath": "./core_network"
+    },
+    {
+      "name": "core_media",
+      "srcPath": "./core_media"
+    },
+    {
+      "name": "feature_auth",
+      "srcPath": "./feature_auth"
+    },
+    {
+      "name": "feature_home",
+      "srcPath": "./feature_home"
+    },
+    {
+      "name": "feature_meeting",
+      "srcPath": "./feature_meeting"
+    },
+    {
+      "name": "feature_contacts",
+      "srcPath": "./feature_contacts"
+    },
+    {
+      "name": "feature_share",
+      "srcPath": "./feature_share"
+    },
+    {
+      "name": "feature_whiteboard",
+      "srcPath": "./feature_whiteboard"
+    },
+    {
+      "name": "feature_annotation",
+      "srcPath": "./feature_annotation"
+    },
+    {
+      "name": "feature_settings",
+      "srcPath": "./feature_settings"
+    }
+  ]
+}

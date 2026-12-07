@@ -1,0 +1,580 @@
+import { AppearanceMode, UserPresenceStatus } from 'core_model';
+import {
+  COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_THEME_MODE_KEY,
+  CohavoraPalette,
+  paletteForMode
+} from './CohavoraTheme';
+import { CohavoraTestTags } from './CohavoraTestTags';
+
+@Builder
+function emptyCardSlot(): void {}
+
+export enum StatusBadgeTone {
+  NEUTRAL = 'neutral',
+  ACCENT = 'accent',
+  SUCCESS = 'success',
+  WARNING = 'warning',
+  DANGER = 'danger'
+}
+
+export interface NavBarTabItem {
+  id: string;
+  label: string;
+  testTag: string;
+  badgeCount?: number;
+}
+
+@Component
+export struct CohavoraLogoMark {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Prop sizeVp: number = 40;
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(this.sizeVp)
+        .height(this.sizeVp)
+        .borderRadius(this.sizeVp * 0.28)
+        .linearGradient({
+          angle: 135,
+          colors: [
+            [paletteForMode(this.themeMode).accent, 0.0],
+            [paletteForMode(this.themeMode).accent2, 1.0]
+          ]
+        })
+      Shape() {
+        Path()
+          .commands('M22 8.5 A9.5 9.5 0 1 0 22 23.5')
+          .stroke(paletteForMode(this.themeMode).onAccent)
+          .strokeWidth(3.6)
+          .strokeLineCap(LineCapStyle.Round)
+          .fill(Color.Transparent)
+        Path()
+          .commands('M20 13.5 A2.5 2.5 0 1 0 20.01 13.5 Z')
+          .fill(paletteForMode(this.themeMode).onAccent)
+      }
+      .viewPort({ x: 0, y: 0, width: 32, height: 32 })
+      .width(this.sizeVp * 0.72)
+      .height(this.sizeVp * 0.72)
+    }
+    .renderGroup(true)
+  }
+}
+
+@Component
+export struct CohavoraCard {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @BuilderParam content: () => void = emptyCardSlot;
+  @Prop cardPadding: number = 16;
+  @Prop cardRadius: number = 18;
+  @Prop cardTag: string = '';
+
+  build() {
+    Column() {
+      this.content()
+    }
+    .id(this.cardTag.length > 0 ? this.cardTag : undefined)
+    .width('100%')
+    .padding(this.cardPadding)
+    .borderRadius(this.cardRadius)
+    .backgroundColor(paletteForMode(this.themeMode).surface)
+    .border({
+      width: 1,
+      color: paletteForMode(this.themeMode).border
+    })
+  }
+}
+
+@Component
+export struct CohavoraHeroCard {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @BuilderParam content: () => void = emptyCardSlot;
+  @Prop cardPadding: number = 18;
+  @Prop cardRadius: number = 22;
+  @Prop cardTag: string = '';
+
+  build() {
+    Column() {
+      this.content()
+    }
+    .id(this.cardTag.length > 0 ? this.cardTag : undefined)
+    .width('100%')
+    .padding(this.cardPadding)
+    .borderRadius(this.cardRadius)
+    .backgroundColor(paletteForMode(this.themeMode).surfaceTonal)
+    .border({
+      width: 1,
+      color: paletteForMode(this.themeMode).accentSoft
+    })
+  }
+}
+
+@Component
+export struct CohavoraPrimaryButton {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Prop label: string = '';
+  @Prop enabledState: boolean = true;
+  @Prop loading: boolean = false;
+  @Prop danger: boolean = false;
+  @Prop btnTag: string = '';
+  @Prop btnHeight: number = 48;
+  onAction: () => void = () => {};
+
+  build() {
+    Button() {
+      Row({ space: 8 }) {
+        if (this.loading) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(paletteForMode(this.themeMode).onAccent)
+        }
+        Text(this.label)
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(paletteForMode(this.themeMode).onAccent)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .justifyContent(FlexAlign.Center)
+    }
+    .id(this.btnTag.length > 0 ? this.btnTag : undefined)
+    .width('100%')
+    .height(this.btnHeight)
+    .borderRadius(14)
+    .enabled(this.enabledState && !this.loading)
+    .opacity(this.enabledState ? 1.0 : 0.5)
+    .backgroundColor(
+      this.danger
+        ? paletteForMode(this.themeMode).danger
+        : paletteForMode(this.themeMode).accent
+    )
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .onClick(() => {
+      if (this.enabledState && !this.loading) {
+        this.onAction();
+      }
+    })
+  }
+}
+
+@Component
+export struct CohavoraOutlineButton {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Prop label: string = '';
+  @Prop enabledState: boolean = true;
+  @Prop danger: boolean = false;
+  @Prop btnTag: string = '';
+  @Prop btnHeight: number = 46;
+  onAction: () => void = () => {};
+
+  build() {
+    Button() {
+      Text(this.label)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(
+          this.danger
+            ? paletteForMode(this.themeMode).danger
+            : paletteForMode(this.themeMode).text
+        )
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .id(this.btnTag.length > 0 ? this.btnTag : undefined)
+    .width('100%')
+    .height(this.btnHeight)
+    .borderRadius(14)
+    .enabled(this.enabledState)
+    .opacity(this.enabledState ? 1.0 : 0.5)
+    .backgroundColor(paletteForMode(this.themeMode).surface)
+    .border({
+      width: 1,
+      color: this.danger
+        ? paletteForMode(this.themeMode).danger
+        : paletteForMode(this.themeMode).border
+    })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .onClick(() => {
+      if (this.enabledState) {
+        this.onAction();
+      }
+    })
+  }
+}
+
+@Component
+export struct StatusBadgePill {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Prop text: string = '';
+  @Prop tone: StatusBadgeTone = StatusBadgeTone.NEUTRAL;
+  @Prop pillTag: string = '';
+
+  private bgColor(p: CohavoraPalette): string {
+    switch (this.tone) {
+      case StatusBadgeTone.ACCENT:
+        return p.accentSoft;
+      case StatusBadgeTone.SUCCESS:
+        return p.successSoft;
+      case StatusBadgeTone.WARNING:
+        return p.warningSoft;
+      case StatusBadgeTone.DANGER:
+        return p.dangerSoft;
+      default:
+        return p.surfaceAlt;
+    }
+  }
+
+  private fgColor(p: CohavoraPalette): string {
+    switch (this.tone) {
+      case StatusBadgeTone.ACCENT:
+        return p.accent;
+      case StatusBadgeTone.SUCCESS:
+        return p.success;
+      case StatusBadgeTone.WARNING:
+        return p.warning;
+      case StatusBadgeTone.DANGER:
+        return p.danger;
+      default:
+        return p.textSub;
+    }
+  }
+
+  build() {
+    Row({ space: 6 }) {
+      Circle({ width: 6, height: 6 })
+        .fill(this.fgColor(paletteForMode(this.themeMode)))
+      Text(this.text)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.fgColor(paletteForMode(this.themeMode)))
+        .maxLines(1)
+    }
+    .id(this.pillTag.length > 0 ? this.pillTag : undefined)
+    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+    .borderRadius(999)
+    .backgroundColor(this.bgColor(paletteForMode(this.themeMode)))
+    .renderGroup(true)
+  }
+}
+
+@Component
+export struct AvatarCircle {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Prop displayName: string = '';
+  @Prop imageUrl: string = '';
+  @Prop sizeVp: number = 42;
+  @Prop highlighted: boolean = false;
+  @Prop presenceStatus: UserPresenceStatus | string = '';
+
+  private monogram(): string {
+    const trimmed: string = this.displayName.trim();
+    if (trimmed.length === 0) {
+      return '?';
+    }
+    return trimmed.substring(0, 1).toUpperCase();
+  }
+
+  private presenceDotColor(): string {
+    const statusStr: string = String(this.presenceStatus);
+    if (statusStr === UserPresenceStatus.ONLINE) {
+      return paletteForMode(this.themeMode).success;
+    }
+    if (statusStr === UserPresenceStatus.IN_MEETING) {
+      return paletteForMode(this.themeMode).accent;
+    }
+    if (statusStr === UserPresenceStatus.BUSY) {
+      return paletteForMode(this.themeMode).warning;
+    }
+    if (statusStr === UserPresenceStatus.OFFLINE) {
+      return '#FF64748B';
+    }
+    return '';
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.imageUrl.trim().length > 0) {
+          Image(this.imageUrl)
+            .width(this.sizeVp)
+            .height(this.sizeVp)
+            .borderRadius(this.sizeVp * 0.5)
+            .objectFit(ImageFit.Cover)
+            .autoResize(true)
+        } else {
+          Column()
+            .width(this.sizeVp)
+            .height(this.sizeVp)
+            .borderRadius(this.sizeVp * 0.5)
+            .backgroundColor(paletteForMode(this.themeMode).accentSoft)
+          Text(this.monogram())
+            .fontSize(this.sizeVp * 0.42)
+            .fontWeight(600)
+            .fontColor(paletteForMode(this.themeMode).accent)
+        }
+      }
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+      .borderRadius(this.sizeVp * 0.5)
+      .border({
+        width: this.highlighted ? 2 : 0,
+        color: paletteForMode(this.themeMode).success
+      })
+
+      if (this.presenceDotColor().length > 0) {
+        Circle({ width: Math.max(8, this.sizeVp * 0.25), height: Math.max(8, this.sizeVp * 0.25) })
+          .fill(this.presenceDotColor())
+          .stroke(paletteForMode(this.themeMode).surface)
+          .strokeWidth(1.5)
+      }
+    }
+    .width(this.sizeVp)
+    .height(this.sizeVp)
+  }
+}
+
+@Component
+export struct CohavoraSwitchRow {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop isOn: boolean = false;
+  @Prop switchTag: string = '';
+  onToggle: (nextValue: boolean) => void = (_v: boolean) => {};
+
+  build() {
+    Row({ space: 12 }) {
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(paletteForMode(this.themeMode).text)
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .fontColor(paletteForMode(this.themeMode).textMuted)
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Toggle({ type: ToggleType.Switch, isOn: this.isOn })
+        .id(this.switchTag.length > 0 ? this.switchTag : undefined)
+        .selectedColor(paletteForMode(this.themeMode).accent)
+        .onChange((value: boolean) => {
+          this.onToggle(value);
+        })
+    }
+    .width('100%')
+    .padding({ top: 8, bottom: 8 })
+  }
+}
+
+@Component
+struct FloatingNavTabPill {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+
+  @Prop tabId: string = 'home';
+  @Prop active: boolean = false;
+  @Prop fallbackActiveBg: boolean = false;
+  @Prop label: string = '';
+  @Prop tag: string = '';
+  @Prop badgeCount: number = 0;
+  onTap: () => void = () => {};
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      Row({ space: 4 }) {
+        Text(this.label)
+          .fontSize(13)
+          .fontWeight(this.active ? 600 : FontWeight.Normal)
+          .fontColor(
+            this.active
+              ? paletteForMode(this.themeMode).onAccent
+              : paletteForMode(this.themeMode).textSub
+          )
+          .maxLines(1)
+        if (this.badgeCount > 0) {
+          Text(this.badgeCount > 99 ? '99+' : this.badgeCount.toString())
+            .fontSize(10)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FFFFFFFF')
+            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+            .borderRadius(999)
+            .backgroundColor(paletteForMode(this.themeMode).danger)
+        }
+      }
+      .justifyContent(FlexAlign.Center)
+    }
+    .id(this.tag)
+    .width('100%')
+    .height(42)
+    .borderRadius(16)
+    .backgroundColor(this.fallbackActiveBg ? paletteForMode(this.themeMode).accent : Color.Transparent)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
+/**
+ * Centered floating glass navigation capsule constrained to max 460vp and honoring
+ * the window's bottom avoid area inset.
+ */
+@Component
+export struct FloatingGlassNavBar {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
+
+  @Prop activeTabId: string = 'home';
+  @Prop inMeeting: boolean = false;
+  @Prop homeLabel: string = 'Home';
+  @Prop contactsLabel: string = 'Contacts';
+  @Prop meetingLabel: string = 'Meetings';
+  @Prop settingsLabel: string = 'Settings';
+  @Prop contactsBadgeCount: number = 0;
+  @State private trackWidthVp: number = 0;
+  onSelectTab: (tabId: string) => void = (_tabId: string) => {};
+
+  private tabCount(): number {
+    return this.inMeeting ? 4 : 3;
+  }
+
+  private resolveActiveIndex(): number {
+    if (this.activeTabId === 'contacts') {
+      return 1;
+    }
+    if (this.activeTabId === 'meeting') {
+      return this.inMeeting ? 2 : 0;
+    }
+    if (this.activeTabId === 'settings') {
+      return this.inMeeting ? 3 : 2;
+    }
+    return 0;
+  }
+
+  private pillWidthVp(): number {
+    const count: number = this.tabCount();
+    const totalGapVp: number = (count - 1) * 4;
+    return Math.max(0, (this.trackWidthVp - totalGapVp) / count);
+  }
+
+  private pillOffsetXVp(): number {
+    return this.resolveActiveIndex() * (this.pillWidthVp() + 4);
+  }
+
+  build() {
+    Row() {
+      Column() {
+        Stack({ alignContent: Alignment.Start }) {
+          if (this.trackWidthVp > 0) {
+            Column()
+              .width(this.pillWidthVp())
+              .height(42)
+              .borderRadius(16)
+              .backgroundColor(paletteForMode(this.themeMode).accent)
+              .translate({ x: this.pillOffsetXVp(), y: 0 })
+              .animation({ duration: 200, curve: Curve.FastOutSlowIn })
+              .zIndex(0)
+              .hitTestBehavior(HitTestMode.None)
+          }
+
+          Row({ space: 4 }) {
+            FloatingNavTabPill({
+              tabId: 'home',
+              active: this.activeTabId === 'home',
+              fallbackActiveBg: this.trackWidthVp <= 0 && this.activeTabId === 'home',
+              label: this.homeLabel,
+              tag: CohavoraTestTags.NAV_TAB_HOME,
+              badgeCount: 0,
+              onTap: () => {
+                this.onSelectTab('home');
+              }
+            })
+            .layoutWeight(1)
+
+            FloatingNavTabPill({
+              tabId: 'contacts',
+              active: this.activeTabId === 'contacts',
+              fallbackActiveBg: this.trackWidthVp <= 0 && this.activeTabId === 'contacts',
+              label: this.contactsLabel,
+              tag: CohavoraTestTags.NAV_TAB_CONTACTS,
+              badgeCount: this.contactsBadgeCount,
+              onTap: () => {
+                this.onSelectTab('contacts');
+              }
+            })
+            .layoutWeight(1)
+
+            if (this.inMeeting) {
+              FloatingNavTabPill({
+                tabId: 'meeting',
+                active: this.activeTabId === 'meeting',
+                fallbackActiveBg: this.trackWidthVp <= 0 && this.activeTabId === 'meeting',
+                label: this.meetingLabel,
+                tag: CohavoraTestTags.NAV_TAB_MEETING,
+                badgeCount: 0,
+                onTap: () => {
+                  this.onSelectTab('meeting');
+                }
+              })
+              .layoutWeight(1)
+            }
+
+            FloatingNavTabPill({
+              tabId: 'settings',
+              active: this.activeTabId === 'settings',
+              fallbackActiveBg: this.trackWidthVp <= 0 && this.activeTabId === 'settings',
+              label: this.settingsLabel,
+              tag: CohavoraTestTags.NAV_TAB_SETTINGS,
+              badgeCount: 0,
+              onTap: () => {
+                this.onSelectTab('settings');
+              }
+            })
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .height(42)
+          .zIndex(1)
+        }
+        .width('100%')
+        .height(42)
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const w: number = Number(newArea.width);
+          if (w > 0 && Math.abs(w - this.trackWidthVp) > 0.5) {
+            this.trackWidthVp = w;
+          }
+        })
+      }
+      .id(CohavoraTestTags.NAV_BAR)
+      .width('100%')
+      .constraintSize({ maxWidth: 460 })
+      .padding(6)
+      .borderRadius(22)
+      .backgroundColor(paletteForMode(this.themeMode).glassBg)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .border({
+        width: 1,
+        color: paletteForMode(this.themeMode).glassBorder
+      })
+      .shadow({
+        radius: 16,
+        color: '#26000000',
+        offsetX: 0,
+        offsetY: 6
+      })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .padding({
+      left: 16,
+      right: 16,
+      top: 6,
+      bottom: Math.max(12, this.bottomAvoidInsetVp + 8)
+    })
+  }
+}

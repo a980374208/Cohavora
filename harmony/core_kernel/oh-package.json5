@@ -1,0 +1,11 @@
+{
+  "name": "core_kernel",
+  "version": "1.0.0",
+  "description": "Cohavora OHOS native C11 RTC kernel and business ABI NAPI bridge.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "libcohavora_ohos_napi.so": "file:./src/main/cpp/types/libcohavora_ohos_napi"
+  }
+}

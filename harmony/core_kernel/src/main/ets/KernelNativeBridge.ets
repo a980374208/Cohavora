@@ -1,0 +1,2251 @@
+import { deviceInfo } from '@kit.BasicServicesKit';
+import nativeKernel, {
+  CohavoraOhosNapiModule,
+  RawNapiCameraCaptureConfig,
+  RawNapiE2eeStatusResult,
+  RawNapiKernelInitResult,
+  RawNapiMicCaptureConfig,
+  RawNapiParticipantInfo,
+  RawNapiRoomCreateResult,
+  RawNapiRoomStats,
+  RawNapiRoomStatsResult,
+  RawNapiScreenCaptureConfig,
+  RawNapiSourceCreateResult,
+  RawNapiVideoEncoderCapsResult,
+  RawNapiVideoPlane,
+  RawNapiViewportIntent,
+  RawNapiWbPoint,
+  RawNapiWhiteboardProjection,
+  RawNapiXComponentStats
+} from 'libcohavora_ohos_napi.so';
+import {
+  CohavoraNativeAbiError,
+  EXPECTED_KERNEL_ABI_VERSION,
+  KernelConnectionState,
+  KernelTrackKind,
+  KernelTrackSource,
+  KernelVideoEncoderPreference,
+  KernelVideoFormat,
+  NativeAudioSourceConfig,
+  NativeCapabilities,
+  NativeCaptionPublishOptions,
+  NativeConnectOptions,
+  NativeCpuVideoPlane,
+  NativeE2eeRatchetResult,
+  NativeE2eeStatus,
+  NativeMicCaptureConfig,
+  NativeOfflineAsrCallback,
+  NativePublishAudioOptions,
+  NativePublishVideoOptions,
+  NativeQosStats,
+  NativeRoomCallbacks,
+  NativeRpcCallResult,
+  NativeRpcInvocation,
+  NativeRpcReturnValue,
+  NativeVideoEncoderCapabilities,
+  NativeVideoSourceConfig,
+  NativeViewportMediaPlan,
+  NativeWhiteboardPoint,
+  NativeWhiteboardStrokeInput,
+  NativeXComponentMetrics
+} from './NativeAbiContract';
+
+const CAP_BIT_E2EE: number = 1;
+const CAP_BIT_VIEWPORT_PLAN: number = 2;
+const CAP_BIT_WHITEBOARD: number = 4;
+const CAP_BIT_NATIVE_VIDEO_PUSH: number = 16;
+const CAP_BIT_HW_OHOS_AVCODEC: number = 64;
+
+const C_PIXEL_FORMAT_I420: number = 1;
+const C_PIXEL_FORMAT_NV12: number = 2;
+const C_PIXEL_FORMAT_RGBA: number = 3;
+const C_PIXEL_FORMAT_BGRA: number = 4;
+
+const C_WB_CMD_ADD: number = 0;
+const C_WB_CMD_UNDO: number = 2;
+const C_WB_CMD_REDO: number = 3;
+const C_WB_CMD_CLEAR: number = 4;
+
+const C_WB_OBJ_PEN: number = 0;
+const C_WB_OBJ_HIGHLIGHTER: number = 1;
+const C_WB_OBJ_LINE: number = 2;
+const C_WB_OBJ_RECTANGLE: number = 3;
+const C_WB_OBJ_ELLIPSE: number = 4;
+const C_WB_OBJ_ARROW: number = 5;
+const C_WB_OBJ_TEXT: number = 6;
+
+const WB_DEFAULT_PAGE_WIDTH: number = 1920.0;
+const WB_DEFAULT_PAGE_HEIGHT: number = 1080.0;
+
+class RoomStateRecord {
+  public readonly roomHandle: number;
+  public readonly callbacks: NativeRoomCallbacks;
+  public readonly knownParticipants: Map<string, string> = new Map<string, string>();
+  public readonly publishedSidsBySource: Map<number, string> = new Map<number, string>();
+  public readonly sourceBySid: Map<string, number> = new Map<string, number>();
+  public remoteMediaPlanConfigured: boolean = false;
+  public viewportRevision: number = 0;
+  public readonly remoteTrackSources: Map<string, number> = new Map<string, number>();
+  public lastStatsSampleAtMs: number = 0;
+  public lastBytesSent: number = 0;
+  public lastBytesReceived: number = 0;
+  public lastSharedKey: ArrayBuffer = new ArrayBuffer(0);
+  public lastKeyEpoch: number = 0;
+  public e2eeEnabled: boolean = false;
+
+  constructor(roomHandle: number, callbacks: NativeRoomCallbacks) {
+    this.roomHandle = roomHandle;
+    this.callbacks = callbacks;
+  }
+}
+
+class WhiteboardBindingRecord {
+  public readonly wbHandle: number;
+  public readonly roomHandle: number;
+  public readonly documentId: string;
+  public activePageId: string = 'page-1';
+  public pageEpoch: number = 1;
+  public interactionEpoch: number = 1;
+  public lastSequence: number = -1;
+  public cmdSeq: number = 0;
+  public latestSnapshotJson: string = '';
+
+  constructor(wbHandle: number, roomHandle: number, documentId: string) {
+    this.wbHandle = wbHandle;
+    this.roomHandle = roomHandle;
+    this.documentId = documentId;
+  }
+}
+
+/**
+ * Fail-fast ArkTS -> NAPI bridge for src/kernel_c/cohavora_kernel_c.h.
+ * Wraps C++ napi_external opaque handles via numeric registry IDs while invoking
+ * libcohavora_ohos_napi.so directly with zero ArkTS state-machine reimplementation.
+ */
+export class KernelNativeBridge {
+  private static runtimeHandle: number = 0;
+  private static nextHandleId: number = 100;
+  private static readonly handleRegistry: Map<number, Object> = new Map<number, Object>();
+  private static readonly roomRecords: Map<number, RoomStateRecord> = new Map<number, RoomStateRecord>();
+  private static readonly whiteboardRecords: Map<number, WhiteboardBindingRecord> =
+    new Map<number, WhiteboardBindingRecord>();
+  private static nextWbHandleId: number = 90000;
+
+  public static registerExternalHandle(ext: Object): number {
+    KernelNativeBridge.nextHandleId += 1;
+    const id: number = KernelNativeBridge.nextHandleId;
+    KernelNativeBridge.handleRegistry.set(id, ext);
+    return id;
+  }
+
+  public static resolveExternalHandle(op: string, handle: number): Object {
+    KernelNativeBridge.assertHandle(op, handle);
+    const ext: Object | undefined = KernelNativeBridge.handleRegistry.get(handle);
+    if (ext === undefined) {
+      throw new CohavoraNativeAbiError(op, `Unknown or released native handle: ${handle}`, handle);
+    }
+    return ext;
+  }
+
+  public static releaseExternalHandle(handle: number): Object | null {
+    const ext: Object | undefined = KernelNativeBridge.handleRegistry.get(handle);
+    KernelNativeBridge.handleRegistry.delete(handle);
+    return ext === undefined ? null : ext;
+  }
+
+  public static requireNativeModule(operation: string): CohavoraOhosNapiModule {
+    const mod: CohavoraOhosNapiModule = nativeKernel;
+    if (mod === undefined || mod === null) {
+      throw new CohavoraNativeAbiError(
+        operation,
+        'libcohavora_ohos_napi.so is required and not loaded.'
+      );
+    }
+    return mod;
+  }
+
+  public static verifyAbiCompatibility(): number {
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('verifyAbiCompatibility');
+    const actualVersion: number = mod.kernelAbiVersion();
+    if (actualVersion !== EXPECTED_KERNEL_ABI_VERSION) {
+      throw new CohavoraNativeAbiError(
+        'verifyAbiCompatibility',
+        `Kernel C ABI version mismatch: expected ${EXPECTED_KERNEL_ABI_VERSION}, got ${actualVersion}`,
+        actualVersion
+      );
+    }
+    return actualVersion;
+  }
+
+  public static abiVersion(): number {
+    return KernelNativeBridge.requireNativeModule('kernelAbiVersion').kernelAbiVersion();
+  }
+
+  public static abiTag(): string {
+    return KernelNativeBridge.requireNativeModule('kernelAbiTag').kernelAbiTag();
+  }
+
+  public static capabilities(): NativeCapabilities {
+    const bits: number = KernelNativeBridge
+      .requireNativeModule('kernelCapabilities')
+      .kernelCapabilities();
+    return {
+      supportsAudio: true,
+      supportsVideo: true,
+      supportsScreenShare: (bits & CAP_BIT_NATIVE_VIDEO_PUSH) !== 0,
+      supportsDataChannel: true,
+      supportsE2ee: (bits & CAP_BIT_E2EE) !== 0,
+      supportsWhiteboard: (bits & CAP_BIT_WHITEBOARD) !== 0 || (bits & CAP_BIT_VIEWPORT_PLAN) !== 0,
+      supportsVirtualBackground: false
+    };
+  }
+
+  public static e2eeBackendAvailable(): boolean {
+    return KernelNativeBridge
+      .requireNativeModule('kernelE2eeBackendAvailable')
+      .kernelE2eeBackendAvailable();
+  }
+
+  public static setVideoEncoderPreference(preference: KernelVideoEncoderPreference): void {
+    let prefStr: string = 'auto';
+    if (preference === KernelVideoEncoderPreference.HARDWARE_FIRST) {
+      prefStr = 'ohos_avcodec';
+    } else if (preference === KernelVideoEncoderPreference.SOFTWARE_ONLY) {
+      prefStr = 'software';
+    }
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('kernelSetVideoEncoderPreference')
+      .kernelSetVideoEncoderPreference(prefStr);
+    KernelNativeBridge.assertStatus('kernelSetVideoEncoderPreference', rc);
+  }
+
+  public static setTrustUserCa(trusted: boolean): void {
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('kernelSetTrustUserCa')
+      .kernelSetTrustUserCa(trusted);
+    KernelNativeBridge.assertStatus('kernelSetTrustUserCa', rc);
+  }
+
+  public static getVideoEncoderPreference(): number {
+    const res = KernelNativeBridge
+      .requireNativeModule('kernelGetVideoEncoderPreference')
+      .kernelGetVideoEncoderPreference();
+    if (res.preference === 'ohos_avcodec' || res.preference === 'hardware') {
+      return KernelVideoEncoderPreference.HARDWARE_FIRST;
+    }
+    if (res.preference === 'software') {
+      return KernelVideoEncoderPreference.SOFTWARE_ONLY;
+    }
+    return KernelVideoEncoderPreference.AUTO;
+  }
+
+  public static getVideoEncoderCapabilities(): NativeVideoEncoderCapabilities {
+    const raw: RawNapiVideoEncoderCapsResult = KernelNativeBridge
+      .requireNativeModule('kernelGetVideoEncoderCapabilities')
+      .kernelGetVideoEncoderCapabilities();
+    const prefRes = KernelNativeBridge
+      .requireNativeModule('kernelGetVideoEncoderPreference')
+      .kernelGetVideoEncoderPreference();
+    const hwAvail: boolean = raw.ohosAvcodecH264 || raw.ohosAvcodecH265;
+    const hwEncParts: Array<string> = [];
+    if (raw.ohosAvcodecH264) {
+      hwEncParts.push(raw.ohosHwH264Name.length > 0 ? `H.264(${raw.ohosHwH264Name})` : 'H.264');
+    }
+    if (raw.ohosAvcodecH265) {
+      hwEncParts.push(raw.ohosHwH265Name.length > 0 ? `H.265(${raw.ohosHwH265Name})` : 'H.265');
+    }
+    const swEncParts: Array<string> = [];
+    if (raw.ohosOpenH264) {
+      swEncParts.push('H.264(OpenH264)');
+    } else if (raw.ohosSwH264) {
+      swEncParts.push(raw.ohosSwH264Name.length > 0 ? `H.264(${raw.ohosSwH264Name})` : 'H.264(OHOS SW)');
+    }
+    if (raw.ohosSwH265) {
+      swEncParts.push(raw.ohosSwH265Name.length > 0 ? `H.265(${raw.ohosSwH265Name})` : 'H.265(OHOS SW)');
+    }
+    if (raw.ohosSwVp8) swEncParts.push('VP8');
+    if (raw.ohosSwVp9) swEncParts.push('VP9');
+    if (raw.ohosSwAv1) swEncParts.push('AV1');
+
+    const hwDecParts: Array<string> = [];
+    if (raw.ohosDecHwH264) hwDecParts.push('H.264');
+    if (raw.ohosDecHwH265) hwDecParts.push('H.265');
+    if (raw.ohosDecHwVp8) hwDecParts.push('VP8');
+    if (raw.ohosDecHwVp9) hwDecParts.push('VP9');
+    if (raw.ohosDecHwAv1) hwDecParts.push('AV1');
+
+    const swDecParts: Array<string> = ['VP8', 'VP9', 'AV1(dav1d)'];
+    if (raw.ohosDecSwH264) swDecParts.push('H.264');
+    if (raw.ohosDecSwH265) swDecParts.push('H.265');
+
+    const encoderSummary: string =
+      `HW: ${hwEncParts.length > 0 ? hwEncParts.join(', ') : 'None'} | SW: ${swEncParts.join(', ')}`;
+    const decoderSummary: string =
+      `HW: ${hwDecParts.length > 0 ? hwDecParts.join(', ') : 'None'} | SW: ${swDecParts.join(', ')}`;
+    const activeCodec: string = hwAvail
+      ? `${hwEncParts.join(' / ')} + SW(${swEncParts.length})`
+      : `SW Only (${swEncParts.join(' / ')})`;
+
+    return {
+      preferredCodec: prefRes.preference.length > 0 ? prefRes.preference : 'auto',
+      softwareAvailable: true,
+      hardwareAvailable: hwAvail,
+      avcodecOhosAvailable: hwAvail,
+      activeCodec: activeCodec,
+      hwH264: raw.ohosAvcodecH264,
+      hwH265: raw.ohosAvcodecH265,
+      swH264: raw.ohosSwH264 || raw.ohosOpenH264,
+      swH265: raw.ohosSwH265,
+      swVp8: raw.ohosSwVp8,
+      swVp9: raw.ohosSwVp9,
+      swAv1: raw.ohosSwAv1,
+      openH264Available: raw.ohosOpenH264,
+      hwH264Name: raw.ohosHwH264Name,
+      hwH265Name: raw.ohosHwH265Name,
+      swH264Name: raw.ohosSwH264Name,
+      swH265Name: raw.ohosSwH265Name,
+      decHwH264: raw.ohosDecHwH264,
+      decSwH264: raw.ohosDecSwH264,
+      decHwH265: raw.ohosDecHwH265,
+      decSwH265: raw.ohosDecSwH265,
+      decHwVp8: raw.ohosDecHwVp8,
+      decHwVp9: raw.ohosDecHwVp9,
+      decHwAv1: raw.ohosDecHwAv1,
+      decHwH264Name: raw.ohosDecHwH264Name,
+      decHwH265Name: raw.ohosDecHwH265Name,
+      encoderSummary: encoderSummary,
+      decoderSummary: decoderSummary
+    };
+  }
+
+  public static ensureRuntimeInitialized(appName: string = 'Cohavora-OHOS', logLevel: number = 2): number {
+    KernelNativeBridge.verifyAbiCompatibility();
+    if (KernelNativeBridge.runtimeHandle > 0 && KernelNativeBridge.handleRegistry.has(KernelNativeBridge.runtimeHandle)) {
+      return KernelNativeBridge.runtimeHandle;
+    }
+    const osVer: string = deviceInfo.osFullName && deviceInfo.osFullName.length > 0
+      ? deviceInfo.osFullName
+      : `HarmonyOS-${deviceInfo.sdkApiVersion}`;
+    const res: RawNapiKernelInitResult = KernelNativeBridge
+      .requireNativeModule('kernelInit')
+      .kernelInit({
+        platformIdentity: {
+          os: 'HarmonyOS',
+          osVersion: `${osVer}-log${logLevel}`,
+          deviceModel: appName
+        },
+        disableWebrtcInit: false,
+        tlsTrust: {
+          mode: 0
+        }
+      });
+    KernelNativeBridge.assertStatus('kernelInit', res.status);
+    if (res.runtime === null) {
+      throw new CohavoraNativeAbiError('kernelInit', 'Native kernel runtime object was null.', res.status);
+    }
+    const handle: number = KernelNativeBridge.registerExternalHandle(res.runtime);
+    KernelNativeBridge.runtimeHandle = handle;
+    return handle;
+  }
+
+  public static shutdownRuntime(): void {
+    if (KernelNativeBridge.runtimeHandle <= 0) {
+      return;
+    }
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(KernelNativeBridge.runtimeHandle);
+    KernelNativeBridge.runtimeHandle = 0;
+    if (ext !== null) {
+      KernelNativeBridge.requireNativeModule('kernelShutdown').kernelShutdown(ext);
+    }
+  }
+
+  public static roomCreate(callbacks: NativeRoomCallbacks): number {
+    const runtimeHandle: number = KernelNativeBridge.ensureRuntimeInitialized();
+    const runtimeExt: Object = KernelNativeBridge.resolveExternalHandle('roomCreate.runtime', runtimeHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomCreate');
+
+    const holder: Array<RoomStateRecord | null> = [null];
+    const res: RawNapiRoomCreateResult = mod.roomCreate(runtimeExt, {
+      onConnectionStateChanged: (state: number): void => {
+        const rec: RoomStateRecord | null = holder[0];
+        if (rec !== null && KernelNativeBridge.roomRecords.has(rec.roomHandle) && state === KernelConnectionState.CONNECTING) {
+          rec.callbacks.onConnectionState?.(state, 0, '');
+        }
+      },
+      onConnected: (): void => {
+        const rec: RoomStateRecord | null = holder[0];
+        if (rec !== null && KernelNativeBridge.roomRecords.has(rec.roomHandle)) {
+          rec.callbacks.onConnectionState?.(KernelConnectionState.CONNECTED, 0, '');
+          KernelNativeBridge.syncRoomParticipants(rec);
+        }
+      },
+      onDisconnected: (reasonCode: number, detail: string): void => {
+        const rec: RoomStateRecord | null = holder[0];
+        if (rec !== null && KernelNativeBridge.roomRecords.has(rec.roomHandle)) {
+          rec.callbacks.onConnectionState?.(KernelConnectionState.DISCONNECTED, reasonCode, detail);
+        }
+      },
+      onReconnecting: (): void => {
+        const rec: RoomStateRecord | null = holder[0];
+        if (rec !== null && KernelNativeBridge.roomRecords.has(rec.roomHandle)) {
+          rec.callbacks.onConnectionState?.(KernelConnectionState.RECONNECTING, 0, '');
+        }
+      },
+      onReconnected: (): void => {
+        const rec: RoomStateRecord | null = holder[0];
+        if (rec !== null && KernelNativeBridge.roomRecords.has(rec.roomHandle)) {
+          rec.callbacks.onConnectionState?.(KernelConnectionState.CONNECTED, 0, '');
+          KernelNativeBridge.syncRoomParticipants(rec);
+        }
+      },
+      onError: (status: number, detail: string): void => {
+        const rec: RoomStateRecord | null = holder[0];
+        if (rec !== null && KernelNativeBridge.roomRecords.has(rec.roomHandle)) {
+          rec.callbacks.onConnectionState?.(KernelConnectionState.FAILED, status, detail);
+        }
+      }
+    });
+
+    KernelNativeBridge.assertStatus('roomCreate', res.status);
+    if (res.room === null) {
+      throw new CohavoraNativeAbiError('roomCreate', 'Native room handle was null.', res.status);
+    }
+    const roomHandle: number = KernelNativeBridge.registerExternalHandle(res.room);
+    const rec: RoomStateRecord = new RoomStateRecord(roomHandle, callbacks);
+    holder[0] = rec;
+    KernelNativeBridge.roomRecords.set(roomHandle, rec);
+
+    mod.roomSetMediaCallbacks(res.room, {
+      deliverVideoFramesToJs: false,
+      onRemoteTrackSubscribed: (participantIdentity: string, trackSid: string, kind: number, source: number): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        KernelNativeBridge.syncRoomParticipants(rec);
+        rec.remoteTrackSources.set(trackSid, source);
+        rec.callbacks.onTrackEvent?.(0, participantIdentity, trackSid, source, kind, false, trackSid);
+      },
+      onRemoteTrackUnsubscribed: (participantIdentity: string, trackSid: string, kind: number): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        KernelNativeBridge.syncRoomParticipants(rec);
+        const source: number | undefined = rec.remoteTrackSources.get(trackSid);
+        if (source === undefined) return;
+        rec.remoteTrackSources.delete(trackSid);
+        rec.callbacks.onTrackEvent?.(1, participantIdentity, trackSid, source, kind, false, trackSid);
+      },
+      onRemoteAudioFrame: (
+        participantIdentity: string,
+        trackSid: string,
+        pcm16: Int16Array,
+        sampleRate: number,
+        channels: number
+      ): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        rec.callbacks.onRemoteAudioFrame?.(participantIdentity, trackSid, pcm16, sampleRate, channels);
+      }
+    });
+
+    mod.roomSetDataCallbacks(res.room, {
+      onDataReceived: (participantIdentity: string, topic: string, payload: Uint8Array): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        const buf: ArrayBuffer = KernelNativeBridge.copyUint8ToArrayBuffer(payload);
+        rec.callbacks.onDataPacket?.(participantIdentity, topic, buf, true);
+      },
+      onRemoteDataTrackPublished: (
+        participantIdentity: string,
+        trackSid: string,
+        trackName: string,
+        usesE2ee: boolean
+      ): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        rec.callbacks.onRemoteDataTrackPublished?.(participantIdentity, trackSid, trackName, usesE2ee);
+      },
+      onRemoteDataTrackUnpublished: (participantIdentity: string, trackSid: string): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        rec.callbacks.onRemoteDataTrackUnpublished?.(participantIdentity, trackSid);
+      },
+      onTextStreamReceived: (participantIdentity: string, topic: string, streamId: string, text: string): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        rec.callbacks.onTextStream?.(participantIdentity, topic, streamId, text);
+      },
+      onTranscriptionSegment: (
+        speakerIdentity: string,
+        segmentId: string,
+        text: string,
+        sourceText: string,
+        language: string,
+        startTimeMs: number,
+        isFinal: boolean,
+        isTranslated: boolean
+      ): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        rec.callbacks.onTranscriptionSegment?.(
+          speakerIdentity,
+          segmentId,
+          text,
+          sourceText,
+          language,
+          startTimeMs,
+          isFinal,
+          isTranslated
+        );
+      }
+    });
+
+    mod.roomSetE2eeCallbacks(res.room, {
+      onE2eeStateChanged: (participantIdentity: string, trackSid: string, state: number): void => {
+        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        rec.callbacks.onE2eeStateChanged?.(participantIdentity, trackSid, state);
+      }
+    });
+
+    return roomHandle;
+  }
+
+  public static roomDestroy(roomHandle: number): void {
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(roomHandle);
+    KernelNativeBridge.roomRecords.delete(roomHandle);
+    if (ext !== null) {
+      const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomDestroy');
+      mod.xcomponentUnbindAllForRoom(ext);
+      mod.roomDestroy(ext);
+    }
+  }
+
+  public static roomAttachRecorder(roomHandle: number, recorderHandle: number): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomAttachRecorder.room', roomHandle);
+    const recExt: Object | null = recorderHandle > 0
+      ? KernelNativeBridge.resolveExternalHandle('roomAttachRecorder.rec', recorderHandle)
+      : null;
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomAttachRecorder')
+      .roomAttachRecorder(roomExt, recExt);
+    KernelNativeBridge.assertStatus('roomAttachRecorder', rc);
+  }
+
+  public static roomConnectAsync(roomHandle: number, options: NativeConnectOptions): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomConnectAsync', roomHandle);
+    const allowInsecure: boolean = options.url.trim().toLowerCase().startsWith('ws://');
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomConnectAsync');
+
+    if (!options.autoSubscribe && rec !== undefined && !rec.remoteMediaPlanConfigured) {
+      const cfgRc: number = mod.roomConfigureRemoteMediaPlan(
+        roomExt,
+        {
+          videoBudget: 9,
+          defaultGridPageSize: 9,
+          sidebarLimit: 4,
+          coalesceWindowMs: 15
+        },
+        {
+          onPlanApplied: (_res: Object): void => {
+            if (KernelNativeBridge.roomRecords.has(roomHandle)) {
+              KernelNativeBridge.syncRoomParticipants(rec);
+            }
+          },
+          onCatalogChanged: (): void => {
+            if (KernelNativeBridge.roomRecords.has(roomHandle)) {
+              KernelNativeBridge.syncRoomParticipants(rec);
+            }
+          }
+        }
+      );
+      if (cfgRc === 0) {
+        rec.remoteMediaPlanConfigured = true;
+        rec.viewportRevision += 1;
+        mod.roomSubmitViewportIntent(roomExt, {
+          viewRevision: rec.viewportRevision,
+          layoutMode: 0,
+          speakerLayout: 0,
+          stageContent: 0,
+          page: 0,
+          pageSize: 9,
+          stageWidth: 1280,
+          stageHeight: 720,
+          devicePixelRatio: 1.0,
+          remoteVideoEnabled: true,
+          windowVisible: true,
+          minimized: false,
+          speakingOnly: false,
+          localParticipantPresent: true,
+          localScreenSharePresent: false,
+          pinnedLocalTarget: 0
+        });
+      }
+    }
+
+    const effectiveAutoSubscribe: boolean =
+      options.autoSubscribe || (rec !== undefined && !rec.remoteMediaPlanConfigured);
+    const rc: number = mod.roomConnectAsync(
+      roomExt,
+      {
+        url: options.url,
+        token: options.token,
+        connectTimeoutMs: options.connectTimeoutMs,
+        autoSubscribe: effectiveAutoSubscribe,
+        allowInsecureTransport: allowInsecure,
+        signalingOnly: false
+      },
+      (status: number, detail: string): void => {
+        if (status !== 0 && rec !== undefined && KernelNativeBridge.roomRecords.has(roomHandle)) {
+          rec.callbacks.onConnectionState?.(KernelConnectionState.FAILED, status, detail);
+        }
+      }
+    );
+    KernelNativeBridge.assertStatus('roomConnectAsync', rc);
+  }
+
+  public static roomDisconnect(roomHandle: number): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomDisconnectAsync', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomDisconnectAsync')
+      .roomDisconnectAsync(roomExt, (_st: number, _detail: string): void => {});
+    KernelNativeBridge.assertStatus('roomDisconnectAsync', rc);
+  }
+
+  public static roomGetState(roomHandle: number): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomConnectionState', roomHandle);
+    return KernelNativeBridge.requireNativeModule('roomConnectionState').roomConnectionState(roomExt);
+  }
+
+  public static roomPublishAudioTrack(
+    roomHandle: number,
+    audioSourceHandle: number,
+    options: NativePublishAudioOptions
+  ): string {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishAudioTrack.room', roomHandle);
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishAudioTrack.source', audioSourceHandle);
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    const pendingToken: string = `pending_audio:${audioSourceHandle}`;
+
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomPublishAudioTrackAsync')
+      .roomPublishAudioTrackAsync(
+        roomExt,
+        srcExt,
+        {
+          source: options.source,
+          trackName: options.name,
+          dtx: options.dtx,
+          red: options.red
+        },
+        (status: number, trackSid: string, _detail: string): void => {
+          if (status === 0 && trackSid.length > 0 && rec !== undefined) {
+            if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+            if (!KernelNativeBridge.handleRegistry.has(audioSourceHandle)) {
+              KernelNativeBridge.roomUnpublishTrack(roomHandle, trackSid);
+              return;
+            }
+            rec.publishedSidsBySource.set(audioSourceHandle, trackSid);
+            rec.sourceBySid.set(trackSid, audioSourceHandle);
+          }
+        }
+      );
+    KernelNativeBridge.assertStatus('roomPublishAudioTrackAsync', rc);
+    return pendingToken;
+  }
+
+  public static roomPublishVideoTrack(
+    roomHandle: number,
+    videoSourceHandle: number,
+    options: NativePublishVideoOptions,
+    onPublished?: (ok: boolean) => void
+  ): string {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishVideoTrack.room', roomHandle);
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishVideoTrack.source', videoSourceHandle);
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    const pendingToken: string = `pending_video:${videoSourceHandle}`;
+
+    const requestedCodec: string =
+      options.videoCodec !== undefined && options.videoCodec.trim().length > 0
+        ? options.videoCodec.trim().toLowerCase()
+        : 'auto';
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomPublishVideoTrackAsync')
+      .roomPublishVideoTrackAsync(
+        roomExt,
+        srcExt,
+        {
+          source: options.source,
+          trackName: options.name,
+          videoCodec: requestedCodec,
+          simulcast: options.simulcast
+        },
+        (status: number, trackSid: string, _detail: string): void => {
+          if (status === 0 && trackSid.length > 0 && rec !== undefined) {
+            if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+            if (!KernelNativeBridge.handleRegistry.has(videoSourceHandle)) {
+              KernelNativeBridge.roomUnpublishTrack(roomHandle, trackSid);
+              return;
+            }
+            rec.publishedSidsBySource.set(videoSourceHandle, trackSid);
+            rec.sourceBySid.set(trackSid, videoSourceHandle);
+          }
+          onPublished?.(status === 0 && trackSid.length > 0);
+        }
+      );
+    KernelNativeBridge.assertStatus('roomPublishVideoTrackAsync', rc);
+    return pendingToken;
+  }
+
+  public static roomUnpublishTrack(roomHandle: number, trackSid: string): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomUnpublishTrackAsync', roomHandle);
+    const resolvedSid: string = KernelNativeBridge.resolveSidToken(roomHandle, roomExt, trackSid);
+    if (resolvedSid.length === 0 || resolvedSid.startsWith('pending_')) {
+      return;
+    }
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomUnpublishTrackAsync')
+      .roomUnpublishTrackAsync(roomExt, resolvedSid, (_st: number, _detail: string): void => {});
+    KernelNativeBridge.assertStatus('roomUnpublishTrackAsync', rc);
+  }
+
+  public static roomSetTrackMuted(roomHandle: number, trackSid: string, muted: boolean): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetTrackMuted', roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomSetLocalTrackMutedAsync');
+    if (trackSid.startsWith('pending_audio:')) {
+      const srcHandle: number = Number(trackSid.substring('pending_audio:'.length));
+      if (srcHandle > 0 && KernelNativeBridge.handleRegistry.has(srcHandle)) {
+        const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetLocalAudioMutedAsync', srcHandle);
+        const rc: number = mod.roomSetLocalAudioMutedAsync(roomExt, srcExt, muted, (_s: number, _d: string): void => {});
+        KernelNativeBridge.assertStatus('roomSetLocalAudioMutedAsync', rc);
+        return;
+      }
+    }
+    if (trackSid.startsWith('pending_video:')) {
+      const srcHandle: number = Number(trackSid.substring('pending_video:'.length));
+      if (srcHandle > 0 && KernelNativeBridge.handleRegistry.has(srcHandle)) {
+        const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetLocalVideoMutedAsync', srcHandle);
+        const rc: number = mod.roomSetLocalVideoMutedAsync(roomExt, srcExt, muted, (_s: number, _d: string): void => {});
+        KernelNativeBridge.assertStatus('roomSetLocalVideoMutedAsync', rc);
+        return;
+      }
+    }
+    const resolvedSid: string = KernelNativeBridge.resolveSidToken(roomHandle, roomExt, trackSid);
+    if (resolvedSid.length === 0) {
+      return;
+    }
+    const rc: number = mod.roomSetLocalTrackMutedAsync(roomExt, resolvedSid, muted, (_s: number, _d: string): void => {});
+    KernelNativeBridge.assertStatus('roomSetLocalTrackMutedAsync', rc);
+  }
+
+  public static roomPublishDataPacket(
+    roomHandle: number,
+    topic: string,
+    payload: ArrayBuffer,
+    reliable: boolean,
+    destinationIdentities: Array<string>
+  ): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishData', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomPublishData')
+      .roomPublishData(
+        roomExt,
+        {
+          topic: topic,
+          reliable: reliable,
+          destinationIdentities: destinationIdentities
+        },
+        payload
+      );
+    KernelNativeBridge.assertStatus('roomPublishData', rc);
+  }
+
+  public static roomSendTextStream(
+    roomHandle: number,
+    topic: string,
+    text: string,
+    destinationIdentities: Array<string>
+  ): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSendText', roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomSendText');
+    let rc: number = 0;
+    if (destinationIdentities.length > 0) {
+      rc = mod.roomPublishData(
+        roomExt,
+        {
+          topic: topic,
+          reliable: true,
+          destinationIdentities: destinationIdentities
+        },
+        text
+      );
+    } else {
+      rc = mod.roomSendText(roomExt, topic, text);
+    }
+    KernelNativeBridge.assertStatus('roomSendText', rc);
+  }
+
+  public static roomSendBinaryStream(
+    roomHandle: number,
+    topic: string,
+    payload: ArrayBuffer,
+    _mimeType: string,
+    destinationIdentities: Array<string>
+  ): void {
+    KernelNativeBridge.roomPublishDataPacket(roomHandle, topic, payload, true, destinationIdentities);
+  }
+
+  public static roomPrepareCaptionAgent(roomHandle: number): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPrepareCaptionAgent', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomPrepareCaptionAgent')
+      .roomPrepareCaptionAgent(roomExt);
+    KernelNativeBridge.assertStatus('roomPrepareCaptionAgent', rc);
+  }
+
+  public static roomPublishAgentCaptionEx(
+    roomHandle: number,
+    options: NativeCaptionPublishOptions
+  ): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishAgentCaptionEx', roomHandle);
+    const segmentId: string =
+      options.segmentId !== undefined && options.segmentId.length > 0
+        ? options.segmentId
+        : `seg_${options.seq}`;
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomPublishAgentCaptionEx')
+      .roomPublishAgentCaptionEx(
+        roomExt,
+        options.speakerIdentity,
+        options.trackSid ?? '',
+        segmentId,
+        options.text,
+        options.language,
+        options.isFinal,
+        options.isTranslated === true,
+        options.sourceText ?? '',
+        options.sourceLanguage ?? ''
+      );
+    KernelNativeBridge.assertStatus('roomPublishAgentCaptionEx', rc);
+  }
+
+  public static offlineAsrIsBackendAvailable(): boolean {
+    return KernelNativeBridge
+      .requireNativeModule('offlineAsrIsBackendAvailable')
+      .offlineAsrIsBackendAvailable();
+  }
+
+  public static offlineAsrCreate(
+    modelPath: string,
+    language: string,
+    onCaption: NativeOfflineAsrCallback
+  ): number {
+    const ext: Object | null = KernelNativeBridge
+      .requireNativeModule('offlineAsrCreate')
+      .offlineAsrCreate(modelPath, language, onCaption);
+    if (ext === null) {
+      return 0;
+    }
+    return KernelNativeBridge.registerExternalHandle(ext);
+  }
+
+  public static offlineAsrOfferPcm(
+    engineHandle: number,
+    speaker: string,
+    track: string,
+    pcm: ArrayBuffer,
+    sampleRate: number,
+    channels: number
+  ): boolean {
+    if (engineHandle <= 0) {
+      return false;
+    }
+    const ext: Object | undefined = KernelNativeBridge.handleRegistry.get(engineHandle);
+    if (ext === undefined) {
+      return false;
+    }
+    return KernelNativeBridge
+      .requireNativeModule('offlineAsrOfferPcm')
+      .offlineAsrOfferPcm(ext, speaker, track, pcm, sampleRate, channels);
+  }
+
+  public static offlineAsrDestroy(engineHandle: number): void {
+    if (engineHandle <= 0) {
+      return;
+    }
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(engineHandle);
+    if (ext !== null) {
+      KernelNativeBridge.requireNativeModule('offlineAsrDestroy').offlineAsrDestroy(ext);
+    }
+  }
+
+  public static roomSetViewportMediaPlan(
+    roomHandle: number,
+    plan: NativeViewportMediaPlan
+  ): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSubmitViewportIntent', roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomSubmitViewportIntent');
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    if (rec !== undefined && !rec.remoteMediaPlanConfigured) {
+      const cfgRc: number = mod.roomConfigureRemoteMediaPlan(
+        roomExt,
+        {
+          videoBudget: Math.max(1, plan.maxVisibleVideoTiles),
+          defaultGridPageSize: Math.max(1, plan.maxVisibleVideoTiles),
+          sidebarLimit: 4,
+          coalesceWindowMs: 120
+        },
+        null
+      );
+      if (cfgRc === 0) {
+        rec.remoteMediaPlanConfigured = true;
+      }
+    }
+    const nextRev: number = rec !== undefined ? (++rec.viewportRevision) : 1;
+    const intent: RawNapiViewportIntent = {
+      viewRevision: nextRev,
+      layoutMode: 0,
+      speakerLayout: 0,
+      stageContent: 0,
+      page: 0,
+      pageSize: Math.max(1, plan.maxVisibleVideoTiles),
+      stageWidth: plan.preferredMaxWidth,
+      stageHeight: plan.preferredMaxHeight,
+      devicePixelRatio: 1.0,
+      remoteVideoEnabled: true,
+      windowVisible: true,
+      minimized: false,
+      speakingOnly: false,
+      localParticipantPresent: true,
+      localScreenSharePresent: false,
+      pinnedLocalTarget: 0
+    };
+    if (plan.pinnedIdentity.length > 0) {
+      intent.pinned = {
+        participantIdentity: plan.pinnedIdentity,
+        publicationSid: '',
+        preferredSource: 0
+      };
+    }
+    const rc: number = mod.roomSubmitViewportIntent(roomExt, intent);
+    if (rc !== 0 && rc !== 2 && rc !== 6) {
+      KernelNativeBridge.assertStatus('roomSubmitViewportIntent', rc);
+    }
+  }
+
+  public static roomSetRemoteParticipantSubscribed(
+    _roomHandle: number,
+    _participantIdentity: string,
+    _subscribed: boolean
+  ): void {
+    // Subscription control is unified inside native roomSubmitViewportIntent policy on OHOS.
+  }
+
+  public static async roomGetQosStats(roomHandle: number): Promise<NativeQosStats> {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomGetStatsSnapshot', roomHandle);
+    const res: RawNapiRoomStatsResult = await KernelNativeBridge
+      .requireNativeModule('roomGetStatsSnapshot')
+      .roomGetStatsSnapshot(roomExt);
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    if (rec === undefined) throw new Error('Room retired');
+    KernelNativeBridge.syncRoomParticipants(rec);
+    if (res.status !== 0 || res.stats === null) {
+      return {
+        rttMs: 0,
+        jitterMs: 0,
+        packetLossPct: 0,
+        outboundBitrateKbps: 0,
+        inboundBitrateKbps: 0,
+        availableSendBitrateKbps: 0,
+        encodeFps: 0,
+        decodeFps: 0,
+        frameWidth: 0,
+        frameHeight: 0,
+        qualityTier: 1,
+        inboundPacketsReceived: 0,
+        inboundPacketsLost: 0,
+        outboundPacketsSent: 0,
+        retransmittedPacketsSent: 0,
+        videoSendWidth: 0,
+        videoSendHeight: 0,
+        videoRecvWidth: 0,
+        videoRecvHeight: 0,
+        videoFreezeCount: 0,
+        videoFramesDropped: 0,
+        audioJitterBufferDelayMs: 0,
+        audioConcealedSamples: 0,
+        audioTotalSamples: 0,
+        powerEfficientEncoder: false,
+        powerEfficientDecoder: false,
+        videoEncoderImpl: '',
+        videoDecoderImpl: '',
+        videoSendCodec: '',
+        videoRecvCodec: '',
+        audioCodec: '',
+        qualityLimitationReason: '',
+        transportProtocol: '',
+        peerConnectionCount: 0,
+        successfulPeerConnectionCount: 0
+      };
+    }
+    const s: RawNapiRoomStats = res.stats;
+    const nowMs: number = s.timestampMs > 0 ? s.timestampMs : Date.now();
+    let outKbps: number = 0;
+    let inKbps: number = 0;
+    if (rec !== undefined && rec.lastStatsSampleAtMs > 0 && nowMs > rec.lastStatsSampleAtMs) {
+      const dtSec: number = (nowMs - rec.lastStatsSampleAtMs) / 1000.0;
+      const sentDelta: number = Math.max(0, s.totalBytesSent - rec.lastBytesSent);
+      const recvDelta: number = Math.max(0, s.totalBytesReceived - rec.lastBytesReceived);
+      outKbps = Math.round((sentDelta * 8) / (dtSec * 1000));
+      inKbps = Math.round((recvDelta * 8) / (dtSec * 1000));
+    }
+    if (rec !== undefined) {
+      rec.lastStatsSampleAtMs = nowMs;
+      rec.lastBytesSent = s.totalBytesSent;
+      rec.lastBytesReceived = s.totalBytesReceived;
+    }
+    const w: number = s.videoRecvWidth > 0 ? s.videoRecvWidth : s.videoSendWidth;
+    const h: number = s.videoRecvHeight > 0 ? s.videoRecvHeight : s.videoSendHeight;
+    return {
+      rttMs: Math.round(s.rttMs),
+      jitterMs: Math.round(s.jitterMs),
+      packetLossPct: Number(s.packetLossPercent.toFixed(2)),
+      outboundBitrateKbps: outKbps,
+      inboundBitrateKbps: inKbps,
+      availableSendBitrateKbps: Math.round(s.availableOutgoingBitrateBps / 1000),
+      encodeFps: Math.round(s.videoSendFps),
+      decodeFps: Math.round(s.videoRecvFps),
+      frameWidth: w,
+      frameHeight: h,
+      qualityTier: s.packetLossPercent >= 5 || s.rttMs >= 260 ? 3 : 1,
+      inboundPacketsReceived: s.inboundPacketsReceived,
+      inboundPacketsLost: s.inboundPacketsLost,
+      outboundPacketsSent: s.outboundPacketsSent,
+      retransmittedPacketsSent: s.retransmittedPacketsSent,
+      videoSendWidth: s.videoSendWidth,
+      videoSendHeight: s.videoSendHeight,
+      videoRecvWidth: s.videoRecvWidth,
+      videoRecvHeight: s.videoRecvHeight,
+      videoFreezeCount: s.videoFreezeCount,
+      videoFramesDropped: s.videoFramesDropped,
+      audioJitterBufferDelayMs: s.audioJitterBufferDelayMs,
+      audioConcealedSamples: s.audioConcealedSamples,
+      audioTotalSamples: s.audioTotalSamples,
+      powerEfficientEncoder: s.powerEfficientEncoder,
+      powerEfficientDecoder: s.powerEfficientDecoder,
+      videoEncoderImpl: s.videoEncoderImpl,
+      videoDecoderImpl: s.videoDecoderImpl,
+      videoSendCodec: s.videoSendCodec,
+      videoRecvCodec: s.videoRecvCodec,
+      audioCodec: s.audioCodec,
+      qualityLimitationReason: s.qualityLimitationReason,
+      transportProtocol: s.transportProtocol,
+      peerConnectionCount: s.peerConnectionCount,
+      successfulPeerConnectionCount: s.successfulPeerConnectionCount
+    };
+  }
+
+  public static roomE2eeSetEnabled(roomHandle: number, enabled: boolean): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomE2eeEnable', roomHandle);
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    const keyBytes: ArrayBuffer | undefined =
+      enabled && rec !== undefined && rec.lastSharedKey.byteLength > 0 ? rec.lastSharedKey : undefined;
+    const keyIdx: number = rec !== undefined ? rec.lastKeyEpoch : 0;
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomE2eeEnable')
+      .roomE2eeEnable(roomExt, {
+        encryptionType: enabled ? 1 : 0,
+        keyIndex: keyIdx,
+        keyRingSize: 16,
+        sharedKey: keyBytes
+      });
+    KernelNativeBridge.assertStatus('roomE2eeEnable', rc);
+    if (rec !== undefined) {
+      rec.e2eeEnabled = enabled;
+    }
+  }
+
+  public static roomE2eeSetSharedKey(
+    roomHandle: number,
+    keyBytes: ArrayBuffer,
+    keyEpoch: number
+  ): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomE2eeSetSharedKey', roomHandle);
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    if (rec !== undefined) {
+      rec.lastSharedKey = keyBytes.slice(0);
+      rec.lastKeyEpoch = keyEpoch;
+      if (!rec.e2eeEnabled) {
+        // C++ cohavora_room_e2ee_set_shared_key requires EnableE2ee first; roomE2eeEnable will install lastSharedKey.
+        return;
+      }
+    }
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomE2eeSetSharedKey')
+      .roomE2eeSetSharedKey(roomExt, keyBytes, keyEpoch);
+    KernelNativeBridge.assertStatus('roomE2eeSetSharedKey', rc);
+  }
+
+  public static roomE2eeGetStatus(roomHandle: number): NativeE2eeStatus {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomE2eeGetStatus', roomHandle);
+    const res: RawNapiE2eeStatusResult = KernelNativeBridge
+      .requireNativeModule('roomE2eeGetStatus')
+      .roomE2eeGetStatus(roomExt);
+    KernelNativeBridge.assertStatus('roomE2eeGetStatus', res.status);
+    const es = res.e2eeStatus;
+    if (es === null) {
+      return {
+        enabled: false,
+        backendAvailable: false,
+        keyEpoch: 0,
+        keyFingerprint: '',
+        encryptedFrames: 0,
+        decryptedFrames: 0,
+        decryptErrors: 0
+      };
+    }
+    return {
+      enabled: es.enabled,
+      backendAvailable: es.backendAvailable,
+      keyEpoch: es.installEpoch,
+      keyFingerprint: `rev:${es.policyRevision}/tracks:${es.protectedTrackCount}/${es.activeTrackCount}`,
+      encryptedFrames: es.protectedTrackCount,
+      decryptedFrames: es.activeTrackCount,
+      decryptErrors: 0
+    };
+  }
+
+  public static roomE2eeRequestRecovery(roomHandle: number): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomE2eeRecoverSharedKey', roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomE2eeRecoverSharedKey');
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    if (rec === undefined || rec.lastSharedKey.byteLength === 0) {
+      return;
+    }
+    const genRes = mod.roomGetSessionGeneration(roomExt);
+    if (genRes.status !== 0 || genRes.generation <= 0) {
+      return;
+    }
+    const rc: number = mod.roomE2eeRecoverSharedKey(roomExt, rec.lastSharedKey, genRes.generation);
+    KernelNativeBridge.assertStatus('roomE2eeRecoverSharedKey', rc);
+  }
+
+  public static roomE2eeRatchetSharedKey(roomHandle: number, keyIndex: number): NativeE2eeRatchetResult {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomE2eeRatchetSharedKey', roomHandle);
+    const res = KernelNativeBridge
+      .requireNativeModule('roomE2eeRatchetSharedKey')
+      .roomE2eeRatchetSharedKey(roomExt, keyIndex);
+    KernelNativeBridge.assertStatus('roomE2eeRatchetSharedKey', res.status);
+    let copied: ArrayBuffer | null = null;
+    if (res.key !== null && res.key.byteLength > 0) {
+      copied = KernelNativeBridge.copyUint8ToArrayBuffer(res.key);
+      const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+      if (rec !== undefined) {
+        KernelNativeBridge.zeroArrayBuffer(rec.lastSharedKey);
+        rec.lastSharedKey = copied.slice(0);
+        rec.lastKeyEpoch = keyIndex;
+      }
+      res.key.fill(0);
+    }
+    return { status: res.status, key: copied };
+  }
+
+  public static roomE2eeZeroSharedKey(roomHandle: number): void {
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    if (rec !== undefined && rec.lastSharedKey.byteLength > 0) {
+      KernelNativeBridge.zeroArrayBuffer(rec.lastSharedKey);
+      rec.lastSharedKey = new ArrayBuffer(0);
+      rec.lastKeyEpoch = 0;
+    }
+  }
+
+  private static zeroArrayBuffer(buf: ArrayBuffer): void {
+    if (buf.byteLength > 0) {
+      new Uint8Array(buf).fill(0);
+    }
+  }
+
+  public static roomGetSessionGeneration(roomHandle: number): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomGetSessionGeneration', roomHandle);
+    const res = KernelNativeBridge
+      .requireNativeModule('roomGetSessionGeneration')
+      .roomGetSessionGeneration(roomExt);
+    KernelNativeBridge.assertStatus('roomGetSessionGeneration', res.status);
+    return res.generation;
+  }
+
+  public static roomGetSid(roomHandle: number): string {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomGetSid', roomHandle);
+    const res = KernelNativeBridge.requireNativeModule('roomGetSid').roomGetSid(roomExt);
+    return res.status === 0 ? res.sid : '';
+  }
+
+  public static roomGetReliableBufferedAmount(roomHandle: number): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomGetReliableBufferedAmount', roomHandle);
+    const res = KernelNativeBridge
+      .requireNativeModule('roomGetReliableBufferedAmount')
+      .roomGetReliableBufferedAmount(roomExt);
+    KernelNativeBridge.assertStatus('roomGetReliableBufferedAmount', res.status);
+    return res.bytes;
+  }
+
+  public static roomSetAudioOutputMuted(roomHandle: number, muted: boolean): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetAudioOutputMuted', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomSetAudioOutputMuted')
+      .roomSetAudioOutputMuted(roomExt, muted);
+    KernelNativeBridge.assertStatus('roomSetAudioOutputMuted', rc);
+  }
+
+  public static roomIsAudioOutputMuted(roomHandle: number): boolean {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomIsAudioOutputMuted', roomHandle);
+    const res = KernelNativeBridge
+      .requireNativeModule('roomIsAudioOutputMuted')
+      .roomIsAudioOutputMuted(roomExt);
+    KernelNativeBridge.assertStatus('roomIsAudioOutputMuted', res.status);
+    return res.muted;
+  }
+
+  public static videoSourceMuteOnReconnect(videoSourceHandle: number): void {
+    if (videoSourceHandle <= 0 || !KernelNativeBridge.handleRegistry.has(videoSourceHandle)) {
+      return;
+    }
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('videoSourceMuteOnReconnect', videoSourceHandle);
+    KernelNativeBridge.requireNativeModule('videoSourceMuteOnReconnect').videoSourceMuteOnReconnect(srcExt);
+  }
+
+  public static audioSourceMuteOnReconnect(audioSourceHandle: number): void {
+    if (audioSourceHandle <= 0 || !KernelNativeBridge.handleRegistry.has(audioSourceHandle)) {
+      return;
+    }
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('audioSourceMuteOnReconnect', audioSourceHandle);
+    KernelNativeBridge.requireNativeModule('audioSourceMuteOnReconnect').audioSourceMuteOnReconnect(srcExt);
+  }
+
+  public static roomPublishDataTrackAsync(roomHandle: number, name: string): Promise<number> {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishDataTrackAsync', roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomPublishDataTrackAsync');
+    return new Promise<number>((resolve, reject) => {
+      const rc: number = mod.roomPublishDataTrackAsync(
+        roomExt,
+        name,
+        (status: number, dataTrack: Object | null, detail: string): void => {
+          if (status === 0 && dataTrack !== null) {
+            resolve(KernelNativeBridge.registerExternalHandle(dataTrack));
+          } else {
+            reject(new CohavoraNativeAbiError('roomPublishDataTrackAsync', detail, status));
+          }
+        }
+      );
+      if (rc !== 0) {
+        reject(new CohavoraNativeAbiError('roomPublishDataTrackAsync', 'Failed to start publish.', rc));
+      }
+    });
+  }
+
+  public static dataTrackTryPush(
+    trackHandle: number,
+    payload: ArrayBuffer,
+    hasTimestamp: boolean = false,
+    timestampUs: number = 0
+  ): void {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('dataTrackTryPush', trackHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('dataTrackTryPush')
+      .dataTrackTryPush(ext, payload, hasTimestamp, timestampUs);
+    KernelNativeBridge.assertStatus('dataTrackTryPush', rc);
+  }
+
+  public static dataTrackSid(trackHandle: number): string {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('dataTrackSid', trackHandle);
+    const res = KernelNativeBridge.requireNativeModule('dataTrackSid').dataTrackSid(ext);
+    KernelNativeBridge.assertStatus('dataTrackSid', res.status);
+    return res.sid;
+  }
+
+  public static dataTrackUnpublish(trackHandle: number): void {
+    if (trackHandle <= 0 || !KernelNativeBridge.handleRegistry.has(trackHandle)) {
+      return;
+    }
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('dataTrackUnpublish', trackHandle);
+    KernelNativeBridge.requireNativeModule('dataTrackUnpublish').dataTrackUnpublish(ext);
+  }
+
+  public static dataTrackDestroy(trackHandle: number): void {
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(trackHandle);
+    if (ext !== null) {
+      KernelNativeBridge.requireNativeModule('dataTrackDestroy').dataTrackDestroy(ext);
+    }
+  }
+
+  public static roomRegisterRpcMethod(
+    roomHandle: number,
+    method: string,
+    handler: (inv: NativeRpcInvocation) => NativeRpcReturnValue | string | undefined
+  ): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomRegisterRpcMethod', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomRegisterRpcMethod')
+      .roomRegisterRpcMethod(roomExt, method, handler);
+    KernelNativeBridge.assertStatus('roomRegisterRpcMethod', rc);
+  }
+
+  public static roomUnregisterRpcMethod(roomHandle: number, method: string): void {
+    if (roomHandle <= 0 || !KernelNativeBridge.handleRegistry.has(roomHandle)) {
+      return;
+    }
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomUnregisterRpcMethod', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomUnregisterRpcMethod')
+      .roomUnregisterRpcMethod(roomExt, method);
+    KernelNativeBridge.assertStatus('roomUnregisterRpcMethod', rc);
+  }
+
+  public static roomPerformRpcAsync(
+    roomHandle: number,
+    destinationIdentity: string,
+    method: string,
+    payload: string,
+    responseTimeoutMs: number = 5000
+  ): Promise<NativeRpcCallResult> {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPerformRpcAsync', roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomPerformRpcAsync');
+    return new Promise<NativeRpcCallResult>((resolve, reject) => {
+      const rc: number = mod.roomPerformRpcAsync(
+        roomExt,
+        destinationIdentity,
+        method,
+        payload,
+        responseTimeoutMs,
+        (status: number, rpcErrorCode: number, respPayload: string, detail: string): void => {
+          resolve({
+            status: status,
+            rpcErrorCode: rpcErrorCode,
+            payload: respPayload,
+            detail: detail
+          });
+        }
+      );
+      if (rc !== 0) {
+        reject(new CohavoraNativeAbiError('roomPerformRpcAsync', 'Failed to invoke RPC.', rc));
+      }
+    });
+  }
+
+  public static roomWhiteboardSetLocked(roomHandle: number, locked: boolean): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomWhiteboardSetLocked', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomWhiteboardSetLocked')
+      .roomWhiteboardSetLocked(roomExt, locked);
+    KernelNativeBridge.assertStatus('roomWhiteboardSetLocked', rc);
+  }
+
+  public static roomWhiteboardSetWritersOpen(roomHandle: number, open: boolean): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomWhiteboardSetWritersOpen', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomWhiteboardSetWritersOpen')
+      .roomWhiteboardSetWritersOpen(roomExt, open);
+    KernelNativeBridge.assertStatus('roomWhiteboardSetWritersOpen', rc);
+  }
+
+  public static roomGetRemoteMediaPlanStatus(roomHandle: number): Object {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomGetRemoteMediaPlanStatus', roomHandle);
+    return KernelNativeBridge
+      .requireNativeModule('roomGetRemoteMediaPlanStatus')
+      .roomGetRemoteMediaPlanStatus(roomExt);
+  }
+
+  public static videoSourceCreate(config: NativeVideoSourceConfig): number {
+    const runtimeHandle: number = KernelNativeBridge.ensureRuntimeInitialized();
+    const runtimeExt: Object = KernelNativeBridge.resolveExternalHandle('videoSourceCreate.rt', runtimeHandle);
+    const res: RawNapiSourceCreateResult = KernelNativeBridge
+      .requireNativeModule('videoSourceCreate')
+      .videoSourceCreate(runtimeExt, config.width, config.height);
+    KernelNativeBridge.assertStatus('videoSourceCreate', res.status);
+    if (res.source === null) {
+      throw new CohavoraNativeAbiError('videoSourceCreate', 'Native video source was null.', res.status);
+    }
+    return KernelNativeBridge.registerExternalHandle(res.source);
+  }
+
+  public static videoSourceDestroy(sourceHandle: number): void {
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(sourceHandle);
+    if (ext !== null) {
+      KernelNativeBridge.requireNativeModule('videoSourceDestroy').videoSourceDestroy(ext);
+    }
+  }
+
+  public static videoSourcePushRgba(
+    sourceHandle: number,
+    buffer: ArrayBuffer,
+    width: number,
+    height: number,
+    strideBytes: number,
+    timestampUs: number,
+    rotationDeg: number
+  ): void {
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('videoSourcePushFrame', sourceHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('videoSourcePushFrame')
+      .videoSourcePushFrame(srcExt, {
+        pixelFormat: C_PIXEL_FORMAT_RGBA,
+        width: width,
+        height: height,
+        rotationDegrees: rotationDeg,
+        timestampUs: timestampUs,
+        planes: [
+          {
+            data: buffer,
+            strideBytes: strideBytes,
+            widthSamples: width,
+            heightSamples: height
+          }
+        ]
+      });
+    KernelNativeBridge.assertStatus('videoSourcePushRgba', rc);
+  }
+
+  public static videoSourcePushNv21OrI420(
+    sourceHandle: number,
+    buffer: ArrayBuffer,
+    width: number,
+    height: number,
+    format: number,
+    timestampUs: number,
+    rotationDeg: number
+  ): void {
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('videoSourcePushFrame', sourceHandle);
+    const cFormat: number = format === KernelVideoFormat.I420 ? C_PIXEL_FORMAT_I420 : C_PIXEL_FORMAT_NV12;
+    const planes: Array<RawNapiVideoPlane> = [];
+    const ySize: number = width * height;
+    if (cFormat === C_PIXEL_FORMAT_I420 && buffer.byteLength >= ySize + (ySize / 2)) {
+      const chromaW: number = Math.max(1, Math.floor((width + 1) / 2));
+      const chromaH: number = Math.max(1, Math.floor((height + 1) / 2));
+      const uvSize: number = chromaW * chromaH;
+      planes.push({
+        data: new Uint8Array(buffer, 0, ySize),
+        strideBytes: width,
+        widthSamples: width,
+        heightSamples: height
+      });
+      planes.push({
+        data: new Uint8Array(buffer, ySize, uvSize),
+        strideBytes: chromaW,
+        widthSamples: chromaW,
+        heightSamples: chromaH
+      });
+      planes.push({
+        data: new Uint8Array(buffer, ySize + uvSize, uvSize),
+        strideBytes: chromaW,
+        widthSamples: chromaW,
+        heightSamples: chromaH
+      });
+    } else if (buffer.byteLength >= ySize) {
+      const uvW: number = Math.max(1, Math.floor((width + 1) / 2));
+      const uvH: number = Math.max(1, Math.floor((height + 1) / 2));
+      const uvNeed: number = uvW * uvH * 2;
+      let uvSlice: ArrayBuffer | Uint8Array;
+      if (buffer.byteLength >= ySize + uvNeed) {
+        uvSlice = new Uint8Array(buffer, ySize, uvNeed);
+      } else {
+        const padded: ArrayBuffer = new ArrayBuffer(uvNeed);
+        new Uint8Array(padded).fill(128);
+        uvSlice = padded;
+      }
+      planes.push({
+        data: new Uint8Array(buffer, 0, ySize),
+        strideBytes: width,
+        widthSamples: width,
+        heightSamples: height
+      });
+      planes.push({ data: uvSlice, strideBytes: uvW * 2, widthSamples: uvW, heightSamples: uvH });
+    } else {
+      return;
+    }
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('videoSourcePushFrame')
+      .videoSourcePushFrame(srcExt, {
+        pixelFormat: cFormat,
+        width: width,
+        height: height,
+        rotationDegrees: rotationDeg,
+        timestampUs: timestampUs,
+        planes: planes
+      });
+    KernelNativeBridge.assertStatus('videoSourcePushNv21OrI420', rc);
+  }
+
+  public static videoSourcePushFrame(
+    sourceHandle: number,
+    pixelFormat: number,
+    width: number,
+    height: number,
+    planes: Array<NativeCpuVideoPlane>,
+    rotationDeg: number = 0,
+    timestampUs: number = 0
+  ): void {
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('videoSourcePushFrame', sourceHandle);
+    let cFormat: number = C_PIXEL_FORMAT_RGBA;
+    if (pixelFormat === KernelVideoFormat.BGRA8888) {
+      cFormat = C_PIXEL_FORMAT_BGRA;
+    } else if (pixelFormat === KernelVideoFormat.NV21) {
+      cFormat = C_PIXEL_FORMAT_NV12;
+    } else if (pixelFormat === KernelVideoFormat.I420) {
+      cFormat = C_PIXEL_FORMAT_I420;
+    }
+    const rawPlanes: Array<RawNapiVideoPlane> = [];
+    for (let i: number = 0; i < planes.length; i++) {
+      rawPlanes.push({
+        data: planes[i].data,
+        strideBytes: planes[i].strideBytes,
+        widthSamples: planes[i].widthSamples,
+        heightSamples: planes[i].heightSamples
+      });
+    }
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('videoSourcePushFrame')
+      .videoSourcePushFrame(srcExt, {
+        pixelFormat: cFormat,
+        width: width,
+        height: height,
+        rotationDegrees: rotationDeg,
+        timestampUs: timestampUs,
+        planes: rawPlanes
+      });
+    KernelNativeBridge.assertStatus('videoSourcePushFrame', rc);
+  }
+
+  public static audioSourceCreate(config: NativeAudioSourceConfig): number {
+    const runtimeHandle: number = KernelNativeBridge.ensureRuntimeInitialized();
+    const runtimeExt: Object = KernelNativeBridge.resolveExternalHandle('audioSourceCreate.rt', runtimeHandle);
+    const queueMs: number = Math.max(40, config.frameDurationMs * 5);
+    const res: RawNapiSourceCreateResult = KernelNativeBridge
+      .requireNativeModule('audioSourceCreate')
+      .audioSourceCreate(runtimeExt, config.sampleRate, config.channels, queueMs);
+    KernelNativeBridge.assertStatus('audioSourceCreate', res.status);
+    if (res.source === null) {
+      throw new CohavoraNativeAbiError('audioSourceCreate', 'Native audio source was null.', res.status);
+    }
+    return KernelNativeBridge.registerExternalHandle(res.source);
+  }
+
+  public static audioSourceDestroy(sourceHandle: number): void {
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(sourceHandle);
+    if (ext !== null) {
+      KernelNativeBridge.requireNativeModule('audioSourceDestroy').audioSourceDestroy(ext);
+    }
+  }
+
+  public static audioSourcePushPcm16(
+    sourceHandle: number,
+    pcmBuffer: ArrayBuffer,
+    sampleRate: number,
+    channels: number,
+    numFrames: number
+  ): void {
+    const srcExt: Object = KernelNativeBridge.resolveExternalHandle('audioSourcePushPcm', sourceHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('audioSourcePushPcm')
+      .audioSourcePushPcm(srcExt, pcmBuffer, numFrames, sampleRate, channels, 0);
+    KernelNativeBridge.assertStatus('audioSourcePushPcm16', rc);
+  }
+
+  public static bindXComponentSurface(
+    roomHandle: number,
+    surfaceId: string,
+    participantIdentity: string,
+    trackSid: string,
+    _trackSource: number,
+    isLocalCamera: boolean = false
+  ): void {
+    const roomExt: Object | null = isLocalCamera || roomHandle <= 0
+      ? null
+      : KernelNativeBridge.resolveExternalHandle('xcomponentBindTrackTarget', roomHandle);
+    KernelNativeBridge
+      .requireNativeModule('xcomponentBindTrackTarget')
+      .xcomponentBindTrackTarget(surfaceId, roomExt, participantIdentity, trackSid, isLocalCamera);
+  }
+
+  public static setXComponentFrameSizeCallback(
+    surfaceId: string,
+    onSizeChanged: ((width: number, height: number) => void) | null
+  ): void {
+    KernelNativeBridge
+      .requireNativeModule('xcomponentSetFrameSizeCallback')
+      .xcomponentSetFrameSizeCallback(surfaceId, onSizeChanged);
+  }
+
+  public static submitLocalCameraCpuFrame(
+    pixelFormat: number,
+    width: number,
+    height: number,
+    rotationDeg: number,
+    timestampUs: number,
+    planes: Array<NativeCpuVideoPlane>
+  ): boolean {
+    const rawPlanes: Array<RawNapiVideoPlane> = [];
+    for (let i: number = 0; i < planes.length; i++) {
+      rawPlanes.push({
+        data: planes[i].data,
+        strideBytes: planes[i].strideBytes,
+        widthSamples: planes[i].widthSamples,
+        heightSamples: planes[i].heightSamples
+      });
+    }
+    return KernelNativeBridge
+      .requireNativeModule('xcomponentSubmitLocalCameraCpuFrame')
+      .xcomponentSubmitLocalCameraCpuFrame({
+        pixelFormat: pixelFormat,
+        width: width,
+        height: height,
+        rotationDegrees: rotationDeg,
+        timestampUs: timestampUs,
+        planes: rawPlanes
+      });
+  }
+
+  public static screenCaptureSetPaused(captureHandle: number, paused: boolean): void {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('screenCaptureSetPaused', captureHandle);
+    KernelNativeBridge.requireNativeModule('screenCaptureSetPaused').screenCaptureSetPaused(capExt, paused);
+  }
+
+  public static cameraCaptureSetDisplayRotation(captureHandle: number, rotationDeg: number): void {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('cameraCaptureSetDisplayRotation', captureHandle);
+    KernelNativeBridge
+      .requireNativeModule('cameraCaptureSetDisplayRotation')
+      .cameraCaptureSetDisplayRotation(capExt, rotationDeg);
+  }
+
+  public static cameraCaptureSwitchFacing(captureHandle: number, frontCamera: boolean): boolean {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return false;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('cameraCaptureSwitchFacing', captureHandle);
+    return KernelNativeBridge
+      .requireNativeModule('cameraCaptureSwitchFacing')
+      .cameraCaptureSwitchFacing(capExt, frontCamera);
+  }
+
+  public static unbindXComponentSurface(_roomHandle: number, surfaceId: string): void {
+    KernelNativeBridge
+      .requireNativeModule('xcomponentUnbindTrackTarget')
+      .xcomponentUnbindTrackTarget(surfaceId);
+  }
+
+  public static updateXComponentSurfaceSize(_surfaceId: string, _width: number, _height: number): void {
+    // Native OH_NativeXComponent_Callback::OnSurfaceChanged updates surface dimensions directly.
+  }
+
+  public static setXComponentRenderOptions(componentId: string, mirrorHorizontal: boolean, fitContain: boolean): void {
+    KernelNativeBridge
+      .requireNativeModule('xcomponentSetRenderOptions')
+      .xcomponentSetRenderOptions(componentId, mirrorHorizontal, fitContain);
+  }
+
+  public static unregisterXComponentSurface(componentId: string): void {
+    KernelNativeBridge
+      .requireNativeModule('xcomponentUnregister')
+      .xcomponentUnregister(componentId);
+  }
+
+  public static getXComponentRenderMetrics(surfaceId: string): NativeXComponentMetrics {
+    const st: RawNapiXComponentStats = KernelNativeBridge
+      .requireNativeModule('xcomponentGetStats')
+      .xcomponentGetStats(surfaceId);
+    return {
+      bound: st.surfaceReady,
+      renderedFrames: st.framesRendered,
+      droppedFrames: st.framesDropped,
+      width: st.width,
+      height: st.height,
+      lastPtsUs: st.lastRenderDurationUs
+    };
+  }
+
+  public static screenCaptureCreate(
+    config: RawNapiScreenCaptureConfig,
+    videoSourceHandle: number,
+    audioSourceHandle: number,
+    previewXComponentId: string,
+    onState: ((stateCode: number, errorCode: number) => void) | null
+  ): number {
+    const vExt: Object | null = videoSourceHandle > 0
+      ? KernelNativeBridge.resolveExternalHandle('screenCaptureCreate.video', videoSourceHandle)
+      : null;
+    const aExt: Object | null = audioSourceHandle > 0
+      ? KernelNativeBridge.resolveExternalHandle('screenCaptureCreate.audio', audioSourceHandle)
+      : null;
+    const capExt: Object | null = KernelNativeBridge
+      .requireNativeModule('screenCaptureCreate')
+      .screenCaptureCreate(config, vExt, aExt, previewXComponentId, onState);
+    if (capExt === null) {
+      return 0;
+    }
+    return KernelNativeBridge.registerExternalHandle(capExt);
+  }
+
+  public static screenCaptureStart(captureHandle: number): boolean {
+    if (captureHandle <= 0) {
+      return false;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('screenCaptureStart', captureHandle);
+    return KernelNativeBridge.requireNativeModule('screenCaptureStart').screenCaptureStart(capExt);
+  }
+
+  public static screenCaptureStop(captureHandle: number): void {
+    if (captureHandle <= 0) {
+      return;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('screenCaptureStop', captureHandle);
+    KernelNativeBridge.requireNativeModule('screenCaptureStop').screenCaptureStop(capExt);
+  }
+
+  public static screenCaptureDestroy(captureHandle: number): void {
+    if (captureHandle <= 0) {
+      return;
+    }
+    const capExt: Object | null = KernelNativeBridge.releaseExternalHandle(captureHandle);
+    if (capExt !== null) {
+      KernelNativeBridge.requireNativeModule('screenCaptureDestroy').screenCaptureDestroy(capExt);
+    }
+  }
+
+  public static screenCapturePresentPicker(captureHandle: number): boolean {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return false;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('screenCapturePresentPicker', captureHandle);
+    return KernelNativeBridge
+      .requireNativeModule('screenCapturePresentPicker')
+      .screenCapturePresentPicker(capExt);
+  }
+
+  public static screenCaptureUpdateVideoSpec(
+    captureHandle: number,
+    width: number,
+    height: number,
+    fps: number
+  ): boolean {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return false;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle(
+      'screenCaptureUpdateVideoSpec',
+      captureHandle
+    );
+    return KernelNativeBridge
+      .requireNativeModule('screenCaptureUpdateVideoSpec')
+      .screenCaptureUpdateVideoSpec(capExt, width, height, fps);
+  }
+
+  public static attachXComponentSurface(componentId: string, surfaceId: string): boolean {
+    return KernelNativeBridge
+      .requireNativeModule('attachXComponentSurface')
+      .attachXComponentSurface(componentId, surfaceId);
+  }
+
+  public static detachXComponentSurface(componentId: string): void {
+    KernelNativeBridge
+      .requireNativeModule('detachXComponentSurface')
+      .detachXComponentSurface(componentId);
+  }
+
+  public static micCaptureCreate(
+    config: NativeMicCaptureConfig,
+    audioSourceHandle: number,
+    onStateChanged: ((stateCode: number, detailCode: number) => void) | null = null
+  ): number {
+    const aExt: Object | null = audioSourceHandle > 0
+      ? KernelNativeBridge.resolveExternalHandle('micCaptureCreate.audioSource', audioSourceHandle)
+      : null;
+    const rawCfg: RawNapiMicCaptureConfig = {
+      sampleRate: config.sampleRate,
+      channels: config.channels,
+      initialMuted: config.initialMuted,
+      enableHardware3A: config.enableHardware3A
+    };
+    const micExt: Object | null = KernelNativeBridge
+      .requireNativeModule('micCaptureCreate')
+      .micCaptureCreate(rawCfg, aExt, onStateChanged);
+    if (micExt === null) {
+      return 0;
+    }
+    return KernelNativeBridge.registerExternalHandle(micExt);
+  }
+
+  public static micCaptureStart(micHandle: number): boolean {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return false;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureStart', micHandle);
+    return KernelNativeBridge.requireNativeModule('micCaptureStart').micCaptureStart(micExt);
+  }
+
+  public static micCaptureStop(micHandle: number): void {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureStop', micHandle);
+    KernelNativeBridge.requireNativeModule('micCaptureStop').micCaptureStop(micExt);
+  }
+
+  public static micCaptureDestroy(micHandle: number): void {
+    if (micHandle <= 0) {
+      return;
+    }
+    const micExt: Object | null = KernelNativeBridge.releaseExternalHandle(micHandle);
+    if (micExt !== null) {
+      KernelNativeBridge.requireNativeModule('micCaptureDestroy').micCaptureDestroy(micExt);
+    }
+  }
+
+  public static micCaptureIsRunning(micHandle: number): boolean {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return false;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureIsRunning', micHandle);
+    return KernelNativeBridge.requireNativeModule('micCaptureIsRunning').micCaptureIsRunning(micExt);
+  }
+
+  public static micCaptureSetMuted(micHandle: number, muted: boolean): void {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureSetMuted', micHandle);
+    KernelNativeBridge.requireNativeModule('micCaptureSetMuted').micCaptureSetMuted(micExt, muted);
+  }
+
+  public static micCaptureSetHardware3A(micHandle: number, enabled: boolean): boolean {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return false;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureSetHardware3A', micHandle);
+    return KernelNativeBridge
+      .requireNativeModule('micCaptureSetHardware3A')
+      .micCaptureSetHardware3A(micExt, enabled);
+  }
+
+  public static micCaptureGetAudioLevel(micHandle: number): number {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return 0;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureGetAudioLevel', micHandle);
+    return KernelNativeBridge
+      .requireNativeModule('micCaptureGetAudioLevel')
+      .micCaptureGetAudioLevel(micExt);
+  }
+
+  public static micCaptureAttachRecorder(micHandle: number, recorderHandle: number): void {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureAttachRecorder', micHandle);
+    const recExt: Object | null = recorderHandle > 0 && KernelNativeBridge.handleRegistry.has(recorderHandle)
+      ? KernelNativeBridge.resolveExternalHandle('micCaptureAttachRecorder.recorder', recorderHandle)
+      : null;
+    KernelNativeBridge
+      .requireNativeModule('micCaptureAttachRecorder')
+      .micCaptureAttachRecorder(micExt, recExt);
+  }
+
+  public static micCaptureAttachOfflineAsr(
+    micHandle: number,
+    offlineAsrHandle: number,
+    speakerIdentity: string,
+    trackEpoch: string
+  ): void {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureAttachOfflineAsr', micHandle);
+    const asrExt: Object | null = offlineAsrHandle > 0 && KernelNativeBridge.handleRegistry.has(offlineAsrHandle)
+      ? KernelNativeBridge.resolveExternalHandle('micCaptureAttachOfflineAsr.asr', offlineAsrHandle)
+      : null;
+    KernelNativeBridge
+      .requireNativeModule('micCaptureAttachOfflineAsr')
+      .micCaptureAttachOfflineAsr(micExt, asrExt, speakerIdentity, trackEpoch);
+  }
+
+  public static micCaptureSetPcm16kCallback(
+    micHandle: number,
+    onPcm16k: ((pcm16kMono: ArrayBuffer) => void) | null
+  ): void {
+    if (micHandle <= 0 || !KernelNativeBridge.handleRegistry.has(micHandle)) {
+      return;
+    }
+    const micExt: Object = KernelNativeBridge.resolveExternalHandle('micCaptureSetPcm16kCallback', micHandle);
+    KernelNativeBridge
+      .requireNativeModule('micCaptureSetPcm16kCallback')
+      .micCaptureSetPcm16kCallback(micExt, onPcm16k);
+  }
+
+  public static cameraCaptureCreate(
+    config: RawNapiCameraCaptureConfig,
+    videoSourceHandle: number,
+    onState: ((stateCode: number, errorCode: number) => void) | null = null
+  ): number {
+    const vExt: Object | null = videoSourceHandle > 0
+      ? KernelNativeBridge.resolveExternalHandle('cameraCaptureCreate.video', videoSourceHandle)
+      : null;
+    const capExt: Object | null = KernelNativeBridge
+      .requireNativeModule('cameraCaptureCreate')
+      .cameraCaptureCreate(config, vExt, onState);
+    if (capExt === null) {
+      return 0;
+    }
+    return KernelNativeBridge.registerExternalHandle(capExt);
+  }
+
+  public static cameraCaptureStart(captureHandle: number): boolean {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return false;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('cameraCaptureStart', captureHandle);
+    return KernelNativeBridge.requireNativeModule('cameraCaptureStart').cameraCaptureStart(capExt);
+  }
+
+  public static cameraCaptureStop(captureHandle: number): void {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('cameraCaptureStop', captureHandle);
+    KernelNativeBridge.requireNativeModule('cameraCaptureStop').cameraCaptureStop(capExt);
+  }
+
+  public static cameraCaptureIsRunning(captureHandle: number): boolean {
+    if (captureHandle <= 0 || !KernelNativeBridge.handleRegistry.has(captureHandle)) {
+      return false;
+    }
+    const capExt: Object = KernelNativeBridge.resolveExternalHandle('cameraCaptureIsRunning', captureHandle);
+    return KernelNativeBridge.requireNativeModule('cameraCaptureIsRunning').cameraCaptureIsRunning(capExt);
+  }
+
+  public static cameraCaptureDestroy(captureHandle: number): void {
+    if (captureHandle <= 0) {
+      return;
+    }
+    const capExt: Object | null = KernelNativeBridge.releaseExternalHandle(captureHandle);
+    if (capExt !== null) {
+      KernelNativeBridge.requireNativeModule('cameraCaptureDestroy').cameraCaptureDestroy(capExt);
+    }
+  }
+
+  private static sanitizeWbIdentifier(raw: string, fallback: string): string {
+    const trimmed: string = raw.trim().replace(/[^a-zA-Z0-9\-_:]/g, '_').slice(0, 128);
+    return trimmed.length > 0 ? trimmed : fallback;
+  }
+
+  private static mapStrokeToolToObjectKind(tool: number): number {
+    switch (tool) {
+      case 0:
+        return C_WB_OBJ_PEN;
+      case 1:
+        return C_WB_OBJ_HIGHLIGHTER;
+      case 3:
+        return C_WB_OBJ_LINE;
+      case 4:
+        return C_WB_OBJ_RECTANGLE;
+      case 5:
+        return C_WB_OBJ_ELLIPSE;
+      case 7:
+        return C_WB_OBJ_ARROW;
+      case 8:
+        return C_WB_OBJ_TEXT;
+      default:
+        return -1;
+    }
+  }
+
+  public static whiteboardCreate(
+    roomHandle: number,
+    boardId: string,
+    localIdentity: string = 'local',
+    authorityIdentity: string = '',
+    roomSid: string = ''
+  ): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('whiteboardCreate', roomHandle);
+    const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomWhiteboardConfigure');
+    const docRes = mod.whiteboardDeriveDocumentId(boardId, roomSid);
+    const docId: string = docRes.documentId.length > 0
+      ? docRes.documentId
+      : KernelNativeBridge.sanitizeWbIdentifier(`wb_${boardId}`, 'wb_default');
+    const cleanLocal: string = KernelNativeBridge.sanitizeWbIdentifier(localIdentity, 'local');
+    const cleanAuthority: string = KernelNativeBridge.sanitizeWbIdentifier(
+      authorityIdentity.trim().length > 0 ? authorityIdentity : cleanLocal,
+      cleanLocal
+    );
+
+    KernelNativeBridge.nextWbHandleId += 1;
+    const wbHandle: number = KernelNativeBridge.nextWbHandleId;
+    const wbRec: WhiteboardBindingRecord = new WhiteboardBindingRecord(wbHandle, roomHandle, docId);
+    KernelNativeBridge.whiteboardRecords.set(wbHandle, wbRec);
+
+    const roomRec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    mod.roomWhiteboardConfigure(
+      roomExt,
+      {
+        documentId: docId,
+        localIdentity: cleanLocal,
+        authorityIdentity: cleanAuthority,
+        tickIntervalMs: 200
+      },
+      {
+        onProjection: (proj: RawNapiWhiteboardProjection): void => {
+          wbRec.activePageId = proj.activePageId.length > 0 ? proj.activePageId : 'page-1';
+          wbRec.pageEpoch = proj.activePageEpoch > 0 ? proj.activePageEpoch : 1;
+          wbRec.interactionEpoch = proj.interactionEpoch > 0 ? proj.interactionEpoch : 1;
+          if (proj.snapshotJson.length === 0) {
+            return;
+          }
+          if (proj.sequence === wbRec.lastSequence && proj.snapshotJson === wbRec.latestSnapshotJson) {
+            return;
+          }
+          wbRec.lastSequence = proj.sequence;
+          wbRec.latestSnapshotJson = proj.snapshotJson;
+          if (roomRec !== undefined) {
+            roomRec.callbacks.onWhiteboardSnapshot?.(proj.snapshotJson);
+          }
+        },
+        onCommandRejected: (_commandId: string): void => {}
+      }
+    );
+    return wbHandle;
+  }
+
+  public static whiteboardDestroy(wbHandle: number): void {
+    const wbRec: WhiteboardBindingRecord | undefined = KernelNativeBridge.whiteboardRecords.get(wbHandle);
+    KernelNativeBridge.whiteboardRecords.delete(wbHandle);
+    if (wbRec !== undefined && KernelNativeBridge.handleRegistry.has(wbRec.roomHandle)) {
+      const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomWhiteboardRetire', wbRec.roomHandle);
+      KernelNativeBridge.requireNativeModule('roomWhiteboardRetire').roomWhiteboardRetire(roomExt);
+    }
+  }
+
+  public static whiteboardAddStroke(wbHandle: number, stroke: NativeWhiteboardStrokeInput): void {
+    const wbRec: WhiteboardBindingRecord | undefined = KernelNativeBridge.whiteboardRecords.get(wbHandle);
+    if (wbRec === undefined) {
+      throw new CohavoraNativeAbiError('whiteboardAddStroke', `Invalid whiteboard handle: ${wbHandle}`, wbHandle);
+    }
+    const objKind: number = KernelNativeBridge.mapStrokeToolToObjectKind(stroke.tool);
+    if (objKind < 0 || stroke.points.length === 0) {
+      return;
+    }
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomWhiteboardSubmitCommand', wbRec.roomHandle);
+    const pts: Array<RawNapiWbPoint> = [];
+    if (objKind === C_WB_OBJ_TEXT) {
+      const textVal: string = (stroke.text ?? '').trim();
+      if (textVal.length === 0) {
+        return;
+      }
+      const rawX: number = Math.min(1.0, Math.max(0.0, stroke.points[0].x)) * WB_DEFAULT_PAGE_WIDTH;
+      const rawY: number = Math.min(1.0, Math.max(0.0, stroke.points[0].y)) * WB_DEFAULT_PAGE_HEIGHT;
+      const x0: number = Math.min(WB_DEFAULT_PAGE_WIDTH - 24.0, Math.max(0.0, rawX));
+      const y0: number = Math.min(WB_DEFAULT_PAGE_HEIGHT - 24.0, Math.max(0.0, rawY));
+      const x1: number = Math.min(WB_DEFAULT_PAGE_WIDTH, x0 + 240.0);
+      const y1: number = Math.min(WB_DEFAULT_PAGE_HEIGHT, y0 + 48.0);
+      pts.push({ x: x0, y: y0 });
+      pts.push({ x: x1, y: y1 });
+      wbRec.cmdSeq += 1;
+      const objId: string = KernelNativeBridge.sanitizeWbIdentifier(stroke.id, `obj_${wbRec.cmdSeq}`);
+      KernelNativeBridge
+        .requireNativeModule('roomWhiteboardSubmitCommand')
+        .roomWhiteboardSubmitCommand(roomExt, {
+          commandKind: C_WB_CMD_ADD,
+          commandId: `cmd_${wbRec.cmdSeq}`,
+          pageId: wbRec.activePageId,
+          pageEpoch: wbRec.pageEpoch,
+          interactionEpoch: wbRec.interactionEpoch,
+          objectId: objId,
+          objectKind: C_WB_OBJ_TEXT,
+          colorArgb: (stroke.colorArgb & 0x00FFFFFF) >>> 0,
+          width: Math.min(64.0, Math.max(1.0, stroke.widthNormalized * 400.0)),
+          fontSize: 28.0,
+          text: textVal,
+          points: pts
+        });
+      return;
+    }
+
+    if (objKind >= C_WB_OBJ_LINE && objKind <= C_WB_OBJ_ARROW) {
+      const p0: NativeWhiteboardPoint = stroke.points[0];
+      const p1: NativeWhiteboardPoint = stroke.points[stroke.points.length - 1];
+      pts.push({
+        x: Math.min(1.0, Math.max(0.0, p0.x)) * WB_DEFAULT_PAGE_WIDTH,
+        y: Math.min(1.0, Math.max(0.0, p0.y)) * WB_DEFAULT_PAGE_HEIGHT
+      });
+      pts.push({
+        x: Math.min(1.0, Math.max(0.0, p1.x)) * WB_DEFAULT_PAGE_WIDTH,
+        y: Math.min(1.0, Math.max(0.0, p1.y)) * WB_DEFAULT_PAGE_HEIGHT
+      });
+    } else {
+      for (let i: number = 0; i < stroke.points.length; i++) {
+        pts.push({
+          x: Math.min(1.0, Math.max(0.0, stroke.points[i].x)) * WB_DEFAULT_PAGE_WIDTH,
+          y: Math.min(1.0, Math.max(0.0, stroke.points[i].y)) * WB_DEFAULT_PAGE_HEIGHT
+        });
+      }
+    }
+
+    wbRec.cmdSeq += 1;
+    const objId: string = KernelNativeBridge.sanitizeWbIdentifier(stroke.id, `obj_${wbRec.cmdSeq}`);
+    KernelNativeBridge
+      .requireNativeModule('roomWhiteboardSubmitCommand')
+      .roomWhiteboardSubmitCommand(roomExt, {
+        commandKind: C_WB_CMD_ADD,
+        commandId: `cmd_${wbRec.cmdSeq}`,
+        pageId: wbRec.activePageId,
+        pageEpoch: wbRec.pageEpoch,
+        interactionEpoch: wbRec.interactionEpoch,
+        objectId: objId,
+        objectKind: objKind,
+        colorArgb: (stroke.colorArgb & 0x00FFFFFF) >>> 0,
+        width: Math.min(64.0, Math.max(1.0, stroke.widthNormalized * 400.0)),
+        fontSize: 28.0,
+        points: pts
+      });
+  }
+
+  public static whiteboardUndo(wbHandle: number): void {
+    const wbRec: WhiteboardBindingRecord | undefined = KernelNativeBridge.whiteboardRecords.get(wbHandle);
+    if (wbRec === undefined) {
+      return;
+    }
+    wbRec.cmdSeq += 1;
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomWhiteboardSubmitCommand', wbRec.roomHandle);
+    KernelNativeBridge.requireNativeModule('roomWhiteboardSubmitCommand').roomWhiteboardSubmitCommand(roomExt, {
+      commandKind: C_WB_CMD_UNDO,
+      commandId: `cmd_${wbRec.cmdSeq}`,
+      pageId: wbRec.activePageId,
+      pageEpoch: wbRec.pageEpoch,
+      interactionEpoch: wbRec.interactionEpoch
+    });
+  }
+
+  public static whiteboardRedo(wbHandle: number): void {
+    const wbRec: WhiteboardBindingRecord | undefined = KernelNativeBridge.whiteboardRecords.get(wbHandle);
+    if (wbRec === undefined) {
+      return;
+    }
+    wbRec.cmdSeq += 1;
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomWhiteboardSubmitCommand', wbRec.roomHandle);
+    KernelNativeBridge.requireNativeModule('roomWhiteboardSubmitCommand').roomWhiteboardSubmitCommand(roomExt, {
+      commandKind: C_WB_CMD_REDO,
+      commandId: `cmd_${wbRec.cmdSeq}`,
+      targetId: `redo_${wbRec.cmdSeq}`,
+      pageId: wbRec.activePageId,
+      pageEpoch: wbRec.pageEpoch,
+      interactionEpoch: wbRec.interactionEpoch
+    });
+  }
+
+  public static whiteboardClear(wbHandle: number): void {
+    const wbRec: WhiteboardBindingRecord | undefined = KernelNativeBridge.whiteboardRecords.get(wbHandle);
+    if (wbRec === undefined) {
+      return;
+    }
+    wbRec.cmdSeq += 1;
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomWhiteboardSubmitCommand', wbRec.roomHandle);
+    KernelNativeBridge.requireNativeModule('roomWhiteboardSubmitCommand').roomWhiteboardSubmitCommand(roomExt, {
+      commandKind: C_WB_CMD_CLEAR,
+      commandId: `cmd_${wbRec.cmdSeq}`,
+      pageId: wbRec.activePageId,
+      pageEpoch: wbRec.pageEpoch,
+      interactionEpoch: wbRec.interactionEpoch
+    });
+  }
+
+  public static whiteboardApplyRemoteJson(wbHandle: number, snapshotJson: string): void {
+    const wbRec: WhiteboardBindingRecord | undefined = KernelNativeBridge.whiteboardRecords.get(wbHandle);
+    if (wbRec === undefined || snapshotJson.trim().length === 0) {
+      return;
+    }
+    if (snapshotJson === wbRec.latestSnapshotJson) {
+      return;
+    }
+    wbRec.latestSnapshotJson = snapshotJson;
+    const roomRec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(wbRec.roomHandle);
+    if (roomRec !== undefined) {
+      roomRec.callbacks.onWhiteboardSnapshot?.(snapshotJson);
+    }
+  }
+
+  public static whiteboardExportSnapshotJson(wbHandle: number): string {
+    const wbRec: WhiteboardBindingRecord | undefined = KernelNativeBridge.whiteboardRecords.get(wbHandle);
+    return wbRec !== undefined && wbRec.latestSnapshotJson.length > 0
+      ? wbRec.latestSnapshotJson
+      : '{"pages":[]}';
+  }
+
+  public static assertHandle(op: string, handle: number): void {
+    if (handle <= 0 || Number.isNaN(handle)) {
+      throw new CohavoraNativeAbiError(op, `Invalid native handle: ${handle}`, handle);
+    }
+  }
+
+  public static assertStatus(op: string, code: number): void {
+    if (code !== 0) {
+      throw new CohavoraNativeAbiError(op, 'Native kernel returned non-zero status', code);
+    }
+  }
+
+  private static syncRoomParticipants(rec: RoomStateRecord): void {
+    if (!KernelNativeBridge.handleRegistry.has(rec.roomHandle)) {
+      return;
+    }
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomGetParticipants', rec.roomHandle);
+    const list: Array<RawNapiParticipantInfo> = KernelNativeBridge
+      .requireNativeModule('roomGetParticipants')
+      .roomGetParticipants(roomExt);
+    const currentSet: Set<string> = new Set<string>();
+    for (let i: number = 0; i < list.length; i++) {
+      const item: RawNapiParticipantInfo = list[i];
+      if (item.isLocal || item.identity.length === 0) {
+        continue;
+      }
+      currentSet.add(item.identity);
+      if (!rec.knownParticipants.has(item.identity)) {
+        rec.knownParticipants.set(item.identity, item.name);
+        rec.callbacks.onParticipantEvent?.(0, item.identity, item.name, '');
+      }
+    }
+    const departed: Array<string> = [];
+    rec.knownParticipants.forEach((_name: string, identity: string) => {
+      if (!currentSet.has(identity)) {
+        departed.push(identity);
+      }
+    });
+    for (let i: number = 0; i < departed.length; i++) {
+      const id: string = departed[i];
+      const oldName: string = rec.knownParticipants.get(id) ?? id;
+      rec.knownParticipants.delete(id);
+      rec.callbacks.onParticipantEvent?.(1, id, oldName, '');
+    }
+  }
+
+  private static resolveSidToken(roomHandle: number, roomExt: Object, trackSid: string): string {
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    if (trackSid.startsWith('pending_audio:')) {
+      const srcHandle: number = Number(trackSid.substring('pending_audio:'.length));
+      if (rec !== undefined && rec.publishedSidsBySource.has(srcHandle)) {
+        return rec.publishedSidsBySource.get(srcHandle) ?? '';
+      }
+      return '';
+    }
+    if (trackSid.startsWith('pending_video:')) {
+      const srcHandle: number = Number(trackSid.substring('pending_video:'.length));
+      if (rec !== undefined && rec.publishedSidsBySource.has(srcHandle)) {
+        return rec.publishedSidsBySource.get(srcHandle) ?? '';
+      }
+      return '';
+    }
+    const resolved = KernelNativeBridge
+      .requireNativeModule('roomResolveLocalTrackSid')
+      .roomResolveLocalTrackSid(roomExt, trackSid);
+    if (resolved.status === 0 && resolved.trackSid.length > 0) {
+      return resolved.trackSid;
+    }
+    return trackSid;
+  }
+
+  private static copyUint8ToArrayBuffer(src: Uint8Array): ArrayBuffer {
+    const copy: Uint8Array = new Uint8Array(src.byteLength);
+    copy.set(src);
+    return copy.buffer;
+  }
+}

@@ -1,0 +1,222 @@
+import { fileIo } from '@kit.CoreFileKit';
+import {
+  BusinessNativeBridge,
+  KernelNativeBridge,
+  NativeRecorderConfig,
+  NativeRecorderStats
+} from 'core_kernel';
+import { RecordingPhase, RecordingStatus } from 'core_model';
+
+interface RecordingFileEntry {
+  path: string;
+  mtime: number;
+}
+
+export class LocalMeetingRecorder {
+  private handle: number = 0;
+  private attachedRoomHandle: number = 0;
+  private outputDir: string;
+  private paused: boolean = false;
+  private stateListener: ((state: number, detail: string) => void) | null = null;
+
+  constructor(outputDir: string) {
+    this.outputDir = outputDir;
+  }
+
+  public isRecording(): boolean {
+    return this.handle > 0;
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public getHandle(): number {
+    return this.handle;
+  }
+
+  public rebindRoom(roomHandle: number): void {
+    if (this.handle <= 0 || roomHandle <= 0) {
+      return;
+    }
+    try {
+      KernelNativeBridge.roomAttachRecorder(roomHandle, this.handle);
+      this.attachedRoomHandle = roomHandle;
+    } catch (_) {
+    }
+  }
+
+  public setStateCallback(listener: ((state: number, detail: string) => void) | null): void {
+    this.stateListener = listener;
+    if (this.handle > 0) {
+      BusinessNativeBridge.recorderSetStateCallback(this.handle, listener);
+    }
+  }
+
+  public start(roomHandle: number, filePrefix: string, recordAudio: boolean = true, recordVideo: boolean = false): void {
+    this.stop();
+    this.pruneOldRecordingsAsync(9).catch(() => {});
+    const config: NativeRecorderConfig = {
+      outputDir: this.outputDir,
+      filePrefix: filePrefix,
+      recordAudio: recordAudio,
+      recordVideo: recordVideo,
+      maxSegmentMinutes: 60
+    };
+    const recHandle: number = BusinessNativeBridge.recorderCreate(config);
+    if (this.stateListener !== null) {
+      BusinessNativeBridge.recorderSetStateCallback(recHandle, this.stateListener);
+    }
+    if (roomHandle > 0) {
+      KernelNativeBridge.roomAttachRecorder(roomHandle, recHandle);
+      this.attachedRoomHandle = roomHandle;
+    }
+    BusinessNativeBridge.recorderStart(recHandle);
+    this.paused = false;
+    this.handle = recHandle;
+  }
+
+  public pause(): void {
+    if (this.handle <= 0 || this.paused) {
+      return;
+    }
+    BusinessNativeBridge.recorderPause(this.handle);
+    this.paused = true;
+  }
+
+  public resume(): void {
+    if (this.handle <= 0 || !this.paused) {
+      return;
+    }
+    BusinessNativeBridge.recorderResume(this.handle);
+    this.paused = false;
+  }
+
+  public feedLocalPcm(pcmBuffer: ArrayBuffer, sampleRate: number, channels: number): void {
+    if (this.handle <= 0 || this.paused || pcmBuffer.byteLength <= 0) {
+      return;
+    }
+    BusinessNativeBridge.recorderPushAudioPcm16(
+      this.handle,
+      pcmBuffer,
+      sampleRate,
+      channels,
+      Date.now() * 1000
+    );
+  }
+
+  public feedRemotePcm(
+    speakerKey: string,
+    pcmBuffer: ArrayBuffer,
+    sampleRate: number,
+    channels: number
+  ): void {
+    if (this.handle <= 0 || this.paused || pcmBuffer.byteLength <= 0) {
+      return;
+    }
+    BusinessNativeBridge.recorderPushRemotePcm16(
+      this.handle,
+      speakerKey,
+      pcmBuffer,
+      sampleRate,
+      channels
+    );
+  }
+
+  public flushPendingFrames(maxFrames: number = 0): number {
+    if (this.handle <= 0) {
+      return 0;
+    }
+    return BusinessNativeBridge.recorderFlushPendingFrames(this.handle, maxFrames);
+  }
+
+  public stop(): void {
+    if (this.handle <= 0) {
+      return;
+    }
+    const h: number = this.handle;
+    this.handle = 0;
+    this.paused = false;
+    try {
+      BusinessNativeBridge.recorderFlushPendingFrames(h, 0);
+    } catch (_) {
+    }
+    try {
+      BusinessNativeBridge.recorderSetStateCallback(h, null);
+    } catch (_) {
+    }
+    try {
+      BusinessNativeBridge.recorderStop(h);
+    } finally {
+      if (this.attachedRoomHandle > 0) {
+        try {
+          KernelNativeBridge.roomAttachRecorder(this.attachedRoomHandle, 0);
+        } catch (_) {
+          // Room might already be closing.
+        }
+        this.attachedRoomHandle = 0;
+      }
+      BusinessNativeBridge.recorderDestroy(h);
+      this.pruneOldRecordingsAsync(10).catch(() => {});
+    }
+  }
+
+  public pruneOldRecordings(maxKeep: number = 10): void {
+    this.pruneOldRecordingsAsync(maxKeep).catch(() => {});
+  }
+
+  public async pruneOldRecordingsAsync(maxKeep: number = 10): Promise<void> {
+    if (this.outputDir.length === 0 || maxKeep <= 0) {
+      return;
+    }
+    try {
+      const names: Array<string> = await fileIo.listFile(this.outputDir);
+      const wavs: Array<RecordingFileEntry> = [];
+      for (let i: number = 0; i < names.length; i++) {
+        const name: string = names[i];
+        if (!name.toLowerCase().endsWith('.wav')) {
+          continue;
+        }
+        const fullPath: string = `${this.outputDir}/${name}`;
+        try {
+          const st: fileIo.Stat = await fileIo.stat(fullPath);
+          wavs.push({ path: fullPath, mtime: st.mtime });
+        } catch (_) {
+        }
+      }
+      if (wavs.length <= maxKeep) {
+        return;
+      }
+      wavs.sort((a: RecordingFileEntry, b: RecordingFileEntry) => b.mtime - a.mtime);
+      for (let i: number = maxKeep; i < wavs.length; i++) {
+        try {
+          await fileIo.unlink(wavs[i].path);
+        } catch (_) {
+        }
+      }
+    } catch (_) {
+    }
+  }
+
+  public getStatus(): RecordingStatus {
+    if (this.handle <= 0) {
+      return {
+        phase: RecordingPhase.IDLE,
+        durationMs: 0,
+        bytesWritten: 0,
+        outputPath: '',
+        errorMessage: ''
+      };
+    }
+    const stats: NativeRecorderStats = BusinessNativeBridge.recorderGetStats(this.handle);
+    return {
+      phase: stats.lastError.length > 0
+        ? RecordingPhase.ERROR
+        : (this.paused ? RecordingPhase.PAUSED : (stats.active ? RecordingPhase.RECORDING : RecordingPhase.IDLE)),
+      durationMs: stats.durationMs,
+      bytesWritten: stats.bytesWritten,
+      outputPath: stats.lastSegmentPath,
+      errorMessage: stats.lastError
+    };
+  }
+}

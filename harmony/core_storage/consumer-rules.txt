@@ -1,0 +1,7 @@
+-keep-file-name
+StorageTaskWorkers
+StorageSqlSchema
+-keep
+./Index.ets
+./src/main/ets/StorageTaskWorkers.ets
+./src/main/ets/StorageSqlSchema.ets

@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Cohavora real-time meeting and collaboration application"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Cohavora main ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Used to capture microphone audio for meetings and 1-on-1 calls"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Used to capture camera video for meetings and 1-on-1 video calls"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Used to display compact floating screen-share controls when the app is in background"
+    }
+  ]
+}

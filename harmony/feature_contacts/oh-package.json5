@@ -1,0 +1,12 @@
+{
+  "name": "feature_contacts",
+  "version": "1.0.0",
+  "description": "Cohavora OHOS Contacts, Friend Requests, Groups, and Hierarchical Org Tree module built with MVD LazyForEach + @Reusable delegates.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_model": "file:../core_model",
+    "core_designsystem": "file:../core_designsystem"
+  }
+}

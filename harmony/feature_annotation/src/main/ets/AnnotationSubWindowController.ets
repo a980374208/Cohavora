@@ -1,0 +1,300 @@
+import { display, PiPWindow, window } from '@kit.ArkUI';
+import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+
+export const ANNOTATION_SUBWINDOW_NAME: string = 'cohavora_annotation_subwindow';
+export const ANN_TOOLBAR_SUBWINDOW_NAME: string = 'cohavora_annotation_toolbar';
+export const ANN_STORAGE_DRAW_MODE: string = 'cohavora_ann_draw_mode';
+export const ANN_STORAGE_ACTION_SEQ: string = 'cohavora_ann_action_seq';
+export const ANN_STORAGE_ACTION_CMD: string = 'cohavora_ann_action_cmd';
+export const ANN_STORAGE_DUAL_WINDOW: string = 'cohavora_ann_dual_window';
+
+export interface AnnotationOverlayCapability {
+  subWindowSupported: boolean;
+  pipSupported: boolean;
+  aclBackgroundOverlayAvailable: boolean;
+}
+
+export interface ParentWindowBounds {
+  leftPx: number;
+  topPx: number;
+  widthPx: number;
+  heightPx: number;
+  density: number;
+}
+
+/**
+ * Adaptive overlay window factory (Decision D1):
+ * - Runtime checks `ohos.permission.SYSTEM_FLOAT_WINDOW` via AtManager without declaring it in module.json5.
+ * - Uses `TYPE_FLOAT` only when enterprise ACL grant is active; otherwise falls back to in-app `SubWindow`.
+ */
+export class OverlayWindowAdapter {
+  public static hasSystemFloatPermission(): boolean {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
+      );
+      const tokenId: number = info.appInfo.accessTokenId;
+      const mgr: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+      const status = mgr.verifyAccessTokenSync(
+        tokenId,
+        'ohos.permission.SYSTEM_FLOAT_WINDOW' as Permissions
+      );
+      return status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  public static async resolveParentBounds(windowStage: window.WindowStage | null): Promise<ParentWindowBounds> {
+    let leftPx: number = 0;
+    let topPx: number = 0;
+    let widthPx: number = 1080;
+    let heightPx: number = 2400;
+    let density: number = 3;
+    try {
+      const d = display.getDefaultDisplaySync();
+      if (d.densityPixels > 0) {
+        density = d.densityPixels;
+      }
+      if (d.width > 0) {
+        widthPx = d.width;
+      }
+      if (d.height > 0) {
+        heightPx = d.height;
+      }
+    } catch (_dErr) {
+    }
+    if (windowStage !== null) {
+      try {
+        const mainWin: window.Window = await windowStage.getMainWindow();
+        const props: window.WindowProperties = mainWin.getWindowProperties();
+        if (props.windowRect.width > 0 && props.windowRect.height > 0) {
+          leftPx = props.windowRect.left;
+          topPx = props.windowRect.top;
+          widthPx = props.windowRect.width;
+          heightPx = props.windowRect.height;
+        }
+        try {
+          const densityInfo: window.WindowDensityInfo = mainWin.getWindowDensityInfo();
+          if (densityInfo.customDensity > 0) {
+            density = densityInfo.customDensity;
+          } else if (densityInfo.systemDensity > 0) {
+            density = densityInfo.systemDensity;
+          } else if (densityInfo.defaultDensity > 0) {
+            density = densityInfo.defaultDensity;
+          }
+        } catch (_denErr) {
+        }
+      } catch (_wErr) {
+      }
+    }
+    return {
+      leftPx: leftPx,
+      topPx: topPx,
+      widthPx: widthPx,
+      heightPx: heightPx,
+      density: density
+    };
+  }
+
+  public static async openAdaptiveWindow(
+    windowStage: window.WindowStage,
+    context: common.UIAbilityContext | null,
+    name: string,
+    pageRoute: string,
+    widthPx: number,
+    heightPx: number,
+    xPx: number,
+    yPx: number,
+    touchable: boolean
+  ): Promise<window.Window | null> {
+    if (context !== null && OverlayWindowAdapter.hasSystemFloatPermission()) {
+      try {
+        const floatWin: window.Window = await window.createWindow({
+          name: name,
+          windowType: window.WindowType.TYPE_FLOAT,
+          ctx: context
+        });
+        await floatWin.setUIContent(pageRoute);
+        floatWin.setWindowBackgroundColor('#00000000');
+        if (widthPx > 0 && heightPx > 0) {
+          await floatWin.resize(widthPx, heightPx);
+          await floatWin.moveWindowTo(xPx, yPx);
+        } else {
+          await floatWin.setWindowLayoutFullScreen(true);
+        }
+        await floatWin.setWindowTouchable(touchable);
+        await floatWin.showWindow();
+        return floatWin;
+      } catch (_err) {
+      }
+    }
+
+    try {
+      const subOpts: window.SubWindowOptions = {
+        title: '',
+        decorEnabled: false,
+        zLevel: 100,
+        outlineEnabled: false
+      };
+      if (deviceInfo.sdkApiVersion >= 26) {
+        subOpts.zLevelAboveParentLoosened = true;
+      }
+      const sub: window.Window = await windowStage.createSubWindowWithOptions(name, subOpts);
+      await sub.setUIContent(pageRoute);
+      sub.setWindowBackgroundColor('#00000000');
+      if (widthPx > 0 && heightPx > 0) {
+        await sub.resize(widthPx, heightPx);
+        await sub.moveWindowTo(xPx, yPx);
+      } else {
+        await sub.setWindowLayoutFullScreen(true);
+      }
+      await sub.setWindowTouchable(touchable);
+      await sub.showWindow();
+      return sub;
+    } catch (_err) {
+      return null;
+    }
+  }
+}
+
+/**
+ * Dual-Window HarmonyOS controller for screen-share annotation (D1 anti-deadlock):
+ * 1) Full-screen canvas window: switches touchable between Draw Mode (`true`) and Pass-through (`false`).
+ * 2) Independent floating toolbar window: ALWAYS remains touchable (`true`) so users can toggle back, undo, clear, or stop share.
+ */
+export class AnnotationSubWindowController {
+  private subWindow: window.Window | null = null;
+  private toolbarWindow: window.Window | null = null;
+  private drawModeEnabled: boolean = true;
+
+  public static probeCapabilities(): AnnotationOverlayCapability {
+    let pipSupported: boolean = false;
+    try {
+      pipSupported = PiPWindow.isPiPEnabled();
+    } catch (_err) {
+      pipSupported = false;
+    }
+    return {
+      subWindowSupported: true,
+      pipSupported: pipSupported,
+      aclBackgroundOverlayAvailable: OverlayWindowAdapter.hasSystemFloatPermission()
+    };
+  }
+
+  public isOpen(): boolean {
+    return this.subWindow !== null;
+  }
+
+  public isDrawMode(): boolean {
+    return this.drawModeEnabled;
+  }
+
+  public async open(
+    windowStage: window.WindowStage,
+    contentPageRoute: string,
+    toolbarPageRoute: string = 'pages/AnnotationToolbarWindowPage',
+    context: common.UIAbilityContext | null = null
+  ): Promise<boolean> {
+    if (this.subWindow !== null) {
+      await this.setDrawMode(true);
+      return true;
+    }
+    try {
+      AppStorage.setOrCreate(ANN_STORAGE_DRAW_MODE, this.drawModeEnabled);
+      AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, false);
+      const bounds: ParentWindowBounds = await OverlayWindowAdapter.resolveParentBounds(windowStage);
+      const canvasWin: window.Window | null = await OverlayWindowAdapter.openAdaptiveWindow(
+        windowStage,
+        context,
+        ANNOTATION_SUBWINDOW_NAME,
+        contentPageRoute,
+        bounds.widthPx,
+        bounds.heightPx,
+        bounds.leftPx,
+        bounds.topPx,
+        this.drawModeEnabled
+      );
+      if (canvasWin === null) {
+        await this.close();
+        return false;
+      }
+      this.subWindow = canvasWin;
+
+      const marginPx: number = Math.round(16 * bounds.density);
+      const maxBarW: number = Math.max(240, bounds.widthPx - marginPx * 2);
+      const barW: number = Math.min(Math.round(360 * bounds.density), Math.floor(bounds.widthPx * 0.86), maxBarW);
+      const barH: number = Math.min(Math.max(120, Math.round(58 * bounds.density)), Math.max(120, bounds.heightPx - marginPx * 2));
+      const barX: number = bounds.leftPx + Math.max(0, Math.floor((bounds.widthPx - barW) * 0.5));
+      const barY: number = bounds.topPx + Math.max(0, bounds.heightPx - barH - Math.round(32 * bounds.density));
+
+      const barWin: window.Window | null = await OverlayWindowAdapter.openAdaptiveWindow(
+        windowStage,
+        context,
+        ANN_TOOLBAR_SUBWINDOW_NAME,
+        toolbarPageRoute,
+        barW,
+        barH,
+        barX,
+        barY,
+        true
+      );
+      this.toolbarWindow = barWin;
+      AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, barWin !== null);
+      return true;
+    } catch (_err) {
+      await this.close();
+      return false;
+    }
+  }
+
+  public async setDrawMode(drawMode: boolean): Promise<void> {
+    this.drawModeEnabled = drawMode;
+    AppStorage.setOrCreate(ANN_STORAGE_DRAW_MODE, drawMode);
+    if (this.subWindow !== null) {
+      try {
+        await this.subWindow.setWindowTouchable(drawMode);
+      } catch (_err) {
+      }
+    }
+    if (this.toolbarWindow !== null) {
+      try {
+        await this.toolbarWindow.setWindowTouchable(true);
+      } catch (_err) {
+      }
+    }
+  }
+
+  public async toggleDrawMode(): Promise<boolean> {
+    const next: boolean = !this.drawModeEnabled;
+    await this.setDrawMode(next);
+    return next;
+  }
+
+  public dispatchToolbarAction(cmd: string): void {
+    const prev: number = (AppStorage.get<number>(ANN_STORAGE_ACTION_SEQ) ?? 0);
+    AppStorage.setOrCreate(ANN_STORAGE_ACTION_CMD, cmd);
+    AppStorage.setOrCreate(ANN_STORAGE_ACTION_SEQ, prev + 1);
+  }
+
+  public async close(): Promise<void> {
+    const canvasWin: window.Window | null = this.subWindow;
+    const barWin: window.Window | null = this.toolbarWindow;
+    this.subWindow = null;
+    this.toolbarWindow = null;
+    AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, false);
+    if (barWin !== null) {
+      try {
+        await barWin.destroyWindow();
+      } catch (_err) {
+      }
+    }
+    if (canvasWin !== null) {
+      try {
+        await canvasWin.destroyWindow();
+      } catch (_err) {
+      }
+    }
+  }
+}

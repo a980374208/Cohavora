@@ -1,0 +1,13 @@
+{
+  "name": "feature_auth",
+  "version": "1.0.0",
+  "description": "Cohavora OHOS authentication screen: Account Sign-In, Register, Guest Join, Saved Session Resume, Biometric Quick Auth, and Advanced Server Config.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_model": "file:../core_model",
+    "core_designsystem": "file:../core_designsystem",
+    "core_kernel": "file:../core_kernel"
+  }
+}
