@@ -3,10 +3,8 @@
 
 #include <QtCore/QCoreApplication>
 #include "src/ui/app_theme.h"
+#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/meeting_detail_dialog.h"
-#ifdef Q_OS_LINUX
-#include "src/ui/linux_window_frame.h"
-#endif
 
 #include "src/agent/meeting_minutes_service.h"
 #include "src/core/meeting_catalog_controller.h"
@@ -208,9 +206,9 @@ MeetingDetailDialog::MeetingDetailDialog(
 		this, [this](quint64) { reject(); });
 
 	AppTheme::makeDialogAdaptive(*this, QSize(640, 520));
-#ifdef Q_OS_LINUX
-	installLinuxClientDecorationShadow(*this);
-#endif
+	applyThemeTone();
+	AppTheme::observeChanges(*this, [this] { applyThemeTone(); });
+	installNativeDialogDecoration(*this);
 	setActionsEnabled(false);
 	{
 		const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
@@ -434,6 +432,7 @@ void MeetingDetailDialog::openChatHistory() {
 	layout->addLayout(btnRow);
 
 	AppTheme::makeDialogAdaptive(dialog, QSize(540, 560));
+	installNativeDialogDecoration(dialog);
 	dialog.exec();
 }
 
@@ -657,6 +656,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	layout->addLayout(btnRow);
 
 	AppTheme::makeDialogAdaptive(dialog, QSize(720, 600));
+	installNativeDialogDecoration(dialog);
 	dialog.exec();
 }
 
@@ -685,6 +685,14 @@ std::optional<OpenMeeting::MeetingCatalogDetail> MeetingDetailDialog::detailForJ
 	const auto status = state.detail->record.status;
 	return status == OpenMeeting::MeetingStatus::Scheduled || status == OpenMeeting::MeetingStatus::InProgress
 		? state.detail : std::nullopt;
+}
+
+void MeetingDetailDialog::applyThemeTone() {
+	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
+	AppTheme::setTone(*this, tone);
+	AppTheme::styleChoiceControls(*this, tone);
 }
 
 void MeetingDetailDialog::setActionsEnabled(bool enabled) {

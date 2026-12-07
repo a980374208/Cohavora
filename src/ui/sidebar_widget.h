@@ -4,6 +4,7 @@
 #pragma once
 
 #include "base/basic_types.h"
+#include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -51,6 +52,7 @@ public:
 protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
@@ -76,6 +78,8 @@ private:
 	void drawBottomIcon(QPainter &p, BottomItemType type, const QRect &iconRect, bool hovered);
 
 	NavItemType _activeNav = NavItemType::Meeting;
+	Ui::Animations::Simple _activePillAnim;
+	double _activePillY = -1.0;
 	std::optional<NavItemType> _hoveredNav;
 	std::optional<BottomItemType> _hoveredBottom;
 	bool _avatarHovered = false;

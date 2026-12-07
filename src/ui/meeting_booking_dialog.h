@@ -48,6 +48,7 @@ public:
 
 private:
 	void initUi();
+	void applyThemeTone();
 	void populateCreateDefaults();
 	void populateEditValues();
 	void updateInviteesDisplay();
