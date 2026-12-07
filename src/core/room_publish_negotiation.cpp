@@ -102,7 +102,10 @@ bool HardwareH264AvailableForPreference(
     if (pref == "vaapi") return hardware.vaapi.h264;
     return hardware.nvenc.h264 || hardware.qsv.h264 || hardware.vaapi.h264;
 #else
-    return hardware.amf.h264 || hardware.nvenc.h264 || hardware.qsv.h264;
+    if (pref == "videotoolbox") return hardware.videotoolbox.h264;
+    if (pref == "ohos_avcodec") return hardware.ohos_avcodec.h264;
+    return hardware.amf.h264 || hardware.nvenc.h264 || hardware.qsv.h264 ||
+        hardware.videotoolbox.h264 || hardware.ohos_avcodec.h264;
 #endif
 }
 
@@ -4114,14 +4117,171 @@ std::string MungeRecvOnlyInactiveSectionsSdp(
     });
 }
 
+std::string MungeSinglePcInactiveReceiveVideoCodecsSdp(
+    const std::string& sdp,
+    const std::vector<webrtc::RtpCodecCapability>& receive_video_codecs) {
+    if (receive_video_codecs.empty()) return sdp;
+
+    const auto parse_pt_token = [](std::string_view token) -> std::optional<int> {
+        if (token.empty() || token.size() > 3) return std::nullopt;
+        int val = 0;
+        for (unsigned char ch : token) {
+            if (!std::isdigit(ch)) return std::nullopt;
+            val = val * 10 + (ch - '0');
+        }
+        return (val >= 0 && val <= 127) ? std::optional<int>(val) : std::nullopt;
+    };
+
+    // Exclude WebRTC PayloadTypePicker hardcoded audio/reserved PTs (e.g. 63 audio RED)
+    // so injected video PTs never collide with future m=audio or transceiver PTs.
+    std::set<int> used_pts{63, 102, 105, 106, 110, 111, 112, 113, 126};
+    {
+        std::string scan_nl;
+        for (const auto& line : SplitSdpLines(sdp, scan_nl)) {
+            if (line.starts_with("a=rtpmap:")) {
+                const size_t sp = line.find(' ', 9);
+                if (sp != std::string::npos) {
+                    if (const auto pt = parse_pt_token(std::string_view(line).substr(9, sp - 9))) {
+                        used_pts.insert(*pt);
+                    }
+                }
+            } else if (line.starts_with("m=")) {
+                size_t pos = 0;
+                int field = 0;
+                while (pos < line.size()) {
+                    while (pos < line.size() && line[pos] == ' ') ++pos;
+                    if (pos >= line.size()) break;
+                    size_t end = line.find(' ', pos);
+                    if (end == std::string::npos) end = line.size();
+                    if (field >= 3) {
+                        if (const auto pt = parse_pt_token(std::string_view(line).substr(pos, end - pos))) {
+                            used_pts.insert(*pt);
+                        }
+                    }
+                    ++field;
+                    pos = end;
+                }
+            }
+        }
+    }
+
+    auto alloc_pt = [&used_pts](std::optional<int> preferred = std::nullopt) -> int {
+        if (preferred.has_value() &&
+            ((*preferred >= 35 && *preferred <= 62) || (*preferred >= 96 && *preferred <= 127)) &&
+            used_pts.insert(*preferred).second) {
+            return *preferred;
+        }
+        for (int pt = 35; pt <= 62; ++pt) {
+            if (used_pts.insert(pt).second) return pt;
+        }
+        for (int pt = 96; pt <= 127; ++pt) {
+            if (used_pts.insert(pt).second) return pt;
+        }
+        return -1;
+    };
+
+    auto is_auxiliary = [](const std::string& lower) -> bool {
+        return lower == "rtx" || lower == "red" || lower == "ulpfec" ||
+               lower == "flexfec-03" || lower == "cn" || lower == "telephone-event";
+    };
+
+    bool handled_first_video = false;
+    return TransformSdpBySections(sdp, [&](std::vector<std::string>& section) {
+        if (handled_first_video || section.empty() || !section.front().starts_with("m=video ")) {
+            return;
+        }
+        handled_first_video = true;
+
+        bool has_inactive = false;
+        bool has_active_dir = false;
+        std::set<std::string> present_codecs;
+        size_t insert_pos = section.size();
+        for (size_t i = 0; i < section.size(); ++i) {
+            const auto& line = section[i];
+            if (line == "a=inactive") {
+                has_inactive = true;
+            } else if (line == "a=sendonly" || line == "a=recvonly" || line == "a=sendrecv") {
+                has_active_dir = true;
+            } else if (line.starts_with("a=rtpmap:")) {
+                if (const auto parsed = ParseRtpmapPtAndCodec(line)) {
+                    present_codecs.insert(parsed->second);
+                }
+                insert_pos = i + 1;
+            } else if (line.starts_with("a=rtcp-fb:") || line.starts_with("a=fmtp:")) {
+                insert_pos = i + 1;
+            }
+        }
+        if (!has_inactive || has_active_dir) {
+            return;
+        }
+
+        std::vector<std::string> extra_lines;
+        std::set<std::string> added_codecs;
+        for (const auto& cap : receive_video_codecs) {
+            const std::string lower = LowerAscii(cap.name);
+            if (lower.empty() || is_auxiliary(lower) ||
+                present_codecs.count(lower) > 0 || added_codecs.count(lower) > 0) {
+                continue;
+            }
+            const int pt = alloc_pt(cap.preferred_payload_type);
+            if (pt < 0) break;
+            const std::optional<int> preferred_rtx =
+                ((pt >= 35 && pt < 62) || (pt >= 96 && pt < 127))
+                    ? std::optional<int>(pt + 1)
+                    : std::nullopt;
+            const int rtx_pt = alloc_pt(preferred_rtx);
+            added_codecs.insert(lower);
+
+            const int clock = cap.clock_rate.value_or(90000);
+            const std::string pt_str = std::to_string(pt);
+            const std::string clock_str = std::to_string(clock);
+            section.front() += " " + pt_str;
+            if (rtx_pt >= 0) {
+                section.front() += " " + std::to_string(rtx_pt);
+            }
+
+            extra_lines.push_back("a=rtpmap:" + pt_str + " " + cap.name + "/" + clock_str);
+            extra_lines.push_back("a=rtcp-fb:" + pt_str + " goog-remb");
+            extra_lines.push_back("a=rtcp-fb:" + pt_str + " transport-cc");
+            extra_lines.push_back("a=rtcp-fb:" + pt_str + " ccm fir");
+            extra_lines.push_back("a=rtcp-fb:" + pt_str + " nack");
+            extra_lines.push_back("a=rtcp-fb:" + pt_str + " nack pli");
+            if (!cap.parameters.empty()) {
+                std::string joined_kv;
+                for (const auto& [k, v] : cap.parameters) {
+                    if (k.empty()) continue;
+                    if (!joined_kv.empty()) joined_kv.push_back(';');
+                    joined_kv += v.empty() ? k : (k + "=" + v);
+                }
+                if (!joined_kv.empty()) {
+                    extra_lines.push_back("a=fmtp:" + pt_str + " " + joined_kv);
+                }
+            }
+            if (rtx_pt >= 0) {
+                const std::string rtx_str = std::to_string(rtx_pt);
+                extra_lines.push_back("a=rtpmap:" + rtx_str + " rtx/" + clock_str);
+                extra_lines.push_back("a=fmtp:" + rtx_str + " apt=" + pt_str);
+            }
+        }
+        if (!extra_lines.empty()) {
+            section.insert(
+                section.begin() + static_cast<ptrdiff_t>(insert_pos),
+                std::make_move_iterator(extra_lines.begin()),
+                std::make_move_iterator(extra_lines.end()));
+        }
+    });
+}
+
 std::string MungePublisherOfferSdp(
     const std::string& sdp,
     bool single_pc,
-    const std::set<std::string>& recvonly_mids) {
+    const std::set<std::string>& recvonly_mids,
+    const std::vector<webrtc::RtpCodecCapability>& receive_video_codecs) {
     std::string munged = sdp;
     if (single_pc) {
         munged = MungeSinglePcStereoOpusSdp(munged);
         munged = MungeRecvOnlyInactiveSectionsSdp(munged, recvonly_mids);
+        munged = MungeSinglePcInactiveReceiveVideoCodecsSdp(munged, receive_video_codecs);
     }
     munged = MungeVp9Av1StartBitrateSdp(munged);
 
@@ -4327,38 +4487,41 @@ void Room::ExecuteNegotiatePublisher(
     bool ice_restart = false;
     bool unavailable = false;
     std::shared_ptr<diagnostic::SdpNegotiationTrace> trace;
+    std::shared_ptr<asio::steady_timer> retry_timer;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsSignalGenerationCurrentLocked(generation)) return;
         pub_pc = publisher_pc_;
         client = signal_client_;
-        ice_restart = negotiation_ice_restart_requested_;
-        negotiation_ice_restart_requested_ = false;
-        if (!pub_pc || !client) {
+        unavailable = (!pub_pc || !client);
+    }
+
+    if (unavailable) {
+        CompleteNegotiation(
+            "publisher peer connection or signal client became unavailable",
+            generation);
+        return;
+    }
+
+    // Query WebRTC signaling state outside room_mutex_ to prevent AB-BA lock
+    // inversion with tasks dispatched on WebRTC's signaling thread.
+    const bool not_stable =
+        pub_pc->signaling_state() != webrtc::PeerConnectionInterface::SignalingState::kStable;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsSignalGenerationCurrentLocked(generation)) return;
+        client = signal_client_;
+        if (!publisher_pc_ || !client) {
             unavailable = true;
-        } else if (pub_pc->signaling_state() != webrtc::PeerConnectionInterface::SignalingState::kStable) {
-            negotiation_ice_restart_requested_ = negotiation_ice_restart_requested_ || ice_restart;
-            negotiation_state_ = NegotiationState::PendingRetry;
-            auto self = shared_from_this();
-            auto retry_timer = std::make_shared<asio::steady_timer>(executor_, std::chrono::milliseconds(50));
-            retry_timer->async_wait([self, retry_timer, generation](const asio::error_code& ec) {
-                if (!ec) {
-                    bool should_run = false;
-                    {
-                        std::lock_guard lock(self->room_mutex_);
-                        if (self->IsSignalGenerationCurrentLocked(generation) &&
-                            self->negotiation_state_ == NegotiationState::PendingRetry &&
-                            self->publisher_mutations_in_flight_ == 0) {
-                            self->negotiation_state_ = NegotiationState::InProgress;
-                            should_run = true;
-                        }
-                    }
-                    if (should_run) {
-                        self->ExecuteNegotiatePublisher(generation);
-                    }
-                }
-            });
+        } else if (publisher_pc_ != pub_pc) {
             return;
+        } else if (not_stable) {
+            negotiation_state_ = NegotiationState::PendingRetry;
+            retry_timer = std::make_shared<asio::steady_timer>(executor_, std::chrono::milliseconds(50));
+        } else {
+            ice_restart = negotiation_ice_restart_requested_;
+            negotiation_ice_restart_requested_ = false;
+            trace = SdpTraceLocked(diagnostic::SdpRole::Publisher, generation, true, ice_restart);
         }
     }
 
@@ -4369,10 +4532,26 @@ void Room::ExecuteNegotiatePublisher(
         return;
     }
 
-    {
-        std::lock_guard lock(room_mutex_);
-        if (!IsSignalGenerationCurrentLocked(generation)) return;
-        trace = SdpTraceLocked(diagnostic::SdpRole::Publisher, generation, true, ice_restart);
+    if (retry_timer) {
+        auto self = shared_from_this();
+        retry_timer->async_wait([self, retry_timer, generation](const asio::error_code& ec) {
+            if (!ec) {
+                bool should_run = false;
+                {
+                    std::lock_guard lock(self->room_mutex_);
+                    if (self->IsSignalGenerationCurrentLocked(generation) &&
+                        self->negotiation_state_ == NegotiationState::PendingRetry &&
+                        self->publisher_mutations_in_flight_ == 0) {
+                        self->negotiation_state_ = NegotiationState::InProgress;
+                        should_run = true;
+                    }
+                }
+                if (should_run) {
+                    self->ExecuteNegotiatePublisher(generation);
+                }
+            }
+        });
+        return;
     }
     auto self = shared_from_this();
     WebRTCManager::Instance().CreateOffer(pub_pc, executor_,
@@ -4408,7 +4587,15 @@ void Room::ExecuteNegotiatePublisher(
                     }
                 });
             }
-            const std::string munged_sdp = MungePublisherOfferSdp(sdp, single_pc, recvonly_mids);
+            std::vector<webrtc::RtpCodecCapability> receive_video_codecs;
+            if (single_pc) {
+                if (auto factory = WebRTCManager::Instance().factory()) {
+                    receive_video_codecs =
+                        factory->GetRtpReceiverCapabilities(webrtc::MediaType::VIDEO).codecs;
+                }
+            }
+            const std::string munged_sdp =
+                MungePublisherOfferSdp(sdp, single_pc, recvonly_mids, receive_video_codecs);
             self->TracePublisherSdpFormats(munged_sdp, false, generation, trace);
             WebRTCManager::Instance().SetLocalDescription(pub_pc, "offer", munged_sdp, self->executor_,
                 [self, client, pub_pc, sdp = munged_sdp, generation, trace, allow_stale_offer_retry, ice_restart](const std::string& set_local_err) {

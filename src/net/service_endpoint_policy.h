@@ -7,6 +7,8 @@
 #include <QtCore/QString>
 #include <QtCore/QUrl>
 
+#include "src/core/net_protocol/service_endpoint_policy.h"
+
 namespace OpenMeeting {
 
 // Must be initialized once, before SessionManager or the HTTP client is used.
@@ -41,48 +43,30 @@ struct ServiceEndpointPolicy {
 };
 
 inline bool hasSafeServicePath(const QUrl &url) {
-    auto encodedPath = url.path(QUrl::FullyEncoded);
-    static const QRegularExpression encodedSeparator(
-        QStringLiteral(R"(%(?:2f|5c))"), QRegularExpression::CaseInsensitiveOption);
-    while (true) {
-        if (encodedSeparator.match(encodedPath).hasMatch() || encodedPath.contains('\\')) {
-            return false;
-        }
-        for (const auto &segment : encodedPath.split('/')) {
-            const auto decoded = QUrl::fromPercentEncoding(segment.toUtf8());
-            if (decoded == QStringLiteral(".") || decoded == QStringLiteral("..") ||
-                decoded.contains('/') || decoded.contains('\\')) {
-                return false;
-            }
-        }
-        const auto decodedPath = QUrl::fromPercentEncoding(encodedPath.toUtf8());
-        if (decodedPath == encodedPath) return true;
-        if (decodedPath.size() >= encodedPath.size()) return false;
-        encodedPath = decodedPath;
-    }
+    return cohavora::net_protocol::HasSafeServicePath(
+        url.path(QUrl::FullyEncoded).toUtf8().toStdString());
 }
 
 inline ServiceEndpointPolicy evaluateServiceEndpoint(const QString &input) {
-    const auto text = input.trimmed();
-    if (text.isEmpty()) return {};
-
-    const auto canonical = canonicalServiceUrl(text);
-    if (canonical.isEmpty()) {
-        return {ServiceEndpointStatus::InvalidUrl, {}};
-    }
-
-    const QUrl url(canonical, QUrl::StrictMode);
-    const int port = url.port(-1);
-    if (port == 0 || port > 65535 || !hasSafeServicePath(url)) {
-        return {ServiceEndpointStatus::InvalidUrl, {}};
-    }
-    if (url.scheme() == QStringLiteral("https")) {
-        return {ServiceEndpointStatus::HttpsAllowed, canonical};
-    }
-    if (isDebugHttpTransportEnabled()) {
-        return {ServiceEndpointStatus::DebugHttpAllowed, canonical};
-    }
-    return {ServiceEndpointStatus::InsecureTransportBlocked, canonical};
+    const auto res = cohavora::net_protocol::EvaluateServiceEndpoint(
+        input.toUtf8().toStdString(),
+        isDebugHttpTransportEnabled());
+    auto mapStatus = [](cohavora::net_protocol::ServiceEndpointStatus s) {
+        switch (s) {
+        case cohavora::net_protocol::ServiceEndpointStatus::Unconfigured:
+            return ServiceEndpointStatus::Unconfigured;
+        case cohavora::net_protocol::ServiceEndpointStatus::InvalidUrl:
+            return ServiceEndpointStatus::InvalidUrl;
+        case cohavora::net_protocol::ServiceEndpointStatus::HttpsAllowed:
+            return ServiceEndpointStatus::HttpsAllowed;
+        case cohavora::net_protocol::ServiceEndpointStatus::DebugHttpAllowed:
+            return ServiceEndpointStatus::DebugHttpAllowed;
+        case cohavora::net_protocol::ServiceEndpointStatus::InsecureTransportBlocked:
+        default:
+            return ServiceEndpointStatus::InsecureTransportBlocked;
+        }
+    };
+    return {mapStatus(res.status), QString::fromStdString(res.canonical_url)};
 }
 
 inline bool serviceAllowsCredentialPersistence(const QString &input) {

@@ -1,4 +1,5 @@
 #include "src/net/user_event_stream_client.h"
+#include "src/core/net_protocol/service_endpoint_policy.h"
 
 #include "src/core/session_shutdown_service.h"
 #include "src/core/user_event_retry_policy.h"
@@ -78,25 +79,9 @@ EventStreamHello parseEventStreamHelloPayload(const QJsonObject &payload) {
 }
 
 QString buildUserEventsWebSocketUrl(const QString &httpBaseUrl, qint64 sinceSeq) {
-    QUrl url(httpBaseUrl.trimmed());
-    if (!url.isValid() || url.host().isEmpty()) return {};
-    if (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0) {
-        url.setScheme(QStringLiteral("wss"));
-    } else if (url.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0) {
-        url.setScheme(QStringLiteral("ws"));
-    } else if (url.scheme().compare(QStringLiteral("ws"), Qt::CaseInsensitive) != 0 &&
-               url.scheme().compare(QStringLiteral("wss"), Qt::CaseInsensitive) != 0) {
-        return {};
-    }
-    QString path = url.path();
-    while (path.endsWith(QLatin1Char('/'))) path.chop(1);
-    url.setPath(path + QStringLiteral("/ws/events"));
-    QUrlQuery query;
-    if (sinceSeq > 0) {
-        query.addQueryItem(QStringLiteral("since_seq"), QString::number(sinceSeq));
-    }
-    url.setQuery(query);
-    return url.toString(QUrl::FullyEncoded);
+    return QString::fromStdString(cohavora::net_protocol::BuildUserEventsWebSocketUrl(
+        httpBaseUrl.trimmed().toUtf8().toStdString(),
+        sinceSeq));
 }
 
 EventStreamAuthFailureKind classifyEventStreamAuthFailure(

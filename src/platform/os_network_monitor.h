@@ -8,7 +8,7 @@
 
 namespace MeetingUI::Platform {
 
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
 // Create and destroy on the Qt owner thread. Failure disables OS hints.
 std::unique_ptr<QObject> ObserveDefaultNetworkPath(
     std::function<void(cohavora::network::PathHint)> onHint);

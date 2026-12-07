@@ -2,6 +2,7 @@
 
 #include "src/core/remote_control/remote_control.h"
 #include "src/core/remote_control/share_annotation.h"
+#include "src/core/remote_control/usb_hid_keymap.h"
 
 #include <cstring>
 #include <memory>
@@ -12,6 +13,11 @@ namespace {
 using namespace cohavora::business_c;
 namespace rc = livekit::remote_control;
 
+bool IsValidKeyEncodingValue(int32_t value) noexcept {
+    return value >= static_cast<int32_t>(rc::NativeKeyEncoding::Unavailable) &&
+        value <= static_cast<int32_t>(rc::NativeKeyEncoding::UsbHid);
+}
+
 rc::Input ToCppInput(const cohavora_rc_input& in) noexcept {
     rc::Input out;
     out.kind = static_cast<rc::InputKind>(in.kind);
@@ -20,6 +26,9 @@ rc::Input ToCppInput(const cohavora_rc_input& in) noexcept {
     out.code = in.code;
     out.down = in.down != 0;
     out.extended = in.extended != 0;
+    out.keyEncoding = IsValidKeyEncodingValue(in.key_encoding)
+        ? static_cast<rc::NativeKeyEncoding>(in.key_encoding)
+        : rc::NativeKeyEncoding::Unavailable;
     return out;
 }
 
@@ -32,6 +41,7 @@ void ToCInput(const rc::Input& in, cohavora_rc_input& out) noexcept {
     out.code = in.code;
     out.down = in.down ? 1 : 0;
     out.extended = in.extended ? 1 : 0;
+    out.key_encoding = static_cast<uint8_t>(in.keyEncoding);
 }
 
 bool BoundedCStrView(const char* buf, size_t max_buf, std::string& out) {
@@ -58,9 +68,14 @@ bool ToCppMessage(const cohavora_rc_message& in, rc::Message& out) {
     out.challenge = in.challenge;
     out.width = in.width;
     out.height = in.height;
+    if (!IsValidKeyEncodingValue(in.negotiated_keys) ||
+        !IsValidKeyEncodingValue(in.input.key_encoding)) {
+        return false;
+    }
     out.input = ToCppInput(in.input);
     out.inputEpoch = in.input_epoch;
     out.paused = in.paused != 0;
+    out.negotiatedKeys = static_cast<rc::NativeKeyEncoding>(in.negotiated_keys);
     return true;
 }
 
@@ -80,6 +95,7 @@ void ToCMessage(const rc::Message& in, cohavora_rc_message& out) noexcept {
     ToCInput(in.input, out.input);
     out.input_epoch = in.inputEpoch;
     out.paused = in.paused ? 1 : 0;
+    out.negotiated_keys = static_cast<uint8_t>(in.negotiatedKeys);
 }
 
 livekit::ScreenBinding ToCppBinding(const cohavora_rc_screen_binding& in) {
@@ -216,7 +232,9 @@ rc::Runtime::Hooks MakeRuntimeHooks(const cohavora_rc_runtime_callbacks& cb) {
         cb.query_capabilities(&c_caps, cb.user_data);
         caps.controller.status = static_cast<rc::CapabilityStatus>(c_caps.controller_status);
         caps.host.status = static_cast<rc::CapabilityStatus>(c_caps.host_status);
-        caps.controllerKeys = static_cast<rc::NativeKeyEncoding>(c_caps.controller_keys);
+        caps.controllerKeys = IsValidKeyEncodingValue(c_caps.controller_keys)
+            ? static_cast<rc::NativeKeyEncoding>(c_caps.controller_keys)
+            : rc::NativeKeyEncoding::Unavailable;
         return caps;
     };
     if (cb.input_start || cb.input_submit || cb.input_pause || cb.input_status || cb.input_stop) {
@@ -252,10 +270,53 @@ uint64_t cohavora_rc_now_ms(void) {
 uint8_t cohavora_rc_input_valid(const cohavora_rc_input* input) {
     if (!HasValidStructSize(input)) return 0;
     if (input->kind < static_cast<int32_t>(rc::InputKind::Move) ||
-        input->kind > static_cast<int32_t>(rc::InputKind::Key)) {
+        input->kind > static_cast<int32_t>(rc::InputKind::Key) ||
+        !IsValidKeyEncodingValue(input->key_encoding)) {
         return 0;
     }
     return ToCppInput(*input).valid() ? 1 : 0;
+}
+
+uint8_t cohavora_rc_is_valid_usb_hid_usage(uint16_t hid_usage) {
+    return rc::IsValidUsbHidUsage(hid_usage) ? 1u : 0u;
+}
+
+uint16_t cohavora_rc_win_set1_to_usb_hid(uint8_t scan_code, uint8_t extended) {
+    return rc::WinSet1ToUsbHid(scan_code, extended != 0);
+}
+
+uint8_t cohavora_rc_usb_hid_to_win_set1(
+    uint16_t hid_usage,
+    uint8_t* out_scan_code,
+    uint8_t* out_extended) {
+    if (!out_scan_code || !out_extended) {
+        return 0u;
+    }
+    const auto mapped = rc::UsbHidToWinSet1(hid_usage);
+    if (!mapped.valid()) {
+        *out_scan_code = 0u;
+        *out_extended = 0u;
+        return 0u;
+    }
+    *out_scan_code = mapped.scan_code;
+    *out_extended = mapped.extended ? 1u : 0u;
+    return 1u;
+}
+
+uint16_t cohavora_rc_linux_evdev_to_usb_hid(uint32_t evdev_code) {
+    return rc::LinuxEvdevToUsbHid(evdev_code);
+}
+
+uint32_t cohavora_rc_usb_hid_to_linux_evdev(uint16_t hid_usage) {
+    return rc::UsbHidToLinuxEvdev(hid_usage);
+}
+
+uint16_t cohavora_rc_macos_cgkeycode_to_usb_hid(uint16_t cg_keycode) {
+    return rc::MacCgKeyCodeToUsbHid(cg_keycode);
+}
+
+int32_t cohavora_rc_usb_hid_to_macos_cgkeycode(uint16_t hid_usage) {
+    return rc::UsbHidToMacCgKeyCode(hid_usage);
 }
 
 uint8_t cohavora_rc_accepts_grant(const cohavora_rc_message* grant) {

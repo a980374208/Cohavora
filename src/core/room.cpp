@@ -1657,7 +1657,13 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                     offer_state, early_offer_budget,
                     OperationKind::Negotiate, OperationErrorCode::NegotiationFailed, "zero_rtt_create_offer");
                 if (offer_res.second.empty() && !offer_res.first.empty()) {
-                    const std::string munged_early = MungePublisherOfferSdp(offer_res.first, true, {});
+                    std::vector<webrtc::RtpCodecCapability> receive_video_codecs;
+                    if (auto factory = WebRTCManager::Instance().factory()) {
+                        receive_video_codecs =
+                            factory->GetRtpReceiverCapabilities(webrtc::MediaType::VIDEO).codecs;
+                    }
+                    const std::string munged_early = MungePublisherOfferSdp(
+                        offer_res.first, true, {}, receive_video_codecs);
                     proto::SessionDescription offer_proto;
                     offer_proto.set_type("offer");
                     offer_proto.set_sdp(munged_early);
@@ -2123,7 +2129,9 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                 }
             }
         }
-        for (const auto& [p, dt] : initial_data_tracks) {
+        for (const auto& entry : initial_data_tracks) {
+            const auto& p = entry.first;
+            const auto& dt = entry.second;
             for (const auto& listener : listeners_snapshot) {
                 DeliverListener({generation}, listener, [&](RoomListener& target) {
                     target.OnDataTrackPublished(p, dt);
@@ -4608,7 +4616,9 @@ void Room::UpdateParticipants(
         FlushPendingTracks(p->sid(), event_generation);
     }
 
-    for (const auto& [p, pub] : newly_published_tracks) {
+    for (const auto& entry : newly_published_tracks) {
+        const auto& p = entry.first;
+        const auto& pub = entry.second;
         FlushPendingTracks(p->sid(), event_generation);
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
@@ -4633,7 +4643,9 @@ void Room::UpdateParticipants(
         }
     }
 
-    for (const auto& [p, pub] : unpublished_tracks) {
+    for (const auto& entry : unpublished_tracks) {
+        const auto& p = entry.first;
+        const auto& pub = entry.second;
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnTrackUnpublished(p, pub);
@@ -4687,7 +4699,9 @@ void Room::UpdateParticipants(
         }
     }
 
-    for (const auto& [p, dt] : newly_published_data_tracks) {
+    for (const auto& entry : newly_published_data_tracks) {
+        const auto& p = entry.first;
+        const auto& dt = entry.second;
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnDataTrackPublished(p, dt);
@@ -4709,7 +4723,9 @@ void Room::UpdateParticipants(
     for (const auto& stream : retired_data_track_cleanup.streams) {
         if (stream) stream->PushEos(std::nullopt);
     }
-    for (const auto& [p, dt_sid] : unpublished_data_tracks) {
+    for (const auto& entry : unpublished_data_tracks) {
+        const auto& p = entry.first;
+        const auto& dt_sid = entry.second;
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnDataTrackUnpublished(p, dt_sid);

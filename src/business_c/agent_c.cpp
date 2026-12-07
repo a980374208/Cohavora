@@ -1,0 +1,504 @@
+#include "business_c_common.h"
+
+#include "src/core/agent_core/meeting_tool_specs.h"
+#include "src/core/agent_core/openai_stream_parser.h"
+#include "src/core/agent_core/streaming_asr_protocol.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cstring>
+#include <new>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace cohavora::business_c;
+using namespace cohavora::agent_core;
+
+AiApiDialect ToAiDialect(int32_t raw) noexcept {
+    switch (raw) {
+    case COHAVORA_AI_DIALECT_OPENAI_RESPONSES_SSE:
+        return AiApiDialect::OpenAiResponsesSse;
+    case COHAVORA_AI_DIALECT_ANTHROPIC_MESSAGES_SSE:
+        return AiApiDialect::AnthropicMessagesSse;
+    case COHAVORA_AI_DIALECT_GEMINI_GENERATE_CONTENT_SSE:
+        return AiApiDialect::GeminiGenerateContentSse;
+    case COHAVORA_AI_DIALECT_CUSTOM_WEBHOOK_JSON:
+        return AiApiDialect::CustomWebhookJson;
+    case COHAVORA_AI_DIALECT_OPENAI_CHAT_SSE:
+    default:
+        return AiApiDialect::OpenAiChatSse;
+    }
+}
+
+AsrStreamProtocol ToAsrProtocol(int32_t raw) noexcept {
+    if (raw < 0 || raw > static_cast<int32_t>(AsrStreamProtocol::GeminiLive)) {
+        return AsrStreamProtocol::OpenAiRealtime;
+    }
+    return static_cast<AsrStreamProtocol>(raw);
+}
+
+ToolPlatformProfile ToPlatformProfile(int32_t raw) noexcept {
+    switch (raw) {
+    case COHAVORA_TOOL_PLATFORM_DESKTOP:
+        return ToolPlatformProfile::Desktop;
+    case COHAVORA_TOOL_PLATFORM_MOBILE:
+        return ToolPlatformProfile::Mobile;
+    case COHAVORA_TOOL_PLATFORM_UNIFIED:
+    default:
+        return ToolPlatformProfile::Unified;
+    }
+}
+
+MeetingToolFilter ToToolFilter(const cohavora_meeting_tool_filter* filter) noexcept {
+    MeetingToolFilter out;
+    if (!filter) {
+        return out;
+    }
+    out.platform = ToPlatformProfile(filter->platform);
+    out.in_meeting = filter->in_meeting != 0;
+    out.allow_in_meeting_tools = filter->allow_in_meeting_tools != 0;
+    out.writes_enabled = filter->writes_enabled != 0;
+    out.is_host = filter->is_host != 0;
+    out.account_directory_allowed = filter->account_directory_allowed != 0;
+    out.client_prefs_allowed = filter->client_prefs_allowed != 0;
+    out.encrypted_meeting = filter->encrypted_meeting != 0;
+    out.e2ee_context_authorized = filter->e2ee_context_authorized != 0;
+    return out;
+}
+
+AsrSessionConfig ToAsrConfig(const cohavora_asr_session_config* cfg) {
+    AsrSessionConfig out;
+    out.protocol = ToAsrProtocol(cfg->protocol);
+    out.sample_rate_override = cfg->sample_rate_override;
+    out.enable_server_vad = cfg->enable_server_vad != 0;
+    out.use_gzip = cfg->use_gzip != 0;
+    out.model = SafeString(cfg->model);
+    out.language = SafeString(cfg->language);
+    out.prompt = SafeString(cfg->prompt);
+    out.task_id = SafeString(cfg->task_id);
+    out.resource_id = SafeString(cfg->resource_id);
+    return out;
+}
+
+void EmitDeltaViews(const std::vector<AiStreamDelta>& deltas,
+                    cohavora_ai_stream_delta_fn visitor,
+                    void* user_data) {
+    if (!visitor) {
+        return;
+    }
+    for (const auto& d : deltas) {
+        if (d.tool_calls.empty()) {
+            cohavora_ai_stream_delta_view view{};
+            view.struct_size = sizeof(view);
+            view.has_usage = d.usage.present ? 1u : 0u;
+            view.has_tool_call = 0u;
+            view.is_done = d.is_done ? 1u : 0u;
+            view.switched_to_responses = d.switched_to_responses ? 1u : 0u;
+            view.input_tokens = d.usage.input_tokens;
+            view.output_tokens = d.usage.output_tokens;
+            view.total_tokens = d.usage.total_tokens;
+            view.reasoning_tokens = d.usage.reasoning_tokens;
+            view.text_delta = d.text_delta.c_str();
+            view.reasoning_delta = d.reasoning_delta.c_str();
+            view.finish_reason = d.finish_reason.c_str();
+            view.error_message = d.error_message.c_str();
+            view.tool_call_id = "";
+            view.tool_call_name = "";
+            view.tool_call_args_json = "";
+            visitor(&view, user_data);
+            continue;
+        }
+        for (size_t i = 0; i < d.tool_calls.size(); ++i) {
+            const bool first = (i == 0);
+            const auto& tc = d.tool_calls[i];
+            cohavora_ai_stream_delta_view view{};
+            view.struct_size = sizeof(view);
+            view.has_usage = (first && d.usage.present) ? 1u : 0u;
+            view.has_tool_call = 1u;
+            view.is_done = (first && d.is_done) ? 1u : 0u;
+            view.switched_to_responses = (first && d.switched_to_responses) ? 1u : 0u;
+            if (first && d.usage.present) {
+                view.input_tokens = d.usage.input_tokens;
+                view.output_tokens = d.usage.output_tokens;
+                view.total_tokens = d.usage.total_tokens;
+                view.reasoning_tokens = d.usage.reasoning_tokens;
+            }
+            view.text_delta = first ? d.text_delta.c_str() : "";
+            view.reasoning_delta = first ? d.reasoning_delta.c_str() : "";
+            view.finish_reason = first ? d.finish_reason.c_str() : "";
+            view.error_message = first ? d.error_message.c_str() : "";
+            view.tool_call_id = tc.id.c_str();
+            view.tool_call_name = tc.name.c_str();
+            view.tool_call_args_json = tc.arguments_json.c_str();
+            visitor(&view, user_data);
+        }
+    }
+}
+
+cohavora_business_status WriteBinaryOut(const std::vector<uint8_t>& bytes,
+                                        uint8_t* out_buf,
+                                        size_t out_cap,
+                                        size_t* out_len) noexcept {
+    if (out_len) {
+        *out_len = bytes.size();
+    }
+    if (!out_buf || out_cap < bytes.size()) {
+        return COHAVORA_BIZ_STATUS_BUFFER_TOO_SMALL;
+    }
+    if (!bytes.empty()) {
+        std::memcpy(out_buf, bytes.data(), bytes.size());
+    }
+    return COHAVORA_BIZ_STATUS_OK;
+}
+
+cohavora_business_status CopyValidationResult(const ToolCallValidationResult& res,
+                                              uint8_t* out_valid,
+                                              char* out_norm_buf,
+                                              size_t out_norm_cap,
+                                              size_t* out_norm_len,
+                                              char* out_block_code_buf,
+                                              size_t out_block_code_cap,
+                                              char* out_err_buf,
+                                              size_t out_err_cap) noexcept {
+    if (out_valid) {
+        *out_valid = res.valid ? 1u : 0u;
+    }
+    CopyStringTruncated(out_block_code_buf, out_block_code_cap, res.block_code);
+    CopyStringTruncated(out_err_buf, out_err_cap, res.error_message);
+    if (!res.valid) {
+        if (out_norm_len) {
+            *out_norm_len = 0;
+        }
+        if (out_norm_buf && out_norm_cap > 0) {
+            out_norm_buf[0] = '\0';
+        }
+        return COHAVORA_BIZ_STATUS_OK;
+    }
+    return WriteStringBuffer(res.normalized_args_json, out_norm_buf, out_norm_cap, out_norm_len);
+}
+
+} // namespace
+
+struct cohavora_ai_stream_parser {
+    AiApiDialect initial_dialect = AiApiDialect::OpenAiChatSse;
+    std::string content_type;
+    AiStreamSessionParser impl;
+
+    cohavora_ai_stream_parser(AiApiDialect dialect, std::string ct)
+        : initial_dialect(dialect)
+        , content_type(std::move(ct))
+        , impl(dialect, content_type) {}
+};
+
+extern "C" {
+
+COHAVORA_BUSINESS_C_API cohavora_ai_stream_parser* cohavora_ai_stream_parser_create(
+    int32_t dialect,
+    const char* content_type) {
+    return new (std::nothrow) cohavora_ai_stream_parser(
+        ToAiDialect(dialect), SafeString(content_type));
+}
+
+COHAVORA_BUSINESS_C_API void cohavora_ai_stream_parser_destroy(
+    cohavora_ai_stream_parser* parser) {
+    delete parser;
+}
+
+COHAVORA_BUSINESS_C_API void cohavora_ai_stream_parser_reset(
+    cohavora_ai_stream_parser* parser) {
+    if (!parser) return;
+    parser->impl = AiStreamSessionParser(parser->initial_dialect, parser->content_type);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_stream_parser_feed(
+    cohavora_ai_stream_parser* parser,
+    const char* bytes,
+    size_t len,
+    cohavora_ai_stream_delta_fn visitor,
+    void* user_data,
+    char* out_err_buf,
+    size_t out_err_cap) {
+    if (!parser || (!bytes && len > 0)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    std::vector<AiStreamDelta> deltas;
+    std::string err;
+    if (!parser->impl.FeedChunk(bytes, len, deltas, &err)) {
+        CopyStringTruncated(out_err_buf, out_err_cap, err);
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    CopyStringTruncated(out_err_buf, out_err_cap, "");
+    EmitDeltaViews(deltas, visitor, user_data);
+    return COHAVORA_BIZ_STATUS_OK;
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_stream_parser_finish(
+    cohavora_ai_stream_parser* parser,
+    cohavora_ai_stream_delta_fn visitor,
+    void* user_data) {
+    if (!parser) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    std::vector<AiStreamDelta> deltas;
+    parser->impl.Finish(deltas);
+    EmitDeltaViews(deltas, visitor, user_data);
+    return COHAVORA_BIZ_STATUS_OK;
+}
+
+COHAVORA_BUSINESS_C_API int32_t cohavora_ai_stream_parser_effective_dialect(
+    const cohavora_ai_stream_parser* parser) {
+    if (!parser) {
+        return COHAVORA_AI_DIALECT_OPENAI_CHAT_SSE;
+    }
+    return static_cast<int32_t>(parser->impl.EffectiveDialect());
+}
+
+COHAVORA_BUSINESS_C_API uint8_t cohavora_ai_stream_parser_using_json_fallback(
+    const cohavora_ai_stream_parser* parser) {
+    return (parser && parser->impl.UsingJsonFallback()) ? 1u : 0u;
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_build_request_json(
+    const char* canonical_json,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len,
+    char* out_err_buf,
+    size_t out_err_cap) {
+    if (!canonical_json) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    const BuiltChatRequest built = BuildChatRequestJson(canonical_json);
+    if (!built.ok) {
+        CopyStringTruncated(out_err_buf, out_err_cap, built.error_message);
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    CopyStringTruncated(out_err_buf, out_err_cap, "");
+    nlohmann::json headers_arr = nlohmann::json::array();
+    for (const auto& kv : built.headers) {
+        headers_arr.push_back(nlohmann::json{{"name", kv.first}, {"value", kv.second}});
+    }
+    const nlohmann::json doc{
+        {"ok", true},
+        {"dialect", static_cast<int32_t>(built.dialect)},
+        {"url", built.url},
+        {"bodyJson", built.body_json},
+        {"headers", std::move(headers_arr)},
+    };
+    return WriteStringBuffer(doc.dump(), out_buf, out_cap, out_len);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_classify_model(
+    const char* model_id,
+    const char* base_url,
+    const char* metadata_json,
+    cohavora_ai_model_caps* out_caps) {
+    if (!out_caps || !HasValidStructSize(out_caps)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    const ModelCapabilities caps = ClassifyModelCapabilities(
+        SafeStringView(model_id),
+        SafeStringView(base_url),
+        SafeStringView(metadata_json));
+    out_caps->speech_class = static_cast<int32_t>(caps.speech_class);
+    out_caps->context_length_tokens = caps.context_length_tokens;
+    out_caps->supports_reasoning = caps.supports_reasoning ? 1u : 0u;
+    out_caps->supports_vision = caps.supports_vision ? 1u : 0u;
+    out_caps->from_server_metadata = caps.from_server_metadata ? 1u : 0u;
+    out_caps->is_non_chat = caps.is_non_chat ? 1u : 0u;
+    uint32_t mask = 0;
+    for (const auto& effort : caps.supported_efforts) {
+        if (effort == "low") mask |= COHAVORA_EFFORT_LOW;
+        else if (effort == "medium") mask |= COHAVORA_EFFORT_MEDIUM;
+        else if (effort == "high") mask |= COHAVORA_EFFORT_HIGH;
+        else if (effort == "xhigh") mask |= COHAVORA_EFFORT_XHIGH;
+    }
+    out_caps->efforts_mask = mask;
+    return COHAVORA_BIZ_STATUS_OK;
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_meeting_tools_list_json(
+    const cohavora_meeting_tool_filter* filter,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    if (filter && !HasValidStructSize(filter)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    const std::string json_str = ListMeetingToolsJson(ToToolFilter(filter));
+    return WriteStringBuffer(json_str, out_buf, out_cap, out_len);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_meeting_tools_validate_call(
+    const char* tool_name,
+    const char* arguments_json,
+    const cohavora_meeting_tool_filter* filter,
+    uint8_t* out_valid,
+    char* out_norm_buf,
+    size_t out_norm_cap,
+    size_t* out_norm_len,
+    char* out_block_code_buf,
+    size_t out_block_code_cap,
+    char* out_err_buf,
+    size_t out_err_cap) {
+    if (!tool_name || (filter && !HasValidStructSize(filter))) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    const ToolCallValidationResult res = ValidateMeetingToolCall(
+        tool_name,
+        SafeStringView(arguments_json),
+        ToToolFilter(filter));
+    return CopyValidationResult(
+        res, out_valid, out_norm_buf, out_norm_cap, out_norm_len,
+        out_block_code_buf, out_block_code_cap, out_err_buf, out_err_cap);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_meeting_tools_validate_raw_invocation(
+    const char* invocation_json,
+    const cohavora_meeting_tool_filter* filter,
+    uint8_t* out_valid,
+    char* out_norm_buf,
+    size_t out_norm_cap,
+    size_t* out_norm_len,
+    char* out_block_code_buf,
+    size_t out_block_code_cap,
+    char* out_err_buf,
+    size_t out_err_cap) {
+    if (!invocation_json || (filter && !HasValidStructSize(filter))) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    const ToolCallValidationResult res = ValidateRawToolInvocationJson(
+        invocation_json,
+        ToToolFilter(filter));
+    return CopyValidationResult(
+        res, out_valid, out_norm_buf, out_norm_cap, out_norm_len,
+        out_block_code_buf, out_block_code_cap, out_err_buf, out_err_cap);
+}
+
+COHAVORA_BUSINESS_C_API uint8_t cohavora_meeting_tools_check_e2ee_attachments(
+    uint8_t in_meeting,
+    uint8_t encrypted_meeting,
+    uint8_t e2ee_authorized,
+    uint8_t has_images,
+    uint8_t has_meeting_context_chips,
+    char* out_err_buf,
+    size_t out_err_cap) {
+    std::string err;
+    const bool ok = CheckE2eeAttachmentAllowed(
+        in_meeting != 0,
+        encrypted_meeting != 0,
+        e2ee_authorized != 0,
+        has_images != 0,
+        has_meeting_context_chips != 0,
+        &err);
+    CopyStringTruncated(out_err_buf, out_err_cap, err);
+    return ok ? 1u : 0u;
+}
+
+COHAVORA_BUSINESS_C_API int32_t cohavora_asr_expected_sample_rate(
+    int32_t protocol,
+    const char* model) {
+    return ExpectedSampleRateForProtocol(ToAsrProtocol(protocol), SafeStringView(model));
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_build_start_frame(
+    const cohavora_asr_session_config* cfg,
+    uint8_t* out_is_binary,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    if (!cfg || !HasValidStructSize(cfg)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    bool is_binary = false;
+    std::vector<uint8_t> frame;
+    if (!BuildAsrStartFrame(ToAsrConfig(cfg), is_binary, frame)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    if (out_is_binary) {
+        *out_is_binary = is_binary ? 1u : 0u;
+    }
+    return WriteBinaryOut(frame, out_buf, out_cap, out_len);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_build_audio_frame(
+    const cohavora_asr_session_config* cfg,
+    const uint8_t* pcm_bytes,
+    size_t pcm_len,
+    int32_t sequence,
+    uint8_t* out_is_binary,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    if (!cfg || !HasValidStructSize(cfg) || (!pcm_bytes && pcm_len > 0)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    bool is_binary = false;
+    std::vector<uint8_t> frame;
+    if (!BuildAsrAudioFrame(ToAsrConfig(cfg), pcm_bytes, pcm_len, sequence, is_binary, frame)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    if (out_is_binary) {
+        *out_is_binary = is_binary ? 1u : 0u;
+    }
+    return WriteBinaryOut(frame, out_buf, out_cap, out_len);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_build_finish_frame(
+    const cohavora_asr_session_config* cfg,
+    int32_t final_sequence,
+    uint8_t* out_is_binary,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    if (!cfg || !HasValidStructSize(cfg)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    bool is_binary = false;
+    std::vector<uint8_t> frame;
+    if (!BuildAsrFinishFrame(ToAsrConfig(cfg), final_sequence, is_binary, frame)) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    if (out_is_binary) {
+        *out_is_binary = is_binary ? 1u : 0u;
+    }
+    return WriteBinaryOut(frame, out_buf, out_cap, out_len);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_parse_server_frame(
+    int32_t protocol,
+    uint8_t is_binary,
+    const uint8_t* data,
+    size_t len,
+    cohavora_asr_server_event_fn visitor,
+    void* user_data) {
+    if (!data && len > 0) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    const AsrServerFrameEvent ev = ParseAsrServerFrame(
+        ToAsrProtocol(protocol), is_binary != 0, data, len);
+    if (!ev.valid) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    if (visitor) {
+        cohavora_asr_server_event_view view{};
+        view.struct_size = sizeof(view);
+        view.error_code = ev.error_code;
+        view.valid = ev.valid ? 1u : 0u;
+        view.is_ready = ev.is_ready ? 1u : 0u;
+        view.is_finished = ev.is_finished ? 1u : 0u;
+        view.is_error = ev.is_error ? 1u : 0u;
+        view.is_heartbeat = ev.is_heartbeat ? 1u : 0u;
+        view.has_transcript = ev.has_transcript ? 1u : 0u;
+        view.is_final_transcript = ev.is_final_transcript ? 1u : 0u;
+        view.segment_id = ev.segment_id.c_str();
+        view.text = ev.text.c_str();
+        view.error_message = ev.error_message.c_str();
+        visitor(&view, user_data);
+    }
+    return COHAVORA_BIZ_STATUS_OK;
+}
+
+} // extern "C"

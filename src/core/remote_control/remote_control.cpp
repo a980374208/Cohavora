@@ -1,4 +1,5 @@
 #include "remote_control.h"
+#include "usb_hid_keymap.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
@@ -15,7 +16,11 @@ bool Input::valid() const {
     case InputKind::Move: return code == 0 && !down && !extended;
     case InputKind::Button: return code >= 1 && code <= 3 && !extended;
     case InputKind::Wheel: return code != 0 && code >= -1200 && code <= 1200 && !down && !extended;
-    case InputKind::Key: return code > 0 && code <= 0x7f;
+    case InputKind::Key:
+        if (keyEncoding == NativeKeyEncoding::UsbHid) {
+            return !extended && IsValidUsbHidUsage(static_cast<uint16_t>(code));
+        }
+        return code > 0 && code <= 0x7f;
     }
     return false;
 }
@@ -23,15 +28,25 @@ std::string Encode(const Message& m) {
     nlohmann::json j{{"v",2},{"k",int(m.kind)},{"r",m.request},{"g",m.grant},
         {"t",m.track},{"s",m.share},{"e",m.epoch},{"q",m.sequence},
         {"c",m.challenge},{"w",m.width},{"h",m.height},{"a",m.inputEpoch},{"p",m.paused}};
-    if (m.kind == Kind::Input) j["i"] = {int(m.input.kind),m.input.x,m.input.y,
-        m.input.code,m.input.down,m.input.extended};
+    if (m.negotiatedKeys != NativeKeyEncoding::Unavailable) {
+        j["ke"] = int(m.negotiatedKeys);
+    }
+    if (m.kind == Kind::Input) {
+        if (m.input.keyEncoding == NativeKeyEncoding::UsbHid) {
+            j["i"] = {int(m.input.kind),m.input.x,m.input.y,
+                m.input.code,m.input.down,m.input.extended,int(m.input.keyEncoding)};
+        } else {
+            j["i"] = {int(m.input.kind),m.input.x,m.input.y,
+                m.input.code,m.input.down,m.input.extended};
+        }
+    }
     return j.dump();
 }
 std::optional<Message> Decode(std::string_view wire) {
     if (wire.empty() || wire.size() > MaxWireBytes) return {};
     try {
         const auto j = nlohmann::json::parse(wire);
-        if (!j.is_object() || j.size() > 14 || j.at("v") != 2) return {};
+        if (!j.is_object() || j.size() > 15 || j.at("v") != 2) return {};
         const auto integer = [](const nlohmann::json& v, int low, int high) {
             if (!v.is_number_integer()) throw 0;
             const auto n = v.get<int64_t>();
@@ -55,13 +70,20 @@ std::optional<Message> Decode(std::string_view wire) {
         m.challenge = u64(j.at("c"));
         m.inputEpoch = u64(j.at("a")); m.paused = j.at("p").get<bool>();
         m.width = integer(j.at("w"),0,32768); m.height = integer(j.at("h"),0,32768);
+        if (j.contains("ke")) {
+            m.negotiatedKeys = NativeKeyEncoding(integer(j.at("ke"), 0, int(NativeKeyEncoding::UsbHid)));
+        }
         if (m.request.empty() || m.track.empty()) return {};
         if (m.kind == Kind::Input) {
             const auto& i = j.at("i");
-            if (!i.is_array() || i.size() != 6) return {};
+            if (!i.is_array() || (i.size() != 6 && i.size() != 7)) return {};
+            auto enc = NativeKeyEncoding::Unavailable;
+            if (i.size() == 7) {
+                enc = NativeKeyEncoding(integer(i[6], 0, int(NativeKeyEncoding::UsbHid)));
+            }
             m.input = {InputKind(integer(i[0],0,3)), uint16_t(integer(i[1],0,65535)),
                 uint16_t(integer(i[2],0,65535)), integer(i[3],-1200,1200),
-                i[4].get<bool>(), i[5].get<bool>()};
+                i[4].get<bool>(), i[5].get<bool>(), enc};
             if (!m.input.valid()) return {};
         }
         return m;
@@ -222,6 +244,9 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
         scope_ = {}; scope_.request = m.request; scope_.track = m.track;
         scope_.share = surface->binding.share_session_id; scope_.epoch = surface->binding.source_epoch;
         scope_.width = surface->binding.physical_width; scope_.height = surface->binding.physical_height;
+        if (m.negotiatedKeys == NativeKeyEncoding::UsbHid) {
+            scope_.negotiatedKeys = NativeKeyEncoding::UsbHid;
+        }
         state_ = State::AwaitingConsent; deadline_ = now + RequestMs; tx_ = rx_ = 0;
         project(); return;
     }

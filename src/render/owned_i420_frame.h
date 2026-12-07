@@ -164,7 +164,11 @@ private:
     OwnedI420Frame(const webrtc::VideoFrame&, RenderFrameMetadata, std::shared_ptr<const void> lease);
     struct StorageBlock {
         explicit StorageBlock(size_t count)
+#if defined(__cpp_lib_smart_ptr_for_overwrite) && __cpp_lib_smart_ptr_for_overwrite >= 202002L
             : bytes(std::make_unique_for_overwrite<uint8_t[]>(count)), size(count) {}
+#else
+            : bytes(std::unique_ptr<uint8_t[]>(new uint8_t[count])), size(count) {}
+#endif
         std::unique_ptr<uint8_t[]> bytes;
         size_t size;
     };

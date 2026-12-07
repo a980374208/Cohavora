@@ -1,0 +1,569 @@
+#include "src/core/speech/offline_asr_engine.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <utility>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#if defined(__OHOS__)
+#include <qos/qos.h>
+#elif defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
+#endif
+
+namespace cohavora::speech {
+namespace {
+
+struct SystemVoskState {
+    VoskApiTable table;
+    bool sherpa_present = false;
+#if defined(_WIN32)
+    HMODULE lib_handle = nullptr;
+#else
+    void* lib_handle = nullptr;
+#endif
+};
+
+#if defined(_WIN32)
+template <typename Fn>
+Fn LoadProc(HMODULE lib, const char* name) {
+    return reinterpret_cast<Fn>(GetProcAddress(lib, name));
+}
+#else
+template <typename Fn>
+Fn LoadProc(void* lib, const char* name) {
+    return reinterpret_cast<Fn>(dlsym(lib, name));
+}
+#endif
+
+SystemVoskState& GetSystemVoskState() {
+    static SystemVoskState state;
+    static std::once_flag once;
+    std::call_once(once, []() {
+#if defined(_WIN32)
+        state.lib_handle = LoadLibraryW(L"libvosk.dll");
+        if (!state.lib_handle) {
+            state.lib_handle = LoadLibraryW(L"vosk.dll");
+        }
+#elif defined(__APPLE__)
+        state.lib_handle = dlopen("libvosk.dylib", RTLD_NOW | RTLD_LOCAL);
+#else
+        state.lib_handle = dlopen("libvosk.so", RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (state.lib_handle) {
+            state.table.model_new =
+                LoadProc<void* (*)(const char*)>(state.lib_handle, "vosk_model_new");
+            state.table.model_free =
+                LoadProc<void (*)(void*)>(state.lib_handle, "vosk_model_free");
+            state.table.recognizer_new =
+                LoadProc<void* (*)(void*, float)>(state.lib_handle, "vosk_recognizer_new");
+            state.table.recognizer_free =
+                LoadProc<void (*)(void*)>(state.lib_handle, "vosk_recognizer_free");
+            state.table.recognizer_accept_waveform_s =
+                LoadProc<int (*)(void*, const int16_t*, int)>(
+                    state.lib_handle, "vosk_recognizer_accept_waveform_s");
+            state.table.recognizer_result =
+                LoadProc<const char* (*)(void*)>(state.lib_handle, "vosk_recognizer_result");
+            state.table.recognizer_partial_result =
+                LoadProc<const char* (*)(void*)>(
+                    state.lib_handle, "vosk_recognizer_partial_result");
+            state.table.recognizer_final_result =
+                LoadProc<const char* (*)(void*)>(
+                    state.lib_handle, "vosk_recognizer_final_result");
+            if (!state.table.IsComplete()) {
+                state.table = VoskApiTable{};
+#if defined(_WIN32)
+                FreeLibrary(state.lib_handle);
+#else
+                dlclose(state.lib_handle);
+#endif
+                state.lib_handle = nullptr;
+            }
+        }
+        if (!state.table.IsComplete()) {
+#if defined(_WIN32)
+            HMODULE sherpa = LoadLibraryW(L"sherpa-onnx-c-api.dll");
+            if (sherpa) {
+                state.sherpa_present =
+                    (GetProcAddress(sherpa, "SherpaOnnxCreateOnlineRecognizer") != nullptr);
+                FreeLibrary(sherpa);
+            }
+#elif defined(__APPLE__)
+            void* sherpa = dlopen("libsherpa-onnx-c-api.dylib", RTLD_NOW | RTLD_LOCAL);
+            if (sherpa) {
+                state.sherpa_present =
+                    (dlsym(sherpa, "SherpaOnnxCreateOnlineRecognizer") != nullptr);
+                dlclose(sherpa);
+            }
+#else
+            void* sherpa = dlopen("libsherpa-onnx-c-api.so", RTLD_NOW | RTLD_LOCAL);
+            if (sherpa) {
+                state.sherpa_present =
+                    (dlsym(sherpa, "SherpaOnnxCreateOnlineRecognizer") != nullptr);
+                dlclose(sherpa);
+            }
+#endif
+        }
+    });
+    return state;
+}
+
+std::mutex& TestOverrideMutex() {
+    static std::mutex m;
+    return m;
+}
+
+const VoskApiTable*& TestOverrideSlot() {
+    static const VoskApiTable* table = nullptr;
+    return table;
+}
+
+class ThreadUtilityQosGuard {
+public:
+    ThreadUtilityQosGuard() {
+#if defined(_WIN32)
+        previous_priority_ = GetThreadPriority(GetCurrentThread());
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__OHOS__)
+        OH_QoS_SetThreadQoS(QOS_UTILITY);
+#elif defined(__APPLE__)
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
+    }
+
+    ~ThreadUtilityQosGuard() {
+#if defined(_WIN32)
+        if (previous_priority_ != THREAD_PRIORITY_ERROR_RETURN) {
+            SetThreadPriority(GetCurrentThread(), previous_priority_);
+        }
+#elif defined(__OHOS__)
+        OH_QoS_ResetThreadQoS();
+#endif
+    }
+
+    ThreadUtilityQosGuard(const ThreadUtilityQosGuard&) = delete;
+    ThreadUtilityQosGuard& operator=(const ThreadUtilityQosGuard&) = delete;
+
+private:
+#if defined(_WIN32)
+    int previous_priority_ = THREAD_PRIORITY_ERROR_RETURN;
+#endif
+};
+
+std::string TrimUtf8(const std::string& raw) {
+    size_t start = 0;
+    while (start < raw.size() &&
+           (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n')) {
+        ++start;
+    }
+    size_t end = raw.size();
+    while (end > start &&
+           (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n')) {
+        --end;
+    }
+    std::string trimmed = raw.substr(start, end - start);
+    if (trimmed.size() > kOfflineAsrMaxCaptionChars) {
+        trimmed.resize(kOfflineAsrMaxCaptionChars);
+    }
+    return trimmed;
+}
+
+std::string ExtractJsonField(const char* raw_json, const char* key) {
+    if (!raw_json || raw_json[0] == '\0') {
+        return {};
+    }
+    try {
+        auto j = nlohmann::json::parse(raw_json, nullptr, false);
+        if (!j.is_discarded() && j.contains(key) && j[key].is_string()) {
+            return TrimUtf8(j[key].get<std::string>());
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+struct DecoderSlot {
+    bool active = false;
+    std::string speaker;
+    std::string track;
+    void* recognizer = nullptr;
+    int32_t rate = 16000;
+    std::string segment_id;
+    std::string previous_partial;
+    bool has_partial_time = false;
+    int64_t partial_at_ms = 0;
+    uint64_t last_used_seq = 0;
+
+    void Clear() {
+        active = false;
+        speaker.clear();
+        track.clear();
+        recognizer = nullptr;
+        rate = 16000;
+        segment_id.clear();
+        previous_partial.clear();
+        has_partial_time = false;
+        partial_at_ms = 0;
+        last_used_seq = 0;
+    }
+};
+
+} // namespace
+
+OfflineAsrBackendInfo ProbeSystemOfflineAsrBackends() {
+    OfflineAsrBackendInfo info;
+    {
+        std::lock_guard<std::mutex> lock(TestOverrideMutex());
+        if (TestOverrideSlot() && TestOverrideSlot()->IsComplete()) {
+            info.vosk_available = true;
+            return info;
+        }
+    }
+    auto& state = GetSystemVoskState();
+    info.vosk_available = state.table.IsComplete();
+    info.sherpa_present = state.sherpa_present;
+    return info;
+}
+
+const VoskApiTable& GetSystemVoskApi() {
+    return GetSystemVoskState().table;
+}
+
+const VoskApiTable& GetActiveVoskApi() {
+    {
+        std::lock_guard<std::mutex> lock(TestOverrideMutex());
+        if (TestOverrideSlot() != nullptr) {
+            return *TestOverrideSlot();
+        }
+    }
+    return GetSystemVoskState().table;
+}
+
+ScopedTestVoskApiOverride::ScopedTestVoskApiOverride(const VoskApiTable* table) {
+    std::lock_guard<std::mutex> lock(TestOverrideMutex());
+    previous_ = TestOverrideSlot();
+    TestOverrideSlot() = table;
+}
+
+ScopedTestVoskApiOverride::~ScopedTestVoskApiOverride() {
+    std::lock_guard<std::mutex> lock(TestOverrideMutex());
+    TestOverrideSlot() = previous_;
+}
+
+OfflineAsrEngine::OfflineAsrEngine(OfflineAsrOptions options,
+                                   OfflineAsrCaptionCallback on_caption,
+                                   const VoskApiTable* custom_api)
+    : options_(std::move(options)),
+      custom_api_(custom_api),
+      on_caption_(std::move(on_caption)) {
+    if (options_.language.empty()) {
+        options_.language = "zh";
+    }
+    if (options_.partial_throttle_ms < 0) {
+        options_.partial_throttle_ms = kOfflineAsrDefaultPartialThrottleMs;
+    }
+}
+
+OfflineAsrEngine::~OfflineAsrEngine() {
+    Stop();
+}
+
+bool OfflineAsrEngine::Start() {
+    if (started_.load(std::memory_order_acquire) ||
+        stopped_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const VoskApiTable api = custom_api_ ? *custom_api_ : GetActiveVoskApi();
+    if (!api.IsComplete() || options_.model_path.empty()) {
+        return false;
+    }
+    bool expected = false;
+    if (!started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return false;
+    }
+    try {
+        worker_ = std::thread(&OfflineAsrEngine::RunWorker, this, api);
+    } catch (...) {
+        started_.store(false, std::memory_order_release);
+        return false;
+    }
+    return true;
+}
+
+bool OfflineAsrEngine::OfferFrame(std::string speaker,
+                                  std::string track,
+                                  const int16_t* samples,
+                                  size_t sample_count,
+                                  int32_t sample_rate,
+                                  int32_t channels) {
+    if (!started_.load(std::memory_order_acquire) ||
+        stopped_.load(std::memory_order_acquire) ||
+        !samples || sample_count == 0 ||
+        sample_count > kOfflineAsrMaxInputSamples ||
+        channels < 1 || channels > 2 ||
+        sample_rate < 8000 || sample_rate > 48000) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    if (stopped_.load(std::memory_order_relaxed) ||
+        queue_.size() >= kOfflineAsrMaxQueuedFrames) {
+        return false;
+    }
+    PcmFrame frame;
+    frame.speaker = std::move(speaker);
+    frame.track = std::move(track);
+    frame.pcm.assign(samples, samples + sample_count);
+    frame.sample_rate = sample_rate;
+    frame.channels = channels;
+    queue_.push_back(std::move(frame));
+    queue_cv_.notify_one();
+    return true;
+}
+
+void OfflineAsrEngine::Stop() {
+    bool expected = false;
+    if (!stopped_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        if (worker_.joinable()) {
+            worker_.join();
+        }
+        return;
+    }
+    queue_cv_.notify_all();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        // Release deque backing blocks cleanly after stopping.
+        std::deque<PcmFrame>{}.swap(queue_);
+    }
+    {
+        std::lock_guard<std::mutex> cb_lock(callback_mutex_);
+        on_caption_ = nullptr;
+    }
+}
+
+std::string OfflineAsrEngine::NextSegmentId() {
+    const uint64_t seq = segment_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
+    return "asr_" + std::to_string(seq);
+}
+
+void OfflineAsrEngine::EmitCaption(const std::string& speaker,
+                                   const std::string& track,
+                                   const std::string& segment_id,
+                                   const std::string& text,
+                                   bool is_final) {
+    if (stopped_.load(std::memory_order_acquire) || text.empty()) {
+        return;
+    }
+    OfflineAsrCaptionCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        if (stopped_.load(std::memory_order_relaxed)) {
+            return;
+        }
+        cb = on_caption_;
+    }
+    if (!cb) {
+        return;
+    }
+    OfflineAsrCaption caption;
+    caption.speaker = speaker;
+    caption.track = track;
+    caption.segment_id = segment_id;
+    caption.text = text;
+    caption.language = options_.language;
+    caption.is_final = is_final;
+    cb(caption);
+}
+
+void OfflineAsrEngine::RunWorker(VoskApiTable api) {
+    ThreadUtilityQosGuard qos_guard;
+    if (!api.IsComplete()) {
+        return;
+    }
+    void* model = api.model_new(options_.model_path.c_str());
+    if (!model) {
+        return;
+    }
+
+    // Fixed-capacity 8-slot LRU recognizer pool (zero linked-list or map node heap churn).
+    std::array<DecoderSlot, kOfflineAsrMaxRecognizerPool> slots{};
+    uint64_t lru_use_seq = 0;
+
+    auto evict_all = [&]() {
+        for (auto& slot : slots) {
+            if (slot.active && slot.recognizer) {
+                api.recognizer_free(slot.recognizer);
+            }
+            slot.Clear();
+        }
+    };
+
+    while (!stopped_.load(std::memory_order_acquire)) {
+        PcmFrame frame;
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex_);
+            queue_cv_.wait_for(lock, std::chrono::milliseconds(200), [&]() {
+                return stopped_.load(std::memory_order_relaxed) || !queue_.empty();
+            });
+            if (stopped_.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (queue_.empty()) {
+                continue;
+            }
+            frame = std::move(queue_.front());
+            queue_.pop_front();
+        }
+
+        std::vector<int16_t> mono;
+        if (frame.channels == 1) {
+            mono = std::move(frame.pcm);
+        } else {
+            const size_t n = frame.pcm.size() / 2;
+            mono.resize(n);
+            for (size_t i = 0; i < n; ++i) {
+                const int32_t mixed = static_cast<int32_t>(frame.pcm[2 * i]) +
+                                      static_cast<int32_t>(frame.pcm[2 * i + 1]);
+                mono[i] = static_cast<int16_t>(mixed / 2);
+            }
+        }
+        if (mono.empty()) {
+            continue;
+        }
+
+        const int32_t target_rate = std::max<int32_t>(16000, frame.sample_rate);
+        std::vector<int16_t> resampled;
+        const int16_t* feed_ptr = mono.data();
+        size_t feed_len = mono.size();
+        if (frame.sample_rate < 16000) {
+            const size_t out_len =
+                (mono.size() * 16000u) / static_cast<size_t>(frame.sample_rate);
+            if (out_len == 0) {
+                continue;
+            }
+            resampled.resize(out_len);
+            for (size_t idx = 0; idx < out_len; ++idx) {
+                const size_t pos = idx * static_cast<size_t>(frame.sample_rate);
+                const size_t left = std::min(pos / 16000u, mono.size() - 1);
+                const size_t frac = pos % 16000u;
+                const size_t right = std::min(left + 1, mono.size() - 1);
+                const int32_t val =
+                    (static_cast<int32_t>(mono[left]) * static_cast<int32_t>(16000u - frac) +
+                     static_cast<int32_t>(mono[right]) * static_cast<int32_t>(frac)) /
+                    16000;
+                resampled[idx] = static_cast<int16_t>(val);
+            }
+            feed_ptr = resampled.data();
+            feed_len = resampled.size();
+        }
+
+        size_t slot_idx = kOfflineAsrMaxRecognizerPool;
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (slots[i].active &&
+                slots[i].speaker == frame.speaker &&
+                slots[i].track == frame.track) {
+                if (slots[i].rate != target_rate) {
+                    if (slots[i].recognizer) {
+                        api.recognizer_free(slots[i].recognizer);
+                    }
+                    slots[i].Clear();
+                } else {
+                    slot_idx = i;
+                }
+                break;
+            }
+        }
+
+        if (slot_idx == kOfflineAsrMaxRecognizerPool) {
+            size_t free_idx = kOfflineAsrMaxRecognizerPool;
+            size_t oldest_idx = 0;
+            uint64_t oldest_seq = (std::numeric_limits<uint64_t>::max)();
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (!slots[i].active) {
+                    free_idx = i;
+                    break;
+                }
+                if (slots[i].last_used_seq < oldest_seq) {
+                    oldest_seq = slots[i].last_used_seq;
+                    oldest_idx = i;
+                }
+            }
+            if (free_idx != kOfflineAsrMaxRecognizerPool) {
+                slot_idx = free_idx;
+            } else {
+                slot_idx = oldest_idx;
+                if (slots[slot_idx].recognizer) {
+                    api.recognizer_free(slots[slot_idx].recognizer);
+                }
+                slots[slot_idx].Clear();
+            }
+
+            void* rec = api.recognizer_new(model, static_cast<float>(target_rate));
+            if (!rec) {
+                continue;
+            }
+            slots[slot_idx].active = true;
+            slots[slot_idx].speaker = std::move(frame.speaker);
+            slots[slot_idx].track = std::move(frame.track);
+            slots[slot_idx].recognizer = rec;
+            slots[slot_idx].rate = target_rate;
+            slots[slot_idx].segment_id = NextSegmentId();
+            slots[slot_idx].previous_partial.clear();
+            slots[slot_idx].has_partial_time = false;
+            slots[slot_idx].partial_at_ms = 0;
+        }
+
+        DecoderSlot& active = slots[slot_idx];
+        active.last_used_seq = ++lru_use_seq;
+
+        const int accepted = api.recognizer_accept_waveform_s(
+            active.recognizer, feed_ptr, static_cast<int>(feed_len));
+        const bool is_final = accepted != 0;
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch())
+                                   .count();
+        if (!is_final && active.has_partial_time &&
+            (now_ms - active.partial_at_ms) < options_.partial_throttle_ms) {
+            continue;
+        }
+        active.has_partial_time = true;
+        active.partial_at_ms = now_ms;
+
+        const char* raw_json = is_final
+            ? api.recognizer_result(active.recognizer)
+            : api.recognizer_partial_result(active.recognizer);
+        const std::string text = ExtractJsonField(raw_json, is_final ? "text" : "partial");
+        if (!text.empty() && (is_final || text != active.previous_partial)) {
+            EmitCaption(active.speaker, active.track, active.segment_id, text, is_final);
+        }
+        if (is_final) {
+            active.previous_partial.clear();
+            active.segment_id = NextSegmentId();
+            active.has_partial_time = false;
+        } else {
+            active.previous_partial = text;
+        }
+    }
+
+    evict_all();
+    api.model_free(model);
+}
+
+} // namespace cohavora::speech

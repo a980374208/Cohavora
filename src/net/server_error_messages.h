@@ -1,91 +1,105 @@
 #pragma once
 
+#include "src/core/net_protocol/openmeeting_protocol.h"
 #include "src/net/http_types.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QString>
-#include <initializer_list>
 
 namespace OpenMeeting {
-
 namespace detail {
 
-inline bool containsAnyInsensitive(const QString &haystack, std::initializer_list<const char *> needles) {
-    if (haystack.isEmpty()) {
-        return false;
+inline cohavora::net_protocol::HttpFailureLayer toCoreFailureLayer(HttpFailureLayer layer) noexcept {
+    switch (layer) {
+    case HttpFailureLayer::Policy:
+        return cohavora::net_protocol::HttpFailureLayer::Policy;
+    case HttpFailureLayer::Http:
+        return cohavora::net_protocol::HttpFailureLayer::Http;
+    case HttpFailureLayer::Network:
+        return cohavora::net_protocol::HttpFailureLayer::Network;
+    case HttpFailureLayer::Business:
+        return cohavora::net_protocol::HttpFailureLayer::Business;
+    case HttpFailureLayer::Parse:
+        return cohavora::net_protocol::HttpFailureLayer::Parse;
+    case HttpFailureLayer::None:
+    default:
+        return cohavora::net_protocol::HttpFailureLayer::None;
     }
-    for (const char *needle : needles) {
-        if (haystack.contains(QLatin1String(needle), Qt::CaseInsensitive)) {
-            return true;
-        }
-    }
-    return false;
 }
 
-inline QString localizedMessageForBusinessCode(int code) {
-    switch (code) {
-    case 100001:
-    case 1102:
+inline QString localizedMessageForErrorKey(cohavora::net_protocol::BusinessErrorKey key) {
+    using cohavora::net_protocol::BusinessErrorKey;
+    switch (key) {
+    case BusinessErrorKey::AlreadyRegistered:
         return QCoreApplication::translate("MeetingUI", "This account is already registered.");
-    case 100002:
+    case BusinessErrorKey::WrongPassword:
         return QCoreApplication::translate("MeetingUI", "Incorrect account or password.");
-    case 100003:
-    case 1101:
+    case BusinessErrorKey::AccountNotFound:
         return QCoreApplication::translate("MeetingUI", "Account not found.");
-    case 100010:
+    case BusinessErrorKey::SessionReplaced:
         return QCoreApplication::translate("MeetingUI", "Your account signed in on another device. Please sign in again.");
-    case 100004:
-    case 1501:
-    case 1502:
-    case 1503:
-    case 1504:
-    case 1505:
-    case 1506:
-    case 1507:
+    case BusinessErrorKey::TokenExpired:
         return QCoreApplication::translate("MeetingUI", "Your sign-in session has expired. Please sign in again.");
-    case 200001:
+    case BusinessErrorKey::MeetingUserLimit:
         return QCoreApplication::translate("MeetingUI", "This account is already in a meeting. Leave the other session or use another account.");
-    case 200002:
+    case BusinessErrorKey::MeetingPassword:
         return QCoreApplication::translate("MeetingUI", "Incorrect meeting password.");
-    case 200003:
+    case BusinessErrorKey::MeetingPermissionDenied:
         return QCoreApplication::translate("MeetingUI", "You do not have permission for this meeting.");
-    case 200004:
+    case BusinessErrorKey::MeetingUnavailable:
         return QCoreApplication::translate("MeetingUI", "This meeting has ended or is unavailable on the current server. Verify the meeting ID and server address.");
-    case 200005:
+    case BusinessErrorKey::MeetingAgentAlreadyOnline:
         return QCoreApplication::translate("MeetingUI", "An AI assistant is already active in this meeting.");
-    case 200006:
+    case BusinessErrorKey::MeetingAgentBusy:
         return QCoreApplication::translate("MeetingUI", "The AI assistant is busy. Please try again shortly.");
-    case 300001:
+    case BusinessErrorKey::ContactBlocked:
         return QCoreApplication::translate("MeetingUI", "Unable to reach this user right now.");
-    case 300002:
+    case BusinessErrorKey::ContactRequestNotFound:
         return QCoreApplication::translate("MeetingUI", "Contact request not found.");
-    case 300003:
+    case BusinessErrorKey::ContactRequestAlreadyHandled:
         return QCoreApplication::translate("MeetingUI", "This contact request has already been handled.");
-    case 300004:
+    case BusinessErrorKey::ContactNotFound:
         return QCoreApplication::translate("MeetingUI", "Contact not found.");
-    case 300005:
+    case BusinessErrorKey::DepartmentNotFound:
         return QCoreApplication::translate("MeetingUI", "Department not found.");
-    case 310001:
+    case BusinessErrorKey::CallBusy:
         return QCoreApplication::translate("MeetingUI", "The contact is currently busy or in another meeting.");
-    case 310002:
+    case BusinessErrorKey::CallNotFound:
         return QCoreApplication::translate("MeetingUI", "The call was not found or has expired.");
-    case 310003:
+    case BusinessErrorKey::CallAlreadyEnded:
         return QCoreApplication::translate("MeetingUI", "The call has already ended.");
-    case 310004:
+    case BusinessErrorKey::CallPermissionDenied:
         return QCoreApplication::translate("MeetingUI", "You do not have permission for this call.");
-    case 1004:
+    case BusinessErrorKey::RecordNotFound:
         return QCoreApplication::translate("MeetingUI", "The requested record or meeting was not found on the current server.");
-    case 500:
+    case BusinessErrorKey::InvalidParams:
+        return QCoreApplication::translate("MeetingUI", "Invalid request parameters.");
+    case BusinessErrorKey::ServerInternal:
         return QCoreApplication::translate("MeetingUI", "Server internal error. Please try again later.");
-    case 900002:
+    case BusinessErrorKey::ServerDatabase:
         return QCoreApplication::translate("MeetingUI", "Server database error. Please try again later.");
-    case 900004:
+    case BusinessErrorKey::ServerNetwork:
         return QCoreApplication::translate("MeetingUI", "Server network error. Please try again later.");
-    case 900007:
+    case BusinessErrorKey::ServerData:
         return QCoreApplication::translate("MeetingUI", "Invalid server data. Please try again later.");
+    case BusinessErrorKey::ParseFailed:
+        return QCoreApplication::translate("MeetingUI", "Unable to parse the server response.");
+    case BusinessErrorKey::None:
+    case BusinessErrorKey::PolicyBlocked:
+    case BusinessErrorKey::Unknown:
     default:
         return {};
     }
+}
+
+inline QString localizedMessageForBusinessCode(int code) {
+    const auto key = cohavora::net_protocol::ClassifyOpenMeetingError(
+        cohavora::net_protocol::HttpFailureLayer::Business,
+        0,
+        code,
+        {},
+        false);
+    return localizedMessageForErrorKey(key);
 }
 
 } // namespace detail
@@ -98,101 +112,21 @@ inline QString localizedServerErrorMessage(const HttpError &err, const QString &
         return raw;
     }
 
+    const QByteArray rawUtf8 = raw.toUtf8();
+    const auto key = cohavora::net_protocol::ClassifyOpenMeetingError(
+        detail::toCoreFailureLayer(err.failureLayer),
+        err.code,
+        err.businessCode,
+        std::string_view(rawUtf8.constData(), static_cast<size_t>(rawUtf8.size())),
+        err.isTokenExpired());
+
+    if (const QString translated = detail::localizedMessageForErrorKey(key); !translated.isEmpty()) {
+        return translated;
+    }
+
     const int code = err.businessCode != 0 ? err.businessCode : err.code;
-    if (const QString byCode = detail::localizedMessageForBusinessCode(code); !byCode.isEmpty()) {
-        return byCode;
-    }
-
-    if (err.isTokenExpired() || detail::containsAnyInsensitive(raw, {
-            "TokenExpiredError", "TokenInvalidError", "TokenMalformedError",
-            "TokenNotValidYetError", "TokenUnknownError", "TokenKickedError",
-            "TokenNotExistError", "NotFoundUserTokenErr"})) {
-        return QCoreApplication::translate("MeetingUI", "Your sign-in session has expired. Please sign in again.");
-    }
-
-    // Check specific meeting identifiers before shorter auth/generic identifiers.
-    if (detail::containsAnyInsensitive(raw, {"MeetingUserLimitError", "user already in meeting"})) {
-        return QCoreApplication::translate("MeetingUI", "This account is already in a meeting. Leave the other session or use another account.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"MeetingPasswordError"})) {
-        return QCoreApplication::translate("MeetingUI", "Incorrect meeting password.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"MeetingAuthCheckError"})) {
-        return QCoreApplication::translate("MeetingUI", "You do not have permission for this meeting.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"MeetingCompleteError", "can not start meeting"})) {
-        return QCoreApplication::translate("MeetingUI", "This meeting has ended or is unavailable on the current server. Verify the meeting ID and server address.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"MeetingAgentAlreadyOnlineError"})) {
-        return QCoreApplication::translate("MeetingUI", "An AI assistant is already active in this meeting.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"MeetingAgentClaimBusyError"})) {
-        return QCoreApplication::translate("MeetingUI", "The AI assistant is busy. Please try again shortly.");
-    }
-
-    if (detail::containsAnyInsensitive(raw, {"RegisteredAlreadyError", "userID repeated", "already registered"})) {
-        return QCoreApplication::translate("MeetingUI", "This account is already registered.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"PasswordErr", "wrong password"})) {
-        return QCoreApplication::translate("MeetingUI", "Incorrect account or password.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"NotFoundAccountErr", "UserIDNotFoundError", "not found user"})) {
-        return QCoreApplication::translate("MeetingUI", "Account not found.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"KickOffMeetingError"})) {
-        return QCoreApplication::translate("MeetingUI", "Your account signed in on another device. Please sign in again.");
-    }
-
-    if (detail::containsAnyInsensitive(raw, {"ContactBlockedError"})) {
-        return QCoreApplication::translate("MeetingUI", "Unable to reach this user right now.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"ContactRequestNotFoundError"})) {
-        return QCoreApplication::translate("MeetingUI", "Contact request not found.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"ContactRequestAlreadyHandledError"})) {
-        return QCoreApplication::translate("MeetingUI", "This contact request has already been handled.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"ContactNotFoundError"})) {
-        return QCoreApplication::translate("MeetingUI", "Contact not found.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"DepartmentNotFoundError"})) {
-        return QCoreApplication::translate("MeetingUI", "Department not found.");
-    }
-
-    if (detail::containsAnyInsensitive(raw, {"CallBusyError"})) {
-        return QCoreApplication::translate("MeetingUI", "The contact is currently busy or in another meeting.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"CallNotFoundError"})) {
-        return QCoreApplication::translate("MeetingUI", "The call was not found or has expired.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"CallAlreadyEndedError"})) {
-        return QCoreApplication::translate("MeetingUI", "The call has already ended.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"CallPermissionDeniedError"})) {
-        return QCoreApplication::translate("MeetingUI", "You do not have permission for this call.");
-    }
-
-    if (detail::containsAnyInsensitive(raw, {"RecordNotFoundError", "not found room"})) {
-        return QCoreApplication::translate("MeetingUI", "The requested record or meeting was not found on the current server.");
-    }
-    if ((code == 1001 && raw.isEmpty()) || detail::containsAnyInsensitive(raw, {"ArgsError"})) {
+    if (code == 1001 && raw.isEmpty()) {
         return QCoreApplication::translate("MeetingUI", "Invalid request parameters.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"ServerInternalError"})) {
-        return QCoreApplication::translate("MeetingUI", "Server internal error. Please try again later.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"DatabaseError"})) {
-        return QCoreApplication::translate("MeetingUI", "Server database error. Please try again later.");
-    }
-    if (err.failureLayer == HttpFailureLayer::Business && detail::containsAnyInsensitive(raw, {"NetworkError"})) {
-        return QCoreApplication::translate("MeetingUI", "Server network error. Please try again later.");
-    }
-    if (detail::containsAnyInsensitive(raw, {"DataError"})) {
-        return QCoreApplication::translate("MeetingUI", "Invalid server data. Please try again later.");
-    }
-    if (err.failureLayer == HttpFailureLayer::Parse ||
-        raw.startsWith(QLatin1String("Failed to parse response JSON:"), Qt::CaseInsensitive)) {
-        return QCoreApplication::translate("MeetingUI", "Unable to parse the server response.");
     }
 
     if (!raw.isEmpty()) {
