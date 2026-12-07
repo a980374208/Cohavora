@@ -49,12 +49,14 @@ class ScreenShareForegroundService : Service() {
         val shareState: ScreenShareSessionState,
         val inForeground: Boolean,
         val floatingBarEnabled: Boolean,
+        val dndEnabled: Boolean,
         val dockState: FloatingDockState,
         val appLanguage: AppLanguage
     )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var floatingOverlay: ScreenShareFloatingOverlay
+    private lateinit var dndController: ScreenShareDndController
     private var foregroundActive = false
     private var sawActiveSession = false
     private var sessionStartWallMs = System.currentTimeMillis()
@@ -64,6 +66,7 @@ class ScreenShareForegroundService : Service() {
     private fun samePresentation(a: ScreenShareSessionState, b: ScreenShareSessionState): Boolean =
         a.active == b.active && a.starting == b.starting && a.paused == b.paused &&
             a.pausedBySystemCall == b.pausedBySystemCall &&
+            a.capturedContentVisible == b.capturedContentVisible &&
             a.shareSystemAudio == b.shareSystemAudio && a.systemAudioSupported == b.systemAudioSupported
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -72,6 +75,7 @@ class ScreenShareForegroundService : Service() {
         super.onCreate()
         ensureChannel()
         val app = application as CohavoraApplication
+        dndController = ScreenShareDndController(this)
         floatingOverlay = ScreenShareFloatingOverlay(
             context = this,
             onStopShare = {
@@ -94,16 +98,19 @@ class ScreenShareForegroundService : Service() {
                     shareState = shareState,
                     inForeground = inForeground,
                     floatingBarEnabled = settings.shareFloatingBar,
+                    dndEnabled = settings.shareDndProtection,
                     dockState = dockState,
                     appLanguage = settings.appLanguage
                 )
             }.collect { input ->
                 AppLocale.setSelectedLanguage(input.appLanguage)
                 val shareState = input.shareState
+                dndController.sync(shareState.active, input.dndEnabled)
                 if (shareState.active) {
                     sawActiveSession = true
                     updateOngoingNotification(shareState)
                 } else if (sawActiveSession) {
+                    dndController.restoreIfNeeded()
                     floatingOverlay.hide()
                     stopSelfCleanly()
                     return@collect
@@ -309,6 +316,9 @@ class ScreenShareForegroundService : Service() {
 
     private fun stopSelfCleanly() {
         foregroundActive = false
+        if (::dndController.isInitialized) {
+            dndController.restoreIfNeeded()
+        }
         if (::floatingOverlay.isInitialized) {
             floatingOverlay.hide()
         }
@@ -325,6 +335,9 @@ class ScreenShareForegroundService : Service() {
 
     override fun onDestroy() {
         foregroundActive = false
+        if (::dndController.isInitialized) {
+            dndController.restoreIfNeeded()
+        }
         if (::floatingOverlay.isInitialized) {
             floatingOverlay.hide()
         }
@@ -369,6 +382,7 @@ class ScreenShareForegroundService : Service() {
                 shareState.starting -> S.app_fgs_share_title_starting
                 shareState.pausedBySystemCall -> S.app_fgs_share_title_paused_call
                 shareState.paused -> S.app_fgs_share_title_paused
+                !shareState.capturedContentVisible -> S.app_fgs_share_title_content_hidden
                 else -> S.app_fgs_share_title_active
             }
         )

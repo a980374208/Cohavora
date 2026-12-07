@@ -53,4 +53,5 @@
     <string name="contacts_expand_cd">展开</string>
     <string name="contacts_default_department">企业成员</string>
     <string name="contacts_default_job_title">成员</string>
+    <string name="contacts_select_placeholder">选择联系人查看详情</string>
 </resources>

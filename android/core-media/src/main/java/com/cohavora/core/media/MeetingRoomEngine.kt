@@ -15,6 +15,9 @@ import android.os.Build
 import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
+import com.cohavora.core.model.AiAgentProfile
+import com.cohavora.core.model.AiChatMode
+import com.cohavora.core.model.AiProtocolDialect
 import com.cohavora.core.model.AnnotationSyncAction
 import com.cohavora.core.model.ApiResult
 import com.cohavora.core.model.AppSettingsState
@@ -27,6 +30,9 @@ import com.cohavora.core.model.CameraPreviewGeometry
 import com.cohavora.core.model.ChatMessageKind
 import com.cohavora.core.model.ChatMessageUi
 import com.cohavora.core.model.ChatTransferStatus
+import com.cohavora.core.model.CopilotContextChipKind
+import com.cohavora.core.model.CopilotImageAttachment
+import com.cohavora.core.model.CopilotSessionData
 import com.cohavora.core.model.CopilotSummaryUi
 import com.cohavora.core.model.LifecycleTrackKind
 import com.cohavora.core.model.LiveKitAuthCredentials
@@ -751,7 +757,9 @@ class MeetingRoomEngine internal constructor(
     private val remoteControlViewVisible: (() -> Boolean)? = null,
     private val screenShareStartupTimeoutMillis: Long = 5_000L,
     private val localSpeechTap: AtomicReference<((ShortArray, Int, Int) -> Unit)?>? = null,
+    private val localVoiceInputTap: AtomicReference<((ShortArray, Int, Int) -> Unit)?>? = null,
     private val deferStartupPermissionPrompt: Boolean = false,
+    private val assistantStreamCallFactory: (okhttp3.Request) -> Call = MeetingAiTransport.client::newCall,
 ) : AutoCloseable {
 
     constructor(context: Context) : this(
@@ -763,6 +771,7 @@ class MeetingRoomEngine internal constructor(
         recorder = LocalMeetingRecorder(),
         context = context.applicationContext,
         speechTap = AtomicReference(),
+        voiceInputTap = AtomicReference(),
     )
 
     private constructor(
@@ -774,6 +783,7 @@ class MeetingRoomEngine internal constructor(
         recorder: LocalMeetingRecorder,
         context: Context,
         speechTap: AtomicReference<((ShortArray, Int, Int) -> Unit)?>,
+        voiceInputTap: AtomicReference<((ShortArray, Int, Int) -> Unit)?> = AtomicReference(),
     ) : this(
         api = api,
         videoRenderRouter = videoRenderRouter,
@@ -798,6 +808,7 @@ class MeetingRoomEngine internal constructor(
                 onPcmFrame = { pcm, rate, channels ->
                     recorder.feedLocalPcm(pcm, rate, channels)
                     speechTap.get()?.invoke(pcm, rate, channels)
+                    voiceInputTap.get()?.invoke(pcm, rate, channels)
                 },
             )
             object : CaptureControl {
@@ -832,6 +843,7 @@ class MeetingRoomEngine internal constructor(
         lifecycle = NativeSessionLifecycleDriver.create(),
         mediaIntent = NativeMediaIntentDriver.create(),
         localSpeechTap = speechTap,
+        localVoiceInputTap = voiceInputTap,
         deferStartupPermissionPrompt = true,
     )
 
@@ -851,11 +863,14 @@ class MeetingRoomEngine internal constructor(
     private var statsTickCounter: Long = 0L
     private val transcriptAggregator = LiveTranscriptAggregator()
     private var minutesCall: Call? = null
+    private val mutableUiState = MutableStateFlow(MeetingRoomUiState())
+    val uiState: StateFlow<MeetingRoomUiState> = mutableUiState.asStateFlow()
     private val meetingAssistant = MeetingAssistantSession(
         post = ::post,
         project = { assistant ->
             mutableUiState.update { it.copy(assistant = assistant) }
         },
+        streamCallFactory = assistantStreamCallFactory,
     )
     @Volatile private var assistantEpoch = 0L
     private var assistantExternalActionBusy = false
@@ -867,6 +882,7 @@ class MeetingRoomEngine internal constructor(
     private var captionAgentRoom = 0L
     private val roomAgentTranslator = RoomAgentTranslationQueue(::post)
     private var roomAgentTargetLanguage = ""
+    @Volatile private var translationIncludeLocalMic: Boolean = true
     private var copilotAutoMinutesEnabled: Boolean = true
     private var remoteControlTickTask: ScheduledFuture<*>? = null
     private var systemNetworkMonitor: SystemNetworkMonitor? = null
@@ -893,9 +909,6 @@ class MeetingRoomEngine internal constructor(
     private val closed = AtomicBoolean(false)
     private val pendingOneShotTasks = AtomicInteger(0)
     private val stateMachine = MeetingStartupStateMachine()
-
-    private val mutableUiState = MutableStateFlow(MeetingRoomUiState())
-    val uiState: StateFlow<MeetingRoomUiState> = mutableUiState.asStateFlow()
 
     private val mutableLiveTicker = MutableStateFlow(MeetingLiveTickerUi())
     val liveTicker: StateFlow<MeetingLiveTickerUi> = mutableLiveTicker.asStateFlow()
@@ -998,7 +1011,9 @@ class MeetingRoomEngine internal constructor(
     private var activeCodecPref: VideoCodecPreference = VideoCodecPreference.H264Hardware
     private var localSpeaking: Boolean = false
     private var audioInterruptedBySystem: Boolean = false
-    private var shareCallProtectionEnabled: Boolean = true
+    private var shareCallProtectionEnabled: Boolean = false
+    private var shareStatusBarMaskEnabled: Boolean = false
+    private var shareStatusBarHeightPx: Int = 0
     private var screenAudioRevision: Long = 0L
     private var msgSeq: Long = 0L
     private var lastChatSeq: Long = 0L
@@ -1082,6 +1097,7 @@ class MeetingRoomEngine internal constructor(
     private var routeShowsVideo: Boolean = true
 
     init {
+        mutableUiState.update { it.copy(assistant = meetingAssistant.currentUiSnapshot()) }
         videoRenderRouter.setOnTrackSizeChangedListener { bindingKey, w, h ->
             if (w <= 0 || h <= 0) return@setOnTrackSizeChangedListener
             mutableUiState.update { st ->
@@ -1213,7 +1229,8 @@ class MeetingRoomEngine internal constructor(
             participants = listOf(buildLocalParticipant()),
             audioRoute = audioRoute,
             activeAudioDeviceLabel = AppStrings.get(S.media_audio_confirming),
-            rendererMetrics = videoRenderRouter.metrics.value
+            rendererMetrics = videoRenderRouter.metrics.value,
+            assistant = meetingAssistant.currentUiSnapshot(),
         )
 
         Log.i(
@@ -1347,7 +1364,7 @@ class MeetingRoomEngine internal constructor(
         if (activeRoom == 0L) {
             cleanupCurrentSession(keepRuntime = true)
             stateMachine.reset()
-            mutableUiState.value = MeetingRoomUiState()
+            mutableUiState.value = MeetingRoomUiState(assistant = meetingAssistant.currentUiSnapshot())
             return@post
         }
         if (st.connectionState == RoomConnectionBannerState.Leaving) return@post
@@ -1408,7 +1425,7 @@ class MeetingRoomEngine internal constructor(
                 logLifecycle(leaveEpoch, "leave_complete", terminal)
                 cleanupCurrentSession(keepRuntime = true)
                 stateMachine.reset()
-                mutableUiState.value = MeetingRoomUiState()
+                mutableUiState.value = MeetingRoomUiState(assistant = meetingAssistant.currentUiSnapshot())
             }
         }
         val submitStatus = runCatching {
@@ -2133,6 +2150,213 @@ class MeetingRoomEngine internal constructor(
         publishTranscriptStateLocked()
     }
 
+    fun setAssistantSessions(activeSessionId: String, sessions: List<CopilotSessionData>) =
+        meetingAssistant.setSessions(activeSessionId, sessions)
+
+    fun setAssistantSessionPersistenceListener(listener: ((String, List<CopilotSessionData>) -> Unit)?) =
+        meetingAssistant.setPersistenceListener(listener)
+
+    fun setAssistantChatMode(mode: AiChatMode) =
+        meetingAssistant.setChatMode(mode)
+
+    fun setAssistantE2eeAuthorized(authorized: Boolean) =
+        meetingAssistant.setE2eeAuthorized(authorized)
+
+    fun createAssistantSession(): String =
+        meetingAssistant.createSession()
+
+    fun switchAssistantSession(sessionId: String): Boolean =
+        meetingAssistant.switchSession(sessionId)
+
+    fun renameAssistantSession(sessionId: String, title: String): Boolean =
+        meetingAssistant.renameSession(sessionId, title)
+
+    fun deleteAssistantSession(sessionId: String): Boolean =
+        meetingAssistant.deleteSession(sessionId)
+
+    fun clearCurrentAssistantSession() =
+        meetingAssistant.clearCurrentSession()
+
+    fun exportCurrentAssistantSessionMarkdown(): String =
+        meetingAssistant.exportCurrentSessionMarkdown()
+
+    fun retryLastAssistantTurn(
+        profile: AiAgentProfile? = null,
+        endpoint: String? = null,
+        model: String? = null,
+        key: String? = null,
+        allowActions: Boolean? = null,
+        host: Boolean? = null,
+        context: MeetingAssistantReadContext? = null,
+        inMeeting: Boolean? = null,
+        onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)? = null,
+        accountCurrent: (() -> Boolean)? = null,
+    ) = post {
+        if (assistantExternalActionBusy) return@post
+        val effProfile = resolveOptionalAssistantProfile(profile, endpoint, model)
+        val asyncRead = wrapCheckUpdatesAsyncRead(onCheckUpdates)
+        val currentFn = accountCurrent?.let { wrapAssistantCurrent(inMeeting, it) }
+        meetingAssistant.retryLastTurn(
+            profile = effProfile,
+            apiKey = key,
+            writes = allowActions,
+            host = host,
+            context = context,
+            inMeeting = inMeeting,
+            asyncRead = asyncRead,
+            current = currentFn,
+        )
+    }
+
+    fun regenerateAssistantMessage(
+        messageId: String,
+        profile: AiAgentProfile? = null,
+        endpoint: String? = null,
+        model: String? = null,
+        key: String? = null,
+        allowActions: Boolean? = null,
+        host: Boolean? = null,
+        context: MeetingAssistantReadContext? = null,
+        inMeeting: Boolean? = null,
+        onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)? = null,
+        accountCurrent: (() -> Boolean)? = null,
+    ) = post {
+        if (assistantExternalActionBusy) return@post
+        val effProfile = resolveOptionalAssistantProfile(profile, endpoint, model)
+        val asyncRead = wrapCheckUpdatesAsyncRead(onCheckUpdates)
+        val currentFn = accountCurrent?.let { wrapAssistantCurrent(inMeeting, it) }
+        meetingAssistant.regenerateMessage(
+            assistantMessageId = messageId,
+            profile = effProfile,
+            apiKey = key,
+            writes = allowActions,
+            host = host,
+            context = context,
+            inMeeting = inMeeting,
+            asyncRead = asyncRead,
+            current = currentFn,
+        )
+    }
+
+    fun editAndResendAssistantMessage(
+        messageId: String,
+        newPrompt: String,
+        contextChips: List<CopilotContextChipKind>? = null,
+        profile: AiAgentProfile? = null,
+        endpoint: String? = null,
+        model: String? = null,
+        key: String? = null,
+        allowActions: Boolean? = null,
+        host: Boolean? = null,
+        context: MeetingAssistantReadContext? = null,
+        inMeeting: Boolean? = null,
+        onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)? = null,
+        accountCurrent: (() -> Boolean)? = null,
+    ) = post {
+        if (assistantExternalActionBusy) return@post
+        val effProfile = resolveOptionalAssistantProfile(profile, endpoint, model)
+        val asyncRead = wrapCheckUpdatesAsyncRead(onCheckUpdates)
+        val currentFn = accountCurrent?.let { wrapAssistantCurrent(inMeeting, it) }
+        meetingAssistant.editAndResendMessage(
+            userMessageId = messageId,
+            newPrompt = newPrompt,
+            contextChips = contextChips,
+            profile = effProfile,
+            apiKey = key,
+            writes = allowActions,
+            host = host,
+            context = context,
+            inMeeting = inMeeting,
+            asyncRead = asyncRead,
+            current = currentFn,
+        )
+    }
+
+    private fun resolveEffectiveAssistantProfile(
+        profile: AiAgentProfile?,
+        endpoint: String,
+        model: String,
+    ): AiAgentProfile = profile?.copy(
+        endpoint = profile.endpoint.ifBlank { endpoint },
+        model = profile.model.ifBlank { model },
+    ) ?: AiAgentProfile(
+        id = AiAgentProfile.DEFAULT_PROFILE_ID,
+        protocol = AiProtocolDialect.OpenAiChatSse,
+        endpoint = endpoint,
+        model = model,
+    )
+
+    private fun resolveOptionalAssistantProfile(
+        profile: AiAgentProfile?,
+        endpoint: String?,
+        model: String?,
+    ): AiAgentProfile? {
+        if (profile != null) {
+            return profile.copy(
+                endpoint = profile.endpoint.ifBlank { endpoint.orEmpty() },
+                model = profile.model.ifBlank { model.orEmpty() },
+            )
+        }
+        if (endpoint != null && model != null) {
+            return AiAgentProfile(
+                id = AiAgentProfile.DEFAULT_PROFILE_ID,
+                protocol = AiProtocolDialect.OpenAiChatSse,
+                endpoint = endpoint,
+                model = model,
+            )
+        }
+        return null
+    }
+
+    private fun wrapCheckUpdatesAsyncRead(
+        onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)?,
+    ): ((MeetingAssistantTools.Invocation, (JSONObject) -> Unit) -> (() -> Unit)?)? =
+        onCheckUpdates?.let { checkFn ->
+            { invocation, finish ->
+                if (invocation.tool == MeetingAssistantTools.Tool.CheckForUpdates) {
+                    checkFn { snap -> finish(MeetingAssistantTools.formatAppUpdateStatus(snap, includeOk = true)) }
+                } else null
+            }
+        }
+
+    private fun wrapAssistantCurrent(
+        inMeeting: Boolean?,
+        accountCurrent: () -> Boolean,
+    ): () -> MeetingRoomUiState? {
+        val roomEpoch = generation
+        val sessEpoch = assistantEpoch
+        val expectedInMeeting = inMeeting ?: mutableUiState.value.hasActiveMeeting
+        val targetMeetingId = mutableUiState.value.meetingId
+        return {
+            val current = mutableUiState.value
+            if (expectedInMeeting) {
+                current.takeIf {
+                    generation == roomEpoch &&
+                        assistantEpoch == sessEpoch &&
+                        it.meetingId == targetMeetingId &&
+                        allowsSpeech(it) &&
+                        accountCurrent()
+                }?.let { st ->
+                    val ticker = mutableLiveTicker.value
+                    st.copy(
+                        elapsedSeconds = ticker.elapsedSeconds,
+                        localRecordingSeconds = ticker.localRecordingSeconds,
+                        qosMetrics = ticker.qosMetrics,
+                        rendererMetrics = videoRenderRouter.metrics.value,
+                    )
+                }
+            } else {
+                current.takeIf {
+                    generation == roomEpoch &&
+                        assistantEpoch == sessEpoch &&
+                        !it.hasActiveMeeting &&
+                        it.connectionState == RoomConnectionBannerState.Idle &&
+                        accountCurrent()
+                }
+            }
+        }
+    }
+
     fun askMeetingAssistant(
         meetingId: String,
         endpoint: String,
@@ -2143,28 +2367,28 @@ class MeetingRoomEngine internal constructor(
         host: Boolean,
         context: MeetingAssistantReadContext,
         onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)? = null,
+        profile: AiAgentProfile? = null,
+        images: List<CopilotImageAttachment> = emptyList(),
+        contextChips: List<CopilotContextChipKind> = emptyList(),
+        chatMode: AiChatMode = meetingAssistant.currentChatMode(),
         accountCurrent: () -> Boolean,
     ) = post {
         if (assistantExternalActionBusy) return@post
         val roomEpoch = generation
         val sessEpoch = assistantEpoch
-        val asyncRead: ((MeetingAssistantTools.Invocation, (JSONObject) -> Unit) -> (() -> Unit)?)? =
-            onCheckUpdates?.let { checkFn ->
-                { invocation, finish ->
-                    if (invocation.tool == MeetingAssistantTools.Tool.CheckForUpdates) {
-                        checkFn { snap -> finish(MeetingAssistantTools.formatAppUpdateStatus(snap, includeOk = true)) }
-                    } else null
-                }
-            }
-        meetingAssistant.start(
-            endpoint = endpoint,
-            model = model,
-            key = key,
+        val effectiveProfile = resolveEffectiveAssistantProfile(profile, endpoint, model)
+        val asyncRead = wrapCheckUpdatesAsyncRead(onCheckUpdates)
+        meetingAssistant.sendMessage(
+            profile = effectiveProfile,
+            apiKey = key,
             prompt = prompt,
             writes = allowActions,
             host = host,
             context = context,
             inMeeting = true,
+            images = images,
+            contextChips = contextChips,
+            chatMode = chatMode,
             asyncRead = asyncRead,
         ) {
             val current = mutableUiState.value
@@ -2173,7 +2397,6 @@ class MeetingRoomEngine internal constructor(
                     assistantEpoch == sessEpoch &&
                     it.meetingId == meetingId &&
                     allowsSpeech(it) &&
-                    !it.e2eeEnabled &&
                     accountCurrent()
             }?.let { st ->
                 val ticker = mutableLiveTicker.value
@@ -2195,6 +2418,10 @@ class MeetingRoomEngine internal constructor(
         allowActions: Boolean,
         context: MeetingAssistantReadContext,
         onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)? = null,
+        profile: AiAgentProfile? = null,
+        images: List<CopilotImageAttachment> = emptyList(),
+        contextChips: List<CopilotContextChipKind> = emptyList(),
+        chatMode: AiChatMode = meetingAssistant.currentChatMode(),
         accountCurrent: () -> Boolean,
     ) = post {
         if (assistantExternalActionBusy) return@post
@@ -2206,23 +2433,19 @@ class MeetingRoomEngine internal constructor(
         }
         val roomEpoch = generation
         val sessEpoch = assistantEpoch
-        val asyncRead: ((MeetingAssistantTools.Invocation, (JSONObject) -> Unit) -> (() -> Unit)?)? =
-            onCheckUpdates?.let { checkFn ->
-                { invocation, finish ->
-                    if (invocation.tool == MeetingAssistantTools.Tool.CheckForUpdates) {
-                        checkFn { snap -> finish(MeetingAssistantTools.formatAppUpdateStatus(snap, includeOk = true)) }
-                    } else null
-                }
-            }
-        meetingAssistant.start(
-            endpoint = endpoint,
-            model = model,
-            key = key,
+        val effectiveProfile = resolveEffectiveAssistantProfile(profile, endpoint, model)
+        val asyncRead = wrapCheckUpdatesAsyncRead(onCheckUpdates)
+        meetingAssistant.sendMessage(
+            profile = effectiveProfile,
+            apiKey = key,
             prompt = prompt,
             writes = allowActions,
             host = false,
             context = context,
             inMeeting = false,
+            images = images,
+            contextChips = contextChips,
+            chatMode = chatMode,
             asyncRead = asyncRead,
         ) {
             val current = mutableUiState.value
@@ -2236,7 +2459,16 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
-    fun cancelMeetingAssistant() = post { resetMeetingAssistantLocked() }
+    fun cancelMeetingAssistant() = post {
+        ++assistantEpoch
+        assistantExternalActionBusy = false
+        ++assistantExternalActionSeq
+        meetingAssistant.cancelActiveTurn()
+    }
+
+    fun setVoiceInputPcmTap(listener: ((ShortArray, Int, Int) -> Unit)?) {
+        localVoiceInputTap?.set(listener)
+    }
 
     fun resetAssistantSession() = post { resetMeetingAssistantLocked() }
 
@@ -2254,11 +2486,17 @@ class MeetingRoomEngine internal constructor(
         onExternalAction: (command: MeetingAssistantCommand, epoch: Long, complete: (Boolean, String) -> Unit) -> Unit,
     ) = post {
         val current = mutableUiState.value
-        if (!allowsSpeech(current) || current.e2eeEnabled) {
+        if (!allowsSpeech(current)) {
             resetMeetingAssistantLocked()
             return@post
         }
         val action = meetingAssistant.take(id, approved, expectedInMeeting = true) ?: return@post
+        if (current.e2eeEnabled && !meetingAssistant.isE2eeContextAuthorized() &&
+            !action.tool.isAvailableIn(inMeeting = true, allowInMeetingTools = false)
+        ) {
+            meetingAssistant.completeAction(id, false, AppStrings.get(S.media_assistant_exec_not_allowed))
+            return@post
+        }
         val roomEpoch = generation
         val epoch = assistantEpoch
         fun dispatchExternal(command: MeetingAssistantCommand) {
@@ -2269,15 +2507,15 @@ class MeetingRoomEngine internal constructor(
                 post {
                     if (assistantExternalActionSeq != seq) return@post
                     assistantExternalActionBusy = false
-                    if (assistantEpoch != epoch || generation != roomEpoch ||
-                        !allowsSpeech(mutableUiState.value) || mutableUiState.value.e2eeEnabled
+                    val isTransition = (command.toolId == MeetingAssistantTools.Tool.Leave.id && ok)
+                    if (!isTransition &&
+                        (assistantEpoch != epoch || generation != roomEpoch || !allowsSpeech(mutableUiState.value))
                     ) {
                         meetingAssistant.reset()
                         return@post
                     }
-                    meetingAssistant.projectAnswer(
-                        message.ifBlank { AppStrings.get(if (ok) S.media_assistant_exec_ok else S.media_assistant_exec_failed) }
-                    )
+                    val finalMsg = message.ifBlank { AppStrings.get(if (ok) S.media_assistant_exec_ok else S.media_assistant_exec_failed) }
+                    meetingAssistant.completeAction(id, ok, finalMsg, isMeetingTransition = isTransition)
                 }
             }
         }
@@ -2287,38 +2525,38 @@ class MeetingRoomEngine internal constructor(
                     setMicrophoneLocked(!action.value, generation, fromStartup = false)
                     true
                 }
-                finishLocalAssistantAction(ok)
+                finishLocalAssistantAction(id, ok)
             }
             MeetingAssistantTools.Tool.Camera -> {
                 val ok = !current.camBusy && run {
                     setCameraLocked(action.value, generation, fromStartup = false)
                     true
                 }
-                finishLocalAssistantAction(ok)
+                finishLocalAssistantAction(id, ok)
             }
             MeetingAssistantTools.Tool.Send -> {
                 sendChatMessageLocked(action.text)
-                finishLocalAssistantAction(true)
+                finishLocalAssistantAction(id, true)
             }
             MeetingAssistantTools.Tool.Collaboration -> {
                 if (action.shareQuality != null) {
                     setScreenShareQualityLocked(action.shareQuality)
-                    finishLocalAssistantAction(true)
+                    finishLocalAssistantAction(id, true)
                 } else if (action.value) {
                     dispatchExternal(MeetingAssistantCommand("activate_whiteboard"))
                 } else {
                     stopScreenShareLocked()
                     rebuildParticipants()
-                    finishLocalAssistantAction(true)
+                    finishLocalAssistantAction(id, true)
                 }
             }
             MeetingAssistantTools.Tool.Leave -> {
-                if (action.value && !host) finishLocalAssistantAction(false)
+                if (action.value && !host) finishLocalAssistantAction(id, false)
                 else dispatchExternal(MeetingAssistantCommand(action.tool.id, action.args))
             }
             MeetingAssistantTools.Tool.Moderation -> {
                 if (!host) {
-                    finishLocalAssistantAction(false)
+                    finishLocalAssistantAction(id, false)
                     return@post
                 }
                 val modAction = action.args.optString("action")
@@ -2332,25 +2570,25 @@ class MeetingRoomEngine internal constructor(
                         if (ok && action.args.has("whiteboard_writers_open")) {
                             ok = api.setWhiteboardWritersOpen(roomHandle, action.args.optBoolean("whiteboard_writers_open")) == 0
                         }
-                        finishLocalAssistantAction(ok)
+                        finishLocalAssistantAction(id, ok)
                     }
                     "mute_all" -> {
                         val remoteIds = current.participants
                             .filter { !it.isLocal && !it.identity.startsWith("lk-agent-") && it.identity.isNotBlank() }
                             .map { it.identity }
                         if (remoteIds.isEmpty()) {
-                            meetingAssistant.projectAnswer(AppStrings.get(S.media_assistant_no_other_participants))
+                            meetingAssistant.completeAction(id, false, AppStrings.get(S.media_assistant_no_other_participants))
                         } else {
                             val muted = action.args.optBoolean("muted", true)
                             val ok = sendHostStreamModerationLocked(remoteIds, cameraOn = null, microphoneOn = !muted)
-                            finishLocalAssistantAction(ok)
+                            finishLocalAssistantAction(id, ok)
                         }
                     }
                     "set_participant_mic", "set_participant_camera" -> {
                         val targetId = action.args.optString("target_user_id").trim()
                         val target = current.participants.firstOrNull { it.identity == targetId && !it.isLocal }
                         if (target == null) {
-                            finishLocalAssistantAction(false)
+                            finishLocalAssistantAction(id, false)
                         } else {
                             val enabled = action.args.optBoolean("enabled")
                             val ok = if (modAction == "set_participant_mic") {
@@ -2358,16 +2596,16 @@ class MeetingRoomEngine internal constructor(
                             } else {
                                 sendHostStreamModerationLocked(listOf(targetId), cameraOn = enabled, microphoneOn = null)
                             }
-                            finishLocalAssistantAction(ok)
+                            finishLocalAssistantAction(id, ok)
                         }
                     }
                     "transfer_host", "kick_participant" -> {
                         val targetId = action.args.optString("target_user_id").trim()
                         val target = current.participants.firstOrNull { it.identity == targetId && !it.isLocal }
-                        if (target == null) finishLocalAssistantAction(false)
+                        if (target == null) finishLocalAssistantAction(id, false)
                         else dispatchExternal(MeetingAssistantCommand(action.tool.id, action.args))
                     }
-                    else -> finishLocalAssistantAction(false)
+                    else -> finishLocalAssistantAction(id, false)
                 }
             }
             MeetingAssistantTools.Tool.UpdatePreferences,
@@ -2381,7 +2619,7 @@ class MeetingRoomEngine internal constructor(
             MeetingAssistantTools.Tool.ManageContactRequest,
             MeetingAssistantTools.Tool.UpdateMyProfile,
             MeetingAssistantTools.Tool.CallContact -> dispatchExternal(MeetingAssistantCommand(action.tool.id, action.args))
-            else -> finishLocalAssistantAction(false)
+            else -> finishLocalAssistantAction(id, false)
         }
     }
 
@@ -2411,7 +2649,8 @@ class MeetingRoomEngine internal constructor(
             MeetingAssistantTools.Tool.ManageContactGroup,
             MeetingAssistantTools.Tool.UpdateContactRelation,
             MeetingAssistantTools.Tool.ManageContactRequest,
-            MeetingAssistantTools.Tool.UpdateMyProfile -> {
+            MeetingAssistantTools.Tool.UpdateMyProfile,
+            MeetingAssistantTools.Tool.CallContact -> {
                 val seq = ++assistantExternalActionSeq
                 assistantExternalActionBusy = true
                 meetingAssistant.projectBusy()
@@ -2419,22 +2658,24 @@ class MeetingRoomEngine internal constructor(
                     post {
                         if (assistantExternalActionSeq != seq) return@post
                         assistantExternalActionBusy = false
-                        if (assistantEpoch != epoch || generation != roomEpoch) {
+                        val isTransition = (action.tool == MeetingAssistantTools.Tool.JoinOrStartMeeting && ok)
+                        if (!isTransition && (assistantEpoch != epoch || generation != roomEpoch)) {
                             return@post
                         }
-                        meetingAssistant.projectAnswer(
-                            message.ifBlank { AppStrings.get(if (ok) S.media_assistant_exec_ok else S.media_assistant_exec_failed) }
-                        )
+                        val finalMsg = message.ifBlank { AppStrings.get(if (ok) S.media_assistant_exec_ok else S.media_assistant_exec_failed) }
+                        meetingAssistant.completeAction(id, ok, finalMsg, isMeetingTransition = isTransition)
                     }
                 }
             }
-            else -> finishLocalAssistantAction(false)
+            else -> finishLocalAssistantAction(id, false)
         }
     }
 
-    private fun finishLocalAssistantAction(executed: Boolean) {
-        meetingAssistant.projectAnswer(
-            if (executed) AppStrings.get(S.media_assistant_exec_submitted) else AppStrings.get(S.media_assistant_exec_not_allowed)
+    private fun finishLocalAssistantAction(actionId: Long, executed: Boolean) {
+        meetingAssistant.completeAction(
+            actionId,
+            executed,
+            if (executed) AppStrings.get(S.media_assistant_exec_submitted) else AppStrings.get(S.media_assistant_exec_not_allowed),
         )
     }
 
@@ -2460,7 +2701,7 @@ class MeetingRoomEngine internal constructor(
         val st = mutableUiState.value
         if (assistantEpoch != epoch) return false
         return if (inMeeting) {
-            !st.e2eeEnabled && st.connectionState == RoomConnectionBannerState.Connected
+            st.connectionState == RoomConnectionBannerState.Connected
         } else {
             !st.hasActiveMeeting && st.connectionState == RoomConnectionBannerState.Idle
         }
@@ -2676,6 +2917,10 @@ class MeetingRoomEngine internal constructor(
 
     fun stopMeetingSpeech() = post { stopSpeechLocked() }
 
+    fun setTranslationIncludeLocalMic(include: Boolean) {
+        translationIncludeLocalMic = include
+    }
+
     private fun startSpeechLocked(
         publish: Boolean,
         forceTakeover: Boolean,
@@ -2814,6 +3059,7 @@ class MeetingRoomEngine internal constructor(
         val safeSource = com.cohavora.core.network.SafeLogRedactor.redactText(caption.text).trim()
         if (safeSource.isEmpty()) return
         val shouldTranslate = caption.final &&
+            (!local || translationIncludeLocalMic) &&
             st.speechMode == MeetingSpeechMode.RoomAgent &&
             !st.e2eeEnabled &&
             captionAgentRoom != 0L &&
@@ -3266,6 +3512,7 @@ class MeetingRoomEngine internal constructor(
         fun startCapture() {
             pendingShareProjection = null
             val started = runCatching {
+                mgr.updateStatusBarMask(shareStatusBarMaskEnabled, shareStatusBarHeightPx)
                 mgr.startWithMediaProjection(
                     projection, screenW, screenH, dpi, screenVideoSource,
                     0L, false, qualityMode,
@@ -3430,6 +3677,12 @@ class MeetingRoomEngine internal constructor(
 
     fun updateShareCallProtection(enabled: Boolean) = post {
         shareCallProtectionEnabled = enabled
+    }
+
+    fun updateShareStatusBarMask(enabled: Boolean, statusBarHeightPx: Int) = post {
+        shareStatusBarMaskEnabled = enabled
+        shareStatusBarHeightPx = statusBarHeightPx.coerceAtLeast(0)
+        screenShareManager?.updateStatusBarMask(enabled, shareStatusBarHeightPx)
     }
 
     fun setScreenShareAudioEnabled(enabled: Boolean) = post {
@@ -5251,7 +5504,8 @@ class MeetingRoomEngine internal constructor(
                 operationalReady = terminal.operationalReady,
                 connectionState = RoomConnectionBannerState.Idle,
                 bannerMessage = reason,
-                rendererMetrics = videoRenderRouter.metrics.value
+                rendererMetrics = videoRenderRouter.metrics.value,
+                assistant = meetingAssistant.currentUiSnapshot(),
             )
         }
         mutableSessionEnded.tryEmit(endedId to reason)
@@ -5768,7 +6022,8 @@ class MeetingRoomEngine internal constructor(
                 startupCommitted = terminal.startupCommitted,
                 operationalReady = terminal.operationalReady,
                 bannerMessage = msg,
-                rendererMetrics = videoRenderRouter.metrics.value
+                rendererMetrics = videoRenderRouter.metrics.value,
+                assistant = meetingAssistant.currentUiSnapshot(),
             )
             mutableSessionEnded.tryEmit(endedId to msg)
         }

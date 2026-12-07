@@ -7,6 +7,7 @@
 
 #if defined(__ANDROID__)
 #include <android/log.h>
+#include "rtc/android/android_decoder_catalog.h"
 #endif
 
 #include <algorithm>
@@ -446,6 +447,9 @@ extern "C" {
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     g_jvm = vm;
+#if defined(__ANDROID__)
+    livekit::android::SetAndroidJavaVm(vm);
+#endif
     return JNI_VERSION_1_6;
 }
 
