@@ -1,0 +1,9 @@
+-keep-global-name
+nativeKernel
+CohavoraOhosNapiModule
+-keep
+./Index.ets
+./src/main/cpp/types/libcohavora_ohos_napi/index.d.ts
+./src/main/ets/NativeAbiContract.ets
+./src/main/ets/KernelNativeBridge.ets
+./src/main/ets/BusinessNativeBridge.ets

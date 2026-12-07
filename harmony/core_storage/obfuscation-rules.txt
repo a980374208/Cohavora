@@ -1,0 +1,12 @@
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-compact
+-remove-log
+-keep-file-name
+Index
+StorageTaskWorkers
+StorageSqlSchema
+-keep
+./Index.ets
+./src/main/ets/StorageTaskWorkers.ets
+./src/main/ets/StorageSqlSchema.ets

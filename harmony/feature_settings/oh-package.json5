@@ -1,0 +1,15 @@
+{
+  "name": "feature_settings",
+  "version": "1.0.0",
+  "description": "Cohavora OHOS Settings, Search Index, Theme/Language Hot-Swap, Camera/Audio Hardware Testing, E2EE & Kernel ABI Diagnostics.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_model": "file:../core_model",
+    "core_designsystem": "file:../core_designsystem",
+    "core_kernel": "file:../core_kernel",
+    "core_media": "file:../core_media",
+    "core_network": "file:../core_network"
+  }
+}

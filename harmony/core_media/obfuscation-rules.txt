@@ -1,0 +1,11 @@
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-compact
+-remove-log
+-keep-file-name
+Index
+SpeechWavWorker
+-keep
+./Index.ets
+-keep
+./src/main/ets/SpeechWavWorker.ets

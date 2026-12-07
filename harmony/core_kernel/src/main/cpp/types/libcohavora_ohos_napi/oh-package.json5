@@ -1,0 +1,6 @@
+{
+  "name": "libcohavora_ohos_napi.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "Type declarations for libcohavora_ohos_napi C11 kernel and business ABI."
+}

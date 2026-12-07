@@ -1,0 +1,40 @@
+{
+  "boringssl_prefix": "cohavora_bssl",
+  "compile_definitions": [
+    "RTC_ENABLE_H265"
+  ],
+  "configurations": {
+    "Debug": {
+      "abi": {
+        "arch": "x86_64",
+        "pic": true,
+        "rtti": true,
+        "stdlib": "libc++"
+      },
+      "args_gn_sha256": "0abcad4dbdaadc32d1a224b86b84e4bea20d1a6b76e86f0a34de23eaf2bca336",
+      "external_static_libraries": {},
+      "library_sha256": "a462f84ff3a8f3d53095b218815441fcbc49478e70d8b0d566dcba13f07e8434",
+      "library_size": 301164536
+    },
+    "Release": {
+      "abi": {
+        "arch": "x86_64",
+        "pic": true,
+        "rtti": true,
+        "stdlib": "libc++"
+      },
+      "args_gn_sha256": "424b4f30778704ffec4d4b49ab3cc065a13d2552b2629f313b0ab7310d9d9872",
+      "external_static_libraries": {},
+      "library_sha256": "ec11ab8617ff2da02522d73a315bf105872c1dab09d23bd4bb1c05afaeb3962d",
+      "library_size": 56805372
+    }
+  },
+  "package_id": "webrtc-7f7e8b66d8-ohos-x86_64",
+  "platform": "ohos-x86_64",
+  "schema_version": 1,
+  "source": {
+    "branch": "m_144_hard_encoder",
+    "repository": "https://github.com/a980374208/webrtc_hardEncoder",
+    "webrtc": "7f7e8b66d86db9c4cca0f3d2f2709597c2f3e34c"
+  }
+}
