@@ -1,0 +1,173 @@
+import { AppearanceMode } from 'core_model';
+
+export const COHAVORA_THEME_MODE_KEY: string = 'cohavora_appearance_mode';
+export const COHAVORA_BOTTOM_INSET_VP_KEY: string = 'cohavora_bottom_avoid_inset_vp';
+export const COHAVORA_TOP_INSET_VP_KEY: string = 'cohavora_top_avoid_inset_vp';
+export const COHAVORA_WINDOW_WIDTH_VP_KEY: string = 'cohavora_window_width_vp';
+export const COHAVORA_IS_EXPANDED_LAYOUT_KEY: string = 'cohavora_is_expanded_layout';
+export const EXPANDED_LAYOUT_BREAKPOINT_VP: number = 600;
+
+export interface CohavoraPalette {
+  mode: AppearanceMode;
+  isDark: boolean;
+  bg: string;
+  surface: string;
+  surfaceAlt: string;
+  surfaceTonal: string;
+  border: string;
+  text: string;
+  textSub: string;
+  textMuted: string;
+  accent: string;
+  accent2: string;
+  accentSoft: string;
+  onAccent: string;
+  danger: string;
+  dangerSoft: string;
+  success: string;
+  successSoft: string;
+  warning: string;
+  warningSoft: string;
+  stageBg: string;
+  stageCard: string;
+  glassBg: string;
+  glassBorder: string;
+}
+
+export const OBSIDIAN_PALETTE: CohavoraPalette = {
+  mode: AppearanceMode.OBSIDIAN,
+  isDark: true,
+  bg: '#FF0D1117',
+  surface: '#FF161C26',
+  surfaceAlt: '#FF1E2634',
+  surfaceTonal: '#FF182A3C',
+  border: '#18FFFFFF',
+  text: '#FFF0F6FC',
+  textSub: '#FFB1BAC7',
+  textMuted: '#FF7D8899',
+  accent: '#FF58B4FF',
+  accent2: '#FF2DD4BF',
+  accentSoft: '#2E58B4FF',
+  onAccent: '#FF061826',
+  danger: '#FFFF6B78',
+  dangerSoft: '#29FF6B78',
+  success: '#FF4ADE80',
+  successSoft: '#294ADE80',
+  warning: '#FFFBBF24',
+  warningSoft: '#29FBBF24',
+  stageBg: '#FF070A0F',
+  stageCard: '#FF141C27',
+  glassBg: '#E0181F2B',
+  glassBorder: '#24FFFFFF'
+};
+
+export const TEAL_PALETTE: CohavoraPalette = {
+  mode: AppearanceMode.TEAL,
+  isDark: false,
+  bg: '#FFEFF6F3',
+  surface: '#FFFFFFFF',
+  surfaceAlt: '#FFE3EFEA',
+  surfaceTonal: '#FFD4ECE4',
+  border: '#FFCDE0D9',
+  text: '#FF13241F',
+  textSub: '#FF436158',
+  textMuted: '#FF6C877F',
+  accent: '#FF0D7A67',
+  accent2: '#FF29A69B',
+  accentSoft: '#FFD7EFE8',
+  onAccent: '#FFFFFFFF',
+  danger: '#FFD9363E',
+  dangerSoft: '#FFFDEBEC',
+  success: '#FF15803D',
+  successSoft: '#FFE6F6EC',
+  warning: '#FFB45309',
+  warningSoft: '#FFFEF3C7',
+  stageBg: '#FF12241F',
+  stageCard: '#FF1D352E',
+  glassBg: '#F0FFFFFF',
+  glassBorder: '#FFCDE0D9'
+};
+
+export const BUSINESS_LIGHT_PALETTE: CohavoraPalette = {
+  mode: AppearanceMode.BUSINESS_LIGHT,
+  isDark: false,
+  bg: '#FFF5F7FA',
+  surface: '#FFFFFFFF',
+  surfaceAlt: '#FFEEF1F6',
+  surfaceTonal: '#FFEAF3FF',
+  border: '#FFDFE3E8',
+  text: '#FF1F2329',
+  textSub: '#FF4E5969',
+  textMuted: '#FF788292',
+  accent: '#FF0969DA',
+  accent2: '#FF0759B8',
+  accentSoft: '#FFEAF3FF',
+  onAccent: '#FFFFFFFF',
+  danger: '#FFD9363E',
+  dangerSoft: '#FFFDEBEC',
+  success: '#FF15803D',
+  successSoft: '#FFE8F5EE',
+  warning: '#FFB45309',
+  warningSoft: '#FFFEF3C7',
+  stageBg: '#FF121820',
+  stageCard: '#FF1F2733',
+  glassBg: '#F2FFFFFF',
+  glassBorder: '#FFDFE3E8'
+};
+
+export function paletteForMode(mode: AppearanceMode): CohavoraPalette {
+  switch (mode) {
+    case AppearanceMode.OBSIDIAN:
+      return OBSIDIAN_PALETTE;
+    case AppearanceMode.BUSINESS_LIGHT:
+      return BUSINESS_LIGHT_PALETTE;
+    default:
+      return TEAL_PALETTE;
+  }
+}
+
+export class CohavoraTheme {
+  public static initDefaults(
+    mode: AppearanceMode = AppearanceMode.TEAL,
+    topInsetVp: number = 0,
+    bottomInsetVp: number = 0
+  ): void {
+    AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, mode);
+    AppStorage.setOrCreate(COHAVORA_TOP_INSET_VP_KEY, topInsetVp);
+    AppStorage.setOrCreate(COHAVORA_BOTTOM_INSET_VP_KEY, bottomInsetVp);
+    AppStorage.setOrCreate(COHAVORA_WINDOW_WIDTH_VP_KEY, 390);
+    AppStorage.setOrCreate(COHAVORA_IS_EXPANDED_LAYOUT_KEY, false);
+  }
+
+  public static setWindowWidthVp(widthVp: number): void {
+    const safeWidth: number = Math.max(0, widthVp);
+    AppStorage.setOrCreate(COHAVORA_WINDOW_WIDTH_VP_KEY, safeWidth);
+    AppStorage.setOrCreate(
+      COHAVORA_IS_EXPANDED_LAYOUT_KEY,
+      safeWidth >= EXPANDED_LAYOUT_BREAKPOINT_VP
+    );
+  }
+
+  public static setAppearanceMode(mode: AppearanceMode): void {
+    AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, mode);
+  }
+
+  public static getAppearanceMode(): AppearanceMode {
+    const raw: AppearanceMode | undefined = AppStorage.get<AppearanceMode>(COHAVORA_THEME_MODE_KEY);
+    return raw !== undefined ? raw : AppearanceMode.TEAL;
+  }
+
+  public static currentPalette(): CohavoraPalette {
+    return paletteForMode(CohavoraTheme.getAppearanceMode());
+  }
+
+  public static setAvoidInsets(topVp: number, bottomVp: number): void {
+    AppStorage.setOrCreate(COHAVORA_TOP_INSET_VP_KEY, Math.max(0, topVp));
+    AppStorage.setOrCreate(COHAVORA_BOTTOM_INSET_VP_KEY, Math.max(0, bottomVp));
+  }
+}
+
+export function argbNumberToHex(argb: number): string {
+  const unsigned: number = argb >>> 0;
+  return '#' + unsigned.toString(16).padStart(8, '0').toUpperCase();
+}

@@ -1,0 +1,17 @@
+{
+  "name": "feature_meeting",
+  "version": "1.0.0",
+  "description": "Cohavora OHOS in-meeting stage, 2x2 video grid, draggable PIP, MVD participants/chat/minutes lists, and control sheets.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_model": "file:../core_model",
+    "core_kernel": "file:../core_kernel",
+    "core_designsystem": "file:../core_designsystem",
+    "core_media": "file:../core_media",
+    "feature_share": "file:../feature_share",
+    "feature_whiteboard": "file:../feature_whiteboard",
+    "feature_annotation": "file:../feature_annotation"
+  }
+}

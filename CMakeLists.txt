@@ -22,7 +22,8 @@ option(COHAVORA_BUILD_KERNEL_ONLY
 
 if(NOT DEFINED VCPKG_MANIFEST_FEATURES)
     if(COHAVORA_BUILD_KERNEL_ONLY
-            OR (DEFINED COHAVORA_BUILD_MEETING_APP AND NOT COHAVORA_BUILD_MEETING_APP))
+            OR (DEFINED COHAVORA_BUILD_MEETING_APP AND NOT COHAVORA_BUILD_MEETING_APP)
+            OR (DEFINED CMAKE_SYSTEM_NAME AND CMAKE_SYSTEM_NAME STREQUAL "OHOS"))
         set(VCPKG_MANIFEST_FEATURES "")
     else()
         set(VCPKG_MANIFEST_FEATURES "desktop-ui")
@@ -118,7 +119,13 @@ project(Cohavora VERSION 0.0.1
     LANGUAGES C CXX)
 set(COHAVORA_DISPLAY_NAME "Cohavora · 开源音视频会议客户端")
 
-if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID OR (APPLE AND CMAKE_SIZEOF_VOID_P))
+if(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    set(COHAVORA_IS_OHOS ON)
+else()
+    set(COHAVORA_IS_OHOS OFF)
+endif()
+
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID OR COHAVORA_IS_OHOS OR (APPLE AND CMAKE_SIZEOF_VOID_P))
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
         message(FATAL_ERROR
             "The selected compiler is not targeting the required 64-bit ABI.")
@@ -155,7 +162,7 @@ else()
 endif()
 cohavora_compat_option(COHAVORA_BUILD_SAMPLES LIVEKIT_BUILD_SAMPLES
     "Build standalone sample applications" ${cohavora_samples_default})
-if(APPLE)
+if(APPLE OR COHAVORA_IS_OHOS)
     set(cohavora_meeting_app_default OFF)
 else()
     set(cohavora_meeting_app_default ON)
@@ -310,11 +317,29 @@ if(NOT DEFINED DEPS_DIR)
 endif()
 
 # WebRTC Root Directory
+if(COHAVORA_IS_OHOS)
+    if(DEFINED OHOS_ARCH AND NOT OHOS_ARCH STREQUAL "")
+        if(OHOS_ARCH STREQUAL "x86_64")
+            set(cohavora_ohos_webrtc_arch "x86_64")
+        elseif(OHOS_ARCH MATCHES "^(arm64-v8a|arm64|aarch64)$")
+            set(cohavora_ohos_webrtc_arch "arm64")
+        else()
+            message(FATAL_ERROR "Unsupported OHOS_ARCH '${OHOS_ARCH}'; only 64-bit arm64-v8a and x86_64 are supported")
+        endif()
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(cohavora_ohos_webrtc_arch "x86_64")
+    else()
+        set(cohavora_ohos_webrtc_arch "arm64")
+    endif()
+endif()
+
 if(NOT DEFINED WEBRTC_ROOT)
     if(DEFINED ENV{WEBRTC_ROOT})
         set(WEBRTC_ROOT "$ENV{WEBRTC_ROOT}")
     elseif(ANDROID AND EXISTS "${DEPS_DIR}/webrtc-android-arm64")
         set(WEBRTC_ROOT "${DEPS_DIR}/webrtc-android-arm64")
+    elseif(COHAVORA_IS_OHOS AND EXISTS "${DEPS_DIR}/webrtc-ohos-${cohavora_ohos_webrtc_arch}")
+        set(WEBRTC_ROOT "${DEPS_DIR}/webrtc-ohos-${cohavora_ohos_webrtc_arch}")
     else()
         set(WEBRTC_ROOT "${DEPS_DIR}/webrtc")
     endif()
@@ -340,7 +365,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(WEBRTC_RELEASE_PREFIX_DIR "${WEBRTC_ROOT}/prefix/Release")
     set(WEBRTC_DEBUG_GENERATED_DIR "${WEBRTC_ROOT}/generated/Debug")
     set(WEBRTC_RELEASE_GENERATED_DIR "${WEBRTC_ROOT}/generated/Release")
-elseif(ANDROID OR APPLE)
+elseif(ANDROID OR APPLE OR COHAVORA_IS_OHOS)
     set(WEBRTC_DEBUG_LIB "${WEBRTC_ROOT}/lib/Debug/libwebrtc.a")
     set(WEBRTC_RELEASE_LIB "${WEBRTC_ROOT}/lib/Release/libwebrtc.a")
     set(WEBRTC_DEBUG_PREFIX_DIR "${WEBRTC_ROOT}/prefix/Debug")
@@ -654,6 +679,73 @@ elseif(APPLE)
     if(IOS)
         add_compile_definitions(WEBRTC_IOS)
     endif()
+elseif(COHAVORA_IS_OHOS)
+    add_compile_definitions(WEBRTC_POSIX WEBRTC_LINUX WEBRTC_OHOS)
+    target_sources(cohavora_kernel_rtc PRIVATE
+        src/rtc/ohos/audio_device_ohos.cpp
+        src/rtc/ohos/ohos_avcodec_video_decoder.cpp
+        src/rtc/ohos/ohos_avcodec_video_encoder.cpp
+        src/rtc/ohos/ohos_camera_capture.cpp
+        src/rtc/ohos/ohos_native_frame_painter.cpp
+        src/rtc/ohos/ohos_native_image_reader.cpp
+        src/rtc/ohos/ohos_screen_capture.cpp
+        src/rtc/ohos/ohos_tls_bridge.cpp
+        src/rtc/ohos/ohos_xcomponent_renderer.cpp)
+    target_include_directories(cohavora_kernel_rtc PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/kernel_c")
+    find_package(Threads REQUIRED)
+    find_library(COHAVORA_OHOS_HILOG_LIB hilog_ndk.z REQUIRED)
+    find_library(COHAVORA_OHOS_AUDIO_LIB ohaudio REQUIRED)
+    find_library(COHAVORA_OHOS_CAMERA_LIB ohcamera REQUIRED)
+    find_library(COHAVORA_OHOS_MEDIA_CODECBASE_LIB native_media_codecbase REQUIRED)
+    find_library(COHAVORA_OHOS_MEDIA_CORE_LIB native_media_core REQUIRED)
+    find_library(COHAVORA_OHOS_MEDIA_VENC_LIB native_media_venc REQUIRED)
+    find_library(COHAVORA_OHOS_MEDIA_VDEC_LIB native_media_vdec REQUIRED)
+    find_library(COHAVORA_OHOS_SCREENCAP_LIB native_avscreen_capture REQUIRED)
+    find_library(COHAVORA_OHOS_NATIVE_IMAGE_LIB native_image REQUIRED)
+    find_library(COHAVORA_OHOS_NATIVE_BUFFER_LIB native_buffer REQUIRED)
+    find_library(COHAVORA_OHOS_NATIVE_WINDOW_LIB native_window REQUIRED)
+    find_library(COHAVORA_OHOS_ACE_NDK_LIB ace_ndk.z REQUIRED)
+    find_library(COHAVORA_OHOS_QOS_LIB qos REQUIRED)
+    find_library(COHAVORA_OHOS_NATIVE_FENCE_LIB native_fence REQUIRED)
+    find_library(COHAVORA_OHOS_NET_SSL_LIB net_ssl REQUIRED)
+    find_library(COHAVORA_OHOS_EGL_LIB EGL REQUIRED)
+    # HarmonyOS libEGL updates thread-local GL hooks in libGLESv3.so (all GLES 2/3 entrypoints);
+    # libGLESv2.so is a separate stub whose dispatch table stays unbound on HarmonyOS NEXT.
+    find_library(COHAVORA_OHOS_GLES3_LIB GLESv3 REQUIRED)
+    target_link_libraries(cohavora_webrtc_sdk INTERFACE
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+        "${COHAVORA_OHOS_HILOG_LIB}"
+        "${COHAVORA_OHOS_AUDIO_LIB}"
+        "${COHAVORA_OHOS_CAMERA_LIB}"
+        "${COHAVORA_OHOS_MEDIA_CODECBASE_LIB}"
+        "${COHAVORA_OHOS_MEDIA_CORE_LIB}"
+        "${COHAVORA_OHOS_MEDIA_VENC_LIB}"
+        "${COHAVORA_OHOS_MEDIA_VDEC_LIB}"
+        "${COHAVORA_OHOS_SCREENCAP_LIB}"
+        "${COHAVORA_OHOS_NATIVE_IMAGE_LIB}"
+        "${COHAVORA_OHOS_NATIVE_BUFFER_LIB}"
+        "${COHAVORA_OHOS_NATIVE_WINDOW_LIB}"
+        "${COHAVORA_OHOS_ACE_NDK_LIB}"
+        "${COHAVORA_OHOS_QOS_LIB}"
+        "${COHAVORA_OHOS_NATIVE_FENCE_LIB}"
+        "${COHAVORA_OHOS_NET_SSL_LIB}"
+        "${COHAVORA_OHOS_EGL_LIB}"
+        "${COHAVORA_OHOS_GLES3_LIB}")
+    target_compile_options(cohavora_kernel_rtc PRIVATE
+        -Werror=unguarded-availability)
+    set_source_files_properties(
+        src/rtc/ohos/audio_device_ohos.cpp
+        src/rtc/ohos/ohos_avcodec_video_decoder.cpp
+        src/rtc/ohos/ohos_avcodec_video_encoder.cpp
+        src/rtc/ohos/ohos_camera_capture.cpp
+        src/rtc/ohos/ohos_native_frame_painter.cpp
+        src/rtc/ohos/ohos_native_image_reader.cpp
+        src/rtc/ohos/ohos_screen_capture.cpp
+        src/rtc/ohos/ohos_tls_bridge.cpp
+        src/rtc/ohos/ohos_xcomponent_renderer.cpp
+        PROPERTIES COMPILE_OPTIONS "-Werror=deprecated-declarations")
 endif()
 
 target_link_libraries(cohavora_kernel_rtc PRIVATE
@@ -677,6 +769,7 @@ endif()
 
 include(cmake/CohavoraKernelC.cmake)
 include(cmake/CohavoraKernelJni.cmake)
+include(cmake/CohavoraOhosNapi.cmake)
 if(IOS)
     add_subdirectory(samples/ios_kernel_host)
 endif()
@@ -771,6 +864,11 @@ elseif(APPLE)
         "Qt desktop meeting app is not supported on Apple platforms. "
         "Use native Swift client with COHAVORA_BUILD_KERNEL_ONLY=ON "
         "(preset 'kernel-macos-arm64-relwithdebinfo' or 'kernel-ios-arm64').")
+elseif(COHAVORA_IS_OHOS)
+    message(FATAL_ERROR
+        "Qt desktop meeting app is not supported on HarmonyOS (OHOS). "
+        "Use native ArkUI client with COHAVORA_BUILD_KERNEL_ONLY=ON "
+        "(preset 'kernel-ohos-arm64' or 'kernel-ohos-x86_64').")
 endif()
 endif()
 

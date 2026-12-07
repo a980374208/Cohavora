@@ -1,0 +1,14 @@
+{
+  "name": "feature_share",
+  "version": "1.0.0",
+  "description": "Cohavora OHOS screen share console, protection settings sheet, active share floating bar, and remote share viewport.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_model": "file:../core_model",
+    "core_kernel": "file:../core_kernel",
+    "core_designsystem": "file:../core_designsystem",
+    "core_media": "file:../core_media"
+  }
+}

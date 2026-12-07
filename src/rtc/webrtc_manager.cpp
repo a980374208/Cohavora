@@ -43,6 +43,9 @@
 #include "android/audio_device_android.h"
 #include "android/h264_mediacodec_encoder.h"
 #endif
+#if defined(__OHOS__)
+#include "ohos/audio_device_ohos.h"
+#endif
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
 #include <android/log.h>
 #include "android/h264_surface_decoder.h"
@@ -2829,6 +2832,8 @@ bool WebRTCManager::InitializeLocked() {
         } else {
 #if defined(__ANDROID__)
             raw_adm = CreateAndroidPlayoutDevice(env);
+#elif defined(__OHOS__)
+            raw_adm = livekit::ohos::CreateOhosAudioDeviceModule(env);
 #else
             raw_adm = webrtc::CreateAudioDeviceModule(
                 env, webrtc::AudioDeviceModule::kPlatformDefaultAudio);

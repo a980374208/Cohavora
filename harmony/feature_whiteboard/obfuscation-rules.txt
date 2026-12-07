@@ -1,0 +1,8 @@
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-compact
+-remove-log
+-keep-file-name
+Index
+-keep
+./Index.ets

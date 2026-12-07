@@ -1,0 +1,1880 @@
+// Native C++ NAPI declaration matching src/kernel_ohos_napi/ exports in libcohavora_ohos_napi.so.
+
+export interface RawNapiPlatformIdentity {
+  os: string;
+  osVersion: string;
+  deviceModel: string;
+}
+
+export interface RawNapiTlsTrustConfig {
+  mode: number;
+  caPem?: string;
+  verifyFn?: (hostname: string, certChainDer: Array<Uint8Array>) => boolean;
+}
+
+export interface RawNapiKernelInitConfig {
+  platformIdentity?: RawNapiPlatformIdentity;
+  disableWebrtcInit?: boolean;
+  tlsTrust?: RawNapiTlsTrustConfig;
+}
+
+export interface RawNapiKernelInitResult {
+  status: number;
+  runtime: Object | null;
+}
+
+export interface RawNapiVideoEncoderPreferenceResult {
+  status: number;
+  preference: string;
+}
+
+export interface RawNapiVideoEncoderCapsResult {
+  status: number;
+  ready: boolean;
+  amfH264: boolean;
+  amfH265: boolean;
+  nvencH264: boolean;
+  nvencH265: boolean;
+  qsvH264: boolean;
+  qsvH265: boolean;
+  vaapiH264: boolean;
+  videotoolboxH264: boolean;
+  videotoolboxH265: boolean;
+  ohosAvcodecH264: boolean;
+  ohosAvcodecH265: boolean;
+  ohosSwH264: boolean;
+  ohosSwH265: boolean;
+  ohosSwVp8: boolean;
+  ohosSwVp9: boolean;
+  ohosSwAv1: boolean;
+  ohosOpenH264: boolean;
+  ohosHwH264Name: string;
+  ohosHwH265Name: string;
+  ohosSwH264Name: string;
+  ohosSwH265Name: string;
+  ohosDecHwH264: boolean;
+  ohosDecSwH264: boolean;
+  ohosDecHwH265: boolean;
+  ohosDecSwH265: boolean;
+  ohosDecHwVp8: boolean;
+  ohosDecHwVp9: boolean;
+  ohosDecHwAv1: boolean;
+  ohosDecHwH264Name: string;
+  ohosDecHwH265Name: string;
+}
+
+export interface RawNapiRoomLifecycleCallbacks {
+  onConnectionStateChanged?: (state: number) => void;
+  onConnected?: () => void;
+  onDisconnected?: (reasonCode: number, detail: string) => void;
+  onReconnecting?: () => void;
+  onReconnected?: () => void;
+  onError?: (status: number, detail: string) => void;
+}
+
+export interface RawNapiRoomCreateResult {
+  status: number;
+  room: Object | null;
+}
+
+export interface RawNapiConnectOptions {
+  url: string;
+  token: string;
+  connectTimeoutMs?: number;
+  autoSubscribe?: boolean;
+  allowInsecureTransport?: boolean;
+  signalingOnly?: boolean;
+}
+
+export interface RawNapiParticipantInfo {
+  identity: string;
+  name: string;
+  isLocal: boolean;
+}
+
+export interface RawNapiRoomSidResult {
+  status: number;
+  sid: string;
+}
+
+export interface RawNapiRoomGenerationResult {
+  status: number;
+  generation: number;
+}
+
+export interface RawNapiResolveTrackSidResult {
+  status: number;
+  trackSid: string;
+}
+
+export interface RawNapiRoomStats {
+  timestampMs: number;
+  rttMs: number;
+  jitterMs: number;
+  packetLossPercent: number;
+  totalBytesSent: number;
+  totalBytesReceived: number;
+  availableOutgoingBitrateBps: number;
+  inboundPacketsReceived: number;
+  inboundPacketsLost: number;
+  outboundPacketsSent: number;
+  retransmittedPacketsSent: number;
+  videoSendWidth: number;
+  videoSendHeight: number;
+  videoSendFps: number;
+  videoRecvWidth: number;
+  videoRecvHeight: number;
+  videoRecvFps: number;
+  videoFreezeCount: number;
+  videoFramesDropped: number;
+  audioJitterBufferDelayMs: number;
+  audioConcealedSamples: number;
+  audioTotalSamples: number;
+  powerEfficientEncoder: boolean;
+  powerEfficientDecoder: boolean;
+  peerConnectionCount: number;
+  successfulPeerConnectionCount: number;
+  videoEncoderImpl: string;
+  videoDecoderImpl: string;
+  videoSendCodec: string;
+  videoRecvCodec: string;
+  audioCodec: string;
+  qualityLimitationReason: string;
+  transportProtocol: string;
+}
+
+export interface RawNapiRoomStatsResult {
+  status: number;
+  stats: RawNapiRoomStats | null;
+}
+
+export interface RawNapiSourceCreateResult {
+  status: number;
+  source: Object | null;
+}
+
+export interface RawNapiVideoPlane {
+  data: ArrayBuffer | Uint8Array;
+  strideBytes: number;
+  widthSamples: number;
+  heightSamples: number;
+}
+
+export interface RawNapiVideoFrameInput {
+  pixelFormat: number;
+  width: number;
+  height: number;
+  rotationDegrees?: number;
+  colorMatrix?: number;
+  colorRange?: number;
+  timestampUs?: number;
+  planes: Array<RawNapiVideoPlane>;
+}
+
+export interface RawNapiRoomMediaCallbacks {
+  onRemoteTrackSubscribed?: (
+    participantIdentity: string,
+    trackSid: string,
+    kind: number,
+    source: number
+  ) => void;
+  onRemoteTrackUnsubscribed?: (
+    participantIdentity: string,
+    trackSid: string,
+    kind: number
+  ) => void;
+  deliverVideoFramesToJs?: boolean;
+  onRemoteVideoFrame?: (
+    participantIdentity: string,
+    trackSid: string,
+    frame: Object
+  ) => void;
+  onRemoteAudioFrame?: (
+    participantIdentity: string,
+    trackSid: string,
+    pcm16: Int16Array,
+    sampleRate: number,
+    channels: number
+  ) => void;
+}
+
+export interface RawNapiPublishVideoOptions {
+  source: number;
+  trackName?: string;
+  videoCodec?: string;
+  simulcast?: boolean;
+}
+
+export interface RawNapiPublishAudioOptions {
+  source: number;
+  trackName?: string;
+  codec?: string;
+  maxBitrateBps?: number;
+  dtx?: boolean;
+  red?: boolean;
+}
+
+export interface RawNapiRemoteMediaPlanConfig {
+  videoBudget: number;
+  defaultGridPageSize: number;
+  sidebarLimit: number;
+  coalesceWindowMs: number;
+}
+
+export interface RawNapiTrackTarget {
+  participantIdentity?: string;
+  publicationSid?: string;
+  preferredSource?: number;
+}
+
+export interface RawNapiDetachedShareState {
+  active?: boolean;
+  visible?: boolean;
+  minimized?: boolean;
+  width?: number;
+  height?: number;
+  devicePixelRatio?: number;
+  track?: RawNapiTrackTarget;
+}
+
+export interface RawNapiViewportIntent {
+  viewRevision: number;
+  layoutMode: number;
+  speakerLayout: number;
+  stageContent: number;
+  page: number;
+  pageSize: number;
+  stageWidth: number;
+  stageHeight: number;
+  devicePixelRatio: number;
+  remoteVideoEnabled: boolean;
+  windowVisible: boolean;
+  minimized: boolean;
+  speakingOnly: boolean;
+  localParticipantPresent: boolean;
+  localScreenSharePresent: boolean;
+  pinnedLocalTarget: number;
+  pinned?: RawNapiTrackTarget;
+  selectedShare?: RawNapiTrackTarget;
+  detachedShare?: RawNapiDetachedShareState;
+}
+
+export interface RawNapiRoomDataCallbacks {
+  onDataReceived?: (participantIdentity: string, topic: string, payload: Uint8Array) => void;
+  onRemoteDataTrackPublished?: (
+    participantIdentity: string,
+    trackSid: string,
+    trackName: string,
+    usesE2ee: boolean
+  ) => void;
+  onRemoteDataTrackUnpublished?: (participantIdentity: string, trackSid: string) => void;
+  onTextStreamReceived?: (
+    participantIdentity: string,
+    topic: string,
+    streamId: string,
+    text: string
+  ) => void;
+  onTranscriptionSegment?: (
+    speakerIdentity: string,
+    segmentId: string,
+    text: string,
+    sourceText: string,
+    language: string,
+    timestampMs: number,
+    isFinal: boolean,
+    isTranslated: boolean
+  ) => void;
+}
+
+export interface RawNapiDataPublishOptions {
+  topic: string;
+  reliable: boolean;
+  destinationIdentities?: Array<string>;
+}
+
+export interface RawNapiWhiteboardDocIdResult {
+  status: number;
+  documentId: string;
+}
+
+export interface RawNapiWhiteboardConfig {
+  documentId: string;
+  localIdentity: string;
+  authorityIdentity?: string;
+  tickIntervalMs?: number;
+}
+
+export interface RawNapiWhiteboardProjection {
+  sequence: number;
+  state: number;
+  canEdit: boolean;
+  canAdmin: boolean;
+  hasContent: boolean;
+  documentId: string;
+  localIdentity: string;
+  authorityIdentity: string;
+  activePageId: string;
+  activePageEpoch: number;
+  interactionEpoch: number;
+  snapshotJson: string;
+}
+
+export interface RawNapiWhiteboardCallbacks {
+  onProjection?: (projection: RawNapiWhiteboardProjection) => void;
+  onCommandRejected?: (commandId: string) => void;
+}
+
+export interface RawNapiWbPoint {
+  x: number;
+  y: number;
+}
+
+export interface RawNapiWbStroke {
+  commandId: string;
+  objectId: string;
+  pageId: string;
+  pageEpoch: number;
+  interactionEpoch: number;
+  colorArgb: number;
+  width: number;
+  points: Array<RawNapiWbPoint>;
+}
+
+export interface RawNapiWbCommand {
+  commandKind: number;
+  commandId: string;
+  pageId?: string;
+  pageEpoch?: number;
+  interactionEpoch?: number;
+  targetId?: string;
+  objectId?: string;
+  objectKind?: number;
+  colorArgb?: number;
+  width?: number;
+  fontSize?: number;
+  text?: string;
+  points?: Array<RawNapiWbPoint>;
+}
+
+export interface RawNapiE2eeOptions {
+  encryptionType: number;
+  keyIndex: number;
+  keyRingSize: number;
+  sharedKeyMode?: boolean;
+  sharedKey?: ArrayBuffer;
+}
+
+export interface RawNapiE2eeInnerStatus {
+  backendAvailable: boolean;
+  enabled: boolean;
+  encryptionType: number;
+  policyRevision: number;
+  installEpoch: number;
+  activeTrackCount: number;
+  protectedTrackCount: number;
+}
+
+export interface RawNapiE2eeStatusResult {
+  status: number;
+  e2eeStatus: RawNapiE2eeInnerStatus | null;
+}
+
+export interface RawNapiXComponentStats {
+  surfaceReady: boolean;
+  width: number;
+  height: number;
+  framesSubmitted: number;
+  framesRendered: number;
+  framesDropped: number;
+  hwFrames: number;
+  cpuFrames: number;
+  completedOnCpu: number;
+  lastFrameWidth: number;
+  lastFrameHeight: number;
+  lastRenderDurationUs: number;
+}
+
+export interface RawNapiScreenCaptureConfig {
+  width: number;
+  height: number;
+  fps: number;
+  captureSystemAudio: boolean;
+  audioSampleRate?: number;
+  audioChannels?: number;
+  displayId?: number;
+  excludeWindowIds?: Array<number>;
+}
+
+export interface RawNapiCameraCaptureConfig {
+  width: number;
+  height: number;
+  fps: number;
+  frontCamera: boolean;
+}
+
+export interface RawNapiMicCaptureConfig {
+  sampleRate?: number;
+  channels?: number;
+  initialMuted?: boolean;
+  enableHardware3A?: boolean;
+}
+
+export interface RawNapiCallInviteSnapshot {
+  stateJson: string;
+  activeCallId: string;
+  phase: string;
+  changed: boolean;
+}
+
+export interface RawNapiAttachmentValidation {
+  valid: boolean;
+  mimeType: string;
+  sizeBytes: number;
+  sha256Hex: string;
+  base64Preview: string;
+  errorMessage: string;
+}
+
+export interface RawNapiRecorderOptions {
+  enableBackgroundThread?: boolean;
+  frameMs?: number;
+}
+
+export interface RawNapiRecorderSnapshot {
+  state: number;
+  durationMs: number;
+  dataBytesWritten: number;
+  totalBytesWritten: number;
+  droppedSamples: number;
+}
+
+export interface RawNapiRecorderSnapshotResult {
+  status: number;
+  snapshot: RawNapiRecorderSnapshot;
+  filePath: string;
+  lastError: string;
+}
+
+export interface RawNapiRcInput {
+  kind: number;
+  x: number;
+  y: number;
+  code: number;
+  down: boolean;
+  extended: boolean;
+}
+
+export interface RawNapiRcMessage {
+  kind: number;
+  request: string;
+  grant: string;
+  track: string;
+  share: string;
+  epoch: number;
+  sequence: number;
+  challenge: number;
+  width: number;
+  height: number;
+  input: RawNapiRcInput;
+  inputEpoch: number;
+  paused: boolean;
+}
+
+export interface RawNapiRcWireResult {
+  status: number;
+  wire: Uint8Array | null;
+}
+
+export interface RawNapiRcDecodeResult {
+  status: number;
+  message: RawNapiRcMessage | null;
+}
+
+export interface RawNapiSessionStartConfig {
+  sessionGeneration: number;
+  startupMode: number;
+  reconnectPolicy: number;
+  audioRequirement: number;
+  videoRequirement: number;
+  encryptionRequired: boolean;
+}
+
+export interface RawNapiSessionSnapshot {
+  sessionGeneration: number;
+  nativeRoomGeneration: number;
+  phase: number;
+  startupOutcome: number;
+  audioState: number;
+  videoState: number;
+  encryptionRequired: boolean;
+  roomPresentable: boolean;
+  startupCommitted: boolean;
+  startupTerminal: boolean;
+  listenOnly: boolean;
+  reconnectPending: boolean;
+  operationalReady: boolean;
+  allowAutoResumeMediaAfterReconnect: boolean;
+  staleEventCount: number;
+}
+
+export interface RawNapiSessionSnapshotResult {
+  status: number;
+  snapshot: RawNapiSessionSnapshot;
+}
+
+export interface RawNapiSessionTransitionResult {
+  status: number;
+  accepted: boolean;
+  actions: number;
+  snapshot: RawNapiSessionSnapshot;
+}
+
+export interface RawNapiMediaIntentSnapshot {
+  sessionGeneration: number;
+  reconnectPolicy: number;
+  activeInterrupts: number;
+  micDesired: boolean;
+  micEffective: boolean;
+  micSuspendedBySystem: boolean;
+  micAutoResumePermitted: boolean;
+  camDesired: boolean;
+  camEffective: boolean;
+  camSuspendedBySystem: boolean;
+  camAutoResumePermitted: boolean;
+  shareActive: boolean;
+  shareUserPaused: boolean;
+  shareSystemPaused: boolean;
+  shareEffectivePaused: boolean;
+  shareAutoResumePermitted: boolean;
+  shareQualityStatus: number;
+  shareQualityRevision: number;
+  requestedShareQuality: number;
+  effectiveShareQuality: number;
+  staleEventCount: number;
+  preferredCameraId: string;
+  selectedCameraId: string;
+}
+
+export interface RawNapiMediaIntentTransitionResult {
+  status: number;
+  accepted: boolean;
+  actions: number;
+  snapshot: RawNapiMediaIntentSnapshot;
+}
+
+export interface RawNapiCallSessionMeta {
+  e2eeRequired: boolean;
+  encryptionPolicyKnown: boolean;
+  timeoutSec: number;
+  expiresAtMs: number;
+  callId: string;
+  meetingId: string;
+  meetingTitle: string;
+  mode: string;
+  mediaType: string;
+  callerUserId: string;
+  callerNickname: string;
+  calleeUserId: string;
+  calleeNickname: string;
+  state: string;
+}
+
+export interface RawNapiCallTransitionResult {
+  status: number;
+  accepted: boolean;
+  ignoredStale: boolean;
+  buffered: boolean;
+  stateChanged: boolean;
+  phase: number;
+  authGeneration: number;
+  callGeneration: number;
+  staleEventCount: number;
+  startRingtone: boolean;
+  stopRingtone: boolean;
+  startRingback: boolean;
+  stopRingback: boolean;
+  armTimeout: boolean;
+  disarmTimeout: boolean;
+  acquireEntryReservation: boolean;
+  releaseEntryReservation: boolean;
+  timeoutMs: number;
+  emitIncoming: boolean;
+  emitSilentMissed: boolean;
+  emitAcceptedHandoff: boolean;
+  matchedOutgoing: boolean;
+  matchedIncoming: boolean;
+  emitEnded: boolean;
+  hasSession: boolean;
+  hasLivekit: boolean;
+  terminalReason: number;
+  sendCancelCallId: string;
+  sendRejectCallId: string;
+  sendRejectReason: string;
+  noticeCode: string;
+  session: RawNapiCallSessionMeta | null;
+  livekit: RawNapiCallLiveKitMeta | null;
+}
+
+export interface RawNapiCatalogBeginResult {
+  status: number;
+  accepted: boolean;
+  ignoredStale: boolean;
+  generation: number;
+}
+
+export interface RawNapiCatalogCompleteResult {
+  status: number;
+  accepted: boolean;
+  commitSnapshot: boolean;
+  deferredDueToWrite: boolean;
+  ignoredStale: boolean;
+  clearLoading: boolean;
+  pendingRefresh: boolean;
+}
+
+export interface RawNapiPresencePlanResult {
+  status: number;
+  shouldSend: boolean;
+  fixedIds: Array<string>;
+  viewportIds: Array<string>;
+}
+
+export interface RawNapiMinutesLine {
+  speaker: string;
+  text: string;
+  finalCaption: boolean;
+  isCaption: boolean;
+}
+
+export interface RawNapiMinutesExtractResult {
+  status: number;
+  highlights: Array<number>;
+  decisions: Array<number>;
+  tasks: Array<number>;
+}
+
+export interface RawNapiUintBytesResult {
+  status: number;
+  bytes: number;
+}
+
+export interface RawNapiAudioOutputMutedResult {
+  status: number;
+  muted: boolean;
+}
+
+export interface RawNapiDataTrackSidResult {
+  status: number;
+  sid: string;
+}
+
+export interface RawNapiE2eeRatchetResult {
+  status: number;
+  key: Uint8Array | null;
+}
+
+export interface RawNapiRpcInvocation {
+  requestId: string;
+  callerIdentity: string;
+  method: string;
+  payload: string;
+  responseTimeoutMs: number;
+}
+
+export interface RawNapiRpcReturnValue {
+  rpcErrorCode?: number;
+  payload?: string;
+  error?: string;
+}
+
+export interface RawNapiRecorderFlushResult {
+  status: number;
+  flushedFrames: number;
+}
+
+export interface RawNapiRcScreenBinding {
+  sourceKind: number;
+  sourceId: number;
+  physicalX: number;
+  physicalY: number;
+  physicalWidth: number;
+  physicalHeight: number;
+  sourceEpoch: number;
+  shareSessionId: string;
+}
+
+export interface RawNapiRcCapabilities {
+  controllerStatus: number;
+  hostStatus: number;
+  controllerKeys: number;
+}
+
+export interface RawNapiRcProjection {
+  state: number;
+  reason: number;
+  peer: string;
+  request: string;
+  grant: string;
+  track: string;
+  width: number;
+  height: number;
+  inputEpoch: number;
+  inputPaused: boolean;
+  controllerPaused: boolean;
+  hosting: boolean;
+  capabilities: RawNapiRcCapabilities;
+}
+
+export interface RawNapiRcPeer {
+  identity: string;
+  generation: number;
+  incarnation: number;
+}
+
+export interface RawNapiRcSurfaceQueryResult {
+  ok: boolean;
+  binding?: RawNapiRcScreenBinding;
+  track: string;
+}
+
+export interface RawNapiRcInputStatusResult {
+  epoch: number;
+  paused: boolean;
+}
+
+export interface RawNapiRcRuntimeCallbacks {
+  sendWire?: (peerIdentity: string, wire: Uint8Array) => boolean;
+  peerCurrent?: (peerIdentity: string, generation: number, incarnation: number) => boolean;
+  querySurface?: () => RawNapiRcSurfaceQueryResult | null;
+  newId?: () => string;
+  onProjection?: (projection: RawNapiRcProjection) => void;
+  queryCapabilities?: () => RawNapiRcCapabilities;
+  inputStart?: (binding: RawNapiRcScreenBinding) => boolean;
+  inputSubmit?: (input: RawNapiRcInput, epoch: number) => boolean;
+  inputPause?: (paused: boolean) => void;
+  inputStatus?: () => RawNapiRcInputStatusResult;
+  inputStop?: () => void;
+}
+
+export interface RawNapiRcPointResult {
+  status: number;
+  x: number;
+  y: number;
+}
+
+export interface RawNapiEndpointEvaluateResult {
+  status: number;
+  canonicalUrl: string;
+}
+
+export interface RawNapiChatParsedPacket {
+  kind: number;
+  isPrivate: boolean;
+  toIdentity: string;
+  messageId: string;
+  text: string;
+  seq: number;
+  transferId: string;
+  mediaType: string;
+  fileName: string;
+  totalSize: number;
+  totalChunks: number;
+  chunkIndex: number;
+  chunkData: string;
+  resumeVersion: number;
+  fileHashHex: string;
+  missingChunks: Array<number>;
+}
+
+export interface RawNapiParticipantIdentityKey {
+  nativeRoomGeneration: number;
+  incarnation: number;
+  sid: string;
+  identity: string;
+}
+
+export interface RawNapiInboundTransferKey {
+  coordinatorSession: number;
+  nativeRoomGeneration: number;
+  participantIncarnation: number;
+  encryptionRevision: number;
+  wireTransferId: string;
+}
+
+export interface RawNapiAttachmentStep {
+  status: number;
+  failureCode: number;
+  key: RawNapiInboundTransferKey;
+  previousKey: RawNapiInboundTransferKey;
+  uiTransferId: string;
+  senderIdentity: string;
+  senderName: string;
+  mediaType: string;
+  fileName: string;
+  fileHashHex: string;
+  totalSize: number;
+  seq: number;
+  progress: number;
+  isPrivate: boolean;
+  startedNow: boolean;
+  hadActiveTransfer: boolean;
+  recipientIdentity: string;
+  completedBytes: Uint8Array | null;
+}
+
+export interface RawNapiAttachmentStepListResult {
+  status: number;
+  steps: Array<RawNapiAttachmentStep>;
+}
+
+export interface RawNapiAttachmentResumeRequest {
+  key: RawNapiInboundTransferKey;
+  uiTransferId: string;
+  senderKey: RawNapiParticipantIdentityKey;
+  requestJson: string;
+}
+
+export interface RawNapiAttachmentRecoveryResult {
+  status: number;
+  steps: Array<RawNapiAttachmentStep>;
+  resumes: Array<RawNapiAttachmentResumeRequest>;
+}
+
+export interface RawNapiAttachmentFindKeyResult {
+  status: number;
+  key: RawNapiInboundTransferKey | null;
+}
+
+export interface RawNapiOutboundEnqueueResult {
+  status: number;
+  accepted: boolean;
+  errorCode: string;
+  messageId: string;
+  transferId: string;
+  fileHashHex: string;
+  totalChunks: number;
+  totalSize: number;
+  seq: number;
+  startPacketJson: string;
+}
+
+export interface RawNapiOutboundPollResult {
+  status: number;
+  action: number;
+  messageId: string;
+  transferId: string;
+  mediaType: string;
+  totalSize: number;
+  progress: number;
+  completed: boolean;
+  packetJson: string;
+  destinations: Array<string>;
+}
+
+export interface RawNapiOutboundResumeResult {
+  status: number;
+  queuedReplay: boolean;
+  emitUnavailable: boolean;
+  unavailablePacketJson: string;
+  destinationIdentity: string;
+}
+
+export interface RawNapiOutboundCancelledItem {
+  messageId: string;
+  transferId: string;
+  mediaType: string;
+  totalSize: number;
+}
+
+export interface RawNapiOutboundCancelResult {
+  status: number;
+  cancelled: Array<RawNapiOutboundCancelledItem>;
+}
+
+export interface RawNapiMediaIntentSnapshotResult {
+  status: number;
+  snapshot: RawNapiMediaIntentSnapshot;
+}
+
+export interface RawNapiCallLiveKitMeta {
+  e2eeRequired: boolean;
+  url: string;
+  token: string;
+  meetingId: string;
+}
+
+export interface RawNapiCatalogWriteBeginResult {
+  status: number;
+  accepted: boolean;
+  ignoredStale: boolean;
+  writeId: number;
+}
+
+export interface RawNapiCatalogWriteCompleteResult {
+  status: number;
+  accepted: boolean;
+  ignoredStale: boolean;
+  shouldRefreshUpcoming: boolean;
+  shouldRefreshHistory: boolean;
+}
+
+export interface RawNapiCatalogActiveMeetingResult {
+  status: number;
+  meetingId: string;
+  meetingCode: string;
+}
+
+export interface RawNapiRemoteMediaCatalogPublication {
+  participantIdentity: string;
+  participantName: string;
+  publicationSid: string;
+  kind: number;
+  source: number;
+  muted: boolean;
+  subscriptionAllowed: boolean;
+  mediaAvailable: boolean;
+  sourceWidth: number;
+  sourceHeight: number;
+}
+
+export interface RawNapiRemoteMediaCallbacks {
+  onPlanApplied?: (result: Object) => void;
+  onCatalogChanged?: (
+    nativeRoomGeneration: number,
+    catalogRevision: number,
+    publications: Array<RawNapiRemoteMediaCatalogPublication>
+  ) => void;
+}
+
+export interface RawNapiVideoFrameView {
+  pixelFormat: number;
+  width: number;
+  height: number;
+  rotationDegrees: number;
+  colorMatrix: number;
+  colorRange: number;
+  timestampUs: number;
+  hasNativeDescriptor: boolean;
+  planes: Array<RawNapiVideoPlane>;
+}
+
+export interface CohavoraOhosNapiModule {
+  kernelAbiVersion(): number;
+  kernelAbiTag(): string;
+  kernelCapabilities(): number;
+  kernelE2eeBackendAvailable(): boolean;
+  kernelSetVideoEncoderPreference(preference: string): number;
+  kernelSetTrustUserCa(trusted: boolean): number;
+  kernelGetVideoEncoderPreference(): RawNapiVideoEncoderPreferenceResult;
+  kernelGetVideoEncoderCapabilities(): RawNapiVideoEncoderCapsResult;
+  kernelInit(config: RawNapiKernelInitConfig): RawNapiKernelInitResult;
+  kernelShutdown(runtime: Object): void;
+
+  roomCreate(runtime: Object, callbacks: RawNapiRoomLifecycleCallbacks): RawNapiRoomCreateResult;
+  roomDestroy(room: Object): void;
+  roomConnectAsync(
+    room: Object,
+    options: RawNapiConnectOptions,
+    onComplete: (status: number, detail: string) => void
+  ): number;
+  roomDisconnectAsync(room: Object, onComplete: (status: number, detail: string) => void): number;
+  roomConnectionState(room: Object): number;
+  roomGetParticipants(room: Object): Array<RawNapiParticipantInfo>;
+  roomGetSid(room: Object): RawNapiRoomSidResult;
+  roomGetSessionGeneration(room: Object): RawNapiRoomGenerationResult;
+  roomResolveLocalTrackSid(room: Object, sidIn: string): RawNapiResolveTrackSidResult;
+  roomAttachRecorder(room: Object, recorder: Object | null): number;
+  roomGetStatsSnapshot(room: Object): Promise<RawNapiRoomStatsResult>;
+  roomGetReliableBufferedAmount(room: Object): RawNapiUintBytesResult;
+
+  videoSourceCreate(runtime: Object, width: number, height: number): RawNapiSourceCreateResult;
+  videoSourcePushFrame(source: Object, frame: RawNapiVideoFrameInput): number;
+  videoSourceMuteOnReconnect(source: Object): void;
+  videoSourceDestroy(source: Object): void;
+
+  audioSourceCreate(
+    runtime: Object,
+    sampleRate: number,
+    channels: number,
+    queueMs: number
+  ): RawNapiSourceCreateResult;
+  audioSourcePushPcm(
+    source: Object,
+    pcm: ArrayBuffer,
+    samplesPerChannel: number,
+    sampleRate: number,
+    channels: number,
+    timeoutMs: number
+  ): number;
+  audioSourceMuteOnReconnect(source: Object): void;
+  audioSourceDestroy(source: Object): void;
+
+  videoFrameGetView(frame: Object): RawNapiVideoFrameView | null;
+  videoFrameCopyI420(frame: Object): Object | null;
+  videoFrameRetain(frame: Object): Object | null;
+  videoFrameRelease(frame: Object): void;
+
+  roomSetMediaCallbacks(room: Object, callbacks: RawNapiRoomMediaCallbacks | null): number;
+  roomPublishVideoTrackAsync(
+    room: Object,
+    source: Object,
+    options: RawNapiPublishVideoOptions,
+    onComplete: (status: number, trackSid: string, detail: string) => void
+  ): number;
+  roomPublishAudioTrackAsync(
+    room: Object,
+    source: Object,
+    options: RawNapiPublishAudioOptions,
+    onComplete: (status: number, trackSid: string, detail: string) => void
+  ): number;
+  roomUnpublishTrackAsync(
+    room: Object,
+    trackSid: string,
+    onComplete: (status: number, detail: string) => void
+  ): number;
+  roomSetLocalTrackMutedAsync(
+    room: Object,
+    trackSid: string,
+    muted: boolean,
+    onComplete: (status: number, detail: string) => void
+  ): number;
+  roomSetLocalAudioMutedAsync(
+    room: Object,
+    source: Object,
+    muted: boolean,
+    onComplete: (status: number, detail: string) => void
+  ): number;
+  roomSetLocalVideoMutedAsync(
+    room: Object,
+    source: Object,
+    muted: boolean,
+    onComplete: (status: number, detail: string) => void
+  ): number;
+
+  roomConfigureRemoteMediaPlan(
+    room: Object,
+    config: RawNapiRemoteMediaPlanConfig,
+    callbacks: RawNapiRemoteMediaCallbacks | null
+  ): number;
+  roomSubmitViewportIntent(room: Object, intent: RawNapiViewportIntent): number;
+  roomGetRemoteMediaPlanStatus(room: Object): Object;
+  roomSetAudioOutputMuted(room: Object, muted: boolean): number;
+  roomIsAudioOutputMuted(room: Object): RawNapiAudioOutputMutedResult;
+  roomPublishDataTrackAsync(
+    room: Object,
+    name: string,
+    onCompleted: (status: number, dataTrack: Object | null, detail: string) => void
+  ): number;
+  dataTrackTryPush(
+    track: Object,
+    data: ArrayBuffer | Uint8Array,
+    hasTimestamp?: boolean,
+    timestampUs?: number
+  ): number;
+  dataTrackSid(track: Object): RawNapiDataTrackSidResult;
+  dataTrackUnpublish(track: Object): void;
+  dataTrackDestroy(track: Object): void;
+  roomWhiteboardSetLocked(room: Object, locked: boolean): number;
+  roomWhiteboardSetWritersOpen(room: Object, open: boolean): number;
+  roomRegisterRpcMethod(
+    room: Object,
+    method: string,
+    handler: (inv: RawNapiRpcInvocation) => RawNapiRpcReturnValue | string | undefined
+  ): number;
+  roomUnregisterRpcMethod(room: Object, method: string): number;
+  roomPerformRpcAsync(
+    room: Object,
+    destinationIdentity: string,
+    method: string,
+    payload: string,
+    responseTimeoutMs: number,
+    onCompleted: (status: number, rpcErrorCode: number, payload: string, detail: string) => void
+  ): number;
+  roomPublishAgentCaption(
+    room: Object,
+    speakerIdentity: string,
+    trackSid: string,
+    segmentId: string,
+    text: string,
+    language: string,
+    isFinal: boolean
+  ): number;
+
+  roomSetDataCallbacks(room: Object, callbacks: RawNapiRoomDataCallbacks | null): number;
+  roomPublishData(
+    room: Object,
+    options: RawNapiDataPublishOptions,
+    payload: ArrayBuffer | string
+  ): number;
+  roomSendText(room: Object, topic: string, text: string): number;
+  roomPrepareCaptionAgent(room: Object): number;
+  roomPublishAgentCaptionEx(
+    room: Object,
+    speaker: string,
+    track: string,
+    segment: string,
+    text: string,
+    language: string,
+    isFinal: boolean,
+    isTranslated: boolean,
+    srcText: string,
+    srcLang: string
+  ): number;
+
+  whiteboardDeriveDocumentId(meetingId: string, roomSid: string): RawNapiWhiteboardDocIdResult;
+  roomWhiteboardConfigure(
+    room: Object,
+    config: RawNapiWhiteboardConfig,
+    callbacks: RawNapiWhiteboardCallbacks | null
+  ): number;
+  roomWhiteboardSubmitStroke(room: Object, stroke: RawNapiWbStroke): number;
+  roomWhiteboardSubmitCommand(room: Object, command: RawNapiWbCommand): number;
+  roomWhiteboardRetire(room: Object): number;
+
+  roomSetE2eeCallbacks(room: Object, callback: Object | null): number;
+  roomE2eeEnable(room: Object, options: RawNapiE2eeOptions): number;
+  roomE2eeSetSharedKey(room: Object, key: ArrayBuffer, keyIndex: number): number;
+  roomE2eeRatchetSharedKey(room: Object, keyIndex: number): RawNapiE2eeRatchetResult;
+  roomE2eeGetStatus(room: Object): RawNapiE2eeStatusResult;
+  roomE2eeRecoverSharedKey(room: Object, key: ArrayBuffer, expectedGen: number): number;
+
+  xcomponentBindTrackTarget(
+    xcomponentId: string,
+    room: Object | null,
+    participantIdentity: string,
+    trackSid: string,
+    isLocalCamera?: boolean
+  ): void;
+  xcomponentSetFrameSizeCallback(
+    xcomponentId: string,
+    onSizeChanged: ((width: number, height: number) => void) | null
+  ): void;
+  attachXComponentSurface(componentId: string, surfaceId: string): boolean;
+  detachXComponentSurface(componentId: string): void;
+  xcomponentSubmitVideoFrame(xcomponentId: string, frame: Object): boolean;
+  xcomponentSubmitCpuFrame(xcomponentId: string, frame: RawNapiVideoFrameInput): boolean;
+  xcomponentSubmitLocalCameraCpuFrame(frame: RawNapiVideoFrameInput): boolean;
+  screenCaptureSetPaused(capture: Object, paused: boolean): void;
+  screenCapturePresentPicker(capture: Object): boolean;
+  screenCaptureUpdateVideoSpec(capture: Object, width: number, height: number, fps: number): boolean;
+  cameraCaptureSetDisplayRotation(capture: Object, rotationDeg: number): void;
+  cameraCaptureSwitchFacing(capture: Object, frontCamera: boolean): boolean;
+  xcomponentUnbindTrackTarget(xcomponentId: string): void;
+  xcomponentUnbindAllForRoom(room: Object): void;
+  xcomponentUnregister(xcomponentId: string): void;
+  xcomponentSetRenderOptions(xcomponentId: string, mirror: boolean, fitContain: boolean): void;
+  xcomponentGetStats(xcomponentId: string): RawNapiXComponentStats;
+
+  micCaptureCreate(
+    config: RawNapiMicCaptureConfig,
+    audioSource: Object | null,
+    onStateChanged?: ((stateCode: number, detailCode: number) => void) | null
+  ): Object | null;
+  micCaptureStart(mic: Object): boolean;
+  micCaptureStop(mic: Object): void;
+  micCaptureDestroy(mic: Object): void;
+  micCaptureIsRunning(mic: Object): boolean;
+  micCaptureSetMuted(mic: Object, muted: boolean): void;
+  micCaptureSetHardware3A(mic: Object, enabled: boolean): boolean;
+  micCaptureGetAudioLevel(mic: Object): number;
+  micCaptureAttachRecorder(mic: Object, recorder: Object | null): void;
+  micCaptureAttachOfflineAsr(
+    mic: Object,
+    offlineAsr: Object | null,
+    speakerIdentity: string,
+    trackEpoch: string
+  ): void;
+  micCaptureSetPcm16kCallback(
+    mic: Object,
+    onPcm16k: ((pcm16kMono: ArrayBuffer) => void) | null
+  ): void;
+
+  screenCaptureCreate(
+    config: RawNapiScreenCaptureConfig,
+    videoSource: Object | null,
+    audioSource: Object | null,
+    previewXComponentId: string,
+    onState: ((stateCode: number, errorCode: number) => void) | null
+  ): Object | null;
+  screenCaptureStart(capture: Object): boolean;
+  screenCaptureStop(capture: Object): void;
+  screenCaptureIsRunning(capture: Object): boolean;
+  screenCaptureDestroy(capture: Object): void;
+
+  cameraCaptureCreate(
+    config: RawNapiCameraCaptureConfig,
+    videoSource: Object | null,
+    onState: ((stateCode: number, errorCode: number) => void) | null
+  ): Object | null;
+  cameraCaptureStart(capture: Object): boolean;
+  cameraCaptureStop(capture: Object): void;
+  cameraCaptureIsRunning(capture: Object): boolean;
+  cameraCaptureDestroy(capture: Object): void;
+
+  businessAbiVersion(): number;
+  businessAbiTag(): string;
+  recorderCreate(): Object | null;
+  recorderDestroy(recorder: Object): void;
+  recorderStart(recorder: Object, path: string, options: RawNapiRecorderOptions): number;
+  recorderStop(recorder: Object): RawNapiRecorderSnapshotResult;
+  recorderSetStateCallback(
+    recorder: Object,
+    onStateChanged: ((snapshot: RawNapiRecorderSnapshot, filePath: string, lastError: string) => void) | null
+  ): number;
+  recorderPause(recorder: Object): number;
+  recorderResume(recorder: Object): number;
+  recorderFlushPendingFrames(recorder: Object, maxFrames: number): RawNapiRecorderFlushResult;
+  recorderFeedLocalPcm(
+    recorder: Object,
+    samples: ArrayBuffer,
+    frames: number,
+    rate: number,
+    ch: number
+  ): number;
+  recorderFeedRemotePcm(
+    recorder: Object,
+    speakerKey: string,
+    samples: ArrayBuffer,
+    frames: number,
+    rate: number,
+    ch: number
+  ): void;
+  recorderIsActive(recorder: Object): boolean;
+  recorderState(recorder: Object): number;
+  recorderGetSnapshot(recorder: Object): RawNapiRecorderSnapshotResult;
+  recorderBuildWavHeader(dataBytes: number): Uint8Array | null;
+  recorderSanitizeMeetingId(raw: string): string;
+  recorderBuildDefaultFilename(meetingId: string, timestamp: string): string;
+
+  rcNowMs(): number;
+  rcInputValid(input: RawNapiRcInput): boolean;
+  rcAcceptsGrant(message: RawNapiRcMessage): boolean;
+  rcMatchesGrantedSurface(grant: RawNapiRcMessage, candidate: RawNapiRcMessage): boolean;
+  rcClassifyInputAdmission(
+    expectedEpoch: number,
+    incomingEpoch: number,
+    pausedEpoch: number,
+    inputEpoch: number
+  ): number;
+  rcClassifySequence(previousSequence: number, incomingSequence: number): number;
+  rcNormalizePointer(
+    x: number,
+    y: number,
+    left: number,
+    top: number,
+    width: number,
+    height: number
+  ): RawNapiRcPointResult;
+  rcMapAbsolute(
+    normX: number,
+    normY: number,
+    binding: RawNapiRcScreenBinding,
+    viewportX: number,
+    viewportY: number,
+    viewportWidth: number,
+    viewportHeight: number
+  ): RawNapiRcPointResult;
+  rcRuntimeCreate(callbacks: RawNapiRcRuntimeCallbacks): Object | null;
+  rcRuntimeDestroy(runtime: Object): void;
+  rcRuntimeState(runtime: Object): number;
+  rcRuntimeRequest(runtime: Object, peer: RawNapiRcPeer, trackSid: string, nowMs: number): number;
+  rcRuntimeConsent(runtime: Object, requestId: string, allow: boolean, nowMs: number): number;
+  rcRuntimeActivate(runtime: Object, grantId: string, nowMs: number): number;
+  rcRuntimeReceive(
+    runtime: Object,
+    message: RawNapiRcMessage,
+    peer: RawNapiRcPeer,
+    nowMs: number
+  ): number;
+  rcRuntimeInput(
+    runtime: Object,
+    input: RawNapiRcInput,
+    grantId: string | null,
+    nowMs: number,
+    inputEpoch: number
+  ): number;
+  rcRuntimePause(runtime: Object, paused: boolean, grantId: string | null, nowMs: number): number;
+  rcRuntimeTick(runtime: Object, nowMs: number): number;
+  rcRuntimeStop(runtime: Object, reason: number): number;
+  annotationShouldProject(
+    selectedOwner: string,
+    selectedTrack: string,
+    owner: string,
+    track: string,
+    previousRevision: number,
+    revision: number,
+    inVideo: boolean
+  ): boolean;
+  chatParseSha256HexStrict(hex: string): Uint8Array | null;
+  chatParsePacket(rawJson: string | ArrayBuffer | Uint8Array, localIdentity: string): RawNapiChatParsedPacket | null;
+  chatBuildTextJson(
+    messageId: string,
+    text: string,
+    seq: number,
+    isPrivate: boolean,
+    toIdentity?: string
+  ): string;
+  chatBuildRecallJson(messageId: string, isPrivate: boolean, toIdentity?: string): string;
+  chatBuildMediaUnavailableJson(wireTransferId: string): string;
+  chatBuildMediaResumeJson(wireTransferId: string, missingChunks: Array<number>): string;
+  attachmentAssemblerCreate(): Object;
+  attachmentAssemblerDestroy(assembler: Object): void;
+  attachmentAssemblerActiveCount(assembler: Object): number;
+  attachmentAssemblerTerminalCount(assembler: Object): number;
+  attachmentAssemblerSetDeferCommit(assembler: Object, defer: boolean): void;
+  attachmentAssemblerSetDeferCompletionCommit(assembler: Object, defer: boolean): void;
+  attachmentAssemblerOnMediaPacketRaw(
+    assembler: Object,
+    coordinatorSession: number,
+    encryptionRevision: number,
+    senderKey: RawNapiParticipantIdentityKey,
+    senderName: string,
+    localIdentity: string,
+    rawJson: string,
+    nowMs: number
+  ): RawNapiAttachmentStepListResult;
+  attachmentAssemblerOnMediaUnavailable(
+    assembler: Object,
+    coordinatorSession: number,
+    encryptionRevision: number,
+    senderKey: RawNapiParticipantIdentityKey,
+    wireTransferId: string,
+    nowMs: number
+  ): RawNapiAttachmentStepListResult;
+  attachmentAssemblerCancelTransfer(
+    assembler: Object,
+    uiTransferId: string,
+    nowMs: number
+  ): RawNapiAttachmentStepListResult;
+  attachmentAssemblerCancelParticipantTransfers(
+    assembler: Object,
+    senderKey: RawNapiParticipantIdentityKey,
+    nowMs: number
+  ): RawNapiAttachmentStepListResult;
+  attachmentAssemblerOnEncryptionChanged(assembler: Object): RawNapiAttachmentStepListResult;
+  attachmentAssemblerClearAll(assembler: Object): RawNapiAttachmentStepListResult;
+  attachmentAssemblerRestoreParticipantTransfers(
+    assembler: Object,
+    oldKey: RawNapiParticipantIdentityKey,
+    newKey: RawNapiParticipantIdentityKey,
+    nowMs: number
+  ): RawNapiAttachmentStepListResult;
+  attachmentAssemblerCommitCompletedTransfer(
+    assembler: Object,
+    key: RawNapiInboundTransferKey,
+    nowMs: number
+  ): void;
+  attachmentAssemblerResetCompletionQueued(assembler: Object, key: RawNapiInboundTransferKey): void;
+  attachmentAssemblerTickRecovery(
+    assembler: Object,
+    nowMs: number,
+    force: boolean,
+    participantIds: Array<string>,
+    participantSids: Array<string>,
+    validSenders: Array<string>,
+    isActiveTransferFn?: (key: RawNapiInboundTransferKey, senderKey: RawNapiParticipantIdentityKey) => boolean
+  ): RawNapiAttachmentRecoveryResult;
+  attachmentAssemblerFindActiveKeyByUiId(
+    assembler: Object,
+    uiTransferId: string
+  ): RawNapiAttachmentFindKeyResult;
+  outboundQueueCreate(): Object;
+  outboundQueueDestroy(queue: Object): void;
+  outboundQueueEmpty(queue: Object): boolean;
+  outboundQueuePendingCount(queue: Object): number;
+  outboundQueueCacheCount(queue: Object): number;
+  outboundQueueHasPendingPrimaryCommit(queue: Object, transferId?: string): boolean;
+  outboundQueueClearPeerReplays(queue: Object, peerIdentity: string): void;
+  outboundQueueEnqueue(
+    queue: Object,
+    messageId: string,
+    mediaType: string,
+    fileName: string,
+    data: ArrayBuffer | Uint8Array,
+    seq: number,
+    recipientIdentity: string,
+    authorizedRecipients: Array<string>,
+    nowMs: number
+  ): RawNapiOutboundEnqueueResult;
+  outboundQueuePollNextPacket(
+    queue: Object,
+    nowMs: number,
+    bufferedBytes: number,
+    peers: Array<string>
+  ): RawNapiOutboundPollResult;
+  outboundQueueMarkCurrentPacketSent(queue: Object, nowMs: number): void;
+  outboundQueueHandleResumeRequestRaw(
+    queue: Object,
+    senderIdentity: string,
+    localIdentity: string,
+    rawJson: string,
+    nowMs: number
+  ): RawNapiOutboundResumeResult;
+  outboundQueueCancelById(queue: Object, id: string): RawNapiOutboundCancelResult;
+  outboundQueueClearAll(queue: Object): RawNapiOutboundCancelResult;
+  outboundQueuePruneCache(queue: Object, nowMs: number): void;
+  rcAcceptsGrant(message: RawNapiRcMessage): boolean;
+  rcEncodeMessage(message: RawNapiRcMessage): RawNapiRcWireResult;
+  rcDecodeMessage(wire: ArrayBuffer): RawNapiRcDecodeResult;
+  annotationValidEnvelope(
+    sender: string,
+    owner: string,
+    track: string,
+    rev: number,
+    inVid: boolean
+  ): boolean;
+
+  chatComputeSha256(data: ArrayBuffer): Uint8Array | null;
+  chatFormatSha256HexLower(digest: ArrayBuffer | Uint8Array): string;
+  chatEncodeBase64(data: ArrayBuffer): string;
+  chatDecodeBase64Strict(encoded: string): Uint8Array | null;
+  chatValidateAndHashFileSync(
+    filePath: string,
+    mimeType: string,
+    maxBytes: number
+  ): RawNapiAttachmentValidation;
+  chatValidateAndHashFileAsync(
+    filePath: string,
+    mimeType: string,
+    maxBytes: number
+  ): Promise<RawNapiAttachmentValidation>;
+
+  sessionLifecycleCreate(): Object | null;
+  sessionLifecycleDestroy(lifecycle: Object): void;
+  sessionLifecycleReset(lifecycle: Object): void;
+  sessionLifecycleOnBatchMediaPublished(
+    lifecycle: Object,
+    sessionGeneration: number,
+    nativeRoomGeneration?: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnBatchMediaFailed(
+    lifecycle: Object,
+    sessionGeneration: number,
+    nativeRoomGeneration: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnTrackStartupResult(
+    lifecycle: Object,
+    sessionGeneration: number,
+    trackKind: number,
+    state: number,
+    fatal: boolean
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleSnapshotGet(lifecycle: Object): RawNapiSessionSnapshotResult;
+  sessionLifecycleBegin(
+    lifecycle: Object,
+    config: RawNapiSessionStartConfig
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnConnectFailed(
+    lifecycle: Object,
+    gen: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnRoomConnected(
+    lifecycle: Object,
+    sessionGen: number,
+    roomGen: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnReconnecting(
+    lifecycle: Object,
+    gen: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnReconnected(
+    lifecycle: Object,
+    sessionGen: number,
+    roomGen: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnCancelOrLeave(
+    lifecycle: Object,
+    gen: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleOnDisconnected(
+    lifecycle: Object,
+    gen: number
+  ): RawNapiSessionTransitionResult;
+  sessionLifecycleCompleteTeardown(
+    lifecycle: Object,
+    gen: number
+  ): RawNapiSessionTransitionResult;
+  networkObservePath(prevPresence: number, currPresence: number, diffPath: boolean): number;
+
+  mediaIntentCreate(): Object | null;
+  mediaIntentDestroy(intent: Object): void;
+  mediaIntentBeginSession(
+    intent: Object,
+    gen: number,
+    policy: number,
+    mic: boolean,
+    cam: boolean,
+    prefCam: string
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentSetUserMicDesired(
+    intent: Object,
+    gen: number,
+    desired: boolean
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentSetUserCamDesired(
+    intent: Object,
+    gen: number,
+    desired: boolean,
+    hasPref: boolean,
+    pref: string
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnPermissionDenied(
+    intent: Object,
+    gen: number,
+    isVideo: boolean
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnShareStarted(
+    intent: Object,
+    gen: number,
+    quality: number
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnShareStopped(intent: Object, gen: number): RawNapiMediaIntentTransitionResult;
+  mediaIntentReset(intent: Object): void;
+  mediaIntentSnapshotGet(intent: Object): RawNapiMediaIntentSnapshotResult;
+  mediaIntentOnSystemInterrupt(
+    intent: Object,
+    gen: number,
+    reasons: number,
+    pauseShare: boolean
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnSystemResume(
+    intent: Object,
+    gen: number,
+    reasons: number
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnCameraDevicesChanged(
+    intent: Object,
+    gen: number,
+    cameras: Array<string>,
+    activeCameraId: string
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentSetUserSharePaused(
+    intent: Object,
+    gen: number,
+    paused: boolean
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentRequestShareQuality(
+    intent: Object,
+    gen: number,
+    quality: number
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnShareQualityResult(
+    intent: Object,
+    gen: number,
+    revision: number,
+    appliedQuality: number,
+    qualityStatus: number
+  ): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnReconnectStarted(intent: Object, gen: number): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnReconnected(intent: Object, gen: number): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnReconnectCompleted(intent: Object, gen: number): RawNapiMediaIntentTransitionResult;
+  mediaIntentEndSession(intent: Object, gen: number): RawNapiMediaIntentTransitionResult;
+  callInviteAuthGeneration(coord: Object): number;
+  callInviteCallGeneration(coord: Object): number;
+  callInviteStaleEventCount(coord: Object): number;
+  callInviteCancelRequestedWhileStarting(coord: Object): boolean;
+  callInviteComputeRingingTimeoutMs(meta: RawNapiCallSessionMeta, nowMs: number): number;
+  callInviteBeginOutgoing(
+    coord: Object,
+    authGen: number,
+    callerUserId: string,
+    calleeUserId: string,
+    inMeeting: boolean
+  ): RawNapiCallTransitionResult;
+  callInviteOnOutgoingStarted(
+    coord: Object,
+    authGen: number,
+    callGen: number,
+    ok: boolean,
+    meta: RawNapiCallSessionMeta | null,
+    nowMs: number,
+    errorMessage: string
+  ): RawNapiCallTransitionResult;
+  callInviteBeginCancelOutgoing(coord: Object, authGen: number): RawNapiCallTransitionResult;
+  callInviteOnCancelOutgoingFinished(
+    coord: Object,
+    authGen: number,
+    callGen: number,
+    ok: boolean,
+    errorMessage: string
+  ): RawNapiCallTransitionResult;
+  callInviteOnOutgoingTimeout(
+    coord: Object,
+    authGen: number,
+    callGen: number
+  ): RawNapiCallTransitionResult;
+  callInviteBeginAcceptIncoming(coord: Object, authGen: number): RawNapiCallTransitionResult;
+  callInviteOnIncomingAccepted(
+    coord: Object,
+    authGen: number,
+    callGen: number,
+    ok: boolean,
+    meta: RawNapiCallSessionMeta | null,
+    livekit: RawNapiCallLiveKitMeta | null,
+    errorMessage: string
+  ): RawNapiCallTransitionResult;
+  callInviteRejectIncoming(coord: Object, authGen: number): RawNapiCallTransitionResult;
+  callInviteOnIncomingTimeout(
+    coord: Object,
+    authGen: number,
+    callGen: number
+  ): RawNapiCallTransitionResult;
+  callInviteCompleteMeetingHandoff(
+    coord: Object,
+    authGen: number,
+    callGen: number
+  ): RawNapiCallTransitionResult;
+
+  callInviteCreate(): Object | null;
+  callInviteDestroy(coord: Object): void;
+  callInvitePhase(coord: Object): number;
+  callInviteSetAuthGeneration(coord: Object, authGen: number): RawNapiCallTransitionResult;
+  callInviteApplyStreamEvent(
+    coord: Object,
+    authGen: number,
+    kind: number,
+    sessionMeta: RawNapiCallSessionMeta | null,
+    livekitMeta: Object | null,
+    nowMs: number,
+    inMeeting: boolean
+  ): RawNapiCallTransitionResult;
+  callInviteReduceJson(
+    coord: Object,
+    eventJson: string,
+    nowMs: number,
+    localInMeeting?: boolean
+  ): RawNapiCallInviteSnapshot;
+
+  catalogCreate(): Object | null;
+  catalogDestroy(coord: Object): void;
+  catalogBeginUpcomingRefresh(coord: Object, authGen: number): RawNapiCatalogBeginResult;
+  catalogCompleteUpcomingRefresh(
+    coord: Object,
+    authGen: number,
+    listGen: number,
+    ok: boolean
+  ): RawNapiCatalogCompleteResult;
+  catalogNormalizeMeetingId(rawMeetingId: string): string;
+  catalogMatchesActiveMeeting(
+    activeId: string,
+    activeCode: string,
+    idA: string,
+    codeA: string,
+    idB: string,
+    codeB: string
+  ): boolean;
+  catalogResetForAuthGeneration(coord: Object, authGen: number): void;
+  catalogAuthGeneration(coord: Object): number;
+  catalogUpcomingGeneration(coord: Object): number;
+  catalogHistoryGeneration(coord: Object): number;
+  catalogInFlightWriteCount(coord: Object): number;
+  catalogUpcomingRefreshPending(coord: Object): boolean;
+  catalogStaleResponseCount(coord: Object): number;
+  catalogBeginHistoryRefresh(coord: Object, authGen: number): RawNapiCatalogBeginResult;
+  catalogCompleteHistoryRefresh(
+    coord: Object,
+    authGen: number,
+    listGen: number,
+    ok: boolean
+  ): RawNapiCatalogCompleteResult;
+  catalogBeginDetailRefresh(coord: Object, authGen: number, meetingId: string): RawNapiCatalogBeginResult;
+  catalogCompleteDetailRefresh(
+    coord: Object,
+    authGen: number,
+    meetingId: string,
+    detailGen: number,
+    ok: boolean
+  ): RawNapiCatalogCompleteResult;
+  catalogBeginWrite(coord: Object, authGen: number): RawNapiCatalogWriteBeginResult;
+  catalogCompleteWrite(
+    coord: Object,
+    authGen: number,
+    writeId: number,
+    ok: boolean,
+    alsoRefreshHistory: boolean
+  ): RawNapiCatalogWriteCompleteResult;
+  catalogSetActiveMeeting(
+    coord: Object,
+    authGen: number,
+    meetingId: string,
+    meetingCode: string
+  ): boolean;
+  catalogGetActiveMeeting(coord: Object): RawNapiCatalogActiveMeetingResult;
+
+  presenceCreate(): Object | null;
+  presenceDestroy(coord: Object): void;
+  presenceReset(coord: Object, authGen: number): void;
+  presenceSetFixedIds(
+    coord: Object,
+    authGen: number,
+    ids: Array<string>,
+    connected: boolean
+  ): RawNapiPresencePlanResult;
+  presenceSetViewportIds(
+    coord: Object,
+    authGen: number,
+    src: number,
+    ids: Array<string>,
+    nowMs: number
+  ): number;
+  presenceAuthGeneration(coord: Object): number;
+  presenceClearViewportSource(
+    coord: Object,
+    authGen: number,
+    src: number,
+    nowMs: number
+  ): number;
+  presenceNextDueDelayMs(coord: Object, nowMs: number): number;
+  presenceFlushIfDue(
+    coord: Object,
+    authGen: number,
+    nowMs: number,
+    connected: boolean,
+    force: boolean
+  ): RawNapiPresencePlanResult;
+  presenceOnStreamConnected(coord: Object, authGen: number): RawNapiPresencePlanResult;
+  presenceOnStreamDisconnected(coord: Object, authGen: number): void;
+  accountEvaluateSavedSession(
+    biometricEnabled: boolean,
+    hasToken: boolean,
+    autoLogin: boolean,
+    allowedAfterLogout: boolean
+  ): number;
+  authCanRetryWithoutResponse(path: string): boolean;
+  updateManifestAuthenticate(
+    envelope: ArrayBuffer | Uint8Array,
+    publicKey: ArrayBuffer | Uint8Array
+  ): Uint8Array | null;
+
+  accountServiceScope(endpoint: string, account: string): string;
+  authClassifyCredentialRejection(code: number): number;
+  eventsRetryDelayMs(
+    initialMs: number,
+    maxMs: number,
+    attempt: number,
+    jitterPermille: number
+  ): number;
+
+  prejoinEvaluateDeviceCheck(
+    observed: number,
+    ageMs: number,
+    sameDevice: boolean,
+    available: boolean
+  ): number;
+  prejoinDeviceCheckStatusName(status: number): string;
+  minutesExtract(
+    lines: Array<RawNapiMinutesLine>,
+    maxHighlights: number,
+    maxTasks: number
+  ): RawNapiMinutesExtractResult;
+  ed25519Verify(
+    payload: ArrayBuffer | Uint8Array,
+    sig: ArrayBuffer | Uint8Array,
+    pk: ArrayBuffer | Uint8Array
+  ): number;
+
+  automationWsIsSupported(): boolean;
+  automationWsCreate(): Object | null;
+  automationWsStart(
+    server: Object,
+    port: number,
+    secret: string,
+    readyFile: string,
+    onRequest: (request: Object, requestType: string, requestDataJson: string) => void
+  ): number;
+  automationWsCompleteRequest(
+    request: Object,
+    ok: boolean,
+    statusCode: number,
+    comment: string,
+    responseJson: string
+  ): number;
+  automationWsBoundPort(server: Object): number;
+  automationWsPublishEvent(
+    server: Object,
+    subBit: number,
+    eventType: string,
+    eventJson?: string
+  ): number;
+  automationWsStop(server: Object): void;
+  automationWsDestroy(server: Object): void;
+
+  offlineAsrIsBackendAvailable(): boolean;
+  offlineAsrCreate(
+    modelPath: string,
+    language: string,
+    onCaption: (
+      speaker: string,
+      track: string,
+      segmentId: string,
+      text: string,
+      language: string,
+      isFinal: boolean
+    ) => void
+  ): Object | null;
+  offlineAsrOfferPcm(
+    engine: Object,
+    speaker: string,
+    track: string,
+    pcm: ArrayBuffer,
+    sampleRate: number,
+    channels: number
+  ): boolean;
+  offlineAsrDestroy(engine: Object): void;
+
+  endpointEvaluate(rawUrl: string, debugHttp: boolean): RawNapiEndpointEvaluateResult;
+  endpointIsSameOrigin(baseUrl: string, targetUrl: string): boolean;
+  endpointBuildWsUrl(baseUrl: string, sinceSeq: number): string;
+  redactUrl(rawUrl: string): string;
+  redactLogText(rawText: string): string;
+  omClassifyError(
+    failureLayer: number,
+    clientCode: number,
+    businessCode: number,
+    rawMessage: string,
+    forceTokenExpired: boolean
+  ): number;
+  annotationPacketEncodeJson(inputJson: string): string;
+  annotationPacketDecodeJson(senderIdentity: string, rawJson: string, scoped: boolean): string;
+  moderationEncodeJson(
+    command: number,
+    senderIdentity: string,
+    targetIdentity: string,
+    valueBool: boolean,
+    timestampMs: number
+  ): string;
+  moderationDecodeJson(rawJson: string, fallbackTimestampMs: number): string;
+  moderationEncodeStreamOperate(
+    operatorUserId: string,
+    targetUserIds: Array<string>,
+    hasCamera: boolean,
+    cameraOn: boolean,
+    hasMic: boolean,
+    micOn: boolean
+  ): ArrayBuffer;
+  moderationDecodeStreamOperateLocal(payload: ArrayBuffer | Uint8Array, localUserId: string): string;
+  transcriptAggregatorCreate(maxEntries: number): Object;
+  transcriptAggregatorDestroy(handle: Object): void;
+  transcriptAggregatorClear(handle: Object): void;
+  transcriptAggregatorIngestNative(
+    handle: Object,
+    speakerIdentity: string,
+    segmentId: string,
+    text: string,
+    sourceText: string,
+    sourceLanguage: string,
+    language: string,
+    trackSid: string,
+    timestampMs: number,
+    endTimeMs: number,
+    isFinal: boolean,
+    isTranslated: boolean,
+    isLocalSpeaker: boolean,
+    isAgentGenerated: boolean,
+    resolvedSpeakerName: string
+  ): boolean;
+  transcriptAggregatorEntriesJson(handle: Object): string;
+}
+
+declare const nativeKernel: CohavoraOhosNapiModule;
+export default nativeKernel;

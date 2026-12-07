@@ -1,0 +1,24 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Cohavora HarmonyOS NEXT entry HAP hosting navigation shell, session coordinator, background media task, PiP, SubWindow annotation, notifications, updates, and automation bridge.",
+  "main": "",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_kernel": "file:../core_kernel",
+    "core_model": "file:../core_model",
+    "core_designsystem": "file:../core_designsystem",
+    "core_storage": "file:../core_storage",
+    "core_network": "file:../core_network",
+    "core_media": "file:../core_media",
+    "feature_auth": "file:../feature_auth",
+    "feature_home": "file:../feature_home",
+    "feature_contacts": "file:../feature_contacts",
+    "feature_settings": "file:../feature_settings",
+    "feature_meeting": "file:../feature_meeting",
+    "feature_share": "file:../feature_share",
+    "feature_whiteboard": "file:../feature_whiteboard",
+    "feature_annotation": "file:../feature_annotation"
+  }
+}

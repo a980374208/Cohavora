@@ -1,0 +1,778 @@
+import { EXPECTED_KERNEL_ABI_TAG } from 'core_kernel';
+import {
+  APP_LANGUAGE_STORAGE_KEY,
+  AppearanceMode,
+  AppStrings,
+  createDefaultUserSettings
+} from 'core_model';
+import {
+  AvatarCircle,
+  COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_THEME_MODE_KEY,
+  COHAVORA_TOP_INSET_VP_KEY,
+  CohavoraCard,
+  CohavoraLogoMark,
+  CohavoraOutlineButton,
+  CohavoraPalette,
+  CohavoraPrimaryButton,
+  CohavoraSwitchRow,
+  CohavoraTestTags,
+  StatusBadgePill,
+  StatusBadgeTone,
+  paletteForMode
+} from 'core_designsystem';
+import { AuthBiometricHelper, BiometricAuthCallbacks } from './AuthBiometricHelper';
+import { AuthStrings } from './AuthStrings';
+import { AuthMode, LoginCallbacks, createDefaultLoginCallbacks } from './AuthTypes';
+
+@Component
+export struct LoginScreen {
+  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
+  @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
+  @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
+
+  @Prop @Watch('onSavedAccountChanged') savedAccount: string = '';
+  @Prop hasSavedToken: boolean = false;
+  @Prop biometricAvailable: boolean = false;
+  @Prop biometricProtected: boolean = false;
+  @Prop @Watch('onServerUrlChanged') serverUrl: string = '';
+  @Prop @Watch('onRegUrlChanged') regUrl: string = '';
+  @Prop @Watch('onAllowHttpChanged') allowHttp: boolean = false;
+  @Prop busy: boolean = false;
+  @Prop @Watch('onExternalErrorChanged') errorText: string = '';
+  @Prop infoText: string = '';
+  @Prop @Watch('onLoginPrefsPropChanged') rememberAccount: boolean = true;
+  @Prop @Watch('onLoginPrefsPropChanged') autoLogin: boolean = true;
+  callbacks: LoginCallbacks = createDefaultLoginCallbacks();
+
+  @State authMode: AuthMode = AuthMode.Account;
+  @State accountDraft: string = '';
+  @State passwordDraft: string = '';
+  @State rememberDraft: boolean = true;
+  @State autoLoginDraft: boolean = true;
+  @State regAccountDraft: string = '';
+  @State regNicknameDraft: string = '';
+  @State regPasswordDraft: string = '';
+  @State guestNicknameDraft: string = '';
+
+  @State showAdvanced: boolean = false;
+  @State serverUrlDraft: string = createDefaultUserSettings().serverUrl;
+  @State regUrlDraft: string = '';
+  @State allowHttpDraft: boolean = true;
+
+  @State localErrorText: string = '';
+  @State biometricPending: boolean = false;
+
+  private accountEdited: boolean = false;
+  private serverUrlEdited: boolean = false;
+  private regUrlEdited: boolean = false;
+  private allowHttpEdited: boolean = false;
+
+  aboutToAppear(): void {
+    this.accountDraft = this.savedAccount;
+    const defaultServer: string = createDefaultUserSettings().serverUrl;
+    this.serverUrlDraft = this.serverUrl.trim().length > 0 ? this.serverUrl : defaultServer;
+    this.regUrlDraft = this.regUrl;
+    this.allowHttpDraft = this.allowHttp;
+    this.rememberDraft = this.rememberAccount;
+    this.autoLoginDraft = this.autoLogin;
+  }
+
+  onLoginPrefsPropChanged(): void {
+    this.rememberDraft = this.rememberAccount;
+    this.autoLoginDraft = this.autoLogin;
+  }
+
+  onSavedAccountChanged(): void {
+    if (!this.accountEdited && this.savedAccount.length > 0) {
+      this.accountDraft = this.savedAccount;
+    }
+  }
+
+  onServerUrlChanged(): void {
+    if (!this.serverUrlEdited && this.serverUrl.trim().length > 0) {
+      this.serverUrlDraft = this.serverUrl;
+    }
+  }
+
+  onRegUrlChanged(): void {
+    if (!this.regUrlEdited) {
+      this.regUrlDraft = this.regUrl;
+    }
+  }
+
+  onAllowHttpChanged(): void {
+    if (!this.allowHttpEdited) {
+      this.allowHttpDraft = this.allowHttp;
+    }
+  }
+
+  onExternalErrorChanged(): void {
+    if (this.errorText.trim().length > 0) {
+      this.localErrorText = '';
+    }
+  }
+
+  private palette(): CohavoraPalette {
+    return paletteForMode(this.themeMode);
+  }
+
+  private t(key: string): string {
+    return AuthStrings.tr(key, this.appLangCode);
+  }
+
+  private effectiveError(): string {
+    if (this.localErrorText.trim().length > 0) {
+      return this.localErrorText;
+    }
+    return this.errorText.trim();
+  }
+
+  private submitCurrentMode(): void {
+    if (this.busy) {
+      return;
+    }
+    this.localErrorText = '';
+    if (this.authMode === AuthMode.Account) {
+      const account: string = this.accountDraft.trim();
+      if (account.length === 0) {
+        this.localErrorText = this.t('err_account_empty');
+        return;
+      }
+      if (this.passwordDraft.length === 0) {
+        this.localErrorText = this.t('err_password_empty');
+        return;
+      }
+      this.callbacks.onLogin(
+        account,
+        this.passwordDraft,
+        this.serverUrlDraft.trim(),
+        this.regUrlDraft.trim(),
+        this.allowHttpDraft
+      );
+      return;
+    }
+
+    if (this.authMode === AuthMode.Register) {
+      const account: string = this.regAccountDraft.trim();
+      const nickname: string = this.regNicknameDraft.trim();
+      if (account.length === 0) {
+        this.localErrorText = this.t('err_account_empty');
+        return;
+      }
+      if (nickname.length === 0) {
+        this.localErrorText = this.t('err_reg_nickname_empty');
+        return;
+      }
+      if (this.regPasswordDraft.length < 6) {
+        this.localErrorText = this.t('err_reg_password_short');
+        return;
+      }
+      this.callbacks.onRegister(
+        account,
+        nickname,
+        this.regPasswordDraft,
+        this.serverUrlDraft.trim(),
+        this.regUrlDraft.trim(),
+        this.allowHttpDraft
+      );
+      return;
+    }
+
+    const guestName: string = this.guestNicknameDraft.trim();
+    if (guestName.length === 0) {
+      this.localErrorText = this.t('err_guest_nickname_empty');
+      return;
+    }
+    this.callbacks.onGuestLogin(
+      guestName,
+      this.serverUrlDraft.trim(),
+      this.allowHttpDraft
+    );
+  }
+
+  private triggerBiometricSignIn(): void {
+    if (this.busy || this.biometricPending) {
+      return;
+    }
+    this.localErrorText = '';
+    if (this.biometricProtected) {
+      this.callbacks.onBiometricLogin();
+      return;
+    }
+    this.biometricPending = true;
+    const authCallbacks: BiometricAuthCallbacks = {
+      onSuccess: (): void => {
+        this.biometricPending = false;
+        this.callbacks.onBiometricLogin();
+      },
+      onCanceled: (): void => {
+        this.biometricPending = false;
+      },
+      onError: (message: string): void => {
+        this.biometricPending = false;
+        if (message.length > 0) {
+          this.localErrorText = message;
+        }
+      }
+    };
+    AuthBiometricHelper.startAuthentication(
+      this.t('biometric_prompt'),
+      this.appLangCode,
+      authCallbacks
+    );
+  }
+
+  @Builder
+  private renderSegmentTab(mode: AuthMode, label: string, tag: string) {
+    Column() {
+      Text(label)
+        .fontSize(13)
+        .fontWeight(this.authMode === mode ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.authMode === mode ? this.palette().accent : this.palette().textSub)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .id(tag)
+    .layoutWeight(1)
+    .height(36)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(10)
+    .backgroundColor(this.authMode === mode ? this.palette().surface : 'transparent')
+    .onClick(() => {
+      if (!this.busy) {
+        this.localErrorText = '';
+        this.authMode = mode;
+      }
+    })
+  }
+
+  private heroGradientColors(): Array<[ResourceColor, number]> {
+    if (this.palette().isDark) {
+      return [['#FF11263B', 0.0], ['#FF0D1117', 1.0]];
+    }
+    return [[this.palette().accentSoft, 0.0], [this.palette().bg, 1.0]];
+  }
+
+  @Builder
+  private renderHeroHeader() {
+    Column() {
+      Row() {
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Column()
+              .width(44)
+              .height(44)
+              .borderRadius(14)
+              .backgroundColor(this.palette().isDark ? '#1AFFFFFF' : '#FFFFFFFF')
+            CohavoraLogoMark({ sizeVp: 30 })
+          }
+          Column({ space: 2 }) {
+            Text('Cohavora')
+              .fontSize(20)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().text)
+            Text(this.t('brand_tagline'))
+              .fontSize(11.5)
+              .fontColor(this.palette().textSub)
+          }
+          .alignItems(HorizontalAlign.Start)
+        }
+        StatusBadgePill({ text: 'E2EE', tone: StatusBadgeTone.SUCCESS })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.SpaceBetween)
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding({
+      left: 20,
+      right: 20,
+      top: Math.max(18, this.topAvoidInsetVp + 12),
+      bottom: 18
+    })
+    .linearGradient({
+      angle: 165,
+      colors: this.heroGradientColors()
+    })
+  }
+
+  @Builder
+  private renderAccountForm() {
+    Column({ space: 12 }) {
+      if (this.hasSavedToken && !this.biometricProtected) {
+        Row({ space: 10 }) {
+          Row({ space: 10 }) {
+            AvatarCircle({
+              displayName: this.savedAccount.length > 0 ? this.savedAccount : 'C',
+              sizeVp: 38,
+              highlighted: true
+            })
+            Column({ space: 2 }) {
+              Text(this.t('resume_title'))
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette().text)
+                .maxLines(1)
+              Text(this.savedAccount)
+                .fontSize(11.5)
+                .fontColor(this.palette().textSub)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .layoutWeight(1)
+
+          Button(this.t('resume_btn'))
+            .id(CohavoraTestTags.LOGIN_RESUME_BTN)
+            .height(34)
+            .borderRadius(999)
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().onAccent)
+            .backgroundColor(this.palette().accent)
+            .enabled(!this.busy)
+            .onClick(() => {
+              if (!this.busy) {
+                this.callbacks.onResumeSession();
+              }
+            })
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(14)
+        .backgroundColor(this.palette().accentSoft)
+        .alignItems(VerticalAlign.Center)
+      }
+
+      Column({ space: 6 }) {
+        Text(this.t('account_label'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textSub)
+        TextInput({ text: this.accountDraft, placeholder: this.t('account_placeholder') })
+          .id(CohavoraTestTags.LOGIN_ACCOUNT_INPUT)
+          .width('100%')
+          .height(46)
+          .borderRadius(14)
+          .backgroundColor(this.palette().surfaceAlt)
+          .fontColor(this.palette().text)
+          .placeholderColor(this.palette().textMuted)
+          .enabled(!this.busy)
+          .onChange((val: string) => {
+            this.accountEdited = true;
+            this.accountDraft = val;
+            this.localErrorText = '';
+          })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 6 }) {
+        Text(this.t('password_label'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textSub)
+        TextInput({ text: this.passwordDraft, placeholder: this.t('password_placeholder') })
+          .id(CohavoraTestTags.LOGIN_PASSWORD_INPUT)
+          .width('100%')
+          .height(46)
+          .borderRadius(14)
+          .type(InputType.Password)
+          .showPasswordIcon(true)
+          .backgroundColor(this.palette().surfaceAlt)
+          .fontColor(this.palette().text)
+          .placeholderColor(this.palette().textMuted)
+          .enabled(!this.busy)
+          .onChange((val: string) => {
+            this.passwordDraft = val;
+            this.localErrorText = '';
+          })
+          .onSubmit(() => {
+            this.submitCurrentMode();
+          })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Row({ space: 16 }) {
+        Row({ space: 6 }) {
+          Checkbox({ name: 'remember_account' })
+            .select(this.rememberDraft)
+            .selectedColor(this.palette().accent)
+            .onChange((checked: boolean) => {
+              this.rememberDraft = checked;
+              if (!checked) {
+                this.autoLoginDraft = false;
+              }
+              this.callbacks.onLoginPrefsChange?.(this.rememberDraft, this.autoLoginDraft);
+            })
+          Text(this.t('remember_account'))
+            .fontSize(12)
+            .fontColor(this.palette().textSub)
+        }
+        .onClick(() => {
+          this.rememberDraft = !this.rememberDraft;
+          if (!this.rememberDraft) {
+            this.autoLoginDraft = false;
+          }
+          this.callbacks.onLoginPrefsChange?.(this.rememberDraft, this.autoLoginDraft);
+        })
+
+        Row({ space: 6 }) {
+          Checkbox({ name: 'auto_login' })
+            .select(this.autoLoginDraft)
+            .selectedColor(this.palette().accent)
+            .onChange((checked: boolean) => {
+              this.autoLoginDraft = checked;
+              if (checked) {
+                this.rememberDraft = true;
+              }
+              this.callbacks.onLoginPrefsChange?.(this.rememberDraft, this.autoLoginDraft);
+            })
+          Text(this.t('auto_login'))
+            .fontSize(12)
+            .fontColor(this.palette().textSub)
+        }
+        .onClick(() => {
+          this.autoLoginDraft = !this.autoLoginDraft;
+          if (this.autoLoginDraft) {
+            this.rememberDraft = true;
+          }
+          this.callbacks.onLoginPrefsChange?.(this.rememberDraft, this.autoLoginDraft);
+        })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      CohavoraPrimaryButton({
+        label: this.busy ? this.t('logging_in_btn') : this.t('login_btn'),
+        loading: this.busy,
+        enabledState: !this.busy,
+        btnTag: CohavoraTestTags.LOGIN_SUBMIT_BTN,
+        onAction: () => {
+          this.submitCurrentMode();
+        }
+      })
+
+      if (this.biometricAvailable) {
+        CohavoraOutlineButton({
+          label: this.t('biometric_btn'),
+          enabledState: !this.busy && !this.biometricPending,
+          btnTag: 'cohavora_login_biometric_btn',
+          onAction: () => {
+            this.triggerBiometricSignIn();
+          }
+        })
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private renderRegisterForm() {
+    Column({ space: 10 }) {
+      Column({ space: 6 }) {
+        Text(this.t('reg_account_label'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textSub)
+        TextInput({ text: this.regAccountDraft, placeholder: this.t('reg_account_placeholder') })
+          .id('cohavora_login_reg_account_input')
+          .width('100%')
+          .height(46)
+          .borderRadius(14)
+          .backgroundColor(this.palette().surfaceAlt)
+          .fontColor(this.palette().text)
+          .placeholderColor(this.palette().textMuted)
+          .enabled(!this.busy)
+          .onChange((val: string) => {
+            this.regAccountDraft = val;
+            this.localErrorText = '';
+          })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 6 }) {
+        Text(this.t('reg_nickname_label'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textSub)
+        TextInput({ text: this.regNicknameDraft, placeholder: this.t('reg_nickname_placeholder') })
+          .id('cohavora_login_reg_nickname_input')
+          .width('100%')
+          .height(46)
+          .borderRadius(14)
+          .backgroundColor(this.palette().surfaceAlt)
+          .fontColor(this.palette().text)
+          .placeholderColor(this.palette().textMuted)
+          .enabled(!this.busy)
+          .onChange((val: string) => {
+            this.regNicknameDraft = val;
+            this.localErrorText = '';
+          })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 6 }) {
+        Text(this.t('reg_password_label'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textSub)
+        TextInput({ text: this.regPasswordDraft, placeholder: this.t('reg_password_placeholder') })
+          .id('cohavora_login_reg_password_input')
+          .width('100%')
+          .height(46)
+          .borderRadius(14)
+          .type(InputType.Password)
+          .showPasswordIcon(true)
+          .backgroundColor(this.palette().surfaceAlt)
+          .fontColor(this.palette().text)
+          .placeholderColor(this.palette().textMuted)
+          .enabled(!this.busy)
+          .onChange((val: string) => {
+            this.regPasswordDraft = val;
+            this.localErrorText = '';
+          })
+          .onSubmit(() => {
+            this.submitCurrentMode();
+          })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      CohavoraPrimaryButton({
+        label: this.busy ? this.t('registering_btn') : this.t('register_btn'),
+        loading: this.busy,
+        enabledState: !this.busy,
+        btnTag: CohavoraTestTags.LOGIN_SUBMIT_BTN,
+        onAction: () => {
+          this.submitCurrentMode();
+        }
+      })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private renderGuestForm() {
+    Column({ space: 12 }) {
+      Column({ space: 6 }) {
+        Text(this.t('guest_nickname_label'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textSub)
+        TextInput({ text: this.guestNicknameDraft, placeholder: this.t('guest_nickname_placeholder') })
+          .id('cohavora_login_guest_nickname_input')
+          .width('100%')
+          .height(46)
+          .borderRadius(14)
+          .backgroundColor(this.palette().surfaceAlt)
+          .fontColor(this.palette().text)
+          .placeholderColor(this.palette().textMuted)
+          .enabled(!this.busy)
+          .onChange((val: string) => {
+            this.guestNicknameDraft = val;
+            this.localErrorText = '';
+          })
+          .onSubmit(() => {
+            this.submitCurrentMode();
+          })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Text(this.t('guest_hint'))
+        .fontSize(12)
+        .fontColor(this.palette().textSub)
+        .lineHeight(18)
+        .width('100%')
+
+      CohavoraPrimaryButton({
+        label: this.t('guest_submit_btn'),
+        loading: this.busy,
+        enabledState: !this.busy,
+        btnTag: CohavoraTestTags.LOGIN_SUBMIT_BTN,
+        onAction: () => {
+          this.submitCurrentMode();
+        }
+      })
+    }
+    .width('100%')
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 0 }) {
+        this.renderHeroHeader()
+
+        Column({ space: 12 }) {
+          if (this.infoText.trim().length > 0) {
+            Column() {
+              Text(this.infoText)
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().warning)
+                .width('100%')
+            }
+            .width('100%')
+            .padding(12)
+            .borderRadius(14)
+            .backgroundColor(this.palette().warningSoft)
+            .border({ width: 1, color: this.palette().warning })
+          }
+
+          CohavoraCard({ cardPadding: 16, cardRadius: 22 }) {
+            Column({ space: 14 }) {
+              Row({ space: 4 }) {
+                this.renderSegmentTab(AuthMode.Account, this.t('tab_account'), CohavoraTestTags.LOGIN_TAB_ACCOUNT)
+                this.renderSegmentTab(AuthMode.Register, this.t('tab_register'), CohavoraTestTags.LOGIN_TAB_REGISTER)
+                this.renderSegmentTab(AuthMode.Guest, this.t('tab_guest'), 'cohavora_login_tab_guest')
+              }
+              .width('100%')
+              .padding(4)
+              .borderRadius(14)
+              .backgroundColor(this.palette().surfaceAlt)
+
+              if (this.authMode === AuthMode.Account) {
+                this.renderAccountForm()
+              } else if (this.authMode === AuthMode.Register) {
+                this.renderRegisterForm()
+              } else {
+                this.renderGuestForm()
+              }
+
+              if (this.effectiveError().length > 0) {
+                Column() {
+                  Text(this.effectiveError())
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().danger)
+                    .width('100%')
+                }
+                .id(CohavoraTestTags.LOGIN_ERROR_BANNER)
+                .width('100%')
+                .padding(10)
+                .borderRadius(12)
+                .backgroundColor(this.palette().dangerSoft)
+                .border({ width: 1, color: this.palette().danger })
+              }
+
+              Row() {
+                Text(this.t('advanced_toggle'))
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette().textSub)
+                Text(this.showAdvanced ? '▲' : '▼')
+                  .fontSize(11)
+                  .fontColor(this.palette().textMuted)
+              }
+              .id(CohavoraTestTags.LOGIN_ADVANCED_TOGGLE)
+              .width('100%')
+              .justifyContent(FlexAlign.SpaceBetween)
+              .padding({ top: 4, bottom: 4 })
+              .onClick(() => {
+                this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+                  this.showAdvanced = !this.showAdvanced;
+                });
+              })
+
+              if (this.showAdvanced) {
+                Column({ space: 10 }) {
+                  Column({ space: 4 }) {
+                    Text(this.t('server_url_label'))
+                      .fontSize(11.5)
+                      .fontColor(this.palette().textSub)
+                    TextInput({ text: this.serverUrlDraft, placeholder: 'https://meet.cohavora.io' })
+                      .id(CohavoraTestTags.LOGIN_SERVER_URL_INPUT)
+                      .width('100%')
+                      .height(42)
+                      .borderRadius(12)
+                      .backgroundColor(this.palette().surfaceAlt)
+                      .fontColor(this.palette().text)
+                      .onChange((val: string) => {
+                        this.serverUrlEdited = true;
+                        this.serverUrlDraft = val;
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+
+                  Column({ space: 4 }) {
+                    Text(this.t('reg_url_label'))
+                      .fontSize(11.5)
+                      .fontColor(this.palette().textSub)
+                    TextInput({ text: this.regUrlDraft, placeholder: 'https://auth.cohavora.io' })
+                      .id(CohavoraTestTags.LOGIN_REG_URL_INPUT)
+                      .width('100%')
+                      .height(42)
+                      .borderRadius(12)
+                      .backgroundColor(this.palette().surfaceAlt)
+                      .fontColor(this.palette().text)
+                      .onChange((val: string) => {
+                        this.regUrlEdited = true;
+                        this.regUrlDraft = val;
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+
+                  Column() {
+                    CohavoraSwitchRow({
+                      title: this.t('allow_http_title'),
+                      subtitle: this.t('allow_http_subtitle'),
+                      isOn: this.allowHttpDraft,
+                      switchTag: CohavoraTestTags.LOGIN_ALLOW_HTTP_SWITCH,
+                      onToggle: (nextValue: boolean) => {
+                        this.allowHttpEdited = true;
+                        this.allowHttpDraft = nextValue;
+                      }
+                    })
+                  }
+                  .width('100%')
+                  .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+                  .borderRadius(12)
+                  .backgroundColor(this.palette().surfaceAlt)
+                }
+                .width('100%')
+              }
+            }
+          }
+
+          Row() {
+            Text(this.t('footer_security'))
+              .fontSize(11)
+              .fontColor(this.palette().textMuted)
+            Text(`Cohavora Kernel ${EXPECTED_KERNEL_ABI_TAG}`)
+              .fontSize(11)
+              .fontColor(this.palette().textMuted)
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.SpaceBetween)
+          .padding({ left: 4, right: 4, top: 4 })
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 520 })
+        .padding({
+          left: 16,
+          right: 16,
+          top: 8,
+          bottom: Math.max(24, this.bottomAvoidInsetVp + 16)
+        })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+    }
+    .id(CohavoraTestTags.LOGIN_SCREEN)
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette().bg)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+  }
+}

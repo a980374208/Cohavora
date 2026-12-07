@@ -1,0 +1,11 @@
+{
+  "name": "core_designsystem",
+  "version": "1.0.0",
+  "description": "Cohavora OHOS design system, hot-swappable themes, test tags, and shared ArkUI components.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_model": "file:../core_model"
+  }
+}

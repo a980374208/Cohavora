@@ -1,0 +1,6 @@
+-keep-file-name
+SpeechWavWorker
+-keep
+./Index.ets
+-keep
+./src/main/ets/SpeechWavWorker.ets
