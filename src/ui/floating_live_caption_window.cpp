@@ -9,6 +9,7 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QScreen>
+#include <QtGui/QShowEvent>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -127,6 +128,9 @@ void FloatingLiveCaptionWindow::showEvent(QShowEvent *event) {
     Platform::ApplyFloatingOverlayWindowStyle(winId(), /*noActivate=*/true, /*topMost=*/true);
     Platform::SetWindowExcludeFromCapture(winId(), _excludeFromCapture);
     repositionOnScreen();
+    if (event && !event->spontaneous()) {
+        AppTheme::startWindowFadeIn(*this, 140);
+    }
 }
 
 void FloatingLiveCaptionWindow::mousePressEvent(QMouseEvent *event) {

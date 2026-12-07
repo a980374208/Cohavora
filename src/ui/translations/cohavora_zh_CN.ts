@@ -2055,20 +2055,20 @@ Reason: %1</source>
 原因: %1</translation>
     </message>
     <message>
-        <source>🔄 Connecting to the meeting...</source>
-        <translation>🔄 正在建立会议连接...</translation>
+        <source>Connecting to the meeting...</source>
+        <translation>正在建立会议连接...</translation>
     </message>
     <message>
-        <source>⚠️ Connection interrupted. Reconnecting to the meeting...</source>
-        <translation>⚠️ 网络连接异常，正在尝试自动恢复会议 (重连中)...</translation>
+        <source>Connection interrupted. Reconnecting to the meeting...</source>
+        <translation>网络连接异常，正在尝试自动恢复会议 (重连中)...</translation>
     </message>
     <message>
-        <source>✅ Meeting connection restored</source>
-        <translation>✅ 会议连接已恢复</translation>
+        <source>Meeting connection restored</source>
+        <translation>会议连接已恢复</translation>
     </message>
     <message>
-        <source>❌ Meeting connection failed: %1</source>
-        <translation>❌ 会议连接失败: %1</translation>
+        <source>Meeting connection failed: %1</source>
+        <translation>会议连接失败: %1</translation>
     </message>
     <message>
         <source>Network or authentication error</source>

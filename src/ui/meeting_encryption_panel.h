@@ -1,13 +1,172 @@
 #pragma once
 #include "meeting_encryption_dialog.h"
 #include "src/e2ee/media_encryption_status.h"
+#include <QtCore/QAbstractTableModel>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtGui/QFontMetrics>
+#include <QtGui/QPainter>
 #include <QtWidgets/QHeaderView>
-#include <QtWidgets/QTableWidget>
+#include <QtWidgets/QStyledItemDelegate>
+#include <QtWidgets/QTableView>
+#include <algorithm>
+#include <array>
 #include <functional>
+#include <utility>
+#include <vector>
 
 namespace MeetingUI {
+
+class EncryptionTracksTableModel final : public QAbstractTableModel {
+public:
+    using Row = std::array<QString, 5>;
+
+    explicit EncryptionTracksTableModel(QObject* parent = nullptr)
+        : QAbstractTableModel(parent) {}
+
+    void setHeaders(const QStringList& headers) {
+        if (headers_ == headers) return;
+        headers_ = headers;
+        if (!headers_.isEmpty()) {
+            emit headerDataChanged(Qt::Horizontal, 0, headers_.size() - 1);
+        }
+    }
+
+    void setRows(std::vector<Row> rows) {
+        const int oldCount = static_cast<int>(rows_.size());
+        const int newCount = static_cast<int>(rows.size());
+        const int common = std::min(oldCount, newCount);
+        for (int row = 0; row < common; ++row) {
+            auto& existing = rows_[static_cast<std::size_t>(row)];
+            const auto& incoming = rows[static_cast<std::size_t>(row)];
+            int minCol = 5;
+            int maxCol = -1;
+            for (int col = 0; col < 5; ++col) {
+                if (existing[static_cast<std::size_t>(col)] != incoming[static_cast<std::size_t>(col)]) {
+                    minCol = std::min(minCol, col);
+                    maxCol = std::max(maxCol, col);
+                }
+            }
+            if (maxCol >= minCol) {
+                existing = incoming;
+                emit dataChanged(index(row, minCol), index(row, maxCol),
+                    {Qt::DisplayRole, Qt::EditRole, Qt::ToolTipRole});
+            }
+        }
+        if (newCount < oldCount) {
+            beginRemoveRows(QModelIndex(), newCount, oldCount - 1);
+            rows_.resize(static_cast<std::size_t>(newCount));
+            endRemoveRows();
+        } else if (newCount > oldCount) {
+            beginInsertRows(QModelIndex(), oldCount, newCount - 1);
+            rows_.reserve(static_cast<std::size_t>(newCount));
+            for (int row = oldCount; row < newCount; ++row) {
+                rows_.push_back(std::move(rows[static_cast<std::size_t>(row)]));
+            }
+            endInsertRows();
+        }
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : static_cast<int>(rows_.size());
+    }
+
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : 5;
+    }
+
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override {
+        if (!index.isValid() || index.row() < 0 || index.row() >= rowCount()
+            || index.column() < 0 || index.column() >= 5) {
+            return {};
+        }
+        const auto& val = rows_[static_cast<std::size_t>(index.row())][static_cast<std::size_t>(index.column())];
+        if (role == Qt::DisplayRole || role == Qt::EditRole || role == Qt::ToolTipRole) {
+            return val;
+        }
+        return {};
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
+        if (orientation == Qt::Horizontal && role == Qt::DisplayRole
+            && section >= 0 && section < headers_.size()) {
+            return headers_.at(section);
+        }
+        return QAbstractTableModel::headerData(section, orientation, role);
+    }
+
+private:
+    QStringList headers_;
+    std::vector<Row> rows_;
+};
+
+class EncryptionTracksItemDelegate final : public QStyledItemDelegate {
+public:
+    explicit EncryptionTracksItemDelegate(QObject* parent = nullptr)
+        : QStyledItemDelegate(parent) {}
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QSize base = QStyledItemDelegate::sizeHint(opt, index);
+        const QFontMetrics fm(opt.font);
+        const int minW = fm.horizontalAdvance(opt.text) + kPadX * 2 + 6;
+        const int minH = std::max(28, fm.height() + kPadY * 2);
+        return QSize(std::max(base.width(), minW), std::max(base.height(), minH));
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+
+        painter->save();
+        painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+        const bool selected = opt.state.testFlag(QStyle::State_Selected);
+        const bool hovered = opt.state.testFlag(QStyle::State_MouseOver);
+        const bool alternate = opt.features.testFlag(QStyleOptionViewItem::Alternate);
+        const bool disabled = !opt.state.testFlag(QStyle::State_Enabled);
+        const QPalette::ColorGroup cg = disabled ? QPalette::Disabled : QPalette::Active;
+
+        QColor bg = alternate
+            ? opt.palette.color(cg, QPalette::AlternateBase)
+            : opt.palette.color(cg, QPalette::Base);
+        if (selected) {
+            bg = opt.palette.color(cg, QPalette::Highlight);
+        } else if (hovered) {
+            const QColor highlight = opt.palette.color(cg, QPalette::Highlight);
+            if (highlight.isValid() && bg.isValid()) {
+                bg = QColor(
+                    (bg.red() * 65 + highlight.red() * 35) / 100,
+                    (bg.green() * 65 + highlight.green() * 35) / 100,
+                    (bg.blue() * 65 + highlight.blue() * 35) / 100,
+                    bg.alpha());
+            }
+        }
+        if (bg.isValid()) {
+            painter->fillRect(opt.rect, bg);
+        }
+
+        const QColor fg = selected
+            ? opt.palette.color(cg, QPalette::HighlightedText)
+            : opt.palette.color(cg, QPalette::Text);
+        painter->setFont(opt.font);
+        painter->setPen(fg);
+
+        const QRect textRect = opt.rect.adjusted(kPadX, kPadY, -kPadX, -kPadY);
+        if (textRect.isValid() && !opt.text.isEmpty()) {
+            const QFontMetrics fm(opt.font);
+            const QString elided = fm.elidedText(opt.text, Qt::ElideRight, std::max(0, textRect.width()));
+            painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elided);
+        }
+
+        painter->restore();
+    }
+
+private:
+    static constexpr int kPadX = 8;
+    static constexpr int kPadY = 5;
+};
 
 // Policy and recovery UI. Installation alone never renders a verified/green lock.
 class MeetingEncryptionPanel final : public QWidget {
@@ -47,7 +206,7 @@ public:
             dialog->setWindowTitle(trText("Protection details"));
             dialog->setAttribute(Qt::WA_DeleteOnClose);
             connect(dialog, &QDialog::finished, this, [this, dialog](int) {
-                if (detailsDialog_ == dialog) { detailsDialog_.clear(); table_.clear(); }
+                if (detailsDialog_ == dialog) { detailsDialog_.clear(); table_.clear(); tableModel_.clear(); }
             });
             AppTheme::configureModelessWindow(*dialog);
             AppTheme::applySurfacePalette(*dialog, AppTheme::Tone::Dark);
@@ -56,11 +215,16 @@ public:
             auto* scope = new QLabel(trText("Only this client's active media is shown. This does not verify every participant or the whole room."), dialog);
             scope->setWordWrap(true);
             layout->addWidget(scope);
-            table_ = new QTableWidget(dialog);
+            table_ = new QTableView(dialog);
             table_->setObjectName(QStringLiteral("encryptionProtectionTracks"));
-            table_->setColumnCount(5);
-            table_->setHorizontalHeaderLabels({trText("Participant"), trText("Track"), trText("Direction"), trText("Media"), trText("Protection")});
+            tableModel_ = new EncryptionTracksTableModel(table_);
+            tableModel_->setHeaders({trText("Participant"), trText("Track"), trText("Direction"), trText("Media"), trText("Protection")});
+            table_->setModel(tableModel_);
+            table_->setItemDelegate(new EncryptionTracksItemDelegate(table_));
+            table_->setMouseTracking(true);
             table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+            table_->setAlternatingRowColors(true);
             table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
             table_->horizontalHeader()->setStretchLastSection(true);
             table_->verticalHeader()->hide();
@@ -177,17 +341,22 @@ private:
         show();
     }
     void populateDetails() {
-        if (!table_) return;
-        table_->setRowCount(static_cast<int>(mediaStatus_.tracks.size()));
-        for (int row = 0; row < table_->rowCount(); ++row) {
-            const auto& track = mediaStatus_.tracks[row];
+        if (!table_ || !tableModel_) return;
+        std::vector<EncryptionTracksTableModel::Row> rows;
+        rows.reserve(mediaStatus_.tracks.size());
+        for (const auto& track : mediaStatus_.tracks) {
             const char* protection = track.report == livekit::MediaCryptorReport::MissingKey ? "Missing key" :
                 track.report == livekit::MediaCryptorReport::Failed ? "Protection failed" :
                 track.protected_after_current_install ? "Protected frame observed" : "Verification pending";
-            const QStringList values{QString::fromStdString(track.participant_identity), QString::fromStdString(track.track_id),
-                trText(track.receiving ? "Receiving" : "Sending"), trText(track.video ? "Video" : "Audio"), trText(protection)};
-            for (int col = 0; col < values.size(); ++col) table_->setItem(row, col, new QTableWidgetItem(values[col]));
+            rows.push_back({
+                QString::fromStdString(track.participant_identity),
+                QString::fromStdString(track.track_id),
+                trText(track.receiving ? "Receiving" : "Sending"),
+                trText(track.video ? "Video" : "Audio"),
+                trText(protection),
+            });
         }
+        tableModel_->setRows(std::move(rows));
     }
     static QString trText(const char* text) { return QCoreApplication::translate("MeetingUI", text); }
     QLabel* label_ = nullptr;
@@ -196,7 +365,8 @@ private:
     QPushButton* details_ = nullptr;
     QTimer* unencryptedNoticeTimer_ = nullptr;
     QPointer<QDialog> detailsDialog_;
-    QPointer<QTableWidget> table_;
+    QPointer<QTableView> table_;
+    QPointer<EncryptionTracksTableModel> tableModel_;
     livekit::MediaEncryptionStatus mediaStatus_;
     QPointer<MeetingEncryptionDialog> dialog_;
     bool canRecover_ = false;

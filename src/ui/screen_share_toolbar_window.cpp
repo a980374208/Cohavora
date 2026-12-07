@@ -1,6 +1,7 @@
 #include "src/ui/screen_share_toolbar_window.h"
 
 #include "src/platform/share_overlay_support.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/share_popup_privacy.h"
@@ -92,7 +93,9 @@ ScreenShareToolbarWindow::ScreenShareToolbarWindow(QWidget *parent)
     refreshControlsUi();
 }
 
-ScreenShareToolbarWindow::~ScreenShareToolbarWindow() = default;
+ScreenShareToolbarWindow::~ScreenShareToolbarWindow() {
+	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
+}
 
 void ScreenShareToolbarWindow::buildUi() {
     auto *outer = new QHBoxLayout(this);

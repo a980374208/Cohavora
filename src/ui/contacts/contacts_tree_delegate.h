@@ -1,7 +1,11 @@
 #pragma once
 
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QPersistentModelIndex>
 #include <QtWidgets/QStyledItemDelegate>
+#include <vector>
 
+class QTimer;
 class QTreeView;
 
 namespace MeetingUI {
@@ -19,6 +23,18 @@ public:
 
 private:
     QTreeView *_view = nullptr;
+    struct ChevronAnim {
+        QPersistentModelIndex index;
+        double from = 0.0;
+        double to = 0.0;
+        qint64 startMs = 0;
+    };
+    void startChevronAnimation(const QModelIndex &index, bool expanded);
+    double chevronProgressFor(const QModelIndex &index, bool expanded) const;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    mutable QTimer *_chevronTimer = nullptr;
+    mutable QElapsedTimer _clock;
+    mutable std::vector<ChevronAnim> _chevronAnims;
 };
 
 } // namespace MeetingUI

@@ -1,5 +1,6 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/app_theme.h"
+#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/meeting_list_dialog.h"
 
 #include "src/core/meeting_catalog_controller.h"
@@ -79,6 +80,7 @@ MeetingListDialog::MeetingListDialog(
 	, _controller(controller)
 	, _session(session) {
 	setWindowTitle(QCoreApplication::translate("MeetingUI", "All Meetings"));
+	setWindowFlag(Qt::WindowContextHelpButtonHint, false);
 	setModal(true);
 	resize(720, 620);
 	setMinimumSize(620, 500);
@@ -131,6 +133,9 @@ MeetingListDialog::MeetingListDialog(
 	buttons->addWidget(_joinButton);
 	root->addLayout(buttons);
 	AppTheme::makeDialogAdaptive(*this, QSize(720, 620));
+	applyThemeTone();
+	AppTheme::observeChanges(*this, [this] { applyThemeTone(); });
+	installNativeDialogDecoration(*this);
 
 	connect(closeButton, &QPushButton::clicked, this, &QDialog::accept);
 	connect(_refreshButton, &QPushButton::clicked, this, [this] { refreshCurrent(); });
@@ -240,6 +245,20 @@ void MeetingListDialog::updateCommandButtons() {
 		}
 	}
 	_joinButton->setEnabled(canJoin);
+}
+
+void MeetingListDialog::applyThemeTone() {
+	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
+	AppTheme::setTone(*this, tone);
+	AppTheme::styleChoiceControls(*this, tone);
+	if (_upcomingView && _upcomingView->viewport()) {
+		_upcomingView->viewport()->update();
+	}
+	if (_historyView && _historyView->viewport()) {
+		_historyView->viewport()->update();
+	}
 }
 
 void MeetingListDialog::refreshCurrent() {

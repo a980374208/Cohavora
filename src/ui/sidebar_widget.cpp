@@ -4,7 +4,9 @@
 #include "src/net/session_manager.h"
 #include <QtGui/QMouseEvent>
 #include <QtGui/QResizeEvent>
+#include <QtGui/QHideEvent>
 #include <QtGui/QFont>
+#include <cmath>
 
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
@@ -43,9 +45,32 @@ SidebarWidget::SidebarWidget(QWidget *parent)
 }
 
 void SidebarWidget::setActiveNav(NavItemType type) {
-	if (_activeNav != type) {
-		_activeNav = type;
-		_navChanges.fire_copy(_activeNav);
+	if (_activeNav == type) {
+		return;
+	}
+	const auto findItemRect = [&](NavItemType nav) -> QRect {
+		for (const auto &item : _navItems) {
+			if (item.type == nav) {
+				return item.rect;
+			}
+		}
+		return {};
+	};
+	const QRect oldRect = findItemRect(_activeNav);
+	const QRect newRect = findItemRect(type);
+	const double fromY = _activePillAnim.animating()
+		? _activePillAnim.value(_activePillY >= 0.0 ? _activePillY : oldRect.y())
+		: (!oldRect.isEmpty() ? oldRect.y() : newRect.y());
+	_activeNav = type;
+	_navChanges.fire_copy(_activeNav);
+	if (AppTheme::animationsEnabled() && isVisible() && !newRect.isEmpty() && fromY >= 0.0 && std::abs(fromY - newRect.y()) > 0.5) {
+		_activePillY = fromY;
+		_activePillAnim.start([this] {
+			update();
+		}, fromY, static_cast<double>(newRect.y()), 160, anim::easeOutCubic);
+	} else {
+		_activePillAnim.stop();
+		_activePillY = newRect.isEmpty() ? -1.0 : static_cast<double>(newRect.y());
 		update();
 	}
 }
@@ -167,17 +192,27 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 	// Draw avatar
 	drawAvatar(p, _avatarRect);
 
+	// Draw active sliding pill behind navigation items
+	for (const auto &item : _navItems) {
+		if (item.type == _activeNav && !item.rect.isEmpty()) {
+			QRect pillRect = item.rect;
+			if (_activePillAnim.animating()) {
+				pillRect.moveTop(static_cast<int>(std::lround(_activePillAnim.value(item.rect.y()))));
+			}
+			p.setPen(Qt::NoPen);
+			p.setBrush(Theme::color(Theme::ColorRole::AccentSoft));
+			p.drawRoundedRect(pillRect, 8, 8);
+			break;
+		}
+	}
+
 	// Draw navigation items
 	for (const auto &item : _navItems) {
 		const bool isActive = (item.type == _activeNav);
 		const bool isHovered = (_hoveredNav && *_hoveredNav == item.type);
 
-		// If active, draw highlighted background or pill
-		if (isActive) {
-			p.setPen(Qt::NoPen);
-			p.setBrush(Theme::color(Theme::ColorRole::AccentSoft));
-			p.drawRoundedRect(item.rect, 8, 8);
-		} else if (isHovered) {
+		// Active pill is drawn above; draw hover fill for inactive hovered item
+		if (!isActive && isHovered) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(Theme::color(Theme::ColorRole::Hover));
 			p.drawRoundedRect(item.rect, 8, 8);
@@ -459,6 +494,14 @@ void SidebarWidget::leaveEventHook(QEvent *e) {
 	_hoveredBottom = std::nullopt;
 	update();
 	Ui::RpWidget::leaveEventHook(e);
+}
+
+void SidebarWidget::hideEvent(QHideEvent *e) {
+	_activePillAnim.stop();
+	_avatarHovered = false;
+	_hoveredNav = std::nullopt;
+	_hoveredBottom = std::nullopt;
+	Ui::RpWidget::hideEvent(e);
 }
 
 } // namespace MeetingUI

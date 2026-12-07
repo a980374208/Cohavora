@@ -1,6 +1,7 @@
 #include "src/platform/qt_path.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/telemetry_dialogs.h"
+#include "src/ui/telemetry_mvd_models.h"
 #include "src/ui/detail/meeting_room_helpers.h"
 #include "src/ui/app_theme.h"
 #include "src/telemetry/telemetry_report.h"
@@ -8,6 +9,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
+#include <QtCore/QItemSelectionModel>
 #include <QtCore/QPointer>
 #include <QtCore/QSettings>
 #include <QtGui/QPainter>
@@ -20,13 +22,13 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
-#include <QtWidgets/QListWidget>
+#include <QtWidgets/QListView>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QProgressDialog>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QTabWidget>
-#include <QtWidgets/QTableWidget>
+#include <QtWidgets/QTableView>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
@@ -104,10 +106,13 @@ private:
 	std::vector<livekit::telemetry::SafeTelemetryRecordPtr> _records;
 };
 
-QTableWidget *MakeTelemetryTable(QWidget *parent, const QStringList &headers) {
-	auto *table = new QTableWidget(parent);
-	table->setColumnCount(headers.size());
-	table->setHorizontalHeaderLabels(headers);
+QTableView *MakeTelemetryTable(QWidget *parent, const QStringList &headers) {
+	auto *table = new QTableView(parent);
+	auto *model = new TelemetryTableModel(table);
+	model->setHeaders(headers);
+	table->setModel(model);
+	table->setItemDelegate(new TelemetryTableItemDelegate(table));
+	table->setMouseTracking(true);
 	table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
 	table->horizontalHeader()->setStretchLastSection(true);
 	table->verticalHeader()->setVisible(false);
@@ -117,14 +122,11 @@ QTableWidget *MakeTelemetryTable(QWidget *parent, const QStringList &headers) {
 	return table;
 }
 
-void AddTelemetryRow(QTableWidget *table, const QStringList &values) {
-	const auto row = table->rowCount();
-	table->insertRow(row);
-	for (auto column = 0; column != values.size(); ++column) {
-		auto *item = new QTableWidgetItem(values[column]);
-		item->setToolTip(values[column]);
-		table->setItem(row, column, item);
-	}
+void AddTelemetryRow(QTableView *table, const QStringList &values) {
+	if (!table) return;
+	auto *model = static_cast<TelemetryTableModel *>(table->model());
+	if (!model) return;
+	model->appendRow(values, values);
 }
 
 QString TelemetryValue(const QVariantMap &snapshot, const char *key, const char *unit = "") {
@@ -839,16 +841,16 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 	auto *all = MakeTelemetryTable(tabs, {
 		QCoreApplication::translate("MeetingUI", "Field"),
 		QCoreApplication::translate("MeetingUI", "Value")});
+	auto *allModel = static_cast<TelemetryTableModel *>(all->model());
 	for (auto it = snapshot.cbegin(); it != snapshot.cend(); ++it) {
 		if (it.value().type() == QVariant::List || it.value().type() == QVariant::Map) continue;
 		if (!IsSafeTelemetryDisplayEntry(it.key(), it.value())) continue;
-		AddTelemetryRow(all, {
-			LocalizeTelemetryFieldName(it.key()),
-			TelemetryDisplayVariant(it.value())});
-		auto *field = all->item(all->rowCount() - 1, 0);
-		field->setData(Qt::UserRole, it.key());
-		field->setToolTip(QCoreApplication::translate(
-			"MeetingUI", "Internal field: %1").arg(it.key()));
+		const auto localizedField = LocalizeTelemetryFieldName(it.key());
+		const auto displayVal = TelemetryDisplayVariant(it.value());
+		allModel->appendRow(
+			{localizedField, displayVal},
+			{QCoreApplication::translate("MeetingUI", "Internal field: %1").arg(it.key()), displayVal});
+		allModel->setCellUserData(allModel->rowCount() - 1, 0, it.key());
 	}
 	all->setObjectName(QStringLiteral("telemetryAllMetrics"));
 	tabs->addTab(all, QCoreApplication::translate("MeetingUI", "All metrics"));
@@ -875,20 +877,30 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 			LocalizeTelemetryDisplayText(QStringLiteral("history_store_not_installed"))), historyPage);
 	historyStatus->setWordWrap(true);
 	historyLayout->addWidget(historyStatus);
-	auto *reports = new QListWidget(historyPage);
+	auto *reports = new QListView(historyPage);
 	reports->setObjectName(QStringLiteral("telemetryReports"));
+	auto *reportsModel = new TelemetryReportListModel(reports);
 	if (status) {
+		std::vector<TelemetryReportEntry> entries;
+		entries.reserve(status->reports.size());
 		for (const auto &entry : status->reports) {
-			auto *item = new QListWidgetItem(
+			entries.push_back({
 				QCoreApplication::translate("MeetingUI", "%1  %2 KiB  records=%3").arg(
 					QDateTime::fromMSecsSinceEpoch(entry.created_utc_ms).toString(Qt::ISODate),
 					QString::number(entry.size_bytes / 1024),
-					QString::number(entry.record_count)), reports);
-			item->setData(Qt::UserRole, QString::fromStdString(entry.record_id));
-			item->setData(Qt::UserRole + 1, QVariant::fromValue<qlonglong>(entry.created_utc_ms));
-			item->setData(Qt::UserRole + 2, static_cast<qulonglong>(entry.size_bytes));
+					QString::number(entry.record_count)),
+				QString::fromStdString(entry.record_id),
+				entry.created_utc_ms,
+				static_cast<qint64>(entry.size_bytes),
+			});
 		}
+		reportsModel->setEntries(std::move(entries));
 	}
+	reports->setModel(reportsModel);
+	reports->setItemDelegate(new TelemetryReportItemDelegate(reports));
+	reports->setMouseTracking(true);
+	reports->setUniformItemSizes(true);
+	reports->setSelectionMode(QAbstractItemView::SingleSelection);
 	historyLayout->addWidget(reports, 1);
 	auto *rangeRow = new QHBoxLayout();
 	auto *limitRange = new QCheckBox(
@@ -925,41 +937,43 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 		dialog->style()->standardIcon(QStyle::SP_DialogSaveButton),
 		QCoreApplication::translate("MeetingUI", "Export"), historyPage);
 	exportButton->setObjectName(QStringLiteral("telemetryExport"));
-	exportButton->setEnabled(reports->currentItem() != nullptr);
+	exportButton->setEnabled(reports->currentIndex().isValid());
 	auto *clearButton = new QPushButton(
 		dialog->style()->standardIcon(QStyle::SP_TrashIcon),
 		QCoreApplication::translate("MeetingUI", "Clear selected"), historyPage);
 	clearButton->setObjectName(QStringLiteral("telemetryClearSelected"));
-	clearButton->setEnabled(reports->currentItem() != nullptr);
+	clearButton->setEnabled(reports->currentIndex().isValid());
 	historyButtons->addWidget(exportButton);
 	historyButtons->addWidget(clearButton);
 	historyButtons->addStretch();
 	historyLayout->addLayout(historyButtons);
 	tabs->addTab(historyPage, QCoreApplication::translate("MeetingUI", "Reports"));
 
-	QObject::connect(reports, &QListWidget::currentItemChanged, dialog,
-		[clearButton, exportButton, rangeStart, rangeEnd, selectionStatus]
-			(QListWidgetItem *current) {
-			clearButton->setEnabled(current != nullptr);
-			exportButton->setEnabled(current != nullptr);
-			if (!current) {
-				selectionStatus->clear();
-				return;
-			}
-			const auto end = QDateTime::fromMSecsSinceEpoch(
-				current->data(Qt::UserRole + 1).toLongLong(), Qt::UTC);
-			rangeEnd->setDateTime(end);
-			rangeStart->setDateTime(end.addSecs(-3600));
-			const auto legacy = current->data(Qt::UserRole).toString()
-				.startsWith(QStringLiteral("cohavora-telemetry-v1-"));
-			selectionStatus->setText(QCoreApplication::translate(
-				"MeetingUI", "Estimated %1 KiB; %2").arg(
-				QString::number(current->data(Qt::UserRole + 2)
-					.toULongLong() / 1024),
-				legacy ? QCoreApplication::translate("MeetingUI",
-					"Legacy report: run identity unavailable")
-					: QCoreApplication::translate("MeetingUI",
-					"Includes metrics, events and available stability evidence")));
+	const auto updateSelectionUi = [clearButton, exportButton, rangeStart, rangeEnd, selectionStatus](const QModelIndex &current) {
+		clearButton->setEnabled(current.isValid());
+		exportButton->setEnabled(current.isValid());
+		if (!current.isValid()) {
+			selectionStatus->clear();
+			return;
+		}
+		const auto end = QDateTime::fromMSecsSinceEpoch(
+			current.data(TelemetryReportListModel::CreatedUtcMsRole).toLongLong(), Qt::UTC);
+		rangeEnd->setDateTime(end);
+		rangeStart->setDateTime(end.addSecs(-3600));
+		const auto legacy = current.data(TelemetryReportListModel::RecordIdRole).toString()
+			.startsWith(QStringLiteral("cohavora-telemetry-v1-"));
+		selectionStatus->setText(QCoreApplication::translate(
+			"MeetingUI", "Estimated %1 KiB; %2").arg(
+			QString::number(current.data(TelemetryReportListModel::SizeBytesRole)
+				.toULongLong() / 1024),
+			legacy ? QCoreApplication::translate("MeetingUI",
+				"Legacy report: run identity unavailable")
+				: QCoreApplication::translate("MeetingUI",
+				"Includes metrics, events and available stability evidence")));
+	};
+	QObject::connect(reports->selectionModel(), &QItemSelectionModel::currentChanged, dialog,
+		[updateSelectionUi](const QModelIndex &current, const QModelIndex &) {
+			updateSelectionUi(current);
 		});
 	QObject::connect(historyEnabled, &QCheckBox::toggled, dialog, [store](bool enabled) {
 		if (store) store->SetHistoryEnabled(enabled);
@@ -967,8 +981,8 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 	});
 	QObject::connect(exportButton, &QPushButton::clicked, dialog,
 		[dialog, reports, limitRange, rangeStart, rangeEnd] {
-			const auto *item = reports->currentItem();
-			if (!item) return;
+			const auto current = reports->currentIndex();
+			if (!current.isValid()) return;
 			const auto first = limitRange->isChecked()
 				? rangeStart->dateTime().toMSecsSinceEpoch() : 0;
 			const auto last = limitRange->isChecked()
@@ -980,26 +994,42 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 				return;
 			}
 			ShowTelemetryExport(dialog,
-				item->data(Qt::UserRole).toString().toStdString(),
+				current.data(TelemetryReportListModel::RecordIdRole).toString().toStdString(),
 				first, last);
 		});
 	QObject::connect(clearButton, &QPushButton::clicked, dialog,
-		[store, reports, clearButton] {
-			const auto *item = reports->currentItem();
-			if (!store || !item) return;
-			const auto id = item->data(Qt::UserRole).toString().toStdString();
+		[store, reports, reportsModel, clearButton, updateSelectionUi] {
+			const auto current = reports->currentIndex();
+			if (!store || !current.isValid()) return;
+			const auto idStr = current.data(TelemetryReportListModel::RecordIdRole).toString();
+			if (idStr.isEmpty()) return;
+			const auto id = idStr.toStdString();
 			clearButton->setEnabled(false);
-			const QPointer<QListWidget> listGuard(reports);
+			const QPointer<QListView> listGuard(reports);
+			const QPointer<QPushButton> clearGuard(clearButton);
 			const auto dispatcher = OpenMeeting::detail::QtDispatchEndpoint::Create();
-			store->ClearReport(id, [dispatcher, listGuard, id](bool removed, std::string) {
-				if (dispatcher) dispatcher->Post( [listGuard, id, removed] {
-					if (!listGuard || !removed) return;
-					for (auto row = 0; row != listGuard->count(); ++row) {
-						if (listGuard->item(row)->data(Qt::UserRole).toString().toStdString() == id) {
-							delete listGuard->takeItem(row);
-							break;
+			store->ClearReport(id, [dispatcher, listGuard, reportsModel, clearGuard, updateSelectionUi, idStr](bool removed, std::string) {
+				if (dispatcher) dispatcher->Post([listGuard, reportsModel, clearGuard, updateSelectionUi, idStr, removed] {
+					if (!listGuard) return;
+					if (!removed) {
+						if (clearGuard) clearGuard->setEnabled(listGuard->currentIndex().isValid());
+						return;
+					}
+					const int oldRow = reportsModel->rowOfRecordId(idStr);
+					if (oldRow >= 0) {
+						reportsModel->removeRowAt(oldRow);
+						const int remaining = reportsModel->rowCount();
+						if (remaining > 0) {
+							const int nextRow = std::min(oldRow, remaining - 1);
+							const QModelIndex nextIdx = reportsModel->index(nextRow, 0);
+							if (auto *sm = listGuard->selectionModel()) {
+								sm->setCurrentIndex(nextIdx, QItemSelectionModel::ClearAndSelect);
+							} else {
+								listGuard->setCurrentIndex(nextIdx);
+							}
 						}
 					}
+					updateSelectionUi(listGuard->currentIndex());
 				});
 			});
 		});

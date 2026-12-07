@@ -1294,7 +1294,8 @@ QDialog[uiStyle="telemetry-panel"],
     border: none;
     padding: 6px;
 }
-[uiStyle="telemetry-panel"] QTableWidget {
+[uiStyle="telemetry-panel"] QTableView,
+[uiStyle="telemetry-panel"] QListView {
     background: @surface@;
     alternate-background-color: @surface-alt@;
     gridline-color: @border@;

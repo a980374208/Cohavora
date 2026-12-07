@@ -233,6 +233,10 @@ QDialog[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login
     background: transparent;
 }
 
+QDialog[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][nativeOpaqueFrameless="true"] {
+    background: @surface@;
+}
+
 [uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][objectName="loginCard"],
 [uiStyle="login-dialog-this"] [objectName="loginCard"] {
     background-color: @surface@;
@@ -243,6 +247,12 @@ QDialog[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login
 [uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][objectName="loginCard"][linuxWindowFrameSurface="true"],
 [uiStyle="login-dialog-this"] [objectName="loginCard"][linuxWindowFrameSurface="true"] {
     border: none;
+    border-radius: 0;
+}
+
+[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][objectName="loginCard"][linuxWindowFrameSurface="true"][framelessSquareBorder="true"],
+[uiStyle="login-dialog-this"] [objectName="loginCard"][linuxWindowFrameSurface="true"][framelessSquareBorder="true"] {
+    border: 1px solid @border@;
     border-radius: 0;
 }
 
@@ -2225,10 +2235,8 @@ QDialog[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle=
     background: transparent;
 }
 
-QFrame[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsShadowSurface"],
-[uiStyle="settings-dialog-this"] QFrame[objectName="settingsShadowSurface"] {
+QDialog[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsDialog"][nativeOpaqueFrameless="true"] {
     background: @surface@;
-    border-radius: 12px;
 }
 
 QFrame[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsSurface"],
@@ -2241,6 +2249,12 @@ QFrame[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="
 QFrame[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsSurface"][linuxWindowFrameSurface="true"],
 [uiStyle="settings-dialog-this"] QFrame[objectName="settingsSurface"][linuxWindowFrameSurface="true"] {
     border: none;
+    border-radius: 0;
+}
+
+QFrame[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="settingsSurface"][linuxWindowFrameSurface="true"][framelessSquareBorder="true"],
+[uiStyle="settings-dialog-this"] QFrame[objectName="settingsSurface"][linuxWindowFrameSurface="true"][framelessSquareBorder="true"] {
+    border: 1px solid @border@;
     border-radius: 0;
 }
 
@@ -2751,27 +2765,14 @@ QWidget[uiStyle="copilot-sidebar-widget"][objectName="CopilotSidebar"] {
 [uiStyle="copilot-sidebar-widget"] QPushButton[objectName="CopilotHistoryNewBtn"]:hover {
     background: @hover@;
 }
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotHistoryList"] {
+[uiStyle="copilot-sidebar-widget"] QListView[objectName="CopilotHistoryList"] {
     background: transparent;
     border: none;
     outline: none;
 }
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotHistoryList"]::item {
-    background: @surface@;
-    border: 1px solid @border@;
-    border-radius: 8px;
-    padding: 8px 10px;
-    margin-bottom: 6px;
-    color: @text@;
-    font-size: 12px;
-}
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotHistoryList"]::item:hover {
-    background: @hover@;
-}
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotHistoryList"]::item:selected {
-    background: @accent-soft@;
-    border-color: @accent@;
-    color: @accent@;
+[uiStyle="copilot-sidebar-widget"] QListView[objectName="CopilotHistoryList"]::item {
+    background: transparent;
+    border: none;
 }
 [uiStyle="copilot-sidebar-widget"] QPushButton[objectName="CopilotHistoryActionBtn"] {
     background: @surface@;
@@ -3058,24 +3059,16 @@ QWidget[uiStyle="copilot-sidebar-widget"][objectName="CopilotSidebar"] {
     border: 1px solid @border@;
     border-radius: 8px;
 }
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotCompletionList"] {
+[uiStyle="copilot-sidebar-widget"] QListView[objectName="CopilotCompletionList"] {
     background: transparent;
     color: @text@;
     border: none;
     outline: none;
     font-size: 12px;
 }
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotCompletionList"]::item {
-    border-radius: 6px;
-    padding: 5px 8px;
-    color: @text@;
-}
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotCompletionList"]::item:hover {
-    background: @hover@;
-}
-[uiStyle="copilot-sidebar-widget"] QListWidget[objectName="CopilotCompletionList"]::item:selected {
-    background: @accent-soft@;
-    color: @accent@;
+[uiStyle="copilot-sidebar-widget"] QListView[objectName="CopilotCompletionList"]::item {
+    background: transparent;
+    border: none;
 }
 [uiStyle="copilot-sidebar-widget"] QWidget[objectName="CopilotAttachmentStrip"] {
     background: @surface@;

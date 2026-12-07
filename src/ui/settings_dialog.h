@@ -6,10 +6,12 @@
 
 #include <QtCore/QHash>
 #include <QtCore/QPoint>
+#include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QVector>
 #include <QtWidgets/QDialog>
 #include <array>
+#include <vector>
 
 class QCheckBox;
 class QComboBox;
@@ -101,6 +103,7 @@ signals:
 	void languageChanged();
 
 protected:
+	void changeEvent(QEvent *event) override;
 	bool eventFilter(QObject *watched, QEvent *event) override;
 	void mousePressEvent(QMouseEvent *event) override;
 	void mouseMoveEvent(QMouseEvent *event) override;
@@ -113,8 +116,15 @@ private:
 		int height = 0;
 		int fps = 0;
 	};
+	struct RetranslateBinding {
+		QPointer<QWidget> widget;
+		const char *key = nullptr;
+	};
 
 	void buildUi();
+	void retranslateUi();
+	void bindTranslatedText(QWidget *widget, const char *key);
+	void bindCardTitle(QFrame *card, const char *key);
 	void applyVideoEncoderCapabilities(const livekit::VideoEncoderCapabilities &capabilities);
 	void syncVideoCodecChoices(const QString &cameraCodec, const QString &screenShareCodec);
 	void updateScreenShareResolutionCeilingUi();
@@ -173,9 +183,13 @@ private:
 	SettingsNavModel *_navigationModel = nullptr;
 	QStackedWidget *_pages = nullptr;
 	QLabel *_pageHeaderLabel = nullptr;
+	QLabel *_sidebarTitleLabel = nullptr;
+	QLabel *_aboutVersionLabel = nullptr;
 	QLineEdit *_searchEdit = nullptr;
 	QPushButton *_closeButton = nullptr;
 	std::array<QPushButton *, 4> _themeSwatchButtons{};
+	std::vector<RetranslateBinding> _textBindings;
+	bool _retranslating = false;
 
 	QComboBox *_themeCombo = nullptr;
 	QComboBox *_languageCombo = nullptr;

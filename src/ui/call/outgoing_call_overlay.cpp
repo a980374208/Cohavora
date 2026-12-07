@@ -4,12 +4,16 @@
 #include "src/ui/contacts/initials_avatar_painter.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QTimer>
+#include <QtGui/QHideEvent>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QPainter>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
@@ -68,7 +72,26 @@ void OutgoingCallOverlay::presentOutgoing(
         .arg(Theme::color(Theme::ColorRole::Danger).name()));
     AppTheme::setTone(*this, Theme::effectiveTheme() == Theme::Theme::Dark
         ? Theme::Tone::Dark : Theme::Tone::Light);
-    show();
+    stopPulse();
+    if (AppTheme::animationsEnabled()) {
+        _pulseClock.restart();
+        if (!_pulseTimer) {
+            _pulseTimer = new QTimer(this);
+            _pulseTimer->setInterval(33);
+            connect(_pulseTimer, &QTimer::timeout, this, [this] {
+                if (!isVisible()) {
+                    _pulseTimer->stop();
+                    return;
+                }
+                const QRect dirty = pulseDirtyRect();
+                if (!dirty.isEmpty()) {
+                    update(dirty);
+                }
+            });
+        }
+        _pulseTimer->start();
+    }
+    AppTheme::showWithFade(*this, 160);
     raise();
 }
 
@@ -78,7 +101,48 @@ void OutgoingCallOverlay::updateCountdown(int remainingSeconds) {
 }
 
 void OutgoingCallOverlay::dismiss() {
+    stopPulse();
     hide();
+}
+
+void OutgoingCallOverlay::hideEvent(QHideEvent *event) {
+    stopPulse();
+    QDialog::hideEvent(event);
+}
+
+void OutgoingCallOverlay::stopPulse() {
+    if (_pulseTimer) {
+        _pulseTimer->stop();
+    }
+}
+
+QRect OutgoingCallOverlay::pulseDirtyRect() const {
+    if (!_avatarLabel) {
+        return {};
+    }
+    const QPoint center = _avatarLabel->mapTo(this, _avatarLabel->rect().center());
+    return QRect(center.x() - 56, center.y() - 56, 112, 112).intersected(rect());
+}
+
+void OutgoingCallOverlay::paintEvent(QPaintEvent *event) {
+    QDialog::paintEvent(event);
+    if (!_pulseTimer || !_pulseTimer->isActive() || !_avatarLabel || !AppTheme::animationsEnabled()) {
+        return;
+    }
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QPoint center = _avatarLabel->mapTo(this, _avatarLabel->rect().center());
+    const qint64 elapsed = _pulseClock.elapsed();
+    const QColor accent = AppTheme::color(AppTheme::ColorRole::Accent);
+    for (int i = 0; i < 2; ++i) {
+        const double progress = std::fmod((elapsed + i * 900) / 1800.0, 1.0);
+        const double radius = 32.0 + 18.0 * progress;
+        QColor ring = accent;
+        ring.setAlphaF(std::max(0.0, 0.38 * (1.0 - progress)));
+        p.setPen(QPen(ring, 1.8));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(center), radius, radius);
+    }
 }
 
 void OutgoingCallOverlay::keyPressEvent(QKeyEvent *event) {

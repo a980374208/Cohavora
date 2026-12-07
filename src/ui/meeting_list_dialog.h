@@ -32,6 +32,7 @@ signals:
 	void joinRequested(const QString &meetingId);
 
 private:
+	void applyThemeTone();
 	void updateUpcoming();
 	void updateHistory();
 	void updatePage(

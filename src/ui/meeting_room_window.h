@@ -58,6 +58,8 @@
 #include <QtGui/QFont>
 #include <QtGui/QPainter>
 #include <memory>
+
+class QVariantAnimation;
 #include <vector>
 #include <thread>
 #include <atomic>
@@ -535,6 +537,14 @@ private:
 	QLabel *_inviteHintBanner = nullptr;
 	QLabel *_recoveryBanner = nullptr;
 	QTimer *_recoveryBannerFadeTimer = nullptr;
+	QVariantAnimation *_recoveryBannerAnim = nullptr;
+	bool _recoveryBannerHiding = false;
+	void ensureRecoveryBannerAnim();
+	QVariantAnimation *_sidebarSlideAnim = nullptr;
+	QPointer<QWidget> _slidingSidebar;
+	int _slidingSidebarTargetX = 0;
+	int _slidingSidebarY = 0;
+	bool _animateNextSidebarOpen = false;
 	QLabel *_localRecordingBanner = nullptr;
 	QTimer *_localRecordingToastTimer = nullptr;
 	QString _localRecordingBannerVariant;

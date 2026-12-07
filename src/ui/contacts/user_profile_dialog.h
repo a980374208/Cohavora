@@ -29,6 +29,7 @@ public:
         QWidget *parent = nullptr);
 
 private:
+    void applyThemeStyles();
     void populateFromCatalog(bool overwriteInputs);
     void handleSave();
 

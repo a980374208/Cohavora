@@ -9,6 +9,7 @@
 #include <QtWidgets/QTabWidget>
 #include <array>
 
+class QVariantAnimation;
 class QVBoxLayout;
 
 namespace OpenMeeting { class SessionManager; }
@@ -25,6 +26,7 @@ public:
 
 protected:
     void showEvent(QShowEvent *e) override;
+    void hideEvent(QHideEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -110,6 +112,13 @@ private:
     // Window dragging
     QPoint _dragPosition;
     bool _isDragging = false;
+    QWidget *_loginSpinner = nullptr;
+    QWidget *_registerSpinner = nullptr;
+    QVariantAnimation *_errorShakeAnim = nullptr;
+    int _errorShakeBaseX = 0;
+    void updateButtonSpinnerLayout();
+    void stopFeedbackAnimations();
+    void startErrorShake();
 };
 
 } // namespace MeetingUI

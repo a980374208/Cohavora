@@ -2,10 +2,14 @@
 
 #include "src/net/call_types.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtWidgets/QWidget>
 
 class QLabel;
 class QPushButton;
+class QTimer;
+class QVBoxLayout;
+class QVariantAnimation;
 
 namespace MeetingUI {
 
@@ -27,13 +31,24 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
     void positionAtScreenCorner();
+    void applyThemeStyles();
 
     OpenMeeting::CallSession _session;
     QLabel *_avatarLabel = nullptr;
+    QTimer *_pulseTimer = nullptr;
+    QVariantAnimation *_slideAnim = nullptr;
+    QVariantAnimation *_waylandRevealAnim = nullptr;
+    QWidget *_waylandVeil = nullptr;
+    QVBoxLayout *_rootLayout = nullptr;
+    QElapsedTimer _pulseClock;
+    void startEntranceAndPulse();
+    void stopAnimations();
+    QRect pulseDirtyRect() const;
     QLabel *_callerLabel = nullptr;
     QLabel *_subtitleLabel = nullptr;
     QLabel *_countdownLabel = nullptr;

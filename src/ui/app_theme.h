@@ -44,6 +44,10 @@ quint64 revision();
 void setTheme(Theme theme);
 void refreshSystemTheme();
 void observeChanges(QObject &context, std::function<void()> callback);
+[[nodiscard]] bool animationsEnabled();
+bool prepareWindowFadeIn(QWidget &window);
+void startWindowFadeIn(QWidget &window, int durationMs = 140);
+void showWithFade(QWidget &window, int durationMs = 140);
 
 // State changes select a rule from the current application-wide sheet.
 // Inline so small widget-only consumers use the same property contract.

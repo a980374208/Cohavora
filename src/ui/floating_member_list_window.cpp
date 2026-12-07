@@ -4,6 +4,7 @@
 #include "app_theme.h"
 #include "meeting_layout_controls.h"
 #include "src/platform/share_overlay_support.h"
+#include "src/platform/uia_window_cleanup.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QSettings>
@@ -393,6 +394,7 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
 }
 
 FloatingMemberListWindow::~FloatingMemberListWindow() {
+	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
     savePreferences();
     if (_nativeFilter && qApp) qApp->removeNativeEventFilter(this);
     shutdownRenderer();

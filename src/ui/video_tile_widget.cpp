@@ -17,6 +17,7 @@
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace MeetingUI {
@@ -219,6 +220,11 @@ void VideoTileWidget::resetForReuse(const QString &displayName, float remoteVolu
 	_connectionQuality = livekit::ConnectionQuality::Unknown;
 	_isSpeaking = false;
 	_audioLevel = 0.0f;
+	_speakerGlowAnim.stop();
+	_speakerGlowProgress = 0.0;
+	_firstFrameAnim.stop();
+	_firstFrameAlpha = 1.0;
+	_hasReceivedFirstFrame = false;
 	_isPip = false;
 	_remoteInputEnabled = false;
 	_hasLoggedFirstPaint = false;
@@ -254,6 +260,7 @@ void VideoTileWidget::resetForReuse(const QString &displayName, float remoteVolu
 		_visualizer->hide();
 	}
 	_hardwareDecoration = {};
+	_decorationDirty = true;
 	_externalSurfaceActive = false;
 	_externalSurfaceVisible = false;
 	_externalSurfaceMinimized = false;
@@ -279,6 +286,9 @@ bool VideoTileWidget::nameVisible(bool hovered) const {
 void VideoTileWidget::setVideoActive(bool active) {
 	if (_isVideoActive == active) return;
 	_isVideoActive = active;
+	_firstFrameAnim.stop();
+	_hasReceivedFirstFrame = false;
+	_firstFrameAlpha = active ? 0.0 : 1.0;
 	livekit::render::RenderFrameMetadata::Ptr retired;
 	if (!active) {
 		{
@@ -301,6 +311,8 @@ void VideoTileWidget::setAudioMuted(bool muted) {
 	if (muted) {
 		_isSpeaking = false;
 		_audioLevel = 0.0f;
+		_speakerGlowAnim.stop();
+		_speakerGlowProgress = 0.0;
 		if (_visualizer) {
 			_visualizer->setActive(false);
 			_visualizer->hide();
@@ -345,8 +357,21 @@ VideoTileWidget::~VideoTileWidget() {
 
 void VideoTileWidget::setSpeaking(bool speaking, float level) {
 	if (_isSpeaking == speaking && _audioLevel == level) return;
+	const bool speakingChanged = (_isSpeaking != speaking);
 	_isSpeaking = speaking;
 	_audioLevel = level;
+	if (speakingChanged) {
+		const double target = (_isSpeaking && !_isAudioMuted) ? 1.0 : 0.0;
+		if (AppTheme::animationsEnabled() && isVisible()) {
+			_speakerGlowAnim.start([this, target] {
+				_speakerGlowProgress = _speakerGlowAnim.value(target);
+				markPresentationDirty();
+			}, _speakerGlowProgress, target, 140, anim::easeOutCubic);
+		} else {
+			_speakerGlowAnim.stop();
+			_speakerGlowProgress = target;
+		}
+	}
 	if (speaking && !_useHardwareCanvas) {
 		ensureVisualizer();
 	}
@@ -361,11 +386,18 @@ void VideoTileWidget::setSpeaking(bool speaking, float level) {
 			_visualizer->hide();
 		}
 	}
-	invalidatePresentation();
+	markPresentationDirty();
 }
 
 void VideoTileWidget::invalidatePresentation() {
 	_hardwareDecoration = {};
+	_decorationDirty = true;
+	if (!_useHardwareCanvas) update();
+	emit presentationChanged();
+}
+
+void VideoTileWidget::markPresentationDirty() {
+	_decorationDirty = true;
 	if (!_useHardwareCanvas) update();
 	emit presentationChanged();
 }
@@ -400,12 +432,19 @@ QRect VideoTileWidget::pinButtonRect() const {
 QImage VideoTileWidget::hardwareDecoration(const QSize &pixels, bool hasFrame, bool hovered, const QRectF &content) {
 	if (pixels.isEmpty() || size().isEmpty()) return {};
 	const auto themeRevision = AppTheme::revision();
-	if (!_hardwareDecoration.isNull() && _hardwareDecoration.size() == pixels &&
+	if (!_decorationDirty && !_hardwareDecoration.isNull() && _hardwareDecoration.size() == pixels &&
 		_decorationLogicalSize == size() && _decorationHasFrame == hasFrame &&
 		_decorationHovered == hovered && _decorationThemeRevision == themeRevision &&
 		_decorationContent == content) return _hardwareDecoration;
-	_hardwareDecoration = QImage(pixels, QImage::Format_RGBA8888_Premultiplied);
+	if (_hardwareDecoration.isNull() || _hardwareDecoration.size() != pixels ||
+		_hardwareDecoration.format() != QImage::Format_RGBA8888_Premultiplied ||
+		!_hardwareDecoration.isDetached()) {
+		_hardwareDecoration = QImage(pixels, QImage::Format_RGBA8888_Premultiplied);
+	} else {
+		std::atomic_thread_fence(std::memory_order_acquire);
+	}
 	_hardwareDecoration.fill(Qt::transparent);
+	_decorationDirty = false;
 	_decorationLogicalSize = size();
 	_decorationContent = content;
 	_decorationHasFrame = hasFrame;
@@ -458,8 +497,12 @@ void VideoTileWidget::setHardwareCanvasMode(bool enabled) {
 			_visualizer->hide();
 		}
 		clearMask();
-	} else if (_layoutClip && !_layoutClip->isEmpty()) {
-		setMask(QRegion(*_layoutClip));
+	} else {
+		_hardwareDecoration = {};
+		_decorationDirty = true;
+		if (_layoutClip && !_layoutClip->isEmpty()) {
+			setMask(QRegion(*_layoutClip));
+		}
 	}
 	updateRenderExpectation();
 	if (!enabled) update();
@@ -480,6 +523,19 @@ void VideoTileWidget::setFrame(
 		(!current || !retired->same_binding_as(*current))) {
 		retired->SetRenderExpected(
 			false, livekit::render::RenderExpectationReason::BindingEnded);
+	}
+	if (!image.isNull() && _isVideoActive && !_hasReceivedFirstFrame) {
+		_hasReceivedFirstFrame = true;
+		if (AppTheme::animationsEnabled() && isVisible() && !_useHardwareCanvas) {
+			_firstFrameAlpha = 0.0;
+			_firstFrameAnim.start([this] {
+				_firstFrameAlpha = _firstFrameAnim.value(1.0);
+				update();
+			}, 0.0, 1.0, 140, anim::easeOutCubic);
+		} else {
+			_firstFrameAnim.stop();
+			_firstFrameAlpha = 1.0;
+		}
 	}
 	updateRenderExpectation();
 	update();
@@ -516,6 +572,10 @@ void VideoTileWidget::showEvent(QShowEvent *e) {
 }
 
 void VideoTileWidget::hideEvent(QHideEvent *e) {
+	_speakerGlowAnim.stop();
+	_firstFrameAnim.stop();
+	_speakerGlowProgress = (_isSpeaking && !_isAudioMuted) ? 1.0 : 0.0;
+	_firstFrameAlpha = 1.0;
 	Ui::RpWidget::hideEvent(e);
 	updateRenderExpectation();
 }
@@ -551,8 +611,19 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 	if (_videoSubscriptionError != livekit::TrackPublication::SubscriptionError::None) {
 		drawVideoPlaceholder(p, r);
 	} else if (_isVideoActive) {
-		if (!decorationOnly) drawVideoFrame(p, r);
-		else if (_isVideoStreamPaused || !hasFrame) drawVideoPlaceholder(p, r);
+		if (!decorationOnly) {
+			if (_firstFrameAlpha < 0.999) {
+				drawAvatarPlaceholder(p, r, showName);
+				if (_hasReceivedFirstFrame && _firstFrameAlpha > 0.001) {
+					p.save();
+					p.setOpacity(_firstFrameAlpha);
+					drawVideoFrame(p, r);
+					p.restore();
+				}
+			} else {
+				drawVideoFrame(p, r);
+			}
+		} else if (_isVideoStreamPaused || !hasFrame) drawVideoPlaceholder(p, r);
 	} else {
 		drawAvatarPlaceholder(p, r, showName);
 	}
@@ -585,12 +656,16 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 	}
 
 	// Speaking: draw dual-layer green breathing glow ring (Active Speaker Halo)
-	if (_isSpeaking && !_isAudioMuted) {
+	const double glow = _speakerGlowAnim.animating()
+		? std::clamp(_speakerGlowProgress, 0.0, 1.0)
+		: ((_isSpeaking && !_isAudioMuted) ? 1.0 : 0.0);
+	if (glow > 0.01) {
 		p.save();
 		p.setClipping(false);
 		p.setBrush(Qt::NoBrush);
 
-		int alpha = static_cast<int>(60 + 150 * std::clamp(_audioLevel * 4.0f, 0.1f, 1.0f));
+		const int alpha = static_cast<int>(
+			(60 + 150 * std::clamp(_audioLevel * 4.0f, 0.1f, 1.0f)) * glow);
 		QPen outerGlow(themeColor(ColorRole::Success, alpha / 3), 6.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
 		p.setPen(outerGlow);
 		p.drawRoundedRect(r.adjusted(3, 3, -3, -3), _isPip ? 10 : 8, _isPip ? 10 : 8);
@@ -663,7 +738,7 @@ bool VideoTileWidget::applyShareAnnotation(const QString &sender, const QJsonObj
 	} else {
 		ink.laser = laser;
 	}
-	_hardwareDecoration = {};
+	_decorationDirty = true;
 	_detachedShareInk = {};
 	update();
 	return true;
@@ -672,7 +747,7 @@ bool VideoTileWidget::applyShareAnnotation(const QString &sender, const QJsonObj
 void VideoTileWidget::clearShareAnnotations() {
 	if (_shareInk.empty()) return;
 	_shareInk.clear();
-	_hardwareDecoration = {};
+	_decorationDirty = true;
 	_detachedShareInk = {};
 	update();
 }

@@ -1,4 +1,7 @@
 #include "remote_input.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #ifdef _WIN32
 #include "win/remote_input.h"
 #endif
@@ -26,6 +29,14 @@ Capabilities PlatformRemoteControlCapabilities(std::string_view qpa) {
     // Portal/EIS availability alone does not establish physical-input priority,
     // release-and-idle recovery, verified screen binding or background emergency
     // stop. Keep the existing Windows safety contract and fail closed.
+    result.host.status = CapabilityStatus::HostSafetyUnavailable;
+#elif defined(__APPLE__) && !defined(TARGET_OS_IPHONE)
+    if (qpa == "cocoa") {
+        result.controller.status = CapabilityStatus::Available;
+        result.controllerKeys = NativeKeyEncoding::UsbHid;
+    } else {
+        result.controller.status = CapabilityStatus::UnsupportedWindowSystem;
+    }
     result.host.status = CapabilityStatus::HostSafetyUnavailable;
 #endif
     return result;

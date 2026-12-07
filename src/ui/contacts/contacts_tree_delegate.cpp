@@ -5,12 +5,15 @@
 #include "src/ui/contacts/initials_avatar_painter.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
+#include <QtCore/QTimer>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QTreeView>
 
 #include <algorithm>
+#include <cmath>
 
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
@@ -21,22 +24,22 @@ constexpr int kMemberRowHeight = 54;
 constexpr int kNoticeRowHeight = 36;
 constexpr int kDepthIndentPx = 14;
 
-void paintChevron(QPainter &painter, const QRectF &box, bool expanded, const QColor &color) {
+void paintChevron(QPainter &painter, const QRectF &box, double expandProgress, const QColor &color) {
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setPen(QPen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
     const QPointF c = box.center();
-    QPainterPath path;
-    if (expanded) {
-        path.moveTo(c.x() - 3.6, c.y() - 1.8);
-        path.lineTo(c.x(), c.y() + 2.2);
-        path.lineTo(c.x() + 3.6, c.y() - 1.8);
-    } else {
-        path.moveTo(c.x() - 1.8, c.y() - 3.6);
-        path.lineTo(c.x() + 2.2, c.y());
-        path.lineTo(c.x() - 1.8, c.y() + 3.6);
+    const double clamped = std::clamp(expandProgress, 0.0, 1.0);
+    if (clamped > 0.001) {
+        painter.translate(c);
+        painter.rotate(clamped * 90.0);
+        painter.translate(-c);
     }
+    QPainterPath path;
+    path.moveTo(c.x() - 1.8, c.y() - 3.6);
+    path.lineTo(c.x() + 2.2, c.y());
+    path.lineTo(c.x() - 1.8, c.y() + 3.6);
     painter.drawPath(path);
     painter.restore();
 }
@@ -44,7 +47,110 @@ void paintChevron(QPainter &painter, const QRectF &box, bool expanded, const QCo
 
 ContactsTreeDelegate::ContactsTreeDelegate(QTreeView *view, QObject *parent)
     : QStyledItemDelegate(parent)
-    , _view(view) {}
+    , _view(view) {
+    _clock.start();
+    if (_view) {
+        _view->installEventFilter(this);
+        connect(_view, &QTreeView::expanded, this, [this](const QModelIndex &index) {
+            startChevronAnimation(index, true);
+        });
+        connect(_view, &QTreeView::collapsed, this, [this](const QModelIndex &index) {
+            startChevronAnimation(index, false);
+        });
+    }
+}
+
+bool ContactsTreeDelegate::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == _view && event && (event->type() == QEvent::Hide || event->type() == QEvent::Destroy)) {
+        _chevronAnims.clear();
+        if (_chevronTimer) {
+            _chevronTimer->stop();
+        }
+    }
+    return QStyledItemDelegate::eventFilter(watched, event);
+}
+
+void ContactsTreeDelegate::startChevronAnimation(const QModelIndex &index, bool expanded) {
+    if (!index.isValid() || !_view || !_view->isVisible() || !AppTheme::animationsEnabled()) {
+        _chevronAnims.erase(std::remove_if(_chevronAnims.begin(), _chevronAnims.end(),
+            [&](const ChevronAnim &anim) { return !anim.index.isValid() || anim.index == index; }),
+            _chevronAnims.end());
+        return;
+    }
+    const double target = expanded ? 1.0 : 0.0;
+    const double start = chevronProgressFor(index, !expanded);
+    const qint64 now = _clock.elapsed();
+    for (auto &anim : _chevronAnims) {
+        if (anim.index == index) {
+            anim.from = start;
+            anim.to = target;
+            anim.startMs = now;
+            if (_chevronTimer && !_chevronTimer->isActive()) {
+                _chevronTimer->start();
+            }
+            return;
+        }
+    }
+    if (_chevronAnims.size() >= 16) {
+        _chevronAnims.erase(_chevronAnims.begin());
+    }
+    _chevronAnims.push_back(ChevronAnim{QPersistentModelIndex(index), start, target, now});
+    if (!_chevronTimer) {
+        _chevronTimer = new QTimer(this);
+        _chevronTimer->setInterval(16);
+        connect(_chevronTimer, &QTimer::timeout, this, [this] {
+            if (!_view || !_view->isVisible() || _chevronAnims.empty()) {
+                _chevronAnims.clear();
+                _chevronTimer->stop();
+                return;
+            }
+            const qint64 nowMs = _clock.elapsed();
+            QRegion dirty;
+            for (const auto &anim : _chevronAnims) {
+                if (anim.index.isValid()) {
+                    const QRect r = _view->visualRect(anim.index);
+                    if (r.isValid()) {
+                        dirty |= r;
+                    }
+                }
+            }
+            _chevronAnims.erase(std::remove_if(_chevronAnims.begin(), _chevronAnims.end(),
+                [nowMs](const ChevronAnim &anim) {
+                    return !anim.index.isValid() || (nowMs - anim.startMs) >= 140;
+                }), _chevronAnims.end());
+            if (_chevronAnims.empty()) {
+                _chevronTimer->stop();
+            }
+            if (_view->viewport()) {
+                if (!dirty.isEmpty()) {
+                    _view->viewport()->update(dirty);
+                } else {
+                    _view->viewport()->update();
+                }
+            }
+        });
+    }
+    if (!_chevronTimer->isActive()) {
+        _chevronTimer->start();
+    }
+}
+
+double ContactsTreeDelegate::chevronProgressFor(const QModelIndex &index, bool expanded) const {
+    const double fallback = expanded ? 1.0 : 0.0;
+    if (!index.isValid() || _chevronAnims.empty()) {
+        return fallback;
+    }
+    const qint64 now = _clock.elapsed();
+    for (const auto &anim : _chevronAnims) {
+        if (anim.index == index) {
+            const double t = std::clamp(static_cast<double>(now - anim.startMs) / 140.0, 0.0, 1.0);
+            const double inv = 1.0 - t;
+            const double eased = 1.0 - (inv * inv * inv);
+            return anim.from + (anim.to - anim.from) * eased;
+        }
+    }
+    return fallback;
+}
 
 QSize ContactsTreeDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const {
     const auto kind = static_cast<ContactsTreeNodeKind>(index.data(TreeNodeKindRole).toInt());
@@ -83,7 +189,7 @@ void ContactsTreeDelegate::paint(
         const int indent = depth * kDepthIndentPx;
         const bool expanded = _view && _view->isExpanded(index);
         const QRectF chevRect(rowRect.left() + 6 + indent, rowRect.top() + (rowRect.height() - 14) / 2.0, 14, 14);
-        paintChevron(*painter, chevRect, expanded, Theme::color(Theme::ColorRole::TextMuted));
+        paintChevron(*painter, chevRect, chevronProgressFor(index, expanded), Theme::color(Theme::ColorRole::TextMuted));
 
         const QString rightText = index.data(TreeRightTextRole).toString();
         const bool restricted = index.data(TreeIsRestrictedRole).toBool();

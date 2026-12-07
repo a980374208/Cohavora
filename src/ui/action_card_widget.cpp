@@ -4,7 +4,9 @@
 #include "src/media/desktop_capture.h"
 #include "styles/style_widgets.h"
 #include <QtGui/QMouseEvent>
+#include <QtGui/QHideEvent>
 #include <QtGui/QFont>
+#include <cmath>
 
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
@@ -115,14 +117,19 @@ void ActionCardWidget::paintEvent(QPaintEvent *e) {
 
 	// Button card area (upper square card)
 	const int cardSize = std::min(w, kCardSize);
-	const int cardY = (enabled && _hovered ? 2 : kCardTop); // Hover lift animation
+	const float hp = enabled ? std::clamp(_hoverProgress, 0.0f, 1.0f) : 0.0f;
+	const float pp = enabled ? std::clamp(_pressProgress, 0.0f, 1.0f) : 0.0f;
+	const int cardY = kCardTop - static_cast<int>(std::lround(3.0f * hp)) + static_cast<int>(std::lround(1.5f * pp));
 	_cardRect = QRect((w - cardSize) / 2, cardY, cardSize, cardSize);
 
 	// 1. Render 9-slice antialiased shadow using TDeskTop native Ui::BoxShadow
-	if (enabled && _hovered && _hoverShadow) {
-		_hoverShadow->paint(p, _cardRect, 20);
-	} else if (enabled && _normalShadow) {
-		_normalShadow->paint(p, _cardRect, 20);
+	if (enabled) {
+		if (_normalShadow && hp < 1.0f) {
+			_normalShadow->paint(p, _cardRect, 20, _normalShadow->opacity() * (1.0 - hp));
+		}
+		if (_hoverShadow && hp > 0.0f) {
+			_hoverShadow->paint(p, _cardRect, 20, _hoverShadow->opacity() * hp);
+		}
 	}
 
 	// 2. Draw card body (sky-blue gradient + 20px rounded corners)
@@ -266,7 +273,16 @@ void ActionCardWidget::mousePressEvent(QMouseEvent *e) {
 	if (!isEnabled()) return;
 	if (e->button() == Qt::LeftButton) {
 		_pressed = true;
-		update();
+		if (!AppTheme::animationsEnabled()) {
+			_pressAnim.stop();
+			_pressProgress = 1.0f;
+			update();
+			return;
+		}
+		_pressAnim.start([this] {
+			_pressProgress = static_cast<float>(_pressAnim.value(1.0));
+			update();
+		}, _pressProgress, 1.0, 80, anim::easeOutCubic);
 	}
 }
 
@@ -274,7 +290,16 @@ void ActionCardWidget::mouseReleaseEvent(QMouseEvent *e) {
 	if (!isEnabled()) return;
 	if (_pressed) {
 		_pressed = false;
-		update();
+		if (!AppTheme::animationsEnabled()) {
+			_pressAnim.stop();
+			_pressProgress = 0.0f;
+			update();
+		} else {
+			_pressAnim.start([this] {
+				_pressProgress = static_cast<float>(_pressAnim.value(0.0));
+				update();
+			}, _pressProgress, 0.0, 80, anim::easeOutCubic);
+		}
 		if (_cardRect.contains(e->pos()) || rect().contains(e->pos())) {
 			if (_hasDropdown && _dropdownRect.contains(e->pos())) {
 				_dropdownClicks.fire_copy(_type);
@@ -288,13 +313,49 @@ void ActionCardWidget::mouseReleaseEvent(QMouseEvent *e) {
 void ActionCardWidget::enterEventHook(QEnterEvent *e) {
 	if (!isEnabled()) return;
 	_hovered = true;
-	update();
+	if (!AppTheme::animationsEnabled()) {
+		_hoverAnim.stop();
+		_hoverProgress = 1.0f;
+		update();
+		return;
+	}
+	_hoverAnim.start([this] {
+		_hoverProgress = static_cast<float>(_hoverAnim.value(1.0));
+		update();
+	}, _hoverProgress, 1.0, 140, anim::easeOutCubic);
 }
 
 void ActionCardWidget::leaveEventHook(QEvent *e) {
 	_hovered = false;
 	_pressed = false;
-	update();
+	if (!AppTheme::animationsEnabled()) {
+		_hoverAnim.stop();
+		_pressAnim.stop();
+		_hoverProgress = 0.0f;
+		_pressProgress = 0.0f;
+		update();
+		return;
+	}
+	_hoverAnim.start([this] {
+		_hoverProgress = static_cast<float>(_hoverAnim.value(0.0));
+		update();
+	}, _hoverProgress, 0.0, 140, anim::easeOutCubic);
+	if (_pressProgress > 0.0f || _pressAnim.animating()) {
+		_pressAnim.start([this] {
+			_pressProgress = static_cast<float>(_pressAnim.value(0.0));
+			update();
+		}, _pressProgress, 0.0, 80, anim::easeOutCubic);
+	}
+}
+
+void ActionCardWidget::hideEvent(QHideEvent *e) {
+	_hoverAnim.stop();
+	_pressAnim.stop();
+	_hovered = false;
+	_pressed = false;
+	_hoverProgress = 0.0f;
+	_pressProgress = 0.0f;
+	Ui::RpWidget::hideEvent(e);
 }
 
 // ----------------------------------------------------

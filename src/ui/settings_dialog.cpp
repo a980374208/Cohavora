@@ -6,11 +6,10 @@
 #include "src/ui/app_icons.h"
 #include "src/ui/settings_dialog.h"
 #include "src/platform/share_overlay_support.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/copilot_settings_page.h"
 #include "src/ui/detail/settings_ui_helpers.h"
-#ifdef Q_OS_LINUX
-#include "src/ui/linux_window_frame.h"
-#endif
+#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/screen_share_quality_controls.h"
 #include "src/update/update_service.h"
 #include <QtWidgets/QFileDialog>
@@ -45,11 +44,11 @@
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDoubleSpinBox>
 #include <QtWidgets/QFrame>
-#include <QtWidgets/QGraphicsDropShadowEffect>
 #include <QtWidgets/QGridLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QItemSelectionModel>
+#include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QListView>
 #include <QtWidgets/QLineEdit>
@@ -97,13 +96,7 @@ constexpr auto kWidthRole = Qt::UserRole;
 constexpr auto kHeightRole = Qt::UserRole + 1;
 constexpr auto kFpsRole = Qt::UserRole + 2;
 constexpr auto kSurfaceRadius = 12;
-#ifdef Q_OS_LINUX
-// LinuxWindowFrame paints outside the content surface without changing its
-// geometry. Keep the existing in-buffer shadow only on the other platforms.
 constexpr auto kShadowMargin = 0;
-#else
-constexpr auto kShadowMargin = 18;
-#endif
 constexpr auto kTitleBarHeight = 49;
 
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
@@ -134,16 +127,6 @@ class RoundedSurface final : public QFrame {
 public:
 	explicit RoundedSurface(QWidget *parent)
 		: QFrame(parent) {
-	}
-
-protected:
-	void resizeEvent(QResizeEvent *event) override {
-		QFrame::resizeEvent(event);
-#ifndef Q_OS_LINUX
-		QPainterPath path;
-		path.addRoundedRect(QRectF(rect()), kSurfaceRadius, kSurfaceRadius);
-		setMask(QRegion(path.toFillPolygon().toPolygon()));
-#endif
 	}
 };
 
@@ -208,6 +191,20 @@ public:
 		beginResetModel();
 		_items = std::move(entries);
 		endResetModel();
+	}
+
+	void setLabels(const std::array<QString, 6> &labels) {
+		const size_t count = std::min(_items.size(), labels.size());
+		bool changed = false;
+		for (size_t i = 0; i < count; ++i) {
+			if (_items[i].label != labels[i]) {
+				_items[i].label = labels[i];
+				changed = true;
+			}
+		}
+		if (changed && count > 0) {
+			emit dataChanged(index(0, 0), index(static_cast<int>(count) - 1, 0), { Qt::DisplayRole });
+		}
 	}
 
 	QString labelAt(int row) const {
@@ -458,16 +455,21 @@ SettingsDialog::SettingsDialog(
 	setObjectName(QStringLiteral("settingsDialog"));
 	setWindowTitle(QCoreApplication::translate("MeetingUI", "Settings"));
 	setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint);
-	setAttribute(Qt::WA_TranslucentBackground, true);
 	setModal(true);
-	resize(820 + kShadowMargin * 2, 650 + kShadowMargin * 2);
-	setMinimumSize(700 + kShadowMargin * 2, 540 + kShadowMargin * 2);
+	AppTheme::setTone(
+		*this,
+		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+			? AppTheme::Tone::Dark
+			: AppTheme::Tone::Light);
+	resize(820, 650);
+	setMinimumSize(700, 540);
 	buildUi();
-#ifdef Q_OS_LINUX
 	const QPointer<QWidget> titleBar = findChild<QWidget *>(QStringLiteral("titleBar"));
 	const QPointer<QWidget> sidebarTitleBar = findChild<QWidget *>(QStringLiteral("sidebarTitleBar"));
-	LinuxWindowFrameOptions frameOptions;
+	FramelessDialogFrameOptions frameOptions;
 	frameOptions.radius = kSurfaceRadius;
+	frameOptions.resizeMargin = 6;
+	frameOptions.resizable = true;
 	frameOptions.captionHitTest = [this, titleBar, sidebarTitleBar](QPoint point) {
 		const auto checkBar = [this, point](QWidget *bar) {
 			if (!bar || !bar->isVisibleTo(this)) return false;
@@ -481,8 +483,7 @@ SettingsDialog::SettingsDialog(
 		};
 		return checkBar(titleBar) || checkBar(sidebarTitleBar);
 	};
-	installLinuxWindowFrame(*this, std::move(frameOptions));
-#endif
+	installFramelessDialogFrame(*this, std::move(frameOptions));
 	syncThemeControls();
 	refreshDialogThemeVisuals();
 	AppTheme::observeChanges(*this, [this] {
@@ -497,10 +498,11 @@ SettingsDialog::SettingsDialog(
 		AppTranslation::languageId(AppTranslation::selectedLanguage())));
 	connect(_languageCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 		this, [this](int index) {
-			if (index < 0) return;
+			if (index < 0 || _updatingUi || _retranslating) return;
 			const auto next = AppTranslation::languageFromId(_languageCombo->itemData(index).toString());
 			if (next == AppTranslation::selectedLanguage()) return;
 			AppTranslation::setLanguage(next);
+			retranslateUi();
 			emit languageChanged();
 		});
 	setPreferences(_session.mediaPreferences());
@@ -570,6 +572,7 @@ SettingsDialog::SettingsDialog(
 }
 
 SettingsDialog::~SettingsDialog() {
+	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
 	if (_copilotPage) _copilotPage->shutdown();
 	clearSecurityEditor();
 	cancelDeviceDiscovery();
@@ -579,6 +582,7 @@ SettingsDialog::~SettingsDialog() {
 	if (_cameraPreview) {
 		_cameraPreview->stopPreview();
 	}
+	MeetingUI::Platform::ScheduleUiaIdleCleanup();
 }
 
 void SettingsDialog::done(int result) {
@@ -593,6 +597,28 @@ void SettingsDialog::cancelDeviceDiscovery() {
 	_closed = true;
 	if (_cameraCallbacks) _cameraCallbacks->Revoke();
 	_cameraRequest.reset();
+}
+
+void SettingsDialog::changeEvent(QEvent *event) {
+	if (event && event->type() == QEvent::LanguageChange) {
+		retranslateUi();
+	}
+	QDialog::changeEvent(event);
+}
+
+void SettingsDialog::bindTranslatedText(QWidget *widget, const char *key) {
+	if (widget && key) {
+		_textBindings.push_back({ widget, key });
+	}
+}
+
+void SettingsDialog::bindCardTitle(QFrame *card, const char *key) {
+	if (!card || !key) {
+		return;
+	}
+	if (auto *titleLabel = card->findChild<QLabel *>(QStringLiteral("settingsCardTitle"))) {
+		_textBindings.push_back({ titleLabel, key });
+	}
 }
 
 bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
@@ -664,35 +690,13 @@ void SettingsDialog::buildUi() {
 	AppTheme::makeDialogAdaptive(*this, QSize(820 + kShadowMargin * 2, 650 + kShadowMargin * 2));
 	auto *content = root->parentWidget();
 
-	auto *layers = new QStackedLayout();
-	layers->setContentsMargins(0, 0, 0, 0);
-	layers->setStackingMode(QStackedLayout::StackAll);
-	root->addLayout(layers);
-
-#ifndef Q_OS_LINUX
-	auto *shadowSurface = new QFrame(content);
-	shadowSurface->setObjectName(QStringLiteral("settingsShadowSurface"));
-	shadowSurface->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-	auto *shadow = new QGraphicsDropShadowEffect(shadowSurface);
-	shadow->setBlurRadius(30.0);
-	shadow->setOffset(0.0, 4.0);
-	shadow->setColor(QColor(31, 35, 41, 80));
-	shadowSurface->setGraphicsEffect(shadow);
-	layers->addWidget(shadowSurface);
-#endif
-
 	auto *surface = new RoundedSurface(content);
 	surface->setObjectName(QStringLiteral("settingsSurface"));
-#ifdef Q_OS_LINUX
-	// The shared frame clips normal windows and removes its clipping when
-	// maximized/fullscreen. Keep this underlying themed surface rectangular.
 	surface->setProperty("linuxWindowFrameSurface", true);
-#endif
 	auto *surfaceLayout = new QHBoxLayout(surface);
 	surfaceLayout->setContentsMargins(0, 0, 0, 0);
 	surfaceLayout->setSpacing(0);
-	layers->addWidget(surface);
-	layers->setCurrentWidget(surface);
+	root->addWidget(surface);
 
 	// 1. Left category navigation rail (Plan 2: title + quick search + preference/advanced pill nav)
 	auto *sidebar = new QFrame(surface);
@@ -708,9 +712,11 @@ void SettingsDialog::buildUi() {
 	auto *sidebarTitleLayout = new QHBoxLayout(sidebarTitleBar);
 	sidebarTitleLayout->setContentsMargins(16, 0, 14, 0);
 	sidebarTitleLayout->setSpacing(8);
-	auto *sidebarTitle = new QLabel(QCoreApplication::translate("MeetingUI", "Settings"), sidebarTitleBar);
-	sidebarTitle->setObjectName(QStringLiteral("settingsSidebarTitle"));
-	sidebarTitleLayout->addWidget(sidebarTitle);
+	_sidebarTitleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Settings"), sidebarTitleBar);
+	_sidebarTitleLabel->setObjectName(QStringLiteral("settingsSidebarTitle"));
+	_sidebarTitleLabel->setWordWrap(false);
+	_sidebarTitleLabel->setProperty("keepSingleLine", true);
+	sidebarTitleLayout->addWidget(_sidebarTitleLabel);
 	sidebarTitleLayout->addStretch(1);
 	sidebarLayout->addWidget(sidebarTitleBar);
 
@@ -837,15 +843,15 @@ void SettingsDialog::buildUi() {
 	}
 	selectNavigationRow(static_cast<int>(Page::General));
 	syncNavigationHeader();
-	for (auto *combo : findChildren<QComboBox *>()) {
-		combo->installEventFilter(this);
-	}
-	for (auto *spin : findChildren<QAbstractSpinBox *>()) {
-		spin->installEventFilter(this);
-	}
-	for (auto *label : findChildren<QLabel *>()) {
-		if (label->maximumHeight() == QWIDGETSIZE_MAX && !label->property("keepSingleLine").toBool()) {
-			label->setWordWrap(true);
+	const auto pageWidgets = _pages->findChildren<QWidget *>();
+	for (auto *widget : pageWidgets) {
+		if (qobject_cast<QComboBox *>(widget) || qobject_cast<QAbstractSpinBox *>(widget)) {
+			widget->installEventFilter(this);
+		} else if (auto *label = qobject_cast<QLabel *>(widget)) {
+			if (!label->wordWrap() && label->maximumHeight() == QWIDGETSIZE_MAX &&
+					!label->property("keepSingleLine").toBool()) {
+				label->setWordWrap(true);
+			}
 		}
 	}
 }
@@ -945,6 +951,18 @@ void SettingsDialog::filterNavigation(const QString &query) {
 }
 
 void SettingsDialog::refreshDialogThemeVisuals() {
+	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
+	const QByteArray toneName = (tone == AppTheme::Tone::Dark)
+		? QByteArrayLiteral("dark")
+		: QByteArrayLiteral("light");
+	if (property("meetingUiTone").toByteArray() != toneName) {
+		AppTheme::setTone(*this, tone);
+		if (_pages) {
+			AppTheme::styleChoiceControls(*_pages, tone);
+		}
+	}
 	if (_closeButton) {
 		_closeButton->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::TextSecondary));
 	}
@@ -970,6 +988,9 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *scroll = makeScrollablePage(_pages);
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
+	const auto initialTone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
 
 	// Card 1: Appearance & Language (visual theme swatches + synced dropdown + language)
 	_themeCombo = createAccessibleComboBox(content);
@@ -980,7 +1001,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "Dark"), AppTheme::themeId(AppTheme::Theme::Dark));
 	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "Teal"), AppTheme::themeId(AppTheme::Theme::Teal));
 	_themeCombo->setMinimumWidth(132);
-	AppTheme::styleChoiceControls(*_themeCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_themeCombo, initialTone);
 
 	const auto immediateChangeHint = QCoreApplication::translate(
 		"MeetingUI", "Changes apply immediately and are saved for the next launch.");
@@ -1001,6 +1022,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *appearanceCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Appearance & Language"),
 		content, &appearanceBody, appearanceHeaderRight);
+	bindCardTitle(appearanceCard, QT_TRANSLATE_NOOP("MeetingUI", "Appearance & Language"));
 
 	auto *swatchRow = new QHBoxLayout();
 	swatchRow->setContentsMargins(0, 0, 0, 0);
@@ -1035,6 +1057,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	appearanceBody->addWidget(langDivider);
 
 	auto *languageLabel = makeSectionTitle(QCoreApplication::translate("MeetingUI", "Language"), appearanceCard);
+	bindTranslatedText(languageLabel, QT_TRANSLATE_NOOP("MeetingUI", "Language"));
 	auto *languageHintIcon = makeHintIcon(languageLabel->text(), immediateChangeHint, appearanceCard);
 	languageHintIcon->setObjectName(QStringLiteral("settingsLanguageHintIcon"));
 	appearanceBody->addLayout(makeTitleWithHintRow(languageLabel, languageHintIcon));
@@ -1047,7 +1070,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		AppTranslation::languageId(AppTranslation::Language::Chinese));
 	_languageCombo->addItem(QCoreApplication::translate("MeetingUI", "English"),
 		AppTranslation::languageId(AppTranslation::Language::English));
-	AppTheme::styleChoiceControls(*_languageCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_languageCombo, initialTone);
 	languageLabel->setBuddy(_languageCombo);
 	appearanceBody->addWidget(_languageCombo);
 	layout->addWidget(appearanceCard);
@@ -1056,11 +1079,15 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	QVBoxLayout *joinBody = nullptr;
 	auto *joinCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Default Join Preferences"), content, &joinBody);
+	bindCardTitle(joinCard, QT_TRANSLATE_NOOP("MeetingUI", "Default Join Preferences"));
 	_generalCamera = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable camera on joining"), joinCard);
 	_generalCamera->setObjectName(QStringLiteral("settingsJoinCamera"));
+	bindTranslatedText(_generalCamera, QT_TRANSLATE_NOOP("MeetingUI", "Enable camera on joining"));
 	_generalMicrophone = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable microphone on joining"), joinCard);
 	_generalMicrophone->setObjectName(QStringLiteral("settingsJoinMicrophone"));
+	bindTranslatedText(_generalMicrophone, QT_TRANSLATE_NOOP("MeetingUI", "Enable microphone on joining"));
 	_generalSpeaker = new QCheckBox(QCoreApplication::translate("MeetingUI", "Use computer audio when joining"), joinCard);
+	bindTranslatedText(_generalSpeaker, QT_TRANSLATE_NOOP("MeetingUI", "Use computer audio when joining"));
 	joinBody->addWidget(_generalMicrophone);
 	joinBody->addWidget(_generalCamera);
 	joinBody->addWidget(_generalSpeaker);
@@ -1070,8 +1097,10 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	QVBoxLayout *meetingBody = nullptr;
 	auto *meetingCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Meeting Display & Window"), content, &meetingBody);
+	bindCardTitle(meetingCard, QT_TRANSLATE_NOOP("MeetingUI", "Meeting Display & Window"));
 	auto *nameDisplayLabel = makeSectionTitle(
 		QCoreApplication::translate("MeetingUI", "Participant names in meetings"), meetingCard);
+	bindTranslatedText(nameDisplayLabel, QT_TRANSLATE_NOOP("MeetingUI", "Participant names in meetings"));
 	const auto nameDisplayHintText = QCoreApplication::translate("MeetingUI",
 		"Auto shows names when the participant window's width × height is greater than 250000; otherwise, names appear on hover.");
 	auto *nameDisplayHintIcon = makeHintIcon(nameDisplayLabel->text(), nameDisplayHintText, meetingCard);
@@ -1086,7 +1115,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		static_cast<int>(OpenMeeting::ParticipantNameDisplayMode::Always));
 	_participantNameDisplayCombo->addItem(QCoreApplication::translate("MeetingUI", "Show on hover"),
 		static_cast<int>(OpenMeeting::ParticipantNameDisplayMode::OnHover));
-	AppTheme::styleChoiceControls(*_participantNameDisplayCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_participantNameDisplayCombo, initialTone);
 	nameDisplayLabel->setBuddy(_participantNameDisplayCombo);
 	_participantNameDisplayCombo->setAccessibleDescription(nameDisplayHintText);
 	meetingBody->addWidget(_participantNameDisplayCombo);
@@ -1098,16 +1127,21 @@ QWidget *SettingsDialog::buildGeneralPage() {
 
 	_showActiveSpeaker = new QCheckBox(QCoreApplication::translate("MeetingUI", "Show the active speaker"), meetingCard);
 	_showActiveSpeaker->setObjectName(QStringLiteral("settingsShowActiveSpeaker"));
+	bindTranslatedText(_showActiveSpeaker, QT_TRANSLATE_NOOP("MeetingUI", "Show the active speaker"));
 	_showLiveCaptions = new QCheckBox(QCoreApplication::translate("MeetingUI", "Show live captions"), meetingCard);
 	_showLiveCaptions->setObjectName(QStringLiteral("settingsShowLiveCaptions"));
+	bindTranslatedText(_showLiveCaptions, QT_TRANSLATE_NOOP("MeetingUI", "Show live captions"));
 	_stayWhenLocked = new QCheckBox(QCoreApplication::translate("MeetingUI", "Stay in the meeting when the screen is locked"), meetingCard);
 	_stayWhenLocked->setObjectName(QStringLiteral("settingsStayWhenLocked"));
+	bindTranslatedText(_stayWhenLocked, QT_TRANSLATE_NOOP("MeetingUI", "Stay in the meeting when the screen is locked"));
 	_quitOnClose = new QCheckBox(QCoreApplication::translate("MeetingUI", "Quit when the main window is closed"), meetingCard);
 	_quitOnClose->setObjectName(QStringLiteral("settingsQuitOnClose"));
+	bindTranslatedText(_quitOnClose, QT_TRANSLATE_NOOP("MeetingUI", "Quit when the main window is closed"));
 	_continuousStatsSampling = new QCheckBox(
 		QCoreApplication::translate("MeetingUI", "Continuously collect WebRTC stats every second"),
 		meetingCard);
 	_continuousStatsSampling->setObjectName(QStringLiteral("settingsContinuousStatsSampling"));
+	bindTranslatedText(_continuousStatsSampling, QT_TRANSLATE_NOOP("MeetingUI", "Continuously collect WebRTC stats every second"));
 	const auto continuousStatsHintText = QCoreApplication::translate("MeetingUI",
 		"Disabled by default to reduce periodic stats polling and track parsing overhead. Enable to populate real-time network and media stats in the telemetry panel.");
 	auto *continuousStatsHintIcon = makeHintIcon(
@@ -1125,9 +1159,11 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *shareCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Screen Sharing Display"),
 		content, &shareBody);
+	bindCardTitle(shareCard, QT_TRANSLATE_NOOP("MeetingUI", "Screen Sharing Display"));
 
 	auto *shareModeLabel = makeSectionTitle(
 		QCoreApplication::translate("MeetingUI", "Display Mode"), shareCard);
+	bindTranslatedText(shareModeLabel, QT_TRANSLATE_NOOP("MeetingUI", "Display Mode"));
 	const auto shareModeHintText = QCoreApplication::translate("MeetingUI",
 		"Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.");
 	auto *shareModeHint = makeHintIcon(shareModeLabel->text(), shareModeHintText, shareCard);
@@ -1147,7 +1183,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_screenSharePresentationMode->addItem(
 		QCoreApplication::translate("MeetingUI", "Keep Main Window"),
 		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::KeepMainWindow));
-	AppTheme::styleChoiceControls(*_screenSharePresentationMode, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_screenSharePresentationMode, initialTone);
 	shareModeLabel->setBuddy(_screenSharePresentationMode);
 	shareBody->addWidget(_screenSharePresentationMode);
 
@@ -1155,6 +1191,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		QCoreApplication::translate("MeetingUI", "Hide floating toolbars and panels from shared view"),
 		shareCard);
 	_screenShareExcludeSelfWindows->setObjectName(QStringLiteral("settingsScreenShareExcludeSelfWindows"));
+	bindTranslatedText(_screenShareExcludeSelfWindows, QT_TRANSLATE_NOOP("MeetingUI", "Hide floating toolbars and panels from shared view"));
 	const auto excludeHintText = QCoreApplication::translate("MeetingUI",
 		"Keeps Cohavora toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
 	auto *excludeHint = makeHintIcon(_screenShareExcludeSelfWindows->text(), excludeHintText, shareCard);
@@ -1166,6 +1203,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		QCoreApplication::translate("MeetingUI", "Show colored border around shared screen or window"),
 		shareCard);
 	_screenShareShowRegionBorder->setObjectName(QStringLiteral("settingsScreenShareShowRegionBorder"));
+	bindTranslatedText(_screenShareShowRegionBorder, QT_TRANSLATE_NOOP("MeetingUI", "Show colored border around shared screen or window"));
 	const auto borderHintText = QCoreApplication::translate("MeetingUI",
 		"Highlights the shared region with a green border while active and an orange border when paused.");
 	auto *borderHint = makeHintIcon(_screenShareShowRegionBorder->text(), borderHintText, shareCard);
@@ -1177,16 +1215,19 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		QCoreApplication::translate("MeetingUI", "Auto-collapse floating toolbar when idle"),
 		shareCard);
 	_screenShareAutoCollapseToolbar->setObjectName(QStringLiteral("settingsScreenShareAutoCollapseToolbar"));
+	bindTranslatedText(_screenShareAutoCollapseToolbar, QT_TRANSLATE_NOOP("MeetingUI", "Auto-collapse floating toolbar when idle"));
 	shareBody->addWidget(_screenShareAutoCollapseToolbar);
 
 	_screenShareShowFloatingVideo = new QCheckBox(
 		QCoreApplication::translate("MeetingUI", "Show floating video window while main window is minimized"),
 		shareCard);
 	_screenShareShowFloatingVideo->setObjectName(QStringLiteral("settingsScreenShareShowFloatingVideo"));
+	bindTranslatedText(_screenShareShowFloatingVideo, QT_TRANSLATE_NOOP("MeetingUI", "Show floating video window while main window is minimized"));
 	shareBody->addWidget(_screenShareShowFloatingVideo);
 
 	auto *floatingVideoLabel = makeSectionTitle(
 		QCoreApplication::translate("MeetingUI", "Floating Video View"), shareCard);
+	bindTranslatedText(floatingVideoLabel, QT_TRANSLATE_NOOP("MeetingUI", "Floating Video View"));
 	shareBody->addWidget(floatingVideoLabel);
 	_screenShareFloatingVideoMode = createAccessibleComboBox(shareCard);
 	_screenShareFloatingVideoMode->setObjectName(QStringLiteral("settingsScreenShareFloatingVideoMode"));
@@ -1200,7 +1241,7 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_screenShareFloatingVideoMode->addItem(
 		QCoreApplication::translate("MeetingUI", "Hidden"),
 		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::Hidden));
-	AppTheme::styleChoiceControls(*_screenShareFloatingVideoMode, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_screenShareFloatingVideoMode, initialTone);
 	floatingVideoLabel->setBuddy(_screenShareFloatingVideoMode);
 	shareBody->addWidget(_screenShareFloatingVideoMode);
 
@@ -1228,9 +1269,11 @@ void SettingsDialog::syncThemeControls() {
 	};
 	for (size_t i = 0; i < _themeSwatchButtons.size(); ++i) {
 		if (auto *btn = _themeSwatchButtons[i]) {
-			const QSignalBlocker b(btn);
-			btn->setChecked(selected == themes[i]);
-			repolishSettingsWidget(btn);
+			const bool checked = (selected == themes[i]);
+			if (btn->isChecked() != checked) {
+				const QSignalBlocker b(btn);
+				btn->setChecked(checked);
+			}
 		}
 	}
 }
@@ -1244,6 +1287,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	QVBoxLayout *cameraBody = nullptr;
 	auto *cameraCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Camera & Preview"), content, &cameraBody);
+	bindCardTitle(cameraCard, QT_TRANSLATE_NOOP("MeetingUI", "Camera & Preview"));
 
 	_previewHost = new QFrame(cameraCard);
 	_previewHost->setObjectName(QStringLiteral("previewHost"));
@@ -1271,16 +1315,20 @@ QWidget *SettingsDialog::buildVideoPage() {
 	previewLayout->addWidget(_previewMessage, 1);
 	cameraBody->addWidget(_previewHost);
 
-	cameraBody->addWidget(makeSectionTitle(QCoreApplication::translate("MeetingUI", "Camera"), cameraCard));
+	auto *cameraSectionLabel = makeSectionTitle(QCoreApplication::translate("MeetingUI", "Camera"), cameraCard);
+	bindTranslatedText(cameraSectionLabel, QT_TRANSLATE_NOOP("MeetingUI", "Camera"));
+	cameraBody->addWidget(cameraSectionLabel);
 	_cameraCombo = new QComboBox(cameraCard);
 	_cameraCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 	_cameraCombo->setMinimumContentsLength(28);
 	cameraBody->addWidget(_cameraCombo);
 
 	_videoCamera = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable camera on joining"), cameraCard);
+	bindTranslatedText(_videoCamera, QT_TRANSLATE_NOOP("MeetingUI", "Enable camera on joining"));
 	cameraBody->addWidget(_videoCamera);
 
 	_highDefinition = new QCheckBox(QCoreApplication::translate("MeetingUI", "HD Camera Quality"), cameraCard);
+	bindTranslatedText(_highDefinition, QT_TRANSLATE_NOOP("MeetingUI", "HD Camera Quality"));
 	const auto resolutionHintText = QCoreApplication::translate(
 		"MeetingUI", "Selects the device mode closest to 1920 × 1080 by default. Devices below 1080p use their highest available resolution.");
 	auto *resolutionHintIcon = makeHintIcon(_highDefinition->text(), resolutionHintText, cameraCard);
@@ -1296,8 +1344,10 @@ QWidget *SettingsDialog::buildVideoPage() {
 	QVBoxLayout *codecBody = nullptr;
 	auto *codecCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Publishing codec"), content, &codecBody);
+	bindCardTitle(codecCard, QT_TRANSLATE_NOOP("MeetingUI", "Publishing codec"));
 	const auto encoderLabel = QCoreApplication::translate("MeetingUI", "Video encoder");
 	auto *encoderTitle = new QLabel(encoderLabel, codecCard);
+	bindTranslatedText(encoderTitle, QT_TRANSLATE_NOOP("MeetingUI", "Video encoder"));
 	const auto encoderHintText = QCoreApplication::translate("MeetingUI",
 		"Applies to camera and screen sharing when a new encoder is created. Auto prefers available hardware. Software fallback for the same codec depends on the selected encoder and codec; unsupported combinations may fail to start.");
 	_videoEncoderHintIcon = makeHintIcon(encoderLabel, encoderHintText, codecCard);
@@ -1313,23 +1363,29 @@ QWidget *SettingsDialog::buildVideoPage() {
 	_videoEncoderCombo->setToolTip(encoderHintText);
 	_videoEncoderCombo->setAccessibleDescription(encoderHintText);
 	codecBody->addWidget(_videoEncoderCombo);
-	codecBody->addWidget(new QLabel(
-		QCoreApplication::translate("MeetingUI", "Camera"), codecCard));
+	auto *cameraCodecLabel = new QLabel(
+		QCoreApplication::translate("MeetingUI", "Camera"), codecCard);
+	bindTranslatedText(cameraCodecLabel, QT_TRANSLATE_NOOP("MeetingUI", "Camera"));
+	codecBody->addWidget(cameraCodecLabel);
 	_cameraCodecCombo = new QComboBox(codecCard);
 	configureAccessibleComboBox(_cameraCodecCombo);
 	_cameraCodecCombo->setObjectName(QStringLiteral("cameraVideoCodec"));
 	_cameraCodecCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Camera codec"));
 	populateVideoCodecChoices(_cameraCodecCombo, false);
 	codecBody->addWidget(_cameraCodecCombo);
-	codecBody->addWidget(new QLabel(
-		QCoreApplication::translate("MeetingUI", "Screen share"), codecCard));
+	auto *screenShareCodecLabel = new QLabel(
+		QCoreApplication::translate("MeetingUI", "Screen share"), codecCard);
+	bindTranslatedText(screenShareCodecLabel, QT_TRANSLATE_NOOP("MeetingUI", "Screen share"));
+	codecBody->addWidget(screenShareCodecLabel);
 	_screenShareCodecCombo = new QComboBox(codecCard);
 	configureAccessibleComboBox(_screenShareCodecCombo);
 	_screenShareCodecCombo->setObjectName(QStringLiteral("screenShareVideoCodec"));
 	_screenShareCodecCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share codec"));
 	populateVideoCodecChoices(_screenShareCodecCombo, false, nullptr, true);
 	codecBody->addWidget(_screenShareCodecCombo);
-	codecBody->addWidget(new QLabel(QCoreApplication::translate("MeetingUI", "Screen share resolution"), codecCard));
+	auto *screenShareResLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Screen share resolution"), codecCard);
+	bindTranslatedText(screenShareResLabel, QT_TRANSLATE_NOOP("MeetingUI", "Screen share resolution"));
+	codecBody->addWidget(screenShareResLabel);
 	_screenShareResolutionCombo = new QComboBox(codecCard);
 	configureAccessibleComboBox(_screenShareResolutionCombo);
 	_screenShareResolutionCombo->setObjectName(QStringLiteral("screenShareResolution"));
@@ -1341,7 +1397,9 @@ QWidget *SettingsDialog::buildVideoPage() {
 	_screenShareResolutionHint->setWordWrap(true);
 	_screenShareResolutionHint->setVisible(false);
 	codecBody->addWidget(_screenShareResolutionHint);
-	codecBody->addWidget(new QLabel(QCoreApplication::translate("MeetingUI", "Screen share frame rate"), codecCard));
+	auto *screenShareFpsLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Screen share frame rate"), codecCard);
+	bindTranslatedText(screenShareFpsLabel, QT_TRANSLATE_NOOP("MeetingUI", "Screen share frame rate"));
+	codecBody->addWidget(screenShareFpsLabel);
 	_screenShareFpsCombo = new QComboBox(codecCard);
 	configureAccessibleComboBox(_screenShareFpsCombo);
 	_screenShareFpsCombo->setObjectName(QStringLiteral("screenShareFps"));
@@ -1353,10 +1411,12 @@ QWidget *SettingsDialog::buildVideoPage() {
 	QVBoxLayout *receiveBody = nullptr;
 	auto *receiveCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Receive quality & Mirror"), content, &receiveBody);
+	bindCardTitle(receiveCard, QT_TRANSLATE_NOOP("MeetingUI", "Receive quality & Mirror"));
 	const auto matchLabel = QCoreApplication::translate("MeetingUI", "Simulcast resolution matching");
 	auto *matchTitle = new QLabel(matchLabel, receiveCard);
 	matchTitle->setObjectName(QStringLiteral("receiveResolutionMatchLabel"));
 	matchTitle->setAccessibleName(matchLabel);
+	bindTranslatedText(matchTitle, QT_TRANSLATE_NOOP("MeetingUI", "Simulcast resolution matching"));
 	const auto generalHelp = QCoreApplication::translate("MeetingUI",
 		"Selects a receiving layer from the resolutions published by the other participant, using the actual display size and screen scaling.\n\n"
 		"Applies to remote cameras and screen shares, including detached screen-share windows. Changes are saved and applied to the current meeting immediately; local publishing resolution is unchanged.\n\n"
@@ -1399,9 +1459,12 @@ QWidget *SettingsDialog::buildVideoPage() {
 	receiveBody->addWidget(mirrorDivider);
 
 	_mirrorEnabled = new QCheckBox(QCoreApplication::translate("MeetingUI", "Mirror Video"), receiveCard);
+	bindTranslatedText(_mirrorEnabled, QT_TRANSLATE_NOOP("MeetingUI", "Mirror Video"));
 	receiveBody->addWidget(_mirrorEnabled);
 	_localMirror = new QRadioButton(QCoreApplication::translate("MeetingUI", "Mirror only my preview"), receiveCard);
+	bindTranslatedText(_localMirror, QT_TRANSLATE_NOOP("MeetingUI", "Mirror only my preview"));
 	_remoteMirror = new QRadioButton(QCoreApplication::translate("MeetingUI", "Mirror for all participants"), receiveCard);
+	bindTranslatedText(_remoteMirror, QT_TRANSLATE_NOOP("MeetingUI", "Mirror for all participants"));
 	auto *mirrorGroup = new QButtonGroup(receiveCard);
 	mirrorGroup->setExclusive(true);
 	mirrorGroup->addButton(_localMirror);
@@ -1426,13 +1489,19 @@ QWidget *SettingsDialog::buildAudioPage() {
 	auto *scroll = makeScrollablePage(_pages);
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
+	const auto initialTone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
 
 	// Card 1: Speaker & Microphone Devices
 	QVBoxLayout *deviceBody = nullptr;
 	auto *deviceCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Input & Output Devices"), content, &deviceBody);
+	bindCardTitle(deviceCard, QT_TRANSLATE_NOOP("MeetingUI", "Input & Output Devices"));
 
-	deviceBody->addWidget(makeSectionTitle(QCoreApplication::translate("MeetingUI", "Speaker"), deviceCard));
+	auto *speakerSectionLabel = makeSectionTitle(QCoreApplication::translate("MeetingUI", "Speaker"), deviceCard);
+	bindTranslatedText(speakerSectionLabel, QT_TRANSLATE_NOOP("MeetingUI", "Speaker"));
+	deviceBody->addWidget(speakerSectionLabel);
 	auto *speakerRow = new QHBoxLayout();
 	speakerRow->setSpacing(8);
 	_speakerCombo = new QComboBox(deviceCard);
@@ -1450,7 +1519,9 @@ QWidget *SettingsDialog::buildAudioPage() {
 	devDivider->setFixedHeight(1);
 	deviceBody->addWidget(devDivider);
 
-	deviceBody->addWidget(makeSectionTitle(QCoreApplication::translate("MeetingUI", "Microphone"), deviceCard));
+	auto *micSectionLabel = makeSectionTitle(QCoreApplication::translate("MeetingUI", "Microphone"), deviceCard);
+	bindTranslatedText(micSectionLabel, QT_TRANSLATE_NOOP("MeetingUI", "Microphone"));
+	deviceBody->addWidget(micSectionLabel);
 	auto *microphoneRow = new QHBoxLayout();
 	microphoneRow->setSpacing(8);
 	_microphoneCombo = new QComboBox(deviceCard);
@@ -1480,9 +1551,13 @@ QWidget *SettingsDialog::buildAudioPage() {
 	QVBoxLayout *joinAudioBody = nullptr;
 	auto *joinAudioCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Audio Behavior"), content, &joinAudioBody);
+	bindCardTitle(joinAudioCard, QT_TRANSLATE_NOOP("MeetingUI", "Audio Behavior"));
 	_audioMicrophone = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable microphone on joining"), joinAudioCard);
+	bindTranslatedText(_audioMicrophone, QT_TRANSLATE_NOOP("MeetingUI", "Enable microphone on joining"));
 	_audioSpeaker = new QCheckBox(QCoreApplication::translate("MeetingUI", "Use computer audio when joining"), joinAudioCard);
+	bindTranslatedText(_audioSpeaker, QT_TRANSLATE_NOOP("MeetingUI", "Use computer audio when joining"));
 	_pushToTalk = new QCheckBox(QCoreApplication::translate("MeetingUI", "Hold Space to temporarily unmute"), joinAudioCard);
+	bindTranslatedText(_pushToTalk, QT_TRANSLATE_NOOP("MeetingUI", "Hold Space to temporarily unmute"));
 	joinAudioBody->addWidget(_audioMicrophone);
 	joinAudioBody->addWidget(_audioSpeaker);
 	joinAudioBody->addWidget(_pushToTalk);
@@ -1504,16 +1579,20 @@ QWidget *SettingsDialog::buildAudioPage() {
 	auto *enhanceCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Noise Reduction and Audio Enhancement"),
 		content, &enhanceBody, enhanceHeaderHint);
+	bindCardTitle(enhanceCard, QT_TRANSLATE_NOOP("MeetingUI", "Noise Reduction and Audio Enhancement"));
 	_echoCancellation = new QCheckBox(QCoreApplication::translate("MeetingUI", "Echo cancellation (AEC)"), enhanceCard);
 	_echoCancellation->setObjectName(QStringLiteral("echoCancellationCheckBox"));
+	bindTranslatedText(_echoCancellation, QT_TRANSLATE_NOOP("MeetingUI", "Echo cancellation (AEC)"));
 	_noiseSuppression = new QCheckBox(QCoreApplication::translate("MeetingUI", "Noise suppression (ANS)"), enhanceCard);
 	_noiseSuppression->setObjectName(QStringLiteral("noiseSuppressionCheckBox"));
+	bindTranslatedText(_noiseSuppression, QT_TRANSLATE_NOOP("MeetingUI", "Noise suppression (ANS)"));
 
 	auto *nsModeRow = new QHBoxLayout();
 	nsModeRow->setContentsMargins(22, 0, 0, 0);
 	nsModeRow->setSpacing(10);
 	auto *nsModeLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Noise Suppression Mode"), enhanceCard);
 	nsModeLabel->setObjectName(QStringLiteral("settingsSecondaryLabel"));
+	bindTranslatedText(nsModeLabel, QT_TRANSLATE_NOOP("MeetingUI", "Noise Suppression Mode"));
 	_noiseSuppressionModeCombo = createAccessibleComboBox(enhanceCard);
 	_noiseSuppressionModeCombo->setObjectName(QStringLiteral("noiseSuppressionModeCombo"));
 	_noiseSuppressionModeCombo->setAccessibleName(nsModeLabel->text());
@@ -1523,7 +1602,7 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_noiseSuppressionModeCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "AI Enhanced (Plugin first, WebRTC VeryHigh fallback)"),
 		static_cast<int>(livekit::NoiseSuppressionMode::AiEnhanced));
-	AppTheme::styleChoiceControls(*_noiseSuppressionModeCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_noiseSuppressionModeCombo, initialTone);
 	nsModeLabel->setBuddy(_noiseSuppressionModeCombo);
 	nsModeRow->addWidget(nsModeLabel);
 	nsModeRow->addWidget(_noiseSuppressionModeCombo, 1);
@@ -1535,6 +1614,7 @@ QWidget *SettingsDialog::buildAudioPage() {
 
 	_autoGainControl = new QCheckBox(QCoreApplication::translate("MeetingUI", "Automatic gain control (AGC)"), enhanceCard);
 	_autoGainControl->setObjectName(QStringLiteral("autoGainControlCheckBox"));
+	bindTranslatedText(_autoGainControl, QT_TRANSLATE_NOOP("MeetingUI", "Automatic gain control (AGC)"));
 	enhanceBody->addWidget(_echoCancellation);
 	enhanceBody->addWidget(_noiseSuppression);
 	enhanceBody->addLayout(nsModeRow);
@@ -1730,22 +1810,27 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	QVBoxLayout *scopeBody = nullptr;
 	auto *scopeCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE)"), content, &scopeBody);
+	bindCardTitle(scopeCard, QT_TRANSLATE_NOOP("MeetingUI", "End-to-end encryption (E2EE)"));
 
 	_quickE2ee = new QCheckBox(QCoreApplication::translate(
 		"MeetingUI", "Encrypt quick meetings"), scopeCard);
 	_quickE2ee->setObjectName(QStringLiteral("settingsQuickE2ee"));
+	bindTranslatedText(_quickE2ee, QT_TRANSLATE_NOOP("MeetingUI", "Encrypt quick meetings"));
 	scopeBody->addWidget(_quickE2ee);
 	_screenShareE2ee = new QCheckBox(QCoreApplication::translate(
 		"MeetingUI", "Encrypt screen sharing"), scopeCard);
 	_screenShareE2ee->setObjectName(QStringLiteral("settingsScreenShareE2ee"));
+	bindTranslatedText(_screenShareE2ee, QT_TRANSLATE_NOOP("MeetingUI", "Encrypt screen sharing"));
 	scopeBody->addWidget(_screenShareE2ee);
 	_meetingDetailsE2ee = new QCheckBox(QCoreApplication::translate(
 		"MeetingUI", "Encrypt meetings joined from meeting details"), scopeCard);
 	_meetingDetailsE2ee->setObjectName(QStringLiteral("settingsMeetingDetailsE2ee"));
+	bindTranslatedText(_meetingDetailsE2ee, QT_TRANSLATE_NOOP("MeetingUI", "Encrypt meetings joined from meeting details"));
 	scopeBody->addWidget(_meetingDetailsE2ee);
 	_allE2ee = new QCheckBox(QCoreApplication::translate(
 		"MeetingUI", "Encrypt all meetings"), scopeCard);
 	_allE2ee->setObjectName(QStringLiteral("settingsAllE2ee"));
+	bindTranslatedText(_allE2ee, QT_TRANSLATE_NOOP("MeetingUI", "Encrypt all meetings"));
 	const auto scopeHintText = QCoreApplication::translate(
 		"MeetingUI", "All meetings also includes quick meetings, screen sharing, and meeting details.");
 	auto *scopeHintIcon = makeHintIcon(_allE2ee->text(), scopeHintText, scopeCard);
@@ -1770,6 +1855,7 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	QVBoxLayout *keyBody = nullptr;
 	auto *keyCard = makeSettingsCard(
 		QCoreApplication::translate("MeetingUI", "Encryption key"), content, &keyBody, keyHintIcon);
+	bindCardTitle(keyCard, QT_TRANSLATE_NOOP("MeetingUI", "Encryption key"));
 	_e2eeKey = new QLineEdit(keyCard);
 	_e2eeKey->setObjectName(QStringLiteral("settingsE2eeKey"));
 	_e2eeKey->setAccessibleName(QCoreApplication::translate("MeetingUI", "Encryption key"));
@@ -1788,9 +1874,11 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	_e2eeSaveKey = new QPushButton(QCoreApplication::translate("MeetingUI", "Save key"), keyCard);
 	_e2eeSaveKey->setObjectName(QStringLiteral("settingsE2eeSaveKey"));
 	_e2eeSaveKey->setAutoDefault(false);
+	bindTranslatedText(_e2eeSaveKey, QT_TRANSLATE_NOOP("MeetingUI", "Save key"));
 	_e2eeClearKey = new QPushButton(QCoreApplication::translate("MeetingUI", "Clear key"), keyCard);
 	_e2eeClearKey->setObjectName(QStringLiteral("settingsE2eeClearKey"));
 	_e2eeClearKey->setAutoDefault(false);
+	bindTranslatedText(_e2eeClearKey, QT_TRANSLATE_NOOP("MeetingUI", "Clear key"));
 	keyButtons->addWidget(_e2eeSaveKey);
 	keyButtons->addWidget(_e2eeClearKey);
 	keyButtons->addStretch();
@@ -1966,10 +2054,10 @@ QWidget *SettingsDialog::buildAboutPage() {
 	if (version.isEmpty()) {
 		version = QCoreApplication::translate("MeetingUI", "Development Build");
 	}
-	auto *versionLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Version %1").arg(version), aboutCard);
-	versionLabel->setObjectName(QStringLiteral("hintLabel"));
-	versionLabel->setAlignment(Qt::AlignCenter);
-	aboutBody->addWidget(versionLabel);
+	_aboutVersionLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Version %1").arg(version), aboutCard);
+	_aboutVersionLabel->setObjectName(QStringLiteral("hintLabel"));
+	_aboutVersionLabel->setAlignment(Qt::AlignCenter);
+	aboutBody->addWidget(_aboutVersionLabel);
 
 	_updateService = new Cohavora::Update::UpdateService(
 		Cohavora::Update::UpdateService::BuildConfiguration(),
@@ -1978,6 +2066,7 @@ QWidget *SettingsDialog::buildAboutPage() {
 	_updateCheck->setObjectName(QStringLiteral("secondaryButton"));
 	_updateCheck->setAccessibleName(QCoreApplication::translate("MeetingUI", "Check for Updates"));
 	_updateCheck->setMinimumWidth(220);
+	bindTranslatedText(_updateCheck, QT_TRANSLATE_NOOP("MeetingUI", "Check for Updates"));
 	aboutBody->addWidget(_updateCheck, 0, Qt::AlignHCenter);
 	_updateStatus = new QLabel(aboutCard);
 	_updateStatus->setObjectName(QStringLiteral("hintLabel"));
@@ -2000,6 +2089,7 @@ QWidget *SettingsDialog::buildAboutPage() {
 	_updateAction->setObjectName(QStringLiteral("secondaryButton"));
 	_updateCancel = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), aboutCard);
 	_updateCancel->setObjectName(QStringLiteral("secondaryButton"));
+	bindTranslatedText(_updateCancel, QT_TRANSLATE_NOOP("MeetingUI", "Cancel"));
 	actions->addStretch();
 	actions->addWidget(_updateAction);
 	actions->addWidget(_updateCancel);
@@ -3247,8 +3337,362 @@ void SettingsDialog::setVideoPreviewMessage(const QString &message, bool error) 
 	}
 }
 
+void SettingsDialog::retranslateUi() {
+	if (!_pages || _retranslating) {
+		return;
+	}
+	const QScopedValueRollback<bool> retranslateGuard(_retranslating, true);
+	const QScopedValueRollback<bool> updateGuard(_updatingUi, true);
+
+	setWindowTitle(QCoreApplication::translate("MeetingUI", "Settings"));
+	if (_sidebarTitleLabel) {
+		_sidebarTitleLabel->setText(QCoreApplication::translate("MeetingUI", "Settings"));
+	}
+	if (_searchEdit) {
+		_searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search settings..."));
+	}
+	if (_navigation) {
+		_navigation->setAccessibleName(QCoreApplication::translate("MeetingUI", "Settings sections"));
+	}
+	if (_closeButton) {
+		const QString closeTip = QCoreApplication::translate("MeetingUI", "Close");
+		_closeButton->setToolTip(closeTip);
+		_closeButton->setAccessibleName(closeTip);
+	}
+	if (_navigationModel) {
+		_navigationModel->setLabels({
+			QCoreApplication::translate("MeetingUI", "General"),
+			QCoreApplication::translate("MeetingUI", "Video"),
+			QCoreApplication::translate("MeetingUI", "Audio"),
+			QCoreApplication::translate("MeetingUI", "Security"),
+			QCoreApplication::translate("MeetingUI", "Copilot"),
+			QCoreApplication::translate("MeetingUI", "About"),
+		});
+		filterNavigation(_searchEdit ? _searchEdit->text() : QString());
+		syncNavigationHeader();
+	}
+
+	for (const auto &binding : _textBindings) {
+		if (!binding.widget || !binding.key) {
+			continue;
+		}
+		const QString translated = QCoreApplication::translate("MeetingUI", binding.key);
+		if (auto *lbl = qobject_cast<QLabel *>(binding.widget)) {
+			lbl->setText(translated);
+		} else if (auto *btn = qobject_cast<QAbstractButton *>(binding.widget)) {
+			btn->setText(translated);
+		}
+	}
+
+	const std::array<QString, 4> themeLabels = {
+		QCoreApplication::translate("MeetingUI", "System"),
+		QCoreApplication::translate("MeetingUI", "Light"),
+		QCoreApplication::translate("MeetingUI", "Dark"),
+		QCoreApplication::translate("MeetingUI", "Teal"),
+	};
+	for (size_t i = 0; i < _themeSwatchButtons.size(); ++i) {
+		if (auto *btn = _themeSwatchButtons[i]) {
+			btn->setText(themeLabels[i]);
+		}
+	}
+	if (_themeCombo) {
+		const QSignalBlocker blocker(_themeCombo);
+		_themeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme"));
+		for (int i = 0; i < _themeCombo->count() && i < static_cast<int>(themeLabels.size()); ++i) {
+			_themeCombo->setItemText(i, themeLabels[static_cast<size_t>(i)]);
+		}
+	}
+	if (_languageCombo) {
+		const QSignalBlocker blocker(_languageCombo);
+		_languageCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Language"));
+		if (_languageCombo->count() >= 3) {
+			_languageCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Follow system"));
+			_languageCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Simplified Chinese"));
+			_languageCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "English"));
+		}
+		_languageCombo->setCurrentIndex(_languageCombo->findData(
+			AppTranslation::languageId(AppTranslation::selectedLanguage())));
+	}
+
+	const QString immediateChangeHint = QCoreApplication::translate(
+		"MeetingUI", "Changes apply immediately and are saved for the next launch.");
+	if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsThemeHintIcon"))) {
+		icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme"));
+		setHintIcon(icon, immediateChangeHint);
+	}
+	if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsLanguageHintIcon"))) {
+		icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Language"));
+		setHintIcon(icon, immediateChangeHint);
+	}
+
+	if (_participantNameDisplayCombo) {
+		const QSignalBlocker blocker(_participantNameDisplayCombo);
+		const QString nameTitle = QCoreApplication::translate("MeetingUI", "Participant names in meetings");
+		const QString nameHint = QCoreApplication::translate("MeetingUI",
+			"Auto shows names when the participant window's width × height is greater than 250000; otherwise, names appear on hover.");
+		_participantNameDisplayCombo->setAccessibleName(nameTitle);
+		_participantNameDisplayCombo->setAccessibleDescription(nameHint);
+		if (_participantNameDisplayCombo->count() >= 3) {
+			_participantNameDisplayCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Auto (default)"));
+			_participantNameDisplayCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Always show"));
+			_participantNameDisplayCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "Show on hover"));
+		}
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsParticipantNameDisplayHintIcon"))) {
+			icon->setAccessibleName(nameTitle);
+			setHintIcon(icon, nameHint);
+		}
+	}
+
+	if (_continuousStatsSampling) {
+		const QString statsHint = QCoreApplication::translate("MeetingUI",
+			"Disabled by default to reduce periodic stats polling and track parsing overhead. Enable to populate real-time network and media stats in the telemetry panel.");
+		_continuousStatsSampling->setAccessibleDescription(statsHint);
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsContinuousStatsSamplingHintIcon"))) {
+			icon->setAccessibleName(_continuousStatsSampling->text());
+			setHintIcon(icon, statsHint);
+		}
+	}
+
+	if (_screenSharePresentationMode) {
+		const QSignalBlocker blocker(_screenSharePresentationMode);
+		const QString shareModeTitle = QCoreApplication::translate("MeetingUI", "Display Mode");
+		const QString shareModeHint = QCoreApplication::translate("MeetingUI",
+			"Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.");
+		_screenSharePresentationMode->setAccessibleName(shareModeTitle);
+		_screenSharePresentationMode->setAccessibleDescription(shareModeHint);
+		if (_screenSharePresentationMode->count() >= 3) {
+			_screenSharePresentationMode->setItemText(0, QCoreApplication::translate("MeetingUI", "Smart (Minimize on Shared Monitor)"));
+			_screenSharePresentationMode->setItemText(1, QCoreApplication::translate("MeetingUI", "Always Minimize & Float Controls"));
+			_screenSharePresentationMode->setItemText(2, QCoreApplication::translate("MeetingUI", "Keep Main Window"));
+		}
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsScreenShareModeHintIcon"))) {
+			icon->setAccessibleName(shareModeTitle);
+			setHintIcon(icon, shareModeHint);
+		}
+	}
+
+	if (_screenShareExcludeSelfWindows) {
+		const QString excludeHint = QCoreApplication::translate("MeetingUI",
+			"Keeps Cohavora toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
+		_screenShareExcludeSelfWindows->setAccessibleDescription(excludeHint);
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsScreenShareExcludeHintIcon"))) {
+			icon->setAccessibleName(_screenShareExcludeSelfWindows->text());
+			setHintIcon(icon, excludeHint);
+		}
+	}
+
+	if (_screenShareShowRegionBorder) {
+		const QString borderHint = QCoreApplication::translate("MeetingUI",
+			"Highlights the shared region with a green border while active and an orange border when paused.");
+		_screenShareShowRegionBorder->setAccessibleDescription(borderHint);
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsScreenShareBorderHintIcon"))) {
+			icon->setAccessibleName(_screenShareShowRegionBorder->text());
+			setHintIcon(icon, borderHint);
+		}
+	}
+
+	if (_screenShareFloatingVideoMode) {
+		const QSignalBlocker blocker(_screenShareFloatingVideoMode);
+		_screenShareFloatingVideoMode->setAccessibleName(QCoreApplication::translate("MeetingUI", "Floating Video View"));
+		if (_screenShareFloatingVideoMode->count() >= 3) {
+			_screenShareFloatingVideoMode->setItemText(0, QCoreApplication::translate("MeetingUI", "Thumbnail Strip"));
+			_screenShareFloatingVideoMode->setItemText(1, QCoreApplication::translate("MeetingUI", "Active Speaker Only"));
+			_screenShareFloatingVideoMode->setItemText(2, QCoreApplication::translate("MeetingUI", "Hidden"));
+		}
+	}
+	updateScreenSharePresentationControls();
+
+	// Video page
+	if (_resolutionCombo && _highDefinition) {
+		const QString resHint = QCoreApplication::translate(
+			"MeetingUI", "Selects the device mode closest to 1920 × 1080 by default. Devices below 1080p use their highest available resolution.");
+		_resolutionCombo->setAccessibleDescription(resHint);
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsResolutionHintIcon"))) {
+			icon->setAccessibleName(_highDefinition->text());
+			setHintIcon(icon, resHint);
+		}
+	}
+	if (_cameraCombo && _cameraCombo->count() > 0) {
+		if (!_videoDevicesReady) {
+			_cameraCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Loading cameras..."));
+		} else if (!_cameraCombo->isEnabled()) {
+			_cameraCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "No camera available"));
+		}
+	}
+	if (_videoDevicesReady) {
+		rebuildResolutionChoices(_session.mediaPreferences());
+	}
+	if (_cameraCodecCombo) {
+		_cameraCodecCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Camera codec"));
+	}
+	if (_screenShareCodecCombo) {
+		_screenShareCodecCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share codec"));
+	}
+	if (_videoEncoderCombo) {
+		_videoEncoderCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Video encoder"));
+	}
+	if (_videoEncoderCapabilities) {
+		_videoCodecChoicesDirty = true;
+		const auto capsCopy = *_videoEncoderCapabilities;
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+		_videoEncoderCapabilities.reset();
+#endif
+		applyVideoEncoderCapabilities(capsCopy);
+	} else {
+		if (_videoEncoderCombo && _videoEncoderCombo->count() >= 2) {
+			const QSignalBlocker blocker(_videoEncoderCombo);
+			_videoEncoderCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Auto (prefer hardware)"));
+			_videoEncoderCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Software"));
+		}
+		if (_cameraCodecCombo) {
+			const QSignalBlocker blocker(_cameraCodecCombo);
+			populateVideoCodecChoices(_cameraCodecCombo, false);
+		}
+		if (_screenShareCodecCombo) {
+			const QSignalBlocker blocker(_screenShareCodecCombo);
+			populateVideoCodecChoices(_screenShareCodecCombo, false, nullptr, true);
+		}
+	}
+	if (_screenShareResolutionCombo) {
+		const QSignalBlocker blocker(_screenShareResolutionCombo);
+		const int currentRes = _screenShareResolutionCombo->currentData().isValid()
+			? _screenShareResolutionCombo->currentData().toInt()
+			: _session.mediaPreferences().screenShareResolution;
+		_screenShareResolutionCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share resolution"));
+		populateScreenShareResolutionChoices(*_screenShareResolutionCombo, screenShareDisplayPixelSize(screen()));
+		selectScreenShareResolution(*_screenShareResolutionCombo, currentRes);
+		updateScreenShareResolutionCeilingUi();
+	}
+	if (_receiveResolutionMatchCombo) {
+		const QSignalBlocker blocker(_receiveResolutionMatchCombo);
+		const QString matchLabel = QCoreApplication::translate("MeetingUI", "Simulcast resolution matching");
+		_receiveResolutionMatchCombo->setAccessibleName(matchLabel);
+		if (_receiveResolutionMatchCombo->count() >= 4) {
+			_receiveResolutionMatchCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Auto (follow layout)"));
+			_receiveResolutionMatchCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Match up (prefer clarity)"));
+			_receiveResolutionMatchCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "Match down (save bandwidth)"));
+			_receiveResolutionMatchCombo->setItemText(3, QCoreApplication::translate("MeetingUI", "Nearest resolution"));
+		}
+		for (int i = 0; i < _receiveResolutionMatchCombo->count(); ++i) {
+			const auto mode = livekit::ParseVideoResolutionMatch(
+				_receiveResolutionMatchCombo->itemData(i).toString().toStdString());
+			const auto description = receiveResolutionMatchHelp(mode);
+			_receiveResolutionMatchCombo->setItemData(i,
+				resolutionMatchToolTip(_receiveResolutionMatchCombo->itemText(i), description), Qt::ToolTipRole);
+			_receiveResolutionMatchCombo->setItemData(i, description, Qt::AccessibleDescriptionRole);
+		}
+		syncResolutionMatchHelp(_receiveResolutionMatchCombo);
+		const QString generalHelp = QCoreApplication::translate("MeetingUI",
+			"Selects a receiving layer from the resolutions published by the other participant, using the actual display size and screen scaling.\n\n"
+			"Applies to remote cameras and screen shares, including detached screen-share windows. Changes are saved and applied to the current meeting immediately; local publishing resolution is unchanged.\n\n"
+			"All strategies follow the existing resolution limits. A single valid layer is used as-is. Without layer information, the display dimensions are requested and the server determines the received layer.\n\n"
+			"Actual receiving quality also depends on published layers, network bandwidth and server scheduling.");
+		const QString matchSummaryHelp = QCoreApplication::translate("MeetingUI",
+			"Auto matches up for the main view and down for other views. Applies immediately to received camera and screen-share video. Actual quality depends on published layers and network conditions.");
+		const QString combinedMatchHelp = matchSummaryHelp + QStringLiteral("\n\n") + generalHelp;
+		if (auto *lbl = findChild<QLabel *>(QStringLiteral("receiveResolutionMatchLabel"))) {
+			lbl->setAccessibleName(matchLabel);
+			lbl->setAccessibleDescription(combinedMatchHelp);
+		}
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("receiveResolutionMatchHintIcon"))) {
+			icon->setAccessibleName(matchLabel);
+			setHintIcon(icon, combinedMatchHelp);
+		}
+	}
+
+	// Audio page
+	if (_microphoneLevel) {
+		_microphoneLevel->setAccessibleName(QCoreApplication::translate("MeetingUI", "Microphone Input Level"));
+	}
+	if (_microphoneCombo && _microphoneCombo->count() > 0) {
+		if (_microphoneCombo->itemData(0, kDevicePendingRole).toBool()) {
+			_microphoneCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Testing microphone..."));
+		} else if (!_microphoneCombo->isEnabled()) {
+			_microphoneCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "No microphone detected"));
+		} else if (_microphoneCombo->itemData(0, kDeviceIdRole).toString().isEmpty()) {
+			_microphoneCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "System Default"));
+		}
+	}
+	if (_speakerCombo && _speakerCombo->count() > 0) {
+		if (_speakerCombo->itemData(0, kDevicePendingRole).toBool()) {
+			_speakerCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Testing speaker..."));
+		} else if (!_speakerCombo->isEnabled()) {
+			_speakerCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "No speaker detected"));
+		} else if (_speakerCombo->itemData(0, kDeviceIdRole).toString().isEmpty()) {
+			_speakerCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "System Default"));
+		}
+	}
+	setMicrophoneTestActive(_microphoneTestActive);
+	setSpeakerTestActive(_speakerTestActive);
+	if (_noiseSuppressionModeCombo) {
+		const QSignalBlocker blocker(_noiseSuppressionModeCombo);
+		_noiseSuppressionModeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Noise Suppression Mode"));
+		if (_noiseSuppressionModeCombo->count() >= 2) {
+			_noiseSuppressionModeCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Standard (WebRTC APM High)"));
+			_noiseSuppressionModeCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "AI Enhanced (Plugin first, WebRTC VeryHigh fallback)"));
+		}
+	}
+	updateNoiseSuppressionControls();
+#ifndef Q_OS_WIN
+	if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsAudioProcessingHintIcon"))) {
+		icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Noise Reduction and Audio Enhancement"));
+		setHintIcon(icon, QCoreApplication::translate("MeetingUI",
+			"Audio processing changes take effect the next time you join a meeting."));
+	}
+	const QString testHint = QCoreApplication::translate("MeetingUI",
+		"Audio device testing is not available on this platform yet.");
+	if (_microphoneTestButton) _microphoneTestButton->setToolTip(testHint);
+	if (_speakerTestButton) _speakerTestButton->setToolTip(testHint);
+#endif
+
+	// Security page
+	if (_allE2ee) {
+		const QString scopeHintText = QCoreApplication::translate(
+			"MeetingUI", "All meetings also includes quick meetings, screen sharing, and meeting details.");
+		_allE2ee->setAccessibleDescription(scopeHintText);
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsAllE2eeHintIcon"))) {
+			icon->setAccessibleName(_allE2ee->text());
+			setHintIcon(icon, scopeHintText);
+		}
+	}
+	if (_e2eeKey) {
+		_e2eeKey->setAccessibleName(QCoreApplication::translate("MeetingUI", "Encryption key"));
+		const QStringList keyHintLines = {
+			QCoreApplication::translate("MeetingUI", "Use the same encryption key as the other participants and share it through a trusted channel. Participant and connection metadata remain visible to the service."),
+			QCoreApplication::translate("MeetingUI", "The encryption key is kept only in memory for this sign-in and cleared on sign-out."),
+			QCoreApplication::translate("MeetingUI", "Changes apply the next time you create or join a meeting."),
+			QCoreApplication::translate("MeetingUI", "Encrypted meetings support VP8 and H264. Auto uses VP8; select a supported codec in Settings for camera and screen sharing."),
+		};
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsE2eeKeyHintIcon"))) {
+			icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Encryption key"));
+			setHintIcon(icon, keyHintLines.join(QLatin1Char('\n')));
+		}
+	}
+	updateSecurityKeyControls();
+
+	// Copilot page
+	if (_copilotPage) {
+		_copilotPage->syncControls();
+	}
+
+	// About page
+	if (_aboutVersionLabel) {
+		QString version = QCoreApplication::applicationVersion().trimmed();
+		if (version.isEmpty()) {
+			version = QCoreApplication::translate("MeetingUI", "Development Build");
+		}
+		_aboutVersionLabel->setText(QCoreApplication::translate("MeetingUI", "Version %1").arg(version));
+	}
+	if (_updateCheck) {
+		_updateCheck->setAccessibleName(_updateCheck->text());
+	}
+	if (_updateService) {
+		syncUpdateControls();
+	}
+}
+
 void SettingsDialog::mousePressEvent(QMouseEvent *event) {
-#ifndef Q_OS_LINUX
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 	const QRect titleBarRect(
 		kShadowMargin,
 		kShadowMargin,
@@ -3269,7 +3713,7 @@ void SettingsDialog::mousePressEvent(QMouseEvent *event) {
 }
 
 void SettingsDialog::mouseMoveEvent(QMouseEvent *event) {
-#ifndef Q_OS_LINUX
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 	if (_dragging && (event->buttons() & Qt::LeftButton)) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 		move(event->globalPosition().toPoint() - _dragOffset);
@@ -3284,7 +3728,7 @@ void SettingsDialog::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void SettingsDialog::mouseReleaseEvent(QMouseEvent *event) {
-#ifndef Q_OS_LINUX
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 	if (event->button() == Qt::LeftButton) {
 		_dragging = false;
 	}

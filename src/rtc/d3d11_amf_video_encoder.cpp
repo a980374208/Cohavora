@@ -1406,6 +1406,24 @@ AmfCapability DescribeAdapter(std::uint32_t index,
     return capability;
 }
 
+HMODULE AcquirePinnedAmfRuntimeModule(DWORD* last_error) {
+    // Keep one loader reference until process exit so repeated session open/close
+    // never reloads amfrt64.dll and leaks ntdll!LdrpHandleTlsData across threads.
+    // Deliberately no FreeLibrary, matching wgc_window_capture.cpp.
+    static std::mutex mutex;
+    static HMODULE pinned = nullptr;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!pinned) {
+        ::SetLastError(ERROR_SUCCESS);
+        pinned = ::LoadLibraryExW(
+            L"amfrt64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!pinned && last_error) {
+            *last_error = ::GetLastError();
+        }
+    }
+    return pinned;
+}
+
 class AmfSession {
 public:
     ~AmfSession() { Close(); }
@@ -1430,12 +1448,12 @@ public:
                 ID3D11Device* external_device = nullptr) {
         Close();
         adapter_luid_ = adapter_desc.AdapterLuid;
-        module_ = LoadLibraryExW(
-            L"amfrt64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        DWORD load_error = ERROR_SUCCESS;
+        module_ = AcquirePinnedAmfRuntimeModule(&load_error);
         if (!module_) {
             return Fail(capability, Status::kUnavailable,
                         "System32 amfrt64.dll unavailable, Win32=" +
-                            std::to_string(GetLastError()));
+                            std::to_string(load_error));
         }
         wchar_t module_path[32768] = {};
         if (GetModuleFileNameW(module_, module_path,
@@ -1550,12 +1568,12 @@ public:
 
     void ReleaseRuntime(bool safe_to_unload) {
         if (!module_) return;
-        if (safe_to_unload) {
-            FreeLibrary(module_);
-        } else {
+        if (!safe_to_unload) {
             RTC_LOG(LS_ERROR) << "AMF_CLOSE runtime loader reference retained "
                                  "until process exit after failed SDK retirement";
         }
+        // amfrt64.dll loader reference stays pinned for process lifetime to
+        // avoid repeated LdrpHandleTlsData allocations on session cycling.
         module_ = nullptr;
     }
 

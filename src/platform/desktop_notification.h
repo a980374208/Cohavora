@@ -2,6 +2,9 @@
 
 #include <QtCore/QMetaType>
 #include <QtCore/QString>
+#include <QtCore/QVector>
+
+#include <functional>
 
 namespace MeetingUI::Platform {
 
@@ -12,12 +15,18 @@ enum class DesktopNotificationCategory {
     MeetingStatus,
 };
 
+struct DesktopNotificationAction {
+    QString key;
+    QString label;
+};
+
 struct DesktopNotificationRequest {
     QString id;
     QString title;
     QString body;
     DesktopNotificationCategory category = DesktopNotificationCategory::Generic;
     int timeoutMs = 6000;
+    QVector<DesktopNotificationAction> actions;
 };
 
 struct DesktopNotificationCapabilities {
@@ -32,6 +41,14 @@ DesktopNotificationCapabilities QueryDesktopNotificationCapabilities();
 // XDG org.freedesktop.Notifications DBus, macOS UNUserNotificationCenter).
 // Returns false when the host lacks native identity or service so the caller
 // falls back cleanly to QSystemTrayIcon::showMessage().
+using DesktopNotificationActionCallback = std::function<void(
+    DesktopNotificationCategory category,
+    const QString &requestId,
+    const QString &actionKey)>;
+
+void SetDesktopNotificationActionCallback(DesktopNotificationActionCallback callback);
+void DismissNativeDesktopNotification(const QString &requestId);
+
 bool PostNativeDesktopNotification(const DesktopNotificationRequest &request);
 
 } // namespace MeetingUI::Platform

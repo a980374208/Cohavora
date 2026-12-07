@@ -3,23 +3,24 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_branding.h"
+#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/login_dialog.h"
-#ifdef Q_OS_LINUX
-#include "src/ui/linux_window_frame.h"
 #include <QtWidgets/QAbstractButton>
 #include <utility>
-#endif
 #include "src/net/account_credentials_policy.h"
 #include <QtCore/QSignalBlocker>
 #include "src/net/service_endpoint_policy.h"
 #include "src/net/session_manager.h"
 #include <QtCore/QDateTime>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtCore/QVariantAnimation>
+#include <QtGui/QHideEvent>
+#include <cmath>
 #include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QGridLayout>
-#include <QtWidgets/QGraphicsDropShadowEffect>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QStyleOption>
@@ -84,6 +85,72 @@ private:
         return style()->sizeFromContents(QStyle::CT_TabWidget, &option, contents, this)
             .expandedTo(QApplication::globalStrut());
     }
+};
+
+class LoginSpinnerBadge final : public QWidget {
+public:
+    explicit LoginSpinnerBadge(QWidget *parent = nullptr)
+        : QWidget(parent) {
+        setFixedSize(16, 16);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+    }
+
+    void setActive(bool active) {
+        if (_active == active) {
+            if (!active) hide();
+            return;
+        }
+        _active = active;
+        if (!active) {
+            if (_timer) _timer->stop();
+            hide();
+            return;
+        }
+        _clock.restart();
+        show();
+        raise();
+        if (AppTheme::animationsEnabled()) {
+            if (!_timer) {
+                _timer = new QTimer(this);
+                _timer->setInterval(33);
+                connect(_timer, &QTimer::timeout, this, [this] {
+                    if (!isVisible() || !_active) {
+                        _timer->stop();
+                        return;
+                    }
+                    update();
+                });
+            }
+            if (!_timer->isActive()) _timer->start();
+        }
+        update();
+    }
+
+protected:
+    void hideEvent(QHideEvent *event) override {
+        if (_timer) _timer->stop();
+        QWidget::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent *) override {
+        if (!_active) return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF arcRect(2.0, 2.0, 12.0, 12.0);
+        p.setPen(QPen(QColor(255, 255, 255, 70), 2.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawEllipse(arcRect);
+        const int angle = AppTheme::animationsEnabled()
+            ? -static_cast<int>((_clock.elapsed() * 360 / 900) % 360)
+            : -45;
+        p.setPen(QPen(QColor(255, 255, 255, 235), 2.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawArc(arcRect, angle * 16, 100 * 16);
+    }
+
+private:
+    bool _active = false;
+    QTimer *_timer = nullptr;
+    QElapsedTimer _clock;
 };
 
 class LoginBrandBadge final : public QWidget {
@@ -214,7 +281,6 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
     setWindowTitle(QCoreApplication::translate("MeetingUI", "Cohavora Sign In"));
     resize(512, 580);
     setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
-    setAttribute(Qt::WA_TranslucentBackground, true);
 
     initUI();
     AppTheme::makeDialogAdaptive(*this, QSize(512, 580));
@@ -226,10 +292,10 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
             label->setWordWrap(false);
         }
     }
-#ifdef Q_OS_LINUX
     const QPointer<QWidget> card = findChild<QWidget *>(QStringLiteral("loginCard"));
-    LinuxWindowFrameOptions frameOptions;
+    FramelessDialogFrameOptions frameOptions;
     frameOptions.radius = 16;
+    frameOptions.resizable = false;
     frameOptions.captionHitTest = [this, card](QPoint point) {
         if (!card || !card->isVisibleTo(this) || !_segmentBar) return false;
         const auto local = card->mapFrom(this, point);
@@ -242,8 +308,7 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
         }
         return true;
     };
-    installLinuxWindowFrame(*this, std::move(frameOptions));
-#endif
+    installFramelessDialogFrame(*this, std::move(frameOptions));
     AppTheme::observeChanges(*this, [this] { refreshThemeVisuals(); });
     loadSavedData();
     connect(_rememberBox, &QCheckBox::toggled, this, [this](bool checked) {
@@ -300,18 +365,12 @@ void LoginDialog::initUI() {
     MeetingUI::AppTheme::setStyleVariant(*this, "login-dialog-this");
 
     auto rootLayout = new QVBoxLayout(this);
-#ifdef Q_OS_LINUX
     rootLayout->setContentsMargins(0, 0, 0, 0);
-#else
-    rootLayout->setContentsMargins(12, 12, 12, 12);
-#endif
 
     auto card = new QWidget(this);
     card->setObjectName("loginCard");
-#ifdef Q_OS_LINUX
-    // LinuxWindowFrame owns the outer round clipping, border and shadow.
+    card->setAttribute(Qt::WA_StyledBackground, true);
     card->setProperty("linuxWindowFrameSurface", true);
-#endif
     rootLayout->addWidget(card);
 
     auto cardLayout = new QVBoxLayout(card);
@@ -543,6 +602,8 @@ void LoginDialog::initUI() {
     _loginBtn->setObjectName("primaryBtn");
     _loginBtn->setMinimumHeight(46);
     _loginBtn->setCursor(Qt::PointingHandCursor);
+    _loginBtn->installEventFilter(this);
+    _loginSpinner = new LoginSpinnerBadge(_loginBtn);
     connect(_loginBtn, &QPushButton::clicked, this, &LoginDialog::onLoginClicked);
     accLayout->addWidget(_loginBtn);
     accLayout->addStretch();
@@ -617,6 +678,8 @@ void LoginDialog::initUI() {
     _registerBtn->setObjectName("primaryBtn");
     _registerBtn->setMinimumHeight(44);
     _registerBtn->setCursor(Qt::PointingHandCursor);
+    _registerBtn->installEventFilter(this);
+    _registerSpinner = new LoginSpinnerBadge(_registerBtn);
     connect(_registerBtn, &QPushButton::clicked, this, &LoginDialog::onRegisterClicked);
     regLayout->addWidget(_registerBtn);
     regLayout->addStretch();
@@ -768,7 +831,9 @@ void LoginDialog::initUI() {
 }
 
 bool LoginDialog::eventFilter(QObject *watched, QEvent *event) {
-    if (event && (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
+    if ((watched == _loginBtn || watched == _registerBtn) && event && event->type() == QEvent::Resize) {
+        updateButtonSpinnerLayout();
+    } else if (event && (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
         const bool focused = event->type() == QEvent::FocusIn;
         if (watched == _passwordInput && _pwdBox) {
             _pwdBox->setProperty("focused", focused);
@@ -779,6 +844,63 @@ bool LoginDialog::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     return QDialog::eventFilter(watched, event);
+}
+
+void LoginDialog::hideEvent(QHideEvent *e) {
+    stopFeedbackAnimations();
+    QDialog::hideEvent(e);
+}
+
+void LoginDialog::updateButtonSpinnerLayout() {
+    if (_loginBtn && _loginSpinner) {
+        _loginSpinner->move(16, std::max(0, (_loginBtn->height() - _loginSpinner->height()) / 2));
+    }
+    if (_registerBtn && _registerSpinner) {
+        _registerSpinner->move(16, std::max(0, (_registerBtn->height() - _registerSpinner->height()) / 2));
+    }
+}
+
+void LoginDialog::stopFeedbackAnimations() {
+    if (auto *s = static_cast<LoginSpinnerBadge *>(_loginSpinner)) s->setActive(false);
+    if (auto *s = static_cast<LoginSpinnerBadge *>(_registerSpinner)) s->setActive(false);
+    if (_errorShakeAnim && _errorShakeAnim->state() == QAbstractAnimation::Running) {
+        _errorShakeAnim->stop();
+        if (_errorLabel) {
+            _errorLabel->move(_errorShakeBaseX, _errorLabel->y());
+        }
+    }
+}
+
+void LoginDialog::startErrorShake() {
+    if (!_errorLabel || _errorLabel->isHidden() || !isVisible() || !AppTheme::animationsEnabled()) {
+        return;
+    }
+    if (_errorShakeAnim) {
+        _errorShakeAnim->stop();
+        _errorLabel->move(_errorShakeBaseX, _errorLabel->y());
+    } else {
+        _errorShakeAnim = new QVariantAnimation(this);
+        _errorShakeAnim->setDuration(180);
+        _errorShakeAnim->setStartValue(0.0);
+        _errorShakeAnim->setEndValue(1.0);
+        connect(_errorShakeAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+            if (!_errorLabel || _errorLabel->isHidden() || !isVisible()) {
+                _errorShakeAnim->stop();
+                return;
+            }
+            const double t = v.toDouble();
+            const double decay = 1.0 - t;
+            const int offset = static_cast<int>(std::lround(std::sin(t * 3.141592653589793 * 4.0) * 5.0 * decay));
+            _errorLabel->move(_errorShakeBaseX + offset, _errorLabel->y());
+        });
+        connect(_errorShakeAnim, &QVariantAnimation::finished, this, [this] {
+            if (_errorLabel) {
+                _errorLabel->move(_errorShakeBaseX, _errorLabel->y());
+            }
+        });
+    }
+    _errorShakeBaseX = _errorLabel->x();
+    _errorShakeAnim->start();
 }
 
 void LoginDialog::syncSegmentButtons(int index) {
@@ -805,6 +927,15 @@ void LoginDialog::syncServerSummary() {
 }
 
 void LoginDialog::refreshThemeVisuals() {
+    const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+        ? AppTheme::Tone::Dark
+        : AppTheme::Tone::Light;
+    const QByteArray toneName = (tone == AppTheme::Tone::Dark)
+        ? QByteArrayLiteral("dark")
+        : QByteArrayLiteral("light");
+    if (property("meetingUiTone").toByteArray() != toneName) {
+        AppTheme::setTone(*this, tone);
+    }
     if (_brandBadge) _brandBadge->update();
     if (_transportGlyph) _transportGlyph->update();
     const bool serverExpanded = _advancedWidget && !_advancedWidget->isHidden();
@@ -948,11 +1079,7 @@ void LoginDialog::scheduleFormFit() {
 }
 
 void LoginDialog::fitFormToScreen() {
-#ifdef Q_OS_LINUX
-    // Let the compositor own maximized/fullscreen geometry. A queued form-fit
-    // from Show must not resize the surface underneath its configured state.
     if (isMaximized() || isFullScreen()) return;
-#endif
     auto *scroll = findChild<QScrollArea *>(QStringLiteral("adaptiveDialogScroll"));
     if (!scroll || !scroll->widget()) return;
     auto *content = scroll->widget();
@@ -963,12 +1090,7 @@ void LoginDialog::fitFormToScreen() {
         ? targetScreen->availableGeometry().adjusted(16, 32, -16, -32)
         : QRect(pos(), QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));
     const auto applyDensity = [&](bool compact) {
-#ifdef Q_OS_LINUX
         content->layout()->setContentsMargins(0, 0, 0, 0);
-#else
-        content->layout()->setContentsMargins(compact ? 8 : 12, compact ? 8 : 12,
-                                              compact ? 8 : 12, compact ? 8 : 12);
-#endif
         card->layout()->setContentsMargins(0, 0, 0, 0);
         card->layout()->setSpacing(0);
         if (_bodyLayout) {
@@ -1075,8 +1197,13 @@ void LoginDialog::setLoading(bool loading, const QString &text) {
     }
 
     if (loading) {
+        if (_errorShakeAnim && _errorShakeAnim->state() == QAbstractAnimation::Running) {
+            _errorShakeAnim->stop();
+            _errorLabel->move(_errorShakeBaseX, _errorLabel->y());
+        }
+        const bool onRegisterTab = _tabWidget && _tabWidget->currentIndex() == 1;
         if (!text.isEmpty()) {
-            if (_tabWidget && _tabWidget->currentIndex() == 1) {
+            if (onRegisterTab) {
                 if (_registerBtn) _registerBtn->setText(text);
             } else {
                 _loginBtn->setText(text);
@@ -1085,9 +1212,14 @@ void LoginDialog::setLoading(bool loading, const QString &text) {
             _loginBtn->setText(QCoreApplication::translate("MeetingUI", "Signing in..."));
             if (_registerBtn) _registerBtn->setText(QCoreApplication::translate("MeetingUI", "Creating account..."));
         }
+        updateButtonSpinnerLayout();
+        if (auto *s = static_cast<LoginSpinnerBadge *>(_loginSpinner)) s->setActive(!onRegisterTab);
+        if (auto *s = static_cast<LoginSpinnerBadge *>(_registerSpinner)) s->setActive(onRegisterTab);
         _endpointErrorInput = nullptr;
         _errorLabel->setVisible(false);
     } else {
+        if (auto *s = static_cast<LoginSpinnerBadge *>(_loginSpinner)) s->setActive(false);
+        if (auto *s = static_cast<LoginSpinnerBadge *>(_registerSpinner)) s->setActive(false);
         _loginBtn->setText(QCoreApplication::translate("MeetingUI", "Sign In"));
         if (_registerBtn) _registerBtn->setText(QCoreApplication::translate("MeetingUI", "Sign Up"));
     }
@@ -1099,9 +1231,19 @@ void LoginDialog::showError(const QString &msg, QLineEdit *endpointInput) {
     _errorLabel->setText(msg);
     _errorLabel->setVisible(!msg.isEmpty());
     scheduleFormFit();
+    if (!msg.isEmpty() && isVisible() && AppTheme::animationsEnabled()) {
+        QPointer<LoginDialog> weak(this);
+        QTimer::singleShot(0, this, [weak] {
+            if (weak) weak->startErrorShake();
+        });
+    }
 }
 
 void LoginDialog::showSuccess(const QString &msg) {
+    if (_errorShakeAnim && _errorShakeAnim->state() == QAbstractAnimation::Running) {
+        _errorShakeAnim->stop();
+        _errorLabel->move(_errorShakeBaseX, _errorLabel->y());
+    }
     _endpointErrorInput = nullptr;
     MeetingUI::AppTheme::setStyleVariant(*_errorLabel, "login-dialog-errorlabel-3");
     _errorLabel->setText(msg);
@@ -1239,7 +1381,7 @@ void LoginDialog::onGuestLoginClicked() {
 }
 
 void LoginDialog::mousePressEvent(QMouseEvent *e) {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     QDialog::mousePressEvent(e);
 #else
     if (e->button() == Qt::LeftButton) {
@@ -1251,7 +1393,7 @@ void LoginDialog::mousePressEvent(QMouseEvent *e) {
 }
 
 void LoginDialog::mouseMoveEvent(QMouseEvent *e) {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     QDialog::mouseMoveEvent(e);
 #else
     if (_isDragging && (e->buttons() & Qt::LeftButton)) {

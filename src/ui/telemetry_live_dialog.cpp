@@ -1,7 +1,9 @@
+#include "src/platform/uia_window_cleanup.h"
 #include "telemetry_live_dialog.h"
 #include "telemetry_panel_controller.h"
 #include "telemetry_chart_widgets.h"
 #include "telemetry_dialogs.h"
+#include "telemetry_mvd_models.h"
 #include "app_theme.h"
 #include "whiteboard/accessible_combo_box.h"
 #include "core/meeting_coordinator.h"
@@ -14,7 +16,7 @@
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QScrollArea>
-#include <QtWidgets/QTableWidget>
+#include <QtWidgets/QTableView>
 #include <QtWidgets/QHeaderView>
 #include <QtGui/QShowEvent>
 #include <QtGui/QHideEvent>
@@ -72,9 +74,15 @@ public:
                 timelineDetail_->setObjectName(QStringLiteral("telemetryTimelineDetail"));timelineDetail_->setWordWrap(true);grid->addWidget(timelineDetail_,3,0);
                 timelineLanes_->SetSelectionHandler([this](const QString &text){timelineDetail_->setText(text);});
                 connect(timelineFilter_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int){timelineSequence_=~std::uint64_t{};PresentTimeline(timelineSource_);});
-                timelineTable_=new QTableWidget(content);timelineTable_->setObjectName(QStringLiteral("telemetryTimeline"));
-                timelineTable_->setColumnCount(5);timelineTable_->setHorizontalHeaderLabels({QStringLiteral("相对时间"),QStringLiteral("事件"),QStringLiteral("操作"),QStringLiteral("父操作"),QStringLiteral("状态")});
+                timelineModel_=new TelemetryTableModel(content);
+                timelineModel_->setHeaders({QStringLiteral("相对时间"),QStringLiteral("事件"),QStringLiteral("操作"),QStringLiteral("父操作"),QStringLiteral("状态")});
+                timelineTable_=new QTableView(content);timelineTable_->setObjectName(QStringLiteral("telemetryTimeline"));
+                timelineTable_->setModel(timelineModel_);
+                timelineTable_->setItemDelegate(new TelemetryTableItemDelegate(timelineTable_));
+                timelineTable_->setMouseTracking(true);
                 timelineTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);timelineTable_->verticalHeader()->hide();
+                timelineTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+                timelineTable_->setAlternatingRowColors(true);
                 auto *timelineHeader=timelineTable_->horizontalHeader();
                 timelineHeader->setSectionResizeMode(QHeaderView::Interactive);
                 timelineHeader->setStretchLastSection(true);
@@ -83,7 +91,7 @@ public:
                 timelineTable_->setColumnWidth(2,120);
                 timelineTable_->setColumnWidth(3,120);
                 timelineTable_->setMinimumHeight(440);grid->addWidget(timelineTable_,4,0);
-                connect(timelineTable_,&QTableWidget::cellClicked,this,[this](int row,int column){if(auto *item=timelineTable_->item(row,column))timelineDetail_->setText(item->toolTip());});
+                connect(timelineTable_,&QTableView::clicked,this,[this](const QModelIndex &index){if(index.isValid())timelineDetail_->setText(index.data(Qt::ToolTipRole).toString());});
                 auto *note=new QLabel(QStringLiteral("按事件浏览整个已保留会话；并行操作通过父操作关联，不将各阶段耗时相加。\n缺少开始/结束的操作不推算耗时。关闭页面不删除会话证据，重开会重新装载；裁剪不等于没有发生。"),content);
                 note->setWordWrap(true);grid->addWidget(note,5,0);
                 scroll->setWidget(content);tabs_->addTab(scroll,names[page]);continue;
@@ -113,21 +121,34 @@ public:
                 auto *note=new QLabel(QStringLiteral("各阶段为独立累计最大值，不可相加；CPU 提交/阻塞计时不等于 GPU 执行。\nDX11 可合并 Render + Present，无独立采样的阶段显示缺测。"),content);
                 note->setWordWrap(true);grid->addWidget(note,6,0,1,2);
             }
-            auto *details=new QTableWidget(content);details->setColumnCount(4);
-            details->setHorizontalHeaderLabels({QStringLiteral("指标"),QStringLiteral("当前值"),QStringLiteral("状态 / 数据龄"),QStringLiteral("口径")});
+            auto *detailsModel=new TelemetryTableModel(content);
+            detailsModel->setHeaders({QStringLiteral("指标"),QStringLiteral("当前值"),QStringLiteral("状态 / 数据龄"),QStringLiteral("口径")});
+            auto *details=new QTableView(content);
+            details->setModel(detailsModel);
+            details->setItemDelegate(new TelemetryTableItemDelegate(details));
+            details->setMouseTracking(true);
             details->setEditTriggers(QAbstractItemView::NoEditTriggers);details->verticalHeader()->hide();
+            details->setSelectionBehavior(QAbstractItemView::SelectRows);
+            details->setAlternatingRowColors(true);
             details->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
             details->horizontalHeader()->setStretchLastSection(true);details->setMinimumHeight(240);
             details->setObjectName(QStringLiteral("telemetryLiveDetails%1").arg(page));
             const int start=page==0?0:page==1?7:page==2?10:17;
             const int end=page==0?7:page==1?10:page==2?17:int(MetricId::Count);
-            details->setRowCount(end-start);
+            std::vector<std::vector<TelemetryTableCell>> initRows;
+            initRows.reserve(static_cast<std::size_t>(end-start));
             for(int id=start;id<end;++id) {
-                for(int col=0;col<4;++col)details->setItem(id-start,col,new QTableWidgetItem);
-                details->item(id-start,0)->setText(QString::fromUtf8(TelemetryMetric(static_cast<MetricId>(id)).label));
-                details->item(id-start,3)->setText(QString::fromUtf8(TelemetryMetric(static_cast<MetricId>(id)).semantics));
+                const auto &metric=TelemetryMetric(static_cast<MetricId>(id));
+                initRows.push_back({
+                    {QString::fromUtf8(metric.label),QString()},
+                    {QString(),QString()},
+                    {QString(),QString()},
+                    {QString::fromUtf8(metric.semantics),QString()},
+                });
             }
+            detailsModel->setRows(std::move(initRows));
             detailTables_[page]=details;
+            detailModels_[page]=detailsModel;
             auto *toggle=new QPushButton(QStringLiteral("展开指标口径"),content);toggle->setCheckable(true);
             connect(toggle,&QPushButton::toggled,details,&QWidget::setVisible);
             connect(toggle,&QPushButton::toggled,this,[this,toggle](bool shown){
@@ -164,6 +185,10 @@ public:
             auto *dialog=OpenTelemetryDetailsDialog(this,projection);
             dialog->setWindowTitle(QStringLiteral("完整遥测快照 · 导出与历史（打开时数据）"));
         });
+    }
+    ~LiveTelemetryDialog() override {
+        MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
+        MeetingUI::Platform::ScheduleUiaIdleCleanup();
     }
     void EndSession() {
         persistent_->setChecked(false);
@@ -211,30 +236,28 @@ private:
         if(tabs_->currentIndex()==4) PresentTimeline(frame->timeline);
         for(int page=0;page<4;++page) {
             int start=page==0?0:page==1?7:page==2?10:17;
-            auto *table=detailTables_[page];if(page!=tabs_->currentIndex() || !table->isVisible())continue;
-            table->setUpdatesEnabled(false);
-            for(int row=0;row<table->rowCount();++row) {
+            auto *table=detailTables_[page];auto *model=detailModels_[page];
+            if(!table || !model || page!=tabs_->currentIndex() || !table->isVisible())continue;
+            for(int row=0;row<model->rowCount();++row) {
                 auto id=static_cast<MetricId>(start+row);const auto &r=frame->readings[start+row];
                 const auto valueText=text(id);
-                if(table->item(row,1)->text()!=valueText)table->item(row,1)->setText(valueText);
+                model->setCell(row,1,valueText);
                 auto age=r.freshnessAt==TelemetryClock::time_point{}?QStringLiteral("—"):
                     QString::number(std::chrono::duration<double>(frame->end-r.freshnessAt).count(),'f',1)+QStringLiteral(" 秒");
                 auto statusText=TelemetryAvailabilityText(r.display)+QStringLiteral(" / ")+age;
                 if(id==MetricId::Threads && r.sampledAt!=TelemetryClock::time_point{})
                     statusText=TelemetryAvailabilityText(r.display)+QStringLiteral(" / 缓存龄 %1 秒")
                         .arg(std::chrono::duration<double>(frame->end-r.sampledAt).count(),0,'f',1);
-                if(table->item(row,2)->text()!=statusText)table->item(row,2)->setText(statusText);
                 const auto tipText=QStringLiteral("原生状态：%1；%2；值版本 %3").arg(TelemetryAvailabilityText(r.native),
                     r.observedTime?QStringLiteral("首次观察时间"):QStringLiteral("源采样时间")).arg(r.sourceRevision);
-                if(table->item(row,2)->toolTip()!=tipText)table->item(row,2)->setToolTip(tipText);
+                model->setCell(row,2,statusText,tipText);
             }
-            table->setUpdatesEnabled(true);
         }
     }
     void PresentTimeline(TimelineFramePtr frame) {
         timelineSource_=frame;
         if(!frame) {
-            timelineStatus_->setText(QStringLiteral("尚无会话事件"));timelineTable_->setRowCount(0);
+            timelineStatus_->setText(QStringLiteral("尚无会话事件"));timelineModel_->clear();
             timelineLanes_->SetFrame({});timelineDetail_->setText(QStringLiteral("暂无操作详情"));
             QSignalBlocker blocked(timelineFilter_);timelineFilter_->clear();timelineFilter_->addItem(QStringLiteral("整个已保留会话"),QString());
             timelineSequence_=~std::uint64_t{};return;
@@ -273,9 +296,8 @@ private:
             .arg(frame->events.size()).arg(frame->omitted).arg(frame->admissionDrops).arg(lastFrame_?lastFrame_->renderEventDrops:0));
         std::uint64_t origin=(std::numeric_limits<std::uint64_t>::max)();std::set<std::string> starts;
         for(const auto &e:frame->events) {if(e.source_monotonic_us)origin=std::min(origin,e.source_monotonic_us);if(e.event_name.ends_with(".started"))starts.insert(e.operation_id);}
-        timelineTable_->setUpdatesEnabled(false);
-        timelineTable_->setRowCount(int(visible.size()));
-        int row=0;
+        std::vector<std::vector<TelemetryTableCell>> rows;
+        rows.reserve(visible.size());
         for(const auto index:visible) {
             const auto &e=frame->events[index];
             QString name=QString::fromStdString(e.event_name);
@@ -295,21 +317,16 @@ private:
                 const bool terminal=std::any_of(frame->events.begin(),frame->events.end(),[&](const auto &other){return other.operation_id==e.operation_id && (other.event_name.ends_with(".terminal") || other.event_name.ends_with(".completed"));});
                 if(!terminal)state+=QStringLiteral(" · 未见结束");
             }
-            const QStringList values={e.source_monotonic_us?QStringLiteral("%1 秒").arg(double(e.source_monotonic_us-origin)/1e6,0,'f',3):QStringLiteral("时间未知"),
-                name,QString::fromStdString(e.operation_id.substr(0,12)),QString::fromStdString(e.parent_operation_id.substr(0,12)),state};
+            const QString timeStr=e.source_monotonic_us?QStringLiteral("%1 秒").arg(double(e.source_monotonic_us-origin)/1e6,0,'f',3):QStringLiteral("时间未知");
+            const QString opStr=QString::fromStdString(e.operation_id.substr(0,12));
+            const QString parentStr=QString::fromStdString(e.parent_operation_id.substr(0,12));
             const QString tip=QStringLiteral("operation: %1\nparent: %2\n会话代际 %3 · 房间代际 %4 · 绑定 %5 · 事件 %6\n安全原因 %7 / %8 · 结果 %9\n测量端点 %10 · 恢复代际 %11")
                 .arg(QString::fromStdString(e.operation_id),QString::fromStdString(e.parent_operation_id))
                 .arg(e.session_generation).arg(e.room_generation).arg(e.binding_epoch).arg(e.event_sequence)
                 .arg(QString::fromStdString(e.error_code),QString::fromStdString(e.error_layer),QString::fromStdString(e.outcome),QString::fromStdString(e.measurement_point)).arg(e.recovery_epoch);
-            for(int col=0;col<5;++col) {
-                auto *item=timelineTable_->item(row,col);
-                if(!item){item=new QTableWidgetItem;timelineTable_->setItem(row,col,item);}
-                if(item->text()!=values[col])item->setText(values[col]);
-                if(item->toolTip()!=tip)item->setToolTip(tip);
-            }
-            ++row;
+            rows.push_back({{timeStr,tip},{name,tip},{opStr,tip},{parentStr,tip},{state,tip}});
         }
-        timelineTable_->setUpdatesEnabled(true);
+        timelineModel_->setRows(std::move(rows));
     }
     struct Chart {int page;TelemetryTimeSeriesWidget *widget;std::vector<MetricId> ids;};
     PanelFramePtr lastFrame_;
@@ -328,10 +345,11 @@ private:
     QLabel *summary_=nullptr,*retained_=nullptr,*video_=nullptr;
     TelemetryStageBarsWidget *bars_=nullptr;
     TelemetryHistogramWidget *histogram_=nullptr;TelemetryStallWidget *stalls_=nullptr;
-    QComboBox *histogramMode_=nullptr;QTableWidget *timelineTable_=nullptr;QLabel *timelineStatus_=nullptr;
+    QComboBox *histogramMode_=nullptr;QTableView *timelineTable_=nullptr;TelemetryTableModel *timelineModel_=nullptr;QLabel *timelineStatus_=nullptr;
     std::uint64_t timelineSequence_=~std::uint64_t{},timelineOmitted_=0,timelineDrops_=0,timelineNativeDrops_=0;
     size_t timelineCount_=0;
-    std::array<QTableWidget*,4> detailTables_{};
+    std::array<QTableView*,4> detailTables_{};
+    std::array<TelemetryTableModel*,4> detailModels_{};
     std::vector<Chart> charts_;
 };
 }

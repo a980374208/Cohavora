@@ -3,17 +3,21 @@
 #include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
+#include <QtCore/QHash>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtGui/QAccessible>
+#include <QtGui/QGuiApplication>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <type_traits>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -63,61 +67,125 @@ namespace MeetingUI::Platform {
 namespace {
 
 constexpr QAccessible::Id kFirstAccessibleId = 0x80000000u;
-constexpr unsigned int kMaxTrailingMisses = 4096u;
-constexpr unsigned int kMaxProbePerSweep = 65536u;
-constexpr unsigned int kMaxPrefixWindow = 16384u;
+constexpr LONG kUiaRootObjectId = -25; // UIA UiaRootObjectId
+
+struct MirrorProviderCache final : public QObject {
+	QHash<QAccessible::Id, QWindowsUiaBaseProvider *> providerTable;
+	QHash<QObject *, QAccessible::Id> inverseTable;
+};
+
+static_assert(sizeof(MirrorProviderCache) == sizeof(QObject) + 2 * sizeof(void *),
+	"Unexpected QWindowsUiaProviderCache layout");
 
 using UiaReturnRawElementProviderFn = LRESULT(WINAPI *)(HWND, WPARAM, LPARAM, void *);
 using UiaDisconnectProviderFn = HRESULT(WINAPI *)(IRawElementProviderSimple *);
+using UiaDisconnectAllProvidersFn = HRESULT(WINAPI *)();
 
-bool DisconnectDeadMainProvider(
-		QWindowsUiaBaseProvider *base,
-		UiaDisconnectProviderFn disconnectProvider) {
-	if (!base || !disconnectProvider) {
+struct DisconnectDepthGuard final {
+	explicit DisconnectDepthGuard(std::atomic<int> &counter) noexcept
+		: _counter(counter) {
+		_counter.fetch_add(1, std::memory_order_acq_rel);
+	}
+	~DisconnectDepthGuard() {
+		_counter.fetch_sub(1, std::memory_order_acq_rel);
+	}
+	std::atomic<int> &_counter;
+};
+
+bool IsInInboundSendMessage() noexcept {
+	return (::InSendMessageEx(nullptr) & (ISMEX_REPLIED | ISMEX_SEND)) == ISMEX_SEND;
+}
+
+bool VerifyMirrorTable(
+		QWindowsUiaProviderCache *cache,
+		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> *out) {
+	if (!cache || !out) {
 		return false;
 	}
-	const QMetaObject *meta = base->metaObject();
-	if (!meta || std::strcmp(meta->className(), "QWindowsUiaMainProvider") != 0) {
+	const auto *mirror = reinterpret_cast<const MirrorProviderCache *>(cache);
+	const int count = mirror->providerTable.size();
+	if (count < 0 || count > 200000) {
 		return false;
 	}
-	auto *rawSimple = reinterpret_cast<IRawElementProviderSimple *>(
-		reinterpret_cast<char *>(base) + sizeof(QWindowsUiaBaseProvider));
-	disconnectProvider(rawSimple);
+	out->clear();
+	out->reserve(static_cast<std::size_t>(count));
+	for (auto it = mirror->providerTable.constBegin(); it != mirror->providerTable.constEnd(); ++it) {
+		const QAccessible::Id id = it.key();
+		QWindowsUiaBaseProvider *base = it.value();
+		if (id < kFirstAccessibleId || !base || cache->providerForId(id) != base || base->id() != id) {
+			out->clear();
+			return false;
+		}
+		out->emplace_back(id, QPointer<QWindowsUiaBaseProvider>(base));
+	}
 	return true;
 }
+
+bool IsAccessibleInSubtree(QAccessible::Id id, const QObject *root) {
+	if (!root) {
+		return false;
+	}
+	QAccessibleInterface *acc = QAccessible::accessibleInterface(id);
+	if (!acc || !acc->isValid()) {
+		return false;
+	}
+	for (int depth = 0; acc && depth < 32; ++depth) {
+		if (QObject *obj = acc->object()) {
+			for (const QObject *cur = obj; cur; cur = cur->parent()) {
+				if (cur == root) {
+					return true;
+				}
+			}
+			return false;
+		}
+		acc = acc->parent();
+	}
+	return false;
+}
+
+class UiaProviderSweepState;
+std::atomic<UiaProviderSweepState *> g_activeSweepState{nullptr};
 
 class UiaProviderSweepState final : public QObject {
 public:
 	explicit UiaProviderSweepState(QObject *parent = nullptr)
 		: QObject(parent) {
-		_timer.setSingleShot(true);
-		_timer.setInterval(0);
-		connect(&_timer, &QTimer::timeout, this, &UiaProviderSweepState::sweepDeadProviders);
+		_idleTimer.setSingleShot(true);
+		_idleTimer.setInterval(25);
+		connect(&_idleTimer, &QTimer::timeout, this, &UiaProviderSweepState::flushIdleProviders);
 	}
 
-	void scheduleSweep() {
+	void scheduleIdleFlush(int delayMs = 25) {
 		if (QCoreApplication::closingDown()) {
 			return;
 		}
 		if (QThread::currentThread() != thread()) {
 			return;
 		}
-		if (!_timer.isActive()) {
-			_timer.start();
+		if (!::GetModuleHandleW(L"uiautomationcore.dll") || !QAccessible::isActive()) {
+			return;
 		}
+		_idleTimer.start(delayMs);
 	}
 
 	void stopSweep() {
-		_timer.stop();
+		_idleTimer.stop();
 	}
 
-	void sweepDeadProviders() {
-		if (_sweeping) {
+	bool inDisconnect() const noexcept {
+		return _disconnectDepth.load(std::memory_order_acquire) > 0;
+	}
+
+	void disconnectWidgetTree(QObject *root) noexcept {
+		if (!root || QCoreApplication::closingDown() || QThread::currentThread() != thread()) {
 			return;
 		}
-		QScopedValueRollback<bool> guard(_sweeping, true);
 		const HMODULE uiaModule = ::GetModuleHandleW(L"uiautomationcore.dll");
 		if (!uiaModule || !QAccessible::isActive()) {
+			return;
+		}
+		if (IsInInboundSendMessage()) {
+			scheduleIdleFlush(25);
 			return;
 		}
 		const auto disconnectProvider = reinterpret_cast<UiaDisconnectProviderFn>(
@@ -131,93 +199,75 @@ public:
 		if (!cache) {
 			return;
 		}
-
-		auto tryInspectId = [&](QAccessible::Id id, bool fromTracked) -> bool {
-			QWindowsUiaBaseProvider *base = cache->providerForId(id);
+		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> all;
+		if (!VerifyMirrorTable(cache, &all)) {
+			scheduleIdleFlush(25);
+			return;
+		}
+		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> targets;
+		targets.reserve(all.size());
+		for (const auto &entry : all) {
+			if (IsAccessibleInSubtree(entry.first, root)) {
+				targets.push_back(entry);
+			}
+		}
+		if (targets.empty()) {
+			return;
+		}
+		DisconnectDepthGuard guard(_disconnectDepth);
+		for (const auto &entry : targets) {
+			QWindowsUiaBaseProvider *base = entry.second.data();
 			if (!base) {
-				if (fromTracked) {
-					_trackedSet.erase(id);
-				}
-				return false;
+				continue;
 			}
-			if (QAccessible::accessibleInterface(id) == nullptr) {
-				DisconnectDeadMainProvider(base, disconnectProvider);
-				if (fromTracked) {
-					_trackedSet.erase(id);
-				}
-				return true;
+			// Only disconnect while QAccessibleInterface is still valid; Qt 5 returns
+			// UIA_E_ELEMENTNOTAVAILABLE from GetRuntimeId once accessible is gone.
+			if (QAccessible::accessibleInterface(entry.first) == nullptr) {
+				continue;
 			}
-			if (!fromTracked && _trackedSet.insert(id).second) {
-				_trackedIds.push_back(id);
+			const QMetaObject *meta = base->metaObject();
+			if (!meta || std::strcmp(meta->className(), "QWindowsUiaMainProvider") != 0) {
+				continue;
 			}
-			return true;
-		};
-
-		// 1. Re-check providers that were previously observed alive; disconnect any whose
-		// widget/interface has since been destroyed (e.g. room controls, dialogs, lists).
-		std::size_t writeIndex = 0;
-		for (std::size_t i = 0; i < _trackedIds.size(); ++i) {
-			const QAccessible::Id id = _trackedIds[i];
-			tryInspectId(id, true);
-			if (_trackedSet.find(id) != _trackedSet.end()) {
-				_trackedIds[writeIndex++] = id;
-			}
-		}
-		_trackedIds.resize(writeIndex);
-
-		// 2. Scan a bounded prefix slice for early-created IDs queried later in the session.
-		if (_highWaterEnd > kFirstAccessibleId) {
-			const QAccessible::Id totalPrefix = _highWaterEnd - kFirstAccessibleId;
-			const unsigned int budget = static_cast<unsigned int>(
-				std::min<QAccessible::Id>(totalPrefix, kMaxPrefixWindow));
-			if (_prefixCursor < kFirstAccessibleId || _prefixCursor >= _highWaterEnd) {
-				_prefixCursor = kFirstAccessibleId;
-			}
-			for (unsigned int checked = 0; checked < budget; ++checked) {
-				const QAccessible::Id id = _prefixCursor;
-				++_prefixCursor;
-				if (_prefixCursor >= _highWaterEnd) {
-					_prefixCursor = kFirstAccessibleId;
-				}
-				if (_trackedSet.find(id) == _trackedSet.end()) {
-					tryInspectId(id, false);
-				}
-			}
-		}
-
-		// 3. Advance the monotonic high-water frontier through newly allocated UIA IDs.
-		QAccessible::Id cursor = _highWaterEnd;
-		QAccessible::Id lastHitEnd = _highWaterEnd;
-		unsigned int consecutiveMisses = 0;
-		for (unsigned int step = 0; step < kMaxProbePerSweep; ++step, ++cursor) {
-			if (cursor < kFirstAccessibleId) {
-				break;
-			}
-			if (tryInspectId(cursor, false)) {
-				lastHitEnd = cursor + 1;
-				consecutiveMisses = 0;
-			} else {
-				++consecutiveMisses;
-				if (consecutiveMisses >= kMaxTrailingMisses) {
-					break;
-				}
-			}
-		}
-		if (lastHitEnd > _highWaterEnd) {
-			_highWaterEnd = lastHitEnd;
+			auto *rawSimple = reinterpret_cast<IRawElementProviderSimple *>(
+				reinterpret_cast<char *>(base) + sizeof(QWindowsUiaBaseProvider));
+			disconnectProvider(rawSimple);
 		}
 #else
 		Q_UNUSED(disconnectProvider);
 #endif
 	}
 
+	void flushIdleProviders() noexcept {
+		if (_flushing || QCoreApplication::closingDown() || QThread::currentThread() != thread()) {
+			return;
+		}
+		const HMODULE uiaModule = ::GetModuleHandleW(L"uiautomationcore.dll");
+		if (!uiaModule || !QAccessible::isActive()) {
+			return;
+		}
+		if (IsInInboundSendMessage()) {
+			scheduleIdleFlush(25);
+			return;
+		}
+		if (QGuiApplication::modalWindow() != nullptr) {
+			scheduleIdleFlush(50);
+			return;
+		}
+		const auto disconnectAll = reinterpret_cast<UiaDisconnectAllProvidersFn>(
+			::GetProcAddress(uiaModule, "UiaDisconnectAllProviders"));
+		if (!disconnectAll) {
+			return;
+		}
+		QScopedValueRollback<bool> flushGuard(_flushing, true);
+		DisconnectDepthGuard disconnectGuard(_disconnectDepth);
+		disconnectAll();
+	}
+
 private:
-	QTimer _timer;
-	std::vector<QAccessible::Id> _trackedIds;
-	std::unordered_set<QAccessible::Id> _trackedSet;
-	QAccessible::Id _highWaterEnd = kFirstAccessibleId;
-	QAccessible::Id _prefixCursor = kFirstAccessibleId;
-	bool _sweeping = false;
+	QTimer _idleTimer;
+	std::atomic<int> _disconnectDepth{0};
+	bool _flushing = false;
 };
 
 class WindowsUiaWindowCleanupFilter final : public QAbstractNativeEventFilter {
@@ -226,15 +276,24 @@ public:
 		: _sweepState(sweepState) {}
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-	bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *) override {
+	bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override {
 #else
-	bool nativeEventFilter(const QByteArray &eventType, void *message, long *) override {
+	bool nativeEventFilter(const QByteArray &eventType, void *message, long *result) override {
 #endif
-		if (!message || _inCleanup || eventType != "windows_generic_MSG") {
+		if (!message || eventType != "windows_generic_MSG") {
 			return false;
 		}
 		const auto *msg = static_cast<const MSG *>(message);
-		if (msg->message != WM_DESTROY || !msg->hwnd) {
+		// Per MSDN UiaDisconnectProvider / UiaDisconnectAllProviders remarks, do not
+		// return a provider from a re-entrant WM_GETOBJECT while disconnecting.
+		if (_sweepState.inDisconnect() && msg->message == WM_GETOBJECT &&
+				static_cast<LONG>(msg->lParam) == kUiaRootObjectId) {
+			if (result) {
+				*result = 0;
+			}
+			return true;
+		}
+		if (_inCleanup || msg->message != WM_DESTROY || !msg->hwnd) {
 			return false;
 		}
 		// Never load uiautomationcore.dll on demand; only flush UIA maps when UIA is already active.
@@ -248,9 +307,6 @@ public:
 			QScopedValueRollback<bool> guard(_inCleanup, true);
 			returnProvider(msg->hwnd, 0, 0, nullptr);
 		}
-		// Coalesce a deferred sweep after WM_DESTROY finishes to UiaDisconnectProvider
-		// orphaned child QWindowsUiaMainProvider COM wrappers whose widgets are gone.
-		_sweepState.scheduleSweep();
 		return false;
 	}
 
@@ -259,30 +315,77 @@ private:
 	bool _inCleanup = false;
 };
 
+class DeferredWidgetUiaCleanupFilter final : public QObject {
+public:
+	explicit DeferredWidgetUiaCleanupFilter(UiaProviderSweepState &sweepState)
+		: _sweepState(sweepState) {}
+
+	bool eventFilter(QObject *watched, QEvent *event) override {
+		if (!event || !watched || QCoreApplication::closingDown()) {
+			return false;
+		}
+		if (event->type() == QEvent::DeferredDelete && watched->isWidgetType()) {
+			_sweepState.disconnectWidgetTree(watched);
+			if (watched->inherits("QDialog") ||
+					watched->inherits("MeetingUI::MeetingRoomWindow")) {
+				_sweepState.scheduleIdleFlush(25);
+			}
+		}
+		return false;
+	}
+
+private:
+	UiaProviderSweepState &_sweepState;
+};
+
+void DisconnectUiaTreeImpl(QObject *root) noexcept {
+	if (auto *state = g_activeSweepState.load(std::memory_order_acquire)) {
+		state->disconnectWidgetTree(root);
+	}
+}
+
+void ScheduleUiaIdleImpl() noexcept {
+	if (auto *state = g_activeSweepState.load(std::memory_order_acquire)) {
+		state->scheduleIdleFlush(25);
+	}
+}
+
 } // namespace
 
 struct ScopedUiaWindowCleanup::Impl final {
 	explicit Impl(QCoreApplication &targetApp)
 		: app(&targetApp)
-		, filter(sweepState) {}
+		, nativeFilter(sweepState)
+		, qtFilter(sweepState) {}
 
 	QPointer<QCoreApplication> app;
 	UiaProviderSweepState sweepState;
-	WindowsUiaWindowCleanupFilter filter;
+	WindowsUiaWindowCleanupFilter nativeFilter;
+	DeferredWidgetUiaCleanupFilter qtFilter;
 };
 
 ScopedUiaWindowCleanup::ScopedUiaWindowCleanup(QCoreApplication &app)
 	: _impl(std::make_unique<Impl>(app)) {
-	app.installNativeEventFilter(&_impl->filter);
+	g_activeSweepState.store(&_impl->sweepState, std::memory_order_release);
+	auto &hooks = detail::uiaCleanupHooks();
+	hooks.disconnectTree.store(&DisconnectUiaTreeImpl, std::memory_order_release);
+	hooks.scheduleIdle.store(&ScheduleUiaIdleImpl, std::memory_order_release);
+	app.installNativeEventFilter(&_impl->nativeFilter);
+	app.installEventFilter(&_impl->qtFilter);
 }
 
 ScopedUiaWindowCleanup::~ScopedUiaWindowCleanup() {
 	if (_impl) {
+		auto &hooks = detail::uiaCleanupHooks();
+		hooks.disconnectTree.store(nullptr, std::memory_order_release);
+		hooks.scheduleIdle.store(nullptr, std::memory_order_release);
+		g_activeSweepState.store(nullptr, std::memory_order_release);
 		_impl->sweepState.stopSweep();
-		_impl->sweepState.sweepDeadProviders();
 		if (_impl->app) {
-			_impl->app->removeNativeEventFilter(&_impl->filter);
+			_impl->app->removeEventFilter(&_impl->qtFilter);
+			_impl->app->removeNativeEventFilter(&_impl->nativeFilter);
 		}
+		_impl->sweepState.flushIdleProviders();
 	}
 }
 

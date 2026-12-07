@@ -116,7 +116,12 @@ struct ModuleVideoCanvas::Worker {
         // Every native call, including device creation, queries and destruction,
         // stays on this owner. Only a borrowed, pinned HWND crosses threads.
         std::unique_ptr<BackendDevice> device;
-        std::map<uint64_t, Resource> uploaded;
+        struct UploadedResource {
+            lk_render_resource_id id{};
+            std::shared_ptr<CanvasFrame> frame;
+            qint64 imageCacheKey = 0;
+        };
+        std::map<uint64_t, UploadedResource> uploaded;
         try {
             busySince.store(Now());
             const lk_render_win32_binding binding{sizeof(binding), 0, hwnd};
@@ -181,7 +186,7 @@ struct ModuleVideoCanvas::Worker {
                         if (stop.load()) break;
                         const auto it = uploaded.find(resource.id.value);
                         if (it != uploaded.end() && it->second.frame == resource.frame &&
-                            it->second.image.cacheKey() == resource.image.cacheKey()) continue;
+                            it->second.imageCacheKey == resource.image.cacheKey()) continue;
                         if (resource.frame) {
                             if (!resource.frame->pixels) continue;
                             const auto upload_started_at = std::chrono::steady_clock::now();
@@ -202,7 +207,7 @@ struct ModuleVideoCanvas::Worker {
                         }
                         if (result != LK_RENDER_OK) break;
                         if (resource.frame) resource.frame->pixels.reset();
-                        uploaded[resource.id.value] = resource;
+                        uploaded[resource.id.value] = {resource.id, resource.frame, resource.image.cacheKey()};
                     }
                     if (stop.load()) break;
                     std::chrono::microseconds render_present_duration{-1};
@@ -469,8 +474,10 @@ bool ModuleVideoCanvas::drawDecoration(const VideoTileRect& tile, const QImage& 
     }
     auto& overlay = overlays_[tile.identity];
     if (!overlay.id.value) overlay.id = NewId();
-    overlay.image = input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
-    building_->resources.push_back(overlay);
+    Resource resource;
+    resource.id = overlay.id;
+    resource.image = input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    building_->resources.push_back(std::move(resource));
     AddCommand(tile, overlay.id);
     return !failed_;
 }

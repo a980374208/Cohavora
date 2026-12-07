@@ -12,6 +12,7 @@
 #include "src/ui/meeting_detail_dialog.h"
 #include "src/ui/meeting_list_dialog.h"
 #include "src/ui/login_dialog.h"
+#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/settings_dialog.h"
 #include "src/ui/ui_timing_observer.h"
 #include "src/ui/shadow_helper.h"
@@ -34,9 +35,11 @@
 #include "styles/style_widgets.h"
 #include <openssl/crypto.h>
 #include <QtCore/QDate>
+#include <QtCore/QEasingCurve>
 #include <QtCore/QLocale>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtCore/QVariantAnimation>
 #include <QtCore/qscopeguard.h>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QInputDialog>
@@ -52,14 +55,17 @@
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QScrollBar>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPixmap>
 #include <QtGui/QResizeEvent>
 #include <QtGui/QFont>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
 #include <algorithm>
+#include <cmath>
 
 #ifdef Q_OS_LINUX
 #include "src/ui/linux_window_frame.h"
@@ -121,6 +127,79 @@ protected:
 	}
 };
 
+class CopilotOverlayScrim final : public QWidget {
+public:
+	CopilotOverlayScrim(QWidget *parent, std::function<void()> onDismiss)
+		: QWidget(parent)
+		, onDismiss_(std::move(onDismiss)) {
+		setObjectName(QStringLiteral("copilotOverlayScrim"));
+		setFocusPolicy(Qt::NoFocus);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+		setAttribute(Qt::WA_TranslucentBackground, true);
+		Theme::observeChanges(*this, [this] { update(); });
+	}
+
+	void setAppearance(qreal progress, int bottomLeftRadius) {
+		const qreal clampedProgress = std::clamp(progress, 0.0, 1.0);
+		const int clampedRadius = std::max(0, bottomLeftRadius);
+		if (std::abs(progress_ - clampedProgress) < 1e-4 &&
+			bottomLeftRadius_ == clampedRadius) {
+			return;
+		}
+		progress_ = clampedProgress;
+		bottomLeftRadius_ = clampedRadius;
+		update();
+	}
+
+protected:
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e && e->button() == Qt::LeftButton) {
+			e->accept();
+			if (onDismiss_) {
+				onDismiss_();
+			}
+			return;
+		}
+		QWidget::mousePressEvent(e);
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		const int w = width();
+		const int h = height();
+		if (w <= 0 || h <= 0) {
+			return;
+		}
+		const qreal maxAlpha = (Theme::effectiveTheme() == Theme::Theme::Dark) ? 0.32 : 0.16;
+		const qreal alpha = std::clamp(progress_, 0.0, 1.0) * maxAlpha;
+		if (alpha <= 0.0) {
+			return;
+		}
+		QColor scrimColor(0, 0, 0);
+		scrimColor.setAlphaF(static_cast<float>(alpha));
+
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, bottomLeftRadius_ > 0);
+		const int r = std::min({ bottomLeftRadius_, w / 2, h / 2 });
+		if (r > 0) {
+			QPainterPath path;
+			path.moveTo(w, 0);
+			path.lineTo(0, 0);
+			path.lineTo(0, h - r);
+			path.arcTo(0, h - r * 2, r * 2, r * 2, 180, 90);
+			path.lineTo(w, h);
+			path.closeSubpath();
+			p.fillPath(path, scrimColor);
+		} else {
+			p.fillRect(rect(), scrimColor);
+		}
+	}
+
+private:
+	std::function<void()> onDismiss_;
+	qreal progress_ = 0.0;
+	int bottomLeftRadius_ = 0;
+};
+
 QIcon buildAccountAvatarIcon(const QString &nickname, bool loggedIn, qreal dpr) {
 	const int logical = 22;
 	const qreal scale = std::max<qreal>(1.0, dpr);
@@ -141,7 +220,7 @@ QIcon buildAccountAvatarIcon(const QString &nickname, bool loggedIn, qreal dpr) 
 	const QString initial = trimmed.isEmpty()
 		? QStringLiteral("?")
 		: trimmed.left(1).toUpper();
-	QFont f(QStringLiteral("Microsoft YaHei"));
+	QFont f = QApplication::font();
 	f.setPixelSize(11);
 	f.setBold(true);
 	p.setFont(f);
@@ -288,15 +367,15 @@ JoinMeetingDialog::JoinMeetingDialog(
 	setObjectName(QStringLiteral("joinMeetingDialog"));
 	resize(460, 560);
 	setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
-	setAttribute(Qt::WA_TranslucentBackground, true);
 
 	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-main-window-this");
 
 	auto rootLayout = new QVBoxLayout(this);
-	rootLayout->setContentsMargins(12, 12, 12, 12);
+	rootLayout->setContentsMargins(0, 0, 0, 0);
 
 	auto container = new QWidget(this);
 	container->setObjectName("dialogContainer");
+	container->setProperty("linuxWindowFrameSurface", true);
 	rootLayout->addWidget(container);
 
 	auto mainLayout = new QVBoxLayout(container);
@@ -509,6 +588,23 @@ JoinMeetingDialog::JoinMeetingDialog(
 	connect(_meetingIdInput, &QLineEdit::returnPressed, this, &JoinMeetingDialog::onJoinClicked);
 	connect(_encryptionKeyInput, &QLineEdit::returnPressed, this, &JoinMeetingDialog::onJoinClicked);
 	AppTheme::makeDialogAdaptive(*this, QSize(460, 560));
+	installFramelessDialogFrame(*this, {
+		.radius = 14,
+		.resizable = false,
+		.captionHitTest = [this](QPoint pos) {
+			if (pos.y() < 0 || pos.y() >= 56) {
+				return false;
+			}
+			for (QWidget *hit = childAt(pos); hit && hit != this; hit = hit->parentWidget()) {
+				if (qobject_cast<QAbstractButton *>(hit) ||
+					qobject_cast<QLineEdit *>(hit) ||
+					qobject_cast<QScrollBar *>(hit)) {
+					return false;
+				}
+			}
+			return true;
+		},
+	});
 }
 
 JoinMeetingDialog::~JoinMeetingDialog() {
@@ -532,6 +628,9 @@ void JoinMeetingDialog::scheduleFormFit() {
 }
 
 void JoinMeetingDialog::fitFormToScreen() {
+#ifdef Q_OS_LINUX
+	if (isMaximized() || isFullScreen()) return;
+#endif
 	auto *scroll = findChild<QScrollArea *>(QStringLiteral("adaptiveDialogScroll"));
 	if (!scroll || !scroll->widget()) return;
 	auto *content = scroll->widget();
@@ -542,8 +641,7 @@ void JoinMeetingDialog::fitFormToScreen() {
 		? targetScreen->availableGeometry().adjusted(16, 32, -16, -32)
 		: QRect(pos(), QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));
 	const auto applyDensity = [&](bool compact) {
-		content->layout()->setContentsMargins(compact ? 8 : 12, compact ? 8 : 12,
-			compact ? 8 : 12, compact ? 8 : 12);
+		content->layout()->setContentsMargins(0, 0, 0, 0);
 		card->layout()->setContentsMargins(compact ? 20 : 28, compact ? 12 : 24,
 			compact ? 20 : 28, compact ? 12 : 24);
 		card->layout()->setSpacing(compact ? 8 : 12);
@@ -861,18 +959,27 @@ bool JoinMeetingDialog::isVideoMuted() const {
 }
 
 void JoinMeetingDialog::mousePressEvent(QMouseEvent *e) {
-	if (e->button() == Qt::LeftButton) {
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
+	if (e->button() == Qt::LeftButton && e->pos().y() >= 0 && e->pos().y() < 56) {
 		_isDragging = true;
 		_dragPosition = e->globalPos() - frameGeometry().topLeft();
 		e->accept();
+		return;
 	}
+	_isDragging = false;
+#endif
+	QDialog::mousePressEvent(e);
 }
 
 void JoinMeetingDialog::mouseMoveEvent(QMouseEvent *e) {
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
 	if (_isDragging && (e->buttons() & Qt::LeftButton)) {
 		move(e->globalPos() - _dragPosition);
 		e->accept();
+		return;
 	}
+#endif
+	QDialog::mouseMoveEvent(e);
 }
 
 // ----------------------------------------------------
@@ -1064,11 +1171,12 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 		this, [this](quint64) {
 			clearPendingMeetingEntry();
 			if (_eventStream) _eventStream->stop();
-			if (_incomingCallWindow) _incomingCallWindow->dismiss();
+			dismissIncomingCallUi();
 			if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
 			_activeMeetingCoordinator = nullptr;
 			if (_trayController) _trayController->updateInMeetingState(false);
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
+			syncActiveMeetingBanner();
 			syncAccountBadge();
 			syncJoinPresets();
 			updateContactsNavBadge();
@@ -1087,11 +1195,12 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	connect(&session, &OpenMeeting::SessionManager::loggedOut,
 		this, [this] {
 			if (_eventStream) _eventStream->stop();
-			if (_incomingCallWindow) _incomingCallWindow->dismiss();
+			dismissIncomingCallUi();
 			if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
 			_activeMeetingCoordinator = nullptr;
 			if (_trayController) _trayController->updateInMeetingState(false);
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
+			syncActiveMeetingBanner();
 			syncAccountBadge();
 			syncJoinPresets();
 			updateContactsNavBadge();
@@ -1110,6 +1219,12 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 }
 
 MeetingMainWindow::~MeetingMainWindow() {
+	if (_reauthLoginDialog) {
+		disconnect(_reauthLoginDialog, nullptr, this, nullptr);
+		_reauthLoginDialog->close();
+		_reauthLoginDialog->deleteLater();
+		_reauthLoginDialog = nullptr;
+	}
 	clearPendingMeetingEntry();
 	MeetingRoomWindow::closeStandaloneNotices();
 }
@@ -1121,6 +1236,12 @@ void MeetingMainWindow::setQuitRequestedHandler(std::function<void()> handler) {
 void MeetingMainWindow::prepareForQuit() {
 	_forceQuit = true;
 	_minimizedToTray = false;
+	if (_reauthLoginDialog) {
+		disconnect(_reauthLoginDialog, nullptr, this, nullptr);
+		_reauthLoginDialog->close();
+		_reauthLoginDialog->deleteLater();
+		_reauthLoginDialog = nullptr;
+	}
 	if (_trayController) {
 		_trayController->setTrayVisible(false);
 	}
@@ -1198,6 +1319,38 @@ void MeetingMainWindow::initSystemTray() {
 					room->openChatSidebar();
 				}
 			} else {
+				restoreFromTray();
+			}
+		});
+	connect(_trayController, &SystemTrayController::notificationActionTriggered, this,
+		[this](Platform::DesktopNotificationCategory category,
+		       const QString &correlationId,
+		       const QString &actionKey) {
+			if (category == Platform::DesktopNotificationCategory::IncomingCall) {
+				if (_callInvite && _callInvite->activeCall() &&
+					!correlationId.isEmpty() &&
+					!correlationId.startsWith(QStringLiteral("incoming-call-")) &&
+					_callInvite->activeCall()->callId != correlationId) {
+					return;
+				}
+				if (actionKey == QStringLiteral("accept")) {
+					if (_callInvite) {
+						_callInvite->acceptIncomingCall();
+					}
+				} else if (actionKey == QStringLiteral("decline")) {
+					if (_callInvite) {
+						_callInvite->rejectIncomingCall();
+					}
+				} else {
+					restoreFromTray();
+					if (_incomingCallWindow && _incomingCallWindow->isVisible()) {
+						_incomingCallWindow->raise();
+						_incomingCallWindow->activateWindow();
+					}
+				}
+				return;
+			}
+			if (actionKey == QStringLiteral("default")) {
 				restoreFromTray();
 			}
 		});
@@ -1415,7 +1568,7 @@ void MeetingMainWindow::closeEvent(QCloseEvent *e) {
 	_minimizedToTray = false;
 	clearPendingMeetingEntry();
 	if (_eventStream) _eventStream->stop();
-	if (_incomingCallWindow) _incomingCallWindow->dismiss();
+	dismissIncomingCallUi();
 	if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
 	closeMeetingWindows();
 	MeetingRoomWindow::closeStandaloneNotices();
@@ -1764,48 +1917,8 @@ void MeetingMainWindow::initLayout() {
 
 	centerLayout->addWidget(_presetStrip);
 
-	// 2b. Contacts workspace (mutually exclusive with centered meeting workspace, compatible with right Copilot drawer)
-	_contactsPage = new ContactsPageWidget(
-		*_contactCatalog, *_presenceWatch, OpenMeeting::SessionManager::instance(), this);
-	_contactsPage->hide();
-	connect(_contactsPage, &ContactsPageWidget::voiceCallRequested, this, [this](const QString &userId) {
-		if (_callInvite) {
-			_callInvite->startDirectCall(userId, OpenMeeting::CallMediaType::Audio);
-		}
-	});
-	connect(_contactsPage, &ContactsPageWidget::videoCallRequested, this, [this](const QString &userId) {
-		if (_callInvite) {
-			_callInvite->startDirectCall(userId, OpenMeeting::CallMediaType::Video);
-		}
-	});
-	connect(_contactsPage, &ContactsPageWidget::scheduleMeetingWithContactRequested, this, [this](const QString &userId) {
-		showBookingDialog({userId});
-	});
-
-	// 3. Optional right-hand AI Copilot drawer
-	_copilotSidebar = new OpenMeeting::CopilotSidebarWidget(_agentCoordinator.get(), this);
-	_copilotSidebar->setLeftEdgeShadowEnabled(true);
-	_copilotSidebar->hide();
-	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::closeRequested, this, [this] {
-		toggleCopilotDrawer(false);
-	});
-	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::expandToggleRequested, this, [this] {
-		_copilotExpanded = !_copilotExpanded;
-		if (_copilotSidebar) {
-			_copilotSidebar->setExpanded(_copilotExpanded);
-		}
-		if (_copilotVisible) {
-			QResizeEvent ev(size(), size());
-			resizeEvent(&ev);
-			update();
-		}
-	});
-	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::openSettingsRequested, this, [this] {
-		openCopilotSettings(this);
-	});
-	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::openSettingsPageRequested, this, [this](int pageIndex, int subTabIndex) {
-		openSettingsAtPage(pageIndex, this, subTabIndex);
-	});
+	// _contactsPage and _copilotSidebar are instantiated lazily on first demand
+	// via ensureContactsPage() and ensureCopilotSidebar().
 
 	// Meeting directory entry
 	_scheduleWidget->allMeetingsClicked() | rpl::on_next([this] {
@@ -1844,6 +1957,384 @@ void MeetingMainWindow::initLayout() {
 	}
 }
 
+ContactsPageWidget *MeetingMainWindow::ensureContactsPage() {
+	if (_contactsPage) {
+		return _contactsPage;
+	}
+	_contactsPage = new ContactsPageWidget(
+		*_contactCatalog, *_presenceWatch, OpenMeeting::SessionManager::instance(), this);
+	_contactsPage->hide();
+	connect(_contactsPage, &ContactsPageWidget::voiceCallRequested, this, [this](const QString &userId) {
+		if (_callInvite) {
+			_callInvite->startDirectCall(userId, OpenMeeting::CallMediaType::Audio);
+		}
+	});
+	connect(_contactsPage, &ContactsPageWidget::videoCallRequested, this, [this](const QString &userId) {
+		if (_callInvite) {
+			_callInvite->startDirectCall(userId, OpenMeeting::CallMediaType::Video);
+		}
+	});
+	connect(_contactsPage, &ContactsPageWidget::scheduleMeetingWithContactRequested, this, [this](const QString &userId) {
+		showBookingDialog({userId});
+	});
+	_contactsPage->retranslateUi();
+	_contactsPage->refreshTheme();
+	return _contactsPage;
+}
+
+OpenMeeting::CopilotSidebarWidget *MeetingMainWindow::ensureCopilotSidebar() {
+	if (_copilotSidebar) {
+		return _copilotSidebar;
+	}
+	_copilotSidebar = new OpenMeeting::CopilotSidebarWidget(_agentCoordinator.get(), this);
+	_copilotSidebar->setLeftEdgeShadowEnabled(true);
+	_copilotSidebar->setExpanded(_copilotExpanded);
+	_copilotSidebar->hide();
+	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::closeRequested, this, [this] {
+		toggleCopilotDrawer(false);
+	});
+	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::expandToggleRequested, this, [this] {
+		_copilotExpanded = !_copilotExpanded;
+		if (_copilotSidebar) {
+			_copilotSidebar->setExpanded(_copilotExpanded);
+		}
+		if (_copilotVisible) {
+			animateCopilotWidthTo(copilotDrawerWidth(width()));
+		}
+	});
+	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::openSettingsRequested, this, [this] {
+		openCopilotSettings(this);
+	});
+	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::openSettingsPageRequested, this, [this](int pageIndex, int subTabIndex) {
+		openSettingsAtPage(pageIndex, this, subTabIndex);
+	});
+	return _copilotSidebar;
+}
+
+QFrame *MeetingMainWindow::ensureActiveMeetingBanner() {
+	if (_activeMeetingBanner) {
+		return _activeMeetingBanner;
+	}
+	_activeMeetingBanner = new QFrame(this);
+	_activeMeetingBanner->setObjectName(QStringLiteral("mainActiveMeetingBanner"));
+	_activeMeetingBanner->setFixedHeight(kActiveMeetingBannerHeight);
+	_activeMeetingBanner->hide();
+
+	auto *row = new QHBoxLayout(_activeMeetingBanner);
+	row->setContentsMargins(18, 0, 18, 0);
+	row->setSpacing(8);
+
+	_activeMeetingIconLabel = new QLabel(_activeMeetingBanner);
+	_activeMeetingIconLabel->setFixedSize(16, 16);
+	_activeMeetingIconLabel->setAlignment(Qt::AlignCenter);
+	row->addWidget(_activeMeetingIconLabel, 0, Qt::AlignVCenter);
+
+	_activeMeetingBannerLabel = new QLabel(_activeMeetingBanner);
+	_activeMeetingBannerLabel->setObjectName(QStringLiteral("mainActiveMeetingLabel"));
+	QFont lf = QApplication::font();
+	lf.setPixelSize(12);
+	lf.setBold(true);
+	_activeMeetingBannerLabel->setFont(lf);
+	row->addWidget(_activeMeetingBannerLabel, 1, Qt::AlignVCenter);
+
+	_activeMeetingReturnBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Return to Meeting"),
+		_activeMeetingBanner);
+	_activeMeetingReturnBtn->setObjectName(QStringLiteral("mainReturnToMeetingButton"));
+	_activeMeetingReturnBtn->setCursor(Qt::PointingHandCursor);
+	_activeMeetingReturnBtn->setFixedHeight(24);
+	QFont bf = QApplication::font();
+	bf.setPixelSize(12);
+	bf.setBold(true);
+	_activeMeetingReturnBtn->setFont(bf);
+	connect(_activeMeetingReturnBtn, &QPushButton::clicked, this, [this] {
+		if (auto *room = findActiveMeetingRoomWindow()) {
+			room->show();
+			if (room->isMinimized()) {
+				room->showNormal();
+			}
+			room->raise();
+			room->activateWindow();
+		}
+	});
+	row->addWidget(_activeMeetingReturnBtn, 0, Qt::AlignVCenter);
+
+	applyActiveMeetingBannerTheme();
+	return _activeMeetingBanner;
+}
+
+void MeetingMainWindow::applyActiveMeetingBannerTheme() {
+	if (!_activeMeetingBanner) {
+		return;
+	}
+	_activeMeetingBannerThemeRev = AppTheme::revision();
+	_activeMeetingBanner->setStyleSheet(QStringLiteral(
+		"QFrame#mainActiveMeetingBanner { background-color: %1; border: none; border-bottom: 1px solid %2; }")
+		.arg(Theme::color(Theme::ColorRole::AccentSoft).name(),
+		     Theme::color(Theme::ColorRole::Border).name()));
+	if (_activeMeetingIconLabel) {
+		_activeMeetingIconLabel->setPixmap(
+			Theme::icon(Theme::Icon::Video, Theme::ColorRole::Accent).pixmap(14, 14));
+	}
+	if (_activeMeetingBannerLabel) {
+		_activeMeetingBannerLabel->setStyleSheet(QStringLiteral(
+			"color: %1; background: transparent;")
+			.arg(Theme::color(Theme::ColorRole::Text).name()));
+	}
+	if (_activeMeetingReturnBtn) {
+		_activeMeetingReturnBtn->setStyleSheet(QStringLiteral(
+			"QPushButton#mainReturnToMeetingButton { background-color: %1; color: %2; border: none; border-radius: 6px; padding: 0 12px; }"
+			"QPushButton#mainReturnToMeetingButton:hover { background-color: %3; }")
+			.arg(Theme::color(Theme::ColorRole::Accent).name(),
+			     Theme::color(Theme::ColorRole::OnAccent).name(),
+			     Theme::color(Theme::ColorRole::AccentHover).name()));
+	}
+}
+
+void MeetingMainWindow::syncActiveMeetingBanner() {
+	const bool inActiveMeeting = _activeMeetingCoordinator &&
+		(_activeMeetingCoordinator->state() == OpenMeeting::MeetingState::InMeeting ||
+		 _activeMeetingCoordinator->state() == OpenMeeting::MeetingState::Reconnecting);
+	if (!inActiveMeeting) {
+		if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) {
+			_activeMeetingBanner->hide();
+			layoutMainWorkspace();
+			update();
+		}
+		return;
+	}
+
+	ensureActiveMeetingBanner();
+	if (_activeMeetingBannerThemeRev != AppTheme::revision()) {
+		applyActiveMeetingBannerTheme();
+	}
+
+	const QString rawName = _activeMeetingCoordinator->meetingDetail().meetingName.trimmed();
+	const QString cleanTitle = rawName.isEmpty()
+		? _activeMeetingCoordinator->currentMeetingId()
+		: rawName;
+	const QString statusText =
+		(_activeMeetingCoordinator->state() == OpenMeeting::MeetingState::Reconnecting)
+			? QCoreApplication::translate("MeetingUI", "Reconnecting · %1").arg(cleanTitle)
+			: QCoreApplication::translate("MeetingUI", "In Meeting · %1").arg(cleanTitle);
+	if (_activeMeetingBannerLabel && _activeMeetingBannerLabel->text() != statusText) {
+		_activeMeetingBannerLabel->setText(statusText);
+	}
+	const QString returnText = QCoreApplication::translate("MeetingUI", "Return to Meeting");
+	if (_activeMeetingReturnBtn && _activeMeetingReturnBtn->text() != returnText) {
+		_activeMeetingReturnBtn->setText(returnText);
+	}
+	if (_activeMeetingBanner->isHidden()) {
+		_activeMeetingBanner->show();
+		layoutMainWorkspace();
+		update();
+	}
+}
+
+QFrame *MeetingMainWindow::ensureIncomingCallBanner() {
+	if (_incomingCallBanner) {
+		return _incomingCallBanner;
+	}
+	_incomingCallBanner = new QFrame(this);
+	_incomingCallBanner->setObjectName(QStringLiteral("mainIncomingCallBanner"));
+	_incomingCallBanner->setFixedHeight(kIncomingCallBannerHeight);
+	_incomingCallBanner->hide();
+
+	auto *row = new QHBoxLayout(_incomingCallBanner);
+	row->setContentsMargins(18, 0, 18, 0);
+	row->setSpacing(10);
+
+	_incomingCallIconLabel = new QLabel(_incomingCallBanner);
+	_incomingCallIconLabel->setFixedSize(18, 18);
+	_incomingCallIconLabel->setAlignment(Qt::AlignCenter);
+	row->addWidget(_incomingCallIconLabel, 0, Qt::AlignVCenter);
+
+	_incomingCallCallerLabel = new QLabel(_incomingCallBanner);
+	QFont cf = QApplication::font();
+	cf.setPixelSize(13);
+	cf.setBold(true);
+	_incomingCallCallerLabel->setFont(cf);
+	row->addWidget(_incomingCallCallerLabel, 0, Qt::AlignVCenter);
+
+	_incomingCallSubtitleLabel = new QLabel(_incomingCallBanner);
+	QFont sf = QApplication::font();
+	sf.setPixelSize(12);
+	_incomingCallSubtitleLabel->setFont(sf);
+	row->addWidget(_incomingCallSubtitleLabel, 0, Qt::AlignVCenter);
+
+	row->addStretch(1);
+
+	_incomingCallCountdownLabel = new QLabel(_incomingCallBanner);
+	QFont tf = QApplication::font();
+	tf.setPixelSize(12);
+	_incomingCallCountdownLabel->setFont(tf);
+	row->addWidget(_incomingCallCountdownLabel, 0, Qt::AlignVCenter);
+
+	_incomingCallDeclineBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Decline"),
+		_incomingCallBanner);
+	_incomingCallDeclineBtn->setObjectName(QStringLiteral("mainIncomingCallDecline"));
+	_incomingCallDeclineBtn->setCursor(Qt::PointingHandCursor);
+	_incomingCallDeclineBtn->setFixedHeight(28);
+	QFont dbf = QApplication::font();
+	dbf.setPixelSize(12);
+	dbf.setBold(true);
+	_incomingCallDeclineBtn->setFont(dbf);
+	connect(_incomingCallDeclineBtn, &QPushButton::clicked, this, [this] {
+		if (_callInvite) {
+			_callInvite->rejectIncomingCall();
+		}
+	});
+	row->addWidget(_incomingCallDeclineBtn, 0, Qt::AlignVCenter);
+
+	_incomingCallAcceptBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Accept"),
+		_incomingCallBanner);
+	_incomingCallAcceptBtn->setObjectName(QStringLiteral("mainIncomingCallAccept"));
+	_incomingCallAcceptBtn->setCursor(Qt::PointingHandCursor);
+	_incomingCallAcceptBtn->setFixedHeight(28);
+	_incomingCallAcceptBtn->setFont(dbf);
+	connect(_incomingCallAcceptBtn, &QPushButton::clicked, this, [this] {
+		if (_callInvite) {
+			_callInvite->acceptIncomingCall();
+		}
+	});
+	row->addWidget(_incomingCallAcceptBtn, 0, Qt::AlignVCenter);
+
+	applyIncomingCallBannerTheme();
+	return _incomingCallBanner;
+}
+
+void MeetingMainWindow::applyIncomingCallBannerTheme() {
+	if (!_incomingCallBanner) {
+		return;
+	}
+	_incomingCallBannerThemeRev = AppTheme::revision();
+	_incomingCallBanner->setStyleSheet(QStringLiteral(
+		"QFrame#mainIncomingCallBanner { background-color: %1; border: none; border-bottom: 1px solid %2; }")
+		.arg(Theme::color(Theme::ColorRole::SurfaceAlt).name(),
+		     Theme::color(Theme::ColorRole::Border).name()));
+	if (_incomingCallCallerLabel) {
+		_incomingCallCallerLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+			.arg(Theme::color(Theme::ColorRole::Text).name()));
+	}
+	if (_incomingCallSubtitleLabel) {
+		_incomingCallSubtitleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+			.arg(Theme::color(Theme::ColorRole::TextSecondary).name()));
+	}
+	if (_incomingCallCountdownLabel) {
+		_incomingCallCountdownLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+			.arg(Theme::color(Theme::ColorRole::TextMuted).name()));
+	}
+	if (_incomingCallDeclineBtn) {
+		_incomingCallDeclineBtn->setStyleSheet(QStringLiteral(
+			"QPushButton#mainIncomingCallDecline { background-color: %1; color: #ffffff; border: none; border-radius: 6px; padding: 0 12px; }")
+			.arg(Theme::color(Theme::ColorRole::Danger).name()));
+	}
+	if (_incomingCallAcceptBtn) {
+		_incomingCallAcceptBtn->setStyleSheet(QStringLiteral(
+			"QPushButton#mainIncomingCallAccept { background-color: %1; color: #ffffff; border: none; border-radius: 6px; padding: 0 12px; }")
+			.arg(Theme::color(Theme::ColorRole::Success).name()));
+	}
+	if (_incomingCallIconLabel) {
+		const bool audioCall = _callInvite && _callInvite->activeCall() &&
+			_callInvite->activeCall()->mode == OpenMeeting::CallMode::Direct &&
+			_callInvite->activeCall()->mediaType == OpenMeeting::CallMediaType::Audio;
+		_incomingCallIconLabel->setPixmap(
+			Theme::icon(audioCall ? Theme::Icon::Audio : Theme::Icon::Video, Theme::ColorRole::Accent)
+				.pixmap(16, 16));
+	}
+}
+
+void MeetingMainWindow::syncIncomingCallBanner() {
+	if (!_callInvite ||
+		_callInvite->state() != OpenMeeting::CallControllerState::IncomingRinging ||
+		!_callInvite->activeCall().has_value()) {
+		if (_incomingCallBanner && !_incomingCallBanner->isHidden()) {
+			_incomingCallBanner->hide();
+			layoutMainWorkspace();
+			update();
+		}
+		return;
+	}
+
+	const auto callSession = *_callInvite->activeCall();
+	ensureIncomingCallBanner();
+	if (_incomingCallBannerThemeRev != AppTheme::revision()) {
+		applyIncomingCallBannerTheme();
+	} else if (_incomingCallIconLabel) {
+		const bool audioCall = callSession.mode == OpenMeeting::CallMode::Direct &&
+			callSession.mediaType == OpenMeeting::CallMediaType::Audio;
+		_incomingCallIconLabel->setPixmap(
+			Theme::icon(audioCall ? Theme::Icon::Audio : Theme::Icon::Video, Theme::ColorRole::Accent)
+				.pixmap(16, 16));
+	}
+
+	const QString catalogName = _contactCatalog
+		? _contactCatalog->displayNameForUser(callSession.callerUserId)
+		: QString();
+	const QString rawCaller = !catalogName.trimmed().isEmpty()
+		? catalogName.trimmed()
+		: (!callSession.callerNickname.trimmed().isEmpty()
+			? callSession.callerNickname.trimmed()
+			: callSession.callerUserId);
+	if (_incomingCallCallerLabel) {
+		_incomingCallCallerLabel->setText(rawCaller);
+	}
+
+	QString subtitle;
+	if (callSession.mode == OpenMeeting::CallMode::MeetingInvite) {
+		subtitle = callSession.meetingTitle.trimmed().isEmpty()
+			? QCoreApplication::translate("MeetingUI", "Inviting you to a meeting")
+			: QCoreApplication::translate("MeetingUI", "Inviting you to: %1")
+				  .arg(callSession.meetingTitle.trimmed());
+	} else if (callSession.mediaType == OpenMeeting::CallMediaType::Audio) {
+		subtitle = QCoreApplication::translate("MeetingUI", "Incoming voice call");
+	} else {
+		subtitle = QCoreApplication::translate("MeetingUI", "Incoming video call");
+	}
+	if (callSession.e2eeRequired) {
+		subtitle += QCoreApplication::translate("MeetingUI", " · E2EE");
+	}
+	if (_incomingCallSubtitleLabel) {
+		_incomingCallSubtitleLabel->setText(subtitle);
+	}
+	if (_incomingCallCountdownLabel) {
+		_incomingCallCountdownLabel->setText(
+			QCoreApplication::translate("MeetingUI", "Ringing... %1s")
+				.arg(std::max(0, _callInvite->remainingSeconds())));
+	}
+	if (_incomingCallDeclineBtn) {
+		_incomingCallDeclineBtn->setText(QCoreApplication::translate("MeetingUI", "Decline"));
+	}
+	if (_incomingCallAcceptBtn) {
+		_incomingCallAcceptBtn->setText(QCoreApplication::translate("MeetingUI", "Accept"));
+	}
+
+	if (_incomingCallBanner->isHidden()) {
+		_incomingCallBanner->show();
+		layoutMainWorkspace();
+		update();
+	}
+}
+
+void MeetingMainWindow::dismissIncomingCallUi() {
+	if (_incomingCallWindow) {
+		_incomingCallWindow->dismiss();
+	}
+	if (!_activeIncomingCallNotificationId.isEmpty()) {
+		if (_trayController) {
+			_trayController->dismissNotification(_activeIncomingCallNotificationId);
+		}
+		_activeIncomingCallNotificationId.clear();
+	}
+	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) {
+		_incomingCallBanner->hide();
+		layoutMainWorkspace();
+		update();
+	}
+}
+
 bool MeetingMainWindow::eventFilter(QObject *watched, QEvent *event) {
 	if (watched == _meetingIdInput && _joinInputBox) {
 		if (event->type() == QEvent::FocusIn) {
@@ -1878,7 +2369,18 @@ void MeetingMainWindow::syncAccountBadge() {
 	_accountButton->setToolTip(loggedIn
 		? QCoreApplication::translate("MeetingUI", "Current User: %1 (%2)").arg(session.nickname(), session.userId())
 		: QCoreApplication::translate("MeetingUI", "Not Signed In"));
-	_accountButton->setIcon(buildAccountAvatarIcon(displayName, loggedIn, devicePixelRatioF()));
+	const qreal dpr = devicePixelRatioF();
+	const AvatarCacheKey nextKey{
+		displayName,
+		loggedIn,
+		qRound(dpr * 100.0),
+		static_cast<int>(AppTheme::effectiveTheme()),
+	};
+	if (_cachedAvatarIcon.isNull() || !(_cachedAvatarKey == nextKey)) {
+		_cachedAvatarKey = nextKey;
+		_cachedAvatarIcon = buildAccountAvatarIcon(displayName, loggedIn, dpr);
+	}
+	_accountButton->setIcon(_cachedAvatarIcon);
 }
 
 void MeetingMainWindow::syncJoinPresets() {
@@ -1935,7 +2437,7 @@ void MeetingMainWindow::syncJoinPresets() {
 		repolishWidget(_presetE2eeButton);
 	}
 
-	if (_centerColumn && _centerColumn->width() > 0) {
+	if (!_showingContactsTab && _centerColumn && !_centerColumn->isHidden() && _centerColumn->width() > 0) {
 		updatePresetStripLayout(_centerColumn->width());
 	}
 }
@@ -2020,7 +2522,9 @@ void MeetingMainWindow::refreshThemeVisuals() {
 	}
 	if (_brandBadge) _brandBadge->update();
 	if (_windowControls) _windowControls->update();
-	if (_contactsPage) _contactsPage->refreshTheme();
+	if (_contactsPage && !_contactsPage->isHidden()) _contactsPage->refreshTheme();
+	if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) applyActiveMeetingBannerTheme();
+	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) applyIncomingCallBannerTheme();
 	syncAccountBadge();
 	syncJoinPresets();
 	update();
@@ -2099,7 +2603,7 @@ bool MeetingMainWindow::isTitleBarDragPosition(const QPoint &pos) const {
 }
 
 void MeetingMainWindow::handleUserLogout() {
-	if (_sessionInvalidationDialogActive) return;
+	if (_sessionInvalidationDialogActive || _reauthLoginDialog) return;
 	_sessionInvalidationDialogActive = true;
 	const auto reset = qScopeGuard([this] { _sessionInvalidationDialogActive = false; });
 	_minimizedToTray = false;
@@ -2111,15 +2615,32 @@ void MeetingMainWindow::handleUserLogout() {
 }
 
 void MeetingMainWindow::showLoginDialog() {
-	// The main window is unavailable while no account is authenticated.  The
+	// The main window is unavailable while no account is authenticated. The
 	// login dialog has no parent so the hidden main window is never exposed.
 	hide();
-	for (;;) {
-		LoginDialog loginDlg;
-		if (loginDlg.exec() != QDialog::Accepted) {
-			close();
-			return;
-		}
+	if (OpenMeeting::SessionManager::instance().isLoggedIn()) {
+		syncAccountBadge();
+		syncJoinPresets();
+		if (_meetingCatalog) _meetingCatalog->refreshUpcoming();
+		startEventStreamForSession();
+		if (_contactCatalog) _contactCatalog->refreshAll();
+		show();
+		raise();
+		activateWindow();
+		return;
+	}
+	if (_reauthLoginDialog) {
+		_reauthLoginDialog->show();
+		_reauthLoginDialog->raise();
+		_reauthLoginDialog->activateWindow();
+		return;
+	}
+
+	auto *loginDlg = new LoginDialog(OpenMeeting::SessionManager::instance());
+	loginDlg->setAttribute(Qt::WA_DeleteOnClose);
+	_reauthLoginDialog = loginDlg;
+	connect(loginDlg, &QDialog::accepted, this, [this] {
+		_reauthLoginDialog = nullptr;
 		if (OpenMeeting::SessionManager::instance().isLoggedIn()) {
 			syncAccountBadge();
 			syncJoinPresets();
@@ -2135,7 +2656,23 @@ void MeetingMainWindow::showLoginDialog() {
 			nullptr,
 			QCoreApplication::translate("MeetingUI", "Sign-In Incomplete"),
 			QCoreApplication::translate("MeetingUI", "Your sign-in session could not be established. Please sign in again."));
-	}
+		QTimer::singleShot(0, this, [this] {
+			if (!_forceQuit) {
+				showLoginDialog();
+			}
+		});
+	});
+	connect(loginDlg, &QDialog::rejected, this, [this] {
+		_reauthLoginDialog = nullptr;
+		if (_forceQuit) {
+			return;
+		}
+		close();
+		if (!_minimizedToTray && _quitRequestedHandler) {
+			_quitRequestedHandler();
+		}
+	});
+	loginDlg->open();
 }
 
 void MeetingMainWindow::closeMeetingWindows() {
@@ -2159,6 +2696,7 @@ void MeetingMainWindow::hideLogConsole() {
 
 void MeetingMainWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationReason reason) {
 	if (_sessionInvalidationDialogActive ||
+		_reauthLoginDialog ||
 		OpenMeeting::SessionManager::instance().isLoggedIn()) {
 		return;
 	}
@@ -2587,7 +3125,9 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 		if (catalog && currentAccount()) catalog->refreshUpcoming();
 	};
 	const auto syncTray = [mainWin, owner] {
-		if (!mainWin || !mainWin->_trayController) return;
+		if (!mainWin) return;
+		mainWin->syncActiveMeetingBanner();
+		if (!mainWin->_trayController) return;
 		if (!owner ||
 			(owner->state() != MeetingState::InMeeting &&
 			 owner->state() != MeetingState::Reconnecting)) {
@@ -2624,6 +3164,7 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 	const auto finish = [catalog, presence, mainWin, owner, active, currentAccount, refresh] {
 		if (mainWin && mainWin->_activeMeetingCoordinator == owner) {
 			mainWin->_activeMeetingCoordinator = nullptr;
+			mainWin->syncActiveMeetingBanner();
 			if (mainWin->_trayController) {
 				mainWin->_trayController->updateInMeetingState(false);
 			}
@@ -2725,21 +3266,40 @@ void MeetingMainWindow::setupContactsAndCallRuntime() {
 				});
 			}
 			_incomingCallWindow->presentCall(callSession, _callInvite->remainingSeconds());
-			if (_trayController && (!isVisible() || isMinimized() || !isActiveWindow())) {
-				const QString callerName = _contactCatalog
+			syncIncomingCallBanner();
+
+			const QString nextNotifId = QStringLiteral("incoming-call-%1").arg(callSession.callId);
+			if (!_activeIncomingCallNotificationId.isEmpty() &&
+				_activeIncomingCallNotificationId != nextNotifId &&
+				_trayController) {
+				_trayController->dismissNotification(_activeIncomingCallNotificationId);
+				_activeIncomingCallNotificationId.clear();
+			}
+			const bool isWayland = QGuiApplication::platformName().contains(
+				QStringLiteral("wayland"), Qt::CaseInsensitive);
+			if (_trayController && (isWayland || !isVisible() || isMinimized() || !isActiveWindow())) {
+				const QString catalogCaller = _contactCatalog
 					? _contactCatalog->displayNameForUser(callSession.callerUserId)
-					: callSession.callerNickname;
-				const QString effectiveCaller = callerName.trimmed().isEmpty()
-					? callSession.callerUserId
-					: callerName.trimmed();
+					: QString();
+				const QString effectiveCaller = !catalogCaller.trimmed().isEmpty()
+					? catalogCaller.trimmed()
+					: (!callSession.callerNickname.trimmed().isEmpty()
+						? callSession.callerNickname.trimmed()
+						: callSession.callerUserId);
 				Platform::DesktopNotificationRequest req;
-				req.id = QStringLiteral("incoming-call-%1").arg(callSession.callId);
+				req.id = nextNotifId;
 				req.title = QCoreApplication::translate("MeetingUI", "Incoming Meeting Call");
 				req.body = QCoreApplication::translate("MeetingUI", "%1 is inviting you to join a meeting.")
 					.arg(effectiveCaller);
 				req.category = Platform::DesktopNotificationCategory::IncomingCall;
-				req.timeoutMs = 10000;
-				_trayController->notify(req, callSession.callId);
+				req.timeoutMs = std::max(10000, _callInvite->remainingSeconds() * 1000);
+				req.actions = {
+					{QStringLiteral("accept"), QCoreApplication::translate("MeetingUI", "Accept")},
+					{QStringLiteral("decline"), QCoreApplication::translate("MeetingUI", "Decline")},
+				};
+				if (_trayController->notify(req, callSession.callId)) {
+					_activeIncomingCallNotificationId = req.id;
+				}
 			}
 		});
 
@@ -2764,20 +3324,27 @@ void MeetingMainWindow::setupContactsAndCallRuntime() {
 		if (_outgoingCallOverlay && _outgoingCallOverlay->isVisible()) {
 			_outgoingCallOverlay->updateCountdown(remaining);
 		}
+		if (_incomingCallBanner && !_incomingCallBanner->isHidden() && _incomingCallCountdownLabel) {
+			_incomingCallCountdownLabel->setText(
+				QCoreApplication::translate("MeetingUI", "Ringing... %1s")
+					.arg(std::max(0, remaining)));
+		}
 	});
 
 	connect(_callInvite, &OpenMeeting::CallInviteController::stateChanged,
 		this, [this](OpenMeeting::CallControllerState state, const std::optional<OpenMeeting::CallSession> &) {
+			if (state != OpenMeeting::CallControllerState::IncomingRinging) {
+				dismissIncomingCallUi();
+			}
 			if (state == OpenMeeting::CallControllerState::Idle ||
 				state == OpenMeeting::CallControllerState::HandingOffToMeeting) {
-				if (_incomingCallWindow) _incomingCallWindow->dismiss();
 				if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
 			}
 		});
 
 	connect(_callInvite, &OpenMeeting::CallInviteController::callEnded,
 		this, [this](const QString &, OpenMeeting::CallEndReason reason) {
-			if (_incomingCallWindow) _incomingCallWindow->dismiss();
+			dismissIncomingCallUi();
 			if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
 			if (reason == OpenMeeting::CallEndReason::Busy) {
 				QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Call Busy"),
@@ -2811,6 +3378,9 @@ void MeetingMainWindow::startEventStreamForSession() {
 void MeetingMainWindow::switchMainTab(bool showContacts) {
 	if (_showingContactsTab == showContacts) return;
 	_showingContactsTab = showContacts;
+	if (showContacts) {
+		ensureContactsPage();
+	}
 	if (_navMeetingsButton) _navMeetingsButton->setChecked(!showContacts);
 	if (_navContactsButton) _navContactsButton->setChecked(showContacts);
 	if (_centerColumn) _centerColumn->setVisible(!showContacts);
@@ -2820,8 +3390,7 @@ void MeetingMainWindow::switchMainTab(bool showContacts) {
 			_contactCatalog->refreshAll();
 		}
 	}
-	QResizeEvent ev(size(), size());
-	resizeEvent(&ev);
+	layoutMainWorkspace();
 	update();
 }
 
@@ -2947,10 +3516,83 @@ int MeetingMainWindow::copilotDrawerWidth(int totalWidth) const {
 	return std::min(maxAllowed, std::min(360, std::max(300, totalWidth / 3)));
 }
 
+bool MeetingMainWindow::shouldUseCopilotOverlay(int totalWidth, int drawerWidth) const {
+	return (totalWidth - drawerWidth) < kMinDockedMainWidth;
+}
+
+void MeetingMainWindow::animateCopilotWidthTo(int targetWidth) {
+	const int clampedTarget = std::max(0, targetWidth);
+	if (!isVisible() || !_copilotSidebar) {
+		if (_copilotWidthAnim) {
+			_copilotWidthAnim->stop();
+		}
+		_animatedCopilotWidth = clampedTarget;
+		_copilotAnimSurfaceWidth = clampedTarget;
+		layoutMainWorkspace();
+		update();
+		return;
+	}
+
+	if (!_copilotWidthAnim) {
+		_copilotWidthAnim = new QVariantAnimation(this);
+		_copilotWidthAnim->setDuration(140);
+		_copilotWidthAnim->setEasingCurve(QEasingCurve::OutCubic);
+		connect(_copilotWidthAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+			_animatedCopilotWidth = value.toInt();
+			layoutMainWorkspace();
+			update();
+		});
+		connect(_copilotWidthAnim, &QVariantAnimation::finished, this, [this] {
+			_animatedCopilotWidth = _copilotVisible ? copilotDrawerWidth(width()) : 0;
+			_copilotAnimSurfaceWidth = _animatedCopilotWidth;
+			layoutMainWorkspace();
+			update();
+		});
+	}
+
+	const int startWidth = (_copilotWidthAnim->state() == QAbstractAnimation::Running)
+		? _animatedCopilotWidth
+		: (_copilotSidebar->isHidden() ? 0 : _animatedCopilotWidth);
+	if (startWidth == clampedTarget) {
+		_copilotWidthAnim->stop();
+		_animatedCopilotWidth = clampedTarget;
+		_copilotAnimSurfaceWidth = clampedTarget;
+		layoutMainWorkspace();
+		update();
+		return;
+	}
+
+	_copilotWidthAnim->stop();
+	_copilotAnimSurfaceWidth = std::max(startWidth, clampedTarget);
+	_animatedCopilotWidth = startWidth;
+	if (clampedTarget > 0) {
+		const int bodyTop = kHeaderHeight
+			+ ((_incomingCallBanner && !_incomingCallBanner->isHidden()) ? kIncomingCallBannerHeight : 0)
+			+ ((_activeMeetingBanner && !_activeMeetingBanner->isHidden()) ? kActiveMeetingBannerHeight : 0);
+		_copilotSidebar->setGeometry(
+			width() - startWidth,
+			bodyTop,
+			_copilotAnimSurfaceWidth,
+			std::max(0, height() - bodyTop));
+		if (_copilotSidebar->isHidden()) {
+			_copilotSidebar->show();
+		}
+		_copilotSidebar->raise();
+	}
+	_copilotWidthAnim->setStartValue(startWidth);
+	_copilotWidthAnim->setEndValue(clampedTarget);
+	_copilotWidthAnim->start();
+	layoutMainWorkspace();
+	update();
+}
+
 void MeetingMainWindow::toggleCopilotDrawer(std::optional<bool> visible) {
 	const bool nextVisible = visible.value_or(!_copilotVisible);
 	if (_copilotVisible == nextVisible) {
 		return;
+	}
+	if (nextVisible) {
+		ensureCopilotSidebar();
 	}
 	_copilotVisible = nextVisible;
 	if (_copilotButton) {
@@ -2959,9 +3601,7 @@ void MeetingMainWindow::toggleCopilotDrawer(std::optional<bool> visible) {
 			Theme::Icon::Sparkle,
 			_copilotVisible ? Theme::ColorRole::OnAccent : Theme::ColorRole::Accent));
 	}
-	QResizeEvent ev(size(), size());
-	resizeEvent(&ev);
-	update();
+	animateCopilotWidthTo(_copilotVisible ? copilotDrawerWidth(width()) : 0);
 	if (_copilotVisible && _meetingCatalog && OpenMeeting::SessionManager::instance().isLoggedIn() &&
 		!_meetingCatalog->upcomingState().hasSnapshot && !_meetingCatalog->upcomingState().refreshing) {
 		_meetingCatalog->refreshUpcoming();
@@ -2972,36 +3612,16 @@ void MeetingMainWindow::toggleCopilotDrawer(std::optional<bool> visible) {
 }
 
 void MeetingMainWindow::openSettingsAtPage(int pageIndex, QWidget *dialogParent, int copilotSubTab) {
-	auto currentPage = static_cast<SettingsDialog::Page>(pageIndex);
-	int currentSubTab = copilotSubTab;
-	QPoint savedPos;
-	bool hasSavedPos = false;
-	for (;;) {
-		const auto clickedAt = CameraDeviceDiscovery::Clock::now();
-		QWidget *host = dialogParent ? dialogParent : this;
-		SettingsDialog dialog(OpenMeeting::SessionManager::instance(), host, clickedAt);
-		dialog.setAgentCoordinator(_agentCoordinator.get());
-		dialog.showPage(currentPage);
-		if (currentPage == SettingsDialog::Page::Copilot && currentSubTab >= 0) {
-			dialog.setCopilotSubTab(currentSubTab);
-		}
-		if (hasSavedPos) {
-			dialog.move(savedPos);
-		}
-		bool reopenForLanguage = false;
-		connect(&dialog, &SettingsDialog::languageChanged, &dialog, [&] {
-			currentPage = dialog.currentPage();
-			currentSubTab = dialog.currentCopilotSubTab();
-			savedPos = dialog.pos();
-			hasSavedPos = true;
-			reopenForLanguage = true;
-			dialog.accept();
-		});
-		dialog.exec();
-		if (!reopenForLanguage) {
-			break;
-		}
+	const auto targetPage = static_cast<SettingsDialog::Page>(pageIndex);
+	const auto clickedAt = CameraDeviceDiscovery::Clock::now();
+	QWidget *host = dialogParent ? dialogParent : this;
+	SettingsDialog dialog(OpenMeeting::SessionManager::instance(), host, clickedAt);
+	dialog.setAgentCoordinator(_agentCoordinator.get());
+	dialog.showPage(targetPage);
+	if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
+		dialog.setCopilotSubTab(copilotSubTab);
 	}
+	dialog.exec();
 	syncJoinPresets();
 	syncAccountBadge();
 }
@@ -3058,6 +3678,12 @@ void MeetingMainWindow::retranslateUi() {
 	if (_contactsPage) {
 		_contactsPage->retranslateUi();
 	}
+	if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) {
+		syncActiveMeetingBanner();
+	}
+	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) {
+		syncIncomingCallBanner();
+	}
 	syncHeaderDate();
 	syncAccountBadge();
 	syncJoinPresets();
@@ -3078,43 +3704,130 @@ void MeetingMainWindow::changeEvent(QEvent *e) {
 }
 
 void MeetingMainWindow::resizeEvent(QResizeEvent *e) {
+	Q_UNUSED(e);
+	layoutMainWorkspace();
+}
+
+void MeetingMainWindow::keyPressEvent(QKeyEvent *e) {
+	if (e && e->key() == Qt::Key_Escape && _copilotVisible && _copilotOverlayActive) {
+		toggleCopilotDrawer(false);
+		e->accept();
+		return;
+	}
+	Ui::RpWidget::keyPressEvent(e);
+}
+
+void MeetingMainWindow::layoutMainWorkspace() {
 	const int w = width();
 	const int h = height();
+	const int borderInset = (isMaximized() || isFullScreen()) ? 0 : 1;
 
 	// Integrated top title bar
 	if (_headerBar) {
 		_headerBar->setGeometry(0, 0, w, kHeaderHeight);
 	}
 
+	int bodyTop = kHeaderHeight;
+	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) {
+		_incomingCallBanner->setGeometry(
+			borderInset,
+			bodyTop,
+			std::max(0, w - borderInset * 2),
+			kIncomingCallBannerHeight);
+		bodyTop += kIncomingCallBannerHeight;
+	}
+	if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) {
+		_activeMeetingBanner->setGeometry(
+			borderInset,
+			bodyTop,
+			std::max(0, w - borderInset * 2),
+			kActiveMeetingBannerHeight);
+		bodyTop += kActiveMeetingBannerHeight;
+	}
+
 	// Optional right-hand Copilot drawer + left-side centered main workspace
-	const int bodyTop = kHeaderHeight;
 	const int bodyH = std::max(0, h - bodyTop);
-	const int copilotW = (_copilotVisible && _copilotSidebar) ? copilotDrawerWidth(w) : 0;
-	const int mainAreaW = std::max(0, w - copilotW);
+	const bool animRunning = _copilotWidthAnim &&
+		_copilotWidthAnim->state() == QAbstractAnimation::Running;
+	const int targetDrawerW = copilotDrawerWidth(w);
+	int copilotW = 0;
+	if (animRunning) {
+		copilotW = std::clamp(_animatedCopilotWidth, 0, w);
+	} else if (_copilotVisible && _copilotSidebar) {
+		copilotW = targetDrawerW;
+		_animatedCopilotWidth = targetDrawerW;
+	} else {
+		_animatedCopilotWidth = 0;
+	}
+	const bool wantOverlay = shouldUseCopilotOverlay(w, targetDrawerW);
+	const bool drawerShowing = _copilotVisible || (animRunning && copilotW > 0);
+	_copilotOverlayActive = wantOverlay && drawerShowing;
+	const int mainAreaW = _copilotOverlayActive ? w : std::max(0, w - copilotW);
 
 	if (_centerColumn) {
-		const int sidePad = mainAreaW >= 620 ? 32 : 16;
-		const int topPad = 24;
-		const int bottomPad = 24;
-		const int colW = std::min(kMaxColumnWidth, std::max(0, mainAreaW - sidePad * 2));
-		const int colX = (mainAreaW - colW) / 2;
-		const int colH = std::max(0, bodyH - topPad - bottomPad);
-		_centerColumn->setGeometry(colX, bodyTop + topPad, colW, colH);
 		_centerColumn->setVisible(!_showingContactsTab);
-		updatePresetStripLayout(colW);
+		if (!_showingContactsTab) {
+			const int sidePad = mainAreaW >= 620 ? 32 : 16;
+			const int topPad = 24;
+			const int bottomPad = 24;
+			const int colW = std::min(kMaxColumnWidth, std::max(0, mainAreaW - sidePad * 2));
+			const int colX = (mainAreaW - colW) / 2;
+			const int colH = std::max(0, bodyH - topPad - bottomPad);
+			_centerColumn->setGeometry(colX, bodyTop + topPad, colW, colH);
+			updatePresetStripLayout(colW);
+		}
 	}
 
 	if (_contactsPage) {
-		_contactsPage->setGeometry(0, bodyTop, mainAreaW, bodyH);
 		_contactsPage->setVisible(_showingContactsTab);
+		if (_showingContactsTab) {
+			_contactsPage->setGeometry(borderInset, bodyTop, std::max(0, mainAreaW - borderInset), bodyH);
+		}
+	}
+
+	if (_copilotOverlayActive && copilotW > 0) {
+		if (!_copilotOverlayScrim) {
+			_copilotOverlayScrim = new CopilotOverlayScrim(
+				this,
+				[this] { toggleCopilotDrawer(false); });
+		}
+		const qreal progress = targetDrawerW > 0
+			? std::clamp(static_cast<qreal>(copilotW) / targetDrawerW, 0.0, 1.0)
+			: 1.0;
+		const int bottomLeftRadius = (isMaximized() || isFullScreen()) ? 0 : kWindowCornerRadius;
+		auto *scrim = static_cast<CopilotOverlayScrim *>(_copilotOverlayScrim);
+		scrim->setAppearance(progress, bottomLeftRadius);
+		scrim->setGeometry(
+			borderInset,
+			bodyTop,
+			std::max(0, w - copilotW - borderInset),
+			std::max(0, bodyH - borderInset));
+		if (scrim->isHidden()) {
+			scrim->show();
+		}
+		scrim->raise();
+	} else if (_copilotOverlayScrim && !_copilotOverlayScrim->isHidden()) {
+		_copilotOverlayScrim->hide();
 	}
 
 	if (_copilotSidebar) {
-		if (_copilotVisible) {
-			_copilotSidebar->setGeometry(w - copilotW, bodyTop, copilotW, bodyH);
-			_copilotSidebar->show();
+		if (drawerShowing) {
+			const int surfaceW = animRunning
+				? std::max(targetDrawerW, _copilotAnimSurfaceWidth)
+				: targetDrawerW;
+			_copilotSidebar->setGeometry(w - copilotW, bodyTop, surfaceW, bodyH);
+			if (_copilotSidebar->isHidden()) {
+				_copilotSidebar->show();
+			}
+			if (auto *leftShadow = findChild<QWidget *>(
+					QStringLiteral("CopilotLeftEdgeShadow"),
+					Qt::FindDirectChildrenOnly)) {
+				if (!leftShadow->isHidden()) {
+					leftShadow->raise();
+				}
+			}
 			_copilotSidebar->raise();
-		} else {
+		} else if (!_copilotSidebar->isHidden()) {
 			_copilotSidebar->hide();
 		}
 	}

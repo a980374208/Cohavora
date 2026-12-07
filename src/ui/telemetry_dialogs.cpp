@@ -1,6 +1,7 @@
 #include "src/platform/qt_path.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/telemetry_dialogs.h"
+#include "src/ui/telemetry_mvd_models.h"
 
 #include "src/telemetry/telemetry_report.h"
 #include "src/ui/app_theme.h"
@@ -8,6 +9,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
+#include <QtCore/QItemSelectionModel>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSettings>
@@ -20,11 +22,11 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
-#include <QtWidgets/QListWidget>
+#include <QtWidgets/QListView>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QProgressDialog>
 #include <QtWidgets/QPushButton>
-#include <QtWidgets/QTableWidget>
+#include <QtWidgets/QTableView>
 #include <QtWidgets/QVBoxLayout>
 
 #include <atomic>
@@ -425,21 +427,23 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 	const auto records = store
 		? store->CurrentRecords()
 		: std::vector<livekit::telemetry::SafeTelemetryRecordPtr>{};
-	auto *summary = new QTableWidget(dialog);
-	summary->setObjectName(QStringLiteral("telemetryPostSummary"));
-	summary->setColumnCount(2);
-	summary->setHorizontalHeaderLabels({
+	auto *summaryModel = new TelemetryTableModel(dialog);
+	summaryModel->setHeaders({
 		QCoreApplication::translate("MeetingUI", "Latest session"),
 		QCoreApplication::translate("MeetingUI", "Value")});
+	auto *summary = new QTableView(dialog);
+	summary->setObjectName(QStringLiteral("telemetryPostSummary"));
+	summary->setModel(summaryModel);
+	summary->setItemDelegate(new TelemetryTableItemDelegate(summary));
+	summary->setMouseTracking(true);
 	summary->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
 	summary->horizontalHeader()->setStretchLastSection(true);
 	summary->verticalHeader()->setVisible(false);
 	summary->setEditTriggers(QAbstractItemView::NoEditTriggers);
-	const auto addSummary = [summary](const QString &name, const QString &value) {
-		const auto row = summary->rowCount();
-		summary->insertRow(row);
-		summary->setItem(row, 0, new QTableWidgetItem(name));
-		summary->setItem(row, 1, new QTableWidgetItem(value));
+	summary->setSelectionBehavior(QAbstractItemView::SelectRows);
+	summary->setAlternatingRowColors(true);
+	const auto addSummary = [summaryModel](const QString &name, const QString &value) {
+		summaryModel->appendRow({name, value}, {name, value});
 	};
 	if (!records.empty() && records.back()) {
 		const auto &record = *records.back();
@@ -510,18 +514,30 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 	historyEnabled->setEnabled(store != nullptr);
 	layout->addWidget(historyEnabled);
 
-	auto *reports = new QListWidget(dialog);
+	auto *reports = new QListView(dialog);
 	reports->setObjectName(QStringLiteral("telemetryReports"));
+	auto *reportsModel = new TelemetryReportListModel(reports);
 	if (status) {
+		std::vector<TelemetryReportEntry> entries;
+		entries.reserve(status->reports.size());
 		for (const auto &entry : status->reports) {
-			auto *item = new QListWidgetItem(
+			entries.push_back({
 				QCoreApplication::translate("MeetingUI", "%1  %2 KiB  records=%3").arg(
 					QDateTime::fromMSecsSinceEpoch(entry.created_utc_ms).toString(Qt::ISODate),
 					QString::number(entry.size_bytes / 1024),
-					QString::number(entry.record_count)), reports);
-			item->setData(Qt::UserRole, QString::fromStdString(entry.record_id));
+					QString::number(entry.record_count)),
+				QString::fromStdString(entry.record_id),
+				entry.created_utc_ms,
+				static_cast<qint64>(entry.size_bytes),
+			});
 		}
+		reportsModel->setEntries(std::move(entries));
 	}
+	reports->setModel(reportsModel);
+	reports->setItemDelegate(new TelemetryReportItemDelegate(reports));
+	reports->setMouseTracking(true);
+	reports->setUniformItemSizes(true);
+	reports->setSelectionMode(QAbstractItemView::SingleSelection);
 	layout->addWidget(reports, 1);
 
 	auto *commands = new QHBoxLayout();
@@ -529,7 +545,7 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 		dialog->style()->standardIcon(QStyle::SP_DialogSaveButton),
 		QCoreApplication::translate("MeetingUI", "Export latest"), dialog);
 	exportButton->setObjectName(QStringLiteral("telemetryExport"));
-	exportButton->setEnabled(reports->count() != 0);
+	exportButton->setEnabled(reportsModel->rowCount() != 0);
 	auto *clearButton = new QPushButton(
 		dialog->style()->standardIcon(QStyle::SP_TrashIcon),
 		QCoreApplication::translate("MeetingUI", "Clear selected"), dialog);
@@ -547,37 +563,57 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 	layout->addWidget(buttons);
 
 	QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
-	QObject::connect(reports, &QListWidget::currentItemChanged, clearButton,
-		[clearButton](QListWidgetItem *current) { clearButton->setEnabled(current != nullptr); });
+	QObject::connect(reports->selectionModel(), &QItemSelectionModel::currentChanged, clearButton,
+		[clearButton](const QModelIndex &current, const QModelIndex &) {
+			clearButton->setEnabled(current.isValid());
+		});
 	QObject::connect(historyEnabled, &QCheckBox::toggled, dialog, [store](bool enabled) {
 		if (store) store->SetHistoryEnabled(enabled);
 		QSettings().setValue(QStringLiteral("telemetry/historyEnabled"), enabled);
 	});
 	QObject::connect(clearButton, &QPushButton::clicked, dialog,
-		[store, reports, clearButton] {
-			const auto *selected = reports->currentItem();
-			if (!store || !selected) return;
-			const auto id = selected->data(Qt::UserRole).toString().toStdString();
+		[store, reports, reportsModel, clearButton, exportButton] {
+			const auto current = reports->currentIndex();
+			if (!store || !current.isValid()) return;
+			const auto idStr = current.data(TelemetryReportListModel::RecordIdRole).toString();
+			if (idStr.isEmpty()) return;
+			const auto id = idStr.toStdString();
 			clearButton->setEnabled(false);
-			const QPointer<QListWidget> guard(reports);
+			const QPointer<QListView> guard(reports);
+			const QPointer<QPushButton> clearGuard(clearButton);
+			const QPointer<QPushButton> exportGuard(exportButton);
 			const auto dispatcher = OpenMeeting::detail::QtDispatchEndpoint::Create();
-			store->ClearReport(id, [dispatcher, guard, id](bool removed, std::string) {
-				if (dispatcher) dispatcher->Post( [guard, id, removed] {
-					if (!guard || !removed) return;
-					for (auto row = 0; row != guard->count(); ++row) {
-						if (guard->item(row)->data(Qt::UserRole).toString().toStdString() == id) {
-							delete guard->takeItem(row);
-							break;
+			store->ClearReport(id, [dispatcher, guard, reportsModel, clearGuard, exportGuard, idStr](bool removed, std::string) {
+				if (dispatcher) dispatcher->Post([guard, reportsModel, clearGuard, exportGuard, idStr, removed] {
+					if (!guard) return;
+					if (!removed) {
+						if (clearGuard) clearGuard->setEnabled(guard->currentIndex().isValid());
+						return;
+					}
+					const int oldRow = reportsModel->rowOfRecordId(idStr);
+					if (oldRow >= 0) {
+						reportsModel->removeRowAt(oldRow);
+						const int remaining = reportsModel->rowCount();
+						if (remaining > 0) {
+							const int nextRow = std::min(oldRow, remaining - 1);
+							const QModelIndex nextIdx = reportsModel->index(nextRow, 0);
+							if (auto *sm = guard->selectionModel()) {
+								sm->setCurrentIndex(nextIdx, QItemSelectionModel::ClearAndSelect);
+							} else {
+								guard->setCurrentIndex(nextIdx);
+							}
 						}
 					}
+					if (clearGuard) clearGuard->setEnabled(guard->currentIndex().isValid());
+					if (exportGuard) exportGuard->setEnabled(reportsModel->rowCount() != 0);
 				});
 			});
 		});
-	QObject::connect(exportButton, &QPushButton::clicked, dialog, [store, dialog, reports] {
+	QObject::connect(exportButton, &QPushButton::clicked, dialog, [store, dialog, reportsModel] {
 		if (!store) return;
-		const auto *selected = reports->item(0);
-		if (!selected) return;
-		const auto recordId = selected->data(Qt::UserRole).toString().toStdString();
+		const auto *entry = reportsModel->entryAt(0);
+		if (!entry) return;
+		const auto recordId = entry->recordId.toStdString();
 		DirectoryIconProvider icons(*dialog->style());
 		QFileDialog chooser(dialog, QCoreApplication::translate("MeetingUI", "Export telemetry report"));
 		chooser.setObjectName(QStringLiteral("telemetryExportDirectory"));

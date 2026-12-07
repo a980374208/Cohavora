@@ -44,6 +44,14 @@ DesktopNotificationCapabilities QueryDesktopNotificationCapabilities() {
     return caps;
 }
 
+void SetDesktopNotificationActionCallback(DesktopNotificationActionCallback callback) {
+    Q_UNUSED(callback);
+}
+
+void DismissNativeDesktopNotification(const QString &requestId) {
+    Q_UNUSED(requestId);
+}
+
 bool PostNativeDesktopNotification(const DesktopNotificationRequest &request) {
     Q_UNUSED(request);
     // Unpackaged Win32 executables deliver Action Center notifications through
