@@ -40,6 +40,120 @@ struct AudioDeviceInfo {
     std::string name;
 };
 
+namespace detail {
+
+// Bidirectional host audio-session gate for OS-managed audio lifecycles (e.g. iOS CallKit).
+// When suspended (!active_), StartPlayout / StartRecording cache desired intent without
+// activating hardware; SetActive(true) atomically starts hardware or rolls back fail-closed.
+class HostAudioSessionGate {
+public:
+    void Reset(bool initial_active) noexcept {
+        active_ = initial_active;
+        playout_desired_ = false;
+        recording_desired_ = false;
+        has_audio_callback_ = false;
+    }
+
+    void SetHasAudioCallback(bool has_cb) noexcept {
+        has_audio_callback_ = has_cb;
+        if (!has_cb) {
+            playout_desired_ = false;
+        }
+    }
+
+    bool IsActive() const noexcept { return active_; }
+    bool PlayoutDesired() const noexcept { return playout_desired_; }
+    bool RecordingDesired() const noexcept { return recording_desired_; }
+    void SetPlayoutDesired(bool desired) noexcept { playout_desired_ = desired; }
+    void SetRecordingDesired(bool desired) noexcept { recording_desired_ = desired; }
+
+    template <typename Device>
+    int32_t StartPlayout(Device& device) {
+        playout_desired_ = true;
+        if (!active_) return 0;
+        return device.StartPlayout();
+    }
+
+    template <typename Device>
+    int32_t StopPlayout(Device& device) {
+        playout_desired_ = false;
+        if (device.Playing() || device.PlayoutIsInitialized()) {
+            return device.StopPlayout();
+        }
+        return 0;
+    }
+
+    template <typename Device>
+    int32_t StartRecording(Device& device) {
+        recording_desired_ = true;
+        if (!active_) return 0;
+        return device.StartRecording();
+    }
+
+    template <typename Device>
+    int32_t StopRecording(Device& device) {
+        recording_desired_ = false;
+        if (device.Recording() || device.RecordingIsInitialized()) {
+            return device.StopRecording();
+        }
+        return 0;
+    }
+
+    template <typename Device>
+    bool SetActive(Device& device, bool active, bool allow_recording) {
+        if (!active) {
+            playout_desired_ = playout_desired_ || device.Playing();
+            if (allow_recording) {
+                recording_desired_ = recording_desired_ || device.Recording();
+            }
+            active_ = false;
+            if (device.Playing() || device.PlayoutIsInitialized()) {
+                (void)device.StopPlayout();
+            }
+            if (allow_recording && (device.Recording() || device.RecordingIsInitialized())) {
+                (void)device.StopRecording();
+            }
+            return true;
+        }
+        if (active_) return true;
+
+        bool started_playout = false;
+        if (playout_desired_ && has_audio_callback_ && !device.Playing()) {
+            if (!device.SpeakerIsInitialized()) {
+                (void)device.InitSpeaker();
+            }
+            if ((!device.PlayoutIsInitialized() && device.InitPlayout() != 0) ||
+                device.StartPlayout() != 0 || !device.Playing()) {
+                if (device.Playing()) (void)device.StopPlayout();
+                active_ = false;
+                return false;
+            }
+            started_playout = true;
+        }
+
+        if (allow_recording && recording_desired_ && !device.Recording()) {
+            if ((!device.RecordingIsInitialized() && device.InitRecording() != 0) ||
+                device.StartRecording() != 0 || !device.Recording()) {
+                if (device.Recording()) (void)device.StopRecording();
+                if (started_playout && device.Playing()) (void)device.StopPlayout();
+                active_ = false;
+                return false;
+            }
+        }
+
+        active_ = true;
+        return true;
+    }
+
+private:
+    bool active_ = true;
+    bool playout_desired_ = false;
+    bool recording_desired_ = false;
+    bool has_audio_callback_ = false;
+};
+
+} // namespace detail
+
 #if !defined(_WIN32)
 namespace detail {
 
@@ -77,6 +191,8 @@ public:
         return device.StopRecording() == 0 && !device.Recording();
     }
 
+    void Permit() noexcept { permitted_ = true; }
+    bool IsPermitted() const noexcept { return permitted_; }
     void Revoke() { permitted_ = false; }
 
 private:
@@ -121,6 +237,8 @@ struct PlatformAudioDeviceHooks {
         create_adm;
     // true indicates the OS audio session owns route selection (e.g. iOS AVAudioSession / Android).
     bool os_managed_routing = false;
+    // true defers ADM hardware start until host calls cohavora_kernel_set_audio_session_active(..., 1).
+    bool require_host_audio_session_activation = false;
     // Optional default-device selector for desktop ADM backends without Windows device-role overloads.
     std::function<bool(webrtc::AudioDeviceModule& adm, bool recording)>
         select_default_device;
@@ -141,6 +259,7 @@ struct VideoEncoderCapabilities {
     VideoEncoderBackendCapability nvenc;
     VideoEncoderBackendCapability qsv;
     VideoEncoderBackendCapability videotoolbox;
+    VideoEncoderBackendCapability ohos_avcodec;
 };
 #endif
 
@@ -152,6 +271,11 @@ struct PlatformVideoCodecHooks {
         const webrtc::SdpVideoFormat& format,
         int* out_retirement_failed)>
         create_encoder;
+    std::function<std::vector<webrtc::SdpVideoFormat>()> supported_software_encoder_formats;
+    std::function<std::unique_ptr<webrtc::VideoEncoder>(
+        const webrtc::Environment& env,
+        const webrtc::SdpVideoFormat& format)>
+        create_software_encoder;
     std::function<std::vector<webrtc::SdpVideoFormat>()> supported_decoder_formats;
     std::function<std::unique_ptr<webrtc::VideoDecoder>(
         const webrtc::Environment& env,
@@ -180,7 +304,7 @@ ScreenShareQualityConstraint RecomputeScreenShareConstraintForFps(
 std::unique_ptr<webrtc::VideoEncoderFactory::EncoderSelectorInterface>
 CreateAutoHardwareH264EncoderSelector(bool allow_vp8_fallback);
 // Process-wide creation preference. Existing encoder sessions keep their backend.
-// Accepted values: auto, software, amf, nvenc, qsv, vaapi, videotoolbox; unknown values select auto.
+// Accepted values: auto, software, amf, nvenc, qsv, vaapi, videotoolbox, ohos_avcodec; unknown values select auto.
 void SetVideoEncoderPreference(const std::string& preference);
 std::string GetVideoEncoderPreference();
 
@@ -191,9 +315,10 @@ bool IsHardwareH264FormatSupportedForPreference(
     const std::string& preference,
     const VideoEncoderCapabilities& capabilities,
     bool screenshare = false);
-// Run from a background worker; vendor initialization may block. Windows uses
-// the original once-only probe; Linux commits one snapshot per invalidation.
-// Availability proves initialization/cleanup, not successful frame encoding.
+// Run from a background worker; vendor initialization may block. Probes once
+// per generation (initial or after InvalidateVideoEncoderCapabilities); Linux
+// also tracks device pins and invalidation reasons. Availability proves
+// initialization/cleanup, not successful frame encoding.
 void ProbeVideoEncoderCapabilities();
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 // Invalidation is cheap and never touches a driver; refresh runs on a worker.
@@ -207,6 +332,10 @@ std::shared_ptr<webrtc::VideoEncoderFactory> CreateLinuxPublicationVideoEncoderF
     const std::string& preference,
     const VideoEncoderCapabilities& capabilities,
     const std::vector<webrtc::SdpVideoFormat>& approved_hardware_h264_formats = {});
+#else
+// Marks non-Linux encoder capabilities stale so the next worker call to
+// ProbeVideoEncoderCapabilities() re-probes unless hardware retirement failed.
+void InvalidateVideoEncoderCapabilities();
 #endif
 
 struct VideoEncoderPreflightLayer {
@@ -328,6 +457,9 @@ public:
     // Success means that the output stream actually started, not just selected.
     // Reject startup until a PeerConnection has registered the audio callback.
     bool EnsurePlayout();
+    // Bidirectional host activation gate for OS-managed audio sessions (CallKit/interruptions).
+    bool SetHostAudioSessionActive(bool active);
+    bool IsHostAudioSessionActive() const;
 
     // Thread-safe cross-thread SDP negotiation helper
     void CreateOffer(
@@ -405,6 +537,7 @@ private:
     uint16_t recording_device_index_ = 0;
     bool recording_device_selected_ = false;
     bool os_managed_audio_routing_ = false;
+    std::atomic<bool> host_audio_session_active_{true};
 #if defined(_WIN32)
     std::unique_ptr<WindowsDefaultPlayoutWatcher> default_playout_watcher_;
     std::atomic<std::weak_ptr<WindowsPlayoutObserver>> windows_playout_observer_;

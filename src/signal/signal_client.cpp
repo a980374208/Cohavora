@@ -139,6 +139,8 @@ static const char* GetLivekitOsName() {
     return "windows";
 #elif defined(__ANDROID__)
     return "android";
+#elif defined(__OHOS__)
+    return "harmonyos";
 #elif defined(__APPLE__)
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     return "ios";

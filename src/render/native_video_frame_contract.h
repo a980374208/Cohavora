@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
@@ -47,5 +49,24 @@ bool ToDx11Retirement(
 HardwareEncoderFailureAction EvaluateHardwareEncoderFailurePolicy(
     std::string_view preference,
     bool hardware_retirement_failed) noexcept;
+
+// Aggregates retirement sync tokens across multiple zero-copy consumers
+// (for example, local preview + hardware encoder) for one native video frame.
+class NativeSyncRetirementAggregator {
+public:
+    static constexpr size_t kMaxDistinctSyncs = 8;
+
+    bool Record(const lk_native_sync_token* token) noexcept;
+    [[nodiscard]] size_t Count() const noexcept { return count_; }
+    [[nodiscard]] bool Overflowed() const noexcept { return overflowed_; }
+    [[nodiscard]] const lk_native_sync_token* TokenAt(size_t index) const noexcept;
+    [[nodiscard]] const lk_native_sync_token* SingleAggregatedToken() const noexcept;
+    void Reset() noexcept;
+
+private:
+    std::array<lk_native_sync_token, kMaxDistinctSyncs> tokens_{};
+    size_t count_ = 0;
+    bool overflowed_ = false;
+};
 
 } // namespace livekit::render

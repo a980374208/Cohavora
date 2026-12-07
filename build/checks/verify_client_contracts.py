@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Cross-platform client contract, C11 ABI boundary, and i18n resource gates."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Dict, List, Set, Tuple
+
+CPP_SUFFIXES = {".h", ".hpp", ".c", ".cpp"}
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
+FORMAT_SPEC_RE = re.compile(r"%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]")
+HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def strip_cpp_comments(source: str) -> str:
+    """Strip C/C++ comments while preserving line count and string literals."""
+    out: List[str] = []
+    i = 0
+    n = len(source)
+    in_double = False
+    in_single = False
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_double:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(source[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+        elif in_single:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(source[i + 1])
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+        elif ch == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
+                out.append("\n" if source[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+        elif ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+        elif ch == "'":
+            in_single = True
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def strip_cmake_comments(source: str) -> str:
+    lines: List[str] = []
+    for line in source.splitlines():
+        idx = line.find("#")
+        lines.append(line if idx < 0 else line[:idx])
+    return "\n".join(lines)
+
+
+def collect_cpp_files(root: Path) -> List[Path]:
+    if not root.is_dir():
+        return []
+    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in CPP_SUFFIXES)
+
+
+def check_jni_abi(repo_root: Path, errors: List[str]) -> str:
+    jni_dir = repo_root / "src" / "kernel_jni"
+    files = collect_cpp_files(jni_dir)
+    if not files:
+        errors.append(f"[jni-abi] Missing C/C++ files under {jni_dir}")
+        return "jni-abi(0 files)"
+
+    forbidden_prefixes = ("src/core/", "core/", "src/update/", "update/", "openssl/")
+    for path in files:
+        cleaned = strip_cpp_comments(path.read_text(encoding="utf-8"))
+        for line_no, line in enumerate(cleaned.splitlines(), start=1):
+            m = INCLUDE_RE.match(line)
+            if not m:
+                continue
+            inc = m.group(1).replace("\\", "/")
+            if inc.startswith(forbidden_prefixes):
+                errors.append(
+                    f"[jni-abi] {path.relative_to(repo_root)}:{line_no}: forbidden direct include '{inc}' (must cross cohavora_business_c ABI)"
+                )
+
+    cmake_path = repo_root / "cmake" / "CohavoraKernelJni.cmake"
+    if not cmake_path.is_file():
+        errors.append(f"[jni-abi] Missing {cmake_path}")
+    else:
+        cmake_body = strip_cmake_comments(cmake_path.read_text(encoding="utf-8"))
+        if re.search(r"\bcohavora_business_core\b", cmake_body):
+            errors.append("[jni-abi] cmake/CohavoraKernelJni.cmake must not link cohavora_business_core")
+        if re.search(r"\bOpenSSL::Crypto\b", cmake_body):
+            errors.append("[jni-abi] cmake/CohavoraKernelJni.cmake must not link OpenSSL::Crypto directly")
+        if not re.search(r"\bcohavora_business_c\b", cmake_body):
+            errors.append("[jni-abi] cmake/CohavoraKernelJni.cmake must link cohavora_business_c")
+
+    return f"jni-abi({len(files)} files)"
+
+
+def check_napi_abi(repo_root: Path, errors: List[str]) -> str:
+    napi_dir = repo_root / "src" / "kernel_ohos_napi"
+    files = collect_cpp_files(napi_dir)
+    if not files:
+        errors.append(f"[napi-abi] Missing C/C++ files under {napi_dir}")
+        return "napi-abi(0 files)"
+
+    forbidden_prefixes = ("src/core/", "core/", "src/update/", "update/")
+    for path in files:
+        cleaned = strip_cpp_comments(path.read_text(encoding="utf-8"))
+        for line_no, line in enumerate(cleaned.splitlines(), start=1):
+            m = INCLUDE_RE.match(line)
+            if not m:
+                continue
+            inc = m.group(1).replace("\\", "/")
+            # Keep NAPI strictly above src/core/ and src/update/ headers.
+            if inc.startswith(forbidden_prefixes) and not inc.startswith("core/ohos"):
+                errors.append(
+                    f"[napi-abi] {path.relative_to(repo_root)}:{line_no}: forbidden internal include '{inc}'"
+                )
+
+    return f"napi-abi({len(files)} files)"
+
+
+def check_ohos_gates(repo_root: Path, errors: List[str]) -> str:
+    script = repo_root / "harmony" / "scripts" / "verify_ohos_gates.py"
+    if not script.is_file():
+        errors.append(f"[ohos-gates] Missing {script}")
+        return "ohos-gates(missing)"
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        errors.append(f"[ohos-gates] verify_ohos_gates.py exited with {proc.returncode}:\n{detail}")
+        return "ohos-gates(failed)"
+    return "ohos-gates(ok)"
+
+
+def extract_printf_specifiers(text: str, formatted: bool = True) -> Tuple[List[str], bool]:
+    if not formatted:
+        return [], False
+    no_escaped = text.replace("%%", "")
+    specs: List[str] = []
+    matched_spans: List[Tuple[int, int]] = []
+    for m in FORMAT_SPEC_RE.finditer(no_escaped):
+        matched_spans.append(m.span())
+        pos_group = m.group(1)
+        conv = m.group(0)[-1]
+        arg_idx = pos_group if pos_group is not None else str(len(specs) + 1)
+        specs.append(f"{arg_idx}:{conv}")
+    stray_percent = False
+    for idx, ch in enumerate(no_escaped):
+        if ch == "%" and not any(start <= idx < end for start, end in matched_spans):
+            stray_percent = True
+            break
+    return specs, stray_percent
+
+
+def extract_ohos_placeholders(text: str) -> List[str]:
+    no_escaped = text.replace("%%", "")
+    return [m.group(0) for m in re.finditer(r"%(?:\d+\$)?[sdifux]", no_escaped)]
+
+
+def parse_android_strings(xml_path: Path, rel_path: Path, errors: List[str]) -> Dict[str, Tuple[str, List[str], bool]]:
+    entries: Dict[str, Tuple[str, List[str], bool]] = {}
+    root = ET.parse(xml_path).getroot()
+    for elem in root.findall("string"):
+        key = (elem.attrib.get("name") or "").strip()
+        if not key:
+            errors.append(f"[i18n] {rel_path}: <string> missing 'name' attribute")
+            continue
+        if key in entries:
+            errors.append(f"[i18n] {rel_path}: duplicate string key '{key}'")
+            continue
+        value = "".join(elem.itertext())
+        formatted = elem.attrib.get("formatted", "true") != "false"
+        specs, stray = extract_printf_specifiers(value, formatted=formatted)
+        entries[key] = (value, specs, stray)
+    return entries
+
+
+def check_android_i18n(repo_root: Path, errors: List[str]) -> int:
+    android_root = repo_root / "android"
+    if not android_root.is_dir():
+        return 0
+    pair_count = 0
+    global_keys: Dict[str, str] = {}
+    for mod_dir in sorted(p for p in android_root.iterdir() if p.is_dir()):
+        en_file = mod_dir / "src" / "main" / "res" / "values" / "strings.xml"
+        zh_file = mod_dir / "src" / "main" / "res" / "values-zh" / "strings.xml"
+        if not en_file.exists() and not zh_file.exists():
+            continue
+        if en_file.exists() != zh_file.exists():
+            errors.append(f"[i18n] android/{mod_dir.name}: paired values/strings.xml and values-zh/strings.xml required")
+            continue
+        pair_count += 1
+        en_entries = parse_android_strings(en_file, en_file.relative_to(repo_root), errors)
+        zh_entries = parse_android_strings(zh_file, zh_file.relative_to(repo_root), errors)
+        missing_in_zh = sorted(set(en_entries) - set(zh_entries))
+        extra_in_zh = sorted(set(zh_entries) - set(en_entries))
+        if missing_in_zh:
+            errors.append(f"[i18n] android/{mod_dir.name}/values-zh/strings.xml missing keys: {', '.join(missing_in_zh)}")
+        if extra_in_zh:
+            errors.append(f"[i18n] android/{mod_dir.name}/values-zh/strings.xml extra keys: {', '.join(extra_in_zh)}")
+        for key, (en_val, en_specs, en_stray) in en_entries.items():
+            prev = global_keys.setdefault(key, mod_dir.name)
+            if prev != mod_dir.name:
+                errors.append(f"[i18n] Android duplicate key '{key}' across modules '{prev}' and '{mod_dir.name}'")
+            if HAN_RE.search(en_val):
+                errors.append(f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' contains Han characters")
+            if en_stray:
+                errors.append(f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' has unescaped '%'")
+            if key in zh_entries:
+                _, zh_specs, zh_stray = zh_entries[key]
+                if zh_stray:
+                    errors.append(f"[i18n] android/{mod_dir.name}/values-zh/strings.xml key '{key}' has unescaped '%'")
+                if sorted(en_specs) != sorted(zh_specs):
+                    errors.append(
+                        f"[i18n] android/{mod_dir.name} key '{key}' format specifier mismatch: en={en_specs} vs zh={zh_specs}"
+                    )
+    return pair_count
+
+
+def check_harmony_i18n(repo_root: Path, errors: List[str]) -> int:
+    ohos_root = repo_root / "harmony"
+    if not ohos_root.is_dir():
+        return 0
+    targets = [ohos_root / "AppScope"] + sorted(
+        p for p in ohos_root.iterdir()
+        if p.is_dir() and (p.name == "entry" or p.name.startswith("core_") or p.name.startswith("feature_"))
+    )
+    checked_modules = 0
+    for mod in targets:
+        res_base = mod / "resources" if mod.name == "AppScope" else mod / "src" / "main" / "resources"
+        locale_files: Dict[str, Path] = {}
+        for locale in ("base", "zh_CN", "en_US"):
+            p = res_base / locale / "element" / "string.json"
+            if p.is_file():
+                locale_files[locale] = p
+        if len(locale_files) < 2:
+            continue
+        checked_modules += 1
+        entries_by_locale: Dict[str, Dict[str, str]] = {}
+        for locale, path in locale_files.items():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            entries_by_locale[locale] = {
+                str(item["name"]): str(item.get("value", ""))
+                for item in data.get("string", [])
+                if "name" in item
+            }
+        all_keys: Set[str] = set().union(*(d.keys() for d in entries_by_locale.values()))
+        for locale, mapping in entries_by_locale.items():
+            missing = sorted(all_keys - set(mapping))
+            if missing:
+                errors.append(
+                    f"[i18n] {locale_files[locale].relative_to(repo_root)} missing keys: {', '.join(missing)}"
+                )
+        base_locale = "en_US" if "en_US" in entries_by_locale else "base"
+        base_map = entries_by_locale[base_locale]
+        for key, base_val in base_map.items():
+            base_ph = sorted(extract_ohos_placeholders(base_val))
+            for locale, mapping in entries_by_locale.items():
+                if locale == base_locale or key not in mapping:
+                    continue
+                other_ph = sorted(extract_ohos_placeholders(mapping[key]))
+                if base_ph != other_ph:
+                    errors.append(
+                        f"[i18n] harmony/{mod.name} key '{key}' placeholder mismatch ({base_locale}={base_ph} vs {locale}={other_ph})"
+                    )
+    return checked_modules
+
+
+def check_i18n(repo_root: Path, errors: List[str]) -> str:
+    android_pairs = check_android_i18n(repo_root, errors)
+    ohos_mods = check_harmony_i18n(repo_root, errors)
+    return f"i18n(android={android_pairs} modules, harmony={ohos_mods} modules)"
+
+
+def main(argv: List[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify client ABI boundaries, OHOS contracts, and i18n parity.")
+    parser.add_argument(
+        "--check",
+        choices=["all", "jni-abi", "napi-abi", "ohos-gates", "i18n"],
+        default="all",
+        help="Check scope to run (default: all)",
+    )
+    args = parser.parse_args(argv)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    errors: List[str] = []
+    summaries: List[str] = []
+
+    if args.check in ("all", "jni-abi"):
+        summaries.append(check_jni_abi(repo_root, errors))
+    if args.check in ("all", "napi-abi"):
+        summaries.append(check_napi_abi(repo_root, errors))
+    if args.check in ("all", "ohos-gates"):
+        summaries.append(check_ohos_gates(repo_root, errors))
+    if args.check in ("all", "i18n"):
+        summaries.append(check_i18n(repo_root, errors))
+
+    if errors:
+        print(f"CLIENT CONTRACT CHECK FAILED ({len(errors)} issue(s)):", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    print(f"CLIENT CONTRACT CHECK PASSED: {', '.join(summaries)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

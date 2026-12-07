@@ -21,12 +21,11 @@
 #endif
 
 /*
- * cohavora_kernel_c ABI v1-rc (pre-freeze release candidate).
- * Retained open as v1-rc until verified by real Android JNI and iOS ObjC++
- * host integration before locking the binary v1 freeze.
+ * cohavora_kernel_c ABI v1 (frozen stable release).
+ * Verified across desktop, Android JNI, OHOS NAPI, and dual LLP64/LP64 static layout assertions.
  */
 #define COHAVORA_KERNEL_C_ABI_VERSION UINT32_C(2)
-#define COHAVORA_KERNEL_C_ABI_TAG "v1-rc"
+#define COHAVORA_KERNEL_C_ABI_TAG "v1"
 
 #define COHAVORA_CAP_E2EE_CONTROLLED_RECOVERY (UINT64_C(1) << 0)
 #define COHAVORA_CAP_VIEWPORT_MEDIA_PLAN      (UINT64_C(1) << 1)
@@ -34,6 +33,7 @@
 #define COHAVORA_CAP_CHAT_ATTACHMENTS         (UINT64_C(1) << 3)
 #define COHAVORA_CAP_NATIVE_VIDEO_PUSH        (UINT64_C(1) << 4)
 #define COHAVORA_CAP_HW_VIDEOTOOLBOX          (UINT64_C(1) << 5)
+#define COHAVORA_CAP_HW_OHOS_AVCODEC          (UINT64_C(1) << 6)
 
 #ifdef __cplusplus
 extern "C" {
@@ -725,6 +725,12 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_init(
     cohavora_kernel_runtime** out_runtime);
 COHAVORA_KERNEL_C_API void cohavora_kernel_shutdown(
     cohavora_kernel_runtime* runtime);
+/* Bidirectional host audio session activation gate (e.g. iOS CallKit didActivate/didDeactivate).
+ * When active == 0 on os_managed_routing platforms, ADM caches playout/recording intent without
+ * starting hardware; when active == 1, hardware is atomically resumed (fail-closed on failure). */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_set_audio_session_active(
+    cohavora_kernel_runtime* runtime,
+    uint8_t active);
 
 typedef struct cohavora_video_encoder_capabilities {
     uint32_t struct_size;
@@ -738,10 +744,27 @@ typedef struct cohavora_video_encoder_capabilities {
     uint8_t vaapi_h264;
     uint8_t videotoolbox_h264;
     uint8_t videotoolbox_h265;
-    uint8_t reserved[6];
+    uint8_t ohos_avcodec_h264;
+    uint8_t ohos_avcodec_h265;
+    uint8_t reserved[4];
 } cohavora_video_encoder_capabilities;
 
-/* Global runtime capability & encoder policy */
+typedef struct cohavora_frame_budget_snapshot {
+    uint32_t struct_size;
+    uint32_t reserved;
+    uint64_t active_video_frames;
+    uint64_t peak_video_frames;
+    uint64_t total_video_frames_created;
+    uint64_t total_video_frames_released;
+    uint64_t active_native_leases;
+    uint64_t peak_native_leases;
+    uint64_t total_native_leases;
+    uint64_t total_sync_retirements;
+    uint64_t active_estimated_bytes;
+    uint64_t peak_estimated_bytes;
+} cohavora_frame_budget_snapshot;
+
+/* Global runtime capability, encoder policy & frame budget telemetry */
 COHAVORA_KERNEL_C_API uint64_t cohavora_kernel_capabilities(void);
 COHAVORA_KERNEL_C_API int32_t cohavora_kernel_e2ee_backend_available(void);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_set_video_encoder_preference(
@@ -751,6 +774,12 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_get_video_encoder_preferen
     size_t out_cap);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_get_video_encoder_capabilities(
     cohavora_video_encoder_capabilities* out_caps);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_invalidate_video_encoder_capabilities(
+    void);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_probe_video_encoder_capabilities(
+    void);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_get_frame_budget_snapshot(
+    cohavora_frame_budget_snapshot* out_snapshot);
 
 /* Room lifecycle and async connect/disconnect */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_create(

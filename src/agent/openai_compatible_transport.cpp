@@ -2375,53 +2375,33 @@ public:
 		if (input.isEmpty()) {
 			return;
 		}
-		if (_buf.isEmpty() && !_inThink && !input.contains(QLatin1Char('<'))) {
-			outText.append(input);
-			return;
+		std::string coreText;
+		std::string coreReason;
+		const QByteArray utf8 = input.toUtf8();
+		_core.Feed(std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
+			coreText, coreReason);
+		if (!coreText.empty()) {
+			outText.append(QString::fromUtf8(coreText.data(), static_cast<int>(coreText.size())));
 		}
-		_buf.append(input);
-		static const QString kOpen = QStringLiteral("<think>");
-		static const QString kClose = QStringLiteral("</think>");
-		while (!_buf.isEmpty()) {
-			const QString &tag = _inThink ? kClose : kOpen;
-			const int pos = _buf.indexOf(tag);
-			if (pos >= 0) {
-				QString &dest = _inThink ? outReasoning : outText;
-				dest.append(_buf.left(pos));
-				_buf.remove(0, pos + tag.size());
-				_inThink = !_inThink;
-				continue;
-			}
-			const int maxPrefix = std::min<int>(tag.size() - 1, _buf.size());
-			int keepSuffix = 0;
-			for (int len = maxPrefix; len >= 1; --len) {
-				if (_buf.endsWith(QStringView(tag).left(len))) {
-					keepSuffix = len;
-					break;
-				}
-			}
-			const int emitLen = _buf.size() - keepSuffix;
-			if (emitLen > 0) {
-				QString &dest = _inThink ? outReasoning : outText;
-				dest.append(_buf.left(emitLen));
-				_buf.remove(0, emitLen);
-			}
-			break;
+		if (!coreReason.empty()) {
+			outReasoning.append(QString::fromUtf8(coreReason.data(), static_cast<int>(coreReason.size())));
 		}
 	}
 
 	void flush(QString &outText, QString &outReasoning) {
-		if (_buf.isEmpty()) {
-			return;
+		std::string coreText;
+		std::string coreReason;
+		_core.Flush(coreText, coreReason);
+		if (!coreText.empty()) {
+			outText.append(QString::fromUtf8(coreText.data(), static_cast<int>(coreText.size())));
 		}
-		QString &dest = _inThink ? outReasoning : outText;
-		dest.append(_buf);
-		_buf.clear();
+		if (!coreReason.empty()) {
+			outReasoning.append(QString::fromUtf8(coreReason.data(), static_cast<int>(coreReason.size())));
+		}
 	}
 
 private:
-	QString _buf;
-	bool _inThink = false;
+	cohavora::agent_core::ThinkTagStreamFilter _core;
 };
 
 QString extractNonStreamingJsonText(
@@ -3177,141 +3157,40 @@ private:
 } // namespace
 
 bool SseEventFramer::feed(const QByteArray &chunk, QVector<SseEvent> &outEvents, QString *errorOut) {
-	if (chunk.isEmpty()) {
-		return true;
+	std::vector<cohavora::agent_core::SseEvent> coreEvents;
+	std::string coreErr;
+	const bool ok = _core.Feed(
+		chunk.constData(),
+		static_cast<size_t>(chunk.size()),
+		coreEvents,
+		errorOut ? &coreErr : nullptr);
+	if (!ok && errorOut) {
+		*errorOut = QString::fromStdString(coreErr);
 	}
-
-	int startOffset = 0;
-	if (_pendingCr) {
-		_pendingCr = false;
-		if (chunk.at(0) == '\n') {
-			startOffset = 1;
-		}
+	for (auto &ev : coreEvents) {
+		SseEvent qtEv;
+		qtEv.event = QString::fromUtf8(ev.event.data(), static_cast<int>(ev.event.size()));
+		qtEv.data = QByteArray(ev.data.data(), static_cast<int>(ev.data.size()));
+		qtEv.id = QString::fromUtf8(ev.id.data(), static_cast<int>(ev.id.size()));
+		outEvents.push_back(std::move(qtEv));
 	}
-
-	if (startOffset < chunk.size()) {
-		if (_buffer.size() + (chunk.size() - startOffset) > kMaxBufferBytes) {
-			if (errorOut) {
-				*errorOut = QStringLiteral("SSE frame buffer exceeded maximum allowed size.");
-			}
-			return false;
-		}
-		_buffer.append(chunk.constData() + startOffset, chunk.size() - startOffset);
-	}
-
-	// Strip UTF-8 BOM if present at beginning of stream.
-	if (_buffer.startsWith("\xEF\xBB\xBF") && !_hasData && _currentEvent.isEmpty() && _currentId.isEmpty()) {
-		_buffer.remove(0, 3);
-	}
-
-	bool overflow = false;
-	int lineStart = 0;
-	const int total = _buffer.size();
-	int i = 0;
-	while (i < total) {
-		const char ch = _buffer.at(i);
-		if (ch == '\r' || ch == '\n') {
-			const QByteArray line = _buffer.mid(lineStart, i - lineStart);
-			processLine(line, outEvents, errorOut, overflow);
-			if (overflow) {
-				return false;
-			}
-			if (ch == '\r') {
-				if (i + 1 < total) {
-					if (_buffer.at(i + 1) == '\n') {
-						++i;
-					}
-				} else {
-					_pendingCr = true;
-				}
-			}
-			lineStart = i + 1;
-		}
-		++i;
-	}
-
-	if (lineStart > 0) {
-		_buffer.remove(0, lineStart);
-	}
-	return true;
+	return ok;
 }
 
 void SseEventFramer::flush(QVector<SseEvent> &outEvents) {
-	if (!_buffer.isEmpty()) {
-		bool overflow = false;
-		processLine(_buffer, outEvents, nullptr, overflow);
-		_buffer.clear();
-		_pendingCr = false;
+	std::vector<cohavora::agent_core::SseEvent> coreEvents;
+	_core.Flush(coreEvents);
+	for (auto &ev : coreEvents) {
+		SseEvent qtEv;
+		qtEv.event = QString::fromUtf8(ev.event.data(), static_cast<int>(ev.event.size()));
+		qtEv.data = QByteArray(ev.data.data(), static_cast<int>(ev.data.size()));
+		qtEv.id = QString::fromUtf8(ev.id.data(), static_cast<int>(ev.id.size()));
+		outEvents.push_back(std::move(qtEv));
 	}
-	flushCurrentEvent(outEvents);
 }
 
 void SseEventFramer::reset() {
-	_buffer.clear();
-	_currentEvent.clear();
-	_currentData.clear();
-	_currentId.clear();
-	_hasData = false;
-	_pendingCr = false;
-}
-
-void SseEventFramer::processLine(
-		const QByteArray &line,
-		QVector<SseEvent> &outEvents,
-		QString *errorOut,
-		bool &overflow) {
-	if (line.isEmpty()) {
-		flushCurrentEvent(outEvents);
-		return;
-	}
-	if (line.at(0) == ':') {
-		return;
-	}
-
-	const int colon = line.indexOf(':');
-	const QByteArray field = colon >= 0 ? line.left(colon) : line;
-	QByteArray value = colon >= 0 ? line.mid(colon + 1) : QByteArray();
-	if (!value.isEmpty() && value.at(0) == ' ') {
-		value.remove(0, 1);
-	}
-
-	if (field == "data") {
-		const qsizetype extra = (_hasData ? 1 : 0) + value.size();
-		if (_currentData.size() + extra > kMaxEventBytes) {
-			overflow = true;
-			if (errorOut) {
-				*errorOut = QStringLiteral("SSE event payload exceeded maximum allowed size.");
-			}
-			return;
-		}
-		if (_hasData) {
-			_currentData.append('\n');
-		}
-		_currentData.append(value);
-		_hasData = true;
-	} else if (field == "event") {
-		_currentEvent = QString::fromUtf8(value);
-	} else if (field == "id") {
-		if (!value.contains('\0')) {
-			_currentId = QString::fromUtf8(value);
-		}
-	}
-}
-
-void SseEventFramer::flushCurrentEvent(QVector<SseEvent> &outEvents) {
-	if (!_hasData) {
-		_currentEvent.clear();
-		_currentData.clear();
-		return;
-	}
-	SseEvent ev;
-	ev.event = _currentEvent;
-	ev.data = _currentData;
-	ev.id = _currentId;
-	outEvents.push_back(std::move(ev));
-	_currentEvent.clear();
-	_currentData.clear();
-	_hasData = false;
+	_core.Reset();
 }
 
 OpenAiCompatibleTransport::OpenAiCompatibleTransport() {

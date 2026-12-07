@@ -14,7 +14,7 @@
 #include <QtCore/QUrlQuery>
 #include <QtCore/QUuid>
 
-#include <zlib.h>
+#include "src/core/agent_core/streaming_asr_protocol.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,21 +24,6 @@ namespace OpenMeeting {
 namespace {
 
 constexpr size_t kMaxPreReadyChunks = 20; // ~2.0 s of 100 ms chunks
-constexpr size_t kMaxDecompressBytes = 4 * 1024 * 1024;
-
-void writeBe32(uint8_t *dst, uint32_t value) {
-	dst[0] = static_cast<uint8_t>((value >> 24) & 0xFFu);
-	dst[1] = static_cast<uint8_t>((value >> 16) & 0xFFu);
-	dst[2] = static_cast<uint8_t>((value >> 8) & 0xFFu);
-	dst[3] = static_cast<uint8_t>(value & 0xFFu);
-}
-
-uint32_t readBe32(const uint8_t *src) {
-	return (static_cast<uint32_t>(src[0]) << 24) |
-		(static_cast<uint32_t>(src[1]) << 16) |
-		(static_cast<uint32_t>(src[2]) << 8) |
-		static_cast<uint32_t>(src[3]);
-}
 
 bool isReservedCustomWsHeader(const QString &name) {
 	const QString lower = name.trimmed().toLower();
@@ -356,115 +341,21 @@ QString makeBase64Pcm(const std::vector<uint8_t> &pcmBytes) {
 // =========================================================================
 
 std::vector<uint8_t> gzipCompressBytes(const uint8_t *data, size_t size, bool *ok) {
-	if (ok) *ok = false;
-	z_stream zs{};
-	if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
-		return {};
-	}
-	zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(data));
-	zs.avail_in = static_cast<uInt>(size);
-
-	std::vector<uint8_t> out;
-	uint8_t buf[8192];
-	int ret = Z_OK;
-	do {
-		zs.next_out = buf;
-		zs.avail_out = sizeof(buf);
-		ret = deflate(&zs, Z_FINISH);
-		if (ret == Z_STREAM_ERROR) {
-			deflateEnd(&zs);
-			return {};
-		}
-		const size_t produced = sizeof(buf) - zs.avail_out;
-		if (produced > 0) {
-			out.insert(out.end(), buf, buf + produced);
-		}
-	} while (zs.avail_out == 0);
-
-	deflateEnd(&zs);
-	if (ret != Z_STREAM_END) {
-		return {};
-	}
-	if (ok) *ok = true;
-	return out;
+	return cohavora::agent_core::GzipCompressBytes(data, size, ok);
 }
 
 std::vector<uint8_t> gzipDecompressBytes(const uint8_t *data, size_t size, bool *ok) {
-	if (ok) *ok = false;
-	if (!data || size == 0) {
-		if (ok) *ok = true;
-		return {};
-	}
-	z_stream zs{};
-	if (inflateInit2(&zs, 15 + 32) != Z_OK) {
-		return {};
-	}
-	zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(data));
-	zs.avail_in = static_cast<uInt>(size);
-
-	std::vector<uint8_t> out;
-	uint8_t buf[8192];
-	int ret = Z_OK;
-	do {
-		zs.next_out = buf;
-		zs.avail_out = sizeof(buf);
-		ret = inflate(&zs, Z_NO_FLUSH);
-		if (ret == Z_STREAM_ERROR || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR || ret == Z_NEED_DICT) {
-			inflateEnd(&zs);
-			return {};
-		}
-		const size_t produced = sizeof(buf) - zs.avail_out;
-		if (produced > 0) {
-			if (out.size() + produced > kMaxDecompressBytes) {
-				inflateEnd(&zs);
-				return {};
-			}
-			out.insert(out.end(), buf, buf + produced);
-		}
-		if (ret == Z_BUF_ERROR || (produced == 0 && ret != Z_STREAM_END && zs.avail_in == 0)) {
-			inflateEnd(&zs);
-			return {};
-		}
-	} while (ret != Z_STREAM_END);
-
-	inflateEnd(&zs);
-	if (ret != Z_STREAM_END) {
-		return {};
-	}
-	if (ok) *ok = true;
-	return out;
+	return cohavora::agent_core::GzipDecompressBytes(data, size, ok);
 }
 
 std::vector<uint8_t> buildVolcengineFullClientPacket(
 		const QByteArray &jsonPayload,
 		int32_t sequence,
 		bool useGzip) {
-	std::vector<uint8_t> body;
-	if (useGzip) {
-		bool ok = false;
-		body = gzipCompressBytes(
-			reinterpret_cast<const uint8_t *>(jsonPayload.constData()),
-			static_cast<size_t>(jsonPayload.size()),
-			&ok);
-		if (!ok) {
-			useGzip = false;
-		}
-	}
-	if (!useGzip) {
-		body.assign(jsonPayload.cbegin(), jsonPayload.cend());
-	}
-
-	std::vector<uint8_t> pkt(12 + body.size());
-	pkt[0] = 0x11; // version=1, header_size=1 (4 bytes)
-	pkt[1] = 0x11; // msgType=1 (FullClientRequest), flags=1 (PosSequence)
-	pkt[2] = static_cast<uint8_t>((0x1 << 4) | (useGzip ? 0x1 : 0x0)); // serial=1 JSON, comp=0|1
-	pkt[3] = 0x00;
-	writeBe32(&pkt[4], static_cast<uint32_t>(sequence));
-	writeBe32(&pkt[8], static_cast<uint32_t>(body.size()));
-	if (!body.empty()) {
-		std::memcpy(&pkt[12], body.data(), body.size());
-	}
-	return pkt;
+	return cohavora::agent_core::BuildVolcengineFullClientPacket(
+		std::string_view(jsonPayload.constData(), static_cast<size_t>(jsonPayload.size())),
+		sequence,
+		useGzip);
 }
 
 std::vector<uint8_t> buildVolcengineAudioPacket(
@@ -473,103 +364,31 @@ std::vector<uint8_t> buildVolcengineAudioPacket(
 		int32_t sequence,
 		bool isLast,
 		bool useGzip) {
-	std::vector<uint8_t> body;
-	if (useGzip) {
-		bool ok = false;
-		body = gzipCompressBytes(pcmBytes, size, &ok);
-		if (!ok) {
-			useGzip = false;
-		}
-	}
-	if (!useGzip && pcmBytes && size > 0) {
-		body.assign(pcmBytes, pcmBytes + size);
-	}
-
-	const uint8_t flags = isLast ? 0x03 : 0x01;
-	const uint32_t seqMag = (sequence < 0)
-		? static_cast<uint32_t>(-static_cast<int64_t>(sequence))
-		: static_cast<uint32_t>(sequence);
-	const uint32_t encodedSeq = isLast ? (0u - seqMag) : seqMag;
-
-	std::vector<uint8_t> pkt(12 + body.size());
-	pkt[0] = 0x11;
-	pkt[1] = static_cast<uint8_t>((0x2 << 4) | flags); // msgType=2 (AudioOnlyRequest)
-	pkt[2] = static_cast<uint8_t>(useGzip ? 0x01 : 0x00); // serial=0 Raw, comp=0|1
-	pkt[3] = 0x00;
-	writeBe32(&pkt[4], encodedSeq);
-	writeBe32(&pkt[8], static_cast<uint32_t>(body.size()));
-	if (!body.empty()) {
-		std::memcpy(&pkt[12], body.data(), body.size());
-	}
-	return pkt;
+	return cohavora::agent_core::BuildVolcengineAudioPacket(
+		pcmBytes,
+		size,
+		sequence,
+		isLast,
+		useGzip);
 }
 
 VolcengineSaucServerPacket parseVolcengineServerPacket(const std::vector<uint8_t> &packet) {
+	const auto core = cohavora::agent_core::ParseVolcengineServerPacket(
+		packet.data(),
+		packet.size());
 	VolcengineSaucServerPacket out;
-	if (packet.size() < 8) {
-		return out;
+	out.valid = core.valid;
+	out.isError = core.is_error;
+	out.isFinalPacket = core.is_final_packet;
+	out.messageType = core.message_type;
+	out.flags = core.flags;
+	out.serialization = core.serialization;
+	out.compression = core.compression;
+	out.errorCode = core.error_code;
+	out.sequence = core.sequence;
+	if (!core.payload.empty()) {
+		out.payload = QByteArray(core.payload.data(), static_cast<int>(core.payload.size()));
 	}
-	const size_t headerBytes = static_cast<size_t>(packet[0] & 0x0F) * 4;
-	if (headerBytes < 4 || packet.size() < headerBytes + 4) {
-		return out;
-	}
-	out.messageType = (packet[1] >> 4) & 0x0F;
-	out.flags = packet[1] & 0x0F;
-	out.serialization = (packet[2] >> 4) & 0x0F;
-	out.compression = packet[2] & 0x0F;
-	out.isFinalPacket = (out.flags & 0x02) != 0;
-
-	size_t offset = headerBytes;
-	if (out.messageType == 0x0F) {
-		out.isError = true;
-		if (offset + 8 > packet.size()) {
-			return out;
-		}
-		out.errorCode = readBe32(&packet[offset]);
-		offset += 4;
-		const uint32_t payloadLen = readBe32(&packet[offset]);
-		offset += 4;
-		if (payloadLen > packet.size() - offset || payloadLen > kMaxDecompressBytes) {
-			return out;
-		}
-		if (out.compression == 0x01) {
-			bool ok = false;
-			const auto raw = gzipDecompressBytes(&packet[offset], payloadLen, &ok);
-			if (!ok) return out;
-			out.payload = QByteArray(reinterpret_cast<const char *>(raw.data()), static_cast<int>(raw.size()));
-		} else {
-			out.payload = QByteArray(reinterpret_cast<const char *>(&packet[offset]), static_cast<int>(payloadLen));
-		}
-		out.valid = true;
-		return out;
-	}
-
-	if (out.flags == 0x01 || out.flags == 0x03) {
-		if (offset + 4 > packet.size()) {
-			return out;
-		}
-		out.sequence = static_cast<int32_t>(readBe32(&packet[offset]));
-		offset += 4;
-	}
-	if (offset + 4 > packet.size()) {
-		return out;
-	}
-	const uint32_t payloadLen = readBe32(&packet[offset]);
-	offset += 4;
-	if (payloadLen > packet.size() - offset || payloadLen > kMaxDecompressBytes) {
-		return out;
-	}
-	if (out.compression == 0x01) {
-		bool ok = false;
-		const auto raw = gzipDecompressBytes(&packet[offset], payloadLen, &ok);
-		if (!ok) {
-			return out;
-		}
-		out.payload = QByteArray(reinterpret_cast<const char *>(raw.data()), static_cast<int>(raw.size()));
-	} else {
-		out.payload = QByteArray(reinterpret_cast<const char *>(&packet[offset]), static_cast<int>(payloadLen));
-	}
-	out.valid = true;
 	return out;
 }
 

@@ -75,6 +75,48 @@
 #include <utility>
 #include <vector>
 
+namespace {
+
+struct FrameBudgetTelemetry {
+    std::atomic<uint64_t> active_frames{0};
+    std::atomic<uint64_t> peak_frames{0};
+    std::atomic<uint64_t> total_created{0};
+    std::atomic<uint64_t> total_released{0};
+    std::atomic<uint64_t> active_native_leases{0};
+    std::atomic<uint64_t> peak_native_leases{0};
+    std::atomic<uint64_t> total_native_leases{0};
+    std::atomic<uint64_t> total_sync_retirements{0};
+    std::atomic<uint64_t> active_estimated_bytes{0};
+    std::atomic<uint64_t> peak_estimated_bytes{0};
+
+    static void UpdatePeak(std::atomic<uint64_t>& peak, uint64_t value) noexcept {
+        uint64_t cur = peak.load(std::memory_order_relaxed);
+        while (cur < value && !peak.compare_exchange_weak(
+                                 cur, value, std::memory_order_relaxed, std::memory_order_relaxed)) {
+        }
+    }
+};
+
+FrameBudgetTelemetry& GetFrameBudgetTelemetry() noexcept {
+    static FrameBudgetTelemetry telemetry;
+    return telemetry;
+}
+
+uint64_t EstimateNativeFrameBytes(uint32_t width, uint32_t height) noexcept {
+    return (static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 3u) / 2u;
+}
+
+uint64_t EstimateI420FrameBytes(const livekit::render::OwnedI420Frame& src) noexcept {
+    const uint64_t h = static_cast<uint64_t>((std::max)(0, src.height()));
+    const uint64_t ch = static_cast<uint64_t>((std::max)(0, src.chroma_height()));
+    const uint64_t sy = static_cast<uint64_t>((std::max)(0, src.stride_y()));
+    const uint64_t su = static_cast<uint64_t>((std::max)(0, src.stride_u()));
+    const uint64_t sv = static_cast<uint64_t>((std::max)(0, src.stride_v()));
+    return sy * h + su * ch + sv * ch;
+}
+
+} // namespace
+
 struct cohavora_video_frame {
     std::atomic<uint32_t> ref_count{1};
     livekit::render::OwnedI420Frame::Ptr i420;
@@ -85,8 +127,45 @@ struct cohavora_video_frame {
     lk_native_frame_descriptor native_desc{};
     webrtc::scoped_refptr<webrtc::VideoFrameBuffer> native_buffer;
     std::mutex retirement_mutex;
-    bool has_retirement_sync = false;
-    lk_native_sync_token retirement_sync{};
+    livekit::render::NativeSyncRetirementAggregator retirement_syncs;
+    bool counted_native_lease_ = false;
+    uint64_t tracked_bytes_ = 0;
+
+    cohavora_video_frame() noexcept {
+        auto& t = GetFrameBudgetTelemetry();
+        t.total_created.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t active = t.active_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+        FrameBudgetTelemetry::UpdatePeak(t.peak_frames, active);
+    }
+
+    void TrackEstimatedBytes(uint64_t bytes) noexcept {
+        if (bytes == 0 || tracked_bytes_ != 0) {
+            return;
+        }
+        tracked_bytes_ = bytes;
+        auto& t = GetFrameBudgetTelemetry();
+        const uint64_t active =
+            t.active_estimated_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+        FrameBudgetTelemetry::UpdatePeak(t.peak_estimated_bytes, active);
+    }
+
+    void MarkNativeLeaseHeld(uint32_t width, uint32_t height) noexcept {
+        if (!counted_native_lease_) {
+            counted_native_lease_ = true;
+            auto& t = GetFrameBudgetTelemetry();
+            t.total_native_leases.fetch_add(1, std::memory_order_relaxed);
+            const uint64_t active =
+                t.active_native_leases.fetch_add(1, std::memory_order_relaxed) + 1;
+            FrameBudgetTelemetry::UpdatePeak(t.peak_native_leases, active);
+        }
+        TrackEstimatedBytes(EstimateNativeFrameBytes(width, height));
+    }
+
+    void RecordI420Bytes() noexcept {
+        if (i420) {
+            TrackEstimatedBytes(EstimateI420FrameBytes(*i420));
+        }
+    }
 
     ~cohavora_video_frame() {
         native_buffer = nullptr;
@@ -95,13 +174,22 @@ struct cohavora_video_frame {
             lk_native_sync_token sync_copy{};
             {
                 std::lock_guard lock(retirement_mutex);
-                if (has_retirement_sync) {
-                    sync_copy = retirement_sync;
+                if (const auto* single = retirement_syncs.SingleAggregatedToken()) {
+                    sync_copy = *single;
                     sync_ptr = &sync_copy;
                 }
             }
             native_desc.release_fn(native_desc.release_owner, sync_ptr);
         }
+        auto& t = GetFrameBudgetTelemetry();
+        if (tracked_bytes_ > 0) {
+            t.active_estimated_bytes.fetch_sub(tracked_bytes_, std::memory_order_relaxed);
+        }
+        if (counted_native_lease_) {
+            t.active_native_leases.fetch_sub(1, std::memory_order_relaxed);
+        }
+        t.active_frames.fetch_sub(1, std::memory_order_relaxed);
+        t.total_released.fetch_add(1, std::memory_order_relaxed);
     }
 };
 
@@ -1673,6 +1761,7 @@ void BindRemoteTrackSubscriptions(
                 if (!frame) return;
                 auto handle = std::make_unique<cohavora_video_frame>();
                 handle->i420 = std::move(frame);
+                handle->RecordI420Bytes();
                 deliver_video(std::move(handle));
             }
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
@@ -1684,6 +1773,8 @@ void BindRemoteTrackSubscriptions(
                 handle->native_desc.timestamp_us = frame.timestamp_us();
                 handle->native_desc.rotation_degrees = static_cast<uint32_t>(frame.rotation());
                 handle->android_lease = std::move(lease);
+                handle->MarkNativeLeaseHeld(
+                    handle->native_desc.width, handle->native_desc.height);
                 deliver_video(std::move(handle));
             }
 #else
@@ -1702,6 +1793,7 @@ void BindRemoteTrackSubscriptions(
                 handle->has_native = true;
                 handle->native_desc = desc;
                 handle->native_buffer = frame.video_frame_buffer();
+                handle->MarkNativeLeaseHeld(desc.width, desc.height);
                 deliver_video(std::move(handle));
             }
 #endif
@@ -2597,6 +2689,21 @@ void cohavora_kernel_shutdown(cohavora_kernel_runtime* runtime) {
     }
 }
 
+cohavora_status cohavora_kernel_set_audio_session_active(
+    cohavora_kernel_runtime* runtime,
+    uint8_t active) {
+    try {
+        if (!runtime || !runtime->lease) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        return livekit::WebRTCManager::Instance().SetHostAudioSessionActive(active != 0)
+            ? COHAVORA_STATUS_OK
+            : COHAVORA_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
 int32_t cohavora_kernel_e2ee_backend_available(void) {
     return livekit::IsE2eeMediaBackendAvailable() ? 1 : 0;
 }
@@ -2612,6 +2719,9 @@ uint64_t cohavora_kernel_capabilities(void) {
     if (livekit::IsPlatformVideoEncoderBackendRegistered("videotoolbox")) {
         caps |= COHAVORA_CAP_HW_VIDEOTOOLBOX;
     }
+    if (livekit::IsPlatformVideoEncoderBackendRegistered("ohos_avcodec")) {
+        caps |= COHAVORA_CAP_HW_OHOS_AVCODEC;
+    }
     return caps;
 }
 
@@ -2626,7 +2736,7 @@ cohavora_status cohavora_kernel_set_video_encoder_preference(const char* prefere
             return COHAVORA_STATUS_OK;
         }
         if (norm == "nvenc" || norm == "qsv") {
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
             livekit::SetVideoEncoderPreference(norm);
             return COHAVORA_STATUS_OK;
 #else
@@ -2649,8 +2759,8 @@ cohavora_status cohavora_kernel_set_video_encoder_preference(const char* prefere
             return COHAVORA_STATUS_UNSUPPORTED;
 #endif
         }
-        if (norm == "videotoolbox") {
-            if (livekit::IsPlatformVideoEncoderBackendRegistered("videotoolbox")) {
+        if (norm == "videotoolbox" || norm == "ohos_avcodec") {
+            if (livekit::IsPlatformVideoEncoderBackendRegistered(norm)) {
                 livekit::SetVideoEncoderPreference(norm);
                 return COHAVORA_STATUS_OK;
             }
@@ -2702,7 +2812,60 @@ cohavora_status cohavora_kernel_get_video_encoder_capabilities(
 #else
         out_caps->videotoolbox_h264 = caps.videotoolbox.h264 ? 1 : 0;
         out_caps->videotoolbox_h265 = caps.videotoolbox.h265 ? 1 : 0;
+        out_caps->ohos_avcodec_h264 = caps.ohos_avcodec.h264 ? 1 : 0;
+        out_caps->ohos_avcodec_h265 = caps.ohos_avcodec.h265 ? 1 : 0;
 #endif
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_kernel_invalidate_video_encoder_capabilities(void) {
+    try {
+        livekit::InvalidateVideoEncoderCapabilities();
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_kernel_probe_video_encoder_capabilities(void) {
+    try {
+        livekit::ProbeVideoEncoderCapabilities();
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_kernel_get_frame_budget_snapshot(
+    cohavora_frame_budget_snapshot* out_snapshot) {
+    try {
+        if (!HasValidStructSize(out_snapshot)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::memset(out_snapshot, 0, sizeof(*out_snapshot));
+        out_snapshot->struct_size = sizeof(*out_snapshot);
+        const auto& t = GetFrameBudgetTelemetry();
+        out_snapshot->active_video_frames = t.active_frames.load(std::memory_order_relaxed);
+        out_snapshot->peak_video_frames = t.peak_frames.load(std::memory_order_relaxed);
+        out_snapshot->total_video_frames_created =
+            t.total_created.load(std::memory_order_relaxed);
+        out_snapshot->total_video_frames_released =
+            t.total_released.load(std::memory_order_relaxed);
+        out_snapshot->active_native_leases =
+            t.active_native_leases.load(std::memory_order_relaxed);
+        out_snapshot->peak_native_leases =
+            t.peak_native_leases.load(std::memory_order_relaxed);
+        out_snapshot->total_native_leases =
+            t.total_native_leases.load(std::memory_order_relaxed);
+        out_snapshot->total_sync_retirements =
+            t.total_sync_retirements.load(std::memory_order_relaxed);
+        out_snapshot->active_estimated_bytes =
+            t.active_estimated_bytes.load(std::memory_order_relaxed);
+        out_snapshot->peak_estimated_bytes =
+            t.peak_estimated_bytes.load(std::memory_order_relaxed);
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -3916,7 +4079,9 @@ cohavora_video_frame* cohavora_video_frame_copy_i420(cohavora_video_frame* frame
             buffer->width(), buffer->height(), buffer->DataY(), buffer->StrideY(),
             buffer->DataU(), buffer->StrideU(), buffer->DataV(), buffer->StrideV(),
             frame->native_desc.timestamp_us, static_cast<livekit::VideoRotation>(frame->native_desc.rotation_degrees));
-        return out->i420 ? out.release() : nullptr;
+        if (!out->i420) return nullptr;
+        out->RecordI420Bytes();
+        return out.release();
     } catch (...) {}
 #endif
     if (frame->has_native && frame->native_buffer) {
@@ -3929,7 +4094,9 @@ cohavora_video_frame* cohavora_video_frame_copy_i420(cohavora_video_frame* frame
                 buffer->DataU(), buffer->StrideU(), buffer->DataV(), buffer->StrideV(),
                 frame->native_desc.timestamp_us,
                 static_cast<livekit::VideoRotation>(frame->native_desc.rotation_degrees));
-            return out->i420 ? out.release() : nullptr;
+            if (!out->i420) return nullptr;
+            out->RecordI420Bytes();
+            return out.release();
         } catch (...) {}
     }
     return nullptr;
@@ -3959,8 +4126,10 @@ void cohavora_video_frame_release_with_sync(
         if (frame->has_native && retirement_sync &&
             retirement_sync->struct_size == sizeof(lk_native_sync_token)) {
             std::lock_guard lock(frame->retirement_mutex);
-            frame->retirement_sync = *retirement_sync;
-            frame->has_retirement_sync = true;
+            if (frame->retirement_syncs.Record(retirement_sync)) {
+                GetFrameBudgetTelemetry().total_sync_retirements.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
         }
         const uint32_t prev = frame->ref_count.fetch_sub(1, std::memory_order_acq_rel);
         if (prev == 1) delete frame;
@@ -5523,6 +5692,19 @@ cohavora_video_frame* ExtractRemoteNativeVideoFrame(const webrtc::VideoFrame& fr
     handle->has_native = true;
     handle->native_desc = desc;
     handle->native_buffer = frame.video_frame_buffer();
+    handle->MarkNativeLeaseHeld(desc.width, desc.height);
+    return handle.release();
+}
+
+cohavora_video_frame* WrapNativeDescriptor(
+    const lk_native_frame_descriptor& desc) {
+    if (!livekit::render::ValidateNativeFrameDescriptor(desc)) {
+        return nullptr;
+    }
+    auto handle = std::make_unique<cohavora_video_frame>();
+    handle->has_native = true;
+    handle->native_desc = desc;
+    handle->MarkNativeLeaseHeld(desc.width, desc.height);
     return handle.release();
 }
 

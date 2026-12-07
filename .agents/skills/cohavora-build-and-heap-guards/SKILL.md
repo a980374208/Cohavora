@@ -1,14 +1,14 @@
 ---
 name: cohavora-build-and-heap-guards
 description: >-
-  Cohavora (live-kit-test-copilot) 工程构建性能与长期常驻内存/堆防泄露规范。在以下任一场景必须启用：
+  Cohavora 工程构建性能与长期常驻内存/堆防泄露规范。在以下任一场景必须启用：
   (1) 在本项目执行 CMake / MSBuild / Ninja / WebRTC / 第三方依赖编译或准备构建脚本时，确保默认最大限度利用宿主机的全部逻辑 CPU 核心；
   (2) 新增或修改 Windows 窗口与 UIA 生命周期、Qt 绘制/字体/SVG 图标、日志镜像或遥测 Checkpoint 常驻缓存、音视频缓冲释放、QSettings 落盘或运行多轮 P20/Heap ETW 长稳排查时。
 ---
 
 # Cohavora 全速编译与跨轮常驻堆防泄露规范
 
-本技能聚焦于 `live-kit-test-copilot` 在本机研发与长稳压测中验证过的两类高频工程守则：**默认满核并发编译规范**，以及 **多轮 `join/share/leave` 场景下默认进程堆零慢泄露约束**。
+本技能聚焦于 `Cohavora` 在本机研发与长稳压测中验证过的两类高频工程守则：**默认满核并发编译规范**，以及 **多轮 `join/share/leave` 场景下默认进程堆零慢泄露约束**。
 
 ---
 
@@ -36,7 +36,7 @@ description: >-
 
 ### 3. 异常保护与缓存复用
 - **仅在实测物理内存/虚拟内存告警或链接器/MSVC OOM 时才逐级降并发**（并向用户说明是由于 RAM 限制而非主动限核），不得在未遇瓶颈前预先折半 CPU 核数。
-- 无 CMake/依赖输入变化时复用已有有效构建缓存（`RelWithDebInfo` / `build-copilot`），不无故全量清仓重编。
+- 无 CMake/依赖输入变化时复用已有有效构建缓存（`RelWithDebInfo` / `build-debug`），不无故全量清仓重编。
 
 ---
 

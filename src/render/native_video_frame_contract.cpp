@@ -20,12 +20,13 @@ bool IsNativeGpuKind(uint32_t frame_kind) noexcept {
     return frame_kind == LK_NATIVE_FRAME_DX11_SHARED_NV12 ||
            frame_kind == LK_NATIVE_FRAME_METAL_CVPIXELBUFFER ||
            frame_kind == LK_NATIVE_FRAME_LINUX_DMABUF ||
-           frame_kind == LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER;
+           frame_kind == LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER ||
+           frame_kind == LK_NATIVE_FRAME_OHOS_NATIVEBUFFER;
 }
 
 bool IsKnownFrameKind(uint32_t frame_kind) noexcept {
     return frame_kind >= LK_NATIVE_FRAME_CPU_I420 &&
-           frame_kind <= LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER;
+           frame_kind <= LK_NATIVE_FRAME_OHOS_NATIVEBUFFER;
 }
 
 bool IsKnownSyncKind(uint32_t sync_kind) noexcept {
@@ -177,11 +178,81 @@ HardwareEncoderFailureAction EvaluateHardwareEncoderFailurePolicy(
     }
     if (normalized == "amf" || normalized == "nvenc" || normalized == "qsv" ||
         normalized == "vaapi" || normalized == "videotoolbox" ||
-        normalized == "mediacodec") {
+        normalized == "mediacodec" || normalized == "ohos_avcodec") {
         return HardwareEncoderFailureAction::FailClosedExplicitHardware;
     }
     // Unknown values match SetVideoEncoderPreference() semantics -> "auto".
     return HardwareEncoderFailureAction::FallbackToSoftware;
+}
+
+bool NativeSyncRetirementAggregator::Record(const lk_native_sync_token* token) noexcept {
+    if (!token || token->struct_size != sizeof(lk_native_sync_token) ||
+        token->sync_kind == LK_NATIVE_SYNC_NONE || !IsKnownSyncKind(token->sync_kind)) {
+        return false;
+    }
+
+    if (token->sync_kind == LK_NATIVE_SYNC_DX11_FENCE ||
+        token->sync_kind == LK_NATIVE_SYNC_METAL_SHARED_EVENT) {
+        if (token->handle == 0 || token->value == 0) {
+            return false;
+        }
+        for (size_t i = 0; i < count_; ++i) {
+            auto& existing = tokens_[i];
+            if (existing.sync_kind == token->sync_kind && existing.handle == token->handle) {
+                existing.value = (std::max)(existing.value, token->value);
+                return true;
+            }
+        }
+    } else if (token->sync_kind == LK_NATIVE_SYNC_POSIX_SYNC_FD) {
+        if (token->fd < 0) {
+            return false;
+        }
+        for (size_t i = 0; i < count_; ++i) {
+            auto& existing = tokens_[i];
+            if (existing.sync_kind == LK_NATIVE_SYNC_POSIX_SYNC_FD &&
+                existing.fd == token->fd) {
+                existing.value = (std::max)(existing.value, token->value);
+                return true;
+            }
+        }
+    } else if (token->sync_kind == LK_NATIVE_SYNC_EGL_SYNC) {
+        if (token->handle == 0) {
+            return false;
+        }
+        for (size_t i = 0; i < count_; ++i) {
+            auto& existing = tokens_[i];
+            if (existing.sync_kind == LK_NATIVE_SYNC_EGL_SYNC &&
+                existing.handle == token->handle) {
+                existing.value = (std::max)(existing.value, token->value);
+                return true;
+            }
+        }
+    }
+
+    if (count_ >= kMaxDistinctSyncs) {
+        overflowed_ = true;
+        return false;
+    }
+    tokens_[count_++] = *token;
+    return true;
+}
+
+const lk_native_sync_token* NativeSyncRetirementAggregator::TokenAt(
+    size_t index) const noexcept {
+    return index < count_ ? &tokens_[index] : nullptr;
+}
+
+const lk_native_sync_token* NativeSyncRetirementAggregator::SingleAggregatedToken() const noexcept {
+    if (overflowed_ || count_ != 1) {
+        return nullptr;
+    }
+    return &tokens_[0];
+}
+
+void NativeSyncRetirementAggregator::Reset() noexcept {
+    tokens_.fill(lk_native_sync_token{});
+    count_ = 0;
+    overflowed_ = false;
 }
 
 } // namespace livekit::render

@@ -8,6 +8,7 @@
 #include "rtc/h264_level_constraints.h"
 #include "remote_track_publication.h"
 #include "log_redaction.h"
+#include "api/rtp_parameters.h"
 #include "api/video_codecs/sdp_video_format.h"
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <strings.h>
@@ -327,10 +329,14 @@ std::string MungeVp9Av1StartBitrateSdp(const std::string& sdp, int bitrate_kbps 
 std::string MungeRecvOnlyInactiveSectionsSdp(
     const std::string& sdp,
     const std::set<std::string>& recvonly_mids);
+std::string MungeSinglePcInactiveReceiveVideoCodecsSdp(
+    const std::string& sdp,
+    const std::vector<webrtc::RtpCodecCapability>& receive_video_codecs);
 std::string MungePublisherOfferSdp(
     const std::string& sdp,
     bool single_pc,
-    const std::set<std::string>& recvonly_mids);
+    const std::set<std::string>& recvonly_mids,
+    const std::vector<webrtc::RtpCodecCapability>& receive_video_codecs = {});
 
 std::string LocalPublishTelemetryKey(std::string_view rtc_track_id);
 telemetry::LocalVideoPipelineSample SampleLocalVideoPipeline(

@@ -8,9 +8,9 @@
 # Build outputs & caches
 /build-*/
 /build/*
-/out/*
 !/build/configure.py
 !/build/isolate_linux_jpeg.py
+!/build/checks/
 !/build/prepare/
 !/build/prompts/
 /build/prompts/*
@@ -18,6 +18,7 @@
 !/build/vcpkg/
 /build/vcpkg/*
 !/build/vcpkg/vcpkg.json
+!/build/vcpkg/triplets/
 /out/
 /bin/
 /lib/
@@ -32,21 +33,41 @@
 *.ilk
 *.idb
 *.tlog
-AGENTS.md
+*.obj
+*.o
 
 # CMake artifacts
 /CMakeFiles/
 /CMakeCache.txt
 /CMakeUserPresets.json
+Testing/
+CTestTestfile.cmake
+install_manifest.txt
+_deps/
 Makefile
 cmake_install.cmake
 compile_commands.json
+
+# Apple (macOS / iOS) build & Xcode artifacts
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcarchive/
+*.dSYM/
+*.ipa
+
+# Mobile & HarmonyOS build caches
+.gradle/
+.hvigor/
+.cxx/
+.clangd/
 
 # Visual Studio & IDE files
 /.vs/
 /.vscode/
 /.cursor/
 /.idea/
+*.iml
 *.user
 *.suo
 *.VC.db
@@ -58,14 +79,18 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Logs and temp files
+# Logs, temp files & OS noise
 *.log
 *.bak
 *.tmp
+*.swp
+*~
 *trace.json
 received_green.avif
 .cache/
 .DS_Store
+Thumbs.db
+[Dd]esktop.ini
 
 
 # Generated header

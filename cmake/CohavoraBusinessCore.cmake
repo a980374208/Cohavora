@@ -18,17 +18,50 @@ add_library(cohavora_business_core STATIC
     ${PROJECT_SOURCE_DIR}/src/core/meeting_session_lifecycle.h
     ${PROJECT_SOURCE_DIR}/src/core/meeting_session_lifecycle.cpp
     ${PROJECT_SOURCE_DIR}/src/core/remote_control/remote_control.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/remote_control/usb_hid_keymap.h
+    ${PROJECT_SOURCE_DIR}/src/core/remote_control/usb_hid_keymap.cpp
     ${PROJECT_SOURCE_DIR}/src/core/presence_watch_policy.h
-    ${PROJECT_SOURCE_DIR}/src/core/presence_watch_policy.cpp)
+    ${PROJECT_SOURCE_DIR}/src/core/presence_watch_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/speech/offline_asr_engine.h
+    ${PROJECT_SOURCE_DIR}/src/core/speech/offline_asr_engine.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/security/safe_log_redactor.h
+    ${PROJECT_SOURCE_DIR}/src/core/security/safe_log_redactor.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/annotation/annotation_packet_codec.h
+    ${PROJECT_SOURCE_DIR}/src/core/annotation/annotation_packet_codec.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/moderation/meeting_moderation_codec.h
+    ${PROJECT_SOURCE_DIR}/src/core/moderation/meeting_moderation_codec.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/transcript/live_transcript_aggregator.h
+    ${PROJECT_SOURCE_DIR}/src/core/transcript/live_transcript_aggregator.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/net_protocol/service_endpoint_policy.h
+    ${PROJECT_SOURCE_DIR}/src/core/net_protocol/service_endpoint_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/net_protocol/openmeeting_protocol.h
+    ${PROJECT_SOURCE_DIR}/src/core/net_protocol/openmeeting_protocol.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/net_protocol/user_event_stream_protocol.h
+    ${PROJECT_SOURCE_DIR}/src/core/net_protocol/user_event_stream_protocol.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/openai_stream_parser.h
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/openai_stream_parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/meeting_tool_specs.h
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/meeting_tool_specs.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/streaming_asr_protocol.h
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/streaming_asr_protocol.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.h
+    ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.cpp)
 target_include_directories(cohavora_business_core PUBLIC "${PROJECT_SOURCE_DIR}")
 target_link_libraries(cohavora_business_core PRIVATE
     OpenSSL::Crypto
-    nlohmann_json::nlohmann_json)
+    nlohmann_json::nlohmann_json
+    ZLIB::ZLIB)
 if(WIN32)
     target_link_libraries(cohavora_business_core PRIVATE crypt32 ws2_32)
 else()
     find_package(Threads REQUIRED)
-    target_link_libraries(cohavora_business_core PRIVATE Threads::Threads)
+    target_link_libraries(cohavora_business_core PRIVATE
+        Threads::Threads
+        ${CMAKE_DL_LIBS})
+    if(COHAVORA_IS_OHOS)
+        find_library(COHAVORA_OHOS_QOS_LIB qos REQUIRED)
+        target_link_libraries(cohavora_business_core PRIVATE "${COHAVORA_OHOS_QOS_LIB}")
+    endif()
 endif()
 set_target_properties(cohavora_business_core PROPERTIES
     AUTOMOC OFF

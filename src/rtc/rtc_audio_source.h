@@ -26,7 +26,7 @@ public:
 
     // The Linux SDK keeps external PCM senders out of the native ADM fanout.
     // Native microphone tracks use the factory's AudioSource, not this bridge.
-#if defined(WEBRTC_LINUX)
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_OHOS)
     bool is_external_source() const override { return true; }
 #endif
 

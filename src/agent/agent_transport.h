@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/agent/agent_types.h"
+#include "src/core/agent_core/openai_stream_parser.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QHash>
@@ -30,15 +31,9 @@ public:
 	void reset();
 
 private:
-	void processLine(const QByteArray &line, QVector<SseEvent> &outEvents, QString *errorOut, bool &overflow);
-	void flushCurrentEvent(QVector<SseEvent> &outEvents);
-
-	QByteArray _buffer;
-	QString _currentEvent;
-	QByteArray _currentData;
-	QString _currentId;
-	bool _hasData = false;
-	bool _pendingCr = false;
+	cohavora::agent_core::SseEventFramer _core{
+		static_cast<size_t>(kMaxBufferBytes),
+		static_cast<size_t>(kMaxEventBytes)};
 };
 
 struct AgentChatRequest {

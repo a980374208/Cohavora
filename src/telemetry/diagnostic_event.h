@@ -378,10 +378,11 @@ struct Event final {
     std::array<char, 33> process_run_id{};
     HardwareInfoRow hardware;
     union {
-        EncoderDiagnosticRow encoder{};
+        EncoderDiagnosticRow encoder;
         VideoFormatDiagnosticRow video_format;
     };
 
+    constexpr Event() noexcept : encoder{} {}
     void SetVideoFormat(VideoFormatDiagnosticRow row) noexcept;
 
     static Event Started(std::string_view build_id,

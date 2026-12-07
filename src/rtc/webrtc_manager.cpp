@@ -109,7 +109,7 @@ int CompareCodecName(const char* left, const char* right) {
 }
 
 enum class EncoderPreference {
-    kAuto, kSoftware, kAmf, kNvenc, kQsv, kVideoToolbox
+    kAuto, kSoftware, kAmf, kNvenc, kQsv, kVideoToolbox, kOhosAvCodec
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     , kVaapi
 #endif
@@ -131,7 +131,9 @@ enum VideoEncoderCapabilityFlag : unsigned {
 
 #if !defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 std::atomic<unsigned> video_encoder_capability_flags{0};
-std::once_flag video_encoder_capability_probe_once;
+std::mutex video_encoder_capability_probe_mutex;
+std::atomic<uint64_t> video_encoder_capability_generation{1};
+std::atomic<uint64_t> video_encoder_capability_probed_generation{0};
 #else
 VideoEncoderCapabilities CompiledLinuxEncoderCapabilities(
         LinuxEncoderCapabilityReason reason = LinuxEncoderCapabilityReason::NotProbed) {
@@ -166,6 +168,7 @@ EncoderPreference ParseEncoderPreference(const std::string& preference) {
     if (CompareCodecName(preference.c_str(), "vaapi") == 0) return EncoderPreference::kVaapi;
 #endif
     if (CompareCodecName(preference.c_str(), "videotoolbox") == 0) return EncoderPreference::kVideoToolbox;
+    if (CompareCodecName(preference.c_str(), "ohos_avcodec") == 0) return EncoderPreference::kOhosAvCodec;
     return EncoderPreference::kAuto;
 }
 
@@ -176,6 +179,7 @@ const char* PreferenceName(EncoderPreference preference) {
     case EncoderPreference::kNvenc: return "nvenc";
     case EncoderPreference::kQsv: return "qsv";
     case EncoderPreference::kVideoToolbox: return "videotoolbox";
+    case EncoderPreference::kOhosAvCodec: return "ohos_avcodec";
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     case EncoderPreference::kVaapi: return "vaapi";
 #endif
@@ -436,11 +440,37 @@ std::vector<webrtc::SdpVideoFormat> PlatformDecoderFormats(const PlatformVideoCo
     }
 }
 
+std::vector<webrtc::SdpVideoFormat> PlatformSoftwareEncoderFormats(
+        const PlatformVideoCodecHooks& hooks) {
+    if (!hooks.supported_software_encoder_formats) return {};
+    try {
+        return hooks.supported_software_encoder_formats();
+    } catch (...) {
+        return {};
+    }
+}
+
+webrtc::VideoEncoderFactory::CodecSupport PlatformH26xCodecSupport(
+        const webrtc::SdpVideoFormat& format,
+        const std::optional<std::string>& scalability_mode) {
+    if (CodecNameEquals(format, "H265")) {
+        return {.is_supported = !scalability_mode || *scalability_mode == "L1T1"};
+    }
+    if (!scalability_mode) return {.is_supported = true};
+    const auto mode = webrtc::ScalabilityModeFromString(*scalability_mode);
+    return {.is_supported = mode && webrtc::H264Encoder::SupportsScalabilityMode(*mode)};
+}
+
 bool MatchesRegisteredPlatformCodecBackend(
         EncoderPreference preference,
         const PlatformVideoCodecHooks& hooks) {
     if (hooks.backend_name.empty()) return false;
     return CompareCodecName(PreferenceName(preference), hooks.backend_name.c_str()) == 0;
+}
+
+bool IsExplicitPlatformCodecPreference(EncoderPreference preference) {
+    return preference == EncoderPreference::kVideoToolbox ||
+           preference == EncoderPreference::kOhosAvCodec;
 }
 
 class SingleStreamVideoEncoderFactory : public webrtc::VideoEncoderFactory {
@@ -467,7 +497,7 @@ public:
             video_encoder_preference.load(std::memory_order_relaxed));
 #endif
         const auto platform_hooks = GetPlatformVideoCodecHooks();
-        const bool explicit_videotoolbox = preference == EncoderPreference::kVideoToolbox;
+        const bool explicit_platform = IsExplicitPlatformCodecPreference(preference);
         const bool platform_retired =
             platform_codec_hardware_retirement_failed.load(std::memory_order_acquire);
         const bool allow_platform_formats =
@@ -484,7 +514,7 @@ public:
                 }
             }
         }
-        if (!explicit_videotoolbox) {
+        if (!explicit_platform) {
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS) || defined(COHAVORA_HAS_X265_ENCODER) || defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
             const auto append_backend_formats = [&](const std::vector<webrtc::SdpVideoFormat>& source) {
                 for (auto format : source) {
@@ -528,6 +558,12 @@ public:
                 }
             }
 #endif
+            for (auto& format : PlatformSoftwareEncoderFormats(platform_hooks)) {
+                if ((CodecNameEquals(format, "H264") || CodecNameEquals(format, "H265")) &&
+                    !format.IsCodecInList(formats)) {
+                    formats.push_back(std::move(format));
+                }
+            }
 #endif
         }
         const auto vp9 = webrtc::SupportedVP9Codecs(true);
@@ -550,29 +586,19 @@ public:
             const bool platform_retired =
                 platform_codec_hardware_retirement_failed.load(std::memory_order_acquire);
             const auto platform_formats = PlatformEncoderFormats(platform_hooks);
-            if (preference == EncoderPreference::kVideoToolbox) {
+            if (IsExplicitPlatformCodecPreference(preference)) {
                 if (platform_retired ||
                     !MatchesRegisteredPlatformCodecBackend(preference, platform_hooks) ||
                     !format.IsCodecInList(platform_formats)) {
                     return {};
                 }
-                if (CodecNameEquals(format, "H265")) {
-                    return {.is_supported = !scalability_mode || *scalability_mode == "L1T1"};
-                }
-                if (!scalability_mode) return {.is_supported = true};
-                const auto mode = webrtc::ScalabilityModeFromString(*scalability_mode);
-                return {.is_supported = mode && webrtc::H264Encoder::SupportsScalabilityMode(*mode)};
+                return PlatformH26xCodecSupport(format, scalability_mode);
             }
             if (preference == EncoderPreference::kAuto &&
                 !platform_retired &&
                 !platform_hooks.backend_name.empty() &&
                 format.IsCodecInList(platform_formats)) {
-                if (CodecNameEquals(format, "H265")) {
-                    return {.is_supported = !scalability_mode || *scalability_mode == "L1T1"};
-                }
-                if (!scalability_mode) return {.is_supported = true};
-                const auto mode = webrtc::ScalabilityModeFromString(*scalability_mode);
-                return {.is_supported = mode && webrtc::H264Encoder::SupportsScalabilityMode(*mode)};
+                return PlatformH26xCodecSupport(format, scalability_mode);
             }
         }
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS) || defined(COHAVORA_HAS_X265_ENCODER) || defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
@@ -593,13 +619,23 @@ public:
             const auto mode = webrtc::ScalabilityModeFromString(*scalability_mode);
             return {.is_supported = mode && webrtc::VP9Encoder::SupportsScalabilityMode(*mode)};
         }
-        support.is_supported = CompareCodecName(format.name.c_str(), "VP8") == 0 ||
-            (CompareCodecName(format.name.c_str(), "H264") == 0 &&
-             (
+        if (CodecNameEquals(format, "H264") || CodecNameEquals(format, "H265")) {
+            const auto platform_hooks = GetPlatformVideoCodecHooks();
+            const auto sw_formats = PlatformSoftwareEncoderFormats(platform_hooks);
+            if (!sw_formats.empty() && format.IsCodecInList(sw_formats)) {
+                return PlatformH26xCodecSupport(format, scalability_mode);
+            }
+            if (CodecNameEquals(format, "H264") &&
+                (
 #if defined(__ANDROID__)
-                 true ||
+                    true ||
 #endif
-                 webrtc::H264Encoder::IsSupported()));
+                    webrtc::H264Encoder::IsSupported())) {
+                return PlatformH26xCodecSupport(format, scalability_mode);
+            }
+            return {};
+        }
+        support.is_supported = CompareCodecName(format.name.c_str(), "VP8") == 0;
         return support;
     }
 
@@ -619,7 +655,7 @@ public:
         if (CodecNameEquals(format, "H264") || CodecNameEquals(format, "H265")) {
             const auto platform_hooks = GetPlatformVideoCodecHooks();
             const bool explicit_platform =
-                preference == EncoderPreference::kVideoToolbox ||
+                IsExplicitPlatformCodecPreference(preference) ||
                 MatchesRegisteredPlatformCodecBackend(preference, platform_hooks);
             if (explicit_platform) {
                 if (!MatchesRegisteredPlatformCodecBackend(preference, platform_hooks) ||
@@ -765,10 +801,32 @@ public:
             }
         }
 #else
-        if (CompareCodecName(format.name.c_str(), "H264") == 0 &&
-            webrtc::H264Encoder::IsSupported()) {
-            return std::make_unique<detail::FinalH264LevelGuard>(webrtc::CreateH264Encoder(
-                env, webrtc::H264EncoderSettings::Parse(format)), format, true);
+        if (CompareCodecName(format.name.c_str(), "H264") == 0) {
+            std::unique_ptr<webrtc::VideoEncoder> encoder;
+            if (webrtc::H264Encoder::IsSupported()) {
+                encoder = webrtc::CreateH264Encoder(
+                    env, webrtc::H264EncoderSettings::Parse(format));
+            }
+            if (!encoder) {
+                const auto platform_hooks = GetPlatformVideoCodecHooks();
+                const auto sw_formats = PlatformSoftwareEncoderFormats(platform_hooks);
+                if (platform_hooks.create_software_encoder &&
+                    !sw_formats.empty() && format.IsCodecInList(sw_formats)) {
+                    encoder = platform_hooks.create_software_encoder(env, format);
+                }
+            }
+            if (encoder) {
+                return std::make_unique<detail::FinalH264LevelGuard>(
+                    std::move(encoder), format, true);
+            }
+        }
+        if (CodecNameEquals(format, "H265")) {
+            const auto platform_hooks = GetPlatformVideoCodecHooks();
+            const auto sw_formats = PlatformSoftwareEncoderFormats(platform_hooks);
+            if (platform_hooks.create_software_encoder &&
+                !sw_formats.empty() && format.IsCodecInList(sw_formats)) {
+                return platform_hooks.create_software_encoder(env, format);
+            }
         }
 #endif
 #endif
@@ -978,7 +1036,7 @@ public:
             const auto platform_hooks = GetPlatformVideoCodecHooks();
             const bool platform_retired =
                 platform_codec_hardware_retirement_failed.load(std::memory_order_acquire);
-            if (preference == EncoderPreference::kVideoToolbox) {
+            if (IsExplicitPlatformCodecPreference(preference)) {
                 if (platform_retired ||
                     !MatchesRegisteredPlatformCodecBackend(preference, platform_hooks) ||
                     !platform_hooks.create_encoder) {
@@ -1068,6 +1126,20 @@ private:
     std::unique_ptr<webrtc::VideoEncoderFactory> simulcast_factory_;
 };
 
+bool BuiltinSoftwareH264DecoderAvailable() {
+    static const bool available = []() {
+        if (!webrtc::H264Decoder::IsSupported()) return false;
+        auto dec = webrtc::H264Decoder::Create();
+        if (!dec) return false;
+        webrtc::VideoDecoder::Settings settings;
+        settings.set_codec_type(webrtc::kVideoCodecH264);
+        const bool ok = dec->Configure(settings);
+        dec->Release();
+        return ok;
+    }();
+    return available;
+}
+
 class CustomVideoDecoderFactory : public webrtc::VideoDecoderFactory {
 public:
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override {
@@ -1076,7 +1148,7 @@ public:
         for (const auto& format : webrtc::SupportedVP9DecoderCodecs()) {
             formats.push_back(format);
         }
-        if (webrtc::H264Decoder::IsSupported()) {
+        if (BuiltinSoftwareH264DecoderAvailable()) {
             for (const auto& f : webrtc::SupportedH264DecoderCodecs()) {
                 formats.push_back(f);
             }
@@ -1134,7 +1206,9 @@ public:
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
             if (format.IsCodecInList(android::H264SurfaceFormats())) {
                 auto hw = android::CreateH264SurfaceDecoder();
-                auto sw = webrtc::H264Decoder::Create();
+                auto sw = BuiltinSoftwareH264DecoderAvailable()
+                    ? webrtc::H264Decoder::Create()
+                    : nullptr;
                 if (hw && sw) {
                     return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
                         env, std::move(sw), std::move(hw)));
@@ -1143,7 +1217,9 @@ public:
                 return observed(std::move(sw));
             }
 #endif
-            return observed(webrtc::H264Decoder::Create());
+            return BuiltinSoftwareH264DecoderAvailable()
+                ? observed(webrtc::H264Decoder::Create())
+                : nullptr;
         }
         if (CodecNameEquals(format, "H265")) {
             const auto codec_hooks = GetDesktopCodecHooks();
@@ -1376,6 +1452,7 @@ public:
             if (result == 0) {
                 transport_wrapper_ = std::move(wrapper);
             }
+            audio_session_gate_.SetHasAudioCallback(result == 0);
             return result;
         }
 
@@ -1384,6 +1461,7 @@ public:
         const int32_t result = inner_->RegisterAudioCallback(nullptr);
         if (result == 0) {
             transport_wrapper_.reset();
+            audio_session_gate_.SetHasAudioCallback(false);
         }
         return result;
     }
@@ -1449,16 +1527,43 @@ public:
         return transport_wrapper_ != nullptr;
     }
 
+    void ConfigureAudioSessionGate(bool os_managed, bool initial_active) {
+        os_managed_ = os_managed;
+        audio_session_gate_.Reset(initial_active);
+    }
+
+    bool IsHostAudioSessionActive() const noexcept {
+        return audio_session_gate_.IsActive();
+    }
+
+    bool SetHostAudioSessionActive(bool active) {
+        if (!inner_) return true;
+        if (!os_managed_) {
+            audio_session_gate_.Reset(active);
+            return true;
+        }
+        if (active && transport_wrapper_) {
+            transport_wrapper_->ResetWarmup();
+        }
+#if defined(_WIN32)
+        constexpr bool kAllowRecording = false;
+#else
+        const bool kAllowRecording = recording_gate_.IsPermitted();
+#endif
+        return audio_session_gate_.SetActive(*inner_, active, kAllowRecording);
+    }
+
     int32_t StartPlayout() override {
         // Windows ADM can copy an unfilled render buffer when no callback is
         // registered. Never start its native render thread in that state.
         if (!inner_ || !HasAudioCallback()) return -1;
         transport_wrapper_->ResetWarmup();
-        return inner_->StartPlayout();
+        return os_managed_ ? audio_session_gate_.StartPlayout(*inner_) : inner_->StartPlayout();
     }
 
     int32_t StopPlayout() override {
-        return inner_ ? inner_->StopPlayout() : 0;
+        if (!inner_) return 0;
+        return os_managed_ ? audio_session_gate_.StopPlayout(*inner_) : inner_->StopPlayout();
     }
 
     bool Playing() const override {
@@ -1570,17 +1675,35 @@ public:
         return inner_ && inner_->RecordingIsInitialized();
     }
     int32_t StartRecording() override {
-        return inner_ ? recording_gate_.StartRecording(*inner_) : -1;
+        if (!inner_) return -1;
+        if (os_managed_ && !audio_session_gate_.IsActive()) {
+            return recording_gate_.IsPermitted() ? audio_session_gate_.StartRecording(*inner_) : 0;
+        }
+        return recording_gate_.StartRecording(*inner_);
     }
-    int32_t StopRecording() override { return inner_ ? inner_->StopRecording() : -1; }
+    int32_t StopRecording() override {
+        if (os_managed_) audio_session_gate_.SetRecordingDesired(false);
+        return inner_ ? inner_->StopRecording() : -1;
+    }
     bool Recording() const override { return inner_ && inner_->Recording(); }
     bool StartNativeRecording() {
-        return inner_ && recording_gate_.StartExplicitly(*inner_);
+        if (!inner_) return false;
+        if (os_managed_ && !audio_session_gate_.IsActive()) {
+            recording_gate_.Permit();
+            return audio_session_gate_.StartRecording(*inner_) == 0;
+        }
+        const bool ok = recording_gate_.StartExplicitly(*inner_);
+        if (os_managed_ && ok) audio_session_gate_.SetRecordingDesired(true);
+        return ok;
     }
     bool StopNativeRecording() {
+        if (os_managed_) audio_session_gate_.SetRecordingDesired(false);
         return !inner_ || recording_gate_.StopExplicitly(*inner_);
     }
-    void RevokeNativeRecording() { recording_gate_.Revoke(); }
+    void RevokeNativeRecording() {
+        if (os_managed_) audio_session_gate_.SetRecordingDesired(false);
+        recording_gate_.Revoke();
+    }
     int32_t InitMicrophone() override { return inner_ ? inner_->InitMicrophone() : -1; }
     bool MicrophoneIsInitialized() const override {
         return inner_ && inner_->MicrophoneIsInitialized();
@@ -1630,6 +1753,8 @@ public:
 private:
     webrtc::scoped_refptr<webrtc::AudioDeviceModule> inner_;
     std::unique_ptr<detail::PlayoutAudioTransportWrapper> transport_wrapper_;
+    bool os_managed_ = false;
+    detail::HostAudioSessionGate audio_session_gate_;
 #if !defined(_WIN32)
     detail::NativeRecordingGate recording_gate_;
 #endif
@@ -1740,11 +1865,20 @@ VideoEncoderCapabilities GetVideoEncoderCapabilities() {
         result.qsv = {(flags & kQsvH264) != 0, (flags & kQsvH265) != 0};
     }
     const auto platform_hooks = GetPlatformVideoCodecHooks();
-    if (CompareCodecName(platform_hooks.backend_name.c_str(), "videotoolbox") == 0) {
+    const bool is_videotoolbox =
+        CompareCodecName(platform_hooks.backend_name.c_str(), "videotoolbox") == 0;
+    const bool is_ohos_avcodec =
+        CompareCodecName(platform_hooks.backend_name.c_str(), "ohos_avcodec") == 0;
+    if (is_videotoolbox || is_ohos_avcodec) {
         result.ready = true;
         if (!platform_codec_hardware_retirement_failed.load(std::memory_order_acquire) &&
             platform_hooks.query_encoder_capability) {
-            result.videotoolbox = platform_hooks.query_encoder_capability();
+            const auto platform_cap = platform_hooks.query_encoder_capability();
+            if (is_videotoolbox) {
+                result.videotoolbox = platform_cap;
+            } else {
+                result.ohos_avcodec = platform_cap;
+            }
         }
     }
     return result;
@@ -1758,6 +1892,27 @@ void InvalidateVideoEncoderCapabilities(LinuxEncoderCapabilityReason reason) {
         cache.Seal(CompiledLinuxEncoderCapabilities(LinuxEncoderCapabilityReason::RetirementFailed));
     else
         cache.Invalidate(CompiledLinuxEncoderCapabilities(reason));
+}
+#else
+void InvalidateVideoEncoderCapabilities() {
+#if defined(COHAVORA_HAS_BACKEND_ENCODERS)
+    if (HardwareRetirementFailed()) {
+        video_encoder_capability_flags.store(kCapabilitiesReady, std::memory_order_release);
+        video_encoder_capability_probed_generation.store(
+            video_encoder_capability_generation.load(std::memory_order_acquire),
+            std::memory_order_release);
+        return;
+    }
+#endif
+    if (platform_codec_hardware_retirement_failed.load(std::memory_order_acquire)) {
+        video_encoder_capability_flags.store(kCapabilitiesReady, std::memory_order_release);
+        video_encoder_capability_probed_generation.store(
+            video_encoder_capability_generation.load(std::memory_order_acquire),
+            std::memory_order_release);
+        return;
+    }
+    video_encoder_capability_generation.fetch_add(1, std::memory_order_acq_rel);
+    video_encoder_capability_flags.store(0, std::memory_order_release);
 }
 #endif
 
@@ -1785,50 +1940,66 @@ void ProbeVideoEncoderCapabilities() {
     else
         cache.Commit(*ticket, std::move(completed));
 #else
-    std::call_once(video_encoder_capability_probe_once, [] {
-        unsigned flags = kCapabilitiesReady;
+    std::lock_guard<std::mutex> lock(video_encoder_capability_probe_mutex);
+    const uint64_t target_gen =
+        video_encoder_capability_generation.load(std::memory_order_acquire);
+    if (video_encoder_capability_probed_generation.load(std::memory_order_acquire) == target_gen) {
+        return;
+    }
+    unsigned flags = kCapabilitiesReady;
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
-        try {
-            // Settings also reads these capability caches. Initialize both here
-            // so rebuilding the codec choices never starts discovery on the UI.
-            (void)CachedBackendFormats();
-            (void)CachedSoftwareFormats();
-            const webrtc::SdpVideoFormat h264("H264", {
-                {"level-asymmetry-allowed", "1"},
-                {"packetization-mode", "1"},
-                {"profile-level-id", "42001f"}});
-            const webrtc::SdpVideoFormat h265("H265", {
-                {"profile-id", "1"}, {"tier-flag", "0"},
-                {"level-id", "93"}, {"tx-mode", "SRST"}});
-            const bool h265_sending = H265SendingAvailable();
-            const auto probe = [&](auto probe_backend, unsigned h264_flag, unsigned h265_flag) {
-                // Probe APIs initialize only the named vendor, without software or
-                // another vendor as fallback. Coordinator calls are serialized.
-                if (HardwareRetirementFailed()) return;
-                if (probe_backend(h264, nullptr) == webrtc::external_encoder::Status::kOk) {
-                    flags |= h264_flag;
-                }
-                if (h265_sending && !HardwareRetirementFailed() &&
-                    probe_backend(h265, nullptr) == webrtc::external_encoder::Status::kOk) {
-                    flags |= h265_flag;
-                }
-            };
-            probe(webrtc::ProbeAmfVideoEncoderAvailability, kAmfH264, kAmfH265);
-            probe(webrtc::ProbeNvencVideoEncoderAvailability, kNvencH264, kNvencH265);
-            probe(webrtc::ProbeQsvVideoEncoderAvailability, kQsvH264, kQsvH265);
-            if (HardwareRetirementFailed()) flags = kCapabilitiesReady;
-        } catch (...) {
-            // Complete pending UI requests even if discovery could not finish.
-            flags = kCapabilitiesReady;
-        }
-#elif defined(COHAVORA_HAS_X265_ENCODER)
-        // Software discovery must not set any vendor hardware capability bits.
+    try {
+        // Settings also reads these capability caches. Initialize both here
+        // so rebuilding the codec choices never starts discovery on the UI.
+        (void)CachedBackendFormats();
         (void)CachedSoftwareFormats();
+        const webrtc::SdpVideoFormat h264("H264", {
+            {"level-asymmetry-allowed", "1"},
+            {"packetization-mode", "1"},
+            {"profile-level-id", "42001f"}});
+        const webrtc::SdpVideoFormat h265("H265", {
+            {"profile-id", "1"}, {"tier-flag", "0"},
+            {"level-id", "93"}, {"tx-mode", "SRST"}});
+        const bool h265_sending = H265SendingAvailable();
+        const auto probe = [&](auto probe_backend, unsigned h264_flag, unsigned h265_flag) {
+            // Probe APIs initialize only the named vendor, without software or
+            // another vendor as fallback. Coordinator calls are serialized.
+            if (HardwareRetirementFailed()) return;
+            if (probe_backend(h264, nullptr) == webrtc::external_encoder::Status::kOk) {
+                flags |= h264_flag;
+            }
+            if (h265_sending && !HardwareRetirementFailed() &&
+                probe_backend(h265, nullptr) == webrtc::external_encoder::Status::kOk) {
+                flags |= h265_flag;
+            }
+        };
+        probe(webrtc::ProbeAmfVideoEncoderAvailability, kAmfH264, kAmfH265);
+        probe(webrtc::ProbeNvencVideoEncoderAvailability, kNvencH264, kNvencH265);
+        probe(webrtc::ProbeQsvVideoEncoderAvailability, kQsvH264, kQsvH265);
+        if (HardwareRetirementFailed()) flags = kCapabilitiesReady;
+    } catch (...) {
+        // Complete pending UI requests even if discovery could not finish.
+        flags = kCapabilitiesReady;
+    }
+#elif defined(COHAVORA_HAS_X265_ENCODER)
+    // Software discovery must not set any vendor hardware capability bits.
+    (void)CachedSoftwareFormats();
 #endif
-        // Publish a complete snapshot. UI readers keep seeing ready=false
-        // while initialization or driver cleanup is in progress.
+    bool retired = platform_codec_hardware_retirement_failed.load(std::memory_order_acquire);
+#if defined(COHAVORA_HAS_BACKEND_ENCODERS)
+    retired = retired || HardwareRetirementFailed();
+#endif
+    if (retired) {
+        video_encoder_capability_flags.store(kCapabilitiesReady, std::memory_order_release);
+        video_encoder_capability_probed_generation.store(
+            video_encoder_capability_generation.load(std::memory_order_acquire),
+            std::memory_order_release);
+    } else if (video_encoder_capability_generation.load(std::memory_order_acquire) == target_gen) {
+        // Publish a complete snapshot only if still on the probed generation.
+        // UI readers keep seeing ready=false until then.
         video_encoder_capability_flags.store(flags, std::memory_order_release);
-    });
+        video_encoder_capability_probed_generation.store(target_gen, std::memory_order_release);
+    }
 #endif
 }
 
@@ -2299,22 +2470,36 @@ bool IsHardwareH264FormatSupportedForPreference(
         [[maybe_unused]] bool screenshare) {
     const auto parsed_pref = ParseEncoderPreference(preference);
     if (parsed_pref == EncoderPreference::kSoftware) return false;
-    if (parsed_pref == EncoderPreference::kVideoToolbox || parsed_pref == EncoderPreference::kAuto) {
+    if (IsExplicitPlatformCodecPreference(parsed_pref) ||
+        parsed_pref == EncoderPreference::kAuto) {
         const auto platform_hooks = GetPlatformVideoCodecHooks();
+        const bool is_videotoolbox =
+            CompareCodecName(platform_hooks.backend_name.c_str(), "videotoolbox") == 0;
+        const bool is_ohos_avcodec =
+            CompareCodecName(platform_hooks.backend_name.c_str(), "ohos_avcodec") == 0;
+        const bool matches_preference =
+            parsed_pref == EncoderPreference::kAuto
+                ? (is_videotoolbox || is_ohos_avcodec)
+                : MatchesRegisteredPlatformCodecBackend(parsed_pref, platform_hooks);
         if (!platform_codec_hardware_retirement_failed.load(std::memory_order_acquire) &&
-            CompareCodecName(platform_hooks.backend_name.c_str(), "videotoolbox") == 0 &&
+            matches_preference &&
             CodecNameEquals(format, "H264")) {
             const auto platform_formats = PlatformEncoderFormats(platform_hooks);
             if (!platform_formats.empty()) {
                 return format.IsCodecInList(platform_formats);
             }
 #if !defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-            if (capabilities.ready && capabilities.videotoolbox.h264) {
-                return true;
+            if (capabilities.ready) {
+                if (is_videotoolbox && capabilities.videotoolbox.h264) {
+                    return true;
+                }
+                if (is_ohos_avcodec && capabilities.ohos_avcodec.h264) {
+                    return true;
+                }
             }
 #endif
         }
-        if (parsed_pref == EncoderPreference::kVideoToolbox) {
+        if (IsExplicitPlatformCodecPreference(parsed_pref)) {
             return false;
         }
     }
@@ -2603,12 +2788,23 @@ bool WebRTCManager::InitializeLocked() {
             if (adm_) {
                 const bool ready = adm_->Init() == 0;
                 bool use_os_managed_routing = audio_hooks.os_managed_routing;
-#if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(__OHOS__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
                 if (!audio_hooks.create_adm) {
                     use_os_managed_routing = true;
                 }
 #endif
                 os_managed_audio_routing_ = use_os_managed_routing;
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+                constexpr bool kIosTarget = true;
+#else
+                constexpr bool kIosTarget = false;
+#endif
+                const bool require_activation = use_os_managed_routing &&
+                    (audio_hooks.require_host_audio_session_activation || kIosTarget);
+                const bool initial_active = !require_activation;
+                static_cast<PlayoutOnlyAudioDeviceModule*>(adm_.get())
+                    ->ConfigureAudioSessionGate(use_os_managed_routing, initial_active);
+                host_audio_session_active_.store(initial_active, std::memory_order_release);
                 if (use_os_managed_routing) {
                     if (!ready) {
                         EmitRtcLifecycle(diagnostic::RtcStatus::PlayoutDeviceFailed);
@@ -2682,7 +2878,7 @@ bool WebRTCManager::InitializeLocked() {
                 }
                 playout_device_selected_ = playout_device_identity_.has_value();
                 playout_device_is_default_ = true;
-#else
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
                 // Linux ADM has no WindowsDeviceType overload. Index zero is
                 // the PulseAudio/ALSA system default for each direction.
                 const bool playout_selected = ready &&
@@ -2700,6 +2896,11 @@ bool WebRTCManager::InitializeLocked() {
                 }
                 playout_device_selected_ = playout_device_identity_.has_value();
                 playout_device_is_default_ = true;
+#else
+                EmitRtcLifecycle(diagnostic::RtcStatus::PlayoutDeviceFailed);
+                playout_device_selected_ = false;
+                playout_device_is_default_ = false;
+                recording_device_selected_ = false;
 #endif
                 playout_device_index_ = 0;
             }
@@ -3479,6 +3680,10 @@ bool WebRTCManager::EnsurePlayout() {
         // Keep output closed until a PeerConnection binds that callback.
         const auto* playout = static_cast<PlayoutOnlyAudioDeviceModule*>(adm_.get());
         if (!playout->HasAudioCallback()) return finish(false);
+        if (os_managed_audio_routing_ && !playout->IsHostAudioSessionActive()) {
+            (void)adm_->StartPlayout();
+            return finish(true);
+        }
         if (adm_->Playing()) {
 #if defined(_WIN32)
             windows_default_playout_should_resume_ = true;
@@ -3499,6 +3704,30 @@ bool WebRTCManager::EnsurePlayout() {
 #endif
         return finish(playing);
     });
+}
+
+bool WebRTCManager::SetHostAudioSessionActive(bool active) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_ || !adm_ || !worker_thread_) {
+        host_audio_session_active_.store(active, std::memory_order_release);
+        return true;
+    }
+    const auto apply = [this, active]() -> bool {
+        auto* adm = static_cast<PlayoutOnlyAudioDeviceModule*>(adm_.get());
+        return adm ? adm->SetHostAudioSessionActive(active) : false;
+    };
+    const bool ok = worker_thread_->IsCurrent()
+        ? apply()
+        : worker_thread_->BlockingCall(apply);
+    host_audio_session_active_.store(ok ? active : false, std::memory_order_release);
+    if (!ok) {
+        EmitRtcLifecycle(diagnostic::RtcStatus::PlayoutDeviceFailed);
+    }
+    return ok;
+}
+
+bool WebRTCManager::IsHostAudioSessionActive() const {
+    return host_audio_session_active_.load(std::memory_order_acquire);
 }
 
 void WebRTCManager::Deinitialize() {
@@ -3611,6 +3840,7 @@ void WebRTCManager::DeinitializeLocked() {
     recording_device_selected_ = false;
     recording_device_index_ = 0;
     os_managed_audio_routing_ = false;
+    host_audio_session_active_.store(true, std::memory_order_release);
 #if !defined(_WIN32)
     playout_device_identity_.reset();
     recording_device_identity_.reset();

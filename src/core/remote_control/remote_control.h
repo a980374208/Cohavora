@@ -33,7 +33,7 @@ enum class Reason { None, Declined, Cancelled, Timeout, Unavailable, PeerChanged
 // contract, not the mere presence of a portal method or an input device.
 enum class CapabilityStatus { Available, UnsupportedPlatform, UnsupportedWindowSystem,
                               UnsupportedKeyboardMapping, HostSafetyUnavailable };
-enum class NativeKeyEncoding { Unavailable, WindowsSet1, LinuxEvdevOffset8, PointerOnly };
+enum class NativeKeyEncoding { Unavailable, WindowsSet1, LinuxEvdevOffset8, PointerOnly, UsbHid };
 struct DirectionCapability {
     CapabilityStatus status = CapabilityStatus::UnsupportedPlatform;
     bool available() const { return status == CapabilityStatus::Available; }
@@ -45,7 +45,8 @@ struct Capabilities {
     bool canControl() const {
         return controller.available() && (controllerKeys == NativeKeyEncoding::WindowsSet1 ||
             controllerKeys == NativeKeyEncoding::LinuxEvdevOffset8 ||
-            controllerKeys == NativeKeyEncoding::PointerOnly);
+            controllerKeys == NativeKeyEncoding::PointerOnly ||
+            controllerKeys == NativeKeyEncoding::UsbHid);
     }
     bool operator==(const Capabilities&) const = default;
 };
@@ -53,8 +54,9 @@ enum class InputKind { Move, Button, Wheel, Key };
 struct Input {
     InputKind kind = InputKind::Move;
     uint16_t x = 0, y = 0;
-    int code = 0; // button 1..3; signed wheel delta; Windows Set1 make code (v2)
+    int code = 0; // button 1..3; signed wheel delta; Windows Set1 make code (v2) or USB HID Page 0x07
     bool down = false, extended = false;
+    NativeKeyEncoding keyEncoding = NativeKeyEncoding::Unavailable;
     bool valid() const;
     bool operator==(const Input&) const = default;
 };
@@ -67,6 +69,7 @@ struct Message {
     Input input;
     uint64_t inputEpoch = 0;
     bool paused = true;
+    NativeKeyEncoding negotiatedKeys = NativeKeyEncoding::Unavailable;
 };
 inline bool AcceptsGrant(const Message& grant) {
     return !grant.grant.empty() && !grant.share.empty() && grant.epoch != 0 &&

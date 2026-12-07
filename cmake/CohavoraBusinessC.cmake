@@ -11,6 +11,11 @@ add_library(cohavora_business_c STATIC
     ${PROJECT_SOURCE_DIR}/src/business_c/orchestration_c.cpp
     ${PROJECT_SOURCE_DIR}/src/business_c/account_auth_retry_c.cpp
     ${PROJECT_SOURCE_DIR}/src/business_c/prejoin_minutes_update_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/business_c/offline_asr_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/business_c/collab_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/business_c/net_protocol_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/business_c/agent_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/business_c/screen_share_policy_c.cpp
 )
 
 target_include_directories(cohavora_business_c

@@ -21,7 +21,9 @@ constexpr bool CanRetryWithoutResponse(std::string_view path) noexcept {
         path == "/meeting/get_meetings" || path == "/meeting/get_meeting" ||
         path == "/user/get_profile" || path == "/directory/search" ||
         path == "/directory/get_org_tree" || path == "/directory/get_dept_members" ||
-        path == "/contact/sync_snapshot" || path == "/contact/list_requests";
+        path == "/contact/sync_snapshot" || path == "/contact/list_requests" ||
+        path == "/call/active" || path == "/user/register_push_token" ||
+        path == "/user/unregister_push_token";
 }
 
 } // namespace cohavora::auth

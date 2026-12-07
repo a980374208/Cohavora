@@ -21,12 +21,12 @@
 #endif
 
 /*
- * cohavora_business_c ABI v1-rc (pre-freeze release candidate).
+ * cohavora_business_c ABI v1 (frozen stable release).
  * Pure C11 interface exposing cohavora_business_core without Qt, WebRTC,
  * Protobuf, or ASIO dependencies.
  */
 #define COHAVORA_BUSINESS_C_ABI_VERSION UINT32_C(1)
-#define COHAVORA_BUSINESS_C_ABI_TAG "v1-rc"
+#define COHAVORA_BUSINESS_C_ABI_TAG "v1"
 
 #ifdef __cplusplus
 extern "C" {
@@ -190,7 +190,8 @@ typedef enum cohavora_rc_key_encoding {
     COHAVORA_RC_KEYS_UNAVAILABLE = 0,
     COHAVORA_RC_KEYS_WINDOWS_SET1 = 1,
     COHAVORA_RC_KEYS_LINUX_EVDEV_OFFSET8 = 2,
-    COHAVORA_RC_KEYS_POINTER_ONLY = 3
+    COHAVORA_RC_KEYS_POINTER_ONLY = 3,
+    COHAVORA_RC_KEYS_USB_HID = 4
 } cohavora_rc_key_encoding;
 
 typedef enum cohavora_rc_input_kind {
@@ -234,7 +235,8 @@ typedef struct cohavora_rc_input {
     int32_t code;
     uint8_t down;
     uint8_t extended;
-    uint8_t reserved[2];
+    uint8_t key_encoding; /* cohavora_rc_key_encoding */
+    uint8_t reserved;
 } cohavora_rc_input;
 
 typedef struct cohavora_rc_message {
@@ -252,7 +254,8 @@ typedef struct cohavora_rc_message {
     cohavora_rc_input input;
     uint64_t input_epoch;
     uint8_t paused;
-    uint8_t reserved[7];
+    uint8_t negotiated_keys; /* cohavora_rc_key_encoding */
+    uint8_t reserved[6];
 } cohavora_rc_message;
 
 typedef struct cohavora_rc_capabilities {
@@ -360,6 +363,18 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_rc_map_absolute(
     int32_t virtual_height,
     int32_t* out_x,
     int32_t* out_y);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_rc_is_valid_usb_hid_usage(uint16_t hid_usage);
+COHAVORA_BUSINESS_C_API uint16_t cohavora_rc_win_set1_to_usb_hid(
+    uint8_t scan_code,
+    uint8_t extended);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_rc_usb_hid_to_win_set1(
+    uint16_t hid_usage,
+    uint8_t* out_scan_code,
+    uint8_t* out_extended);
+COHAVORA_BUSINESS_C_API uint16_t cohavora_rc_linux_evdev_to_usb_hid(uint32_t evdev_code);
+COHAVORA_BUSINESS_C_API uint32_t cohavora_rc_usb_hid_to_linux_evdev(uint16_t hid_usage);
+COHAVORA_BUSINESS_C_API uint16_t cohavora_rc_macos_cgkeycode_to_usb_hid(uint16_t cg_keycode);
+COHAVORA_BUSINESS_C_API int32_t cohavora_rc_usb_hid_to_macos_cgkeycode(uint16_t hid_usage);
 
 COHAVORA_BUSINESS_C_API cohavora_rc_runtime* cohavora_rc_runtime_create(
     const cohavora_rc_runtime_callbacks* callbacks);
@@ -1628,6 +1643,1061 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ed25519_verify(
     size_t signature_len,
     const uint8_t* public_key,
     size_t public_key_len);
+
+/* =========================================================================
+ * 9. Offline Speech Recognition (dynamic Vosk / Sherpa backend)
+ * ========================================================================= */
+
+typedef struct cohavora_offline_asr cohavora_offline_asr;
+
+typedef struct cohavora_offline_asr_options {
+    uint32_t struct_size;
+    uint32_t reserved;
+    int64_t partial_throttle_ms; /* <= 0 defaults to 350 ms */
+    const char* model_path;
+    const char* language;        /* NULL or empty defaults to "zh" */
+} cohavora_offline_asr_options;
+
+typedef struct cohavora_offline_asr_caption {
+    uint32_t struct_size;
+    uint8_t is_final;
+    uint8_t reserved[3];
+    const char* speaker;
+    const char* track;
+    const char* segment_id;
+    const char* text;
+    const char* language;
+} cohavora_offline_asr_caption;
+
+typedef void (*cohavora_offline_asr_caption_fn)(
+    const cohavora_offline_asr_caption* caption,
+    void* user_data);
+
+COHAVORA_BUSINESS_C_API uint8_t cohavora_offline_asr_is_backend_available(void);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_offline_asr_is_sherpa_available(void);
+COHAVORA_BUSINESS_C_API cohavora_offline_asr* cohavora_offline_asr_create(
+    const cohavora_offline_asr_options* options,
+    cohavora_offline_asr_caption_fn callback,
+    void* user_data);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_offline_asr_offer_pcm(
+    cohavora_offline_asr* asr,
+    const char* speaker,
+    const char* track,
+    const int16_t* samples,
+    size_t sample_count,
+    int32_t sample_rate,
+    int32_t channels);
+COHAVORA_BUSINESS_C_API void cohavora_offline_asr_stop(
+    cohavora_offline_asr* asr);
+COHAVORA_BUSINESS_C_API void cohavora_offline_asr_destroy(
+    cohavora_offline_asr* asr);
+
+/* =========================================================================
+ * 10. Collaboration Codecs (Share Annotation, Moderation, Live Transcript)
+ * ========================================================================= */
+
+#define COHAVORA_ANNOTATION_V1_TOPIC "cohavora.annotation.v1"
+#define COHAVORA_ANNOTATION_V2_TOPIC "cohavora.annotation.v2"
+#define COHAVORA_ANNOTATION_MAX_POINTS 512
+#define COHAVORA_MODERATION_HAND_TOPIC "cohavora.control"
+#define COHAVORA_MODERATION_JSON_TOPIC "cohavora.moderation"
+#define COHAVORA_MODERATION_MAX_BYTES 16384
+#define COHAVORA_MODERATION_MAX_TARGETS 200
+
+typedef enum cohavora_annotation_action {
+    COHAVORA_ANNOTATION_ACTION_ADD = 0,
+    COHAVORA_ANNOTATION_ACTION_UNDO = 1,
+    COHAVORA_ANNOTATION_ACTION_CLEAR = 2,
+    COHAVORA_ANNOTATION_ACTION_CLEAR_AUTHOR = 3,
+    COHAVORA_ANNOTATION_ACTION_LASER = 4
+} cohavora_annotation_action;
+
+typedef enum cohavora_annotation_tool {
+    COHAVORA_ANNOTATION_TOOL_PEN = 0,
+    COHAVORA_ANNOTATION_TOOL_HIGHLIGHTER = 1,
+    COHAVORA_ANNOTATION_TOOL_LINE = 2,
+    COHAVORA_ANNOTATION_TOOL_RECTANGLE = 3,
+    COHAVORA_ANNOTATION_TOOL_ELLIPSE = 4,
+    COHAVORA_ANNOTATION_TOOL_ARROW = 5,
+    COHAVORA_ANNOTATION_TOOL_TEXT = 6,
+    COHAVORA_ANNOTATION_TOOL_ERASER = 7,
+    COHAVORA_ANNOTATION_TOOL_LASER = 8,
+    COHAVORA_ANNOTATION_TOOL_PAN = 9
+} cohavora_annotation_tool;
+
+typedef struct cohavora_annotation_point {
+    float x;
+    float y;
+} cohavora_annotation_point;
+
+typedef struct cohavora_annotation_packet_input {
+    uint32_t struct_size;
+    int32_t action; /* cohavora_annotation_action */
+    int32_t tool;   /* cohavora_annotation_tool */
+    uint32_t color_argb;
+    double width;
+    uint64_t revision;
+    const char* share_owner;
+    const char* share_track_sid;
+    const char* author_id;
+    const char* stroke_id;
+    const char* text;
+    const cohavora_annotation_point* points;
+    size_t point_count;
+    cohavora_annotation_point start;
+    cohavora_annotation_point end;
+    cohavora_annotation_point laser_point;
+    uint8_t in_video;
+    uint8_t has_stroke;
+    uint8_t has_start;
+    uint8_t has_end;
+    uint8_t has_laser_point;
+    uint8_t scoped;
+    uint8_t reserved[2];
+} cohavora_annotation_packet_input;
+
+typedef struct cohavora_annotation_packet_view {
+    uint32_t struct_size;
+    int32_t action; /* cohavora_annotation_action */
+    int32_t tool;   /* cohavora_annotation_tool */
+    uint32_t color_argb;
+    double width;
+    uint64_t revision;
+    const char* sender_identity;
+    const char* share_owner;
+    const char* share_track_sid;
+    const char* author_id;
+    const char* stroke_id;
+    const char* text;
+    const cohavora_annotation_point* points;
+    size_t point_count;
+    cohavora_annotation_point start;
+    cohavora_annotation_point end;
+    cohavora_annotation_point laser_point;
+    uint8_t in_video;
+    uint8_t has_stroke;
+    uint8_t has_start;
+    uint8_t has_end;
+    uint8_t has_laser_point;
+    uint8_t reserved[3];
+} cohavora_annotation_packet_view;
+
+typedef void (*cohavora_annotation_packet_fn)(
+    const cohavora_annotation_packet_view* view,
+    void* user_data);
+
+typedef struct cohavora_annotation_tracker cohavora_annotation_tracker;
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_annotation_packet_encode_json(
+    const cohavora_annotation_packet_input* input,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_annotation_packet_decode_json(
+    const char* sender_identity,
+    const char* raw_json,
+    uint8_t scoped,
+    cohavora_annotation_packet_fn visitor,
+    void* user_data);
+COHAVORA_BUSINESS_C_API cohavora_annotation_tracker* cohavora_annotation_tracker_create(void);
+COHAVORA_BUSINESS_C_API void cohavora_annotation_tracker_destroy(
+    cohavora_annotation_tracker* tracker);
+COHAVORA_BUSINESS_C_API void cohavora_annotation_tracker_clear(
+    cohavora_annotation_tracker* tracker);
+COHAVORA_BUSINESS_C_API size_t cohavora_annotation_tracker_size(
+    const cohavora_annotation_tracker* tracker);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_annotation_tracker_check_and_project(
+    cohavora_annotation_tracker* tracker,
+    const char* selected_owner,
+    const char* selected_track,
+    const char* sender_identity,
+    const char* raw_json,
+    uint8_t scoped,
+    cohavora_annotation_packet_fn visitor,
+    void* user_data);
+
+typedef enum cohavora_moderation_notify_type {
+    COHAVORA_MODERATION_NOTIFY_UNKNOWN = 0,
+    COHAVORA_MODERATION_NOTIFY_STREAM_OPERATE = 1,
+    COHAVORA_MODERATION_NOTIFY_MEETING_HOST = 2,
+    COHAVORA_MODERATION_NOTIFY_KICK_OFF = 3
+} cohavora_moderation_notify_type;
+
+typedef enum cohavora_moderation_json_command {
+    COHAVORA_MODERATION_CMD_MUTE_ALL = 0,
+    COHAVORA_MODERATION_CMD_UNMUTE_ALL = 1,
+    COHAVORA_MODERATION_CMD_MUTE_PARTICIPANT = 2,
+    COHAVORA_MODERATION_CMD_REMOVE_PARTICIPANT = 3,
+    COHAVORA_MODERATION_CMD_END_MEETING_FOR_ALL = 4,
+    COHAVORA_MODERATION_CMD_RAISE_HAND = 5,
+    COHAVORA_MODERATION_CMD_LOWER_HAND = 6,
+    COHAVORA_MODERATION_CMD_SPOTLIGHT = 7
+} cohavora_moderation_json_command;
+
+typedef struct cohavora_moderation_stream_op_item {
+    const char* user_id;
+    uint8_t has_camera_on_entry;
+    uint8_t camera_on_entry;
+    uint8_t has_microphone_on_entry;
+    uint8_t microphone_on_entry;
+    uint8_t reserved[4];
+} cohavora_moderation_stream_op_item;
+
+typedef struct cohavora_moderation_notify_view {
+    uint32_t struct_size;
+    int32_t message_type; /* cohavora_moderation_notify_type */
+    const char* operator_user_id;
+    const cohavora_moderation_stream_op_item* stream_operations;
+    size_t stream_operation_count;
+    const char* target_user_id;
+    const char* nickname;
+    const char* host_type;
+    int32_t reason_code;
+    uint32_t reserved;
+    const char* reason;
+} cohavora_moderation_notify_view;
+
+typedef void (*cohavora_moderation_notify_fn)(
+    const cohavora_moderation_notify_view* view,
+    void* user_data);
+
+typedef struct cohavora_moderation_local_stream_operate {
+    uint32_t struct_size;
+    uint8_t has_camera_on_entry;
+    uint8_t camera_on_entry;
+    uint8_t has_microphone_on_entry;
+    uint8_t microphone_on_entry;
+} cohavora_moderation_local_stream_operate;
+
+typedef struct cohavora_moderation_json_packet {
+    uint32_t struct_size;
+    int32_t command; /* cohavora_moderation_json_command */
+    uint8_t value_bool;
+    uint8_t reserved[7];
+    int64_t timestamp_ms;
+    const char* sender_identity;
+    const char* target_identity;
+} cohavora_moderation_json_packet;
+
+typedef void (*cohavora_moderation_json_fn)(
+    const cohavora_moderation_json_packet* packet,
+    void* user_data);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_encode_stream_operate(
+    const char* operator_user_id,
+    const char* const* target_user_ids,
+    size_t target_count,
+    uint8_t has_camera_on_entry,
+    uint8_t camera_on_entry,
+    uint8_t has_microphone_on_entry,
+    uint8_t microphone_on_entry,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_encode_kick_off(
+    const char* operator_user_id,
+    const char* target_user_id,
+    const char* nickname,
+    int32_t reason_code,
+    const char* reason,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_encode_meeting_host(
+    const char* operator_user_id,
+    const char* operator_nickname,
+    const char* target_user_id,
+    const char* host_type,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_decode_notify_pb(
+    const uint8_t* data,
+    size_t len,
+    cohavora_moderation_notify_fn visitor,
+    void* user_data);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_decode_stream_operate_local(
+    const uint8_t* data,
+    size_t len,
+    const char* local_user_id,
+    cohavora_moderation_local_stream_operate* out_event,
+    char* out_operator_buf,
+    size_t out_operator_cap);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_encode_hand_json(
+    uint8_t raised,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_decode_hand_json(
+    const char* raw_json,
+    uint8_t* out_raised);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_encode_json(
+    const cohavora_moderation_json_packet* packet,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_decode_json(
+    const char* raw_json,
+    int64_t fallback_timestamp_ms,
+    cohavora_moderation_json_fn visitor,
+    void* user_data);
+
+typedef struct cohavora_transcript_aggregator cohavora_transcript_aggregator;
+
+typedef struct cohavora_transcript_segment_view {
+    uint32_t struct_size;
+    uint32_t reserved0;
+    int64_t timestamp_ms;
+    int64_t end_time_ms;
+    const char* segment_id;
+    const char* speaker_identity;
+    const char* speaker_name;
+    const char* track_sid;
+    const char* text;
+    const char* translated_text;
+    const char* source_language;
+    const char* language;
+    uint8_t is_final;
+    uint8_t is_local_speaker;
+    uint8_t is_translated;
+    uint8_t is_agent_generated;
+    uint8_t reserved1[4];
+} cohavora_transcript_segment_view;
+
+typedef void (*cohavora_transcript_segment_fn)(
+    const cohavora_transcript_segment_view* segment,
+    void* user_data);
+
+COHAVORA_BUSINESS_C_API cohavora_transcript_aggregator* cohavora_transcript_aggregator_create(
+    size_t max_entries);
+COHAVORA_BUSINESS_C_API void cohavora_transcript_aggregator_destroy(
+    cohavora_transcript_aggregator* agg);
+COHAVORA_BUSINESS_C_API void cohavora_transcript_aggregator_clear(
+    cohavora_transcript_aggregator* agg);
+COHAVORA_BUSINESS_C_API size_t cohavora_transcript_aggregator_count(
+    const cohavora_transcript_aggregator* agg);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_transcript_aggregator_ingest_native(
+    cohavora_transcript_aggregator* agg,
+    const char* speaker_identity,
+    const char* segment_id,
+    const char* text,
+    const char* source_text,
+    const char* source_language,
+    const char* language,
+    const char* track_sid,
+    int64_t timestamp_ms,
+    int64_t end_time_ms,
+    uint8_t is_final,
+    uint8_t is_translated,
+    uint8_t is_local_speaker,
+    uint8_t is_agent_generated,
+    const char* resolved_speaker_name);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_transcript_aggregator_ingest_raw(
+    cohavora_transcript_aggregator* agg,
+    const char* participant_identity,
+    const char* default_segment_id,
+    const char* raw_payload,
+    size_t raw_len,
+    uint8_t is_local_speaker,
+    int64_t now_ms,
+    const char* resolved_speaker_name);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_transcript_aggregator_for_each(
+    const cohavora_transcript_aggregator* agg,
+    cohavora_transcript_segment_fn visitor,
+    void* user_data);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_transcript_aggregator_export_markdown(
+    const cohavora_transcript_aggregator* agg,
+    const char* meeting_title,
+    const char* meeting_code,
+    int64_t generated_at_ms,
+    uint8_t is_ai_generated,
+    const char* overview,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+/* =========================================================================
+ * 11. OpenMeeting Network Protocol & WebSocket Event Stream (Option B Hooks)
+ * ========================================================================= */
+
+#define COHAVORA_OM_MAX_HTTP_RESPONSE_BYTES (4u * 1024u * 1024u)
+#define COHAVORA_OM_WS_CLOSE_SESSION_KICKED 4001u
+
+typedef enum cohavora_endpoint_status {
+    COHAVORA_ENDPOINT_UNCONFIGURED = 0,
+    COHAVORA_ENDPOINT_INVALID_URL = 1,
+    COHAVORA_ENDPOINT_HTTPS_ALLOWED = 2,
+    COHAVORA_ENDPOINT_DEBUG_HTTP_ALLOWED = 3,
+    COHAVORA_ENDPOINT_INSECURE_BLOCKED = 4
+} cohavora_endpoint_status;
+
+typedef enum cohavora_http_failure_layer {
+    COHAVORA_HTTP_LAYER_NONE = 0,
+    COHAVORA_HTTP_LAYER_POLICY = 1,
+    COHAVORA_HTTP_LAYER_HTTP = 2,
+    COHAVORA_HTTP_LAYER_NETWORK = 3,
+    COHAVORA_HTTP_LAYER_BUSINESS = 4,
+    COHAVORA_HTTP_LAYER_PARSE = 5
+} cohavora_http_failure_layer;
+
+typedef enum cohavora_http_transport_error {
+    COHAVORA_HTTP_ERR_NONE = 0,
+    COHAVORA_HTTP_ERR_TRANSIENT_NETWORK = 1,
+    COHAVORA_HTTP_ERR_FATAL_NETWORK = 2,
+    COHAVORA_HTTP_ERR_REDIRECT_REJECTED = 3,
+    COHAVORA_HTTP_ERR_RESPONSE_TOO_LARGE = 4,
+    COHAVORA_HTTP_ERR_CANCELLED = 5
+} cohavora_http_transport_error;
+
+typedef enum cohavora_om_error_key {
+    COHAVORA_OM_ERR_NONE = 0,
+    COHAVORA_OM_ERR_ALREADY_REGISTERED = 1,
+    COHAVORA_OM_ERR_WRONG_PASSWORD = 2,
+    COHAVORA_OM_ERR_ACCOUNT_NOT_FOUND = 3,
+    COHAVORA_OM_ERR_SESSION_REPLACED = 4,
+    COHAVORA_OM_ERR_TOKEN_EXPIRED = 5,
+    COHAVORA_OM_ERR_MEETING_USER_LIMIT = 6,
+    COHAVORA_OM_ERR_MEETING_PASSWORD = 7,
+    COHAVORA_OM_ERR_MEETING_PERMISSION_DENIED = 8,
+    COHAVORA_OM_ERR_MEETING_UNAVAILABLE = 9,
+    COHAVORA_OM_ERR_MEETING_AGENT_ALREADY_ONLINE = 10,
+    COHAVORA_OM_ERR_MEETING_AGENT_BUSY = 11,
+    COHAVORA_OM_ERR_CONTACT_BLOCKED = 12,
+    COHAVORA_OM_ERR_CONTACT_REQUEST_NOT_FOUND = 13,
+    COHAVORA_OM_ERR_CONTACT_REQUEST_ALREADY_HANDLED = 14,
+    COHAVORA_OM_ERR_CONTACT_NOT_FOUND = 15,
+    COHAVORA_OM_ERR_DEPARTMENT_NOT_FOUND = 16,
+    COHAVORA_OM_ERR_CALL_BUSY = 17,
+    COHAVORA_OM_ERR_CALL_NOT_FOUND = 18,
+    COHAVORA_OM_ERR_CALL_ALREADY_ENDED = 19,
+    COHAVORA_OM_ERR_CALL_PERMISSION_DENIED = 20,
+    COHAVORA_OM_ERR_RECORD_NOT_FOUND = 21,
+    COHAVORA_OM_ERR_INVALID_PARAMS = 22,
+    COHAVORA_OM_ERR_SERVER_INTERNAL = 23,
+    COHAVORA_OM_ERR_SERVER_DATABASE = 24,
+    COHAVORA_OM_ERR_SERVER_NETWORK = 25,
+    COHAVORA_OM_ERR_SERVER_DATA = 26,
+    COHAVORA_OM_ERR_PARSE_FAILED = 27,
+    COHAVORA_OM_ERR_POLICY_BLOCKED = 28,
+    COHAVORA_OM_ERR_UNKNOWN = 29
+} cohavora_om_error_key;
+
+typedef enum cohavora_event_stream_state {
+    COHAVORA_EVENT_STREAM_DISCONNECTED = 0,
+    COHAVORA_EVENT_STREAM_CONNECTING = 1,
+    COHAVORA_EVENT_STREAM_CONNECTED = 2,
+    COHAVORA_EVENT_STREAM_RECONNECTING = 3
+} cohavora_event_stream_state;
+
+typedef enum cohavora_manual_presence_status {
+    COHAVORA_MANUAL_PRESENCE_ONLINE = 0,
+    COHAVORA_MANUAL_PRESENCE_AWAY = 1
+} cohavora_manual_presence_status;
+
+typedef struct cohavora_om_envelope_view {
+    uint32_t struct_size;
+    uint8_t ok;
+    uint8_t reserved0[3];
+    int32_t failure_layer;        /* cohavora_http_failure_layer */
+    int32_t client_code;
+    int32_t business_code;
+    int32_t http_status;
+    int32_t error_key;            /* cohavora_om_error_key */
+    int32_t credential_rejection; /* cohavora_credential_rejection */
+    const char* error_message;
+    const char* data_json;
+} cohavora_om_envelope_view;
+
+typedef void (*cohavora_om_envelope_fn)(
+    const cohavora_om_envelope_view* view,
+    void* user_data);
+
+typedef struct cohavora_http_header_pair {
+    const char* name;
+    const char* value;
+} cohavora_http_header_pair;
+
+typedef struct cohavora_http_dispatch_view {
+    uint32_t struct_size;
+    int32_t timeout_ms;
+    uint64_t request_id;
+    const char* url;
+    const char* route_path;
+    const char* body_json;
+    const char* operation_id;
+    const cohavora_http_header_pair* headers;
+    size_t header_count;
+    size_t max_response_bytes;
+    uint8_t detached;
+    uint8_t reserved[7];
+} cohavora_http_dispatch_view;
+
+typedef struct cohavora_http_submit_options {
+    uint32_t struct_size;
+    int32_t timeout_ms;
+    const char* custom_base_url;
+    const char* anonymous_session_id;
+    const char* parent_operation_id;
+    uint8_t has_creation_encryption;
+    uint8_t creation_encryption;
+    uint8_t detached;
+    uint8_t reserved[5];
+} cohavora_http_submit_options;
+
+typedef struct cohavora_http_response_view {
+    uint32_t struct_size;
+    uint8_t ok;
+    uint8_t reserved0[3];
+    int32_t failure_layer;
+    int32_t client_code;
+    int32_t business_code;
+    int32_t http_status;
+    int32_t error_key;
+    int32_t credential_rejection;
+    const char* error_message;
+    const char* data_json;
+    const char* operation_id;
+} cohavora_http_response_view;
+
+typedef void (*cohavora_http_completion_fn)(
+    const cohavora_http_response_view* response,
+    void* user_data);
+
+typedef struct cohavora_http_transport_callbacks {
+    uint32_t struct_size;
+    uint32_t reserved0;
+    void (*send_http_post)(const cohavora_http_dispatch_view* req, void* user_data);
+    void (*evict_idle_connections)(void* user_data);
+    void (*schedule_timer)(uint64_t timer_id, int32_t delay_ms, void* user_data);
+    void (*cancel_timer)(uint64_t timer_id, void* user_data);
+    int64_t (*now_ms)(void* user_data);
+    void (*on_credential_rejected)(uint64_t auth_revision, int32_t rejection, void* user_data);
+    void* user_data;
+} cohavora_http_transport_callbacks;
+
+typedef struct cohavora_om_http_session cohavora_om_http_session;
+
+typedef struct cohavora_ws_connect_view {
+    uint32_t struct_size;
+    int32_t connect_timeout_ms;
+    uint64_t connection_id;
+    const char* url;
+    const char* token;
+    const char* operation_id;
+    uint8_t allow_insecure_ws;
+    uint8_t reserved[7];
+} cohavora_ws_connect_view;
+
+typedef struct cohavora_ws_hello_view {
+    uint32_t struct_size;
+    uint8_t sync_reset_required;
+    uint8_t has_active_incoming_call;
+    uint8_t has_self_presence;
+    uint8_t reserved;
+    int64_t server_time_ms;
+    int64_t latest_seq;
+    const char* active_incoming_call_json;
+    const char* self_presence_json;
+} cohavora_ws_hello_view;
+
+typedef struct cohavora_ws_event_view {
+    uint32_t struct_size;
+    int32_t frame_type;
+    int64_t seq;
+    int64_t timestamp_ms;
+    const char* type_name;
+    const char* payload_json;
+} cohavora_ws_event_view;
+
+typedef struct cohavora_ws_transport_callbacks {
+    uint32_t struct_size;
+    uint8_t auto_ack_events;
+    uint8_t reserved[3];
+    void (*ws_connect)(const cohavora_ws_connect_view* req, void* user_data);
+    void (*ws_send_text)(uint64_t connection_id, const char* text, void* user_data);
+    void (*ws_close)(uint64_t connection_id, uint16_t code, const char* reason, void* user_data);
+    void (*schedule_timer)(uint64_t timer_id, int32_t delay_ms, void* user_data);
+    void (*cancel_timer)(uint64_t timer_id, void* user_data);
+    int64_t (*now_ms)(void* user_data);
+    int32_t (*jitter_permille)(void* user_data);
+    void (*on_state_changed)(int32_t state, void* user_data);
+    void (*on_hello)(const cohavora_ws_hello_view* hello, void* user_data);
+    void (*on_event)(const cohavora_ws_event_view* event, void* user_data);
+    void (*on_sync_seq_advanced)(int64_t seq, void* user_data);
+    void (*on_sync_reset_required)(void* user_data);
+    void (*on_session_kicked)(const char* reason, void* user_data);
+    void (*on_session_auth_rejected)(const char* reason, void* user_data);
+    void* user_data;
+} cohavora_ws_transport_callbacks;
+
+typedef struct cohavora_user_event_stream cohavora_user_event_stream;
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_endpoint_evaluate(
+    const char* raw_url,
+    uint8_t debug_http_enabled,
+    int32_t* out_status,
+    char* out_canonical,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_endpoint_is_same_origin(
+    const char* base_url,
+    const char* target_url);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_endpoint_build_ws_url(
+    const char* base_url,
+    int64_t since_seq,
+    char* out_url,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_redact_url(
+    const char* raw_url,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_redact_log_text(
+    const char* raw_text,
+    size_t raw_len,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API int32_t cohavora_account_validate_credentials(
+    const char* account,
+    const char* password);
+COHAVORA_BUSINESS_C_API int32_t cohavora_om_classify_error(
+    int32_t failure_layer,
+    int32_t client_code,
+    int32_t business_code,
+    const char* raw_message,
+    uint8_t force_token_expired);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_om_route_is_valid(const char* route_path);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_om_route_requires_auth(const char* route_path);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_om_parse_envelope(
+    int32_t http_status,
+    const uint8_t* body,
+    size_t body_len,
+    int32_t transport_error,
+    cohavora_om_envelope_fn visitor,
+    void* user_data);
+
+COHAVORA_BUSINESS_C_API cohavora_om_http_session* cohavora_om_http_session_create(
+    const cohavora_http_transport_callbacks* callbacks);
+COHAVORA_BUSINESS_C_API void cohavora_om_http_session_destroy(
+    cohavora_om_http_session* session);
+COHAVORA_BUSINESS_C_API void cohavora_om_http_session_set_debug_http(
+    cohavora_om_http_session* session,
+    uint8_t enabled);
+COHAVORA_BUSINESS_C_API int32_t cohavora_om_http_session_set_base_url(
+    cohavora_om_http_session* session,
+    const char* url);
+COHAVORA_BUSINESS_C_API int32_t cohavora_om_http_session_set_registration_base_url(
+    cohavora_om_http_session* session,
+    const char* url);
+COHAVORA_BUSINESS_C_API void cohavora_om_http_session_set_credentials(
+    cohavora_om_http_session* session,
+    const char* token,
+    const char* user_id);
+COHAVORA_BUSINESS_C_API uint64_t cohavora_om_http_session_begin_login(
+    cohavora_om_http_session* session);
+COHAVORA_BUSINESS_C_API void cohavora_om_http_session_clear_credentials(
+    cohavora_om_http_session* session);
+COHAVORA_BUSINESS_C_API uint64_t cohavora_om_http_session_auth_revision(
+    const cohavora_om_http_session* session);
+COHAVORA_BUSINESS_C_API uint64_t cohavora_om_http_session_submit_post(
+    cohavora_om_http_session* session,
+    const char* route_path,
+    const char* body_json,
+    const cohavora_http_submit_options* options,
+    cohavora_http_completion_fn on_complete,
+    void* user_data);
+COHAVORA_BUSINESS_C_API void cohavora_om_http_session_on_response(
+    cohavora_om_http_session* session,
+    uint64_t request_id,
+    int32_t http_status,
+    int32_t transport_error,
+    uint8_t response_started,
+    const uint8_t* body,
+    size_t body_len);
+COHAVORA_BUSINESS_C_API void cohavora_om_http_session_on_timer_fired(
+    cohavora_om_http_session* session,
+    uint64_t timer_id);
+
+COHAVORA_BUSINESS_C_API cohavora_user_event_stream* cohavora_user_event_stream_create(
+    const cohavora_ws_transport_callbacks* callbacks);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_destroy(
+    cohavora_user_event_stream* stream);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_set_debug_http(
+    cohavora_user_event_stream* stream,
+    uint8_t enabled);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_set_endpoint(
+    cohavora_user_event_stream* stream,
+    const char* http_base_url);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_set_credentials(
+    cohavora_user_event_stream* stream,
+    const char* token,
+    uint64_t auth_generation);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_clear_credentials(
+    cohavora_user_event_stream* stream);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_set_initial_since_seq(
+    cohavora_user_event_stream* stream,
+    int64_t seq,
+    uint8_t force_reset);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_set_manual_status(
+    cohavora_user_event_stream* stream,
+    int32_t manual_status);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_send_presence_watch(
+    cohavora_user_event_stream* stream,
+    const char* const* fixed_user_ids,
+    size_t fixed_count,
+    const char* const* viewport_user_ids,
+    size_t viewport_count);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_start(
+    cohavora_user_event_stream* stream);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_stop(
+    cohavora_user_event_stream* stream);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_notify_foreground_resume(
+    cohavora_user_event_stream* stream);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_ack_event_delivered(
+    cohavora_user_event_stream* stream,
+    int64_t seq);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_on_ws_open(
+    cohavora_user_event_stream* stream,
+    uint64_t connection_id);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_on_ws_text(
+    cohavora_user_event_stream* stream,
+    uint64_t connection_id,
+    const char* json_text,
+    size_t json_len);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_on_ws_closed(
+    cohavora_user_event_stream* stream,
+    uint64_t connection_id,
+    uint16_t close_code,
+    const char* reason);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_on_ws_error(
+    cohavora_user_event_stream* stream,
+    uint64_t connection_id,
+    uint32_t http_status,
+    const char* detail);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_on_timer_fired(
+    cohavora_user_event_stream* stream,
+    uint64_t timer_id);
+COHAVORA_BUSINESS_C_API int32_t cohavora_user_event_stream_state(
+    const cohavora_user_event_stream* stream);
+COHAVORA_BUSINESS_C_API int64_t cohavora_user_event_stream_last_seq(
+    const cohavora_user_event_stream* stream);
+
+/* =========================================================================
+ * 12. AI Streaming Parser, Meeting Tool Specs & Streaming ASR Protocols
+ * ========================================================================= */
+
+typedef struct cohavora_ai_stream_parser cohavora_ai_stream_parser;
+
+typedef enum cohavora_ai_dialect {
+    COHAVORA_AI_DIALECT_OPENAI_CHAT_SSE = 0,
+    COHAVORA_AI_DIALECT_OPENAI_RESPONSES_SSE = 1,
+    COHAVORA_AI_DIALECT_ANTHROPIC_MESSAGES_SSE = 2,
+    COHAVORA_AI_DIALECT_GEMINI_GENERATE_CONTENT_SSE = 3,
+    COHAVORA_AI_DIALECT_CUSTOM_WEBHOOK_JSON = 4
+} cohavora_ai_dialect;
+
+typedef enum cohavora_asr_protocol {
+    COHAVORA_ASR_OPENAI_REALTIME = 0,
+    COHAVORA_ASR_DASHSCOPE_QWEN3_REALTIME = 1,
+    COHAVORA_ASR_DASHSCOPE_INFERENCE = 2,
+    COHAVORA_ASR_VOLCENGINE_BIGMODEL_WS = 3,
+    COHAVORA_ASR_DEEPGRAM_WS = 4,
+    COHAVORA_ASR_ASSEMBLYAI_V3_WS = 5,
+    COHAVORA_ASR_ELEVENLABS_REALTIME = 6,
+    COHAVORA_ASR_XAI_GROK_STT = 7,
+    COHAVORA_ASR_GEMINI_LIVE = 8
+} cohavora_asr_protocol;
+
+typedef enum cohavora_tool_platform_profile {
+    COHAVORA_TOOL_PLATFORM_UNIFIED = 0,
+    COHAVORA_TOOL_PLATFORM_DESKTOP = 1,
+    COHAVORA_TOOL_PLATFORM_MOBILE = 2
+} cohavora_tool_platform_profile;
+
+typedef enum cohavora_speech_model_class {
+    COHAVORA_SPEECH_NOT_SPEECH = 0,
+    COHAVORA_SPEECH_SYNC_MULTIPART = 1,
+    COHAVORA_SPEECH_SYNC_CHAT_INPUT_AUDIO = 2,
+    COHAVORA_SPEECH_ASYNC_FILETRANS = 3,
+    COHAVORA_SPEECH_REALTIME_STREAM = 4,
+    COHAVORA_SPEECH_TTS_ONLY = 5,
+    COHAVORA_SPEECH_AUDIO_UNDERSTANDING = 6
+} cohavora_speech_model_class;
+
+#define COHAVORA_EFFORT_LOW    (UINT32_C(1) << 0)
+#define COHAVORA_EFFORT_MEDIUM (UINT32_C(1) << 1)
+#define COHAVORA_EFFORT_HIGH   (UINT32_C(1) << 2)
+#define COHAVORA_EFFORT_XHIGH  (UINT32_C(1) << 3)
+
+typedef struct cohavora_ai_stream_delta_view {
+    uint32_t struct_size;
+    uint8_t has_usage;
+    uint8_t has_tool_call;
+    uint8_t is_done;
+    uint8_t switched_to_responses;
+    int64_t input_tokens;
+    int64_t output_tokens;
+    int64_t total_tokens;
+    int64_t reasoning_tokens;
+    const char* text_delta;
+    const char* reasoning_delta;
+    const char* finish_reason;
+    const char* error_message;
+    const char* tool_call_id;
+    const char* tool_call_name;
+    const char* tool_call_args_json;
+} cohavora_ai_stream_delta_view;
+
+typedef void (*cohavora_ai_stream_delta_fn)(
+    const cohavora_ai_stream_delta_view* delta,
+    void* user_data);
+
+typedef struct cohavora_ai_model_caps {
+    uint32_t struct_size;
+    int32_t speech_class; /* cohavora_speech_model_class */
+    int64_t context_length_tokens;
+    uint8_t supports_reasoning;
+    uint8_t supports_vision;
+    uint8_t from_server_metadata;
+    uint8_t is_non_chat;
+    uint32_t efforts_mask;
+} cohavora_ai_model_caps;
+
+typedef struct cohavora_meeting_tool_filter {
+    uint32_t struct_size;
+    int32_t platform; /* cohavora_tool_platform_profile */
+    uint8_t in_meeting;
+    uint8_t allow_in_meeting_tools;
+    uint8_t writes_enabled;
+    uint8_t is_host;
+    uint8_t account_directory_allowed;
+    uint8_t client_prefs_allowed;
+    uint8_t encrypted_meeting;
+    uint8_t e2ee_context_authorized;
+} cohavora_meeting_tool_filter;
+
+typedef struct cohavora_asr_session_config {
+    uint32_t struct_size;
+    int32_t protocol; /* cohavora_asr_protocol */
+    int32_t sample_rate_override;
+    uint8_t enable_server_vad;
+    uint8_t use_gzip;
+    uint8_t reserved[2];
+    const char* model;
+    const char* language;
+    const char* prompt;
+    const char* task_id;
+    const char* resource_id;
+} cohavora_asr_session_config;
+
+typedef struct cohavora_asr_server_event_view {
+    uint32_t struct_size;
+    uint32_t error_code;
+    uint8_t valid;
+    uint8_t is_ready;
+    uint8_t is_finished;
+    uint8_t is_error;
+    uint8_t is_heartbeat;
+    uint8_t has_transcript;
+    uint8_t is_final_transcript;
+    uint8_t reserved;
+    const char* segment_id;
+    const char* text;
+    const char* error_message;
+} cohavora_asr_server_event_view;
+
+typedef void (*cohavora_asr_server_event_fn)(
+    const cohavora_asr_server_event_view* ev,
+    void* user_data);
+
+COHAVORA_BUSINESS_C_API cohavora_ai_stream_parser* cohavora_ai_stream_parser_create(
+    int32_t dialect,
+    const char* content_type);
+COHAVORA_BUSINESS_C_API void cohavora_ai_stream_parser_destroy(
+    cohavora_ai_stream_parser* parser);
+COHAVORA_BUSINESS_C_API void cohavora_ai_stream_parser_reset(
+    cohavora_ai_stream_parser* parser);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_stream_parser_feed(
+    cohavora_ai_stream_parser* parser,
+    const char* bytes,
+    size_t len,
+    cohavora_ai_stream_delta_fn visitor,
+    void* user_data,
+    char* out_err_buf,
+    size_t out_err_cap);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_stream_parser_finish(
+    cohavora_ai_stream_parser* parser,
+    cohavora_ai_stream_delta_fn visitor,
+    void* user_data);
+COHAVORA_BUSINESS_C_API int32_t cohavora_ai_stream_parser_effective_dialect(
+    const cohavora_ai_stream_parser* parser);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_ai_stream_parser_using_json_fallback(
+    const cohavora_ai_stream_parser* parser);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_build_request_json(
+    const char* canonical_json,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len,
+    char* out_err_buf,
+    size_t out_err_cap);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_ai_classify_model(
+    const char* model_id,
+    const char* base_url,
+    const char* metadata_json,
+    cohavora_ai_model_caps* out_caps);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_meeting_tools_list_json(
+    const cohavora_meeting_tool_filter* filter,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_meeting_tools_validate_call(
+    const char* tool_name,
+    const char* arguments_json,
+    const cohavora_meeting_tool_filter* filter,
+    uint8_t* out_valid,
+    char* out_norm_buf,
+    size_t out_norm_cap,
+    size_t* out_norm_len,
+    char* out_block_code_buf,
+    size_t out_block_code_cap,
+    char* out_err_buf,
+    size_t out_err_cap);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_meeting_tools_validate_raw_invocation(
+    const char* invocation_json,
+    const cohavora_meeting_tool_filter* filter,
+    uint8_t* out_valid,
+    char* out_norm_buf,
+    size_t out_norm_cap,
+    size_t* out_norm_len,
+    char* out_block_code_buf,
+    size_t out_block_code_cap,
+    char* out_err_buf,
+    size_t out_err_cap);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_meeting_tools_check_e2ee_attachments(
+    uint8_t in_meeting,
+    uint8_t encrypted_meeting,
+    uint8_t e2ee_authorized,
+    uint8_t has_images,
+    uint8_t has_meeting_context_chips,
+    char* out_err_buf,
+    size_t out_err_cap);
+
+COHAVORA_BUSINESS_C_API int32_t cohavora_asr_expected_sample_rate(
+    int32_t protocol,
+    const char* model);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_build_start_frame(
+    const cohavora_asr_session_config* cfg,
+    uint8_t* out_is_binary,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_build_audio_frame(
+    const cohavora_asr_session_config* cfg,
+    const uint8_t* pcm_bytes,
+    size_t pcm_len,
+    int32_t sequence,
+    uint8_t* out_is_binary,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_build_finish_frame(
+    const cohavora_asr_session_config* cfg,
+    int32_t final_sequence,
+    uint8_t* out_is_binary,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_asr_parse_server_frame(
+    int32_t protocol,
+    uint8_t is_binary,
+    const uint8_t* data,
+    size_t len,
+    cohavora_asr_server_event_fn visitor,
+    void* user_data);
+
+/* =========================================================================
+ * 13. Screen Share Profile Resolution & Dynamic Downshift Adaptation
+ * ========================================================================= */
+
+typedef enum cohavora_screen_share_resolution_preset {
+    COHAVORA_SCREEN_SHARE_PRESET_AUTO = 0,
+    COHAVORA_SCREEN_SHARE_PRESET_720P = 1,
+    COHAVORA_SCREEN_SHARE_PRESET_1080P = 2,
+    COHAVORA_SCREEN_SHARE_PRESET_1440P = 3,
+    COHAVORA_SCREEN_SHARE_PRESET_NATIVE = 4,
+    COHAVORA_SCREEN_SHARE_PRESET_2160P = 5
+} cohavora_screen_share_resolution_preset;
+
+typedef enum cohavora_screen_share_pressure_reason {
+    COHAVORA_SCREEN_SHARE_PRESSURE_NONE = 0,
+    COHAVORA_SCREEN_SHARE_PRESSURE_BANDWIDTH = 1,
+    COHAVORA_SCREEN_SHARE_PRESSURE_CPU = 2,
+    COHAVORA_SCREEN_SHARE_PRESSURE_ENCODER_DROPS = 3,
+    COHAVORA_SCREEN_SHARE_PRESSURE_MEMORY = 4,
+    COHAVORA_SCREEN_SHARE_PRESSURE_CODEC_CAP = 5
+} cohavora_screen_share_pressure_reason;
+
+typedef struct cohavora_screen_share_profile {
+    uint32_t struct_size;
+    int32_t resolution_preset; /* cohavora_screen_share_resolution_preset */
+    int32_t fps;
+    int32_t source_width;
+    int32_t source_height;
+    int32_t target_width;
+    int32_t target_height;
+    int32_t target_bitrate_kbps;
+    int32_t tier_index;
+    int32_t reason; /* cohavora_screen_share_pressure_reason */
+    uint8_t degraded;
+    uint8_t reserved[3];
+} cohavora_screen_share_profile;
+
+typedef struct cohavora_screen_share_pressure_sample {
+    uint32_t struct_size;
+    int32_t encode_drop_permille;
+    int64_t now_ms;
+    uint8_t bandwidth_limited;
+    uint8_t cpu_limited;
+    uint8_t memory_pressure_low;
+    uint8_t reserved[5];
+} cohavora_screen_share_pressure_sample;
+
+typedef struct cohavora_screen_share_adaptor cohavora_screen_share_adaptor;
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_screen_share_resolve_profile(
+    int32_t source_width,
+    int32_t source_height,
+    int32_t resolution_preset,
+    int32_t fps,
+    int32_t cap_max_width,
+    int32_t cap_max_height,
+    cohavora_screen_share_profile* out_profile);
+
+COHAVORA_BUSINESS_C_API cohavora_screen_share_adaptor* cohavora_screen_share_adaptor_create(void);
+COHAVORA_BUSINESS_C_API void cohavora_screen_share_adaptor_destroy(
+    cohavora_screen_share_adaptor* adaptor);
+COHAVORA_BUSINESS_C_API void cohavora_screen_share_adaptor_reset(
+    cohavora_screen_share_adaptor* adaptor);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_screen_share_adaptor_configure(
+    cohavora_screen_share_adaptor* adaptor,
+    int32_t source_width,
+    int32_t source_height,
+    int32_t resolution_preset,
+    int32_t fps,
+    int32_t cap_max_width,
+    int32_t cap_max_height,
+    int32_t cap_max_fps);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_screen_share_adaptor_observe(
+    cohavora_screen_share_adaptor* adaptor,
+    const cohavora_screen_share_pressure_sample* sample,
+    cohavora_screen_share_profile* out_profile);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_screen_share_adaptor_current_profile(
+    const cohavora_screen_share_adaptor* adaptor,
+    cohavora_screen_share_profile* out_profile);
 
 #ifdef __cplusplus
 }

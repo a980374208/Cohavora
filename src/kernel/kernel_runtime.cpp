@@ -33,6 +33,8 @@ ClientPlatformIdentity DefaultClientPlatformIdentity() {
     return {"windows", "10.0", "PC"};
 #elif defined(__ANDROID__)
     return {"android", "unknown", "Android"};
+#elif defined(__OHOS__)
+    return {"harmonyos", "unknown", "HarmonyOS"};
 #elif defined(__APPLE__)
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     return {"ios", "unknown", "iPhone"};

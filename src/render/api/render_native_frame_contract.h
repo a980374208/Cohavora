@@ -37,7 +37,8 @@ typedef enum lk_native_frame_kind {
     LK_NATIVE_FRAME_DX11_SHARED_NV12 = 3,
     LK_NATIVE_FRAME_METAL_CVPIXELBUFFER = 4,
     LK_NATIVE_FRAME_LINUX_DMABUF = 5,
-    LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER = 6
+    LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER = 6,
+    LK_NATIVE_FRAME_OHOS_NATIVEBUFFER = 7
 } lk_native_frame_kind;
 
 typedef enum lk_native_sync_kind {

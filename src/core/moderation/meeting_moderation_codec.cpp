@@ -1,0 +1,512 @@
+#include "src/core/moderation/meeting_moderation_codec.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <limits>
+#include <string>
+
+namespace cohavora::moderation {
+namespace {
+
+std::string TrimWhitespace(std::string_view s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])) != 0) ++start;
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])) != 0) --end;
+    return std::string(s.substr(start, end - start));
+}
+
+void WriteVarint(std::vector<uint8_t>& out, uint64_t value) {
+    while (value >= 0x80u) {
+        out.push_back(static_cast<uint8_t>((value & 0x7Fu) | 0x80u));
+        value >>= 7;
+    }
+    out.push_back(static_cast<uint8_t>(value));
+}
+
+void WriteTag(std::vector<uint8_t>& out, uint32_t field, uint32_t wire) {
+    WriteVarint(out, (static_cast<uint64_t>(field) << 3) | static_cast<uint64_t>(wire));
+}
+
+void WriteBool(std::vector<uint8_t>& out, uint32_t field, bool value) {
+    WriteTag(out, field, 0);
+    out.push_back(value ? 1u : 0u);
+}
+
+void WriteInt32Varint(std::vector<uint8_t>& out, uint32_t field, int32_t value) {
+    WriteTag(out, field, 0);
+    // Protobuf int32 negative values are encoded as 10-byte sign-extended 64-bit varint.
+    WriteVarint(out, static_cast<uint64_t>(static_cast<int64_t>(value)));
+}
+
+void WriteBytes(std::vector<uint8_t>& out, uint32_t field, const uint8_t* data, size_t len) {
+    WriteTag(out, field, 2);
+    WriteVarint(out, static_cast<uint64_t>(len));
+    if (len > 0 && data) {
+        out.insert(out.end(), data, data + len);
+    }
+}
+
+void WriteString(std::vector<uint8_t>& out, uint32_t field, std::string_view value) {
+    WriteBytes(out, field, reinterpret_cast<const uint8_t*>(value.data()), value.size());
+}
+
+class WireReader {
+public:
+    WireReader(const uint8_t* data, size_t start, size_t end) noexcept
+        : data_(data), pos_(start), end_(end) {}
+
+    [[nodiscard]] bool HasRemaining() const noexcept { return pos_ < end_; }
+
+    bool ReadVarint(uint64_t& out) noexcept {
+        uint64_t result = 0;
+        unsigned shift = 0;
+        while (shift < 64 && pos_ < end_) {
+            const uint8_t b = data_[pos_++];
+            result |= static_cast<uint64_t>(b & 0x7Fu) << shift;
+            if ((b & 0x80u) == 0) {
+                out = result;
+                return true;
+            }
+            shift += 7;
+        }
+        return false;
+    }
+
+    bool ReadLengthDelimited(size_t& out_start, size_t& out_end) noexcept {
+        uint64_t len = 0;
+        if (!ReadVarint(len)) return false;
+        if (len > static_cast<uint64_t>(end_ - pos_)) return false;
+        out_start = pos_;
+        pos_ += static_cast<size_t>(len);
+        out_end = pos_;
+        return true;
+    }
+
+    bool ReadString(std::string& out) {
+        size_t s = 0;
+        size_t e = 0;
+        if (!ReadLengthDelimited(s, e)) return false;
+        out.assign(reinterpret_cast<const char*>(data_ + s), e - s);
+        return true;
+    }
+
+    bool Skip(uint32_t wire_type) noexcept {
+        uint64_t dummy_u64 = 0;
+        size_t dummy_s = 0;
+        size_t dummy_e = 0;
+        switch (wire_type) {
+        case 0: return ReadVarint(dummy_u64);
+        case 1:
+            if (end_ - pos_ < 8) return false;
+            pos_ += 8;
+            return true;
+        case 2: return ReadLengthDelimited(dummy_s, dummy_e);
+        case 5:
+            if (end_ - pos_ < 4) return false;
+            pos_ += 4;
+            return true;
+        default:
+            return false;
+        }
+    }
+
+private:
+    const uint8_t* data_ = nullptr;
+    size_t pos_ = 0;
+    size_t end_ = 0;
+};
+
+bool DecodeStreamOperateData(const uint8_t* data, size_t start, size_t end, StreamOperateData& out) {
+    WireReader reader(data, start, end);
+    while (reader.HasRemaining()) {
+        uint64_t tag = 0;
+        if (!reader.ReadVarint(tag)) return false;
+        const uint32_t field = static_cast<uint32_t>(tag >> 3);
+        const uint32_t wire = static_cast<uint32_t>(tag & 0x7u);
+        if (field == 1 && wire == 2) {
+            if (out.operations.size() >= kMaxTargets) {
+                return false;
+            }
+            size_t os = 0;
+            size_t oe = 0;
+            if (!reader.ReadLengthDelimited(os, oe)) return false;
+            WireReader op_reader(data, os, oe);
+            UserStreamOperation op;
+            while (op_reader.HasRemaining()) {
+                uint64_t o_tag = 0;
+                if (!op_reader.ReadVarint(o_tag)) return false;
+                const uint32_t o_field = static_cast<uint32_t>(o_tag >> 3);
+                const uint32_t o_wire = static_cast<uint32_t>(o_tag & 0x7u);
+                if (o_field == 1 && o_wire == 2) {
+                    if (!op_reader.ReadString(op.user_id)) return false;
+                } else if (o_field == 2 && o_wire == 0) {
+                    uint64_t v = 0;
+                    if (!op_reader.ReadVarint(v)) return false;
+                    op.camera_on_entry = (v != 0);
+                } else if (o_field == 3 && o_wire == 0) {
+                    uint64_t v = 0;
+                    if (!op_reader.ReadVarint(v)) return false;
+                    op.microphone_on_entry = (v != 0);
+                } else if (!op_reader.Skip(o_wire)) {
+                    return false;
+                }
+            }
+            out.operations.push_back(std::move(op));
+        } else if (!reader.Skip(wire)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool DecodeMeetingHostData(const uint8_t* data, size_t start, size_t end, MeetingHostData& out) {
+    WireReader reader(data, start, end);
+    while (reader.HasRemaining()) {
+        uint64_t tag = 0;
+        if (!reader.ReadVarint(tag)) return false;
+        const uint32_t field = static_cast<uint32_t>(tag >> 3);
+        const uint32_t wire = static_cast<uint32_t>(tag & 0x7u);
+        if (field == 2 && wire == 2) {
+            if (!reader.ReadString(out.operator_nickname)) return false;
+        } else if (field == 3 && wire == 2) {
+            if (!reader.ReadString(out.user_id)) return false;
+        } else if (field == 4 && wire == 2) {
+            if (!reader.ReadString(out.host_type)) return false;
+        } else if (!reader.Skip(wire)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool DecodeKickOffData(const uint8_t* data, size_t start, size_t end, KickOffMeetingData& out) {
+    WireReader reader(data, start, end);
+    while (reader.HasRemaining()) {
+        uint64_t tag = 0;
+        if (!reader.ReadVarint(tag)) return false;
+        const uint32_t field = static_cast<uint32_t>(tag >> 3);
+        const uint32_t wire = static_cast<uint32_t>(tag & 0x7u);
+        if (field == 1 && wire == 2) {
+            if (!reader.ReadString(out.user_id)) return false;
+        } else if (field == 2 && wire == 2) {
+            if (!reader.ReadString(out.nickname)) return false;
+        } else if (field == 3 && wire == 0) {
+            uint64_t v = 0;
+            if (!reader.ReadVarint(v)) return false;
+            out.reason_code = static_cast<int32_t>(static_cast<uint32_t>(v));
+        } else if (field == 4 && wire == 2) {
+            if (!reader.ReadString(out.reason)) return false;
+        } else if (!reader.Skip(wire)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+std::optional<std::vector<uint8_t>> EncodeNotifyMeetingData(const NotifyMeetingData& msg) {
+    std::vector<uint8_t> notify;
+    const std::string op_id = TrimWhitespace(msg.operator_user_id);
+    if (!op_id.empty()) {
+        WriteString(notify, 1, op_id);
+    }
+
+    switch (msg.type) {
+    case NotifyMessageType::StreamOperate: {
+        if (msg.stream_operate.operations.size() > kMaxTargets) {
+            return std::nullopt;
+        }
+        std::vector<uint8_t> stream_op;
+        for (const auto& op : msg.stream_operate.operations) {
+            std::vector<uint8_t> item;
+            if (!op.user_id.empty()) {
+                WriteString(item, 1, op.user_id);
+            }
+            if (op.camera_on_entry.has_value()) {
+                WriteBool(item, 2, *op.camera_on_entry);
+            }
+            if (op.microphone_on_entry.has_value()) {
+                WriteBool(item, 3, *op.microphone_on_entry);
+            }
+            WriteBytes(stream_op, 1, item.data(), item.size());
+        }
+        WriteBytes(notify, 2, stream_op.data(), stream_op.size());
+        break;
+    }
+    case NotifyMessageType::MeetingHost: {
+        std::vector<uint8_t> host_bytes;
+        if (!msg.meeting_host.operator_nickname.empty()) {
+            WriteString(host_bytes, 2, msg.meeting_host.operator_nickname);
+        }
+        if (!msg.meeting_host.user_id.empty()) {
+            WriteString(host_bytes, 3, msg.meeting_host.user_id);
+        }
+        if (!msg.meeting_host.host_type.empty()) {
+            WriteString(host_bytes, 4, msg.meeting_host.host_type);
+        }
+        WriteBytes(notify, 3, host_bytes.data(), host_bytes.size());
+        break;
+    }
+    case NotifyMessageType::KickOffMeeting: {
+        std::vector<uint8_t> kick_bytes;
+        if (!msg.kick_off.user_id.empty()) {
+            WriteString(kick_bytes, 1, msg.kick_off.user_id);
+        }
+        if (!msg.kick_off.nickname.empty()) {
+            WriteString(kick_bytes, 2, msg.kick_off.nickname);
+        }
+        if (msg.kick_off.reason_code != 0) {
+            WriteInt32Varint(kick_bytes, 3, msg.kick_off.reason_code);
+        }
+        if (!msg.kick_off.reason.empty()) {
+            WriteString(kick_bytes, 4, msg.kick_off.reason);
+        }
+        WriteBytes(notify, 4, kick_bytes.data(), kick_bytes.size());
+        break;
+    }
+    case NotifyMessageType::Unknown:
+        return std::nullopt;
+    }
+
+    if (notify.empty() || notify.size() > kMaxPayloadBytes) {
+        return std::nullopt;
+    }
+    return notify;
+}
+
+std::optional<std::vector<uint8_t>> EncodeStreamOperate(
+    std::string_view operator_user_id,
+    const std::vector<std::string>& target_user_ids,
+    std::optional<bool> camera_on_entry,
+    std::optional<bool> microphone_on_entry) {
+    if (!camera_on_entry.has_value() && !microphone_on_entry.has_value()) {
+        return std::nullopt;
+    }
+    NotifyMeetingData msg;
+    msg.operator_user_id = TrimWhitespace(operator_user_id);
+    msg.type = NotifyMessageType::StreamOperate;
+
+    for (const auto& raw_id : target_user_ids) {
+        std::string uid = TrimWhitespace(raw_id);
+        if (uid.empty()) continue;
+        const bool duplicate = std::any_of(
+            msg.stream_operate.operations.begin(),
+            msg.stream_operate.operations.end(),
+            [&](const UserStreamOperation& existing) { return existing.user_id == uid; });
+        if (duplicate) continue;
+        if (msg.stream_operate.operations.size() >= kMaxTargets) {
+            return std::nullopt;
+        }
+        msg.stream_operate.operations.push_back(
+            UserStreamOperation{std::move(uid), camera_on_entry, microphone_on_entry});
+    }
+    if (msg.stream_operate.operations.empty()) {
+        return std::nullopt;
+    }
+    return EncodeNotifyMeetingData(msg);
+}
+
+std::optional<NotifyMeetingData> DecodeNotifyMeetingData(
+    const uint8_t* data,
+    size_t len) {
+    if (!data || len == 0 || len > kMaxPayloadBytes) {
+        return std::nullopt;
+    }
+    NotifyMeetingData out;
+    WireReader reader(data, 0, len);
+    while (reader.HasRemaining()) {
+        uint64_t tag = 0;
+        if (!reader.ReadVarint(tag)) return std::nullopt;
+        const uint32_t field = static_cast<uint32_t>(tag >> 3);
+        const uint32_t wire = static_cast<uint32_t>(tag & 0x7u);
+        if (field == 1 && wire == 2) {
+            if (!reader.ReadString(out.operator_user_id)) return std::nullopt;
+        } else if (field == 2 && wire == 2) {
+            size_t s = 0;
+            size_t e = 0;
+            if (!reader.ReadLengthDelimited(s, e)) return std::nullopt;
+            out.type = NotifyMessageType::StreamOperate;
+            out.meeting_host = MeetingHostData{};
+            out.kick_off = KickOffMeetingData{};
+            out.stream_operate.operations.clear();
+            if (!DecodeStreamOperateData(data, s, e, out.stream_operate)) {
+                return std::nullopt;
+            }
+        } else if (field == 3 && wire == 2) {
+            size_t s = 0;
+            size_t e = 0;
+            if (!reader.ReadLengthDelimited(s, e)) return std::nullopt;
+            out.type = NotifyMessageType::MeetingHost;
+            out.stream_operate.operations.clear();
+            out.kick_off = KickOffMeetingData{};
+            out.meeting_host = MeetingHostData{};
+            if (!DecodeMeetingHostData(data, s, e, out.meeting_host)) {
+                return std::nullopt;
+            }
+        } else if (field == 4 && wire == 2) {
+            size_t s = 0;
+            size_t e = 0;
+            if (!reader.ReadLengthDelimited(s, e)) return std::nullopt;
+            out.type = NotifyMessageType::KickOffMeeting;
+            out.stream_operate.operations.clear();
+            out.meeting_host = MeetingHostData{};
+            out.kick_off = KickOffMeetingData{};
+            if (!DecodeKickOffData(data, s, e, out.kick_off)) {
+                return std::nullopt;
+            }
+        } else if (!reader.Skip(wire)) {
+            return std::nullopt;
+        }
+    }
+    if (out.type == NotifyMessageType::Unknown) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<LocalStreamOperateEvent> DecodeStreamOperateForLocal(
+    const uint8_t* data,
+    size_t len,
+    std::string_view local_user_id) {
+    const std::string me = TrimWhitespace(local_user_id);
+    if (me.empty()) {
+        return std::nullopt;
+    }
+    const auto parsed = DecodeNotifyMeetingData(data, len);
+    if (!parsed || parsed->type != NotifyMessageType::StreamOperate) {
+        return std::nullopt;
+    }
+    bool matched = false;
+    LocalStreamOperateEvent result;
+    result.operator_user_id = parsed->operator_user_id;
+    for (const auto& op : parsed->stream_operate.operations) {
+        if (op.user_id == me && (op.camera_on_entry.has_value() || op.microphone_on_entry.has_value())) {
+            matched = true;
+            if (op.camera_on_entry.has_value()) {
+                result.camera_on_entry = op.camera_on_entry;
+            }
+            if (op.microphone_on_entry.has_value()) {
+                result.microphone_on_entry = op.microphone_on_entry;
+            }
+        }
+    }
+    if (!matched) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+std::string EncodeHandControlJson(bool raised) {
+    nlohmann::json obj = nlohmann::json::object();
+    obj["type"] = "hand";
+    obj["raised"] = raised;
+    return obj.dump();
+}
+
+std::optional<bool> DecodeHandControlJson(std::string_view raw_json) {
+    if (raw_json.empty() || raw_json.size() > kMaxPayloadBytes) {
+        return std::nullopt;
+    }
+    auto obj = nlohmann::json::parse(raw_json, nullptr, false);
+    if (obj.is_discarded() || !obj.is_object()) {
+        return std::nullopt;
+    }
+    if (!obj.contains("type") || !obj["type"].is_string() || obj["type"].get<std::string>() != "hand") {
+        return std::nullopt;
+    }
+    if (!obj.contains("raised") || !obj["raised"].is_boolean()) {
+        return std::nullopt;
+    }
+    return obj["raised"].get<bool>();
+}
+
+std::string_view ModerationJsonCommandToWire(ModerationJsonCommand cmd) noexcept {
+    switch (cmd) {
+    case ModerationJsonCommand::MuteAll: return "mute_all";
+    case ModerationJsonCommand::UnmuteAll: return "unmute_all";
+    case ModerationJsonCommand::MuteParticipant: return "mute_participant";
+    case ModerationJsonCommand::RemoveParticipant: return "remove_participant";
+    case ModerationJsonCommand::EndMeetingForAll: return "end_meeting_for_all";
+    case ModerationJsonCommand::RaiseHand: return "raise_hand";
+    case ModerationJsonCommand::LowerHand: return "lower_hand";
+    case ModerationJsonCommand::Spotlight: return "spotlight";
+    }
+    return "mute_all";
+}
+
+std::optional<ModerationJsonCommand> ParseModerationJsonCommand(std::string_view wire) noexcept {
+    const std::string trimmed = TrimWhitespace(wire);
+    if (trimmed == "mute_all") return ModerationJsonCommand::MuteAll;
+    if (trimmed == "unmute_all") return ModerationJsonCommand::UnmuteAll;
+    if (trimmed == "mute_participant") return ModerationJsonCommand::MuteParticipant;
+    if (trimmed == "remove_participant") return ModerationJsonCommand::RemoveParticipant;
+    if (trimmed == "end_meeting_for_all") return ModerationJsonCommand::EndMeetingForAll;
+    if (trimmed == "raise_hand") return ModerationJsonCommand::RaiseHand;
+    if (trimmed == "lower_hand") return ModerationJsonCommand::LowerHand;
+    if (trimmed == "spotlight") return ModerationJsonCommand::Spotlight;
+    return std::nullopt;
+}
+
+std::optional<std::string> EncodeModerationJson(const ModerationJsonPacket& packet) {
+    nlohmann::json obj = nlohmann::json::object();
+    obj["command"] = ModerationJsonCommandToWire(packet.command);
+    obj["senderIdentity"] = packet.sender_identity;
+    obj["targetIdentity"] = packet.target_identity;
+    obj["valueBool"] = packet.value_bool;
+    obj["timestampMs"] = packet.timestamp_ms;
+    std::string serialized = obj.dump();
+    if (serialized.size() > kMaxPayloadBytes) {
+        return std::nullopt;
+    }
+    return serialized;
+}
+
+std::optional<ModerationJsonPacket> DecodeModerationJson(
+    std::string_view raw_json,
+    int64_t fallback_timestamp_ms) {
+    if (raw_json.empty() || raw_json.size() > kMaxPayloadBytes) {
+        return std::nullopt;
+    }
+    auto obj = nlohmann::json::parse(raw_json, nullptr, false);
+    if (obj.is_discarded() || !obj.is_object()) {
+        return std::nullopt;
+    }
+    if (!obj.contains("command") || !obj["command"].is_string()) {
+        return std::nullopt;
+    }
+    const auto cmd = ParseModerationJsonCommand(obj["command"].get<std::string>());
+    if (!cmd) {
+        return std::nullopt;
+    }
+    ModerationJsonPacket out;
+    out.command = *cmd;
+    if (obj.contains("senderIdentity") && obj["senderIdentity"].is_string()) {
+        out.sender_identity = obj["senderIdentity"].get<std::string>();
+    }
+    if (obj.contains("targetIdentity") && obj["targetIdentity"].is_string()) {
+        out.target_identity = obj["targetIdentity"].get<std::string>();
+    }
+    if (obj.contains("valueBool") && obj["valueBool"].is_boolean()) {
+        out.value_bool = obj["valueBool"].get<bool>();
+    } else {
+        out.value_bool = true;
+    }
+    out.timestamp_ms = fallback_timestamp_ms;
+    if (obj.contains("timestampMs") && obj["timestampMs"].is_number()) {
+        if (obj["timestampMs"].is_number_integer()) {
+            out.timestamp_ms = obj["timestampMs"].get<int64_t>();
+        } else if (obj["timestampMs"].is_number_unsigned()) {
+            const uint64_t u = obj["timestampMs"].get<uint64_t>();
+            if (u <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) {
+                out.timestamp_ms = static_cast<int64_t>(u);
+            }
+        }
+    }
+    return out;
+}
+
+} // namespace cohavora::moderation
