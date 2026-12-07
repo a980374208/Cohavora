@@ -125,7 +125,12 @@ struct GlVideoCanvas::Worker {
             resetStatus = reinterpret_cast<ResetStatus>(context.getProcAddress("glGetGraphicsResetStatusEXT"));
         }
         std::unique_ptr<BackendDevice> device;
-        std::map<uint64_t, Resource> uploaded;
+        struct UploadedResource {
+            lk_render_resource_id id{};
+            std::shared_ptr<CanvasFrame> frame;
+            qint64 imageCacheKey = 0;
+        };
+        std::map<uint64_t, UploadedResource> uploaded;
         std::shared_ptr<const Scene> scene;
         bool lost = false;
         bool moduleInfoQueried = false;
@@ -175,7 +180,7 @@ struct GlVideoCanvas::Worker {
             }
             for (const auto& resource : scene->resources) {
                 const auto it = uploaded.find(resource.id.value);
-                if (it != uploaded.end() && it->second.frame == resource.frame && it->second.image.cacheKey() == resource.image.cacheKey()) continue;
+                if (it != uploaded.end() && it->second.frame == resource.frame && it->second.imageCacheKey == resource.image.cacheKey()) continue;
                 if (resource.frame) {
                     const auto upload_started_at = Clock::now();
                     result = device->Upload(resource.id, resource.frame->pixels->view());
@@ -194,7 +199,7 @@ struct GlVideoCanvas::Worker {
                 }
                 if (result != LK_RENDER_OK) break;
                 if (resource.frame) resource.frame->pixels.reset();
-                uploaded[resource.id.value] = resource;
+                uploaded[resource.id.value] = {resource.id, resource.frame, resource.image.cacheKey()};
             }
             std::chrono::microseconds render_duration{-1};
             if (result == LK_RENDER_OK) {
@@ -554,11 +559,13 @@ bool GlVideoCanvas::drawVideo(const VideoTileRect& tile) {
 }
 bool GlVideoCanvas::drawDecoration(const VideoTileRect& tile, const QImage& input) {
     if (!overlays_.count(tile.identity) && videos_.size() + overlays_.size() >= kMaxResources) return false;
-    auto& resource = overlays_[tile.identity];
-    if (!resource.id.value) resource.id = {next_resource_++, target_.surface_generation};
+    auto& overlay = overlays_[tile.identity];
+    if (!overlay.id.value) overlay.id = {next_resource_++, target_.surface_generation};
+    Resource resource;
+    resource.id = overlay.id;
     resource.image = input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
-    building_->resources.push_back(resource);
-    addCommand(tile, resource.id); return true;
+    building_->resources.push_back(std::move(resource));
+    addCommand(tile, overlay.id); return true;
 }
 bool GlVideoCanvas::endFrame() {
     if (failed_ || !worker_ || building_->commands.size() > 65536) return false;

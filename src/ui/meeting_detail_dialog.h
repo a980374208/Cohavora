@@ -34,6 +34,7 @@ public:
 	std::optional<OpenMeeting::MeetingCatalogDetail> detailForJoin() const;
 
 private:
+	void applyThemeTone();
 	void updateDetail();
 	void handleWriteState();
 	void populate(const OpenMeeting::MeetingCatalogDetail &detail, bool allowJoin);

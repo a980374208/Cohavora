@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/widgets/rp_window.h"
+#include "ui/effects/animations.h"
 #include "src/core/room.h"
 #include "src/net/session_manager.h"
 #include "src/render/video_render_frame.h"
@@ -156,6 +157,7 @@ private:
 	QImage _detachedShareInk;
 	QRectF _detachedShareInkRect;
 	void invalidatePresentation();
+	void markPresentationDirty();
 	void setupVolumeControls();
 	void ensureVolumePopup();
 	void ensureVisualizer();
@@ -198,6 +200,7 @@ private:
 	bool _remoteInputEnabled = false;
 	bool _hasLoggedFirstPaint = false;
 	QImage _hardwareDecoration;
+	bool _decorationDirty = true;
 	QSize _decorationLogicalSize;
 	QRectF _decorationContent;
 	bool _decorationHasFrame = false;
@@ -207,6 +210,12 @@ private:
 	bool _externalSurfaceVisible = false;
 	bool _externalSurfaceMinimized = false;
 	QSize _externalLogicalSize;
+
+	Ui::Animations::Simple _speakerGlowAnim;
+	double _speakerGlowProgress = 0.0;
+	Ui::Animations::Simple _firstFrameAnim;
+	double _firstFrameAlpha = 1.0;
+	bool _hasReceivedFirstFrame = false;
 };
 
 } // namespace MeetingUI

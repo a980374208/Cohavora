@@ -1,5 +1,9 @@
 #include "src/ui/app_theme.h"
 
+#include <QtCore/QEasingCurve>
+#include <QtCore/QVariantAnimation>
+#include <QtGui/QGuiApplication>
+
 #include <QtCore/QChildEvent>
 #include <QtCore/QEvent>
 #include <QtCore/QAbstractNativeEventFilter>
@@ -876,6 +880,98 @@ void centerOnScreen(QWidget &window) {
 	const auto x = available.x() + qMax(0, (available.width() - size.width()) / 2);
 	const auto y = available.y() + qMax(0, (available.height() - size.height()) / 2);
 	window.move(x, y);
+}
+
+namespace {
+
+bool supportsWindowFadeIn() {
+	if (!animationsEnabled()) {
+		return false;
+	}
+	const QString platform = QGuiApplication::platformName().toLower();
+	if (platform.contains(QStringLiteral("wayland"))
+			|| platform == QStringLiteral("offscreen")
+			|| platform == QStringLiteral("minimal")) {
+		return false;
+	}
+	return true;
+}
+
+} // namespace
+
+bool animationsEnabled() {
+	const QByteArray overrideVal = qgetenv("COHAVORA_REDUCE_MOTION").trimmed().toLower();
+	if (overrideVal == "1" || overrideVal == "true" || overrideVal == "yes" || overrideVal == "on") {
+		return false;
+	}
+	if (overrideVal == "0" || overrideVal == "false" || overrideVal == "no" || overrideVal == "off") {
+		return true;
+	}
+	const QString platform = QGuiApplication::platformName().toLower();
+	if (platform == QStringLiteral("offscreen") || platform == QStringLiteral("minimal")) {
+		return false;
+	}
+#ifdef Q_OS_WIN
+	BOOL enabled = TRUE;
+	if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled) {
+		return false;
+	}
+#endif
+	return true;
+}
+
+bool prepareWindowFadeIn(QWidget &window) {
+	if (!supportsWindowFadeIn()) {
+		return false;
+	}
+	window.setWindowOpacity(0.0);
+	return true;
+}
+
+void startWindowFadeIn(QWidget &window, int durationMs) {
+	static constexpr auto kFadeAnimName = "cohavoraWindowFadeAnim";
+	if (auto *existing = window.findChild<QVariantAnimation *>(QString::fromLatin1(kFadeAnimName))) {
+		existing->stop();
+	}
+	if (!supportsWindowFadeIn() || durationMs <= 0) {
+		if (window.windowOpacity() < 1.0) {
+			window.setWindowOpacity(1.0);
+		}
+		return;
+	}
+	auto *anim = window.findChild<QVariantAnimation *>(QString::fromLatin1(kFadeAnimName));
+	if (!anim) {
+		anim = new QVariantAnimation(&window);
+		anim->setObjectName(QString::fromLatin1(kFadeAnimName));
+		anim->setEasingCurve(QEasingCurve::OutCubic);
+		QPointer<QWidget> weakWindow(&window);
+		QObject::connect(anim, &QVariantAnimation::valueChanged, anim, [weakWindow, anim](const QVariant &value) {
+			if (!weakWindow || !weakWindow->isVisible()) {
+				anim->stop();
+				if (weakWindow && weakWindow->windowOpacity() < 1.0) {
+					weakWindow->setWindowOpacity(1.0);
+				}
+				return;
+			}
+			weakWindow->setWindowOpacity(value.toDouble());
+		});
+		QObject::connect(anim, &QVariantAnimation::finished, anim, [weakWindow]() {
+			if (weakWindow) {
+				weakWindow->setWindowOpacity(1.0);
+			}
+		});
+	}
+	window.setWindowOpacity(0.0);
+	anim->setDuration(durationMs);
+	anim->setStartValue(0.0);
+	anim->setEndValue(1.0);
+	anim->start();
+}
+
+void showWithFade(QWidget &window, int durationMs) {
+	prepareWindowFadeIn(window);
+	window.show();
+	startWindowFadeIn(window, durationMs);
 }
 
 } // namespace MeetingUI::AppTheme

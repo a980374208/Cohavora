@@ -5,11 +5,14 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
+#include <QtCore/QPointer>
 #include <QtGui/QColor>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtWidgets/QAction>
 #include <QtWidgets/QMenu>
+
+#include <algorithm>
 
 namespace MeetingUI {
 namespace {
@@ -53,6 +56,13 @@ QIcon RenderTrayBadgeIcon(bool inMeeting, bool micMuted) {
     return QIcon(pixmap);
 }
 
+constexpr std::size_t kMaxTrackedNotificationContexts = 32;
+
+std::vector<QPointer<SystemTrayController>> & LiveTrayControllers() {
+    static std::vector<QPointer<SystemTrayController>> controllers;
+    return controllers;
+}
+
 } // namespace
 
 SystemTrayController::SystemTrayController(QObject *parent)
@@ -60,6 +70,31 @@ SystemTrayController::SystemTrayController(QObject *parent)
     , _trayMenu(std::make_unique<QMenu>()) {
     qRegisterMetaType<Platform::DesktopNotificationCategory>();
     qRegisterMetaType<Platform::DesktopNotificationRequest>();
+    _trackedContexts.reserve(kMaxTrackedNotificationContexts);
+
+    auto &controllers = LiveTrayControllers();
+    controllers.erase(
+        std::remove_if(controllers.begin(), controllers.end(),
+            [](const QPointer<SystemTrayController> &p) { return p.isNull(); }),
+        controllers.end());
+    controllers.emplace_back(this);
+    Platform::SetDesktopNotificationActionCallback(
+        [](Platform::DesktopNotificationCategory category,
+           const QString &requestId,
+           const QString &actionKey) {
+            auto &live = LiveTrayControllers();
+            for (auto it = live.rbegin(); it != live.rend(); ++it) {
+                if (*it && (*it)->dispatchNativeNotificationAction(category, requestId, actionKey)) {
+                    return;
+                }
+            }
+            for (auto it = live.rbegin(); it != live.rend(); ++it) {
+                if (*it) {
+                    emit (*it)->notificationActionTriggered(category, requestId, actionKey);
+                    return;
+                }
+            }
+        });
 
     _trayMenu->setObjectName(QStringLiteral("SystemTrayContextMenu"));
     _trayMenu->installEventFilter(this);
@@ -106,6 +141,14 @@ SystemTrayController::SystemTrayController(QObject *parent)
 SystemTrayController::~SystemTrayController() {
     if (_trayIcon) {
         _trayIcon->hide();
+    }
+    auto &controllers = LiveTrayControllers();
+    controllers.erase(
+        std::remove_if(controllers.begin(), controllers.end(),
+            [this](const QPointer<SystemTrayController> &p) { return p.isNull() || p.data() == this; }),
+        controllers.end());
+    if (controllers.empty()) {
+        Platform::SetDesktopNotificationActionCallback({});
     }
 }
 
@@ -165,6 +208,7 @@ bool SystemTrayController::notify(
     if (nativeDispatched) {
         _lastNotification = request;
         _lastNotificationContextId = contextId;
+        trackNotificationContext(request.id, contextId);
         ++_nativeDispatchedCount;
         return true;
     }
@@ -175,6 +219,7 @@ bool SystemTrayController::notify(
 
     _lastNotification = request;
     _lastNotificationContextId = contextId;
+    trackNotificationContext(request.id, contextId);
     if (_trayIcon) {
         setTrayVisible(true);
         _trayIcon->showMessage(
@@ -185,6 +230,62 @@ bool SystemTrayController::notify(
     }
     ++_trayFallbackDispatchedCount;
     return true;
+}
+
+void SystemTrayController::dismissNotification(const QString &requestId) {
+    if (requestId.trimmed().isEmpty()) {
+        return;
+    }
+    _trackedContexts.erase(
+        std::remove_if(
+            _trackedContexts.begin(),
+            _trackedContexts.end(),
+            [&requestId](const std::pair<QString, QString> &entry) {
+                return entry.first == requestId;
+            }),
+        _trackedContexts.end());
+    Platform::DismissNativeDesktopNotification(requestId);
+}
+
+void SystemTrayController::trackNotificationContext(
+    const QString &requestId,
+    const QString &contextId) {
+    if (requestId.isEmpty()) {
+        return;
+    }
+    const QString effectiveContext = contextId.isEmpty() ? requestId : contextId;
+    for (auto &entry : _trackedContexts) {
+        if (entry.first == requestId) {
+            entry.second = effectiveContext;
+            return;
+        }
+    }
+    if (_trackedContexts.size() >= kMaxTrackedNotificationContexts) {
+        _trackedContexts.erase(_trackedContexts.begin());
+    }
+    _trackedContexts.emplace_back(requestId, effectiveContext);
+}
+
+bool SystemTrayController::dispatchNativeNotificationAction(
+    Platform::DesktopNotificationCategory category,
+    const QString &requestId,
+    const QString &actionKey) {
+    if (!requestId.isEmpty()) {
+        for (const auto &entry : _trackedContexts) {
+            if (entry.first == requestId) {
+                emit notificationActionTriggered(category, entry.second, actionKey);
+                return true;
+            }
+        }
+    }
+    if (!requestId.isEmpty() && _lastNotification.id == requestId) {
+        const QString correlationId = _lastNotificationContextId.isEmpty()
+            ? requestId
+            : _lastNotificationContextId;
+        emit notificationActionTriggered(category, correlationId, actionKey);
+        return true;
+    }
+    return false;
 }
 
 void SystemTrayController::rebuildTrayIconGraphic() {

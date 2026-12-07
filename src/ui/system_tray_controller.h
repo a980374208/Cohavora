@@ -10,6 +10,8 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 class QAction;
 class QMenu;
@@ -46,6 +48,7 @@ public:
     bool notify(
         const Platform::DesktopNotificationRequest &request,
         const QString &contextId = QString());
+    void dismissNotification(const QString &requestId);
 
     [[nodiscard]] int nativeDispatchedCount() const { return _nativeDispatchedCount; }
     [[nodiscard]] int trayFallbackDispatchedCount() const { return _trayFallbackDispatchedCount; }
@@ -61,6 +64,10 @@ signals:
     void notificationActivated(
         MeetingUI::Platform::DesktopNotificationCategory category,
         const QString &contextId);
+    void notificationActionTriggered(
+        MeetingUI::Platform::DesktopNotificationCategory category,
+        const QString &correlationId,
+        const QString &actionKey);
 
 private:
     friend class DesktopShellInspectionAccess;
@@ -69,6 +76,11 @@ private:
     void refreshMenuAndTooltip();
     void onTrayActivated(QSystemTrayIcon::ActivationReason reason);
     void onTrayMessageClicked();
+    bool dispatchNativeNotificationAction(
+        Platform::DesktopNotificationCategory category,
+        const QString &requestId,
+        const QString &actionKey);
+    void trackNotificationContext(const QString &requestId, const QString &contextId);
 
     std::unique_ptr<QSystemTrayIcon> _trayIcon;
     std::unique_ptr<QMenu> _trayMenu;
@@ -94,6 +106,7 @@ private:
     int _trayFallbackDispatchedCount = 0;
     Platform::DesktopNotificationRequest _lastNotification;
     QString _lastNotificationContextId;
+    std::vector<std::pair<QString, QString>> _trackedContexts;
     std::array<QIcon, 3> _cachedTrayIcons;
     int _lastTrayIconState = -1;
 };

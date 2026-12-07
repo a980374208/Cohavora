@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base/basic_types.h"
+#include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 #include "ui/widgets/shadow.h"
 #include <QtGui/QPainter>
@@ -48,6 +49,7 @@ protected:
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void enterEventHook(QEnterEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
 
 private:
 	void drawCardIcon(QPainter &p, const QRect &iconRect);
@@ -59,6 +61,9 @@ private:
 	bool _hovered = false;
 	bool _pressed = false;
 	float _hoverProgress = 0.0f;
+	float _pressProgress = 0.0f;
+	Ui::Animations::Simple _hoverAnim;
+	Ui::Animations::Simple _pressAnim;
 
 	QRect _cardRect;
 	QRect _dropdownRect;

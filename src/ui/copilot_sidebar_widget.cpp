@@ -6,10 +6,12 @@
 #include "src/ui/copilot_chat_canvas_widget.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 
+#include <QtCore/QAbstractListModel>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QItemSelectionModel>
 #include <QtCore/QMimeData>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
@@ -40,9 +42,13 @@
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QStyle>
+#include <QtWidgets/QStyleOptionViewItem>
+#include <QtWidgets/QStyledItemDelegate>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
@@ -54,7 +60,11 @@ constexpr int kLeftEdgeShadowWidth = 14;
 constexpr int kCompletionKindRole = Qt::UserRole + 1;
 constexpr int kCompletionValueRole = Qt::UserRole + 2;
 constexpr int kCompletionTokenLenRole = Qt::UserRole + 3;
+constexpr int kCompletionCommandRole = Qt::UserRole + 4;
+constexpr int kCompletionDescriptionRole = Qt::UserRole + 5;
 constexpr int kHistorySessionIdRole = Qt::UserRole + 1;
+constexpr int kHistoryTitleRole = Qt::UserRole + 2;
+constexpr int kHistorySubtitleRole = Qt::UserRole + 3;
 
 Theme::Tone resolvedCurrentTone(const QWidget *widget) {
 	if (Theme::effectiveTheme() == Theme::Theme::Dark) {
@@ -339,6 +349,345 @@ QString shortModelDisplayName(const QString &modelId) {
 }
 
 } // namespace
+
+struct CopilotHistoryEntry {
+	QString sessionId;
+	QString displayText;
+	QString titleText;
+	QString subtitleText;
+};
+
+inline bool operator==(const CopilotHistoryEntry &lhs, const CopilotHistoryEntry &rhs) {
+	return lhs.sessionId == rhs.sessionId
+		&& lhs.displayText == rhs.displayText
+		&& lhs.titleText == rhs.titleText
+		&& lhs.subtitleText == rhs.subtitleText;
+}
+
+inline bool operator!=(const CopilotHistoryEntry &lhs, const CopilotHistoryEntry &rhs) {
+	return !(lhs == rhs);
+}
+
+class CopilotHistoryListModel final : public QAbstractListModel {
+public:
+	explicit CopilotHistoryListModel(QObject *parent = nullptr)
+		: QAbstractListModel(parent) {}
+
+	void setEntries(std::vector<CopilotHistoryEntry> entries) {
+		const int oldCount = static_cast<int>(entries_.size());
+		const int newCount = static_cast<int>(entries.size());
+		const int common = std::min(oldCount, newCount);
+		for (int row = 0; row < common; ++row) {
+			if (entries_[static_cast<std::size_t>(row)] != entries[static_cast<std::size_t>(row)]) {
+				entries_[static_cast<std::size_t>(row)] = entries[static_cast<std::size_t>(row)];
+				const QModelIndex idx = index(row, 0);
+				emit dataChanged(idx, idx, {
+					Qt::DisplayRole,
+					kHistorySessionIdRole,
+					kHistoryTitleRole,
+					kHistorySubtitleRole,
+				});
+			}
+		}
+		if (newCount < oldCount) {
+			beginRemoveRows(QModelIndex(), newCount, oldCount - 1);
+			entries_.resize(static_cast<std::size_t>(newCount));
+			endRemoveRows();
+		} else if (newCount > oldCount) {
+			beginInsertRows(QModelIndex(), oldCount, newCount - 1);
+			entries_.reserve(static_cast<std::size_t>(newCount));
+			for (int row = oldCount; row < newCount; ++row) {
+				entries_.push_back(std::move(entries[static_cast<std::size_t>(row)]));
+			}
+			endInsertRows();
+		}
+	}
+
+	int rowOfSessionId(const QString &sessionId) const {
+		for (std::size_t i = 0; i < entries_.size(); ++i) {
+			if (entries_[i].sessionId == sessionId) {
+				return static_cast<int>(i);
+			}
+		}
+		return -1;
+	}
+
+	int rowCount(const QModelIndex &parent = QModelIndex()) const override {
+		return parent.isValid() ? 0 : static_cast<int>(entries_.size());
+	}
+
+	QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
+		if (!index.isValid() || index.row() < 0 || index.row() >= rowCount() || index.column() != 0) {
+			return {};
+		}
+		const auto &entry = entries_[static_cast<std::size_t>(index.row())];
+		switch (role) {
+		case Qt::DisplayRole:
+			return entry.displayText;
+		case kHistorySessionIdRole:
+			return entry.sessionId;
+		case kHistoryTitleRole:
+			return entry.titleText;
+		case kHistorySubtitleRole:
+			return entry.subtitleText;
+		default:
+			return {};
+		}
+	}
+
+private:
+	std::vector<CopilotHistoryEntry> entries_;
+};
+
+class CopilotHistoryItemDelegate final : public QStyledItemDelegate {
+public:
+	explicit CopilotHistoryItemDelegate(QObject *parent = nullptr)
+		: QStyledItemDelegate(parent) {}
+
+	QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+		QFont titleFont = option.font;
+		titleFont.setPixelSize(12);
+		const QFontMetrics titleFm(titleFont);
+		const QString subtitle = index.data(kHistorySubtitleRole).toString();
+		int contentH = titleFm.height();
+		if (!subtitle.isEmpty()) {
+			QFont subFont = option.font;
+			subFont.setPixelSize(11);
+			const QFontMetrics subFm(subFont);
+			contentH += 3 + subFm.height();
+		}
+		const int h = 8 + contentH + 8 + 6;
+		const int w = option.rect.width() > 0 ? option.rect.width() : 220;
+		return QSize(w, h);
+	}
+
+	void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+		painter->save();
+		painter->setRenderHint(QPainter::Antialiasing, true);
+		painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+		const QRect cardRect = option.rect.adjusted(0, 0, 0, -6);
+		if (!cardRect.isValid()) {
+			painter->restore();
+			return;
+		}
+
+		const bool selected = option.state.testFlag(QStyle::State_Selected);
+		const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+		const QColor bg = selected
+			? Theme::color(Theme::ColorRole::AccentSoft)
+			: (hovered
+				? Theme::color(Theme::ColorRole::Hover)
+				: Theme::color(Theme::ColorRole::Surface));
+		const QColor borderColor = selected
+			? Theme::color(Theme::ColorRole::Accent)
+			: Theme::color(Theme::ColorRole::Border);
+
+		painter->setPen(QPen(borderColor, 1.0));
+		painter->setBrush(bg);
+		painter->drawRoundedRect(QRectF(cardRect).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
+
+		const QRect inner = cardRect.adjusted(10, 8, -10, -8);
+		const QString title = index.data(kHistoryTitleRole).toString();
+		const QString subtitle = index.data(kHistorySubtitleRole).toString();
+
+		QFont titleFont = option.font;
+		titleFont.setPixelSize(12);
+		const QFontMetrics titleFm(titleFont);
+		painter->setFont(titleFont);
+		painter->setPen(selected
+			? Theme::color(Theme::ColorRole::Accent)
+			: Theme::color(Theme::ColorRole::Text));
+
+		if (subtitle.isEmpty()) {
+			const QString elided = titleFm.elidedText(title, Qt::ElideRight, std::max(0, inner.width()));
+			painter->drawText(inner, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elided);
+		} else {
+			const QRect titleRect(inner.left(), inner.top(), inner.width(), titleFm.height());
+			const QString elidedTitle = titleFm.elidedText(title, Qt::ElideRight, std::max(0, titleRect.width()));
+			painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elidedTitle);
+
+			QFont subFont = option.font;
+			subFont.setPixelSize(11);
+			const QFontMetrics subFm(subFont);
+			painter->setFont(subFont);
+			painter->setPen(selected
+				? Theme::color(Theme::ColorRole::Accent)
+				: Theme::color(Theme::ColorRole::TextSecondary));
+			const QRect subRect(inner.left(), titleRect.bottom() + 3, inner.width(), subFm.height());
+			const QString elidedSub = subFm.elidedText(subtitle, Qt::ElideRight, std::max(0, subRect.width()));
+			painter->drawText(subRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elidedSub);
+		}
+
+		painter->restore();
+	}
+};
+
+struct CopilotCompletionEntry {
+	QString displayText;
+	QString commandOrTag;
+	QString description;
+	QString kind;
+	QVariant value;
+	int tokenLen = 0;
+};
+
+inline bool operator==(const CopilotCompletionEntry &lhs, const CopilotCompletionEntry &rhs) {
+	return lhs.displayText == rhs.displayText
+		&& lhs.commandOrTag == rhs.commandOrTag
+		&& lhs.description == rhs.description
+		&& lhs.kind == rhs.kind
+		&& lhs.value == rhs.value
+		&& lhs.tokenLen == rhs.tokenLen;
+}
+
+inline bool operator!=(const CopilotCompletionEntry &lhs, const CopilotCompletionEntry &rhs) {
+	return !(lhs == rhs);
+}
+
+class CopilotCompletionListModel final : public QAbstractListModel {
+public:
+	explicit CopilotCompletionListModel(QObject *parent = nullptr)
+		: QAbstractListModel(parent) {}
+
+	void setEntries(std::vector<CopilotCompletionEntry> entries) {
+		const int oldCount = static_cast<int>(entries_.size());
+		const int newCount = static_cast<int>(entries.size());
+		const int common = std::min(oldCount, newCount);
+		for (int row = 0; row < common; ++row) {
+			if (entries_[static_cast<std::size_t>(row)] != entries[static_cast<std::size_t>(row)]) {
+				entries_[static_cast<std::size_t>(row)] = entries[static_cast<std::size_t>(row)];
+				const QModelIndex idx = index(row, 0);
+				emit dataChanged(idx, idx, {
+					Qt::DisplayRole,
+					kCompletionKindRole,
+					kCompletionValueRole,
+					kCompletionTokenLenRole,
+					kCompletionCommandRole,
+					kCompletionDescriptionRole,
+				});
+			}
+		}
+		if (newCount < oldCount) {
+			beginRemoveRows(QModelIndex(), newCount, oldCount - 1);
+			entries_.resize(static_cast<std::size_t>(newCount));
+			endRemoveRows();
+		} else if (newCount > oldCount) {
+			beginInsertRows(QModelIndex(), oldCount, newCount - 1);
+			entries_.reserve(static_cast<std::size_t>(newCount));
+			for (int row = oldCount; row < newCount; ++row) {
+				entries_.push_back(std::move(entries[static_cast<std::size_t>(row)]));
+			}
+			endInsertRows();
+		}
+	}
+
+	int rowCount(const QModelIndex &parent = QModelIndex()) const override {
+		return parent.isValid() ? 0 : static_cast<int>(entries_.size());
+	}
+
+	QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
+		if (!index.isValid() || index.row() < 0 || index.row() >= rowCount() || index.column() != 0) {
+			return {};
+		}
+		const auto &entry = entries_[static_cast<std::size_t>(index.row())];
+		switch (role) {
+		case Qt::DisplayRole:
+			return entry.displayText;
+		case kCompletionKindRole:
+			return entry.kind;
+		case kCompletionValueRole:
+			return entry.value;
+		case kCompletionTokenLenRole:
+			return entry.tokenLen;
+		case kCompletionCommandRole:
+			return entry.commandOrTag;
+		case kCompletionDescriptionRole:
+			return entry.description;
+		default:
+			return {};
+		}
+	}
+
+private:
+	std::vector<CopilotCompletionEntry> entries_;
+};
+
+class CopilotCompletionItemDelegate final : public QStyledItemDelegate {
+public:
+	explicit CopilotCompletionItemDelegate(QObject *parent = nullptr)
+		: QStyledItemDelegate(parent) {}
+
+	QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const override {
+		QFont font = option.font;
+		font.setPixelSize(12);
+		const QFontMetrics fm(font);
+		const int h = std::max(28, fm.height() + 10);
+		const int w = option.rect.width() > 0 ? option.rect.width() : 200;
+		return QSize(w, h);
+	}
+
+	void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+		painter->save();
+		painter->setRenderHint(QPainter::Antialiasing, true);
+		painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+		const bool selected = option.state.testFlag(QStyle::State_Selected);
+		const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+		if (selected || hovered) {
+			const QRect pillRect = option.rect.adjusted(2, 1, -2, -1);
+			painter->setPen(Qt::NoPen);
+			painter->setBrush(selected
+				? Theme::color(Theme::ColorRole::AccentSoft)
+				: Theme::color(Theme::ColorRole::Hover));
+			painter->drawRoundedRect(QRectF(pillRect), 6.0, 6.0);
+		}
+
+		const QRect textRect = option.rect.adjusted(10, 5, -10, -5);
+		const QString command = index.data(kCompletionCommandRole).toString();
+		const QString description = index.data(kCompletionDescriptionRole).toString();
+
+		QFont font = option.font;
+		font.setPixelSize(12);
+		if (!command.isEmpty() && !description.isEmpty()) {
+			QFont cmdFont = font;
+			cmdFont.setBold(true);
+			const QFontMetrics cmdFm(cmdFont);
+			const int cmdW = std::min(textRect.width(), cmdFm.horizontalAdvance(command));
+			painter->setFont(cmdFont);
+			painter->setPen(selected
+				? Theme::color(Theme::ColorRole::Accent)
+				: Theme::color(Theme::ColorRole::Text));
+			const QRect cmdRect(textRect.left(), textRect.top(), cmdW, textRect.height());
+			painter->drawText(cmdRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, command);
+
+			const int descLeft = cmdRect.right() + 1;
+			const int descW = std::max(0, textRect.right() - descLeft + 1);
+			if (descW > 0) {
+				const QString sepAndDesc = QStringLiteral("  —  ") + description;
+				const QFontMetrics descFm(font);
+				painter->setFont(font);
+				painter->setPen(selected
+					? Theme::color(Theme::ColorRole::Accent)
+					: Theme::color(Theme::ColorRole::TextSecondary));
+				const QRect descRect(descLeft, textRect.top(), descW, textRect.height());
+				const QString elided = descFm.elidedText(sepAndDesc, Qt::ElideRight, descW);
+				painter->drawText(descRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elided);
+			}
+		} else {
+			const QFontMetrics fm(font);
+			const QString text = index.data(Qt::DisplayRole).toString();
+			painter->setFont(font);
+			painter->setPen(selected
+				? Theme::color(Theme::ColorRole::Accent)
+				: Theme::color(Theme::ColorRole::Text));
+			const QString elided = fm.elidedText(text, Qt::ElideRight, std::max(0, textRect.width()));
+			painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elided);
+		}
+
+		painter->restore();
+	}
+};
 
 CopilotSidebarWidget::CopilotSidebarWidget(AgentCoordinator *coordinator, QWidget *parent)
 	: QWidget(parent)
@@ -762,15 +1111,22 @@ void CopilotSidebarWidget::buildUi() {
 	historyHdr->addWidget(_historyNewBtn);
 	historyLayout->addLayout(historyHdr);
 
-	_historyList = new QListWidget(_historyPage);
+	_historyList = new QListView(_historyPage);
 	_historyList->setObjectName(QStringLiteral("CopilotHistoryList"));
 	_historyList->setFrameShape(QFrame::NoFrame);
 	_historyList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	connect(_historyList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-		if (!_coordinator || !item) {
+	_historyList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	_historyList->setSelectionMode(QAbstractItemView::SingleSelection);
+	_historyList->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	_historyList->setMouseTracking(true);
+	_historyModel = new CopilotHistoryListModel(_historyList);
+	_historyList->setModel(_historyModel);
+	_historyList->setItemDelegate(new CopilotHistoryItemDelegate(_historyList));
+	connect(_historyList, &QListView::clicked, this, [this](const QModelIndex &index) {
+		if (!_coordinator || !index.isValid()) {
 			return;
 		}
-		const QString sid = item->data(kHistorySessionIdRole).toString();
+		const QString sid = index.data(kHistorySessionIdRole).toString();
 		if (!sid.isEmpty()) {
 			cancelEditingMessage();
 			_coordinator->switchSession(sid);
@@ -1129,12 +1485,19 @@ void CopilotSidebarWidget::buildUi() {
 	auto *popupLayout = new QVBoxLayout(_completionPopup);
 	popupLayout->setContentsMargins(4, 4, 4, 4);
 	popupLayout->setSpacing(0);
-	_completionList = new QListWidget(_completionPopup);
+	_completionList = new QListView(_completionPopup);
 	_completionList->setObjectName(QStringLiteral("CopilotCompletionList"));
 	_completionList->setFrameShape(QFrame::NoFrame);
 	_completionList->setFocusPolicy(Qt::NoFocus);
 	_completionList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	connect(_completionList, &QListWidget::itemClicked, this, &CopilotSidebarWidget::applyCompletionItem);
+	_completionList->setSelectionMode(QAbstractItemView::SingleSelection);
+	_completionList->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	_completionList->setMouseTracking(true);
+	_completionList->setUniformItemSizes(true);
+	_completionModel = new CopilotCompletionListModel(_completionList);
+	_completionList->setModel(_completionModel);
+	_completionList->setItemDelegate(new CopilotCompletionItemDelegate(_completionList));
+	connect(_completionList, &QListView::clicked, this, &CopilotSidebarWidget::applyCompletionItem);
 	popupLayout->addWidget(_completionList);
 	_completionPopup->hide();
 
@@ -1261,6 +1624,12 @@ void CopilotSidebarWidget::syncThemeVisuals() {
 	}
 	if (_leftEdgeShadow) {
 		_leftEdgeShadow->update();
+	}
+	if (_historyList && _historyList->viewport()) {
+		_historyList->viewport()->update();
+	}
+	if (_completionList && _completionList->viewport()) {
+		_completionList->viewport()->update();
 	}
 	syncHeaderAndState();
 	syncActionButton();
@@ -1541,12 +1910,13 @@ void CopilotSidebarWidget::rebuildMessages() {
 }
 
 void CopilotSidebarWidget::rebuildHistoryList() {
-	if (!_historyList || !_coordinator) {
+	if (!_historyList || !_historyModel || !_coordinator) {
 		return;
 	}
-	_historyList->clear();
 	const auto sessions = _coordinator->sessionSummaries();
 	const QString activeId = _coordinator->activeSessionId();
+	std::vector<CopilotHistoryEntry> entries;
+	entries.reserve(sessions.size());
 	for (const auto &s : sessions) {
 		if (s.messageCount <= 0 && s.sessionId != activeId) {
 			continue;
@@ -1557,18 +1927,31 @@ void CopilotSidebarWidget::rebuildHistoryList() {
 		const QString timeStr = s.updatedAt.isValid()
 			? s.updatedAt.toString(QStringLiteral("MM-dd HH:mm"))
 			: QString();
-		const QString label = timeStr.isEmpty()
+		const QString titleText = timeStr.isEmpty()
 			? QStringLiteral("%1 (%2)").arg(title).arg(s.messageCount)
-			: QStringLiteral("%1\n%2 · %3")
-				.arg(title)
+			: title;
+		const QString subtitleText = timeStr.isEmpty()
+			? QString()
+			: QStringLiteral("%1 · %2")
 				.arg(QCoreApplication::translate("MeetingUI", "%1 messages").arg(s.messageCount))
 				.arg(timeStr);
-		auto *item = new QListWidgetItem(label, _historyList);
-		item->setData(kHistorySessionIdRole, s.sessionId);
-		if (s.sessionId == activeId) {
-			item->setSelected(true);
-			_historyList->setCurrentItem(item);
+		const QString displayText = subtitleText.isEmpty()
+			? titleText
+			: QStringLiteral("%1\n%2").arg(titleText, subtitleText);
+		entries.push_back({s.sessionId, displayText, titleText, subtitleText});
+	}
+	_historyModel->setEntries(std::move(entries));
+	const int activeRow = _historyModel->rowOfSessionId(activeId);
+	if (activeRow >= 0) {
+		const QModelIndex activeIdx = _historyModel->index(activeRow, 0);
+		if (auto *sm = _historyList->selectionModel()) {
+			sm->setCurrentIndex(activeIdx, QItemSelectionModel::ClearAndSelect);
+		} else {
+			_historyList->setCurrentIndex(activeIdx);
 		}
+	} else {
+		_historyList->clearSelection();
+		_historyList->setCurrentIndex(QModelIndex());
 	}
 	if (_historyRenameBtn) {
 		_historyRenameBtn->setEnabled(!activeId.isEmpty());
@@ -2783,7 +3166,7 @@ void CopilotSidebarWidget::rebuildContextChipsStrip() {
 }
 
 void CopilotSidebarWidget::updateCompletionPopup() {
-	if (!_completionPopup || !_completionList || !_inputEdit || !_inputEdit->hasFocus()) {
+	if (!_completionPopup || !_completionList || !_completionModel || !_inputEdit || !_inputEdit->hasFocus()) {
 		hideCompletionPopup();
 		return;
 	}
@@ -2791,7 +3174,7 @@ void CopilotSidebarWidget::updateCompletionPopup() {
 	const int cursorPos = std::clamp(_inputEdit->textCursor().position(), 0, static_cast<int>(fullText.size()));
 	const QString before = fullText.left(cursorPos);
 
-	_completionList->clear();
+	std::vector<CopilotCompletionEntry> entries;
 	if (before.startsWith(QLatin1Char('/')) && !before.contains(QLatin1Char(' ')) &&
 		!before.contains(QLatin1Char('\n'))) {
 		const QString prefix = before.toLower();
@@ -2800,14 +3183,15 @@ void CopilotSidebarWidget::updateCompletionPopup() {
 			if (!cmd.startsWith(prefix)) {
 				continue;
 			}
-			auto *item = new QListWidgetItem(
-				QStringLiteral("%1  —  %2").arg(
-					cmd,
-					QCoreApplication::translate("MeetingUI", desc.description)));
-			item->setData(kCompletionKindRole, QStringLiteral("slash"));
-			item->setData(kCompletionValueRole, cmd);
-			item->setData(kCompletionTokenLenRole, before.size());
-			_completionList->addItem(item);
+			const QString descText = QCoreApplication::translate("MeetingUI", desc.description);
+			entries.push_back({
+				QStringLiteral("%1  —  %2").arg(cmd, descText),
+				cmd,
+				descText,
+				QStringLiteral("slash"),
+				cmd,
+				static_cast<int>(before.size()),
+			});
 		}
 	} else {
 		int start = cursorPos - 1;
@@ -2823,24 +3207,31 @@ void CopilotSidebarWidget::updateCompletionPopup() {
 				if (!tag.startsWith(prefix)) {
 					continue;
 				}
-				auto *item = new QListWidgetItem(
-					QStringLiteral("%1  —  %2").arg(
-						tag,
-						QCoreApplication::translate("MeetingUI", desc.description)));
-				item->setData(kCompletionKindRole, QStringLiteral("chip"));
-				item->setData(kCompletionValueRole, static_cast<int>(desc.kind));
-				item->setData(kCompletionTokenLenRole, token.size());
-				_completionList->addItem(item);
+				const QString descText = QCoreApplication::translate("MeetingUI", desc.description);
+				entries.push_back({
+					QStringLiteral("%1  —  %2").arg(tag, descText),
+					tag,
+					descText,
+					QStringLiteral("chip"),
+					static_cast<int>(desc.kind),
+					static_cast<int>(token.size()),
+				});
 			}
 		}
 	}
 
-	const int count = _completionList->count();
+	_completionModel->setEntries(std::move(entries));
+	const int count = _completionModel->rowCount();
 	if (count <= 0) {
 		hideCompletionPopup();
 		return;
 	}
-	_completionList->setCurrentRow(0);
+	const QModelIndex firstIdx = _completionModel->index(0, 0);
+	if (auto *sm = _completionList->selectionModel()) {
+		sm->setCurrentIndex(firstIdx, QItemSelectionModel::ClearAndSelect);
+	} else {
+		_completionList->setCurrentIndex(firstIdx);
+	}
 	const int rowH = std::max(26, _completionList->sizeHintForRow(0));
 	const int popupH = std::min(196, rowH * count + 12);
 	const int popupW = std::max(200, width() - 20);
@@ -2858,16 +3249,16 @@ void CopilotSidebarWidget::hideCompletionPopup() {
 	}
 }
 
-void CopilotSidebarWidget::applyCompletionItem(QListWidgetItem *item) {
-	if (!item || !_inputEdit) {
+void CopilotSidebarWidget::applyCompletionItem(const QModelIndex &index) {
+	if (!index.isValid() || !_inputEdit) {
 		hideCompletionPopup();
 		return;
 	}
-	const QString kind = item->data(kCompletionKindRole).toString();
-	const int tokenLen = item->data(kCompletionTokenLenRole).toInt();
+	const QString kind = index.data(kCompletionKindRole).toString();
+	const int tokenLen = index.data(kCompletionTokenLenRole).toInt();
 
 	if (kind == QStringLiteral("slash")) {
-		const QString cmd = item->data(kCompletionValueRole).toString();
+		const QString cmd = index.data(kCompletionValueRole).toString();
 		hideCompletionPopup();
 		for (const auto &desc : kSlashCommandDescriptors) {
 			if (cmd != QLatin1String(desc.command)) {
@@ -2915,7 +3306,7 @@ void CopilotSidebarWidget::applyCompletionItem(QListWidgetItem *item) {
 	}
 
 	if (kind == QStringLiteral("chip")) {
-		const auto chipKind = static_cast<AgentContextChipKind>(item->data(kCompletionValueRole).toInt());
+		const auto chipKind = static_cast<AgentContextChipKind>(index.data(kCompletionValueRole).toInt());
 		QTextCursor c = _inputEdit->textCursor();
 		if (tokenLen > 0) {
 			c.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, tokenLen);
@@ -3266,16 +3657,31 @@ bool CopilotSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
 
 	if (watched == _inputEdit && event->type() == QEvent::KeyPress) {
 		const auto *keyEvent = static_cast<QKeyEvent *>(event);
-		if (_completionPopup && _completionPopup->isVisible() && _completionList) {
-			const int rowCount = _completionList->count();
+		if (_completionPopup && _completionPopup->isVisible() && _completionList && _completionModel) {
+			const int rowCount = _completionModel->rowCount();
+			const int curRow = _completionList->currentIndex().isValid()
+				? _completionList->currentIndex().row()
+				: -1;
 			if (keyEvent->key() == Qt::Key_Down && rowCount > 0) {
-				const int next = std::min(rowCount - 1, _completionList->currentRow() + 1);
-				_completionList->setCurrentRow(next);
+				const int next = std::min(rowCount - 1, curRow + 1);
+				const QModelIndex nextIdx = _completionModel->index(next, 0);
+				if (auto *sm = _completionList->selectionModel()) {
+					sm->setCurrentIndex(nextIdx, QItemSelectionModel::ClearAndSelect);
+				} else {
+					_completionList->setCurrentIndex(nextIdx);
+				}
+				_completionList->scrollTo(nextIdx);
 				return true;
 			}
 			if (keyEvent->key() == Qt::Key_Up && rowCount > 0) {
-				const int prev = std::max(0, _completionList->currentRow() - 1);
-				_completionList->setCurrentRow(prev);
+				const int prev = std::max(0, curRow - 1);
+				const QModelIndex prevIdx = _completionModel->index(prev, 0);
+				if (auto *sm = _completionList->selectionModel()) {
+					sm->setCurrentIndex(prevIdx, QItemSelectionModel::ClearAndSelect);
+				} else {
+					_completionList->setCurrentIndex(prevIdx);
+				}
+				_completionList->scrollTo(prevIdx);
 				return true;
 			}
 			if (keyEvent->key() == Qt::Key_Escape) {
@@ -3285,7 +3691,8 @@ bool CopilotSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
 			if (keyEvent->key() == Qt::Key_Tab ||
 				((keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) &&
 				 !(keyEvent->modifiers() & Qt::ShiftModifier))) {
-				if (QListWidgetItem *cur = _completionList->currentItem()) {
+				const QModelIndex cur = _completionList->currentIndex();
+				if (cur.isValid()) {
 					applyCompletionItem(cur);
 					return true;
 				}

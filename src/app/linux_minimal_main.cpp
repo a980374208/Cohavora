@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -32,13 +33,17 @@
 #include <QMetaObject>
 #include <QPainter>
 #include <QPaintEvent>
+#include <QResizeEvent>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStackedWidget>
+#include <QEasingCurve>
+#include <QHideEvent>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
 
 #include "src/core/room.h"
 #include "src/core/local_audio_track.h"
@@ -1022,6 +1027,67 @@ private:
     livekit::render::QtCpuVideoRenderer renderer_;
 };
 
+class PageFadeOverlay final : public QWidget {
+public:
+    explicit PageFadeOverlay(QWidget* parent = nullptr)
+        : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+    }
+
+    void trigger(const QRect& bounds) {
+        if (!anim_) {
+            anim_ = new QVariantAnimation(this);
+            anim_->setDuration(140);
+            anim_->setEasingCurve(QEasingCurve::OutCubic);
+            anim_->setStartValue(0.85);
+            anim_->setEndValue(0.0);
+            connect(anim_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+                if (!isVisible()) {
+                    anim_->stop();
+                    return;
+                }
+                alpha_ = std::clamp(v.toDouble(), 0.0, 1.0);
+                update();
+            });
+            connect(anim_, &QVariantAnimation::finished, this, [this] {
+                alpha_ = 0.0;
+                hide();
+            });
+        }
+        anim_->stop();
+        alpha_ = 0.85;
+        setGeometry(bounds);
+        show();
+        raise();
+        anim_->start();
+    }
+
+    void stop() {
+        if (anim_) anim_->stop();
+        alpha_ = 0.0;
+        hide();
+    }
+
+protected:
+    void hideEvent(QHideEvent* event) override {
+        if (anim_) anim_->stop();
+        QWidget::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        if (alpha_ <= 0.001) return;
+        QPainter p(this);
+        QColor fill = MeetingUI::AppTheme::color(MeetingUI::AppTheme::ColorRole::Surface);
+        fill.setAlphaF(alpha_);
+        p.fillRect(rect(), fill);
+    }
+
+private:
+    QVariantAnimation* anim_ = nullptr;
+    double alpha_ = 0.0;
+};
+
 class LinuxWindow final : public QMainWindow {
 public:
     LinuxWindow() {
@@ -1048,6 +1114,7 @@ public:
         layout->addLayout(header);
 
         pages_ = new QStackedWidget(root);
+        page_fade_ = new PageFadeOverlay(pages_);
         auto* login = new QWidget(pages_);
         auto* login_layout = new QVBoxLayout(login);
         login_layout->addStretch();
@@ -1188,24 +1255,28 @@ public:
         if (event.generation != generation_) return;
         switch (event.kind) {
         case EventKind::Connected:
+            updateStatusPulse(false);
             status_->setText("已连接");
-            pages_->setCurrentIndex(1);
+            switchPage(1);
             leave_->setVisible(true);
             leave_->setEnabled(true);
             session_->RefreshDevices();
             break;
         case EventKind::Disconnected:
+            updateStatusPulse(false);
             ResetRoom();
             status_->setText("已断开");
-            pages_->setCurrentIndex(0);
+            switchPage(0);
             join_->setEnabled(true);
             leave_->setVisible(false);
             break;
         case EventKind::Reconnecting:
             status_->setText("正在重连");
+            updateStatusPulse(true);
             reconnecting_ = true;
             break;
         case EventKind::Reconnected:
+            updateStatusPulse(false);
             status_->setText("已连接");
             reconnecting_ = false;
             microphone_pending_ = false;
@@ -1214,6 +1285,7 @@ public:
             session_->RefreshDevices();
             break;
         case EventKind::ConnectFailed:
+            updateStatusPulse(false);
             ResetRoom();
             status_->setText("入会失败，请检查地址、令牌和网络");
             join_->setEnabled(true);
@@ -1382,6 +1454,7 @@ private:
         ResetRoom();
         join_->setEnabled(false);
         status_->setText("正在连接");
+        updateStatusPulse(true);
         generation_ = session_->Connect(url.toString(QUrl::FullyEncoded).toStdString(),
                                         token_->text().toStdString(), explicitly_insecure);
         token_->clear();
@@ -1391,6 +1464,7 @@ private:
         if (!session_ || !leave_->isEnabled()) return;
         leave_->setEnabled(false);
         status_->setText("正在离开");
+        updateStatusPulse(false);
         UpdateControlAvailability();
         generation_ = session_->Leave();
     }
@@ -1477,6 +1551,67 @@ private:
     bool microphone_pending_ = false;
     bool camera_pending_ = false;
     bool speaker_pending_ = false;
+    void hideEvent(QHideEvent* event) override {
+        updateStatusPulse(false);
+        if (page_fade_) page_fade_->stop();
+        QMainWindow::hideEvent(event);
+    }
+
+    void resizeEvent(QResizeEvent* event) override {
+        QMainWindow::resizeEvent(event);
+        if (page_fade_ && page_fade_->isVisible() && pages_) {
+            page_fade_->setGeometry(pages_->rect());
+        }
+    }
+
+private:
+    void switchPage(int index) {
+        if (!pages_) return;
+        const int prev = pages_->currentIndex();
+        pages_->setCurrentIndex(index);
+        if (prev != index && isVisible() && MeetingUI::AppTheme::animationsEnabled() && page_fade_) {
+            page_fade_->trigger(pages_->rect());
+        }
+    }
+
+    void updateStatusPulse(bool active) {
+        if (!status_) return;
+        if (!active || !MeetingUI::AppTheme::animationsEnabled()) {
+            if (status_pulse_) status_pulse_->stop();
+            QPalette pal = status_->palette();
+            QColor col = pal.color(QPalette::WindowText);
+            col.setAlpha(255);
+            pal.setColor(QPalette::WindowText, col);
+            status_->setPalette(pal);
+            return;
+        }
+        if (!status_pulse_) {
+            status_pulse_ = new QVariantAnimation(this);
+            status_pulse_->setDuration(900);
+            status_pulse_->setStartValue(0.0);
+            status_pulse_->setEndValue(1.0);
+            status_pulse_->setLoopCount(-1);
+            connect(status_pulse_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+                if (!status_ || !isVisible()) {
+                    status_pulse_->stop();
+                    return;
+                }
+                const double t = v.toDouble();
+                const double factor = 0.45 + 0.55 * (0.5 - 0.5 * std::cos(t * 6.28318530718));
+                QPalette pal = status_->palette();
+                QColor col = pal.color(QPalette::WindowText);
+                col.setAlphaF(factor);
+                pal.setColor(QPalette::WindowText, col);
+                status_->setPalette(pal);
+            });
+        }
+        if (status_pulse_->state() != QAbstractAnimation::Running) {
+            status_pulse_->start();
+        }
+    }
+
+    QVariantAnimation* status_pulse_ = nullptr;
+    PageFadeOverlay* page_fade_ = nullptr;
     std::map<QString, ParticipantRow> participants_by_sid_;
     std::map<QString, VideoTile*> tiles_;
 };

@@ -6,6 +6,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/org_history_item_delegate.h"
 #include "src/ui/contacts/org_history_list_model.h"
+#include "src/ui/frameless_dialog_frame.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QPointer>
@@ -54,32 +55,6 @@ UserProfileDialog::UserProfileDialog(
     setModal(true);
     setMinimumWidth(480);
     resize(520, 560);
-
-    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark
-        ? Theme::Tone::Dark : Theme::Tone::Light;
-    Theme::setTone(*this, tone);
-
-    const auto windowBg = Theme::color(Theme::ColorRole::Window).name();
-    const auto surface = Theme::color(Theme::ColorRole::Surface).name();
-    const auto surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-    const auto border = Theme::color(Theme::ColorRole::Border).name();
-    const auto text = Theme::color(Theme::ColorRole::Text).name();
-    const auto textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
-    const auto accent = Theme::color(Theme::ColorRole::Accent).name();
-    const auto onAccent = Theme::color(Theme::ColorRole::OnAccent).name();
-
-    setStyleSheet(QStringLiteral(
-        "QDialog { background: %1; color: %5; }"
-        "QFrame#profileOrgCard, QFrame#profileEditCard { background: %2; border: 1px solid %4; border-radius: 10px; }"
-        "QLabel#profileHintLabel { color: %6; font-size: 12px; }"
-        "QLabel#profileSectionTitle { color: %5; font-size: 13px; font-weight: 600; }"
-        "QLineEdit { background: %3; color: %5; border: 1px solid %4; border-radius: 7px; padding: 6px 10px; }"
-        "QLineEdit:focus { border-color: %7; background: %2; }"
-        "QPushButton#profileSaveBtn { background: %7; color: %8; border: none; border-radius: 8px; padding: 7px 18px; font-weight: 600; }"
-        "QPushButton#profileSaveBtn:disabled { opacity: 0.6; }"
-        "QPushButton#profileCloseBtn { background: %2; color: %5; border: 1px solid %4; border-radius: 8px; padding: 7px 16px; }"
-        "QListView#profileOrgHistoryView { background: transparent; border: none; outline: none; }")
-        .arg(windowBg, surface, surfaceAlt, border, text, textSec, accent, onAccent));
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(20, 18, 20, 18);
@@ -212,8 +187,45 @@ UserProfileDialog::UserProfileDialog(
         populateFromCatalog(false);
     });
 
+    applyThemeStyles();
+    Theme::observeChanges(*this, [this] { applyThemeStyles(); });
+    installNativeDialogDecoration(*this);
+
     populateFromCatalog(true);
     _catalog.fetchUserProfile(_session.userId());
+}
+
+void UserProfileDialog::applyThemeStyles() {
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark
+        ? Theme::Tone::Dark : Theme::Tone::Light;
+    Theme::setTone(*this, tone);
+    Theme::styleChoiceControls(*this, tone);
+
+    const auto windowBg = Theme::color(Theme::ColorRole::Window).name();
+    const auto surface = Theme::color(Theme::ColorRole::Surface).name();
+    const auto surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
+    const auto border = Theme::color(Theme::ColorRole::Border).name();
+    const auto text = Theme::color(Theme::ColorRole::Text).name();
+    const auto textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
+    const auto accent = Theme::color(Theme::ColorRole::Accent).name();
+    const auto onAccent = Theme::color(Theme::ColorRole::OnAccent).name();
+
+    setStyleSheet(QStringLiteral(
+        "QDialog { background: %1; color: %5; }"
+        "QFrame#profileOrgCard, QFrame#profileEditCard { background: %2; border: 1px solid %4; border-radius: 10px; }"
+        "QLabel#profileHintLabel { color: %6; font-size: 12px; }"
+        "QLabel#profileSectionTitle { color: %5; font-size: 13px; font-weight: 600; }"
+        "QLineEdit { background: %3; color: %5; border: 1px solid %4; border-radius: 7px; padding: 6px 10px; }"
+        "QLineEdit:focus { border-color: %7; background: %2; }"
+        "QPushButton#profileSaveBtn { background: %7; color: %8; border: none; border-radius: 8px; padding: 7px 18px; font-weight: 600; }"
+        "QPushButton#profileSaveBtn:disabled { opacity: 0.6; }"
+        "QPushButton#profileCloseBtn { background: %2; color: %5; border: 1px solid %4; border-radius: 8px; padding: 7px 16px; }"
+        "QListView#profileOrgHistoryView { background: transparent; border: none; outline: none; }")
+        .arg(windowBg, surface, surfaceAlt, border, text, textSec, accent, onAccent));
+
+    if (_historyListView && _historyListView->viewport()) {
+        _historyListView->viewport()->update();
+    }
 }
 
 void UserProfileDialog::populateFromCatalog(bool overwriteInputs) {

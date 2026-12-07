@@ -68,6 +68,7 @@
 #include <QtCore/QUuid>
 #include "src/core/remote_control/share_annotation.h"
 #include "src/platform/os_network_monitor.h"
+#include "src/platform/uia_window_cleanup.h"
 #include <QtGui/QIcon>
 #include <QtGui/QPainterPath>
 #include <QtGui/QFont>
@@ -76,10 +77,13 @@
 #include <QtGui/QWindow>
 #include <QtCore/QDateTime>
 #include <QtCore/QDebug>
+#include <QtCore/QEasingCurve>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QPointer>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QThread>
+#include <QtCore/QVariantAnimation>
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -103,6 +107,78 @@ using detail::ShowMeetingWarning;
 using detail::themeColor;
 
 namespace {
+
+class RecoveryBannerLabel final : public QLabel {
+public:
+	explicit RecoveryBannerLabel(QWidget *parent = nullptr)
+		: QLabel(parent) {}
+
+	void setSpinning(bool spinning) {
+		if (_spinning == spinning) {
+			return;
+		}
+		_spinning = spinning;
+		setContentsMargins(_spinning ? 26 : 0, 0, 0, 0);
+		if (!_spinning) {
+			if (_timer) _timer->stop();
+			update();
+			return;
+		}
+		_clock.restart();
+		if (AppTheme::animationsEnabled()) {
+			if (!_timer) {
+				_timer = new QTimer(this);
+				_timer->setInterval(33);
+				connect(_timer, &QTimer::timeout, this, [this] {
+					if (!isVisible() || !_spinning) {
+						_timer->stop();
+						return;
+					}
+					update(QRect(10, 0, 24, height()));
+				});
+			}
+			if (!_timer->isActive()) _timer->start();
+		}
+		update();
+	}
+
+protected:
+	void hideEvent(QHideEvent *event) override {
+		if (_timer) _timer->stop();
+		QLabel::hideEvent(event);
+	}
+
+	void paintEvent(QPaintEvent *event) override {
+		QLabel::paintEvent(event);
+		if (!_spinning) {
+			return;
+		}
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const int cy = height() / 2;
+		const QRectF arcRect(12.0, cy - 7.0, 14.0, 14.0);
+		QColor baseCol = palette().color(QPalette::WindowText);
+		baseCol.setAlpha(60);
+		p.setPen(QPen(baseCol, 2.0, Qt::SolidLine, Qt::RoundCap));
+		p.drawEllipse(arcRect);
+		const int angle = AppTheme::animationsEnabled()
+			? -static_cast<int>((_clock.elapsed() * 360 / 900) % 360)
+			: -45;
+		p.setPen(QPen(palette().color(QPalette::WindowText), 2.0, Qt::SolidLine, Qt::RoundCap));
+		p.drawArc(arcRect, angle * 16, 100 * 16);
+	}
+
+private:
+	bool _spinning = false;
+	QTimer *_timer = nullptr;
+	QElapsedTimer _clock;
+};
+
+void setRecoveryBannerSpinning(QLabel *banner, bool spinning) {
+	if (auto *r = dynamic_cast<RecoveryBannerLabel *>(banner)) {
+		r->setSpinning(spinning);
+	}
+}
 
 QSize bannerSize(QLabel &label, int availableWidth, int preferredWidth) {
  label.setWordWrap(true);
@@ -388,7 +464,7 @@ MeetingRoomWindow::MeetingRoomWindow(
 		_localTile->setAudioMuted(true);
 		_localTile->setVideoActive(false);
 		_inviteHintBanner = new QLabel(_stageContainer);
-		_recoveryBanner = new QLabel(_stageContainer);
+		_recoveryBanner = new RecoveryBannerLabel(_stageContainer);
 		_recoveryBanner->hide();
 		setupInvitationBinding();
 		setupWhiteboardBinding();
@@ -442,6 +518,7 @@ MeetingRoomWindow::MeetingRoomWindow(
 }
 
 MeetingRoomWindow::~MeetingRoomWindow() {
+	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
 	_osNetworkMonitor.reset();
 	endPushToTalk();
 	if (_screenLockMonitor) {
@@ -479,6 +556,7 @@ MeetingRoomWindow::~MeetingRoomWindow() {
 	invalidateCameraCompletion();
 	stopLiveKitSession();
 	_localRecorder.reset();
+	MeetingUI::Platform::ScheduleUiaIdleCleanup();
 }
 
 void MeetingRoomWindow::showEvent(QShowEvent *e) {
@@ -493,6 +571,9 @@ void MeetingRoomWindow::showEvent(QShowEvent *e) {
 
 void MeetingRoomWindow::hideEvent(QHideEvent *e) {
 	_logicalWindowVisible = false;
+	if (_sidebarSlideAnim) _sidebarSlideAnim->stop();
+	_recoveryBannerHiding = false;
+	if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
 	if (_layoutPopup) _layoutPopup->hide();
 	if (_videoPagingControls) _videoPagingControls->hide();
 	scheduleViewportIntent(true);
@@ -879,7 +960,7 @@ void MeetingRoomWindow::initLayout() {
 	_inviteHintBanner->setAlignment(Qt::AlignCenter);
 	MeetingUI::AppTheme::setStyleVariant(*_inviteHintBanner, "meeting-room-window-invitehintbanner");
 
-	_recoveryBanner = new QLabel(_stageContainer);
+	_recoveryBanner = new RecoveryBannerLabel(_stageContainer);
 	_recoveryBanner->setAlignment(Qt::AlignCenter);
 	_recoveryBanner->hide();
 	setupVideoPagingControls();
@@ -888,7 +969,17 @@ void MeetingRoomWindow::initLayout() {
 	_recoveryBannerFadeTimer = new QTimer(this);
 	_recoveryBannerFadeTimer->setSingleShot(true);
 	connect(_recoveryBannerFadeTimer, &QTimer::timeout, this, [this]() {
-		if (_recoveryBanner) {
+		if (!_recoveryBanner) return;
+		if (isVisible() && !_recoveryBanner->isHidden() && AppTheme::animationsEnabled()) {
+			ensureRecoveryBannerAnim();
+			_recoveryBannerHiding = true;
+			_recoveryBannerAnim->stop();
+			_recoveryBannerAnim->setStartValue(_recoveryBanner->y());
+			_recoveryBannerAnim->setEndValue(-std::max(36, _recoveryBanner->height()));
+			_recoveryBannerAnim->start();
+		} else {
+			_recoveryBannerHiding = false;
+			if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
 			_recoveryBanner->hide();
 			renderOsNetworkHint();
 		}
@@ -1581,6 +1672,8 @@ void MeetingRoomWindow::switchSidebar(ActiveSidebar target) {
 	} else {
 		_activeSidebar = target;
 	}
+	_animateNextSidebarOpen = (_activeSidebar != ActiveSidebar::None)
+		&& isVisible() && AppTheme::animationsEnabled();
 
 	if (_bottomBar) {
 		int sidebarId = 0;
@@ -1603,6 +1696,29 @@ void MeetingRoomWindow::openCopilotSettingsDialog() {
 	if (_config.openCopilotSettings) {
 		_config.openCopilotSettings(shareOverlayDialogParent());
 	}
+}
+
+void MeetingRoomWindow::ensureRecoveryBannerAnim() {
+	if (_recoveryBannerAnim) return;
+	_recoveryBannerAnim = new QVariantAnimation(this);
+	_recoveryBannerAnim->setDuration(150);
+	_recoveryBannerAnim->setEasingCurve(QEasingCurve::OutCubic);
+	connect(_recoveryBannerAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+		if (!_recoveryBanner || _recoveryBanner->isHidden() || !isVisible()) {
+			_recoveryBannerHiding = false;
+			_recoveryBannerAnim->stop();
+			return;
+		}
+		_recoveryBanner->move(_recoveryBanner->x(), v.toInt());
+	});
+	connect(_recoveryBannerAnim, &QVariantAnimation::finished, this, [this] {
+		if (!_recoveryBannerHiding) return;
+		_recoveryBannerHiding = false;
+		if (_recoveryBanner) {
+			_recoveryBanner->hide();
+		}
+		renderOsNetworkHint();
+	});
 }
 
 void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, const QString &detail) {
@@ -1632,13 +1748,14 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	_showingOsNetworkHint = false;
 
 	const int stageW = _stageContainer ? _stageContainer->width() : width();
-
+	const bool wasHidden = _recoveryBanner->isHidden();
 
 	if (_preparingMedia) {
 		if (state == OpenMeeting::MeetingState::Reconnecting) {
 			_wasReconnecting = true;
 		}
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
+		setRecoveryBannerSpinning(_recoveryBanner, true);
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
 		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Preparing audio and video devices..."));
 		_recoveryBanner->show();
@@ -1649,8 +1766,9 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	case OpenMeeting::MeetingState::ConnectingRoom:
 	case OpenMeeting::MeetingState::StartingLocalMedia: {
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
+		setRecoveryBannerSpinning(_recoveryBanner, true);
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
-		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "🔄 Connecting to the meeting..."));
+		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Connecting to the meeting..."));
 		_recoveryBanner->show();
 		_recoveryBanner->raise();
 		if (_bottomBar) _bottomBar->setInRecovery(true);
@@ -1658,9 +1776,10 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	}
 	case OpenMeeting::MeetingState::Reconnecting: {
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
+		setRecoveryBannerSpinning(_recoveryBanner, true);
 		_wasReconnecting = true;
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-2");
-		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "⚠️ Connection interrupted. Reconnecting to the meeting..."));
+		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Connection interrupted. Reconnecting to the meeting..."));
 		_recoveryBanner->show();
 		_recoveryBanner->raise();
 		if (_bottomBar) _bottomBar->setInRecovery(true);
@@ -1668,6 +1787,7 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	}
 	case OpenMeeting::MeetingState::InMeeting: {
 		if (_bottomBar) _bottomBar->setInRecovery(false);
+		setRecoveryBannerSpinning(_recoveryBanner, false);
 		if (!_mediaPreparationError.isEmpty()) {
 			if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 			MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-4");
@@ -1677,7 +1797,7 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 		} else if (_wasReconnecting) {
 			_wasReconnecting = false;
 			MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-3");
-			_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "✅ Meeting connection restored"));
+			_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Meeting connection restored"));
 			_recoveryBanner->show();
 			_recoveryBanner->raise();
 			if (_recoveryBannerFadeTimer) {
@@ -1691,10 +1811,11 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	}
 	case OpenMeeting::MeetingState::Failed: {
 		if (_bottomBar) _bottomBar->setInRecovery(false);
+		setRecoveryBannerSpinning(_recoveryBanner, false);
 		_wasReconnecting = false;
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-4");
-		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "❌ Meeting connection failed: %1").arg(detail.isEmpty() ? QCoreApplication::translate("MeetingUI", "Network or authentication error") : detail));
+		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Meeting connection failed: %1").arg(detail.isEmpty() ? QCoreApplication::translate("MeetingUI", "Network or authentication error") : detail));
 		_recoveryBanner->show();
 		_recoveryBanner->raise();
 		break;
@@ -1702,6 +1823,7 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	case OpenMeeting::MeetingState::Idle:
 	default: {
 		if (_bottomBar) _bottomBar->setInRecovery(false);
+		setRecoveryBannerSpinning(_recoveryBanner, false);
 		_wasReconnecting = false;
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 		_recoveryBanner->hide();
@@ -1714,9 +1836,31 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 			state == OpenMeeting::MeetingState::InMeeting;
 		_bottomBar->setLocalRecordingAvailable(canRecord);
 	}
-	if (!_recoveryBanner->isHidden()) {
+	if (_recoveryBanner->isHidden()) {
+		_recoveryBannerHiding = false;
+		if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
+	} else {
 		const auto size = bannerSize(*_recoveryBanner, stageW, 420);
-		_recoveryBanner->setGeometry(QRect(QPoint((stageW - size.width()) / 2, 16), size));
+		const int targetX = (stageW - size.width()) / 2;
+		if (wasHidden && isVisible() && AppTheme::animationsEnabled()) {
+			ensureRecoveryBannerAnim();
+			_recoveryBannerHiding = false;
+			_recoveryBannerAnim->stop();
+			const int startY = -std::min(36, size.height());
+			_recoveryBanner->setGeometry(QRect(QPoint(targetX, startY), size));
+			_recoveryBannerAnim->setStartValue(startY);
+			_recoveryBannerAnim->setEndValue(16);
+			_recoveryBannerAnim->start();
+		} else {
+			if (_recoveryBannerHiding) {
+				_recoveryBannerHiding = false;
+				if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
+			}
+			const int bannerY = (_recoveryBannerAnim && _recoveryBannerAnim->state() == QAbstractAnimation::Running)
+				? _recoveryBannerAnim->currentValue().toInt()
+				: 16;
+			_recoveryBanner->setGeometry(QRect(QPoint(targetX, bannerY), size));
+		}
 	}
 	if (_videoCanvas) _videoCanvas->setStageOverlay(_recoveryBanner);
 	renderOsNetworkHint();
@@ -1739,11 +1883,18 @@ void MeetingRoomWindow::renderOsNetworkHint() {
 		text = QCoreApplication::translate("MeetingUI", "A system network is available again.");
 		break;
 	case PathHint::None:
-		if (_showingOsNetworkHint) _recoveryBanner->hide();
+		if (_showingOsNetworkHint) {
+			_recoveryBannerHiding = false;
+			if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
+			_recoveryBanner->hide();
+		}
 		_showingOsNetworkHint = false;
 		return;
 	}
 	_showingOsNetworkHint = true;
+	_recoveryBannerHiding = false;
+	if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
+	setRecoveryBannerSpinning(_recoveryBanner, false);
 	MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
 	_recoveryBanner->setText(text);
 	const int stageW = _stageContainer ? _stageContainer->width() : width();
@@ -2236,10 +2387,55 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 			panel->setGeometry(stageW, stageTop, sidebarW, stageH);
 			panel->show();
 			panel->raise();
+			if (_animateNextSidebarOpen) {
+				_animateNextSidebarOpen = false;
+				if (!_sidebarSlideAnim) {
+					_sidebarSlideAnim = new QVariantAnimation(this);
+					_sidebarSlideAnim->setDuration(150);
+					_sidebarSlideAnim->setEasingCurve(QEasingCurve::OutCubic);
+					connect(_sidebarSlideAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+						if (!isVisible() || !_slidingSidebar || !_slidingSidebar->isVisible()) {
+							_sidebarSlideAnim->stop();
+							return;
+						}
+						_slidingSidebar->move(_slidingSidebarTargetX + v.toInt(), _slidingSidebarY);
+					});
+					connect(_sidebarSlideAnim, &QVariantAnimation::finished, this, [this] {
+						if (_slidingSidebar) {
+							_slidingSidebar->move(_slidingSidebarTargetX, _slidingSidebarY);
+						}
+					});
+				}
+				_sidebarSlideAnim->stop();
+				const int startOffset = std::min(36, sidebarW);
+				if (startOffset > 0) {
+					_slidingSidebar = panel;
+					_slidingSidebarTargetX = stageW;
+					_slidingSidebarY = stageTop;
+					panel->move(stageW + startOffset, stageTop);
+					_sidebarSlideAnim->setStartValue(startOffset);
+					_sidebarSlideAnim->setEndValue(0);
+					_sidebarSlideAnim->start();
+				}
+			} else {
+				if (_sidebarSlideAnim && _sidebarSlideAnim->state() == QAbstractAnimation::Running) {
+					_sidebarSlideAnim->stop();
+				}
+				_slidingSidebar = panel;
+				_slidingSidebarTargetX = stageW;
+				_slidingSidebarY = stageTop;
+			}
 		} else {
+			if (_slidingSidebar == panel && _sidebarSlideAnim) {
+				_sidebarSlideAnim->stop();
+			}
 			panel->hide();
 		}
 	};
+	if (!sidebar) {
+		_animateNextSidebarOpen = false;
+		if (_sidebarSlideAnim) _sidebarSlideAnim->stop();
+	}
 	layoutPanel(_participantsSidebar);
 	layoutPanel(_chatSidebar);
 	layoutPanel(_transcriptSidebar);

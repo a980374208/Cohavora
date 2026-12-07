@@ -7,6 +7,7 @@
 #include "src/net/session_manager.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/contact_picker_dialog.h"
+#include "src/ui/frameless_dialog_frame.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QTimeZone>
@@ -94,6 +95,7 @@ MeetingBookingDialog::MeetingBookingDialog(
 	initUi();
 	populateCreateDefaults();
 	AppTheme::makeDialogAdaptive(*this, QSize(560, 660));
+	installNativeDialogDecoration(*this);
 }
 
 MeetingBookingDialog::MeetingBookingDialog(
@@ -112,6 +114,7 @@ MeetingBookingDialog::MeetingBookingDialog(
 	initUi();
 	populateEditValues();
 	AppTheme::makeDialogAdaptive(*this, QSize(560, 660));
+	installNativeDialogDecoration(*this);
 }
 
 void MeetingBookingDialog::setPreselectedInvitees(const QStringList &userIds) {
@@ -131,8 +134,6 @@ void MeetingBookingDialog::initUi() {
 	setModal(true);
 	setMinimumWidth(500);
 	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-booking-dialog-this");
-	AppTheme::setTone(*this, AppTheme::Tone::Light);
-	AppTheme::styleChoiceControls(*this, AppTheme::Tone::Light);
 
 	auto *root = new QVBoxLayout(this);
 	root->setContentsMargins(28, 24, 28, 24);
@@ -268,6 +269,16 @@ void MeetingBookingDialog::initUi() {
 	connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
 		this, [this](quint64) { reject(); });
 	updateRepeatControls();
+	applyThemeTone();
+	AppTheme::observeChanges(*this, [this] { applyThemeTone(); });
+}
+
+void MeetingBookingDialog::applyThemeTone() {
+	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
+	AppTheme::setTone(*this, tone);
+	AppTheme::styleChoiceControls(*this, tone);
 }
 
 void MeetingBookingDialog::populateCreateDefaults() {

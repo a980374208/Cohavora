@@ -4,14 +4,22 @@
 #include <QtCore/QFile>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtCore/QVariantAnimation>
 #include "base/basic_types.h"
 #ifdef Q_OS_WIN
 #include "base/platform/win/base_windows_winrt.h"
 #endif
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QDialog>
+#include <QtWidgets/QFrame>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QMessageBox>
+#include <QtWidgets/QVBoxLayout>
+#include <QtGui/QFont>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QIcon>
+#include <QtGui/QHideEvent>
+#include <QtGui/QPainter>
 #include <QtCore/QDir>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QSettings>
@@ -28,6 +36,7 @@
 #include "src/ui/meeting_main_window.h"
 #include "src/ui/meeting_room_window.h"
 #include "src/ui/meeting_log_console.h"
+#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/login_dialog.h"
 #include "src/net/service_endpoint_policy.h"
 #include "src/net/session_manager.h"
@@ -242,6 +251,74 @@ bool LoginWithDebugCredentials(
 }
 
 } // namespace
+
+#if defined(__linux__)
+namespace {
+
+class StartupShimmerBar final : public QWidget {
+public:
+	explicit StartupShimmerBar(QWidget *parent = nullptr)
+		: QWidget(parent) {
+		setFixedHeight(2);
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+
+protected:
+	void showEvent(QShowEvent *event) override {
+		QWidget::showEvent(event);
+		if (MeetingUI::AppTheme::animationsEnabled()) {
+			ensureAnim();
+			if (_anim && _anim->state() != QAbstractAnimation::Running) {
+				_anim->start();
+			}
+		}
+	}
+
+	void hideEvent(QHideEvent *event) override {
+		if (_anim) {
+			_anim->stop();
+		}
+		QWidget::hideEvent(event);
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		const int w = width();
+		if (w <= 0) return;
+		p.fillRect(rect(), MeetingUI::AppTheme::color(MeetingUI::AppTheme::ColorRole::Border));
+		const QColor accent = MeetingUI::AppTheme::color(MeetingUI::AppTheme::ColorRole::Accent);
+		const int bandW = std::max(48, w / 3);
+		const double t = MeetingUI::AppTheme::animationsEnabled() ? _phase : 0.35;
+		const double x = -bandW + (w + bandW) * t;
+		QLinearGradient grad(x, 0, x + bandW, 0);
+		QColor edge = accent;
+		edge.setAlpha(0);
+		grad.setColorAt(0.0, edge);
+		grad.setColorAt(0.5, accent);
+		grad.setColorAt(1.0, edge);
+		p.fillRect(QRectF(x, 0, bandW, height()), grad);
+	}
+
+private:
+	void ensureAnim() {
+		if (_anim) return;
+		_anim = new QVariantAnimation(this);
+		_anim->setStartValue(0.0);
+		_anim->setEndValue(1.0);
+		_anim->setDuration(1100);
+		_anim->setLoopCount(-1);
+		connect(_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+			_phase = v.toDouble();
+			update();
+		});
+	}
+
+	QVariantAnimation *_anim = nullptr;
+	double _phase = 0.0;
+};
+
+} // namespace
+#endif
 
 int RunMeetingApp(int argc, char *argv[]) {
 	livekit::RegisterDesktopMediaProviders();
@@ -543,9 +620,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 	}
 #endif
 	automationWs.clearSecret();
-#if defined(__linux__)
-    int startupExitCode = 0;
-#endif
+	int startupExitCode = 0;
 	if (debugLogin.status == MeetingApp::DebugLoginOptionStatus::Enabled) {
 		const bool loggedIn = LoginWithDebugCredentials(
 			session, debugLogin.account, debugLogin.password);
@@ -553,79 +628,33 @@ int RunMeetingApp(int argc, char *argv[]) {
 		if (!loggedIn) {
 			qCritical() << "Automated debug sign-in failed or timed out.";
 			diagnosticClose.reason = livekit::diagnostic::ShutdownReason::LoginRejected;
+			startupExitCode = 3;
+		}
+	}
+
+	std::unique_ptr<MeetingUI::MeetingMainWindow> mainWindow;
+	QPointer<MeetingUI::LoginDialog> startupLogin;
 #if defined(__linux__)
-            // The credential owner now exists; keep the dispatcher alive
-            // through the same async shutdown barrier as ordinary exit.
-            startupExitCode = 3;
-#else
-			return 3;
+	QPointer<QTimer> startupLoadingTimer;
+	QPointer<QWidget> startupLoadingCard;
 #endif
+	bool startupFinished = false;
+	bool startupStopped = false;
+	const auto dismissStartupLoading = [&] {
+#if defined(__linux__)
+		if (startupLoadingTimer) {
+			startupLoadingTimer->stop();
+			startupLoadingTimer->deleteLater();
+			startupLoadingTimer = nullptr;
 		}
-	}
-#if !defined(__linux__)
-    else {
-        session.resumeSavedSession(true);
-    }
+		if (startupLoadingCard) {
+			startupLoadingCard->close();
+			startupLoadingCard->deleteLater();
+			startupLoadingCard = nullptr;
+		}
+#endif
+	};
 
-	// Only a successfully restored, explicitly enabled session skips login.
-	while (!session.isLoggedIn() ||
-		(debugLogin.status != MeetingApp::DebugLoginOptionStatus::Enabled &&
-		 !session.isAutoLogin())) {
-		MeetingUI::LoginDialog loginDlg;
-#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
-		if (automationBridge) {
-			automationBridge->setLoginDialog(&loginDlg);
-		}
-#endif
-		const int loginExecResult = loginDlg.exec();
-#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
-		if (automationBridge) {
-			automationBridge->setLoginDialog(nullptr);
-		}
-#endif
-		if (loginExecResult != QDialog::Accepted) {
-			// User explicitly dismissed the login dialog; exit the application directly
-#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
-			if (automationBridge) {
-				automationBridge->Stop();
-			}
-#endif
-			return !pilotProbe || pilotProbe->Finish() ? 0 : 5;
-		}
-		if (session.isLoggedIn()) {
-			break;
-		}
-		if (!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
-			QMessageBox::warning(
-				nullptr,
-				QCoreApplication::translate("MeetingUI", "Sign-In Incomplete"),
-				QCoreApplication::translate("MeetingUI", "Your sign-in session could not be established. Please sign in again."));
-		}
-	}
-
-	if (pilotProbe) {
-		// Bind the native authenticated account to the independent receiver
-		// without exporting the account ID or relying on a display-name override.
-		const auto fingerprint = QCryptographicHash::hash(
-			(pilotRun + QLatin1Char(':') + session.userId()).toUtf8(),
-			QCryptographicHash::Sha256).toHex().toStdString();
-		pilotParticipant->store(std::make_shared<const std::string>(fingerprint),
-			std::memory_order_release);
-	}
-	// Create and show the modern meeting main window
-	auto mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
-#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
-	if (automationBridge) {
-		automationBridge->setMainWindow(mainWindow.get());
-	}
-#endif
-	mainWindow->show();
-#else
-    std::unique_ptr<MeetingUI::MeetingMainWindow> mainWindow;
-    QPointer<MeetingUI::LoginDialog> startupLogin;
-    bool startupFinished = false;
-    bool startupStopped = false;
-#endif
 	app.setQuitOnLastWindowClosed(false);
 	MeetingApp::AsyncShutdownGuard shutdownGuard(app,
 		[&](std::function<void()> finished) {
@@ -634,10 +663,9 @@ int RunMeetingApp(int argc, char *argv[]) {
 				automationBridge->Stop();
 			}
 #endif
-#if defined(__linux__)
-            startupStopped = true;
-            if (startupLogin) startupLogin->reject();
-#endif
+			startupStopped = true;
+			dismissStartupLoading();
+			if (startupLogin) startupLogin->reject();
 			shutdownService.CloseHeapMaintenanceAdmission();
 			// Close producers before closing cleanup admission. Meeting windows
 			// are heap-owned, WA_DeleteOnClose widgets; explicitly destroy any
@@ -692,11 +720,6 @@ int RunMeetingApp(int argc, char *argv[]) {
 				else modal->close();
 			}
 		});
-#if !defined(__linux__)
-	if (mainWindow) {
-		mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
-	}
-#endif
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
 	if (automationBridge) {
 		automationBridge->setQuitHandler([&] { shutdownGuard.Request(); });
@@ -716,83 +739,186 @@ int RunMeetingApp(int argc, char *argv[]) {
             });
         });
 
+	const auto showAuthenticatedMain = [&] {
+		dismissStartupLoading();
+		if (startupStopped || startupFinished || !session.isLoggedIn()) return;
+		startupFinished = true;
+		if (pilotProbe) {
+			// Bind the native authenticated account to the independent receiver
+			// without exporting the account ID or relying on a display-name override.
+			const auto fingerprint = QCryptographicHash::hash(
+				(pilotRun + QLatin1Char(':') + session.userId()).toUtf8(),
+				QCryptographicHash::Sha256).toHex().toStdString();
+			pilotParticipant->store(
+				std::make_shared<const std::string>(fingerprint),
+				std::memory_order_release);
+		}
+		mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
+		mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+		if (automationBridge) {
+			automationBridge->setMainWindow(mainWindow.get());
+		}
+#endif
+		if (IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
+			mainWindow->show();
+		} else {
+			MeetingUI::AppTheme::showWithFade(*mainWindow, 140);
+		}
+	};
+	std::function<void()> showStartupLogin;
+	showStartupLogin = [&] {
+		dismissStartupLoading();
+		if (startupStopped || startupFinished || startupLogin) return;
+		startupLogin = new MeetingUI::LoginDialog(session);
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+		if (automationBridge) {
+			automationBridge->setLoginDialog(startupLogin);
+		}
+#endif
+		startupLogin->setAttribute(Qt::WA_DeleteOnClose);
+		QObject::connect(startupLogin, &QDialog::accepted, &app, [&] {
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+			if (automationBridge) {
+				automationBridge->setLoginDialog(nullptr);
+			}
+#endif
+			if (session.isLoggedIn()) {
+				showAuthenticatedMain();
+				return;
+			}
+			if (!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
+				QMessageBox::warning(
+					nullptr,
+					QCoreApplication::translate("MeetingUI", "Sign-In Incomplete"),
+					QCoreApplication::translate("MeetingUI", "Your sign-in session could not be established. Please sign in again."));
+			}
+			if (startupLogin) startupLogin->deleteLater();
+			startupLogin = nullptr;
+			QTimer::singleShot(0, &app, showStartupLogin);
+		});
+		QObject::connect(startupLogin, &QDialog::rejected, &app, [&] {
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+			if (automationBridge) {
+				automationBridge->setLoginDialog(nullptr);
+			}
+#endif
+			shutdownGuard.Request();
+		});
+		if (IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
+			startupLogin->open();
+		} else {
+			MeetingUI::AppTheme::prepareWindowFadeIn(*startupLogin);
+			startupLogin->open();
+			MeetingUI::AppTheme::startWindowFadeIn(*startupLogin, 140);
+		}
+	};
+	QTimer::singleShot(0, &app, [&] {
+		if (startupExitCode != 0) {
+			shutdownGuard.Request();
+			return;
+		}
+		if (debugLogin.status == MeetingApp::DebugLoginOptionStatus::Enabled && session.isLoggedIn()) {
+			showAuthenticatedMain();
+			return;
+		}
 #if defined(__linux__)
-    const auto showAuthenticatedMain = [&] {
-        if (startupStopped || startupFinished || !session.isLoggedIn()) return;
-        startupFinished = true;
-        if (pilotProbe) {
-            const auto fingerprint = QCryptographicHash::hash(
-                (pilotRun + QLatin1Char(':') + session.userId()).toUtf8(),
-                QCryptographicHash::Sha256).toHex().toStdString();
-            pilotParticipant->store(std::make_shared<const std::string>(fingerprint), std::memory_order_release);
-        }
-        mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
-        mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
-#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
-        if (automationBridge) {
-            automationBridge->setMainWindow(mainWindow.get());
-        }
+		if (!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
+			startupLoadingTimer = new QTimer(&app);
+			startupLoadingTimer->setSingleShot(true);
+			QObject::connect(startupLoadingTimer, &QTimer::timeout, &app, [&] {
+				if (startupFinished || startupStopped || startupLogin || startupLoadingCard ||
+					IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
+					return;
+				}
+				auto *card = new QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint);
+				card->setObjectName(QStringLiteral("startupLoadingCard"));
+				card->setWindowTitle(MeetingUI::AppBranding::displayName());
+				card->setAttribute(Qt::WA_QuitOnClose, false);
+				card->setFixedSize(320, 128);
+
+				auto *rootLayout = new QVBoxLayout(card);
+				rootLayout->setContentsMargins(0, 0, 0, 0);
+
+				auto *surface = new QFrame(card);
+				surface->setObjectName(QStringLiteral("startupLoadingSurface"));
+				surface->setProperty("linuxWindowFrameSurface", true);
+				surface->setStyleSheet(QStringLiteral(
+					"QFrame#startupLoadingSurface { background-color: %1; border: none; }")
+					.arg(MeetingUI::AppTheme::color(MeetingUI::AppTheme::ColorRole::Surface).name()));
+				rootLayout->addWidget(surface);
+
+				auto *bodyLayout = new QVBoxLayout(surface);
+				bodyLayout->setContentsMargins(24, 24, 24, 24);
+				bodyLayout->setSpacing(10);
+				bodyLayout->addStretch(1);
+
+				auto *brandLabel = new QLabel(MeetingUI::AppBranding::displayName(), surface);
+				brandLabel->setAlignment(Qt::AlignCenter);
+				QFont brandFont = QApplication::font();
+				brandFont.setPixelSize(16);
+				brandFont.setBold(true);
+				brandLabel->setFont(brandFont);
+				brandLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+					.arg(MeetingUI::AppTheme::color(MeetingUI::AppTheme::ColorRole::Text).name()));
+				bodyLayout->addWidget(brandLabel);
+
+				auto *statusLabel = new QLabel(
+					QCoreApplication::translate("MeetingUI", "Restoring sign-in session..."),
+					surface);
+				statusLabel->setAlignment(Qt::AlignCenter);
+				statusLabel->setWordWrap(true);
+				QFont statusFont = QApplication::font();
+				statusFont.setPixelSize(13);
+				statusLabel->setFont(statusFont);
+				statusLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+					.arg(MeetingUI::AppTheme::color(MeetingUI::AppTheme::ColorRole::TextSecondary).name()));
+				bodyLayout->addWidget(statusLabel);
+
+				bodyLayout->addStretch(1);
+
+				auto *shimmer = new StartupShimmerBar(surface);
+				bodyLayout->addWidget(shimmer);
+
+				MeetingUI::installFramelessDialogFrame(*card, {
+					.radius = 14,
+					.resizable = false,
+					.captionHitTest = [](QPoint) { return true; },
+				});
+				MeetingUI::AppTheme::centerOnScreen(*card);
+				startupLoadingCard = card;
+				MeetingUI::AppTheme::showWithFade(*card, 140);
+			});
+			startupLoadingTimer->start(120);
+		}
+		session.restoreSavedSessionAsync([&] {
+			if (startupStopped || startupFinished) return;
+			if (!session.hasSavedSession() || !session.isAutoLogin()) {
+				showStartupLogin();
+				return;
+			}
+			session.resumeSavedSessionAsync(true, std::nullopt, [&](bool restored) {
+				if (startupStopped || startupFinished) return;
+				if (restored && session.isLoggedIn()) showAuthenticatedMain();
+				else showStartupLogin();
+			});
+		});
+#else
+		session.resumeSavedSession(true);
+		if (session.isLoggedIn() && session.isAutoLogin()) {
+			showAuthenticatedMain();
+		} else {
+			showStartupLogin();
+		}
 #endif
-        mainWindow->show();
-    };
-    std::function<void()> showStartupLogin;
-    showStartupLogin = [&] {
-        if (startupStopped || startupFinished || startupLogin) return;
-        startupLogin = new MeetingUI::LoginDialog(session);
-#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
-        if (automationBridge) {
-            automationBridge->setLoginDialog(startupLogin);
-        }
-#endif
-        startupLogin->setAttribute(Qt::WA_DeleteOnClose);
-        QObject::connect(startupLogin, &QDialog::accepted, &app, [&] {
-            if (session.isLoggedIn()) {
-                showAuthenticatedMain();
-                return;
-            }
-            if (!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled)) {
-                QMessageBox::warning(
-                    nullptr,
-                    QCoreApplication::translate("MeetingUI", "Sign-In Incomplete"),
-                    QCoreApplication::translate("MeetingUI", "Your sign-in session could not be established. Please sign in again."));
-            }
-            if (startupLogin) startupLogin->deleteLater();
-            startupLogin = nullptr;
-            QTimer::singleShot(0, &app, showStartupLogin);
-        });
-        QObject::connect(startupLogin, &QDialog::rejected, &app, [&] { shutdownGuard.Request(); });
-        startupLogin->open(); // No nested exec()/wait while Secret Service runs.
-    };
-    QTimer::singleShot(0, &app, [&] {
-        if (startupExitCode != 0) {
-            shutdownGuard.Request();
-            return;
-        }
-        if (debugLogin.status == MeetingApp::DebugLoginOptionStatus::Enabled && session.isLoggedIn()) {
-            showAuthenticatedMain();
-            return;
-        }
-        session.restoreSavedSessionAsync([&] {
-            if (!session.hasSavedSession() || !session.isAutoLogin()) {
-                showStartupLogin();
-                return;
-            }
-            session.resumeSavedSessionAsync(true, std::nullopt, [&](bool restored) {
-                if (restored && session.isLoggedIn()) showAuthenticatedMain();
-                else showStartupLogin();
-            });
-        });
-    });
-#endif
+	});
 
 	const int result = app.exec();
 	const bool probeEvidenceComplete = !pilotProbe || pilotProbe->Finish();
 
 	livekit::WebRTCManager::Instance().Deinitialize();
 
-#if defined(__linux__)
-    if (result == 0 && startupExitCode != 0) return startupExitCode;
-#endif
+	if (result == 0 && startupExitCode != 0) return startupExitCode;
 	return result == 0 && !probeEvidenceComplete ? 5 : result;
 }
 

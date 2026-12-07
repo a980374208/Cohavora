@@ -5,6 +5,7 @@
 #include "src/ui/audio_device_discovery.h"
 
 #include <QtCore/QHash>
+#include <QtCore/QModelIndex>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
@@ -16,7 +17,7 @@
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
-#include <QtWidgets/QListWidget>
+#include <QtWidgets/QListView>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
@@ -29,6 +30,8 @@
 namespace OpenMeeting {
 
 class CopilotChatCanvasWidget;
+class CopilotCompletionListModel;
+class CopilotHistoryListModel;
 template <typename T> class QtCallbackGate;
 
 class CopilotSidebarWidget final : public QWidget {
@@ -116,7 +119,7 @@ private:
 	void rebuildContextChipsStrip();
 	void updateCompletionPopup();
 	void hideCompletionPopup();
-	void applyCompletionItem(QListWidgetItem *item);
+	void applyCompletionItem(const QModelIndex &index);
 	void handleInternalActionUrl(const QUrl &url);
 	void onNewChatClicked();
 	void onExportConversationClicked();
@@ -162,7 +165,8 @@ private:
 	QWidget *_chatStreamPage = nullptr;
 	QWidget *_historyPage = nullptr;
 	QPushButton *_historyNewBtn = nullptr;
-	QListWidget *_historyList = nullptr;
+	QListView *_historyList = nullptr;
+	CopilotHistoryListModel *_historyModel = nullptr;
 	QPushButton *_historyRenameBtn = nullptr;
 	QPushButton *_historyDeleteBtn = nullptr;
 	QPushButton *_historyExportBtn = nullptr;
@@ -182,7 +186,8 @@ private:
 	QHash<QString, PendingActionUi> _actionWidgets;
 
 	QFrame *_completionPopup = nullptr;
-	QListWidget *_completionList = nullptr;
+	QListView *_completionList = nullptr;
+	CopilotCompletionListModel *_completionModel = nullptr;
 
 	QWidget *_inputPanel = nullptr;
 	QWidget *_errorBanner = nullptr;

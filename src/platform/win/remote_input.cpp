@@ -1,5 +1,6 @@
 #include "remote_input.h"
 #include "src/core/remote_control/input_arbitration.h"
+#include "src/core/remote_control/usb_hid_keymap.h"
 #include <windows.h>
 #include <array>
 #include <deque>
@@ -118,14 +119,22 @@ private:
         wake();
     }
     bool execute(const Input& value) {
-        if (value.kind == InputKind::Key && !value.down && !keys_.contains({value.code,value.extended})) return true;
+        int keyCode = value.code;
+        bool keyExtended = value.extended;
+        if (value.kind == InputKind::Key && value.keyEncoding == NativeKeyEncoding::UsbHid) {
+            const auto mapped = UsbHidToWinSet1(static_cast<uint16_t>(value.code));
+            if (!mapped.valid()) return false;
+            keyCode = mapped.scan_code;
+            keyExtended = mapped.extended;
+        }
+        if (value.kind == InputKind::Key && !value.down && !keys_.contains({keyCode,keyExtended})) return true;
         if (value.kind == InputKind::Button && !value.down && !buttons_.contains(value.code)) return true;
         INPUT input[2]{};
         UINT count = 1;
         if (value.kind == InputKind::Key) {
             input[0].type = INPUT_KEYBOARD;
-            input[0].ki.wScan = WORD(value.code);
-            input[0].ki.dwFlags = KEYEVENTF_SCANCODE | (value.extended ? KEYEVENTF_EXTENDEDKEY : 0) |
+            input[0].ki.wScan = WORD(keyCode);
+            input[0].ki.dwFlags = KEYEVENTF_SCANCODE | (keyExtended ? KEYEVENTF_EXTENDEDKEY : 0) |
                 (value.down ? 0 : KEYEVENTF_KEYUP);
             input[0].ki.dwExtraInfo = InputMarker;
         } else {
@@ -146,7 +155,7 @@ private:
         }
         // Conservatively record a requested down before SendInput; a partial
         // insertion must also be released during teardown.
-        const auto key = std::pair(value.code,value.extended);
+        const auto key = std::pair(keyCode,keyExtended);
         if (value.kind == InputKind::Key && value.down) keys_.insert(key);
         if (value.kind == InputKind::Button && value.down) buttons_.insert(value.code);
         if (SendInput(count,input,sizeof(INPUT)) != count) return false;

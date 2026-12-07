@@ -11,6 +11,8 @@
 #include "src/net/meeting_types.h"
 #include "src/e2ee/meeting_encryption.h"
 #include <QtCore/QPointer>
+#include <QtGui/QIcon>
+#include <QtGui/QKeyEvent>
 #include <QtWidgets/QBoxLayout>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QFrame>
@@ -43,10 +45,13 @@ namespace MeetingApp {
 class AutomationHostBridge;
 }
 
+class QVariantAnimation;
+
 namespace MeetingUI {
 
 class ContactsPageWidget;
 class IncomingCallWindow;
+class LoginDialog;
 class MeetingRoomWindow;
 class OutgoingCallOverlay;
 class SystemTrayController;
@@ -190,6 +195,7 @@ protected:
 	void showEvent(QShowEvent *e) override;
 	void closeEvent(QCloseEvent *e) override;
 	void changeEvent(QEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
 	bool eventFilter(QObject *watched, QEvent *event) override;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 	bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
@@ -247,17 +253,48 @@ private:
 	void syncSchedule();
 	void bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coordinator);
 	void initSystemTray();
+	ContactsPageWidget *ensureContactsPage();
+	OpenMeeting::CopilotSidebarWidget *ensureCopilotSidebar();
+	QFrame *ensureActiveMeetingBanner();
+	QFrame *ensureIncomingCallBanner();
+	void syncActiveMeetingBanner();
+	void applyActiveMeetingBannerTheme();
+	void syncIncomingCallBanner();
+	void applyIncomingCallBannerTheme();
+	void dismissIncomingCallUi();
+	void layoutMainWorkspace();
+	void animateCopilotWidthTo(int targetWidth);
 	MeetingRoomWindow *findActiveMeetingRoomWindow() const;
 	void toggleCopilotDrawer(std::optional<bool> visible = std::nullopt);
 	int copilotDrawerWidth(int totalWidth) const;
+	bool shouldUseCopilotOverlay(int totalWidth, int drawerWidth) const;
 	void updatePresetStripLayout(int availableWidth);
 	void retranslateUi();
 
 	static constexpr int kWindowCornerRadius = 12;
 	static constexpr int kHeaderHeight = 48;
+	static constexpr int kActiveMeetingBannerHeight = 36;
+	static constexpr int kIncomingCallBannerHeight = 44;
 	static constexpr int kMaxColumnWidth = 700;
+	static constexpr int kMinDockedMainWidth = 680;
 
 	QWidget *_headerBar = nullptr;
+	QFrame *_incomingCallBanner = nullptr;
+	QLabel *_incomingCallIconLabel = nullptr;
+	QLabel *_incomingCallCallerLabel = nullptr;
+	QLabel *_incomingCallSubtitleLabel = nullptr;
+	QLabel *_incomingCallCountdownLabel = nullptr;
+	QPushButton *_incomingCallDeclineBtn = nullptr;
+	QPushButton *_incomingCallAcceptBtn = nullptr;
+	quint64 _incomingCallBannerThemeRev = 0;
+	QString _activeIncomingCallNotificationId;
+
+	QFrame *_activeMeetingBanner = nullptr;
+	QLabel *_activeMeetingIconLabel = nullptr;
+	QLabel *_activeMeetingBannerLabel = nullptr;
+	QPushButton *_activeMeetingReturnBtn = nullptr;
+	quint64 _activeMeetingBannerThemeRev = 0;
+
 	QWidget *_brandBadge = nullptr;
 	QLabel *_dateBadge = nullptr;
 	QFrame *_mainNavCapsule = nullptr;
@@ -290,8 +327,13 @@ private:
 	WindowControlsWidget *_windowControls = nullptr;
 	std::shared_ptr<OpenMeeting::AgentCoordinator> _agentCoordinator;
 	OpenMeeting::CopilotSidebarWidget *_copilotSidebar = nullptr;
+	QVariantAnimation *_copilotWidthAnim = nullptr;
+	int _animatedCopilotWidth = 0;
+	int _copilotAnimSurfaceWidth = 0;
 	bool _copilotVisible = false;
 	bool _copilotExpanded = false;
+	QWidget *_copilotOverlayScrim = nullptr;
+	bool _copilotOverlayActive = false;
 	OpenMeeting::MeetingCatalogController *_meetingCatalog = nullptr;
 	OpenMeeting::UserEventStreamClient *_eventStream = nullptr;
 	OpenMeeting::ContactCatalogController *_contactCatalog = nullptr;
@@ -306,7 +348,23 @@ private:
 	bool _minimizedToTray = false;
 	bool _trayMinimizedTipShown = false;
 	Cohavora::Update::UpdateService *_updateService = nullptr;
+	QPointer<LoginDialog> _reauthLoginDialog;
 	bool _sessionInvalidationDialogActive = false;
+	struct AvatarCacheKey {
+		QString displayName;
+		bool loggedIn = false;
+		int dprPercent = 0;
+		int effectiveTheme = -1;
+
+		bool operator==(const AvatarCacheKey &other) const {
+			return loggedIn == other.loggedIn &&
+				dprPercent == other.dprPercent &&
+				effectiveTheme == other.effectiveTheme &&
+				displayName == other.displayName;
+		}
+	};
+	AvatarCacheKey _cachedAvatarKey;
+	QIcon _cachedAvatarIcon;
 	MeetingEntryGuard _meetingEntryGuard;
 	std::unique_ptr<QObject> _pendingMeetingReservation;
 	QString _pendingMeetingId;

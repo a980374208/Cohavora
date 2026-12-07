@@ -41,6 +41,9 @@ std::optional<livekit::remote_control::Input> RemoteControlKey(
             default: return {}; // No truncation, symbolic fallback or E1 emulation.
             }
         }
+    } else if (encoding == rc::NativeKeyEncoding::UsbHid) {
+        result.keyEncoding = rc::NativeKeyEncoding::UsbHid;
+        result.code = int(nativeScanCode);
     } else return {};
     return result.valid() ? std::optional(result) : std::nullopt;
 }
