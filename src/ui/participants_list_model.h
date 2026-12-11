@@ -15,6 +15,7 @@ enum ParticipantItemRoles {
     NameRole,
     IsLocalRole,
     IsHostRole,
+    IsHandRaisedRole,
     IsAudioMutedRole,
     IsVideoEnabledRole,
     IsSpeakingRole,

@@ -20,6 +20,10 @@
 #include <set>
 #include <utility>
 
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 namespace livekit::render {
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -403,6 +407,9 @@ void GlVideoCanvas::startWorker() {
             state->activity->busySince.store(0);
             state->failed("render-owner-exception");
         }
+#if defined(__linux__) && defined(__GLIBC__)
+        ::malloc_trim(0);
+#endif
     });
     activeWorkers.fetch_add(1);
     // No completion callback references a canvas. GUI cleanup runs only after

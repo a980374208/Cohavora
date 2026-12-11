@@ -22,7 +22,7 @@
     <string name="contacts_org_empty">No organization structure available</string>
     <string name="contacts_status_detail">Status: %s</string>
     <string name="contacts_star_cd">Favorite</string>
-    <string name="contacts_detail_user_meeting_id">User ID / Meeting ID</string>
+    <string name="contacts_detail_user_meeting_id">Account</string>
     <string name="contacts_detail_email">Work Email</string>
     <string name="contacts_detail_phone">Phone</string>
     <string name="contacts_detail_signature">Bio</string>

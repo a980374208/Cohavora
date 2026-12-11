@@ -35,6 +35,29 @@ export enum KernelTrackSource {
   SCREEN_SHARE_AUDIO = 4
 }
 
+export enum KernelVideoLayoutMode {
+  AUTO = 0,
+  GRID = 1,
+  SPEAKER = 2,
+  PIP = 3
+}
+
+export enum KernelLocalVideoTarget {
+  NONE = 0,
+  CAMERA = 1,
+  SCREEN_SHARE = 2
+}
+
+export enum KernelParticipantKind {
+  STANDARD = 0,
+  INGRESS = 1,
+  EGRESS = 2,
+  SIP = 3,
+  AGENT = 4,
+  CONNECTOR = 7,
+  BRIDGE = 8
+}
+
 export enum KernelConnectionState {
   DISCONNECTED = 0,
   CONNECTING = 1,
@@ -147,7 +170,9 @@ export interface NativeRoomCallbacks {
     eventType: number,
     participantIdentity: string,
     participantName: string,
-    metadata: string
+    metadata: string,
+    participantKind?: number,
+    isSip?: boolean
   ) => void;
   onTrackEvent?: (
     eventType: number,
@@ -182,11 +207,23 @@ export interface NativeRoomCallbacks {
     participantIdentity: string,
     trackSid: string,
     trackName: string,
-    isReliable: boolean
+    usesE2ee: boolean
   ) => void;
   onRemoteDataTrackUnpublished?: (
     participantIdentity: string,
     trackSid: string
+  ) => void;
+  onRemoteDataTrackFrame?: (
+    participantIdentity: string,
+    trackSid: string,
+    payload: ArrayBuffer,
+    hasTimestamp: boolean,
+    timestampUs: number
+  ) => void;
+  onRemoteDataTrackClosed?: (
+    trackSid: string,
+    status: number,
+    detail: string
   ) => void;
   onTranscriptionSegment?: (
     speakerIdentity: string,
@@ -205,6 +242,7 @@ export interface NativeRoomCallbacks {
     data: ArrayBuffer
   ) => void;
   onWhiteboardSnapshot?: (snapshotJson: string) => void;
+  onWhiteboardProjection?: (projection: NativeWhiteboardProjection) => void;
   onRemoteParticipantStateChanged?: (
     participantIdentity: string,
     stateJson: string
@@ -219,6 +257,26 @@ export interface NativeRoomCallbacks {
     state: number
   ) => void;
   onAudioLevel?: (participantIdentity: string, level: number, active: boolean) => void;
+  onSipDtmf?: (participantIdentity: string, code: number, digit: string) => void;
+}
+
+export interface NativeIceServer {
+  urls: Array<string>;
+  username?: string;
+  credential?: string;
+}
+
+export interface NativeRtcConfig {
+  iceServers: Array<NativeIceServer>;
+  iceTransportType: number;
+  continualGatheringPolicy: number;
+  forceRelay: boolean;
+}
+
+export interface NativeDataTrackSubscribeOptions {
+  bufferSize?: number;
+  targetFps?: number;
+  maxPartialFrames?: number;
 }
 
 export interface NativeConnectOptions {
@@ -228,6 +286,14 @@ export interface NativeConnectOptions {
   adaptiveStream: boolean;
   dynacast: boolean;
   connectTimeoutMs: number;
+  allowInsecureTransport?: boolean;
+  signalingOnly?: boolean;
+  autoSubscribeDataTrack?: boolean;
+  enablePacketTrailer?: boolean;
+  rtcConfig?: NativeRtcConfig;
+  videoBudget?: number;
+  defaultGridPageSize?: number;
+  sidebarLimit?: number;
 }
 
 export interface NativePublishAudioOptions {
@@ -246,6 +312,62 @@ export interface NativePublishVideoOptions {
   maxBitrateBps: number;
   simulcast: boolean;
   videoCodec?: string;
+  frameMetadataFlags?: number;
+  encoderBackend?: number;
+}
+
+export interface NativeVideoFrameMetadata {
+  hasUserTimestampUs: boolean;
+  userTimestampUs: number;
+  hasFrameId: boolean;
+  frameId: number;
+  userData: Uint8Array | null;
+}
+
+export interface NativeVideoFrameMetadataInput {
+  hasUserTimestampUs?: boolean;
+  userTimestampUs?: number;
+  hasFrameId?: boolean;
+  frameId?: number;
+  userData?: ArrayBuffer | Uint8Array | null;
+}
+
+export interface NativeEncodedVideoPacket {
+  data: ArrayBuffer | Uint8Array;
+  timestampUs?: number;
+  rtpTimestamp?: number;
+  isKeyFrame?: boolean;
+  encodedWidth?: number;
+  encodedHeight?: number;
+  rotationDegrees?: number;
+  metadata?: NativeVideoFrameMetadataInput | null;
+}
+
+export interface NativeEncodedVideoFeedback {
+  requestKeyFrame: boolean;
+  hasTargetBitrateBps: boolean;
+  targetBitrateBps: number;
+  hasTargetFps: boolean;
+  targetFps: number;
+}
+
+export interface NativeTokenEndpointOptions {
+  url: string;
+  method?: string;
+  headersJson?: string;
+  timeoutMs?: number;
+  cacheRefreshMarginS?: number;
+  allowInsecureTransport?: boolean;
+}
+
+export interface NativeTokenFetchResult {
+  status: number;
+  httpStatus: number;
+  serverUrl: string;
+  participantToken: string;
+  participantName: string;
+  roomName: string;
+  detail: string;
 }
 
 export interface NativeVideoSourceConfig {
@@ -293,14 +415,34 @@ export interface NativeViewportMediaPlan {
   preferredFps: number;
   pinnedIdentity: string;
   visibleIdentities: Array<string>;
+  layoutMode?: number;
+  page?: number;
+  pageSize?: number;
+  stageWidth?: number;
+  stageHeight?: number;
+  devicePixelRatio?: number;
+  remoteVideoEnabled?: boolean;
+  windowVisible?: boolean;
+  localParticipantPresent?: boolean;
+  localScreenSharePresent?: boolean;
+  pinnedLocalTarget?: number;
+  shareParticipantIdentity?: string;
+  shareTrackSid?: string;
+  detachedShareActive?: boolean;
+  detachedShareWidth?: number;
+  detachedShareHeight?: number;
+  detachedShareParticipantIdentity?: string;
+  detachedShareTrackSid?: string;
 }
 
 export interface NativeQosStats {
+  pipelineLatencyJson?: string;
+  timestampMs: number;
   rttMs: number;
   jitterMs: number;
   packetLossPct: number;
-  outboundBitrateKbps: number;
-  inboundBitrateKbps: number;
+  totalBytesSent: number;
+  totalBytesReceived: number;
   availableSendBitrateKbps: number;
   encodeFps: number;
   decodeFps: number;
@@ -345,8 +487,11 @@ export interface NativeE2eeStatus {
 
 export interface NativeXComponentMetrics {
   bound: boolean;
+  activeSurfaces: number;
   renderedFrames: number;
   droppedFrames: number;
+  hwFrames: number;
+  cpuFrames: number;
   width: number;
   height: number;
   lastPtsUs: number;
@@ -367,6 +512,23 @@ export interface NativeWhiteboardStrokeInput {
   points: Array<NativeWhiteboardPoint>;
   createdAtMs: number;
   text?: string;
+}
+
+export interface NativeWhiteboardProjection {
+  sequence: number;
+  state: number;
+  canEdit: boolean;
+  canAdmin: boolean;
+  locked: boolean;
+  writersOpen: boolean;
+  hasContent: boolean;
+  documentId: string;
+  localIdentity: string;
+  authorityIdentity: string;
+  activePageId: string;
+  activePageEpoch: number;
+  interactionEpoch: number;
+  snapshotJson: string;
 }
 
 export interface NativeRecorderConfig {
@@ -588,6 +750,7 @@ export interface NativeRpcReturnValue {
   rpcErrorCode?: number;
   payload?: string;
   error?: string;
+  errorData?: string;
 }
 
 export interface NativeRpcCallResult {
@@ -595,6 +758,7 @@ export interface NativeRpcCallResult {
   rpcErrorCode: number;
   payload: string;
   detail: string;
+  errorData: string;
 }
 
 export interface NativeE2eeRatchetResult {

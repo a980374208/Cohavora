@@ -258,6 +258,7 @@ public:
     static constexpr size_t kDefaultBufferSize = 16;
 
     using FrameCallback = std::function<void(const DataTrackFrame&)>;
+    using EosCallback = std::function<void(std::optional<SubscribeDataTrackError>)>;
     using CloseHandler = std::function<void()>;
 
     explicit DataTrackStream(size_t buffer_size = kDefaultBufferSize,
@@ -275,6 +276,9 @@ public:
 
     /// Optional non-blocking push callback invoked outside internal lock.
     void SetFrameCallback(FrameCallback callback);
+
+    /// Optional one-shot EOS callback invoked outside internal lock when stream ends.
+    void SetEosCallback(EosCallback callback);
 
     std::optional<SubscribeDataTrackError> TerminalError() const;
     bool IsClosed() const noexcept;
@@ -297,6 +301,7 @@ private:
     bool closed_ = false;
     std::optional<SubscribeDataTrackError> terminal_error_;
     FrameCallback frame_callback_;
+    EosCallback eos_callback_;
     CloseHandler on_close_;
 };
 

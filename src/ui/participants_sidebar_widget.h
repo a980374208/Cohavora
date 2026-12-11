@@ -47,6 +47,7 @@ private slots:
     void onMoreClicked(const QString &identity, const QPoint &globalPos);
     void onMuteAllClicked();
     void onUnmuteAllClicked();
+    void onLowerAllHandsClicked();
 
 private:
     void setupUi();
@@ -61,6 +62,7 @@ private:
     QWidget *_bottomPanel = nullptr;
     QPushButton *_muteAllBtn = nullptr;
     QPushButton *_unmuteAllBtn = nullptr;
+    QPushButton *_lowerAllHandsBtn = nullptr;
 
     ParticipantListModel *_listModel = nullptr;
     ParticipantFilterProxyModel *_proxyModel = nullptr;

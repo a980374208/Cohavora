@@ -40,4 +40,8 @@
     <string name="net_default_contact_request_greeting">请求添加您为联系人</string>
     <string name="net_time_range_instant">即时会议</string>
     <string name="net_time_range_with_duration">%1$s · %2$d 分钟</string>
+    <string name="net_pwd_err_current_required">请输入当前密码。</string>
+    <string name="net_pwd_err_length">密码长度必须为 6-16 位。</string>
+    <string name="net_pwd_err_mismatch">两次输入的新密码不一致。</string>
+    <string name="net_pwd_err_same_as_current">新密码不能与当前密码相同。</string>
 </resources>

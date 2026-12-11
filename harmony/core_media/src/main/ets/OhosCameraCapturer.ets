@@ -5,6 +5,7 @@ import { camera } from '@kit.CameraKit';
 import { display } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import {
+  CohavoraLogger,
   KernelNativeBridge,
   KernelTrackSource,
   KernelVideoFormat,
@@ -12,6 +13,8 @@ import {
   NativeVideoSourceConfig
 } from 'core_kernel';
 import { VideoQualityPreset } from 'core_model';
+
+const LOG_TAG: string = 'OhosCameraCapturer';
 
 export interface CameraCaptureDimensions {
   width: number;
@@ -68,7 +71,8 @@ export class OhosCameraCapturer {
     try {
       const mgr: camera.CameraManager = camera.getCameraManager(this.context);
       return mgr.getSupportedCameras().length > 0;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'hasHardwareCamera', CohavoraLogger.formatSafeError(err as Object));
       return false;
     }
   }
@@ -93,6 +97,8 @@ export class OhosCameraCapturer {
     };
     const srcHandle: number = KernelNativeBridge.videoSourceCreate(srcConfig);
     this.videoSourceHandle = srcHandle;
+    this.boundRoomHandle = roomHandle;
+    this.active = false;
 
     const pubOpts: NativePublishVideoOptions = {
       name: 'camera',
@@ -104,31 +110,45 @@ export class OhosCameraCapturer {
       simulcast: true,
       videoCodec: this.currentVideoCodec
     };
-    const trackSid: string = KernelNativeBridge.roomPublishVideoTrack(
-      roomHandle,
-      srcHandle,
-      pubOpts
-    );
-    this.publishedTrackSid = trackSid;
-    this.boundRoomHandle = roomHandle;
-    this.active = true;
 
     try {
       await this.startCameraPipeline(dims.width, dims.height, dims.fps, front);
+      if (this.videoSourceHandle !== srcHandle || this.boundRoomHandle !== roomHandle) {
+        await this.stopCapture(roomHandle);
+        throw new Error('Camera capture cancelled before publish');
+      }
+      this.publishedTrackSid = `pending_video:${srcHandle}`;
+      const confirmedSid: string = await KernelNativeBridge.roomPublishVideoTrackConfirmed(
+        roomHandle,
+        srcHandle,
+        pubOpts
+      );
+      if (
+        this.videoSourceHandle !== srcHandle ||
+        this.boundRoomHandle !== roomHandle ||
+        confirmedSid.length === 0
+      ) {
+        await this.stopCapture(roomHandle);
+        throw new Error('Camera track publish invalidated before confirmation');
+      }
+      this.publishedTrackSid = confirmedSid;
+      this.active = true;
+      return confirmedSid;
     } catch (err) {
       await this.stopCapture(roomHandle);
       throw err as Error;
     }
-    return trackSid;
   }
 
   public async switchCamera(roomHandle: number): Promise<string> {
-    const nextFront: boolean = !this.frontCamera;
+    const prevFront: boolean = this.frontCamera;
+    const nextFront: boolean = !prevFront;
     if (
       this.nativeCameraHandle > 0 &&
       this.active &&
       this.videoSourceHandle > 0 &&
-      this.publishedTrackSid.length > 0
+      this.publishedTrackSid.length > 0 &&
+      !this.publishedTrackSid.startsWith('pending_')
     ) {
       const switched: boolean = KernelNativeBridge.cameraCaptureSwitchFacing(
         this.nativeCameraHandle,
@@ -140,7 +160,13 @@ export class OhosCameraCapturer {
         return this.publishedTrackSid;
       }
     }
-    return this.startCaptureAndPublish(roomHandle, nextFront, this.currentPreset, this.currentVideoCodec);
+    try {
+      return await this.startCaptureAndPublish(roomHandle, nextFront, this.currentPreset, this.currentVideoCodec);
+    } catch (err) {
+      this.frontCamera = prevFront;
+      await this.stopCapture(roomHandle);
+      throw err as Error;
+    }
   }
 
   private displayRotationDeg: number = 0;
@@ -154,7 +180,8 @@ export class OhosCameraCapturer {
       if (rot === 2) return 180;
       if (rot === 3) return 270;
       return 0;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'readDisplayRotation', CohavoraLogger.formatSafeError(err as Object));
       return 0;
     }
   }
@@ -165,7 +192,9 @@ export class OhosCameraCapturer {
     if (this.nativeCameraHandle > 0) {
       try {
         KernelNativeBridge.cameraCaptureSetDisplayRotation(this.nativeCameraHandle, deg);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'applyDisplayRotation', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 
@@ -180,7 +209,8 @@ export class OhosCameraCapturer {
     this.displayChangeListener = listener;
     try {
       display.on('change', listener);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'registerDisplayObserver', CohavoraLogger.formatSafeError(err as Object));
       this.displayChangeListener = null;
     }
   }
@@ -189,7 +219,9 @@ export class OhosCameraCapturer {
     if (this.displayChangeListener !== null) {
       try {
         display.off('change', this.displayChangeListener);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'unregisterDisplayObserver', CohavoraLogger.formatSafeError(err as Object));
+      }
       this.displayChangeListener = null;
     }
   }
@@ -209,8 +241,8 @@ export class OhosCameraCapturer {
       this.publishedTrackSid = '';
       try {
         KernelNativeBridge.roomUnpublishTrack(targetRoom, sid);
-      } catch (_) {
-        // Room might already be disconnected.
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopCapture.unpublish', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     this.publishedTrackSid = '';
@@ -221,8 +253,8 @@ export class OhosCameraCapturer {
       this.videoSourceHandle = 0;
       try {
         KernelNativeBridge.videoSourceDestroy(handle);
-      } catch (_) {
-        // Ignore double cleanup.
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopCapture.destroySource', CohavoraLogger.formatSafeError(err as Object));
       }
     }
   }
@@ -258,10 +290,14 @@ export class OhosCameraCapturer {
     if (nativeHandle > 0) {
       try {
         KernelNativeBridge.cameraCaptureStop(nativeHandle);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'startPipeline.cleanupStop', CohavoraLogger.formatSafeError(err as Object));
+      }
       try {
         KernelNativeBridge.cameraCaptureDestroy(nativeHandle);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'startPipeline.cleanupDestroy', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
     this.nativeCameraHandle = 0;
     throw startErr !== null ? startErr : new Error('Native camera capture unavailable');
@@ -274,10 +310,14 @@ export class OhosCameraCapturer {
       this.nativeCameraHandle = 0;
       try {
         KernelNativeBridge.cameraCaptureStop(handle);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopPipeline.stop', CohavoraLogger.formatSafeError(err as Object));
+      }
       try {
         KernelNativeBridge.cameraCaptureDestroy(handle);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopPipeline.destroy', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 }

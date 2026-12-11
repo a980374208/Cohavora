@@ -96,6 +96,9 @@ class ChatAttachmentCoordinatorBridge : Closeable {
 
     fun sha256Hex(bytes: ByteArray): String = ChatAttachmentNative.nativeSha256Hex(bytes)
 
+    fun buildCacheFileName(scopeId: String, rawFileName: String): String =
+        ChatAttachmentNative.nativeBuildAttachmentCacheFileName(scopeId, rawFileName).orEmpty()
+
     fun buildChatTextJson(
         messageId: String,
         text: String,

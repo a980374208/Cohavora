@@ -121,4 +121,25 @@
     <string name="home_wireless_share_quick_section_subtitle">Start an instant room right away and open the screen share prompt as soon as connected.</string>
     <string name="home_wireless_share_quick_e2ee_hint">Default E2EE is enabled without a saved shared key. Configure a key in Settings first before starting an instant encrypted room.</string>
     <string name="home_wireless_share_quick_btn">Start Instant Share Meeting</string>
+    <string name="home_schedule_e2ee_title">End-to-end encryption (E2EE)</string>
+    <string name="home_schedule_e2ee_sub">Applies only to this scheduled meeting. Cannot be changed after creation.</string>
+    <string name="home_schedule_e2ee_locked_sub">Meeting encryption policy cannot be changed after creation.</string>
+    <string name="home_schedule_e2ee_unknown_sub">Server did not report encryption status. Policy cannot be changed after creation.</string>
+    <string name="home_detail_e2ee_label">End-to-End Encryption</string>
+    <string name="home_detail_e2ee_enabled">Enabled</string>
+    <string name="home_detail_e2ee_disabled">Disabled</string>
+    <string name="home_detail_e2ee_unknown">Unknown / Unspecified</string>
+    <string name="home_multi_device_banner">%d devices signed in · View</string>
+    <string name="home_sessions_sheet_title">Signed-in Devices</string>
+    <string name="home_sessions_sheet_subtitle">View online status and sign out other signed-in devices</string>
+    <string name="home_sessions_refresh">Refresh</string>
+    <string name="home_sessions_current_badge">Current Device</string>
+    <string name="home_sessions_sign_out_btn">Sign Out</string>
+    <string name="home_sessions_empty">No active device records found.</string>
+    <string name="home_sessions_loading">Loading signed-in devices…</string>
+    <string name="home_sessions_status_online">Online</string>
+    <string name="home_sessions_status_offline">Offline</string>
+    <string name="home_sessions_meta">%1$s · %2$s · Last active %3$s</string>
+    <string name="home_sessions_unknown_device">Unknown Device</string>
+    <string name="home_combo_custom">Custom</string>
 </resources>

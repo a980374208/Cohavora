@@ -1,7 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-import { AppearanceMode } from 'core_model';
+import { AppearanceMode, AppStrings } from 'core_model';
 import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_THEME_MODE_KEY,
@@ -22,7 +22,18 @@ struct RailTabButton {
   @Prop badgeCount: number = 0;
   @Prop activeDot: boolean = false;
   @Prop tag: string = '';
+  @Prop accessibilityLabel: string = '';
   onTap: () => void = () => {};
+
+  private resolvedAccessibilityText(): string {
+    if (this.accessibilityLabel.length > 0) {
+      return this.accessibilityLabel;
+    }
+    if (this.label.length > 0) {
+      return this.label;
+    }
+    return AppStrings.get('a11y_nav_rail_tab');
+  }
 
   build() {
     Column({ space: 4 }) {
@@ -36,6 +47,7 @@ struct RailTabButton {
                 ? paletteForMode(this.themeMode).onAccent
                 : paletteForMode(this.themeMode).textSub
             )
+            .accessibilityLevel('no')
         }
         .width(48)
         .height(34)
@@ -58,6 +70,7 @@ struct RailTabButton {
             .stroke(paletteForMode(this.themeMode).surface)
             .strokeWidth(1.5)
             .offset({ x: 3, y: -2 })
+            .accessibilityLevel('no')
         }
       }
 
@@ -76,6 +89,7 @@ struct RailTabButton {
     .width('100%')
     .padding({ top: 6, bottom: 6 })
     .alignItems(HorizontalAlign.Center)
+    .accessibilityText(this.resolvedAccessibilityText())
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .onClick(() => {
       this.onTap();
@@ -99,6 +113,10 @@ export struct CohavoraNavigationRail {
   @Prop contactsLabel: string = 'Contacts';
   @Prop meetingLabel: string = 'Meetings';
   @Prop settingsLabel: string = 'Settings';
+  @Prop homeAccessibilityLabel: string = '';
+  @Prop contactsAccessibilityLabel: string = '';
+  @Prop meetingAccessibilityLabel: string = '';
+  @Prop settingsAccessibilityLabel: string = '';
   @Prop contactsBadgeCount: number = 0;
   onSelectTab: (tabId: string) => void = (_tabId: string) => {};
 
@@ -116,6 +134,9 @@ export struct CohavoraNavigationRail {
           active: this.activeTabId === 'home',
           badgeCount: 0,
           tag: CohavoraTestTags.NAV_TAB_HOME,
+          accessibilityLabel: this.homeAccessibilityLabel.length > 0
+            ? this.homeAccessibilityLabel
+            : AppStrings.get('a11y_nav_home'),
           onTap: () => {
             this.onSelectTab('home');
           }
@@ -128,6 +149,9 @@ export struct CohavoraNavigationRail {
           active: this.activeTabId === 'contacts',
           badgeCount: this.contactsBadgeCount,
           tag: CohavoraTestTags.NAV_TAB_CONTACTS,
+          accessibilityLabel: this.contactsAccessibilityLabel.length > 0
+            ? this.contactsAccessibilityLabel
+            : AppStrings.get('a11y_nav_contacts'),
           onTap: () => {
             this.onSelectTab('contacts');
           }
@@ -142,6 +166,9 @@ export struct CohavoraNavigationRail {
             badgeCount: 0,
             activeDot: true,
             tag: CohavoraTestTags.NAV_TAB_MEETING,
+            accessibilityLabel: this.meetingAccessibilityLabel.length > 0
+              ? this.meetingAccessibilityLabel
+              : AppStrings.get('a11y_nav_meetings'),
             onTap: () => {
               this.onSelectTab('meeting');
             }
@@ -155,6 +182,9 @@ export struct CohavoraNavigationRail {
           active: this.activeTabId === 'settings',
           badgeCount: 0,
           tag: CohavoraTestTags.NAV_TAB_SETTINGS,
+          accessibilityLabel: this.settingsAccessibilityLabel.length > 0
+            ? this.settingsAccessibilityLabel
+            : AppStrings.get('a11y_nav_settings'),
           onTap: () => {
             this.onSelectTab('settings');
           }

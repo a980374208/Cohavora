@@ -3,6 +3,7 @@
 
 export interface UserProfile {
   userId: string;
+  account?: string;
   nickname: string;
   faceUrl: string;
   phoneNumber: string;
@@ -13,15 +14,47 @@ export interface UserProfile {
   personalMeetingId?: string;
 }
 
+export interface ActiveSessionInfo {
+  sessionId: string;
+  deviceId: string;
+  deviceName: string;
+  appVersion: string;
+  platform: string;
+  platformGroup: string;
+  createdAtMs: number;
+  lastActiveAtMs: number;
+  isCurrent: boolean;
+  online: boolean;
+}
+
+export interface RefreshTokenResult {
+  accessToken: string;
+  refreshToken: string;
+  sessionId: string;
+  tokenVersion: number;
+  accessTokenExpiresAtMs: number;
+  refreshTokenExpiresAtMs: number;
+  serverTimeMs: number;
+}
+
 export interface AuthSession {
   serverBaseUrl: string;
   userId: string;
+  account?: string;
   imToken: string;
   chatToken: string;
   nickname: string;
   faceUrl: string;
   expiresAtMs: number;
   allowHttpCleartext: boolean;
+  refreshToken?: string;
+  sessionId?: string;
+  tokenVersion?: number;
+  accessIssuedAtMs?: number;
+  accessTokenExpiresAtMs?: number;
+  refreshTokenExpiresAtMs?: number;
+  serverClockOffsetMs?: number;
+  initialActiveSessions?: Array<ActiveSessionInfo>;
 }
 
 export interface CaptchaChallenge {

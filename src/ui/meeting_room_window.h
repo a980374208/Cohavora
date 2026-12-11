@@ -40,6 +40,7 @@
 #include "src/ui/video_tile_widget.h"
 #include "src/ui/room_top_bar_widget.h"
 #include "src/ui/room_bottom_bar_widget.h"
+#include "src/ui/sip_dtmf_keypad_dialog.h"
 
 #include <QtWidgets/QWidget>
 #include <QtWidgets/QLabel>
@@ -100,6 +101,11 @@ class DesktopShellInspectionAccess;
 
 class WhiteboardPanel;
 class AnnotationOverlayWindow;
+class DanmakuOverlayWidget;
+class DanmakuComposerBar;
+class MeetingPollPanelWidget;
+class PollResultBannerWidget;
+class VideoEffectsDialog;
 
 
 enum class ActiveSidebar {
@@ -107,7 +113,8 @@ enum class ActiveSidebar {
 	Participants,  // Show participants list only
 	Chat,          // Show meeting chat history only
 	Transcript,    // Real-time multi-party transcription and meeting minutes
-	Copilot        // AI Copilot sidebar
+	Copilot,       // AI Copilot sidebar
+	Polls          // In-meeting polls & voting sidebar (embedded by default)
 };
 
 enum class InvitationMode {
@@ -184,6 +191,8 @@ public:
 	void handleSystemPowerSuspending();
 	void handleSystemPowerResumed();
 	void handleCameraDevicesChanged();
+	std::shared_ptr<livekit::VideoSource> meetingCameraPreviewSource() const;
+	void applyMeetingCameraSettings(const QString &devicePath, int width, int height, int fps);
 	[[nodiscard]] bool isPushToTalkActive() const { return _pushToTalkActive; }
 	[[nodiscard]] bool isLocalAudioMuted() const { return _config.audioMuted; }
 	livekit::render::RenderDiagnostics renderDiagnostics() const { return _renderDiagnostics; }
@@ -245,6 +254,16 @@ private:
 	void initLayout();
 	void updateVideoLayout();
 	void setupWhiteboardBinding();
+	void setupDanmakuAndPollUi();
+	void setupEffectsPanelUi();
+	void showVideoEffectsDialog();
+	void syncEffectsDialogPreviewSource();
+	void retireVideoEffectsDialog(bool immediateDelete = false);
+	void detachPollPanelToWindow();
+	void embedPollPanelFromWindow(bool showInSidebar);
+	void retirePollStandaloneWindow(bool immediateDelete = false);
+	void toggleDanmakuComposer();
+	void positionStageOverlays();
 	void setupRemoteControl();
 	std::unique_ptr<RemoteControlUi> _remoteControlUi;
     void showVideoTileMenu(const QString& renderKey, const QPoint& globalAnchor = {});
@@ -342,6 +361,7 @@ private:
 	void applyScreenShareSnapshot(livekit::ScreenShareSnapshot snapshot);
     void updateRemoteControlStatus(const QString& status);
     void syncScreenShareControls();
+    void syncMainWindowCaptureExclusion();
     void setupSharePresentationController();
     void syncShareToolbarMediaState();
     QWidget *shareOverlayDialogParent() const;
@@ -373,7 +393,8 @@ private:
 	void setSpeakerOutputMuted(bool muted);
 	void applyEffectiveSpeakerMute();
 	void bindCameraDeviceChanges();
-	void requestCameraSwitch(const QString &devicePath);
+	void requestCameraSwitch(const QString &devicePath,
+		std::optional<livekit::CameraCaptureConfig> settingsConfig = std::nullopt);
 	void handleCameraSwitchResult(
 		const CameraSwitchCompletionOwner::Ticket &ticket,
 		const QString &devicePath,
@@ -512,6 +533,7 @@ private:
 	std::unique_ptr<VideoTileWidget> _localScreenTile;
 	std::shared_ptr<livekit::render::VideoRenderRouter> _localScreenPreview;
 	MeetingEncryptionPanel *_encryptionPanel = nullptr;
+	QWidget *_encryptionPanelShadow = nullptr;
 	QLabel *_screenShareBanner = nullptr;
     QString _screenShareText;
     QString _screenShareDetails;
@@ -568,6 +590,7 @@ private:
 	QString _liveCaptionFullText;
 	bool _wasReconnecting = false;
 	RoomBottomBarWidget *_bottomBar = nullptr;
+	QPointer<SipDtmfKeypadDialog> _dtmfDialog;
 	WhiteboardPanel *_whiteboardPanel = nullptr;
 	bool _whiteboardVisible = false;
 	OpenMeeting::ParticipantsSidebarWidget *_participantsSidebar = nullptr;
@@ -587,6 +610,14 @@ private:
 	QString _liveCaptionSecondaryText;
 	ActiveSidebar _activeSidebar = ActiveSidebar::None;
 	bool _copilotExpanded = false;
+	QPointer<DanmakuOverlayWidget> _danmakuOverlay;
+	DanmakuComposerBar *_danmakuComposer = nullptr;
+	MeetingPollPanelWidget *_pollPanel = nullptr;
+	QPointer<QDialog> _pollStandaloneWindow;
+	bool _pollDetached = false;
+	PollResultBannerWidget *_pollResultBanner = nullptr;
+	QPointer<VideoEffectsDialog> _effectsDialog;
+	bool _danmakuComposerVisible = false;
 
 	void updateChatUnread(bool messageReceived = false);
 	void switchSidebar(ActiveSidebar target);
@@ -608,6 +639,7 @@ private:
 	int _lastMinutesTranscriptCount = 0;
 	QStringList _recentChatEnvelopeKeys;
 	void openCopilotSettingsDialog();
+	void showSipDtmfKeypad();
 	void setupMeetingTranslationServices();
 	void refreshTopBarAgentStatus();
 	void showAgentControlMenu(const QPoint &globalPos);
@@ -635,6 +667,7 @@ private:
 
 	// Local camera capture and simulated stream
 	std::shared_ptr<livekit::CameraSourceManager> _cameraManager;
+	std::optional<livekit::CameraCaptureConfig> _settingsCameraSwitch;
 	std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
 	std::unique_ptr<CameraSwitchCompletionOwner> _cameraCompletionOwner;
 	OpenMeeting::SessionManager *_cameraSessionManager = nullptr;

@@ -10,6 +10,8 @@
 #include <vector>
 #include <functional>
 #include <mutex>
+#include <optional>
+#include <string_view>
 #include <asio.hpp>
 #include "track.h"
 #include "chat_message.h"
@@ -106,6 +108,8 @@ struct ParticipantStateSnapshot {
     std::vector<TrackPublication::StateSnapshot> publications;
 };
 
+std::string ResolveParticipantDisplayName(const ParticipantStateSnapshot& state);
+
 inline bool IsRoomAgentParticipant(const ParticipantStateSnapshot& state) {
     const auto publish_on_behalf = state.attributes.find("lk.publish_on_behalf");
     if (publish_on_behalf != state.attributes.end() &&
@@ -122,6 +126,10 @@ inline bool IsRoomAgentParticipant(const ParticipantStateSnapshot& state) {
     const auto agent_role = state.attributes.find("cohavora.agent_role");
     return agent_role != state.attributes.end() && !agent_role->second.empty();
 }
+
+/// Validates and normalizes an RFC 4733 SIP DTMF event code (`0..15`) and digit
+/// (`0-9`, `*`, `#`, `A-D`). Returns canonical uppercase digit, or nullopt if invalid.
+std::optional<std::string> NormalizeSipDtmfDigit(uint32_t code, std::string_view digit);
 
 class Participant {
 public:
@@ -255,6 +263,8 @@ class LocalParticipant : public Participant {
 public:
     using SendSignalHandler = std::function<void(const proto::SignalRequest&)>;
     using PublishDataHandler = std::function<void(const std::vector<uint8_t>& payload, bool reliable, const std::vector<std::string>& destination_identities, const std::string& topic)>;
+    using PublishDtmfHandler = std::function<bool(uint32_t code, const std::string& digit, const std::vector<std::string>& destination_identities)>;
+    using AsyncPublishDtmfHandler = std::function<asio::awaitable<bool>(uint32_t code, std::string digit, std::vector<std::string> destination_identities)>;
     using SendRpcHandler = std::function<asio::awaitable<std::string>(const RpcPacket& packet)>;
     using CreateTextStreamWriterHandler = std::function<std::shared_ptr<TextStreamWriter>(
         const std::string& topic,
@@ -318,6 +328,14 @@ public:
         publish_data_handler_ = std::move(handler);
     }
 
+    void SetPublishDtmfHandler(PublishDtmfHandler handler) {
+        publish_dtmf_handler_ = std::move(handler);
+    }
+
+    void SetAsyncPublishDtmfHandler(AsyncPublishDtmfHandler handler) {
+        async_publish_dtmf_handler_ = std::move(handler);
+    }
+
     void SetSendRpcHandler(SendRpcHandler handler) {
         send_rpc_handler_ = std::move(handler);
     }
@@ -375,6 +393,15 @@ public:
     // Publish custom raw data
     void PublishData(const std::vector<uint8_t>& payload, bool reliable = true,
                      const std::vector<std::string>& destination_identities = {}, const std::string& topic = "");
+
+    // Publish RFC 4733 SIP DTMF signaling packet over reliable DataPacket
+    bool PublishDtmf(uint32_t code,
+                     const std::string& digit = "",
+                     const std::vector<std::string>& destination_identities = {});
+    asio::awaitable<bool> PublishDtmfAsync(
+        uint32_t code,
+        std::string digit = "",
+        std::vector<std::string> destination_identities = {});
 
     // Convenience APIs for streaming text / bytes (aligned with client-sdk-cpp)
     std::shared_ptr<TextStreamWriter> StreamText(
@@ -462,6 +489,8 @@ private:
     AsyncPublishTracksBatchHandler async_publish_tracks_batch_handler_;
     AsyncUnpublishTrackHandler async_unpublish_track_handler_;
     PublishDataHandler publish_data_handler_;
+    PublishDtmfHandler publish_dtmf_handler_;
+    AsyncPublishDtmfHandler async_publish_dtmf_handler_;
     SendRpcHandler send_rpc_handler_;
     CreateTextStreamWriterHandler create_text_stream_writer_handler_;
     CreateByteStreamWriterHandler create_byte_stream_writer_handler_;

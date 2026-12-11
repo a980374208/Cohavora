@@ -152,7 +152,7 @@ export function createDefaultUserSettings(): UserSettings {
     noiseSuppression: true,
     autoGainControl: true,
     echoCancellation: true,
-    showNetworkHud: false,
+    showNetworkHud: true,
     whisperFallbackUrl: '',
     whisperFallbackApiKey: '',
     assistantEndpointUrl: '',

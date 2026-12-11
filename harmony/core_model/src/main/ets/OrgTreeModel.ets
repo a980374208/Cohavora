@@ -13,6 +13,7 @@ export interface OrgDepartment {
 
 export interface OrgMember {
   userId: string;
+  account?: string;
   nickname: string;
   faceUrl: string;
   departmentId: string;

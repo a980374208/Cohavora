@@ -25,6 +25,7 @@
 namespace livekit {
 namespace diagnostic { class SdpNegotiationTrace; }
 namespace proto {
+class JoinRequest;
 class JoinResponse;
 class ReconnectResponse;
 class SignalRequest;
@@ -87,6 +88,7 @@ struct SignalOptions {
     // Plaintext signaling is an explicit application policy (for example --debug).
     // The native SDK fails closed unless its owner opts in for this session.
     bool allow_insecure_transport = false;
+    bool enable_packet_trailer = false;
     std::optional<RtcConfig> rtc_config;
     std::chrono::milliseconds connect_timeout = std::chrono::seconds(5);
     std::chrono::milliseconds reconnect_timeout = std::chrono::seconds(5);
@@ -117,6 +119,11 @@ public:
                         SignalOptions options,
                         std::optional<std::vector<uint8_t>> publisher_offer_sdp, // serialized SessionDescription
                         SignalEventHandler event_handler);
+    static proto::JoinRequest BuildJoinRequest(
+        const SignalOptions& options,
+        bool reconnect = false,
+        const std::string& participant_sid = "",
+        const std::optional<std::vector<uint8_t>>& publisher_offer_sdp = std::nullopt);
 
     SignalClient(const std::string& url_str,
                  const std::string& token,
@@ -191,6 +198,9 @@ private:
     void EnqueueRequestLocked(proto::SignalRequest req);
     void FlushQueue();
     void HandleIncomingMessage(std::shared_ptr<proto::SignalResponse> msg);
+    bool CommitAttemptEventsOrOverflow(
+        std::vector<std::shared_ptr<proto::SignalResponse>>&& events);
+    void EnqueueOrDispatchSignalMessage(std::shared_ptr<proto::SignalResponse> msg);
     void HandleClose(const std::string& reason);
     void HandleHeartbeatFailure(const std::error_code& error);
     
@@ -255,9 +265,15 @@ private:
     std::atomic<int64_t> last_rtt_{0};
 
     // Event Buffering
+    static constexpr size_t kMaxPreReadyBufferedEvents = 2048;
+    enum class EventDeliveryPhase : uint8_t {
+        Buffering = 0,
+        Draining = 1,
+        Ready = 2,
+    };
     std::mutex event_buffer_mutex_;
     std::vector<std::shared_ptr<proto::SignalResponse>> buffered_events_;
-    std::atomic<bool> event_ready_{false};
+    EventDeliveryPhase event_phase_{EventDeliveryPhase::Buffering};
 };
 
 } // namespace livekit

@@ -3,6 +3,7 @@
 
 import { http } from '@kit.NetworkKit';
 import {
+  CohavoraLogger,
   KernelConnectionState,
   KernelNativeBridge,
   NativeCaptionPublishOptions
@@ -25,6 +26,8 @@ import {
   TurnRole
 } from './AiStreamingTransport';
 import { SafeAiHttpHelper } from './SafeAiHttpHelper';
+
+const LOG_TAG: string = 'RoomCaptionAgent';
 
 export interface RoomAgentTranslationConfig {
   endpointUrl: string;
@@ -72,7 +75,8 @@ export class MeetingCaptionTranslator {
   public static resolveChatCompletionsUrl(rawEndpoint: string): string {
     try {
       return AiEndpointResolver.resolveChatCompletionsUrl(rawEndpoint);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'resolveChatCompletionsUrl', CohavoraLogger.formatSafeError(err as Object));
       return '';
     }
   }
@@ -81,7 +85,8 @@ export class MeetingCaptionTranslator {
     try {
       const profile: AiAgentProfile = MeetingCaptionTranslator.toAgentProfile(cfg);
       return AiEndpointResolver.resolveEndpointUrl(profile, false);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'resolveEndpointUrl', CohavoraLogger.formatSafeError(err as Object));
       return '';
     }
   }
@@ -304,7 +309,9 @@ export class RoomAgentTranslationQueue {
     this.activeRequests.forEach((req: http.HttpRequest) => {
       try {
         req.destroy();
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'translationQueue.stopDestroy', CohavoraLogger.formatSafeError(err as Object));
+      }
     });
     this.activeRequests.clear();
   }
@@ -473,7 +480,8 @@ export class RoomCaptionAgentController {
     try {
       KernelNativeBridge.roomPublishAgentCaptionEx(this.agentRoomHandle, options);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'publishCaption', err as Object);
       return false;
     }
   }
@@ -491,10 +499,14 @@ export class RoomCaptionAgentController {
     if (h > 0) {
       try {
         KernelNativeBridge.roomDisconnect(h);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.roomDisconnect', CohavoraLogger.formatSafeError(err as Object));
+      }
       try {
         KernelNativeBridge.roomDestroy(h);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.roomDestroy', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 }

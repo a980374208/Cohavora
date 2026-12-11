@@ -2905,6 +2905,18 @@ Do you confirm broadcasting captions to the room?</source>
         <translation>高清摄像头画质</translation>
     </message>
     <message>
+        <source>Camera resolution</source>
+        <translation>摄像头分辨率</translation>
+    </message>
+    <message>
+        <source>%1 expanded</source>
+        <translation>%1已展开</translation>
+    </message>
+    <message>
+        <source>%1 collapsed</source>
+        <translation>%1已折叠</translation>
+    </message>
+    <message>
         <source>Selects the device mode closest to 1920 × 1080 by default. Devices below 1080p use their highest available resolution.</source>
         <translation>默认选择最接近 1920 × 1080 的设备档位；低于 1080p 的设备使用其最高档位。</translation>
     </message>
@@ -7752,6 +7764,7 @@ Password: %6</source>
     <message><source>Invitations Sent</source><translation>邀请已发送</translation></message>
     <message><source>Invite %1 into the active meeting.</source><translation>邀请 %1 加入当前会议。</translation></message>
     <message><source>Invite Contact to Meeting</source><translation>邀请联系人入会</translation></message>
+    <message><source>Could not remove participant. Please try again.</source><translation>无法移出参会人，请重试。</translation></message>
     <message><source>Invite Contacts to Meeting</source><translation>邀请联系人加入会议</translation></message>
     <message><source>Invite Contacts...</source><translation>邀请通讯录联系人…</translation></message>
     <message><source>Invited · %1</source><translation>受邀 · %1</translation></message>
@@ -8030,6 +8043,9 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message><source>Keep Main Window</source><translation>保持主窗口显示</translation></message>
     <message><source>Hide floating toolbars and panels from shared view</source><translation>在共享画面中隐藏悬浮工具条与面板</translation></message>
     <message><source>Keeps Cohavora toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.</source><translation>使远端参会者看不到 Cohavora 工具条、悬浮视频条和面板，同时保留屏幕批注可见。</translation></message>
+    <message><source>Exclude Cohavora windows from shared screen</source><translation>共享画面时排除本应用窗口</translation></message>
+    <message><source>Keeps Cohavora meeting windows, floating toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.</source><translation>使远端参会者看不到 Cohavora 会议主窗口、悬浮工具条、成员视频条和侧边栏面板，同时保留屏幕批注可见。</translation></message>
+    <message><source>Excluding Cohavora windows from captured frames is not supported by the current display backend or OS version.</source><translation>当前显示后端或系统版本不支持在屏幕采集画面中自动排除本应用窗口。</translation></message>
     <message><source>Show colored border around shared screen or window</source><translation>在共享屏幕或窗口周围显示状态边框</translation></message>
     <message><source>Highlights the shared region with a green border while active and an orange border when paused.</source><translation>共享进行中显示绿色边框，暂停共享时切换为橙色边框。</translation></message>
     <message><source>Auto-collapse floating toolbar when idle</source><translation>空闲时自动收起顶部悬浮工具条</translation></message>
@@ -8111,6 +8127,7 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message><source>Structured Minutes</source><translation>结构化纪要</translation></message>
     <message><source>Search transcript...</source><translation>搜索转写内容...</translation></message>
     <message><source>All Speakers</source><translation>全部发言人</translation></message>
+    <message><source>Transcript Speaker Filter</source><translation>转写发言人筛选</translation></message>
     <message><source>Live multi-speaker transcripts will appear here once speech recognition is active.</source><translation>开启语音识别后，多人实时转写内容将在此处显示。</translation></message>
     <message><source>0 segments</source><translation>0 条转写</translation></message>
     <message><source>%1 segment(s)</source><translation>共 %1 条转写</translation></message>
@@ -8272,6 +8289,506 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message><source>Draw on shared screen</source><translation>在共享屏幕标注</translation></message>
     <message><source>Undo my annotation</source><translation>撤销我的标注</translation></message>
     <message><source>Clear my annotations</source><translation>清除我的标注</translation></message>
+    <message><source>Account Security</source><translation>账号安全</translation></message>
+    <message><source>Change Login Password</source><translation>修改登录密码</translation></message>
+    <message><source>Current Password</source><translation>当前密码</translation></message>
+    <message><source>New Password</source><translation>新密码</translation></message>
+    <message><source>Confirm Password</source><translation>确认新密码</translation></message>
+    <message><source>Enter current password</source><translation>输入当前密码</translation></message>
+    <message><source>Enter new password (%1-%2 characters)</source><translation>输入新密码（%1-%2 位字符）</translation></message>
+    <message><source>Re-enter new password</source><translation>再次输入新密码</translation></message>
+    <message><source>Enter your current password.</source><translation>请输入当前密码。</translation></message>
+    <message><source>The new passwords do not match.</source><translation>两次输入的新密码不一致。</translation></message>
+    <message><source>The new password must be different from your current password.</source><translation>新密码不能与当前密码相同。</translation></message>
+    <message><source>Update Password</source><translation>更新密码</translation></message>
+    <message><source>Updating login password...</source><translation>正在更新登录密码...</translation></message>
+    <message><source>Login password updated. Keep your new password safe.</source><translation>登录密码已更新，请妥善保管新密码。</translation></message>
+    <message><source>Failed to update password.</source><translation>修改登录密码失败。</translation></message>
+    <message><source>Verify your current password to set a new login password while keeping this session signed in.</source><translation>验证当前密码后即可设置新登录密码，当前设备将保持在线。</translation></message>
+    <message><source>Diagnostic Logs...</source><translation>诊断日志...</translation></message>
+    <message><source>End-to-end encryption (E2EE) for this meeting</source><translation>本场会议启用端到端加密 (E2EE)</translation></message>
+    <message><source>End-to-end encryption is not available on Linux yet.</source><translation>Linux 端暂不支持端到端加密。</translation></message>
+    <message><source>Applies only to this scheduled meeting. Cannot be changed after creation.</source><translation>仅作用于本场预约会议，创建后不可更改。</translation></message>
+    <message><source>Meeting encryption policy cannot be changed after creation.</source><translation>会议加密策略创建后不可更改。</translation></message>
+    <message><source>Encryption</source><translation>加密策略</translation></message>
+    <message><source>End-to-End Encrypted (E2EE)</source><translation>端到端加密 (E2EE)</translation></message>
+    <message><source>Standard Transport Encryption</source><translation>标准传输加密</translation></message>
+    <message><source>Not specified</source><translation>未指定</translation></message>
+    <message><source>Lower Hand</source><translation>放下手</translation></message>
+    <message><source>Lower All Hands</source><translation>全部放下手</translation></message>
+    <message><source>Keypad (DTMF)</source><translation>拨号盘 (DTMF)</translation></message>
+    <message><source>Keypad (DTMF)...</source><translation>拨号盘 (DTMF)...</translation></message>
+    <message><source>Keypad (DTMF) - Unavailable in E2EE</source><translation>拨号盘 (DTMF) - E2EE 会议不可用</translation></message>
+    <message><source>SIP Dialpad (RFC 4733)</source><translation>SIP 拨号盘 (RFC 4733)</translation></message>
+    <message><source>A-D</source><translation>A-D</translation></message>
+    <message><source>Target</source><translation>目标</translation></message>
+    <message><source>All SIP / Room Participants</source><translation>全部 SIP / 会中成员</translation></message>
+    <message><source>DTMF tones are unavailable in end-to-end encrypted (E2EE) meetings.</source><translation>端到端加密 (E2EE) 会议中不可使用 DTMF 拨号盘。</translation></message>
+    <message><source>Waiting for meeting connection before sending DTMF tones...</source><translation>请等待会议连接就绪后再发送 DTMF 拨号音...</translation></message>
+    <message><source>No SIP participant is currently in the room; tones will broadcast to the room.</source><translation>当前房间暂无 SIP 成员，拨号音将向会中广播。</translation></message>
+    <message><source>Press keys to send masked DTMF tones.</source><translation>点击按键发送脱敏 DTMF 拨号音。</translation></message>
+    <message><source>DTMF tone sent.</source><translation>已发送 DTMF 按键。</translation></message>
+    <message><source>Unsupported DTMF key.</source><translation>不支持的 DTMF 按键。</translation></message>
+    <message><source>Meeting connection is not ready for DTMF.</source><translation>当前会议连接未就绪，无法发送 DTMF。</translation></message>
+    <message><source>No messages yet. Send text, images, or files to start the conversation.</source><translation>暂无聊天消息，可发送文字、图片或文件开启沟通。</translation></message>
+    <message><source>%1 is controlling your desktop · local input has priority · Ctrl+Alt+F12 to exit</source><translation>%1 正在控制您的桌面 · 本地输入优先 · 按 Ctrl+Alt+F12 退出</translation></message>
+    <message><source>%1 is requesting to control your shared desktop.
+Local keyboard and mouse input always takes priority; remote control resumes after all local inputs are released and idle for 1 second.
+Click "Stop Control" on the share bar or press Ctrl+Alt+F12 to end authorization.
+Only standard desktop windows are supported; elevated or secure desktops are not supported.</source><translation>%1 请求控制您的共享桌面。
+本地键鼠操作始终优先；所有本地输入释放并空闲 1 秒后远程控制将恢复。
+点击共享工具栏上的“终止控制”或按 Ctrl+Alt+F12 可结束授权。
+仅支持标准桌面窗口；不支持提权或安全桌面窗口。</translation></message>
+    <message><source>%1 participants voted</source><translation>%1 人已投票</translation></message>
+    <message><source>%1 paused input · waiting for them to return to the shared screen</source><translation>%1 已暂停输入 · 等待对方返回共享屏幕</translation></message>
+    <message><source>%1 voted</source><translation>%1 人已投票</translation></message>
+    <message><source>%1 votes</source><translation>%1 票</translation></message>
+    <message><source>%1:%2 left</source><translation>剩余 %1:%2</translation></message>
+    <message><source>+ Add Option</source><translation>+ 添加选项</translation></message>
+    <message><source>+ New Poll</source><translation>+ 发起投票</translation></message>
+    <message><source>.chvpack</source><translation>.chvpack 资源包</translation></message>
+    <message><source>1 minute</source><translation>1 分钟</translation></message>
+    <message><source>10 minutes</source><translation>10 分钟</translation></message>
+    <message><source>15 minutes</source><translation>15 分钟</translation></message>
+    <message><source>3 minutes</source><translation>3 分钟</translation></message>
+    <message><source>30 minutes</source><translation>30 分钟</translation></message>
+    <message><source>5 minutes</source><translation>5 分钟</translation></message>
+    <message><source>8-Dim Facial Reshape</source><translation>8 维美型塑颜</translation></message>
+    <message><source>AI Audio Denoise</source><translation>AI 音频降噪</translation></message>
+    <message><source>Add Image</source><translation>添加图片</translation></message>
+    <message><source>Add Image...</source><translation>添加图片...</translation></message>
+    <message><source>After voting</source><translation>投票后可见</translation></message>
+    <message><source>Allow changing vote before poll ends</source><translation>允许在投票结束前修改选项</translation></message>
+    <message><source>Allow remote control?</source><translation>是否允许远程控制？</translation></message>
+    <message><source>Allowed %1; waiting for them to start (15s)</source><translation>已允许 %1；等待对方开始控制（15秒）</translation></message>
+    <message><source>Anonymous</source><translation>匿名</translation></message>
+    <message><source>Anonymous poll</source><translation>匿名投票</translation></message>
+    <message><source>Archive</source><translation>归档</translation></message>
+    <message><source>Archived</source><translation>已归档</translation></message>
+    <message><source>Audio &amp; Plugins</source><translation>音频与插件</translation></message>
+    <message><source>Audio denoise mode -&gt; %1</source><translation>音频降噪模式 -&gt; %1</translation></message>
+    <message><source>Audio denoise plugin -&gt; %1</source><translation>音频降噪插件 -&gt; %1</translation></message>
+    <message><source>Audio+Video</source><translation>音视频</translation></message>
+    <message><source>Auto-publish results when poll closes</source><translation>投票结束时自动公布结果</translation></message>
+    <message><source>Backend: %1 · Frames: %2 (bypassed %3) · P50/P99/Max: %4/%5/%6 us · 3A: AEC=%7 OS_NS=%8</source><translation>后端: %1 · 帧数: %2 (旁路 %3) · P50/P99/Max: %4/%5/%6 us · 3A: AEC=%7 OS_NS=%8</translation></message>
+    <message><source>Background</source><translation>虚拟背景</translation></message>
+    <message><source>Beauty &amp; Reshape</source><translation>美颜与美型</translation></message>
+    <message><source>Blur</source><translation>背景虚化</translation></message>
+    <message><source>Blur Strength</source><translation>虚化强度</translation></message>
+    <message><source>Brow Lift</source><translation>提眉</translation></message>
+    <message><source>Browse...</source><translation>浏览...</translation></message>
+    <message><source>Built-in</source><translation>内置</translation></message>
+    <message><source>Built-in AI Audio Denoise (RNNoise / GTCRN)</source><translation>内置 AI 音频降噪 (RNNoise / GTCRN)</translation></message>
+    <message><source>Built-in Video Effects (Beauty, Reshape &amp; Virtual BG)</source><translation>内置视频特效（美颜、美型与虚拟背景）</translation></message>
+    <message><source>Built-in · E2EE</source><translation>内置 · E2EE</translation></message>
+    <message><source>CSV Files (*.csv)</source><translation>CSV 文件 (*.csv)</translation></message>
+    <message><source>Cancelled</source><translation>已取消</translation></message>
+    <message><source>Chin Length</source><translation>下巴长度</translation></message>
+    <message><source>Choice Mode</source><translation>选择模式</translation></message>
+    <message><source>Cohavora Packs (*.chvpack);;All Files (*.*)</source><translation>Cohavora 资源包 (*.chvpack);;所有文件 (*.*)</translation></message>
+    <message><source>Controlling %1 · Ctrl+Alt+F12 to exit</source><translation>正在控制 %1 · 按 Ctrl+Alt+F12 退出</translation></message>
+    <message><source>Create Meeting Poll</source><translation>发起会议投票</translation></message>
+    <message><source>Create Poll</source><translation>创建投票</translation></message>
+    <message><source>Create poll "%1" with %2 options</source><translation>发起投票“%1”（共 %2 个选项）</translation></message>
+    <message><source>Created meeting poll</source><translation>已发起会议投票</translation></message>
+    <message><source>Creating meeting poll...</source><translation>正在发起会议投票...</translation></message>
+    <message><source>Custom</source><translation>自定义</translation></message>
+    <message><source>Danmaku</source><translation>弹幕</translation></message>
+    <message><source>Danmaku disabled by host</source><translation>主持人已关闭弹幕</translation></message>
+    <message><source>Danmaku is disabled by host</source><translation>主持人已禁用弹幕</translation></message>
+    <message><source>Denoise Engine</source><translation>降噪引擎</translation></message>
+    <message><source>Dismiss</source><translation>忽略</translation></message>
+    <message><source>E2EE Required</source><translation>E2EE 强制加密中</translation></message>
+    <message><source>Edge Feather</source><translation>边缘羽化</translation></message>
+    <message><source>Effects</source><translation>特效</translation></message>
+    <message><source>Effects &amp; Audio</source><translation>音视频特效</translation></message>
+    <message><source>Effects &amp; Audio Denoise...</source><translation>音视频特效与降噪...</translation></message>
+    <message><source>Effects, Virtual Background &amp; Plugins</source><translation>特效、虚拟背景与插件</translation></message>
+    <message><source>Enable</source><translation>启用</translation></message>
+    <message><source>Enable Facial Reshape</source><translation>启用美型塑颜</translation></message>
+    <message><source>Enable Skin Beauty</source><translation>启用美颜</translation></message>
+    <message><source>End Poll</source><translation>结束投票</translation></message>
+    <message><source>End remote control</source><translation>结束远程控制</translation></message>
+    <message><source>Enter 1 to 80 characters</source><translation>请输入 1 到 80 个字符</translation></message>
+    <message><source>Enter poll question (1-200 characters)</source><translation>请输入投票问题（1-200 个字符）</translation></message>
+    <message><source>Export Poll Results</source><translation>导出投票结果</translation></message>
+    <message><source>Export as CSV (.csv)</source><translation>导出为 CSV (.csv)</translation></message>
+    <message><source>Export as JSON (.json)</source><translation>导出为 JSON (.json)</translation></message>
+    <message><source>Export snapshot is unavailable.</source><translation>当前无法导出投票快照。</translation></message>
+    <message><source>External Plugin</source><translation>外部插件</translation></message>
+    <message><source>External plugins are disabled in Safe Mode.</source><translation>安全模式下已禁用外部插件。</translation></message>
+    <message><source>Eye Enlarge</source><translation>大眼</translation></message>
+    <message><source>Face Target</source><translation>美型人脸数</translation></message>
+    <message><source>Failed to create meeting poll</source><translation>发起会议投票失败</translation></message>
+    <message><source>Failed to open export destination.</source><translation>无法打开导出目标文件。</translation></message>
+    <message><source>Failed to read audio/video effects status</source><translation>读取音视频特效状态失败</translation></message>
+    <message><source>Failed to read meeting polls</source><translation>读取会议投票失败</translation></message>
+    <message><source>Failed to save exported file.</source><translation>保存导出文件失败。</translation></message>
+    <message><source>Failed to send danmaku</source><translation>发送弹幕失败</translation></message>
+    <message><source>Failed to submit poll vote</source><translation>提交投票失败</translation></message>
+    <message><source>Failed to update audio/video effects</source><translation>更新音视频特效失败</translation></message>
+    <message><source>Filter Strength</source><translation>滤镜强度</translation></message>
+    <message><source>Forehead</source><translation>额头</translation></message>
+    <message><source>GTCRN (AI Enhanced)</source><translation>GTCRN（AI 增强降噪）</translation></message>
+    <message><source>Hide Danmaku</source><translation>隐藏弹幕</translation></message>
+    <message><source>Hide Results</source><translation>隐藏结果</translation></message>
+    <message><source>Hide danmaku overlay</source><translation>隐藏弹幕浮层</translation></message>
+    <message><source>History (%1)</source><translation>历史 (%1)</translation></message>
+    <message><source>Host Only</source><translation>仅主持人</translation></message>
+    <message><source>Host only until published</source><translation>公布前仅主持人可见</translation></message>
+    <message><source>Images (*.png *.jpg *.jpeg *.webp *.bmp)</source><translation>图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)</translation></message>
+    <message><source>Import .chvpack...</source><translation>导入 .chvpack...</translation></message>
+    <message><source>Import Effect / Model Pack (.chvpack)</source><translation>导入特效 / 模型包 (.chvpack)</translation></message>
+    <message><source>Imported model pack: %1</source><translation>已导入模型包：%1</translation></message>
+    <message><source>Inference</source><translation>推理引擎</translation></message>
+    <message><source>Input paused. Return to the shared screen to resume automatically; authorization remains active.</source><translation>输入已暂停，返回共享画面后将自动恢复；授权仍然有效。</translation></message>
+    <message><source>JSON Files (*.json)</source><translation>JSON 文件 (*.json)</translation></message>
+    <message><source>Jaw Slim (V-Face)</source><translation>V脸</translation></message>
+    <message><source>Large</source><translation>大号</translation></message>
+    <message><source>Launch Poll</source><translation>发布投票</translation></message>
+    <message><source>Leading: %1 (%2%, %3 voted)</source><translation>领先: %1 (%2%，%3 人已投)</translation></message>
+    <message><source>Live results (all participants)</source><translation>实时公布结果（所有人可见）</translation></message>
+    <message><source>Manual close</source><translation>手动结束</translation></message>
+    <message><source>Max choices</source><translation>最多可选</translation></message>
+    <message><source>Message must be 1 to 80 characters</source><translation>内容需为 1 到 80 个字符</translation></message>
+    <message><source>Min choices</source><translation>最少必选</translation></message>
+    <message><source>Mint Glass</source><translation>薄荷玻璃</translation></message>
+    <message><source>Model pack import failed: %1</source><translation>模型包导入失败：%1</translation></message>
+    <message><source>Mouth Width</source><translation>嘴宽</translation></message>
+    <message><source>Multi (%1-%2)</source><translation>多选 (%1-%2 项)</translation></message>
+    <message><source>Multiple Choice</source><translation>多选</translation></message>
+    <message><source>Named</source><translation>实名</translation></message>
+    <message><source>No configurable parameters for the selected plugin.</source><translation>所选插件暂无可配置参数。</translation></message>
+    <message><source>No polls yet.
+The host can launch a live poll during the meeting.</source><translation>暂无投票。
+主持人可在会中发起实时投票。</translation></message>
+    <message><source>No visible remote screen share is available</source><translation>当前没有可控制的远端共享画面</translation></message>
+    <message><source>None</source><translation>无</translation></message>
+    <message><source>Normal</source><translation>标准</translation></message>
+    <message><source>Nose Slim</source><translation>瘦鼻</translation></message>
+    <message><source>Only host can send danmaku</source><translation>当前仅主持人可发送弹幕</translation></message>
+    <message><source>Only host or co-host can perform this action.</source><translation>仅主持人或联席主持人可执行此操作。</translation></message>
+    <message><source>Only host or co-host can send danmaku</source><translation>仅主持人或联席主持人可发送弹幕</translation></message>
+    <message><source>Option %1</source><translation>选项 %1</translation></message>
+    <message><source>Options (2-10)</source><translation>选项（2-10 项）</translation></message>
+    <message><source>Physical keyboard mapping on X11 is not verified yet, so remote control cannot start. Please switch to a Wayland session.</source><translation>X11 下物理键盘映射尚未验证通过，暂无法开启远程控制，请切换至 Wayland 会话。</translation></message>
+    <message><source>Pin Top</source><translation>顶部固定</translation></message>
+    <message><source>Pin danmaku at top of stage (host only)</source><translation>将弹幕固定在舞台顶部（仅主持人）</translation></message>
+    <message><source>Please check your choice limits (%1).</source><translation>请检查选择数量限制（%1）。</translation></message>
+    <message><source>Please enter a valid poll question (1-200 characters).</source><translation>请输入有效的投票问题（1-200 个字符）。</translation></message>
+    <message><source>Please provide 2 to 10 non-empty options (1-100 characters each).</source><translation>请提供 2 到 10 个非空选项（每项 1-100 个字符）。</translation></message>
+    <message><source>Please wait %1s before sending again</source><translation>发送过于频繁，请 %1 秒后再试</translation></message>
+    <message><source>Plugin %1 -&gt; %2</source><translation>插件 %1 -&gt; %2</translation></message>
+    <message><source>Plugin Parameters</source><translation>插件参数</translation></message>
+    <message><source>Plugin activation failed: %1</source><translation>启用插件失败：%1</translation></message>
+    <message><source>Plugin is quarantined after repeated failures.</source><translation>插件因多次异常已被隔离。</translation></message>
+    <message><source>Plugins &amp; Model Packs</source><translation>插件与模型包</translation></message>
+    <message><source>Poll Result: %1</source><translation>投票结果：%1</translation></message>
+    <message><source>Poll Voters</source><translation>投票成员明细</translation></message>
+    <message><source>Load more voters</source><translation>加载更多投票人</translation></message>
+    <message><source>Loading voters…</source><translation>正在加载投票人…</translation></message>
+    <message><source>Poll action completed.</source><translation>投票操作已完成。</translation></message>
+    <message><source>Poll action failed (%1).</source><translation>投票操作失败（%1）。</translation></message>
+    <message><source>Poll results exported.</source><translation>投票结果已导出。</translation></message>
+    <message><source>Polls</source><translation>投票</translation></message>
+    <message><source>Polls (%1)</source><translation>投票 (%1)</translation></message>
+    <message><source>Portrait segmentation and facial reshape share the same deformed mask to prevent edge haloing.</source><translation>人像分割与面部美型共享形变遮罩，可消除人物边缘黑边与穿帮。</translation></message>
+    <message><source>Primary Speaker (1 Face)</source><translation>主讲人单脸</translation></message>
+    <message><source>Publish</source><translation>公布结果</translation></message>
+    <message><source>Published</source><translation>已公布</translation></message>
+    <message><source>Quarantined</source><translation>已隔离</translation></message>
+    <message><source>Question</source><translation>投票问题</translation></message>
+    <message><source>RNNoise (Built-in Fallback)</source><translation>RNNoise（内置回退）</translation></message>
+    <message><source>Read audio/video effects status</source><translation>已读取音视频特效状态</translation></message>
+    <message><source>Read meeting polls</source><translation>已读取会议投票</translation></message>
+    <message><source>Reading audio/video effects status...</source><translation>正在读取音视频特效状态...</translation></message>
+    <message><source>Reading meeting polls...</source><translation>正在读取会议投票...</translation></message>
+    <message><source>Remote control</source><translation>远程控制</translation></message>
+    <message><source>Remote control disconnected due to a network error.</source><translation>由于网络异常，远程控制已断开。</translation></message>
+    <message><source>Remote control ended because the screen share or participant changed.</source><translation>共享画面或参会者状态变化，远程控制已结束。</translation></message>
+    <message><source>Remote control ended.</source><translation>远程控制已结束。</translation></message>
+    <message><source>Remote control ended. Request authorization again if needed.</source><translation>远程控制已结束。如需继续请重新发起请求。</translation></message>
+    <message><source>Remote control stopped because input injection could not continue.</source><translation>由于无法继续注入输入事件，远程控制已停止。</translation></message>
+    <message><source>Remote control stopped due to a protocol error.</source><translation>由于协议异常，远程控制已停止。</translation></message>
+    <message><source>Remote control timed out.</source><translation>远程控制请求超时。</translation></message>
+    <message><source>Remote host paused input; control resumes automatically when ready.</source><translation>对方已暂停远程输入；就绪后将自动恢复控制。</translation></message>
+    <message><source>Remote input paused · resumes automatically after local input stops · Ctrl+Alt+F12 to exit</source><translation>远程输入已暂停 · 本地停止操作后自动恢复 · 按 Ctrl+Alt+F12 退出</translation></message>
+    <message><source>Remove Selected</source><translation>移除所选</translation></message>
+    <message><source>Request accepted. Control will start automatically once the screen is ready; click to end this authorization.</source><translation>对方已接受请求，画面就绪后将自动开始控制；点击可终止授权。</translation></message>
+    <message><source>Request accepted. Return to the meeting and wait for the shared screen to be ready to start automatically; click to end this authorization.</source><translation>对方已接受请求，请返回会议等待共享画面就绪后自动开始；点击可终止授权。</translation></message>
+    <message><source>Request control of %1's shared screen</source><translation>请求控制 %1 的共享屏幕</translation></message>
+    <message><source>Request timed out. Please try again.</source><translation>请求超时，请重试。</translation></message>
+    <message><source>Reset All Video Effects</source><translation>重置全部视频特效</translation></message>
+    <message><source>Reset Beauty</source><translation>重置美颜</translation></message>
+    <message><source>Reset Reshape</source><translation>重置美型</translation></message>
+    <message><source>Result Visibility</source><translation>结果可见性</translation></message>
+    <message><source>Rosiness</source><translation>红润</translation></message>
+    <message><source>Safe Mode</source><translation>安全模式</translation></message>
+    <message><source>Select Background Image</source><translation>选择背景图片</translation></message>
+    <message><source>Select File</source><translation>选择文件</translation></message>
+    <message><source>Send Danmaku</source><translation>发送弹幕</translation></message>
+    <message><source>Send Danmaku...</source><translation>发送弹幕...</translation></message>
+    <message><source>Send a danmaku (max 80 chars)...</source><translation>发送弹幕（最多 80 字）...</translation></message>
+    <message><source>Send danmaku: "%1"</source><translation>发送弹幕：“%1”</translation></message>
+    <message><source>Sending danmaku...</source><translation>正在发送弹幕...</translation></message>
+    <message><source>Sent danmaku</source><translation>已发送弹幕</translation></message>
+    <message><source>Sharpen</source><translation>锐化</translation></message>
+    <message><source>Show Danmaku</source><translation>显示弹幕</translation></message>
+    <message><source>Show danmaku overlay</source><translation>显示弹幕浮层</translation></message>
+    <message><source>Show room danmaku</source><translation>显示房间弹幕</translation></message>
+    <message><source>Signed · E2EE</source><translation>已签名 · E2EE</translation></message>
+    <message><source>Single Choice</source><translation>单选</translation></message>
+    <message><source>Single choice</source><translation>单选</translation></message>
+    <message><source>Skin Beauty</source><translation>磨皮美颜</translation></message>
+    <message><source>Slim Face</source><translation>瘦脸</translation></message>
+    <message><source>Smooth</source><translation>磨皮</translation></message>
+    <message><source>Soft Studio</source><translation>柔光影棚</translation></message>
+    <message><source>Standard Room</source><translation>标准会议室</translation></message>
+    <message><source>Submit Vote</source><translation>提交投票</translation></message>
+    <message><source>Submit vote for poll %1 (options: %2)</source><translation>向投票 %1 提交选项：%2</translation></message>
+    <message><source>Submitted poll vote</source><translation>已提交投票</translation></message>
+    <message><source>Submitting poll vote...</source><translation>正在提交投票...</translation></message>
+    <message><source>The current platform does not support secure remote control.</source><translation>当前平台不支持安全远程控制。</translation></message>
+    <message><source>The current window system does not support secure remote control.</source><translation>当前窗口系统不支持安全远程控制。</translation></message>
+    <message><source>The other participant declined your remote control request.</source><translation>对方拒绝了您的远程控制请求。</translation></message>
+    <message><source>The other participant is already in another remote control session.</source><translation>对方当前正在另一个远程控制会话中。</translation></message>
+    <message><source>The other participant is sharing a single window or is currently unavailable for remote control.</source><translation>对方当前仅共享单个窗口或暂不支持远程控制。</translation></message>
+    <message><source>This device cannot be controlled remotely right now: full safety guarantees for local input priority, reliable release, and background emergency stop are unavailable.</source><translation>当前设备暂无法被远程控制：缺少本地输入优先、可靠释放及后台紧急停止的完整安全保障。</translation></message>
+    <message><source>This poll has already ended.</source><translation>该投票已结束。</translation></message>
+    <message><source>Toggle danmaku font size</source><translation>切换弹幕字号</translation></message>
+    <message><source>Unable to confirm encryption policy or obtain the required meeting key.</source><translation>无法确认会议加密策略或获取所需会议密钥。</translation></message>
+    <message><source>Unsigned</source><translation>未签名</translation></message>
+    <message><source>Unsigned external plugin blocked by E2EE policy</source><translation>强制 E2EE 策略已拦截未签名外部插件</translation></message>
+    <message><source>Unsigned external plugins are blocked in E2EE-required meetings.</source><translation>强制端到端加密会议中禁止加载未签名外部插件。</translation></message>
+    <message><source>Unsigned pack blocked by E2EE policy</source><translation>强制 E2EE 策略已拦截未签名资源包</translation></message>
+    <message><source>Unsigned · E2EE Blocked</source><translation>未签名 · E2EE 已拦截</translation></message>
+    <message><source>Up to 2 Faces</source><translation>最多 2 张人脸</translation></message>
+    <message><source>Update Media Effects</source><translation>更新音视频特效</translation></message>
+    <message><source>Update Vote</source><translation>修改投票</translation></message>
+    <message><source>Update video beauty and background effects</source><translation>更新视频美颜与虚拟背景特效</translation></message>
+    <message><source>Updated audio/video effects</source><translation>已更新音视频特效</translation></message>
+    <message><source>Updating audio/video effects...</source><translation>正在更新音视频特效...</translation></message>
+    <message><source>View Results</source><translation>查看结果</translation></message>
+    <message><source>Vote in Poll</source><translation>参与会议投票</translation></message>
+    <message><source>Voted</source><translation>已投票</translation></message>
+    <message><source>Voters</source><translation>投票明细</translation></message>
+    <message><source>Voters - %1</source><translation>投票明细 - %1</translation></message>
+    <message><source>Waiting for confirmation (cancels automatically after 15s)</source><translation>等待对方确认（15秒后自动取消）</translation></message>
+    <message><source>Waiting for the remote host to resume input.</source><translation>正在等待对方恢复远程输入。</translation></message>
+    <message><source>Warm Office</source><translation>暖色办公</translation></message>
+    <message><source>Whiten</source><translation>美白</translation></message>
+    <message><source>You have already voted in this poll.</source><translation>您已参与过该投票。</translation></message>
+    <message><source>Beauty</source><translation>美颜</translation></message>
+    <message><source>Beauty &amp; Video Effects</source><translation>美颜与视频特效</translation></message>
+    <message><source>Beauty &amp; Video Effects...</source><translation>美颜与视频特效...</translation></message>
+    <message><source>Beauty &amp; Video Effects (On)...</source><translation>美颜与视频特效（已开启）...</translation></message>
+    <message><source>Configure skin beauty, 8-dim facial reshape, background blur and virtual backgrounds with live preview.</source><translation>配置磨皮美颜、8 维面部美型、背景虚化与虚拟背景，支持实时画面预览。</translation></message>
+    <message><source>Facial Reshape</source><translation>面部美型</translation></message>
+    <message><source>Background Blur</source><translation>背景虚化</translation></message>
+    <message><source>Virtual Background</source><translation>虚拟背景</translation></message>
+    <message><source>Effect Plugin</source><translation>特效插件</translation></message>
+    <message><source>Effect Plugins</source><translation>特效插件</translation></message>
+    <message><source>Active: %1</source><translation>已开启：%1</translation></message>
+    <message><source>Effects On</source><translation>特效已开启</translation></message>
+    <message><source>Original Video</source><translation>原始画面</translation></message>
+    <message><source>Mirror preview</source><translation>镜像预览</translation></message>
+    <message><source>Reset All</source><translation>重置全部</translation></message>
+    <message><source>Done</source><translation>完成</translation></message>
+    <message><source>Preparing camera preview...</source><translation>正在准备摄像头预览...</translation></message>
+    <message><source>Camera preview unavailable</source><translation>摄像头预览暂不可用</translation></message>
+    <message><source>Loading live video preview...</source><translation>正在加载实时预览画面...</translation></message>
+    <message><source>No camera available for preview</source><translation>未检测到可用于预览的摄像头</translation></message>
+    <message><source>Detecting camera...</source><translation>正在检测摄像头...</translation></message>
+    <message><source>Camera is off in meeting — local preview only</source><translation>当前会中未开启摄像头，仅在本地预览效果</translation></message>
+    <message><source>Open in separate window</source><translation>独立窗口</translation></message>
+    <message><source>Embed in meeting window</source><translation>嵌入主窗口</translation></message>
+    <message><source>Back</source><translation>返回</translation></message>
+    <message><source>Advanced Settings</source><translation>高级设置</translation></message>
+    <message><source>Denoise Strength</source><translation>降噪强度</translation></message>
+    <message><source>Voice Preservation</source><translation>人声保留</translation></message>
+    <message><source>RNNoise (Lightweight)</source><translation>RNNoise（轻量）</translation></message>
+    <message><source>Reset to Defaults</source><translation>恢复默认</translation></message>
+    <message><source>AI Audio Denoise parameters take effect when AI Enhanced noise suppression mode is selected.</source><translation>仅在开启噪声抑制并选择“AI 增强”模式时生效。</translation></message>
+    <message><source>Signed-in Devices</source><translation>已登录设备</translation></message>
+    <message><source>Unknown device</source><translation>未知设备</translation></message>
+    <message><source>Last active %1</source><translation>最近活跃 %1</translation></message>
+    <message><source>This device</source><translation>当前设备</translation></message>
+    <message><source>Sign out</source><translation>退出登录</translation></message>
+    <message><source>Sign Out Device</source><translation>下线登录设备</translation></message>
+    <message><source>Sign out this remote device session? The device will need to sign in again.</source><translation>确定将该远端设备的登录会话下线吗？下线后该设备需重新登录。</translation></message>
+    <message><source>Currently signed in across %1 device(s). You can sign out any remote session below.</source><translation>当前账号已在 %1 台设备登录，您可以在下方下线任意远端登录会话。</translation></message>
+    <message><source>Only this device is currently signed in.</source><translation>当前仅本设备处于登录状态。</translation></message>
+    <message><source>Remote device has been signed out.</source><translation>已下线该远端登录设备。</translation></message>
+    <message><source>Failed to sign out remote device.</source><translation>下线远端设备失败。</translation></message>
+    <message><source>Manage Devices</source><translation>管理设备</translation></message>
+    <message><source>Signed in on %1 other device(s).</source><translation>当前账号同时在其他 %1 台设备登录。</translation></message>
+    <message><source>Also signed in on %1 other device(s): %2</source><translation>当前账号同时在其他 %1 台设备登录：%2</translation></message>
+    <message><source>No SIP phone participant is currently in the room; DTMF keypad is disabled.</source><translation>当前会中暂无 SIP 电话参会成员，DTMF 拨号盘已禁用。</translation></message>
+    <message>
+        <source>Pipeline latency</source>
+        <translation>流水线耗时</translation>
+    </message>
+    <message>
+        <source>Video track</source>
+        <translation>视频轨道</translation>
+    </message>
+    <message>
+        <source>Local video</source>
+        <translation>本端视频</translation>
+    </message>
+    <message>
+        <source>Remote video</source>
+        <translation>远端视频</translation>
+    </message>
+    <message>
+        <source>Capture preprocessing</source>
+        <translation>采集前处理</translation>
+    </message>
+    <message>
+        <source>Encode</source>
+        <translation>编码</translation>
+    </message>
+    <message>
+        <source>Send queue</source>
+        <translation>发送排队</translation>
+    </message>
+    <message>
+        <source>Publisher link RTT</source>
+        <translation>发端链路 RTT</translation>
+    </message>
+    <message>
+        <source>Network (RTT estimate)</source>
+        <translation>网络（RTT 估算）</translation>
+    </message>
+    <message>
+        <source>Receive: assembly / jitter buffer</source>
+        <translation>接收：组帧 / 抖动缓冲</translation>
+    </message>
+    <message>
+        <source>Decode</source>
+        <translation>解码</translation>
+    </message>
+    <message>
+        <source>Render: decode to submit</source>
+        <translation>渲染：解码至提交</translation>
+    </message>
+    <message>
+        <source>Render: draw and submit</source>
+        <translation>渲染：绘制与提交</translation>
+    </message>
+    <message>
+        <source>Room audio playout</source>
+        <translation>房间音频播放缓冲</translation>
+    </message>
+    <message>
+        <source>Waiting for video samples</source>
+        <translation>等待视频采样</translation>
+    </message>
+    <message>
+        <source>Hand raised</source>
+        <translation>已举手</translation>
+    </message>
+    <message>
+        <source>Hands raised: %1</source>
+        <translation>%1 人举手</translation>
+    </message>
+    <message>
+        <source>%1 raised a hand</source>
+        <translation>%1 举手请求发言</translation>
+    </message>
+    <message>
+        <source>%1 participants raised a hand</source>
+        <translation>%1 人举手请求发言</translation>
+    </message>
+    <message><source>Sign Out Selected Device</source><translation>下线所选设备</translation></message>
+    <message><source>%1 (%2) · This device</source><translation>%1 (%2) · 当前设备</translation></message>
+    <message><source>%1 (%2) · Remote session</source><translation>%1 (%2) · 远端会话</translation></message>
+    <message><source>Meeting Telemetry · Live</source><translation>会议遥测 · 实时</translation></message>
+    <message><source>60 seconds</source><translation>60 秒</translation></message>
+    <message><source>Default uses the existing history cache; fixed durations use dedicated chart caches that accumulate over time.</source><translation>默认使用现有历史缓存；固定时长使用独立图表缓存，数据不足时逐步积累。</translation></message>
+    <message><source>Telemetry time range</source><translation>遥测时间范围</translation></message>
+    <message><source>Persist</source><translation>持久化</translation></message>
+    <message><source>This meeting only: continue sampling after closing this window and keep the selected range and charts until leaving; never saved to disk.</source><translation>仅本次会议：关闭窗口后继续采样，重开保留所选档位和图表；离会即清空，不保存到磁盘。</translation></message>
+    <message><source>Full Metrics, Export &amp; History...</source><translation>完整指标、导出与历史…</translation></message>
+    <message><source>Video Diagnostics</source><translation>视频诊断</translation></message>
+    <message><source>Session Timeline</source><translation>会话时间线</translation></message>
+    <message><source>Timeline scope</source><translation>时间线范围</translation></message>
+    <message><source>Entire retained session</source><translation>整个已保留会话</translation></message>
+    <message><source>Click a lane phase or event row to inspect measurement points, parent linkage, and safe reasons</source><translation>点击泳道阶段或事件行查看测量端点、关联与安全原因</translation></message>
+    <message><source>Relative time</source><translation>相对时间</translation></message>
+    <message><source>Event</source><translation>事件</translation></message>
+    <message><source>Parent operation</source><translation>父操作</translation></message>
+    <message><source>Browse the entire retained session by event; parallel operations are linked via parent operations without summing phase durations.
+Durations are omitted when start or end events are missing. Closing keeps session evidence in memory until leave; trimming does not mean events never occurred.</source><translation>按事件浏览整个已保留会话；并行操作通过父操作关联，不将各阶段耗时相加。
+缺少开始/结束的操作不推算耗时。关闭页面不删除会话证据，重开会重新装载；裁剪不等于没有发生。</translation></message>
+    <message><source>Histogram display mode</source><translation>直方图显示方式</translation></message>
+    <message><source>Coarse bins · Count</source><translation>粗桶 · 个数</translation></message>
+    <message><source>Coarse bins · Ratio</source><translation>粗桶 · 占比</translation></message>
+    <message><source>Fine bins · Count</source><translation>细桶 · 个数</translation></message>
+    <message><source>Fine bins · Ratio</source><translation>细桶 · 占比</translation></message>
+    <message><source>Stages are independent cumulative maxima and must not be summed; CPU submit/block time does not equal GPU execution.
+DX11 may combine Render + Present; unsampled stages show as missing.</source><translation>各阶段为独立累计最大值，不可相加；CPU 提交/阻塞计时不等于 GPU 执行。
+DX11 可合并 Render + Present，无独立采样的阶段显示缺测。</translation></message>
+    <message><source>Current value</source><translation>当前值</translation></message>
+    <message><source>Status / Age</source><translation>状态 / 数据龄</translation></message>
+    <message><source>Definition</source><translation>口径</translation></message>
+    <message><source>Show Metric Definitions</source><translation>展开指标口径</translation></message>
+    <message><source>Hide Metric Definitions</source><translation>收起指标口径</translation></message>
+    <message><source>Full Telemetry Snapshot · Export &amp; History (At Open)</source><translation>完整遥测快照 · 导出与历史（打开时数据）</translation></message>
+    <message><source>Rx %1    Tx %2    RTT %3
+CPU %4    Private Memory %5 (memory updates every 5s)</source><translation>接收 %1    发送 %2    RTT %3
+CPU %4    私有内存 %5（内存展示每 5 秒更新）</translation></message>
+    <message><source>Waiting for session samples</source><translation>等待本会话采样</translation></message>
+    <message><source>Retained %1 s · Revision %2</source><translation>实际保留 %1 秒 · 源版本 %2</translation></message>
+    <message><source>Chart retained %1 s · Window %2 s</source><translation>图表已保留 %1 秒 · 窗口 %2 秒</translation></message>
+    <message><source>Session evidence · Independent of chart window</source><translation>会话证据 · 不受图表时间范围限制</translation></message>
+    <message><source>Window submit rate: %1 · Continuous bindings: %2
+Cumulative avg submit rate: %3 (not display FPS)
+State: %4 · Cumulative stalls: %5 / %6
+Native stall events dropped: %7 (unobserved intervals not interpolated)</source><translation>窗口合计提交率：%1 · 连续绑定：%2
+累计平均提交率：%3（不是屏幕呈现 FPS）
+当前状态：%4 · 累计停顿：%5 / %6
+原生停顿事件丢失 %7（不补造丢失区间）</translation></message>
+    <message><source>%1 s</source><translation>%1 秒</translation></message>
+    <message><source>%1 / Cache age %2 s</source><translation>%1 / 缓存龄 %2 秒</translation></message>
+    <message><source>Native status: %1; %2; rev %3</source><translation>原生状态：%1；%2；值版本 %3</translation></message>
+    <message><source>First observed time</source><translation>首次观察时间</translation></message>
+    <message><source>Source sample time</source><translation>源采样时间</translation></message>
+    <message><source>No session events yet</source><translation>尚无会话事件</translation></message>
+    <message><source>No operation details</source><translation>暂无操作详情</translation></message>
+    <message><source>Retained reconnect %1</source><translation>保留重连 %1</translation></message>
+    <message><source>Selected operation trimmed</source><translation>所选操作已裁剪</translation></message>
+    <message><source>Join -&gt; Ready: incomplete evidence</source><translation>入会 → 可用：证据未齐</translation></message>
+    <message><source>Join -&gt; Ready: %1 ms (lifecycle enqueue time, not first frame)</source><translation>入会 → 可用：%1 ms（生命周期入队观测时间，不等于首帧）</translation></message>
+    <message><source>Join -&gt; Ready: %1</source><translation>入会 → 可用：%1</translation></message>
+    <message><source>Session events: %1 · Trimmed: %2 · Pipeline dropped: %3 (process totals)
+Live view shows accepted events; check export for disk completeness. Times are relative to the earliest retained event.
+Native stall drops: %4; unrecorded intervals cannot be estimated.</source><translation>会话事件 %1 条 · 裁剪 %2 · 管线丢弃 %3（后两项为进程累计）
+实时页显示已接受事件，磁盘是否完整以导出结果为准；时间从最早保留事件起算。
+原生停顿事件丢失 %4；未记录区间不可推算。</translation></message>
+    <message><source>Admission accepted</source><translation>入会请求接受</translation></message>
+    <message><source>Admission ended</source><translation>入会请求结束</translation></message>
+    <message><source>Room connect started</source><translation>连接房间开始</translation></message>
+    <message><source>Room connect ended</source><translation>连接房间结束</translation></message>
+    <message><source>Media startup ended</source><translation>媒体启动结束</translation></message>
+    <message><source>Reconnect started</source><translation>重连开始</translation></message>
+    <message><source>Reconnect ended</source><translation>重连结束</translation></message>
+    <message><source>First frame decoded</source><translation>首帧解码</translation></message>
+    <message><source>First PCM audio</source><translation>首份 PCM</translation></message>
+    <message><source>First render submit</source><translation>首次渲染提交</translation></message>
+    <message><source>Stall · %1</source><translation>停顿 · %1</translation></message>
+    <message><source> · Missing start</source><translation> · 缺少开始</translation></message>
+    <message><source> · Missing end</source><translation> · 未见结束</translation></message>
+    <message><source>Unknown time</source><translation>时间未知</translation></message>
+    <message><source>operation: %1
+parent: %2
+session gen %3 · room gen %4 · binding %5 · event %6
+safe reason %7 / %8 · outcome %9
+measurement point %10 · recovery epoch %11</source><translation>operation: %1
+parent: %2
+会话代际 %3 · 房间代际 %4 · 绑定 %5 · 事件 %6
+安全原因 %7 / %8 · 结果 %9
+测量端点 %10 · 恢复代际 %11</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>
@@ -10006,6 +10523,7 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
 
 <context>
     <name>MeetingUI::SharedScreenWindow</name>
+    <message><source>Zoom</source><translation>缩放</translation></message>
     <message><source>Watching · %1 × %2 · %3</source><translation>观看中 · %1 × %2 · %3</translation></message>
     <message><source>Full screen</source><translation>全屏</translation></message>
     <message><source>Exit full screen</source><translation>退出全屏</translation></message>

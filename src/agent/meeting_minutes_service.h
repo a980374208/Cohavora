@@ -18,6 +18,12 @@ namespace OpenMeeting {
 
 class AgentCoordinator;
 
+enum class MinutesEncryptionPolicy {
+    Unencrypted,
+    Encrypted,
+    UnknownForceLocal,
+};
+
 /**
  * @brief Asynchronously generates structured meeting minutes from multi-speaker meeting transcripts (supporting local extraction fallback and E2EE interception).
  */
@@ -31,6 +37,14 @@ public:
     ~MeetingMinutesService() override;
 
     [[nodiscard]] bool isGenerating() const { return _activeHandle != nullptr; }
+
+    bool generateMinutes(
+        const QString &meetingId,
+        const QString &meetingTitle,
+        const QVector<MeetingTranscriptItem> &entries,
+        const QStringList &participants,
+        MinutesEncryptionPolicy encryptionPolicy,
+        bool allowLocalFallback = true);
 
     bool generateMinutes(
         const QString &meetingId,

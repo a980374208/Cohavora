@@ -65,6 +65,7 @@ private:
 	QLabel *_timeZoneLabel = nullptr;
 	QLabel *_meetingStatusLabel = nullptr;
 	QLabel *_repeatLabel = nullptr;
+	QLabel *_encryptionLabel = nullptr;
 	QLabel *_stateLabel = nullptr;
 	QPushButton *_retryButton = nullptr;
 	QPushButton *_copyButton = nullptr;

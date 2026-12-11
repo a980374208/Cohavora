@@ -6,6 +6,7 @@ import { audio } from '@kit.AudioKit';
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import {
   AiVoiceInputMode,
   AppStrings,
@@ -14,6 +15,7 @@ import {
   VoiceInputUiState
 } from 'core_model';
 import { AiModelCapabilitiesResolver, toHttpEquivalentUriString } from './AiModelCapabilities';
+import { CoreMediaStrings } from './CoreMediaStrings';
 import { DictationVadOutcome, DictationVadSegmenter, SpeechEngine } from './SpeechEngine';
 import { SpeechProbeAudio } from './SpeechProbeAudio';
 import {
@@ -83,15 +85,8 @@ const CORE_SPEECH_ERR_MAX_LENGTH: number = 1002200003;
 const CORE_SPEECH_ERR_NO_SPEECH: number = 1002200010;
 const SYSTEM_STOP_TIMEOUT_MS: number = 2500;
 const MAX_DICTATION_DURATION_MS: number = MAX_RECORD_SECONDS * 1000;
+const LOG_TAG: string = 'AssistantVoiceInput';
 const MICROPHONE_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
-
-function isZhUi(): boolean {
-  return AppStrings.currentLanguageCode() === 'zh';
-}
-
-function localizedText(zh: string, en: string): string {
-  return isZhUi() ? zh : en;
-}
 
 function extractHostForCheck(rawUrl: string): string {
   const equiv: string = toHttpEquivalentUriString(rawUrl.trim());
@@ -237,7 +232,8 @@ export class AssistantVoiceInputController {
     if (this.activeTapAttached && this.bindMeetingPcmTap !== null) {
       try {
         this.bindMeetingPcmTap(null);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'setMeetingPcmTapBinder.unbind', CohavoraLogger.formatSafeError(err as Object));
       }
       this.activeTapAttached = false;
     }
@@ -254,7 +250,8 @@ export class AssistantVoiceInputController {
     }
     try {
       listener(this.getState());
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'subscribe.initialNotify', err as Object);
     }
     return () => {
       const idx: number = this.listeners.indexOf(listener);
@@ -275,7 +272,8 @@ export class AssistantVoiceInputController {
         MICROPHONE_PERMISSION
       );
       return status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'checkMicrophonePermission', err as Object);
       return false;
     }
   }
@@ -294,7 +292,8 @@ export class AssistantVoiceInputController {
         [MICROPHONE_PERMISSION]
       );
       return res.authResults.length > 0 && res.authResults[0] === 0;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'ensureMicrophonePermission', err as Object);
       return false;
     }
   }
@@ -522,9 +521,13 @@ export class AssistantVoiceInputController {
 
   public onAppBackgrounded(): void {
     if (this.uiState.phase === VoiceInputPhase.LISTENING) {
-      this.stop().catch(() => {});
+      this.stop().catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'onAppBackgrounded.stop', err);
+      });
     } else if (this.recordingActive || this.capturer !== null || this.activeTapAttached) {
-      this.stopCaptureSources().catch(() => {});
+      this.stopCaptureSources().catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'onAppBackgrounded.stopCapture', err);
+      });
     }
   }
 
@@ -549,10 +552,7 @@ export class AssistantVoiceInputController {
   private buildSystemUnavailableMessage(lang: string): string {
     const norm: string = VoiceSpeechSupport.normalizeSpeechLanguage(lang);
     if (norm.length > 0 && norm !== 'zh') {
-      return localizedText(
-        '系统端侧离线语音仅支持中文，请在英语场景配置云端识别服务',
-        'System offline speech only supports Chinese; configure cloud ASR for English.'
-      );
+      return CoreMediaStrings.voiceSystemZhOnly();
     }
     return AppStrings.get('copilot_voice_system_unavailable');
   }
@@ -587,7 +587,8 @@ export class AssistantVoiceInputController {
           if (this.sessionGen !== gen) {
             try {
               eng.shutdown();
-            } catch (_) {
+            } catch (err) {
+              CohavoraLogger.debug(LOG_TAG, 'startSystemRecognizer.staleShutdown', CohavoraLogger.formatSafeError(err as Object));
             }
             return null;
           }
@@ -595,7 +596,8 @@ export class AssistantVoiceInputController {
           return eng;
         }
       );
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'startSystemRecognizer.createEngine', err as Object);
       createdEngine = null;
     }
 
@@ -628,7 +630,9 @@ export class AssistantVoiceInputController {
           if (this.coreStopRequested) {
             this.clearStopTimeout();
             this.commitResult(target, clean);
-            this.destroySystemRecognizer().catch(() => {});
+            this.destroySystemRecognizer().catch((err: Object): void => {
+              CohavoraLogger.warn(LOG_TAG, 'core.onResult.destroyRecognizer', err);
+            });
           } else {
             this.commitSegmentKeepPhase(target, clean);
           }
@@ -645,7 +649,9 @@ export class AssistantVoiceInputController {
         if (this.coreStopRequested) {
           this.clearStopTimeout();
           const leftover: string = this.uiState.partialText.trim();
-          this.destroySystemRecognizer().catch(() => {});
+          this.destroySystemRecognizer().catch((err: Object): void => {
+            CohavoraLogger.warn(LOG_TAG, 'core.onComplete.destroyRecognizer', err);
+          });
           if (leftover.length > 0) {
             this.commitResult(target, leftover);
           } else if (this.coreCommittedAny) {
@@ -661,7 +667,9 @@ export class AssistantVoiceInputController {
           this.coreCommittedAny = true;
           this.commitSegmentKeepPhase(target, leftover);
         }
-        this.finishSystemRecognizer(gen).catch(() => {});
+        this.finishSystemRecognizer(gen).catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'core.onComplete.finishRecognizer', err);
+        });
       },
       onError: (sid: string, errorCode: number, errorMessage: string): void => {
         if (this.sessionGen !== gen || this.coreSessionId !== sid) {
@@ -673,12 +681,18 @@ export class AssistantVoiceInputController {
             this.coreCommittedAny = true;
             this.commitSegmentKeepPhase(target, leftover);
           }
-          this.finishSystemRecognizer(gen).catch(() => {});
+          this.finishSystemRecognizer(gen).catch((err: Object): void => {
+            CohavoraLogger.warn(LOG_TAG, 'core.onError.maxLenFinish', err);
+          });
           return;
         }
         this.clearStopTimeout();
-        this.stopCaptureSources().catch(() => {});
-        this.destroySystemRecognizer().catch(() => {});
+        this.stopCaptureSources().catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'core.onError.stopCapture', err);
+        });
+        this.destroySystemRecognizer().catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'core.onError.destroyRecognizer', err);
+        });
         const curPartial: string = this.uiState.partialText.trim();
         if (curPartial.length > 0) {
           this.commitResult(target, curPartial);
@@ -689,7 +703,7 @@ export class AssistantVoiceInputController {
         } else {
           const safeMsg: string = errorMessage.trim().length > 0
             ? errorMessage.trim()
-            : localizedText(`系统语音识别失败 (${errorCode})`, `System speech recognition failed (${errorCode}).`);
+            : CoreMediaStrings.voiceSystemFailed(errorCode);
           this.setError(target, safeMsg);
         }
       }
@@ -714,7 +728,8 @@ export class AssistantVoiceInputController {
         audioInfo: audioInfo,
         extraParams: startExtra
       });
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'startSystemRecognizer.startListening', err as Object);
       await this.destroySystemRecognizer();
       this.setError(target, AppStrings.get('copilot_voice_system_unavailable'));
       return;
@@ -728,7 +743,7 @@ export class AssistantVoiceInputController {
       await this.destroySystemRecognizer();
       this.setError(
         target,
-        localizedText('无法启动麦克风录音，请重试', 'Failed to start microphone capture.')
+        CoreMediaStrings.voiceMicStartFailed()
       );
       return;
     }
@@ -775,14 +790,16 @@ export class AssistantVoiceInputController {
         if (this.corePendingBytes.byteLength - offset >= 640) {
           eng.writeAudio(sid, this.corePendingBytes.subarray(offset, offset + 640));
         }
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopSystemRecognizer.flushPending', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     this.corePendingBytes = new Uint8Array(0);
 
     try {
       eng.finish(sid);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'stopSystemRecognizer.finish', CohavoraLogger.formatSafeError(err as Object));
     }
 
     this.clearStopTimeout();
@@ -793,7 +810,9 @@ export class AssistantVoiceInputController {
       }
       const leftover: string = this.uiState.partialText.trim();
       const target: VoiceInputTarget | '' = this.activeTarget;
-      this.destroySystemRecognizer().catch(() => {});
+      this.destroySystemRecognizer().catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'stopSystemRecognizer.timeoutDestroy', err);
+      });
       if (leftover.length > 0 && target !== '') {
         this.commitResult(target, leftover);
       } else {
@@ -815,11 +834,13 @@ export class AssistantVoiceInputController {
           if (sid.length > 0) {
             eng.cancel(sid);
           }
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'destroySystemRecognizer.cancel', CohavoraLogger.formatSafeError(err as Object));
         }
         try {
           eng.shutdown();
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'destroySystemRecognizer.shutdown', CohavoraLogger.formatSafeError(err as Object));
         }
         SpeechEngine.adjustCoreSpeechBusy(-1);
       });
@@ -891,10 +912,12 @@ export class AssistantVoiceInputController {
           }
           this.activeStreamingSession = null;
           this.clearMaxDurationTimer();
-          this.stopCaptureSources().catch(() => {});
+          this.stopCaptureSources().catch((err: Object): void => {
+            CohavoraLogger.warn(LOG_TAG, 'streaming.onError.stopCapture', err);
+          });
           this.setError(
             target,
-            localizedText(`语音识别失败：${safeError}`, `Speech transcription failed: ${safeError}`)
+            CoreMediaStrings.voiceTranscriptionFailed(safeError)
           );
         },
         onFinished: (): void => {
@@ -903,7 +926,9 @@ export class AssistantVoiceInputController {
           }
           this.activeStreamingSession = null;
           this.clearMaxDurationTimer();
-          this.stopCaptureSources().catch(() => {});
+          this.stopCaptureSources().catch((err: Object): void => {
+            CohavoraLogger.warn(LOG_TAG, 'streaming.onFinished.stopCapture', err);
+          });
           const leftover: string = this.uiState.partialText.trim();
           if (leftover.length > 0) {
             this.commitResult(target, leftover);
@@ -912,12 +937,12 @@ export class AssistantVoiceInputController {
           } else if (!this.streamingHadPcm) {
             this.setError(
               target,
-              localizedText('说话时间太短，请重试', 'Recording too short; please try again.')
+              CoreMediaStrings.voiceTooShort()
             );
           } else {
             this.setError(
               target,
-              localizedText('未识别到有效语音内容', 'No intelligible speech was recognized.')
+              CoreMediaStrings.voiceNoSpeech()
             );
           }
         }
@@ -944,7 +969,8 @@ export class AssistantVoiceInputController {
       this.activeTapAttached = true;
       try {
         this.bindMeetingPcmTap(this.onMeetingTapFrame);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'startCloudSession.bindTap', err as Object);
         this.activeTapAttached = false;
         this.recordingActive = false;
         if (this.activeStreamingSession !== null) {
@@ -973,7 +999,7 @@ export class AssistantVoiceInputController {
         }
         this.setError(
           target,
-          localizedText('无法启动麦克风录音，请重试', 'Failed to start microphone capture.')
+          CoreMediaStrings.voiceMicStartFailed()
         );
         return;
       }
@@ -1024,7 +1050,8 @@ export class AssistantVoiceInputController {
         if (this.sessionGen !== gen) {
           try {
             await created.release();
-          } catch (_) {
+          } catch (err) {
+            CohavoraLogger.debug(LOG_TAG, 'startStandaloneCapturer.staleRelease', CohavoraLogger.formatSafeError(err as Object));
           }
           return false;
         }
@@ -1033,13 +1060,15 @@ export class AssistantVoiceInputController {
         created.on('readData', this.onCapturerReadData);
         await created.start();
         return true;
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'startStandaloneCapturer', err as Object);
         this.recordingActive = false;
         this.capturer = null;
         if (created !== null) {
           try {
             await created.release();
-          } catch (_) {
+          } catch (relErr) {
+            CohavoraLogger.debug(LOG_TAG, 'startStandaloneCapturer.errRelease', CohavoraLogger.formatSafeError(relErr as Object));
           }
         }
       }
@@ -1054,7 +1083,8 @@ export class AssistantVoiceInputController {
       if (this.bindMeetingPcmTap !== null) {
         try {
           this.bindMeetingPcmTap(null);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'stopCaptureSources.unbindTap', CohavoraLogger.formatSafeError(err as Object));
         }
       }
     }
@@ -1063,15 +1093,18 @@ export class AssistantVoiceInputController {
     if (cap !== null) {
       try {
         cap.off('readData', this.onCapturerReadData);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopCaptureSources.offReadData', CohavoraLogger.formatSafeError(err as Object));
       }
       try {
         await cap.stop();
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopCaptureSources.stop', CohavoraLogger.formatSafeError(err as Object));
       }
       try {
         await cap.release();
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopCaptureSources.release', CohavoraLogger.formatSafeError(err as Object));
       }
     }
   }
@@ -1083,14 +1116,18 @@ export class AssistantVoiceInputController {
     let bytes: Uint8Array = new Uint8Array(pcmBuffer);
     const remainingCap: number = MAX_PCM_BYTES - this.totalCapturedBytes;
     if (remainingCap <= 0) {
-      this.stop().catch(() => {});
+      this.stop().catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'handlePcm.capZeroStop', err);
+      });
       return;
     }
     let reachedCap: boolean = false;
     if (bytes.byteLength >= remainingCap) {
       const evenCap: number = remainingCap - (remainingCap % 2);
       if (evenCap <= 0) {
-        this.stop().catch(() => {});
+        this.stop().catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'handlePcm.evenCapZeroStop', err);
+        });
         return;
       }
       bytes = bytes.subarray(0, evenCap);
@@ -1104,7 +1141,9 @@ export class AssistantVoiceInputController {
       this.updateListeningAudioLevel(this.smoothedAudioLevel);
       this.writeBytesToCoreSpeechKit(bytes);
       if (reachedCap) {
-        this.stop().catch(() => {});
+        this.stop().catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'handlePcm.coreReachedCapStop', err);
+        });
       }
       return;
     }
@@ -1116,7 +1155,9 @@ export class AssistantVoiceInputController {
       this.updateListeningAudioLevel(this.smoothedAudioLevel);
       this.activeStreamingSession.pushPcm16Bytes(bytes, SAMPLE_RATE_HZ);
       if (reachedCap) {
-        this.stop().catch(() => {});
+        this.stop().catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'handlePcm.streamReachedCapStop', err);
+        });
       }
       return;
     }
@@ -1132,7 +1173,9 @@ export class AssistantVoiceInputController {
         }
       }
       if (reachedCap) {
-        this.stop().catch(() => {});
+        this.stop().catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'handlePcm.vadReachedCapStop', err);
+        });
       }
       return;
     }
@@ -1146,7 +1189,9 @@ export class AssistantVoiceInputController {
     this.pcmBufferedBytes += copy.byteLength;
 
     if (reachedCap) {
-      this.stop().catch(() => {});
+      this.stop().catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'handlePcm.httpReachedCapStop', err);
+      });
     }
   }
 
@@ -1168,7 +1213,8 @@ export class AssistantVoiceInputController {
     while (offset + 1280 <= combined.byteLength) {
       try {
         eng.writeAudio(sid, combined.subarray(offset, offset + 1280));
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'writeBytesToCoreSpeechKit', err as Object);
         this.corePendingBytes = new Uint8Array(0);
         return;
       }
@@ -1187,7 +1233,9 @@ export class AssistantVoiceInputController {
       this.queuedVadPcms.shift();
     }
     this.queuedVadPcms.push(pcmBytes);
-    this.pumpVadUploads(gen).catch(() => {});
+    this.pumpVadUploads(gen).catch((err: Object): void => {
+      CohavoraLogger.warn(LOG_TAG, 'enqueueVadPcm.pumpVadUploads', err);
+    });
   }
 
   private async pumpVadUploads(gen: number): Promise<void> {
@@ -1251,7 +1299,7 @@ export class AssistantVoiceInputController {
     } else if (this.activeTarget !== '') {
       this.setError(
         this.activeTarget,
-        localizedText('未识别到有效语音内容', 'No intelligible speech was recognized.')
+        CoreMediaStrings.voiceNoSpeech()
       );
     } else {
       this.resetToIdle();
@@ -1299,7 +1347,7 @@ export class AssistantVoiceInputController {
         this.vadStopPending = false;
         this.setError(
           this.activeTarget,
-          localizedText('说话时间太短，请重试', 'Recording too short; please try again.')
+          CoreMediaStrings.voiceTooShort()
         );
       } else {
         this.vadStopPending = false;
@@ -1317,7 +1365,7 @@ export class AssistantVoiceInputController {
       if (this.activeTarget !== '') {
         this.setError(
           this.activeTarget,
-          localizedText('说话时间太短，请重试', 'Recording too short; please try again.')
+          CoreMediaStrings.voiceTooShort()
         );
       } else {
         this.resetToIdle();
@@ -1358,7 +1406,7 @@ export class AssistantVoiceInputController {
       if (this.activeTarget !== '') {
         this.setError(
           this.activeTarget,
-          localizedText('未识别到有效语音内容', 'No intelligible speech was recognized.')
+          CoreMediaStrings.voiceNoSpeech()
         );
       } else {
         this.resetToIdle();
@@ -1410,7 +1458,8 @@ export class AssistantVoiceInputController {
     if (this.activeHttpReq !== null) {
       try {
         this.activeHttpReq.destroy();
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'cancelInternal.destroyHttpReq', CohavoraLogger.formatSafeError(err as Object));
       }
       this.activeHttpReq = null;
     }
@@ -1447,7 +1496,9 @@ export class AssistantVoiceInputController {
     this.maxDurationTimerId = setTimeout(() => {
       this.maxDurationTimerId = -1;
       if (this.sessionGen === gen && this.uiState.phase === VoiceInputPhase.LISTENING) {
-        this.stop().catch(() => {});
+        this.stop().catch((err: Object): void => {
+          CohavoraLogger.warn(LOG_TAG, 'maxDuration.stop', err);
+        });
       }
     }, MAX_DICTATION_DURATION_MS);
   }
@@ -1541,7 +1592,8 @@ export class AssistantVoiceInputController {
     for (let i: number = 0; i < listSnapshot.length; i++) {
       try {
         listSnapshot[i](snapshot);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'updateState.listener', err as Object);
       }
     }
   }

@@ -154,11 +154,17 @@ cohavora_business_status cohavora_annotation_packet_encode_json(
         pkt.has_laser_point = input->has_laser_point != 0;
         pkt.laser_point = FromCPoint(input->laser_point);
 
-        const auto encoded = cohavora::annotation::EncodeAnnotationPacket(pkt, input->scoped != 0);
+        const auto encoded = cohavora::annotation::EncodeAnnotationPacket(pkt);
         if (!encoded) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         return WriteStringBuffer(*encoded, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -167,7 +173,6 @@ cohavora_business_status cohavora_annotation_packet_encode_json(
 cohavora_business_status cohavora_annotation_packet_decode_json(
     const char* sender_identity,
     const char* raw_json,
-    uint8_t scoped,
     cohavora_annotation_packet_fn visitor,
     void* user_data) {
     if (!sender_identity || !raw_json) {
@@ -175,7 +180,7 @@ cohavora_business_status cohavora_annotation_packet_decode_json(
     }
     try {
         const auto decoded = cohavora::annotation::DecodeAnnotationPacket(
-            SafeStringView(sender_identity), SafeStringView(raw_json), scoped != 0);
+            SafeStringView(sender_identity), SafeStringView(raw_json));
         if (!decoded) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -185,30 +190,44 @@ cohavora_business_status cohavora_annotation_packet_decode_json(
             visitor(&view, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
 }
 
 cohavora_annotation_tracker* cohavora_annotation_tracker_create(void) {
-    return new (std::nothrow) cohavora_annotation_tracker();
+    return GuardValue<cohavora_annotation_tracker*>(nullptr, []() {
+        return new cohavora_annotation_tracker();
+    });
 }
 
 void cohavora_annotation_tracker_destroy(cohavora_annotation_tracker* tracker) {
-    delete tracker;
+    GuardVoid([&]() {
+        delete tracker;
+    });
 }
 
 void cohavora_annotation_tracker_clear(cohavora_annotation_tracker* tracker) {
-    if (!tracker) return;
-    std::lock_guard<std::mutex> lock(tracker->mutex);
-    tracker->impl.Clear();
+    GuardVoid([&]() {
+        if (!tracker) return;
+        std::lock_guard<std::mutex> lock(tracker->mutex);
+        tracker->impl.Clear();
+    });
 }
 
 size_t cohavora_annotation_tracker_size(const cohavora_annotation_tracker* tracker) {
-    if (!tracker) return 0;
-    auto* mut = const_cast<cohavora_annotation_tracker*>(tracker);
-    std::lock_guard<std::mutex> lock(mut->mutex);
-    return mut->impl.Size();
+    return GuardValue<size_t>(0u, [&]() -> size_t {
+        if (!tracker) return 0u;
+        auto* mut = const_cast<cohavora_annotation_tracker*>(tracker);
+        std::lock_guard<std::mutex> lock(mut->mutex);
+        return mut->impl.Size();
+    });
 }
 
 uint8_t cohavora_annotation_tracker_check_and_project(
@@ -217,7 +236,6 @@ uint8_t cohavora_annotation_tracker_check_and_project(
     const char* selected_track,
     const char* sender_identity,
     const char* raw_json,
-    uint8_t scoped,
     cohavora_annotation_packet_fn visitor,
     void* user_data) {
     if (!tracker || !selected_owner || !selected_track || !sender_identity || !raw_json) {
@@ -225,7 +243,7 @@ uint8_t cohavora_annotation_tracker_check_and_project(
     }
     try {
         const auto decoded = cohavora::annotation::DecodeAnnotationPacket(
-            SafeStringView(sender_identity), SafeStringView(raw_json), scoped != 0);
+            SafeStringView(sender_identity), SafeStringView(raw_json));
         if (!decoded) {
             return 0u;
         }
@@ -244,6 +262,10 @@ uint8_t cohavora_annotation_tracker_check_and_project(
             visitor(&view, user_data);
         }
         return 1u;
+    } catch (const std::bad_alloc&) {
+        return 0u;
+    } catch (const std::exception&) {
+        return 0u;
     } catch (...) {
         return 0u;
     }
@@ -281,6 +303,12 @@ cohavora_business_status cohavora_moderation_encode_stream_operate(
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         return WriteBinaryBuffer(*bytes, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -311,6 +339,12 @@ cohavora_business_status cohavora_moderation_encode_kick_off(
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         return WriteBinaryBuffer(*bytes, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -339,6 +373,12 @@ cohavora_business_status cohavora_moderation_encode_meeting_host(
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         return WriteBinaryBuffer(*bytes, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -387,6 +427,12 @@ cohavora_business_status cohavora_moderation_decode_notify_pb(
             visitor(&view, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -422,6 +468,12 @@ cohavora_business_status cohavora_moderation_decode_stream_operate_local(
             CopyStringTruncated(out_operator_buf, out_operator_cap, matched->operator_user_id);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -435,6 +487,12 @@ cohavora_business_status cohavora_moderation_encode_hand_json(
     try {
         const std::string encoded = cohavora::moderation::EncodeHandControlJson(raised != 0);
         return WriteStringBuffer(encoded, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -453,6 +511,12 @@ cohavora_business_status cohavora_moderation_decode_hand_json(
         }
         *out_raised = *raised ? 1u : 0u;
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -480,6 +544,12 @@ cohavora_business_status cohavora_moderation_encode_json(
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         return WriteStringBuffer(*encoded, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -510,33 +580,47 @@ cohavora_business_status cohavora_moderation_decode_json(
             visitor(&view, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
 }
 
 cohavora_transcript_aggregator* cohavora_transcript_aggregator_create(size_t max_entries) {
-    const size_t effective = max_entries == 0
-        ? cohavora::transcript::kDefaultMaxEntries
-        : max_entries;
-    return new (std::nothrow) cohavora_transcript_aggregator(effective);
+    return GuardValue<cohavora_transcript_aggregator*>(nullptr, [&]() {
+        const size_t effective = max_entries == 0
+            ? cohavora::transcript::kDefaultMaxEntries
+            : max_entries;
+        return new cohavora_transcript_aggregator(effective);
+    });
 }
 
 void cohavora_transcript_aggregator_destroy(cohavora_transcript_aggregator* agg) {
-    delete agg;
+    GuardVoid([&]() {
+        delete agg;
+    });
 }
 
 void cohavora_transcript_aggregator_clear(cohavora_transcript_aggregator* agg) {
-    if (!agg) return;
-    std::lock_guard<std::mutex> lock(agg->mutex);
-    agg->impl.Clear();
+    GuardVoid([&]() {
+        if (!agg) return;
+        std::lock_guard<std::mutex> lock(agg->mutex);
+        agg->impl.Clear();
+    });
 }
 
 size_t cohavora_transcript_aggregator_count(const cohavora_transcript_aggregator* agg) {
-    if (!agg) return 0;
-    auto* mut = const_cast<cohavora_transcript_aggregator*>(agg);
-    std::lock_guard<std::mutex> lock(mut->mutex);
-    return mut->impl.Count();
+    return GuardValue<size_t>(0u, [&]() -> size_t {
+        if (!agg) return 0u;
+        auto* mut = const_cast<cohavora_transcript_aggregator*>(agg);
+        std::lock_guard<std::mutex> lock(mut->mutex);
+        return mut->impl.Count();
+    });
 }
 
 uint8_t cohavora_transcript_aggregator_ingest_native(
@@ -579,6 +663,10 @@ uint8_t cohavora_transcript_aggregator_ingest_native(
                    resolver)
                    ? 1u
                    : 0u;
+    } catch (const std::bad_alloc&) {
+        return 0u;
+    } catch (const std::exception&) {
+        return 0u;
     } catch (...) {
         return 0u;
     }
@@ -609,6 +697,10 @@ uint8_t cohavora_transcript_aggregator_ingest_raw(
                    resolver)
                    ? 1u
                    : 0u;
+    } catch (const std::bad_alloc&) {
+        return 0u;
+    } catch (const std::exception&) {
+        return 0u;
     } catch (...) {
         return 0u;
     }
@@ -648,6 +740,12 @@ cohavora_business_status cohavora_transcript_aggregator_for_each(
             visitor(&view, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -680,6 +778,12 @@ cohavora_business_status cohavora_transcript_aggregator_export_markdown(
             md = mut->impl.ExportMarkdown(opts);
         }
         return WriteStringBuffer(md, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }

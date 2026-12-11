@@ -160,6 +160,10 @@ private:
 class SessionShutdownService final {
 public:
     using Completion = std::function<void(std::exception_ptr)>;
+    enum class DrainOutcome : std::uint8_t {
+        DrainedClean = 0,
+        QuiescedWithRetainedFailures = 1,
+    };
     struct HeapMaintenanceResult {
         bool platformAvailable = false;
         bool succeeded = false;
@@ -211,6 +215,7 @@ public:
             if (!state->accepting) return false;
             state->jobs.push_back({std::move(job), std::move(completed), false});
             ++state->pending;
+            ++state->activeJobs;
         }
         state->wake.notify_one();
         return true;
@@ -243,6 +248,7 @@ public:
             }
             state->jobs.push_back({[] {}, {}, false, true});
             ++state->pending;
+            ++state->activeJobs;
         }
         state->wake.notify_one();
         return true;
@@ -269,6 +275,7 @@ private:
             if (state->workerExiting) std::terminate();
             state->jobs.push_back({std::move(job), std::move(completed), true, maintainHeap});
             ++state->pending;
+            ++state->activeJobs;
         }
         state->wake.notify_one();
         return true;
@@ -280,10 +287,20 @@ public:
         return state_->pending;
     }
 
+    std::size_t activeJobCount() const {
+        std::lock_guard lock(state_->mutex);
+        return state_->activeJobs;
+    }
+
+    std::size_t retainedFailureCount() const {
+        std::lock_guard lock(state_->mutex);
+        return state_->failedJobs.size();
+    }
+
     bool busy() const { return pending() != 0; }
 
-    // Observes queue quiescence without closing admission. If an earlier Qt
-    // completion submits another job, the drain callback waits for that job too.
+    // Observes clean queue quiescence without closing admission. Never delivers
+    // if a failed cleanup job had to retain unsafe native ownership.
     void DrainAsync(std::function<void()> onDrained) {
         AssertOnApplicationThread();
         if (!onDrained) return;
@@ -295,6 +312,21 @@ public:
             idle = state->pending == 0;
         }
         if (idle) Post(state, [state] { DeliverDrains(state); });
+    }
+
+    // Observes active-job quiescence and explicitly reports whether all jobs
+    // drained cleanly or if any failed native owners remain isolated/retained.
+    void DrainWithOutcomeAsync(std::function<void(DrainOutcome)> onTerminal) {
+        AssertOnApplicationThread();
+        if (!onTerminal) return;
+        auto state = state_;
+        bool activeIdle = false;
+        {
+            std::lock_guard lock(state->mutex);
+            state->outcomeDrains.push_back(std::move(onTerminal));
+            activeIdle = state->activeJobs == 0;
+        }
+        if (activeIdle) Post(state, [state] { DeliverOutcomeDrains(state); });
     }
 
     // Closes admission once, drains accepted jobs, and joins only after the
@@ -332,8 +364,10 @@ private:
         // successful drain or permit WebRTC teardown over those resources.
         std::vector<std::function<void()>> failedJobs;
         std::deque<std::function<void()>> drains;
+        std::deque<std::function<void(DrainOutcome)>> outcomeDrains;
         std::deque<std::function<void()>> stopped;
         std::size_t pending = 0;
+        std::size_t activeJobs = 0;
         bool accepting = true;
         bool stopping = false;
         bool workerExiting = false;
@@ -371,6 +405,23 @@ private:
                 state->drains.pop_front();
             }
             callback();
+        }
+    }
+
+    static void DeliverOutcomeDrains(const std::shared_ptr<State>& state) {
+        for (;;) {
+            std::function<void(DrainOutcome)> callback;
+            DrainOutcome outcome = DrainOutcome::DrainedClean;
+            {
+                std::lock_guard lock(state->mutex);
+                if (state->activeJobs != 0 || state->outcomeDrains.empty()) return;
+                outcome = state->failedJobs.empty()
+                    ? DrainOutcome::DrainedClean
+                    : DrainOutcome::QuiescedWithRetainedFailures;
+                callback = std::move(state->outcomeDrains.front());
+                state->outcomeDrains.pop_front();
+            }
+            callback(outcome);
         }
     }
 
@@ -491,12 +542,16 @@ private:
                 });
             }
             bool idle = false;
+            bool activeIdle = false;
             {
                 std::lock_guard lock(state->mutex);
+                --state->activeJobs;
                 if (!retained) --state->pending;
                 idle = state->pending == 0;
+                activeIdle = state->activeJobs == 0;
             }
             if (idle) Post(state, [state] { DeliverDrains(state); });
+            if (activeIdle) Post(state, [state] { DeliverOutcomeDrains(state); });
         }
 #if defined(_WIN32)
         if (SUCCEEDED(comResult)) CoUninitialize();

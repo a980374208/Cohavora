@@ -475,4 +475,7 @@
     <string name="media_voice_err_async_model_unsupported">%1$s only supports asynchronous file transcription and cannot be used for live dictation. Choose qwen3-asr-flash, qwen3-asr-flash-realtime, or paraformer-realtime-v2 instead.</string>
     <string name="media_voice_err_tts_model_unsupported">%1$s is a text-to-speech (TTS) model, not a speech recognition (ASR) model. Select an ASR model instead.</string>
     <string name="media_voice_err_realtime_model_unsupported">%1$s requires a supported realtime WebSocket speech endpoint. Configure a DashScope/OpenAI realtime endpoint or choose a sync ASR model.</string>
+    <string name="media_dtmf_not_ready">Meeting connection is not ready for DTMF.</string>
+    <string name="media_dtmf_e2ee_unsupported">DTMF tones are unavailable in end-to-end encrypted meetings.</string>
+    <string name="media_dtmf_send_failed">Failed to send DTMF tone (code %1$d).</string>
 </resources>

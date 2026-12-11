@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <asio.hpp>
 #include "api/environment/environment.h"
@@ -403,6 +404,11 @@ VideoEncoderPreflightResult CheckVideoEncoderPreflightFormat(
     const std::string& backend,
     const VideoEncoderPreflightFactory& factory,
     std::shared_ptr<std::atomic<bool>> cancelled = {});
+
+void RegisterActivePreEncodedCodec(std::string_view codec_name) noexcept;
+void UnregisterActivePreEncodedCodec(std::string_view codec_name) noexcept;
+bool HasActivePreEncodedTracks() noexcept;
+bool HasActivePreEncodedCodec(std::string_view codec_name) noexcept;
 } // namespace detail
 
 bool IsVideoEncoderFormatSupported(

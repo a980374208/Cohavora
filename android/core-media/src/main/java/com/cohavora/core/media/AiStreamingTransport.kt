@@ -10,6 +10,7 @@ import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotProbeResultUi
 import com.cohavora.core.network.SafeLogRedactor
+import com.cohavora.kernel.runCatchingLogged
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -73,6 +74,7 @@ data class StreamCompletedMessage(
 )
 
 object AiStreamingTransport {
+    private const val TAG = "AiStreamingTransport"
     private const val MAX_MODEL_LEN = 160
     private const val MAX_ERROR_BODY_BYTES = 64L * 1024L
     private const val MAX_NON_STREAM_BODY_BYTES = 4L * 1024L * 1024L
@@ -87,11 +89,11 @@ object AiStreamingTransport {
     fun isValidProfileConfig(profile: AiAgentProfile, apiKey: String): Boolean {
         val model = profile.model.trim()
         if (model.length !in 1..MAX_MODEL_LEN) return false
-        val url = runCatching {
+        val url = runCatchingLogged(TAG, "validate_endpoint_url") {
             resolveEndpointHttpUrl(profile, stream = true)
         }.getOrNull() ?: return false
         val isLoopback = AiModelCapabilitiesResolver.isLoopbackHost(url.host)
-        return runCatching {
+        return runCatchingLogged(TAG, "validate_api_key") {
             AiModelCatalogClient.validateApiKeyOrBlankOnLoopback(apiKey, isLoopback)
         }.isSuccess
     }
@@ -362,7 +364,7 @@ object AiStreamingTransport {
                     }
                     if (!resp.isSuccessful) {
                         val bodyText = readBoundedBody(resp.body?.source(), MAX_ERROR_BODY_BYTES)
-                        val jsonErr = runCatching {
+                        val jsonErr = runCatchingLogged(TAG, "parse_stream_error_json") {
                             AiModelCatalogClient.extractErrorText(JSONObject(bodyText))
                         }.getOrNull().orEmpty()
                         val rawDetail = when {
@@ -521,7 +523,7 @@ object AiStreamingTransport {
                     }
                     if (!resp.isSuccessful) {
                         val bodyText = readBoundedBody(resp.body?.source(), MAX_ERROR_BODY_BYTES)
-                        val jsonErr = runCatching {
+                        val jsonErr = runCatchingLogged(TAG, "parse_probe_error_json") {
                             AiModelCatalogClient.extractErrorText(JSONObject(bodyText))
                         }.getOrNull().orEmpty()
                         val rawDetail = when {
@@ -561,7 +563,7 @@ object AiStreamingTransport {
                     } else ""
                     val trimmed = bodyText.trim()
                     if (trimmed.startsWith("{")) {
-                        val root = runCatching { JSONObject(trimmed) }.getOrNull()
+                        val root = runCatchingLogged(TAG, "parse_probe_json") { JSONObject(trimmed) }.getOrNull()
                         if (root == null) {
                             deliver(
                                 CopilotProbeResultUi(
@@ -694,7 +696,7 @@ object AiStreamingTransport {
                 emitFiltered("", "", finalTools, emptyList(), finishReason, isDone = true)
                 return false // stop stream cleanly
             }
-            val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return true
+            val obj = runCatchingLogged(TAG, "parse_sse_event_json") { JSONObject(trimmed) }.getOrNull() ?: return true
             val errVal = if (obj.has("error") && !obj.isNull("error")) obj.opt("error") else null
             if (errVal != null && errVal != false) {
                 val rawErr = AiModelCatalogClient.extractErrorText(obj)
@@ -1313,7 +1315,7 @@ object AiStreamingTransport {
                     }
                     for (tc in turn.toolCalls) {
                         if (tc.id.isBlank() || tc.name.isBlank()) continue
-                        val inputObj = runCatching {
+                        val inputObj = runCatchingLogged(TAG, "parse_anthropic_tool_args") {
                             JSONObject(tc.argumentsJson.ifBlank { "{}" })
                         }.getOrElse { JSONObject() }
                         blocks.put(
@@ -1461,8 +1463,8 @@ object AiStreamingTransport {
                     val matched = callById[turn.toolCallId]
                     val fnName = turn.toolName.ifBlank { matched?.name.orEmpty() }
                     if (fnName.isBlank()) continue
-                    val respObj = runCatching { JSONObject(turn.content) }.getOrElse {
-                        val arr = runCatching { JSONArray(turn.content) }.getOrNull()
+                    val respObj = runCatchingLogged(TAG, "parse_gemini_tool_result_obj") { JSONObject(turn.content) }.getOrElse {
+                        val arr = runCatchingLogged(TAG, "parse_gemini_tool_result_arr") { JSONArray(turn.content) }.getOrNull()
                         if (arr != null) JSONObject().put("result", arr) else JSONObject().put("result", turn.content)
                     }
                     val frObj = JSONObject().put("name", fnName).put("response", respObj)
@@ -1484,7 +1486,7 @@ object AiStreamingTransport {
                     var attachedFallback = false
                     for (tc in turn.toolCalls) {
                         if (tc.name.isBlank()) continue
-                        val argsObj = runCatching { JSONObject(tc.argumentsJson.ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                        val argsObj = runCatchingLogged(TAG, "parse_gemini_tool_args") { JSONObject(tc.argumentsJson.ifBlank { "{}" }) }.getOrElse { JSONObject() }
                         val fcObj = JSONObject().put("name", tc.name).put("args", argsObj)
                         val partObj = JSONObject().put("functionCall", fcObj)
                         if (tc.thoughtSignature.isNotBlank()) {
@@ -2065,7 +2067,7 @@ object AiStreamingTransport {
 
     private fun readBoundedBody(source: BufferedSource?, maxBytes: Long): String {
         if (source == null) return ""
-        return runCatching {
+        return runCatchingLogged(TAG, "read_bounded_body") {
             source.request(maxBytes)
             val buffer = source.buffer
             val take = minOf(buffer.size, maxBytes)

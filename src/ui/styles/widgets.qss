@@ -188,7 +188,6 @@ QWidget#annotationToolbar[uiStyle="whiteboard-panel"] {
     background: transparent;
     border-color: transparent;
 }
-[uiStyle="whiteboard-panel"] QComboBox,
 [uiStyle="whiteboard-panel"] QSpinBox,
 [uiStyle="whiteboard-panel"] QPlainTextEdit {
     color: @text@;
@@ -609,9 +608,7 @@ QDateEdit[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog
 QDateTimeEdit[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"],
 [uiStyle="meeting-booking-dialog-this"] QDateTimeEdit,
 QSpinBox[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"],
-[uiStyle="meeting-booking-dialog-this"] QSpinBox,
-QComboBox[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"],
-[uiStyle="meeting-booking-dialog-this"] QComboBox {
+[uiStyle="meeting-booking-dialog-this"] QSpinBox {
     min-height: 34px;
     border: 1px solid @border@;
     border-radius: 6px;
@@ -628,9 +625,7 @@ QDateEdit[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog
 QDateTimeEdit[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"],
 [uiStyle="meeting-booking-dialog-this"] QDateTimeEdit,
 QSpinBox[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"],
-[uiStyle="meeting-booking-dialog-this"] QSpinBox,
-QComboBox[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"],
-[uiStyle="meeting-booking-dialog-this"] QComboBox {
+[uiStyle="meeting-booking-dialog-this"] QSpinBox {
     padding: 0 36px 0 9px;
 }
 
@@ -641,10 +636,16 @@ QDateEdit[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog
 QDateTimeEdit[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"]:focus,
 [uiStyle="meeting-booking-dialog-this"] QDateTimeEdit:focus,
 QSpinBox[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"]:focus,
-[uiStyle="meeting-booking-dialog-this"] QSpinBox:focus,
-QComboBox[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"]:focus,
-[uiStyle="meeting-booking-dialog-this"] QComboBox:focus {
+[uiStyle="meeting-booking-dialog-this"] QSpinBox:focus {
     border-color: @accent@;
+}
+
+QComboBox#MeetingBookingTimeZoneCombo QLineEdit,
+QComboBox#MeetingBookingTimeZoneCombo QLineEdit:focus {
+    min-height: 0;
+    background: transparent;
+    border: none;
+    padding: 0;
 }
 
 QPushButton[uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"][uiStyle="meeting-booking-dialog-this"],
@@ -698,9 +699,9 @@ QPlainTextEdit[uiStyle="meeting-chat-sidebar-widget-this"][uiStyle="meeting-chat
 [uiStyle="meeting-chat-sidebar-widget-this"] QPlainTextEdit {
     background-color: @surface@;
     border: 1px solid @border@;
-    border-radius: 6px;
+    border-radius: 8px;
     color: @text@;
-    padding: 6px 8px;
+    padding: 6px 10px;
     font-size: 13px;
     font-family: "Microsoft YaHei", sans-serif;
 }
@@ -1017,56 +1018,6 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-actionbtn-3"][uiStyle="meeting-
     font-family: "Microsoft YaHei";
 }
 
-QDialog[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"],
-[uiStyle="meeting-chat-sidebar-widget-this-2"] QDialog {
-    background-color: @surface@;
-    color: @text@;
-    font-family: "Microsoft YaHei", sans-serif;
-}
-
-QLabel[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"],
-[uiStyle="meeting-chat-sidebar-widget-this-2"] QLabel {
-    color: @text@;
-    font-family: "Microsoft YaHei", sans-serif;
-}
-
-QPushButton[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][objectName="CancelBtn"],
-[uiStyle="meeting-chat-sidebar-widget-this-2"] QPushButton[objectName="CancelBtn"] {
-    background-color: @surface-alt@;
-    color: @text@;
-    border: 1px solid @border@;
-    border-radius: 6px;
-    padding: 6px 18px;
-    font-size: 13px;
-}
-
-QPushButton[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][objectName="CancelBtn"]:hover,
-[uiStyle="meeting-chat-sidebar-widget-this-2"] QPushButton[objectName="CancelBtn"]:hover {
-    background-color: @hover@;
-}
-
-QPushButton[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][objectName="SendBtn"],
-[uiStyle="meeting-chat-sidebar-widget-this-2"] QPushButton[objectName="SendBtn"] {
-    background-color: @accent@;
-    color: @on-accent@;
-    border: none;
-    border-radius: 6px;
-    padding: 6px 22px;
-    font-size: 13px;
-    font-weight: bold;
-}
-
-QPushButton[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][objectName="SendBtn"]:hover,
-[uiStyle="meeting-chat-sidebar-widget-this-2"] QPushButton[objectName="SendBtn"]:hover {
-    background-color: @accent-pressed@;
-}
-
-QPushButton[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-sidebar-widget-this-2"][objectName="SendBtn"]:disabled,
-[uiStyle="meeting-chat-sidebar-widget-this-2"] QPushButton[objectName="SendBtn"]:disabled {
-    background-color: @surface-alt@;
-    color: @text-muted@;
-}
-
 [uiStyle="meeting-chat-sidebar-widget-titlelabel"][uiStyle="meeting-chat-sidebar-widget-titlelabel"][uiStyle="meeting-chat-sidebar-widget-titlelabel"],
 [uiStyle="meeting-chat-sidebar-widget-titlelabel"] * {
     font-size: 15px;
@@ -1221,7 +1172,59 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-2"][uiStyle="meeting-chat-
 QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatSidebar"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QWidget[objectName="ChatSidebar"] {
     background-color: @surface@;
-    border-left: 1px solid @border@;
+}
+
+QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatHeader"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QWidget[objectName="ChatHeader"] {
+    background-color: @surface@;
+    border-bottom: 1px solid @border@;
+}
+
+QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatSearchBar"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QWidget[objectName="ChatSearchBar"] {
+    background-color: @surface-alt@;
+    border-bottom: 1px solid @border@;
+}
+
+QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatEmptyStateLabel"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="ChatEmptyStateLabel"] {
+    background-color: transparent;
+    color: @text-muted@;
+    font-size: 12px;
+    font-family: "Microsoft YaHei";
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatHeaderActionBtn"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="ChatHeaderActionBtn"] {
+    background-color: transparent;
+    color: @text-secondary@;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    font-family: "Microsoft YaHei";
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatHeaderActionBtn"]:hover,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="ChatHeaderActionBtn"]:hover {
+    background-color: rgba(@text-rgb@, 0.06);
+    color: @text@;
+    border-color: @border@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatHeaderActionBtn"]:checked,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="ChatHeaderActionBtn"]:checked {
+    background-color: rgba(@accent-rgb@, 0.14);
+    color: @accent@;
+    border-color: rgba(@accent-rgb@, 0.35);
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatHeaderActionBtn"]:checked:hover,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="ChatHeaderActionBtn"]:checked:hover {
+    background-color: rgba(@accent-rgb@, 0.22);
+    color: @accent@;
+    border-color: rgba(@accent-rgb@, 0.45);
 }
 
 QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatTitle"],
@@ -1306,27 +1309,48 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
     color: @text@;
 }
 
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MediaBtn"][composerAction="true"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="MediaBtn"][composerAction="true"] {
+    background-color: @surface@;
+    color: @text-secondary@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    font-family: "Microsoft YaHei";
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MediaBtn"][composerAction="true"]:hover,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="MediaBtn"][composerAction="true"]:hover {
+    background-color: rgba(@text-rgb@, 0.06);
+    color: @text@;
+    border-color: @text-muted@;
+}
+
 QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="SendBtn"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="SendBtn"] {
     background-color: @accent@;
     color: @on-accent@;
-    border: none;
-    border-radius: 4px;
-    padding: 6px 14px;
+    border: 1px solid @accent@;
+    border-radius: 6px;
+    padding: 5px 16px;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 600;
     font-family: "Microsoft YaHei";
 }
 
 QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="SendBtn"]:hover,
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="SendBtn"]:hover {
     background-color: @accent-pressed@;
+    border-color: @accent-pressed@;
 }
 
 QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="SendBtn"]:disabled,
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="SendBtn"]:disabled {
-    background-color: @surface-alt@;
+    background-color: @surface@;
     color: @text-muted@;
+    border: 1px solid @border@;
 }
 
 QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ScrollDownBtn"],
@@ -1344,6 +1368,169 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="ScrollDownBtn"]:hover {
     background-color: @accent@;
     color: @on-accent@;
+}
+
+QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MeetingTranscriptSidebarWidget"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QWidget[objectName="MeetingTranscriptSidebarWidget"] {
+    background-color: @surface@;
+}
+
+QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptStatusBadge"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="TranscriptStatusBadge"] {
+    background-color: @surface-alt@;
+    border: 1px solid @border@;
+    border-radius: 9px;
+    color: @text-muted@;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    font-family: "Microsoft YaHei";
+}
+
+QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptStatusBadge"][active="true"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="TranscriptStatusBadge"][active="true"] {
+    background-color: rgba(@accent-rgb@, 0.14);
+    border: 1px solid rgba(@accent-rgb@, 0.35);
+    color: @accent@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptToggleBtn"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptToggleBtn"] {
+    background-color: @surface-alt@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: "Microsoft YaHei";
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptToggleBtn"]:hover,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptToggleBtn"]:hover {
+    background-color: rgba(@text-rgb@, 0.06);
+    border-color: @text-muted@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptToggleBtn"][running="true"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptToggleBtn"][running="true"] {
+    background-color: @surface@;
+    color: @danger@;
+    border: 1px solid @danger@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptToggleBtn"][running="true"]:hover,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptToggleBtn"][running="true"]:hover {
+    background-color: @danger@;
+    color: @on-accent@;
+}
+
+QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptTabBar"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QWidget[objectName="TranscriptTabBar"] {
+    background-color: @surface-alt@;
+    border: 1px solid @border@;
+    border-radius: 8px;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptTabBtn"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptTabBtn"],
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MinutesTabBtn"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="MinutesTabBtn"] {
+    background-color: transparent;
+    color: @text-secondary@;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: "Microsoft YaHei";
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptTabBtn"]:hover:!checked,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptTabBtn"]:hover:!checked,
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MinutesTabBtn"]:hover:!checked,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="MinutesTabBtn"]:hover:!checked {
+    background-color: rgba(@text-rgb@, 0.06);
+    color: @text@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptTabBtn"]:checked,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptTabBtn"]:checked,
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MinutesTabBtn"]:checked,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="MinutesTabBtn"]:checked {
+    background-color: @accent@;
+    color: @on-accent@;
+}
+
+QLineEdit[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptSearchEdit"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLineEdit[objectName="TranscriptSearchEdit"],
+QLineEdit[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatSearchEdit"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLineEdit[objectName="ChatSearchEdit"] {
+    background-color: @surface@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 22px;
+    font-size: 12px;
+    font-family: "Microsoft YaHei";
+}
+
+QLineEdit[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptSearchEdit"]:focus,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLineEdit[objectName="TranscriptSearchEdit"]:focus,
+QLineEdit[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatSearchEdit"]:focus,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLineEdit[objectName="ChatSearchEdit"]:focus {
+    border: 1px solid @accent@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptSecondaryBtn"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptSecondaryBtn"] {
+    background-color: @surface@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    font-family: "Microsoft YaHei";
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptSecondaryBtn"]:hover,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptSecondaryBtn"]:hover {
+    background-color: rgba(@text-rgb@, 0.06);
+    border-color: @text-muted@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptSecondaryBtn"]:disabled,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptSecondaryBtn"]:disabled {
+    background-color: @surface@;
+    color: @text-muted@;
+    border: 1px solid @border@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptPrimaryBtn"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptPrimaryBtn"] {
+    background-color: @accent@;
+    color: @on-accent@;
+    border: 1px solid @accent@;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: "Microsoft YaHei";
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptPrimaryBtn"]:hover,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptPrimaryBtn"]:hover {
+    background-color: @accent-pressed@;
+    border-color: @accent-pressed@;
+}
+
+QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptPrimaryBtn"]:disabled,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptPrimaryBtn"]:disabled {
+    background-color: @surface@;
+    color: @text-muted@;
+    border: 1px solid @border@;
 }
 
 [uiStyle="meeting-chat-sidebar-widget-scrollcontent"][uiStyle="meeting-chat-sidebar-widget-scrollcontent"][uiStyle="meeting-chat-sidebar-widget-scrollcontent"],
@@ -2161,26 +2348,6 @@ QListView[uiStyle="schedule-widget-listview"][uiStyle="schedule-widget-listview"
     color: @text@;
 }
 
-[uiStyle="screen-share-picker"] QComboBox {
-    min-height: 34px;
-    padding: 0 36px 0 10px;
-    border: 1px solid @border@;
-    border-radius: 5px;
-    background: @surface@;
-    color: @text@;
-}
-
-[uiStyle="screen-share-picker"] QComboBox:hover,
-[uiStyle="screen-share-picker"] QComboBox:focus {
-    border-color: @accent@;
-}
-
-[uiStyle="screen-share-picker"] QComboBox:disabled {
-    background: @surface-alt@;
-    color: @text-muted@;
-    border-color: @border@;
-}
-
 [uiStyle="screen-share-picker"] QPushButton {
     min-width: 76px;
     min-height: 34px;
@@ -2403,13 +2570,6 @@ QListView[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyl
     border-color: @accent@;
     background: @surface@;
 }
-[uiStyle="settings-dialog-this"] QComboBox QLineEdit,
-[uiStyle="settings-dialog-this"] QComboBox QLineEdit:focus {
-    min-height: 0;
-    background: transparent;
-    border: none;
-    padding: 0;
-}
 [uiStyle="settings-dialog-this"] QLineEdit[objectName="settingsSearchInput"] {
     min-height: 30px;
     max-height: 32px;
@@ -2431,28 +2591,6 @@ QLabel[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="
 [uiStyle="settings-dialog-this"] QLabel[objectName="hintLabel"] {
     color: @text-muted@;
     font-size: 12px;
-}
-
-QComboBox[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"],
-[uiStyle="settings-dialog-this"] QComboBox {
-    min-height: 34px;
-    border: 1px solid @border@;
-    border-radius: 5px;
-    background: @surface@;
-    padding: 0 36px 0 10px;
-}
-
-QComboBox[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"]:hover,
-[uiStyle="settings-dialog-this"] QComboBox:hover,
-QComboBox[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"]:focus,
-[uiStyle="settings-dialog-this"] QComboBox:focus {
-    border-color: @accent@;
-}
-
-QComboBox[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"]:disabled,
-[uiStyle="settings-dialog-this"] QComboBox:disabled {
-    background: @surface-alt@;
-    color: @text-muted@;
 }
 
 QCheckBox[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"],
@@ -2935,19 +3073,6 @@ QWidget[uiStyle="copilot-sidebar-widget"][objectName="CopilotSidebar"] {
 }
 [uiStyle="copilot-sidebar-widget"] QLabel[objectName="CopilotDictationHint"][error="true"] {
     color: @danger@;
-}
-[uiStyle="copilot-sidebar-widget"] QComboBox[objectName="CopilotDictationMicCombo"] {
-    min-height: 30px;
-    border: 1px solid @border@;
-    border-radius: 7px;
-    background: @surface-alt@;
-    color: @text@;
-    padding: 0 34px 0 10px;
-    font-size: 12px;
-}
-[uiStyle="copilot-sidebar-widget"] QComboBox[objectName="CopilotDictationMicCombo"]:hover,
-[uiStyle="copilot-sidebar-widget"] QComboBox[objectName="CopilotDictationMicCombo"]:focus {
-    border-color: @accent@;
 }
 [uiStyle="copilot-sidebar-widget"] QFrame[objectName="CopilotComposerCard"] {
     background: @surface-alt@;
@@ -3913,4 +4038,17 @@ QWidget#mainCenterColumn[uiStyle="main-home-window"] {
 [uiStyle="floating-live-caption"] QToolButton#floatingLiveCaptionClose:hover {
     background: rgba(255, 255, 255, 0.14);
     color: #FFFFFF;
+}
+
+
+QPushButton#meetingRaisedHands {
+    background: @warning-soft@;
+    color: @warning@;
+    border: 1px solid @warning@;
+    border-radius: 13px;
+    padding: 0 8px;
+}
+QPushButton#meetingRaisedHands:hover,
+QPushButton#meetingRaisedHands:focus {
+    border-color: @accent@;
 }

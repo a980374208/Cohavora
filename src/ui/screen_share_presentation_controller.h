@@ -71,6 +71,7 @@ public:
     void setAnnotationActive(bool active);
     void setRemoteControlActive(bool active, const QString &status = {});
     void setParticipantCount(int count);
+    void setRaisedHandCount(int count);
     void setChatUnreadCount(int count);
     void setLiveCaption(const QString &primary, const QString &secondary = {});
     void clearLiveCaption();
@@ -149,6 +150,7 @@ private:
     bool _remoteControlActive = false;
     QString _remoteControlStatus;
     int _participantCount = 0;
+    int _raisedHandCount = 0;
     int _chatUnreadCount = 0;
     QString _captionPrimary;
     QString _captionSecondary;

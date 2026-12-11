@@ -4,6 +4,7 @@
 #include "business_c_common.h"
 
 #include "src/core/chat_attachment_core.h"
+#include "src/core/inbound_text_deduplicator.h"
 
 #include <cstring>
 #include <map>
@@ -99,13 +100,19 @@ struct cohavora_outbound_attachment_queue {
     chat::OutboundAttachmentQueue impl;
 };
 
+struct cohavora_chat_text_dedup {
+    chat::InboundTextDeduplicator impl;
+};
+
 void cohavora_chat_compute_sha256(
     const uint8_t* data,
     size_t size,
     uint8_t out_digest[32]) {
-    if (!out_digest) return;
-    const auto digest = chat::ComputeSha256Bytes(data, size);
-    std::memcpy(out_digest, digest.data(), digest.size());
+    GuardVoid([&]() {
+        if (!out_digest || (size > 0 && !data)) return;
+        const auto digest = chat::ComputeSha256Bytes(data, size);
+        std::memcpy(out_digest, digest.data(), digest.size());
+    });
 }
 
 cohavora_business_status cohavora_chat_format_sha256_hex_lower(
@@ -118,6 +125,12 @@ cohavora_business_status cohavora_chat_format_sha256_hex_lower(
         std::memcpy(d.data(), digest, d.size());
         const auto hex = chat::FormatSha256HexLower(d);
         return WriteStringBuffer(hex, out_buf, out_cap, nullptr);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -126,11 +139,13 @@ cohavora_business_status cohavora_chat_format_sha256_hex_lower(
 uint8_t cohavora_chat_parse_sha256_hex_strict(
     const char* hex,
     uint8_t out_digest[32]) {
-    if (!hex || !out_digest) return 0;
-    chat::Sha256Digest d{};
-    if (!chat::ParseSha256HexStrict(hex, d)) return 0;
-    std::memcpy(out_digest, d.data(), d.size());
-    return 1;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!hex || !out_digest) return 0u;
+        chat::Sha256Digest d{};
+        if (!chat::ParseSha256HexStrict(hex, d)) return 0u;
+        std::memcpy(out_digest, d.data(), d.size());
+        return 1u;
+    });
 }
 
 cohavora_business_status cohavora_chat_encode_base64(
@@ -143,6 +158,12 @@ cohavora_business_status cohavora_chat_encode_base64(
         if (size > 0 && !data) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         const auto encoded = chat::EncodeBase64(data, size);
         return WriteStringBuffer(encoded, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -169,6 +190,12 @@ cohavora_business_status cohavora_chat_decode_base64_strict(
             std::memcpy(out_buf, decoded.data(), decoded.size());
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -207,6 +234,12 @@ cohavora_business_status cohavora_chat_parse_packet(
         view.missing_chunk_count = parsed.missing_chunks.size();
         visitor(&view, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -226,6 +259,12 @@ cohavora_business_status cohavora_chat_build_text_json(
             SafeStringView(message_id), SafeStringView(text), seq,
             is_private != 0, SafeStringView(to_identity));
         return WriteStringBuffer(json, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -242,6 +281,12 @@ cohavora_business_status cohavora_chat_build_recall_json(
         const auto json = chat::BuildChatRecallJson(
             SafeStringView(message_id), is_private != 0, SafeStringView(to_identity));
         return WriteStringBuffer(json, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -255,6 +300,12 @@ cohavora_business_status cohavora_chat_build_media_unavailable_json(
     try {
         const auto json = chat::BuildMediaUnavailableJson(SafeStringView(transfer_id));
         return WriteStringBuffer(json, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -277,37 +328,66 @@ cohavora_business_status cohavora_chat_build_media_resume_json(
         }
         const auto json = chat::BuildMediaResumeJson(SafeStringView(transfer_id), chunks);
         return WriteStringBuffer(json, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_business_status cohavora_chat_build_attachment_cache_filename(
+    const char* scope_id,
+    const char* raw_file_name,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    try {
+        const auto name = chat::BuildAttachmentCacheFileName(
+            SafeStringView(scope_id), SafeStringView(raw_file_name));
+        return WriteStringBuffer(name, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
 }
 
 cohavora_attachment_assembler* cohavora_attachment_assembler_create(void) {
-    try {
+    return GuardValue<cohavora_attachment_assembler*>(nullptr, []() {
         return new cohavora_attachment_assembler();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_attachment_assembler_destroy(cohavora_attachment_assembler* assembler) {
-    delete assembler;
+    GuardVoid([&]() {
+        delete assembler;
+    });
 }
 
 size_t cohavora_attachment_assembler_active_count(
     const cohavora_attachment_assembler* assembler) {
-    return assembler ? assembler->impl.activeCount() : 0;
+    return GuardValue<size_t>(0u, [&]() -> size_t {
+        return assembler ? assembler->impl.activeCount() : 0u;
+    });
 }
 
 size_t cohavora_attachment_assembler_terminal_count(
     const cohavora_attachment_assembler* assembler) {
-    return assembler ? assembler->impl.terminalCount() : 0;
+    return GuardValue<size_t>(0u, [&]() -> size_t {
+        return assembler ? assembler->impl.terminalCount() : 0u;
+    });
 }
 
 void cohavora_attachment_assembler_set_defer_completion_commit(
     cohavora_attachment_assembler* assembler,
     uint8_t defer) {
-    if (assembler) assembler->impl.SetDeferCompletionCommit(defer != 0);
+    GuardVoid([&]() {
+        if (assembler) assembler->impl.SetDeferCompletionCommit(defer != 0);
+    });
 }
 
 cohavora_business_status cohavora_attachment_assembler_on_media_packet_raw(
@@ -337,6 +417,12 @@ cohavora_business_status cohavora_attachment_assembler_on_media_packet_raw(
             now_ms);
         VisitInboundStep(step, visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -363,6 +449,12 @@ cohavora_business_status cohavora_attachment_assembler_on_media_unavailable(
             now_ms);
         VisitInboundStep(step, visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -379,6 +471,12 @@ cohavora_business_status cohavora_attachment_assembler_cancel_transfer(
         const auto step = assembler->impl.CancelTransfer(SafeStringView(ui_transfer_id), now_ms);
         VisitInboundStep(step, visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -398,6 +496,12 @@ cohavora_business_status cohavora_attachment_assembler_cancel_participant_transf
             VisitInboundStep(step, visitor, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -414,6 +518,12 @@ cohavora_business_status cohavora_attachment_assembler_on_encryption_changed(
             VisitInboundStep(step, visitor, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -430,6 +540,12 @@ cohavora_business_status cohavora_attachment_assembler_clear_all(
             VisitInboundStep(step, visitor, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -452,6 +568,12 @@ cohavora_business_status cohavora_attachment_assembler_restore_participant_trans
             VisitInboundStep(step, visitor, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -461,21 +583,19 @@ void cohavora_attachment_assembler_commit_completed_transfer(
     cohavora_attachment_assembler* assembler,
     const cohavora_inbound_transfer_key* key,
     int64_t now_ms) {
-    if (!assembler || !key) return;
-    try {
+    GuardVoid([&]() {
+        if (!assembler || !key) return;
         assembler->impl.CommitCompletedTransfer(ToCppTransferKey(*key), now_ms);
-    } catch (...) {
-    }
+    });
 }
 
 void cohavora_attachment_assembler_reset_completion_queued(
     cohavora_attachment_assembler* assembler,
     const cohavora_inbound_transfer_key* key) {
-    if (!assembler || !key) return;
-    try {
+    GuardVoid([&]() {
+        if (!assembler || !key) return;
         assembler->impl.ResetCompletionQueued(ToCppTransferKey(*key));
-    } catch (...) {
-    }
+    });
 }
 
 cohavora_business_status cohavora_attachment_assembler_tick_recovery(
@@ -543,6 +663,12 @@ cohavora_business_status cohavora_attachment_assembler_tick_recovery(
             }
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -570,50 +696,63 @@ cohavora_business_status cohavora_attachment_assembler_find_active_key_by_ui_id(
                 found->wire_transfer_id, out_wire_transfer_id_buf, out_wire_transfer_id_cap, nullptr);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
 }
 
 cohavora_outbound_attachment_queue* cohavora_outbound_queue_create(void) {
-    try {
+    return GuardValue<cohavora_outbound_attachment_queue*>(nullptr, []() {
         return new cohavora_outbound_attachment_queue();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_outbound_queue_destroy(cohavora_outbound_attachment_queue* queue) {
-    delete queue;
+    GuardVoid([&]() {
+        delete queue;
+    });
 }
 
 uint8_t cohavora_outbound_queue_empty(const cohavora_outbound_attachment_queue* queue) {
-    return queue && queue->impl.empty() ? 1 : 0;
+    return GuardValue<uint8_t>(1u, [&]() -> uint8_t {
+        return (queue && queue->impl.empty()) ? 1u : 0u;
+    });
 }
 
 size_t cohavora_outbound_queue_pending_count(const cohavora_outbound_attachment_queue* queue) {
-    return queue ? queue->impl.pendingCount() : 0;
+    return GuardValue<size_t>(0u, [&]() -> size_t {
+        return queue ? queue->impl.pendingCount() : 0u;
+    });
 }
 
 size_t cohavora_outbound_queue_cache_count(const cohavora_outbound_attachment_queue* queue) {
-    return queue ? queue->impl.cacheCount() : 0;
+    return GuardValue<size_t>(0u, [&]() -> size_t {
+        return queue ? queue->impl.cacheCount() : 0u;
+    });
 }
 
 uint8_t cohavora_outbound_queue_has_pending_primary_commit(
     const cohavora_outbound_attachment_queue* queue,
     const char* transfer_id) {
-    if (!queue || !transfer_id) return 0;
-    return queue->impl.HasPendingPrimaryCommit(SafeStringView(transfer_id)) ? 1 : 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!queue || !transfer_id) return 0u;
+        return queue->impl.HasPendingPrimaryCommit(SafeStringView(transfer_id)) ? 1u : 0u;
+    });
 }
 
 void cohavora_outbound_queue_clear_peer_replays(
     cohavora_outbound_attachment_queue* queue,
     const char* recipient_identity) {
-    if (!queue || !recipient_identity) return;
-    try {
+    GuardVoid([&]() {
+        if (!queue || !recipient_identity) return;
         queue->impl.ClearPeerReplays(SafeStringView(recipient_identity));
-    } catch (...) {
-    }
+    });
 }
 
 cohavora_business_status cohavora_outbound_queue_enqueue(
@@ -664,6 +803,12 @@ cohavora_business_status cohavora_outbound_queue_enqueue(
             visitor(&view, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -706,6 +851,12 @@ cohavora_business_status cohavora_outbound_queue_poll_next_packet(
             visitor(&view, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -714,11 +865,10 @@ cohavora_business_status cohavora_outbound_queue_poll_next_packet(
 void cohavora_outbound_queue_mark_current_packet_sent(
     cohavora_outbound_attachment_queue* queue,
     int64_t now_ms) {
-    if (!queue) return;
-    try {
+    GuardVoid([&]() {
+        if (!queue) return;
         queue->impl.MarkCurrentPacketSent(now_ms);
-    } catch (...) {
-    }
+    });
 }
 
 cohavora_business_status cohavora_outbound_queue_handle_resume_request_raw(
@@ -749,6 +899,12 @@ cohavora_business_status cohavora_outbound_queue_handle_resume_request_raw(
             visitor(&view, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -765,6 +921,12 @@ cohavora_business_status cohavora_outbound_queue_cancel_by_id(
         if (!item) return COHAVORA_BIZ_STATUS_NOT_FOUND;
         VisitOutboundCancelled(*item, visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -781,6 +943,12 @@ cohavora_business_status cohavora_outbound_queue_clear_all(
             VisitOutboundCancelled(item, visitor, user_data);
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -789,9 +957,86 @@ cohavora_business_status cohavora_outbound_queue_clear_all(
 void cohavora_outbound_queue_prune_cache(
     cohavora_outbound_attachment_queue* queue,
     int64_t now_ms) {
-    if (!queue) return;
-    try {
+    GuardVoid([&]() {
+        if (!queue) return;
         queue->impl.PruneCache(now_ms);
-    } catch (...) {
-    }
+    });
+}
+
+cohavora_chat_text_dedup* cohavora_chat_text_dedup_create(void) {
+    return GuardValue<cohavora_chat_text_dedup*>(nullptr, []() {
+        return new cohavora_chat_text_dedup();
+    });
+}
+
+void cohavora_chat_text_dedup_destroy(cohavora_chat_text_dedup* dedup) {
+    GuardVoid([&]() {
+        delete dedup;
+    });
+}
+
+void cohavora_chat_text_dedup_clear(cohavora_chat_text_dedup* dedup) {
+    GuardVoid([&]() {
+        if (dedup) {
+            dedup->impl.clearAndShrink();
+        }
+    });
+}
+
+uint8_t cohavora_chat_text_dedup_try_admit(
+    cohavora_chat_text_dedup* dedup,
+    uint64_t coordinator_session,
+    uint64_t native_room_generation,
+    uint64_t participant_incarnation,
+    uint64_t encryption_revision,
+    const char* room_sid,
+    const char* sender_identity,
+    const char* wire_msg_id,
+    int64_t now_ms) {
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!dedup) return 0u;
+        return dedup->impl.tryAdmit(
+                   coordinator_session,
+                   native_room_generation,
+                   participant_incarnation,
+                   encryption_revision,
+                   SafeStringView(room_sid),
+                   SafeStringView(sender_identity),
+                   SafeStringView(wire_msg_id),
+                   now_ms)
+            ? 1u
+            : 0u;
+    });
+}
+
+cohavora_business_status cohavora_chat_format_remote_ui_id(
+    const char* sender_identity,
+    const char* wire_msg_id,
+    int64_t seq,
+    uint64_t local_counter,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        const auto ui_id = chat::MakeRemoteChatUiId(
+            SafeStringView(sender_identity),
+            SafeStringView(wire_msg_id),
+            seq,
+            local_counter);
+        return WriteStringBuffer(ui_id, out_buf, out_cap, out_len);
+    });
+}
+
+uint8_t cohavora_chat_can_remote_recall(
+    const char* actor_identity,
+    uint8_t entry_is_mine,
+    const char* entry_sender_identity) {
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        return chat::CanRemoteRecall(
+                   SafeStringView(actor_identity),
+                   entry_is_mine != 0,
+                   SafeStringView(entry_sender_identity))
+            ? 1u
+            : 0u;
+    });
 }

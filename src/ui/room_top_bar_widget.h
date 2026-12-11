@@ -34,6 +34,8 @@ public:
 	bool isWindowDragArea(const QPoint &position) const;
 
 	void updateDuration(int seconds);
+	void setRaisedHandCount(int count);
+	void showRaisedHandsNotice(const QString &name, int count);
 	void setActiveSpeaker(const QString &speakerName);
 	void setMeetingId(const QString &meetingId);
 	void setTelemetrySnapshot(const QVariantMap &snapshot);
@@ -60,6 +62,7 @@ public:
 
 signals:
 	void telemetryDetailsRequested();
+	void raisedHandsRequested();
 	void layoutMenuRequested();
 	void agentMenuRequested(const QPoint &globalPos);
 	// Native child HWNDs (such as Dx11VideoCanvas) may prevent the top-level
@@ -104,6 +107,8 @@ private:
 	QToolButton *_layoutButton = nullptr;
 	QRect _infoPillRect;
 	QRect _agentPillRect;
+	QPushButton *_raisedHandsButton = nullptr;
+	int _raisedHandCount = 0;
 	QRect _qualityRect;
 	QPushButton *_uiaTelemetry = nullptr;
 	QRect _consoleRect;

@@ -52,3 +52,5 @@ export {
   CopilotPanelMessageDelegate,
   CopilotChatPanel
 } from './src/main/ets/CopilotChatPanel';
+
+export { CohavoraComboBox, CohavoraComboOptionItem } from './src/main/ets/CohavoraComboBox';

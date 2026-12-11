@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 interface FrameAccessBackend {
+    fun notifyRendered(frameHandle: Long, drawUs: Long) {}
     fun copyAsI420(frameHandle: Long): Long = 0L
     fun frameInfo(frameHandle: Long): LongArray?
     fun nativeFrameInfo(frameHandle: Long): LongArray?
@@ -89,6 +90,9 @@ interface GlRendererBackend {
 }
 
 object KernelFrameAccessBackend : FrameAccessBackend {
+    override fun notifyRendered(frameHandle: Long, drawUs: Long) =
+        KernelV1.videoFrameNotifyRendered(frameHandle, drawUs)
+
     override fun copyAsI420(frameHandle: Long): Long = KernelV1.copyAsI420(frameHandle)
     override fun frameInfo(frameHandle: Long): LongArray? = KernelV1.frameInfo(frameHandle)
     override fun nativeFrameInfo(frameHandle: Long): LongArray? = KernelV1.nativeFrameInfo(frameHandle)
@@ -626,6 +630,7 @@ class VideoRenderRouter(
                 val ahbHandle = nativeInfo[2]
                 val readySyncKind = nativeInfo[4].toInt()
                 val readySyncFd = nativeInfo[7].toInt()
+                val drawStart = System.nanoTime()
                 val drawResult = glBackend.drawHardwareBuffer(
                     ctxHandle = ctx,
                     windowHandle = win,
@@ -638,6 +643,7 @@ class VideoRenderRouter(
                     mirrorX = slot.mirrorX
                 )
                 if (drawResult != NativeSurfaceRendererBridge.DRAW_FAILED) {
+                    frameBackend.notifyRendered(frameHandle, (System.nanoTime() - drawStart) / 1_000L)
                     if (drawResult >= 0) {
                         frameBackend.releaseFrame(
                             frameHandle,
@@ -671,6 +677,7 @@ class VideoRenderRouter(
             }
 
             if (pixelFormat == NativeSurfaceRendererBridge.PIXEL_FORMAT_I420 && planeCount == 3) {
+                val drawStart = System.nanoTime()
                 var ok = false
                 var directAttempted = false
                 val cw = (width + 1) / 2
@@ -735,6 +742,7 @@ class VideoRenderRouter(
                     )
                 }
                 if (ok) {
+                    frameBackend.notifyRendered(frameHandle, (System.nanoTime() - drawStart) / 1_000L)
                     val i420 = i420GpuFrames.incrementAndGet()
                     if (i420 == 1L || i420 % 60L == 0L) {
                         Log.i(

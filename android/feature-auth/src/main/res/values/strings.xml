@@ -12,6 +12,16 @@
     <string name="auth_auto_resume_login">Auto sign-in</string>
     <string name="auth_login_btn">Sign In to Cohavora</string>
     <string name="auth_biometric_login_btn">Fingerprint / Face Sign-In</string>
+    <string name="auth_biometric_prompt_title">Biometric Verification</string>
+    <string name="auth_biometric_prompt_subtitle">Verify your identity to sign in to Cohavora (%s)</string>
+    <string name="auth_biometric_prompt_cancel">Cancel</string>
+    <string name="auth_biometric_not_enrolled">No fingerprint or face enrolled on this device; please enable it in system settings first</string>
+    <string name="auth_biometric_unavailable">Biometric authentication is unavailable on this device; please sign in with your password</string>
+    <string name="auth_biometric_failed">Biometric verification failed; please try again or sign in with your password</string>
+    <string name="auth_biometric_hardware_protected_badge">Hardware biometric protection enabled</string>
+    <string name="auth_biometric_use_password">Use Password</string>
+    <string name="auth_biometric_switch_account_clear">Switch Account / Clear Credentials</string>
+    <string name="auth_biometric_back_to_unlock">Back to Fingerprint / Face Sign-In</string>
     <string name="auth_reg_account_label">Work Email / Phone</string>
     <string name="auth_reg_nickname_label">Display Name</string>
     <string name="auth_reg_password_label">Password (at least 6 characters)</string>

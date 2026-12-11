@@ -30,11 +30,16 @@ public:
         OpenMeeting::ContactCatalogController &catalog,
         OpenMeeting::SessionManager &session,
         QWidget *parent = nullptr);
+    ~UserProfileDialog() override;
+
+    void done(int r) override;
 
 private:
     void applyThemeStyles();
     void populateFromCatalog(bool overwriteInputs);
     void handleSave();
+    void handleChangePassword();
+    void wipePasswordInputs();
 
     OpenMeeting::ContactCatalogController &_catalog;
     OpenMeeting::SessionManager &_session;
@@ -51,6 +56,15 @@ private:
     QLabel *_statusLabel = nullptr;
     QPushButton *_saveBtn = nullptr;
 
+    QWidget *_passwordCard = nullptr;
+    QPushButton *_passwordToggleBtn = nullptr;
+    QWidget *_passwordBody = nullptr;
+    QLineEdit *_currentPasswordEdit = nullptr;
+    QLineEdit *_newPasswordEdit = nullptr;
+    QLineEdit *_confirmPasswordEdit = nullptr;
+    QLabel *_passwordStatusLabel = nullptr;
+    QPushButton *_passwordSubmitBtn = nullptr;
+
     QWidget *_historySection = nullptr;
     QListView *_historyListView = nullptr;
     OrgHistoryListModel *_historyModel = nullptr;
@@ -58,6 +72,7 @@ private:
 
     bool _inputsDirty = false;
     bool _saving = false;
+    bool _updatingPassword = false;
 };
 
 } // namespace MeetingUI

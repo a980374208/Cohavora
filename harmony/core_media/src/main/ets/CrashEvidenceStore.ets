@@ -4,7 +4,10 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { JSON, util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import { SafeLogRedactor } from 'core_network';
+
+const LOG_TAG: string = 'CrashEvidenceStore';
 
 export interface CrashEvidenceRecord {
   recordedAtMs: number;
@@ -27,8 +30,8 @@ export class CrashEvidenceStore {
   public record(category: string, summary: string, details: string): void {
     try {
       fileIo.mkdirSync(this.dirPath, true);
-    } catch (_) {
-      // Directory may already exist.
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'record.mkdir', CohavoraLogger.formatSafeError(err as Object));
     }
     const existing: Array<CrashEvidenceRecord> = this.loadRecent();
     const nextRecord: CrashEvidenceRecord = {
@@ -54,8 +57,8 @@ export class CrashEvidenceStore {
       } finally {
         fileIo.closeSync(file);
       }
-    } catch (_) {
-      // Ignore diagnostics disk write failure.
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'record.write', err as Object);
     }
   }
 
@@ -82,7 +85,8 @@ export class CrashEvidenceStore {
       } finally {
         fileIo.closeSync(file);
       }
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'loadRecent', err as Object);
       return [];
     }
   }
@@ -92,8 +96,8 @@ export class CrashEvidenceStore {
       if (fileIo.accessSync(this.filePath)) {
         fileIo.unlinkSync(this.filePath);
       }
-    } catch (_) {
-      // Ignore cleanup failure.
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'clear.unlink', CohavoraLogger.formatSafeError(err as Object));
     }
   }
 }

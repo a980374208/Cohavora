@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "src/platform/qt_path.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/telemetry_dialogs.h"
 #include "src/ui/telemetry_mvd_models.h"
@@ -170,6 +171,23 @@ QString TelemetryRateMbps(const QVariantMap &snapshot, const char *key) {
 		: QString::number(value / 1'000'000.0, 'f', 2) + QStringLiteral(" Mbps");
 }
 
+QString TelemetryRateKbps(const QVariantMap &snapshot, const char *key) {
+	const auto value = snapshot.value(QString::fromLatin1(key), -1.0).toDouble();
+	return value < 0.0
+		? QStringLiteral("--")
+		: QString::number(value / 1'000.0, 'f', 1) + QStringLiteral(" kbps");
+}
+
+QString TelemetrySignedDouble(const QVariantMap &snapshot, const char *key, const char *unit = "") {
+	const auto value = snapshot.value(QString::fromLatin1(key));
+	if (!value.isValid() || value.isNull()) return QStringLiteral("--");
+	auto result = QString::number(value.toDouble(), 'f', 1);
+	if (*unit) {
+		result += QStringLiteral(" ") + QString::fromLatin1(unit);
+	}
+	return result;
+}
+
 QString TelemetryDisplayVariant(const QVariant &value) {
 	if (!value.isValid() || value.isNull()) return QStringLiteral("--");
 	if (value.type() == QVariant::Int || value.type() == QVariant::LongLong) {
@@ -254,13 +272,16 @@ bool IsSafeTelemetryDisplayEntry(const QString &key, const QVariant &value) {
 		(text[2] != QLatin1Char('\\') && text[2] != QLatin1Char('/'));
 }
 
-void ShowTelemetryExport(QWidget *parent, std::string record_id = {},
-                         std::int64_t first_utc_ms = 0,
-                         std::int64_t last_utc_ms = 0) {
-	const auto store = livekit::telemetry::InstalledTelemetryHistoryStore();
+} // namespace
+
+void ShowTelemetryExport(QWidget *parent, std::shared_ptr<livekit::telemetry::TelemetryHistoryStore> store,
+                         std::string record_id,
+                         std::int64_t first_utc_ms,
+                         std::int64_t last_utc_ms) {
 	if (!store) return;
 	DirectoryIconProvider icons(*QApplication::style());
 	QFileDialog dialog(parent, QCoreApplication::translate("MeetingUI", "Export telemetry report"));
+	MeetingUI::Platform::ScopedUiaWidgetTreeCleanup dialogUiaCleanup(&dialog, false);
 	dialog.setObjectName(QStringLiteral("telemetryExportDirectory"));
 	dialog.setOption(QFileDialog::DontUseNativeDialog);
 	dialog.setOption(QFileDialog::ShowDirsOnly);
@@ -273,6 +294,7 @@ void ShowTelemetryExport(QWidget *parent, std::string record_id = {},
 			cancel->setObjectName(QStringLiteral("telemetryExportCancel"));
 	}
 	AppTheme::setTone(dialog, AppTheme::Tone::Light);
+	AppTheme::setStyleVariant(dialog, "standard-dialog");
 	AppTheme::styleChoiceControls(dialog, AppTheme::Tone::Light);
 	AppTheme::makeDialogAdaptive(dialog, {760, 520});
 	if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
@@ -296,6 +318,7 @@ void ShowTelemetryExport(QWidget *parent, std::string record_id = {},
 				if (progressGuard) progressGuard->close();
 				if (!guard) return;
 				QMessageBox message(guard);
+				MeetingUI::Platform::ScopedUiaWidgetTreeCleanup messageUiaCleanup(&message, false);
 				message.setObjectName(QStringLiteral("meetingTelemetryExportResult"));
 				message.setWindowTitle(QCoreApplication::translate(
 					"MeetingUI", "Telemetry export"));
@@ -322,7 +345,42 @@ void ShowTelemetryExport(QWidget *parent, std::string record_id = {},
 			std::move(completion), cancelled, first_utc_ms, last_utc_ms);
 }
 
-} // namespace
+std::vector<std::array<QString, 4>> PipelineLatencyTableRows(const QVariantList& pipeline) {
+    std::vector<std::array<QString, 4>> rows;
+    if (pipeline.isEmpty()) return rows;
+    const auto label = [](const char* key) { return QCoreApplication::translate("MeetingUI", key); };
+    for (const auto& entry : pipeline) {
+        const auto sample = entry.toMap();
+        const auto sid = sample.value(QStringLiteral("trackSid")).toString();
+        if (sid.isEmpty()) continue;
+        const bool local = sample.value(QStringLiteral("local")).toBool();
+        const auto track = label(local ? "Local video" : "Remote video") + QStringLiteral(" · ") + sid;
+        const auto add = [&](const char* name, const char* key, const char* unit = "ms") {
+            const auto value = sample.value(QString::fromLatin1(key), -1.0).toDouble();
+            rows.push_back({label(name), value >= 0 ? QString::number(value, 'f', 1) +
+                QStringLiteral(" ") + QString::fromLatin1(unit) : QStringLiteral("--"), {}, track});
+        };
+        add("Capture preprocessing", "captureMs");
+        add("Encode", "encodeMs");
+        add("Send queue", "sendQueueMs", "ms/packet");
+        add(local ? "Publisher link RTT" : "Network (RTT estimate)", local ? "linkRttMs" : "networkRttEstimateMs");
+        if (!local) {
+            const auto ms = [&](const char* key) {
+                const auto value = sample.value(QString::fromLatin1(key), -1.0).toDouble();
+                return value >= 0 ? QString::number(value, 'f', 1) + QStringLiteral(" ms") : QStringLiteral("--");
+            };
+            rows.push_back({label("Receive: assembly / jitter buffer"),
+                ms("assemblyMs") + QStringLiteral(" / ") + ms("jitterBufferMs"), {}, track});
+            add("Decode", "decodeMs");
+            add("Render: decode to submit", "renderMs");
+            add("Render: draw and submit", "renderDrawMs");
+        }
+    }
+    const auto audio = pipeline.front().toMap().value(QStringLiteral("audioPlayoutMs"), -1.0).toDouble();
+    if (audio >= 0) rows.push_back({label("Room audio playout"), QString::number(audio, 'f', 1) +
+        QStringLiteral(" ms"), {}, {}});
+    return rows;
+}
 
 QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot) {
 	auto *dialog = new QDialog(parent);
@@ -352,6 +410,11 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 		for (const auto &row : rows) AddTelemetryRow(table, {row[0], row[1], row[2], row[3]});
 		tabs->addTab(table, title);
 	};
+
+    const auto pipeline = PipelineLatencyTableRows(snapshot.value(QStringLiteral("pipelineLatency")).toList());
+    if (!pipeline.empty()) {
+        addSummaryPage(QCoreApplication::translate("MeetingUI", "Pipeline latency"), pipeline);
+    }
 
 	addSummaryPage(QCoreApplication::translate("MeetingUI", "Overview"), {
 		{QCoreApplication::translate("MeetingUI", "Session"),
@@ -445,6 +508,16 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 			 QStringLiteral("videoPipelineAvailability")).toString()),
 		 QCoreApplication::translate("MeetingUI", "Inbound drop %1")
 			 .arg(TelemetryRatioPercent(snapshot, "inboundVideoFrameDropRatio"))},
+		{QCoreApplication::translate("MeetingUI", "Video source / FPS delta"),
+		 QCoreApplication::translate("MeetingUI", "%1x%2 @ %3 fps; delta %4")
+			 .arg(TelemetryValue(snapshot, "videoSourceWidth"),
+				  TelemetryValue(snapshot, "videoSourceHeight"),
+				  TelemetryValue(snapshot, "videoSourceFps"),
+				  TelemetrySignedDouble(snapshot, "videoSourceVsEncodedFpsDelta", "fps")),
+		 LocalizeTelemetryDisplayText(snapshot.value(
+			 QStringLiteral("videoSourceAvailability")).toString()),
+		 LocalizeTelemetryDisplayText(snapshot.value(
+			 QStringLiteral("videoSourceReason")).toString())},
 		{QCoreApplication::translate("MeetingUI", "Video codec / implementation / layers"),
 		 TelemetryDisplayList(snapshot, "inboundVideoCodecs") + QStringLiteral(" / ") +
 			 TelemetryDisplayList(snapshot, "outboundVideoCodecs"),
@@ -469,6 +542,12 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 		 LinuxVideoEncoderDisplay(snapshot), QString(),
 		 QCoreApplication::translate("MeetingUI", "Status follows encoded frames from the current publication.")},
 #endif
+        {QCoreApplication::translate("MeetingUI", "Video send queue"),
+         TelemetryValue(snapshot, "videoSendQueueMsPerPacket", "ms/packet"), QString(), QString()},
+        {QCoreApplication::translate("MeetingUI", "Video packet assembly"),
+         TelemetryValue(snapshot, "videoAssemblyMsPerFrame", "ms/frame"), QString(), QString()},
+        {QCoreApplication::translate("MeetingUI", "Video jitter buffer"),
+         TelemetryValue(snapshot, "videoJitterBufferMsPerFrame", "ms/frame"), QString(), QString()},
 		{QCoreApplication::translate("MeetingUI", "Video processing average"),
 		 QCoreApplication::translate("MeetingUI", "decode %1 ms/frame / encode %2 ms/frame")
 			 .arg(TelemetryValue(snapshot, "videoDecodeMsPerFrame"),
@@ -526,6 +605,15 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 		 TelemetryValue(snapshot, "audioJitterBufferDelayMs", "ms"),
 		 LocalizeTelemetryDisplayText(snapshot.value(QStringLiteral("audioJitterBufferAvailability")).toString()),
 		 LocalizeTelemetryDisplayText(snapshot.value(QStringLiteral("audioJitterBufferReason")).toString())},
+		{QCoreApplication::translate("MeetingUI", "Audio source / ERL / ERLE"),
+		 QCoreApplication::translate("MeetingUI", "level %1 / ERL %2 / ERLE %3")
+			 .arg(TelemetryValue(snapshot, "audioSourceLevel"),
+				  TelemetrySignedDouble(snapshot, "audioSourceEchoReturnLossDb", "dB"),
+				  TelemetrySignedDouble(snapshot, "audioSourceEchoReturnLossEnhancementDb", "dB")),
+		 LocalizeTelemetryDisplayText(snapshot.value(QStringLiteral("audioSourceAvailability")).toString()) +
+			 QStringLiteral(" / ") +
+			 LocalizeTelemetryDisplayText(snapshot.value(QStringLiteral("audioEchoAvailability")).toString()),
+		 LocalizeTelemetryDisplayText(snapshot.value(QStringLiteral("audioEchoReason")).toString())},
 		{QCoreApplication::translate("MeetingUI", "Reconnect video / audio / render"),
 		 TelemetryValue(snapshot, "lastReconnectStableVideoMs", "ms") + QStringLiteral(" / ") +
 		 TelemetryValue(snapshot, "lastReconnectStableAudioMs", "ms") + QStringLiteral(" / ") +
@@ -578,6 +666,15 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 			 QStringLiteral("remoteRtcpAvailability")).toString()),
 		 LocalizeTelemetryDisplayText(snapshot.value(
 			 QStringLiteral("remoteRtcpReason")).toString())},
+		{QCoreApplication::translate("MeetingUI", "Remote outbound RTCP (SR)"),
+		 QCoreApplication::translate("MeetingUI", "%1 / %2 / SR %3")
+			 .arg(TelemetryValue(snapshot, "remoteOutboundRtcpRttMaxMs", "ms"),
+				  TelemetryValue(snapshot, "remoteOutboundRtcpWindowAverageRttMs", "ms"),
+				  TelemetryValue(snapshot, "remoteOutboundRtcpReportsSent")),
+		 LocalizeTelemetryDisplayText(snapshot.value(
+			 QStringLiteral("remoteOutboundRtcpAvailability")).toString()),
+		 LocalizeTelemetryDisplayText(snapshot.value(
+			 QStringLiteral("remoteOutboundRtcpReason")).toString())},
 		{QCoreApplication::translate("MeetingUI", "Retransmission inbound / outbound"),
 		 TelemetryRatioPercent(snapshot, "inboundRetransmittedPacketRatio") +
 			 QStringLiteral(" / ") +
@@ -643,6 +740,20 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 			 QStringLiteral("transportStateAvailability")).toString()),
 		 LocalizeTelemetryDisplayText(snapshot.value(
 			 QStringLiteral("transportStateReason")).toString())},
+		{QCoreApplication::translate("MeetingUI", "Data channels"),
+		 QCoreApplication::translate("MeetingUI", "%1/%2 open (%3) [%4]")
+			 .arg(TelemetryValue(snapshot, "dataChannelOpenCount"),
+				  TelemetryValue(snapshot, "dataChannelCount"),
+				  TelemetryDisplayList(snapshot, "dataChannelLabels"),
+				  TelemetryDisplayList(snapshot, "dataChannelStates")),
+		 LocalizeTelemetryDisplayText(snapshot.value(
+			 QStringLiteral("dataChannelAvailability")).toString()),
+		 QCoreApplication::translate("MeetingUI", "TX %1 (%2 B) / RX %3 (%4 B) / %5 msg/s")
+			 .arg(TelemetryRateKbps(snapshot, "dataChannelTxBitrateBps"),
+				  TelemetryValue(snapshot, "windowDataChannelBytesSent"),
+				  TelemetryRateKbps(snapshot, "dataChannelRxBitrateBps"),
+				  TelemetryValue(snapshot, "windowDataChannelBytesReceived"),
+				  TelemetryValue(snapshot, "dataChannelMessageRate"))},
 		{QCoreApplication::translate("MeetingUI", "Local device continuity"),
 		 QCoreApplication::translate("MeetingUI", "%1 active / %2 expected; %3 stops, %4 ms")
 			 .arg(TelemetryValue(snapshot, "activeLocalDeviceStreams"),
@@ -849,7 +960,13 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 		if (it.value().type() == QVariant::List || it.value().type() == QVariant::Map) continue;
 		if (!IsSafeTelemetryDisplayEntry(it.key(), it.value())) continue;
 		const auto localizedField = LocalizeTelemetryFieldName(it.key());
-		const auto displayVal = TelemetryDisplayVariant(it.value());
+		const bool signedDoubleMetric =
+			it.key() == QStringLiteral("audioSourceEchoReturnLossDb") ||
+			it.key() == QStringLiteral("audioSourceEchoReturnLossEnhancementDb") ||
+			it.key() == QStringLiteral("videoSourceVsEncodedFpsDelta");
+		const auto displayVal = signedDoubleMetric
+			? TelemetrySignedDouble(snapshot, it.key().toLatin1().constData())
+			: TelemetryDisplayVariant(it.value());
 		allModel->appendRow(
 			{localizedField, displayVal},
 			{QCoreApplication::translate("MeetingUI", "Internal field: %1").arg(it.key()), displayVal});
@@ -983,7 +1100,7 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 		QSettings().setValue(QStringLiteral("telemetry/historyEnabled"), enabled);
 	});
 	QObject::connect(exportButton, &QPushButton::clicked, dialog,
-		[dialog, reports, limitRange, rangeStart, rangeEnd] {
+		[store, dialog, reports, limitRange, rangeStart, rangeEnd] {
 			const auto current = reports->currentIndex();
 			if (!current.isValid()) return;
 			const auto first = limitRange->isChecked()
@@ -996,7 +1113,7 @@ QDialog *OpenTelemetryDetailsDialog(QWidget *parent, const QVariantMap &snapshot
 					QCoreApplication::translate("MeetingUI", "Invalid time range"));
 				return;
 			}
-			ShowTelemetryExport(dialog,
+			ShowTelemetryExport(dialog, store,
 				current.data(TelemetryReportListModel::RecordIdRole).toString().toStdString(),
 				first, last);
 		});

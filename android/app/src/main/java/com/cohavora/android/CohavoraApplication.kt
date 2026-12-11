@@ -58,6 +58,7 @@ class CohavoraApplication : Application() {
         ).also { controller ->
             installIncomingCallNotificationObserver(controller)
             markStartupReady()
+            PushWakeManager.onSessionControllerReady(this, controller)
         }
     }
 

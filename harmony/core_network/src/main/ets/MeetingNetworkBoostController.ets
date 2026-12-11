@@ -3,6 +3,7 @@
 
 import { Callback, deviceInfo } from '@kit.BasicServicesKit';
 import { netBoost, netHandover, netQuality } from '@kit.NetworkBoostKit';
+import { CohavoraLogger } from 'core_kernel';
 
 export type HandoverReconnectCallback = (pathTypeChanged: boolean) => void;
 export type NetSceneQualityCallback = (scenes: Array<netQuality.NetworkScene>) => void;
@@ -64,18 +65,21 @@ export class MeetingNetworkBoostController {
             ? netBoost.SceneEvent.SCENE_EVENT_UPDATE
             : netBoost.SceneEvent.SCENE_EVENT_ENTER
         });
-      } catch (_err) {
+      } catch (err) {
+        CohavoraLogger.warn('NetBoostCtrl', 'setSceneDescActivate', err as Object);
       }
     }
 
     if (!this.listenersBound && deviceInfo.sdkApiVersion >= 12) {
       try {
         netHandover.on('handoverChange', this.handoverHandler);
-      } catch (_hErr) {
+      } catch (hErr) {
+        CohavoraLogger.warn('NetBoostCtrl', 'onHandoverChange', hErr as Object);
       }
       try {
         netQuality.on('netSceneChange', this.netSceneHandler);
-      } catch (_qErr) {
+      } catch (qErr) {
+        CohavoraLogger.warn('NetBoostCtrl', 'onNetSceneChange', qErr as Object);
       }
       this.listenersBound = true;
     }
@@ -96,7 +100,8 @@ export class MeetingNetworkBoostController {
           scene: nextScene,
           sceneEvent: netBoost.SceneEvent.SCENE_EVENT_UPDATE
         });
-      } catch (_err) {
+      } catch (err) {
+        CohavoraLogger.warn('NetBoostCtrl', 'setSceneDescUpdate', err as Object);
       }
     }
   }
@@ -124,7 +129,8 @@ export class MeetingNetworkBoostController {
           priority: netBoost.PriorityLevel.PRIO_HIGH
         }
       });
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('NetBoostCtrl', 'setDataFlowDesc', err as Object);
     }
   }
 
@@ -137,18 +143,21 @@ export class MeetingNetworkBoostController {
           scene: this.currentScene,
           sceneEvent: netBoost.SceneEvent.SCENE_EVENT_LEAVE
         });
-      } catch (_err) {
+      } catch (err) {
+        CohavoraLogger.warn('NetBoostCtrl', 'setSceneDescLeave', err as Object);
       }
     }
     if (this.listenersBound && deviceInfo.sdkApiVersion >= 12) {
       this.listenersBound = false;
       try {
         netHandover.off('handoverChange', this.handoverHandler);
-      } catch (_hErr) {
+      } catch (hErr) {
+        CohavoraLogger.warn('NetBoostCtrl', 'offHandoverChange', hErr as Object);
       }
       try {
         netQuality.off('netSceneChange', this.netSceneHandler);
-      } catch (_qErr) {
+      } catch (qErr) {
+        CohavoraLogger.warn('NetBoostCtrl', 'offNetSceneChange', qErr as Object);
       }
     }
   }

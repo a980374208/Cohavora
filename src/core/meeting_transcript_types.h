@@ -11,6 +11,7 @@
 #include <QtCore/QVector>
 
 #include <cstdint>
+#include <optional>
 
 namespace OpenMeeting {
 
@@ -145,6 +146,7 @@ struct MeetingTranscriptArchive {
     QString meetingId;
     QString meetingTitle;
     qint64 updatedAtMs = 0;
+    std::optional<bool> e2eeRequired;
     QVector<MeetingTranscriptItem> entries;
     MeetingMinutesDocument minutes;
 

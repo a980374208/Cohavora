@@ -71,6 +71,14 @@ description: >-
 - **大块媒体像素 `std::vector` 停流必须真正归还堆容量**：释放编码槽位或停流清理时必须用 `decltype(buf){}.swap(buf)`，禁止仅 `.clear()`；纯 GPU 纹理直通路径初始化阶段不得预分配 CPU fallback 像素缓冲区，须延后到首次 fallback 实际发生时按需分配。
 - **`QSettings` 写入前必须做脏值比对**：在窗口关闭、移动、隐藏、置顶变更等回调中，仅当几何、屏幕名称或开关值相对上次已落盘快照确有变化时才构造 `QSettings` 写入，防止高频重复构造注册表/配置私有对象。
 
-### 5. 多轮压测验收红线
-- **禁止仅以单轮启动退出未崩溃判定内存健康**：修改涉及上述区域后，需在 `RelWithDebInfo` 下执行多轮对比（至少 4 轮短稳并观测 `C2->C4` 及后续稳态段 `released_heap.allocated_bytes` / `committed_bytes` 斜率）。
+### 5. 多轮压测与 Heap ETW 实操红线
+- **禁止仅以单轮启动退出未崩溃判定内存健康**：修改涉及上述区域后，需在 `RelWithDebInfo` 下执行多轮对比（如 4 轮 P20 短稳并观测 `C2->C4` 及后续稳态段 `released_heap.allocated_bytes` / `committed_bytes` 斜率）。
+- **Heap ETW 抓包与短稳执行边界**（详见私有仓 `tests/runtime/tools/diagnostics/heap_etw/AGENTS.md`）：
+  - **无损解析文件预算**：3 轮（C2→C3）`BufferSizeMB 512` 采集通常产生 17–21 GiB `heap.etl`，加上 `heap.etlx` 与 `report.json` 合计约 17–20 GiB；传入 `-HeapEtwMaxParseOutputMB` / `-MaxParseOutputMB` 时须设为 **`>= 24576`**（更大窗口按 `>= 32768`），禁止沿用 `16384`，否则写完 `report.json` 后会触发 `PARSE_FILE_BUDGET`；
+  - **P20 短稳上限**：`-P20ShortSoak` 受远端 `product_pilot_remote.py` `2820s` 冻结观察预算约束，最多设为 **`4` 轮**（`4×240+1800=2760<=2820`，5 轮会直接 `REMOTE_READY_TIMEOUT`）；
+  - **执行环境与互斥**：真桌面 UIA + Heap ETW 须在宿主机 `WinSta0\Default` 交互桌面执行；`-HeapEtwDiagnostic` 不与 `-P20ShortSoak` 或 `-NativeH265ScreenReceiver` 同用。
 - **Heap ETW 抓包验收口径**：确认为无损抓包（`events_lost == 0`、`accounting.verdict == PASS`、`difference_bytes == 0`），并同时关注本进程与 `UIAutomationCore.dll`、`combase.dll`、`RPCRT4.dll` 等 COM/系统模块中 `>=10s`、`>=60s` 长寿命存活块是否协同下降。
+- **P20 100 轮完整口径与短稳边界**：
+  - 完整 P20 强制为 **100 轮**：正式 B14 Formal 须同进程完成 100 周期且产品生命周期 `>= 8` 小时（`WinSta0\Default` 物理桌面）；四端百路协同长稳须通过 `p20_cross_platform_mixed_meeting.py --mode 100s-soak --rounds 100 --require-full-p20` 执行，其中 `100s` 指 **100 路视频流**而非 100 轮，且四端 AutomationWS 轨道 `formal_credit=0`、不替代 B14 Windows UIA Formal；
+  - 3/4/6/8 轮或 `-P20ShortSoak`（≤4 轮）仅为 `SHORT_SCOPED` 短稳抽检（`overall_status=PASS_SCOPED`、`full_p20_credit=0`、`formal_credit=0`），严禁冒充完整 P20 或提前输出 `<!-- GOAL_COMPLETE -->`；
+  - 当代理运行环境处于 `WinSta0\exebox-*` 沙箱桌面导致 UIA Formal 被 `BLOCKED_SANDBOX_DESKTOP` 阻断时，必须停下向用户如实报告并请示切换物理桌面或显式授权 `--rounds 100` 协同长稳，严禁静默降级成短稳并宣称完成。

@@ -36,6 +36,7 @@ struct RemoteControlTarget {
     // Independent visible viewport. Keep content complete for pointer mapping.
     std::optional<QRectF> inputClip;
     QRectF menuRect; // local UI; never forward these pointer events to the peer
+    std::function<bool(const QPointF&)> ownsPoint;
 };
 class RemoteControlUi final : public QObject {
 public:
@@ -55,6 +56,7 @@ public:
     void requestTarget(const QString& identity, const QString& track);
     void stop();
     bool active() const { return projection_.state != livekit::remote_control::State::Idle; }
+    QWidget* statusBannerWidget() const;
 protected:
     bool eventFilter(QObject*,QEvent*) override;
 private:
@@ -69,6 +71,11 @@ private:
     QWidget* dialogParent() const;
     void positionEntry();
     void send(livekit::remote_control::Input);
+    void sendShaped(const livekit::remote_control::Input&);
+    void flushShaped(uint64_t nowMs);
+    void showStatusBanner(const QString& text, const char* styleVariant);
+    void hideStatusBanner();
+    void positionStatusBanner();
     void updateSafety();
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     friend struct RemoteControlUiInspectionAccess;
@@ -83,14 +90,17 @@ private:
     std::function<void(const QString&)> hostStatus_;
     std::function<QWidget*()> dialogParentProvider_;
     QPushButton* entry_ = nullptr;
+    QPointer<QLabel> statusBanner_;
     QPointer<QDialog> consent_;
     QTimer* timer_ = nullptr;
+    QTimer* statusBannerTimer_ = nullptr;
     livekit::remote_control::Projection projection_;
     std::shared_ptr<livekit::remote_control::Lease> frontendLease_;
-    std::optional<livekit::remote_control::Input> motion_;
-    uint64_t lastFrame_ = 0, lastMotion_ = 0;
+    livekit::remote_control::ControllerInputShaper inputShaper_;
+    uint64_t lastFrame_ = 0;
     bool tileMenuMode_ = false;
     bool pointerDown_ = false;
+    bool pointerExitPaused_ = false;
     bool activationClick_ = false;
     bool activationPending_ = false;
     bool localPaused_ = false;

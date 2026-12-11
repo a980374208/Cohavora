@@ -13,6 +13,7 @@ import com.cohavora.core.model.CopilotSummaryUi
 import com.cohavora.core.model.MeetingCaptionEntry
 import com.cohavora.core.model.RoomAgentTranslationConfig
 import com.cohavora.core.network.SafeLogRedactor
+import com.cohavora.kernel.runCatchingLogged
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -33,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class AssistantHttpException(val userMessage: String) : IllegalStateException(userMessage)
 
 internal object MeetingAiTransport {
+    private const val TAG = "MeetingAiTransport"
     private const val MAX_CHAT_BODY_BYTES = 1024L * 1024L
     private const val MAX_ERROR_BODY_BYTES = 64L * 1024L
 
@@ -109,7 +111,7 @@ internal object MeetingAiTransport {
         }
         if (!response.isSuccessful) {
             val bodyText = response.body?.let { body ->
-                runCatching {
+                runCatchingLogged(TAG, "read_error_body") {
                     val source = body.source()
                     source.request(MAX_ERROR_BODY_BYTES)
                     val buffer = source.buffer
@@ -117,7 +119,7 @@ internal object MeetingAiTransport {
                     buffer.clone().readString(take, Charsets.UTF_8)
                 }.getOrDefault("")
             }.orEmpty()
-            val jsonErr = runCatching { AiModelCatalogClient.extractErrorText(JSONObject(bodyText)) }
+            val jsonErr = runCatchingLogged(TAG, "parse_error_json") { AiModelCatalogClient.extractErrorText(JSONObject(bodyText)) }
                 .getOrNull().orEmpty()
             val rawDetail = when {
                 jsonErr.isNotBlank() -> jsonErr
@@ -198,6 +200,7 @@ internal object AiMeetingMinutes {
 }
 
 internal object MeetingCaptionTranslator {
+    private const val TAG = "MeetingCaptionTranslator"
     private val langCodePattern = Regex("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?")
 
     fun languageDisplayName(code: String): String = when (code.trim().lowercase()) {
@@ -230,7 +233,7 @@ internal object MeetingCaptionTranslator {
         idleTimeoutMs: Int = config.idleTimeoutMs,
     ): Boolean =
         isValidTargetLanguage(config.targetLanguage) &&
-            runCatching {
+            runCatchingLogged(TAG, "validate_translation_config") {
                 request(
                     config = config,
                     sourceText = "ping",
@@ -389,7 +392,7 @@ internal class RoomAgentTranslationQueue(
         val queueGen = generation
         while (inFlight.size < MAX_IN_FLIGHT && queued.isNotEmpty()) {
             val job = queued.removeFirst()
-            val call = runCatching { callFactory(activeConfig, job.sourceText) }.getOrNull()
+            val call = runCatchingLogged(TAG, "build_translation_call") { callFactory(activeConfig, job.sourceText) }.getOrNull()
             if (call == null) {
                 deliver?.invoke(job, null, false)
                 continue
@@ -399,7 +402,7 @@ internal class RoomAgentTranslationQueue(
                 override fun onFailure(call: Call, e: IOException) = finish(null, false)
                 override fun onResponse(call: Call, response: Response) {
                     val authFailure = response.code == 401 || response.code == 403
-                    val translated = runCatching { response.use(MeetingCaptionTranslator::parse) }.getOrNull()
+                    val translated = runCatchingLogged(TAG, "parse_translation_response") { response.use(MeetingCaptionTranslator::parse) }.getOrNull()
                     finish(translated?.takeIf(String::isNotBlank), authFailure)
                 }
 
@@ -428,6 +431,7 @@ internal class RoomAgentTranslationQueue(
     }
 
     private companion object {
+        const val TAG = "RoomAgentTranslationQ"
         const val MAX_QUEUED = 12
         const val MAX_IN_FLIGHT = 2
         const val MAX_CONSECUTIVE_FAILURES = 3
@@ -442,6 +446,7 @@ data class AiModelListResult(
 )
 
 object AiModelCatalogClient {
+    private const val TAG = "AiModelCatalogClient"
     private const val MAX_MODELS_BODY_BYTES = 4L * 1024L * 1024L
     private const val MAX_ERROR_RAW_CHARS = 512
 
@@ -672,10 +677,10 @@ object AiModelCatalogClient {
     }
 
     fun isValidChatConfig(endpoint: String, model: String, apiKey: String): Boolean {
-        val url = runCatching { resolveChatCompletionsUrl(endpoint).toHttpUrl() }.getOrNull() ?: return false
+        val url = runCatchingLogged(TAG, "validate_chat_endpoint") { resolveChatCompletionsUrl(endpoint).toHttpUrl() }.getOrNull() ?: return false
         if (model.trim().length !in 1..160) return false
         val isLoopback = AiModelCapabilitiesResolver.isLoopbackHost(url.host)
-        return runCatching { validateApiKeyOrBlankOnLoopback(apiKey, isLoopback) }.isSuccess
+        return runCatchingLogged(TAG, "validate_chat_api_key") { validateApiKeyOrBlankOnLoopback(apiKey, isLoopback) }.isSuccess
     }
 
     private fun validateAndCleanEndpointPath(endpoint: String): Pair<okhttp3.HttpUrl, String> {
@@ -984,7 +989,7 @@ object AiModelCatalogClient {
         val trimmedEndpoint = endpoint.trim()
         val parsedHost = AiModelCapabilitiesResolver.toHttpEquivalentUriString(trimmedEndpoint)
             .toHttpUrlOrNull()?.host?.lowercase()
-            ?: runCatching { URI(trimmedEndpoint).host?.lowercase() }.getOrNull()
+            ?: runCatchingLogged(TAG, "parse_speech_endpoint_host") { URI(trimmedEndpoint).host?.lowercase() }.getOrNull()
             ?: ""
         val builtIn = when {
             parsedHost == "groq.com" || parsedHost.endsWith(".groq.com") -> listOf(
@@ -1131,7 +1136,7 @@ object AiModelCatalogClient {
                     }
 
                     if (!resp.isSuccessful) {
-                        val jsonErr = runCatching { extractErrorText(JSONObject(bodyText)) }.getOrNull().orEmpty()
+                        val jsonErr = runCatchingLogged(TAG, "parse_models_error_json") { extractErrorText(JSONObject(bodyText)) }.getOrNull().orEmpty()
                         val rawDetail = when {
                             jsonErr.isNotBlank() -> jsonErr
                             bodyText.isNotBlank() -> bodyText.trim().take(256)
@@ -1151,7 +1156,7 @@ object AiModelCatalogClient {
                         return
                     }
 
-                    val parsed = runCatching { payloadParser(bodyText) }
+                    val parsed = runCatchingLogged(TAG, "parse_models_payload") { payloadParser(bodyText) }
                     parsed.fold(
                         onSuccess = { deliver(Result.success(it)) },
                         onFailure = { ex ->

@@ -39,6 +39,9 @@
 #include "src/core/meeting_transcript_types.h"
 #include "src/core/screen_share_session.h"
 #include "src/core/whiteboard/whiteboard_document.h"
+#include "src/core/danmaku/danmaku_runtime.h"
+#include "src/core/poll/poll_protocol.h"
+#include "src/plugin/video/video_effect_controller.h"
 #include "src/rtc/video_frame.h"
 #include "src/media/microphone_capture.h"
 #include "src/media/camera_source_manager.h"
@@ -46,6 +49,18 @@
 #include "src/net/session_manager.h"
 #include "src/telemetry/stability_ledger.h"
 #include "openmeeting_meeting.pb.h"
+
+namespace livekit::danmaku {
+class DanmakuSessionController;
+class RoomDanmakuListener;
+}
+namespace livekit::poll {
+class PollSessionController;
+class RoomPollListener;
+}
+namespace cohavora::plugin {
+class VideoEffectPipeline;
+}
 
 namespace OpenMeeting {
 
@@ -112,6 +127,7 @@ struct ParticipantInfo {
     QString name;
     bool isLocal = false;
     bool isHost = false;
+    bool isHandRaised = false;
     livekit::ParticipantKind kind = livekit::ParticipantKind::Standard;
     bool isEncrypted = false;
     bool isAgent = false;
@@ -173,6 +189,8 @@ public:
     const MeetingDetail &meetingDetail() const { return _meetingDetail; }
     const MeetingRoomInfo &roomInfo() const { return _roomInfo; }
     bool isHost() const;
+    bool isLocalHandRaised() const { return _localHandRaised; }
+    bool hasSipParticipants() const;
     static InitialMediaState resolveInitialMediaState(
         const std::string &metadata,
         const MediaPreferences &preferences);
@@ -297,9 +315,11 @@ public:
     void sendRemoteControlInput(livekit::remote_control::Input input, std::string grant, uint64_t inputEpoch);
     void pauseRemoteControl(bool paused, std::string grant);
     void stopRemoteControl();
+    bool canSendNonCriticalRemoteInput() const;
 
-    // Monotonic message sequence number generator
+    // Monotonic message sequence & local display order generators
     int64_t nextSequenceNumber();
+    uint64_t nextChatDisplayOrder();
     QString chatAccountScopeKey() const;
 
     // In-room signaling channel transmission (DataChannel)
@@ -326,6 +346,14 @@ public:
     void requestParticipantCamera(const QString &targetUserId, bool enable);
     void requestParticipantMicrophone(const QString &targetUserId, bool enable);
     void muteAllParticipants(bool muteMic, bool allowSelfUnmute = true);
+    void setLocalHandRaised(bool raised);
+    void toggleLocalHandRaised() { setLocalHandRaised(!_localHandRaised); }
+    void lowerParticipantHand(const QString &targetUserId);
+    void lowerAllHands();
+    livekit::Room::PublishDtmfStatus sendSipDtmf(
+        uint32_t code,
+        const QString &digit,
+        const QStringList &destinationIdentities = {});
     void transferHost(const QString &newHostUserId);
     void kickParticipant(const QString &targetUserId, const QString &reason);
 
@@ -366,6 +394,41 @@ public:
                                bool replaceCurrent);
     void setWhiteboardLocked(bool locked);
     void setWhiteboardWritersOpen(bool open);
+
+    // Domain A: Media Effects, Plugins & Audio Denoise
+    std::shared_ptr<cohavora::plugin::VideoEffectController> videoEffectController() const {
+        return _videoEffectController;
+    }
+    std::shared_ptr<cohavora::plugin::VideoEffectPipeline> videoEffectPipeline() const {
+        return _videoEffectPipeline;
+    }
+    bool setVideoEffectConfigJson(const QString &json, QString *outError = nullptr);
+    QString videoEffectConfigJson() const;
+    QString listMediaPluginsJson() const;
+    QString getMediaPluginSchemaJson(const QString &pluginId, QString *outError = nullptr) const;
+    bool setMediaPluginActive(const QString &pluginId, bool active, QString *outError = nullptr);
+    bool importChvpack(const QString &path, QString *outPackId = nullptr, QString *outError = nullptr);
+    void applyAudioDenoiseMode(livekit::NoiseSuppressionMode mode, const QString &pluginId = {});
+    QString audioSourceDiagnosticsSummary() const;
+
+    // Domain C: Danmaku & Poll Session Controls
+    void updateDanmakuViewport(const cohavora::danmaku::DanmakuViewport &viewport);
+    void sendDanmaku(const cohavora::danmaku::DanmakuSendInput &input);
+    void setDanmakuPolicy(bool enabled, bool hostOnly);
+    void setDanmakuLocalVisible(bool visible);
+    bool danmakuPolicyEnabled() const { return _danmakuPolicyEnabled; }
+    bool danmakuHostOnly() const { return _danmakuHostOnly; }
+
+    void createPoll(const QString &createSpecJson);
+    void castPollVote(const QString &pollId, const std::vector<std::int32_t> &optionIndices);
+    void managePoll(const QString &pollId, cohavora::poll::PollManageAction action);
+    void requestPollDetail(const QString &pollId, std::uint32_t offset, quint64 requestId);
+    void exportPollSnapshot(
+        const QString &pollId,
+        cohavora::poll::PollExportFormat format,
+        std::function<void(std::optional<QString>)> onDone);
+    QString latestPollStateJson() const { return _latestPollStateJson; }
+    quint64 latestPollStateRevision() const { return _latestPollStateRevision; }
 
     // Modern DataStream writer factory methods
     std::shared_ptr<livekit::TextStreamWriter> createTextStreamWriter(
@@ -455,6 +518,9 @@ signals:
     void kickedOff(const QString &reason, int reasonCode);
     void remoteMuteRequested(bool isVideo, bool mute, const QString &operatorId);
     void hostRoleChanged(const QString &newHostUserId, const QString &operatorName);
+    void localHandRaisedChanged(bool raised);
+    void participantHandRaisedChanged(const QString &identity, bool raised);
+    void sipDtmfReceived(const QString &participantIdentity, quint32 code, const QString &digit);
     void chatMessageReceived(const QString &senderIdentity, const QString &senderName, const QString &message, int64_t seq = 0);
     void chatTextEnvelopeReceived(const QString &messageId, const QString &senderIdentity, const QString &senderName,
                                   const QString &message, int64_t seq, bool isPrivate, const QString &recipientIdentity);
@@ -498,6 +564,19 @@ signals:
                                      bool canAdmin,
                                      const QVariantMap &assets,
                                      const QString &status);
+
+    // Domain A & Domain C signals
+    void videoEffectConfigChanged(const QString &configJson);
+    void mediaPluginCatalogChanged();
+    void danmakuItemLaunched(const cohavora::danmaku::DanmakuLaunchedItem &item);
+    void danmakuPolicyChanged(bool enabled, bool hostOnly);
+    void danmakuSendFeedback(int status, int retryAfterMs);
+    void danmakuSentToChat(const QString &messageId, const QString &text);
+    void pollStateJsonChanged(const QString &stateJson, quint64 revision);
+    void pollAuthorityChanged(const QString &hostIdentity, bool localIsAuthority);
+    void pollActionResult(bool ok, const QString &errorCode, const QString &pollId);
+    void pollDetailResult(quint64 requestId, bool ok, const QString &pollId,
+                          const QString &detailJson, const QString &errorCode);
 
 private:
     struct AdmissionBackend {
@@ -588,6 +667,9 @@ private:
                                            const std::vector<uint8_t> &data,
                                            const livekit::SenderContext &sender);
     void configureWhiteboardRuntimeOnUiThread();
+    void configureDanmakuAndPollOnUiThread();
+    void retireDanmakuAndPollOnUiThread();
+    void ensureVideoEffectPipelineAttached();
     void configureRemoteControlRuntimeOnUiThread();
     static void tickRemoteControl(const std::shared_ptr<MeetingSessionRuntime>& session);
     static void enqueueRemoteControlData(const std::shared_ptr<MeetingSessionRuntime>& session,
@@ -694,6 +776,7 @@ private:
     bool _videoEnabled = true;
     bool _requestedAudioMuted = false;
     bool _requestedVideoEnabled = true;
+    bool _localHandRaised = false;
     bool _localAudioAvailable = true;
     bool _localVideoAvailable = true;
     livekit::ScreenShareSnapshot _screenShareSnapshot;
@@ -730,6 +813,11 @@ private:
     void processNextMediaSendChunk();
 
     std::atomic<int64_t> _msgSequenceCounter{0};
+    uint64_t _chatDisplayOrderCounter{0};
+    uint64_t _requestedAudioMuteRevision{0};
+    uint64_t _appliedAudioMuteRevision{0};
+    uint64_t _requestedVideoMuteRevision{0};
+    uint64_t _appliedVideoMuteRevision{0};
 
     // LiveKit asynchronous communication and media resources
     std::shared_ptr<MeetingSessionOwner> _sessionOwner;
@@ -813,7 +901,35 @@ private:
     RemoteAudioObserverId _nextRemoteAudioObserverId = 1;
     RemoteAudioObserverId _legacyRemoteAudioObserverId = 0;
     std::map<QString, RemoteAudioTrackEntry> _remoteAudioTracks;
+
+    // Domain A: Video Effects & Plugin Host
+    std::shared_ptr<cohavora::plugin::VideoEffectController> _videoEffectController;
+    std::shared_ptr<cohavora::plugin::VideoEffectPipeline> _videoEffectPipeline;
+    bool _lastAppliedNoiseSuppression = true;
+    livekit::NoiseSuppressionMode _lastAppliedNoiseSuppressionMode = livekit::NoiseSuppressionMode::AiEnhanced;
+    QString _lastAppliedAudioDenoisePluginId;
+    QString _lastAppliedAudioDenoiseOptionsJson;
+
+    // Domain C: Danmaku & Poll Session Controllers
+    std::shared_ptr<livekit::danmaku::DanmakuSessionController> _danmakuController;
+    std::shared_ptr<livekit::danmaku::RoomDanmakuListener> _danmakuListener;
+    std::shared_ptr<livekit::poll::PollSessionController> _pollController;
+    std::shared_ptr<livekit::poll::RoomPollListener> _pollListener;
+    cohavora::danmaku::DanmakuViewport _lastDanmakuViewport{};
+    bool _hasLastDanmakuViewport = false;
+    bool _danmakuPolicyEnabled = true;
+    bool _danmakuHostOnly = false;
+    QString _latestPollStateJson;
+    quint64 _latestPollStateRevision = 0;
+    bool _danmakuPollConfiguredForRoom = false;
+    bool _pollConfiguredWithLocalParticipant = false;
+    QString _configuredPollRoomSid;
+    QString _configuredDanmakuPollHost;
 };
+
+std::shared_ptr<livekit::IVideoFrameInterceptor> CreateVideoEffectFrameInterceptor(
+    std::shared_ptr<cohavora::plugin::VideoEffectController> controller,
+    std::shared_ptr<cohavora::plugin::VideoEffectPipeline> *outPipeline = nullptr);
 
 } // namespace OpenMeeting
 
@@ -825,3 +941,7 @@ Q_DECLARE_METATYPE(OpenMeeting::MeetingRoomInfo)
 Q_DECLARE_METATYPE(livekit::ParticipantPermission)
 Q_DECLARE_METATYPE(livekit::remote_control::Projection)
 Q_DECLARE_METATYPE(std::shared_ptr<livekit::RemoteDataTrack>)
+Q_DECLARE_METATYPE(cohavora::danmaku::DanmakuLaunchedItem)
+Q_DECLARE_METATYPE(cohavora::danmaku::DanmakuSendInput)
+Q_DECLARE_METATYPE(cohavora::poll::PollManageAction)
+Q_DECLARE_METATYPE(cohavora::poll::PollExportFormat)

@@ -38,11 +38,6 @@
       "architecture": "x64"
     },
     {
-      "name": "windows-vs2026-base",
-      "hidden": true,
-      "inherits": "windows-x64-base"
-    },
-    {
       "name": "windows-x64",
       "displayName": "Windows x64 - Development",
       "description": "Default Windows x64 multi-config preset (RelWithDebInfo by default).",
@@ -385,11 +380,6 @@
       "configuration": "Release"
     },
     {
-      "name": "windows-relwithdebinfo",
-      "description": "Compatibility alias for windows-x64.",
-      "inherits": "windows-x64"
-    },
-    {
       "name": "dev-debug",
       "description": "Compatibility alias using windows-vs2026-dev.",
       "inherits": "windows-app-build-base",
@@ -428,11 +418,6 @@
       "configuration": "Debug"
     },
     {
-      "name": "windows-clion-relwithdebinfo",
-      "description": "Compatibility alias for windows-clion.",
-      "inherits": "windows-clion"
-    },
-    {
       "name": "windows-clion-release",
       "displayName": "Windows CLion - Release",
       "inherits": "windows-app-build-base",
@@ -455,11 +440,6 @@
       "name": "ubuntu-meeting",
       "inherits": "ubuntu-app-build-base",
       "configurePreset": "ubuntu-ninja-relwithdebinfo"
-    },
-    {
-      "name": "ubuntu-receiver",
-      "description": "Compatibility alias for ubuntu-meeting.",
-      "inherits": "ubuntu-meeting"
     },
     {
       "name": "ubuntu-product",
@@ -697,20 +677,6 @@
       ]
     },
     {
-      "name": "windows-clion-relwithdebinfo",
-      "displayName": "Windows CLion - Configure & Build RelWithDebInfo (Alias)",
-      "steps": [
-        {
-          "type": "configure",
-          "name": "windows-clion"
-        },
-        {
-          "type": "build",
-          "name": "windows-clion-relwithdebinfo"
-        }
-      ]
-    },
-    {
       "name": "windows-clion-release",
       "displayName": "Windows CLion - Configure & Build Release",
       "steps": [
@@ -749,20 +715,6 @@
         {
           "type": "build",
           "name": "windows-x64-release"
-        }
-      ]
-    },
-    {
-      "name": "windows-relwithdebinfo",
-      "displayName": "Windows x64 - Configure & Build RelWithDebInfo (Alias)",
-      "steps": [
-        {
-          "type": "configure",
-          "name": "windows-x64"
-        },
-        {
-          "type": "build",
-          "name": "windows-relwithdebinfo"
         }
       ]
     },

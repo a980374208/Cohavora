@@ -3,6 +3,9 @@
 
 import { audio } from '@kit.AudioKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { CohavoraLogger } from 'core_kernel';
+
+const LOG_TAG: string = 'OhosAudioFocus';
 
 export interface AudioFocusCallbacks {
   onPlayoutPaused?: (paused: boolean) => void;
@@ -117,7 +120,8 @@ export class OhosAudioFocusController {
             audio.DeviceType.NEARLINK,
             audio.DeviceType.HEARING_AID
           ]);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'declareDeviceTypesCompatibility', CohavoraLogger.formatSafeError(err as Object));
         }
       }
       const sm: audio.AudioSessionManager = mgr.getSessionManager();
@@ -129,14 +133,16 @@ export class OhosAudioFocusController {
       }
       try {
         sm.setAudioSessionScene(audio.AudioSessionScene.AUDIO_SESSION_SCENE_VOICE_COMMUNICATION);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'setAudioSessionScene', CohavoraLogger.formatSafeError(err as Object));
       }
       if (deviceInfo.sdkApiVersion >= 21) {
         try {
           await sm.setBluetoothAndNearlinkPreferredRecordCategory(
             audio.BluetoothAndNearlinkPreferredRecordCategory.PREFERRED_LOW_LATENCY
           );
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'setPreferredRecordCategory', CohavoraLogger.formatSafeError(err as Object));
         }
       }
       await sm.activateAudioSession({
@@ -147,10 +153,12 @@ export class OhosAudioFocusController {
       } else {
         try {
           await sm.deactivateAudioSession();
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'deactivateStaleSession', CohavoraLogger.formatSafeError(err as Object));
         }
       }
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'activateSessionInternal', err as Object);
       this.sessionActive = false;
     }
   }
@@ -158,8 +166,11 @@ export class OhosAudioFocusController {
   public notifyMuteHint(muted: boolean): void {
     if (deviceInfo.sdkApiVersion >= 24 && this.sessionManager !== null && this.sessionActive) {
       try {
-        this.sessionManager.setCapturerMuteHint(muted).catch(() => {});
-      } catch (_) {
+        this.sessionManager.setCapturerMuteHint(muted).catch((err: Object): void => {
+          CohavoraLogger.debug(LOG_TAG, 'notifyMuteHint.async', CohavoraLogger.formatSafeError(err));
+        });
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'notifyMuteHint', CohavoraLogger.formatSafeError(err as Object));
       }
     }
   }
@@ -172,7 +183,8 @@ export class OhosAudioFocusController {
     this.boundCapturer = capturer;
     try {
       capturer.on('audioInterrupt', this.onInterrupt);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'bindCapturer.onInterrupt', err as Object);
     }
   }
 
@@ -181,7 +193,8 @@ export class OhosAudioFocusController {
     if (target !== null) {
       try {
         target.off('audioInterrupt');
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'unbindCapturer.offInterrupt', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     if (target === this.boundCapturer || capturer === null) {
@@ -201,16 +214,21 @@ export class OhosAudioFocusController {
       if (wasBound) {
         try {
           sm.off('audioSessionDeactivated', this.onDeactivated);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'stop.offDeactivated', CohavoraLogger.formatSafeError(err as Object));
         }
         try {
           sm.off('audioSessionStateChanged', this.onSessionStateChanged);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'stop.offStateChanged', CohavoraLogger.formatSafeError(err as Object));
         }
       }
       try {
-        sm.deactivateAudioSession().catch(() => {});
-      } catch (_) {
+        sm.deactivateAudioSession().catch((err: Object): void => {
+          CohavoraLogger.debug(LOG_TAG, 'stop.deactivateAsync', CohavoraLogger.formatSafeError(err));
+        });
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.deactivate', CohavoraLogger.formatSafeError(err as Object));
       }
     }
   }

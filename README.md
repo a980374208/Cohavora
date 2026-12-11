@@ -29,7 +29,7 @@ Cohavora 将核心音视频会话、信令重连、数据流／RPC、协作白�
 
 | 项目 | 在 Cohavora 中的用途 | 上游地址 |
 | --- | --- | --- |
-| WebRTC | 实时音视频和媒体传输；基于硬件编码分支编译并发布预打包 SDK | [WebRTC](https://webrtc.googlesource.com/src)、[硬编分支与 Release 仓库](https://github.com/a980374208/webrtc_hardEncoder)、[Windows 包元数据](build/prepare/webrtc-package.json)、[Ubuntu 包元数据](build/prepare/linux-packages.json)、[Android 包元数据](build/prepare/webrtc-android-arm64-package.json) |
+| WebRTC | 实时音视频和媒体传输；基于硬件编码分支编译并发布预打包 SDK | [WebRTC](https://webrtc.googlesource.com/src)、[硬编分支与 Release 仓库](https://github.com/a980374208/webrtc_hardEncoder)、[Windows 包元数据](build/prepare/webrtc-package.json)、[Ubuntu 包元数据](build/prepare/linux-packages.json)、[Android 包元数据](build/prepare/webrtc-android-arm64-package.json)、[HarmonyOS arm64 包元数据](build/prepare/webrtc-ohos-arm64-package.json)、[HarmonyOS x86_64 包元数据](build/prepare/webrtc-ohos-x86_64-package.json) |
 | libyuv | 音视频帧格式转换，随 WebRTC SDK 提供 | [libyuv](https://chromium.googlesource.com/libyuv/libyuv) |
 | BoringSSL | WebRTC SDK 随附的加密实现（内部符号使用 `cohavora_bssl` 前缀隔离） | [BoringSSL](https://boringssl.googlesource.com/boringssl) |
 | Asio | 异步网络连接、协程与 Session Strand 串行调度 | [Asio](https://github.com/chriskohlhoff/asio) |
@@ -243,9 +243,9 @@ ctest --preset windows-x64
 
 | 需求 | 配置预设 | 构建 / 工作流 / 测试入口与说明 |
 | --- | --- | --- |
-| Windows x64 开发与调试（VS 2026 多配置） | `windows-x64`（兼容别名 `windows-vs2026-dev`） | `windows-x64`（默认 `RelWithDebInfo`，兼容别名 `windows-relwithdebinfo`）与 `windows-x64-debug`（`Debug`）共享构建目录 `out/build/windows-x64`，支持同名 `--workflow`、`--build` 与 `ctest --preset`；开启示例构建与本地回环自动化服务 `COHAVORA_ENABLE_AUTOMATION_WS=ON`（旧别名 `dev-debug`、`all-debug` 继续保留） |
+| Windows x64 开发与调试（VS 2026 多配置） | `windows-x64`（兼容别名 `windows-vs2026-dev`） | `windows-x64`（默认 `RelWithDebInfo`）与 `windows-x64-debug`（`Debug`）共享构建目录 `out/build/windows-x64`，支持同名 `--workflow`、`--build` 与 `ctest --preset`；开启示例构建与本地回环自动化服务 `COHAVORA_ENABLE_AUTOMATION_WS=ON`（旧别名 `dev-debug`、`all-debug` 继续保留） |
 | Windows x64 Release 应用 | `windows-x64-release`（兼容别名 `windows-vs2026-release`） | 同名 `--workflow`／`--build` 预设构建 `cohavora_app`（强制校验 UI 翻译资源，关闭自动化服务；旧构建别名 `release` 继续保留） |
-| CLion / Ninja 多配置开发 | `windows-clion` / `windows-clion-release` | 采用 `Ninja Multi-Config` 并导出 `compile_commands.json`；`windows-clion`（默认 `RelWithDebInfo`，兼容别名 `windows-clion-relwithdebinfo`）与 `windows-clion-debug`（`Debug`）共享 `out/build/windows-clion`，提供同名 `--workflow`、`--build` 与 `ctest --preset`（需在已初始化 x64 MSVC 环境的终端或 IDE 工具链中执行） |
+| CLion / Ninja 多配置开发 | `windows-clion` / `windows-clion-release` | 采用 `Ninja Multi-Config` 并导出 `compile_commands.json`；`windows-clion`（默认 `RelWithDebInfo`）与 `windows-clion-debug`（`Debug`）共享 `out/build/windows-clion`，提供同名 `--workflow`、`--build` 与 `ctest --preset`（需在已初始化 x64 MSVC 环境的终端或 IDE 工具链中执行） |
 
 ### Ubuntu 从源码构建基础会议版
 
@@ -294,7 +294,7 @@ cmake --build --preset ubuntu-meeting
 
 准备脚本（也可通过 `build/prepare/ubuntu.sh` 调用，支持 `--webrtc-only` 仅准备 WebRTC 供纯内核构建使用）根据 [linux-packages.json](build/prepare/linux-packages.json) 下载并校验 Ubuntu 版静态 Qt 5.15.18（ZIP 约 **1.04 GB**）与 **Ubuntu WebRTC m144 v5 双配置 SDK**（tar.gz 约 **282 MB**，含 Debug/Release `libwebrtc.a`、隔离 LGPL VAAPI 运行时及 `metadata/package.json`，当前构建关闭内置 GPL `x265` 静态库），默认安装到 `deps/Libraries/linux64` 和 `deps/webrtc`，归档缓存在 `deps/.archives/`；网络受限时可用 `--qt-archive`、`--webrtc-archive` 指定本地固定归档。使用 `python3 build/configure.py` 或 CMake 预设配置时，已固定指纹的默认 Ubuntu v5 SDK 会自动匹配 `WEBRTC_ROOT/metadata/package.json`（使用自定义 SDK 时仍请显式传入 `COHAVORA_WEBRTC_PACKAGE_PROFILE`）。
 
-CMake 通过 `VCPKG_ROOT` 加载 vcpkg，以 `x64-linux` 安装通用依赖，默认安装目录为 `deps/vcpkg_installed`，下载缓存为 `deps/vcpkg_downloads`。`ubuntu-meeting`（兼容旧别名 `ubuntu-receiver`）使用 `RelWithDebInfo` 构建基础会议版，支持 LiveKit 入会、远端音视频接收、本地麦克风与 V4L2 摄像头（`/dev/video*`）发布、设备切换、重连提示及离会。Ubuntu 与 Windows 的 Qt／WebRTC 二进制不可混用。
+CMake 通过 `VCPKG_ROOT` 加载 vcpkg，以 `x64-linux` 安装通用依赖，默认安装目录为 `deps/vcpkg_installed`，下载缓存为 `deps/vcpkg_downloads`。`ubuntu-meeting`使用 `RelWithDebInfo` 构建基础会议版，支持 LiveKit 入会、远端音视频接收、本地麦克风与 V4L2 摄像头（`/dev/video*`）发布、设备切换、重连提示及离会。Ubuntu 与 Windows 的 Qt／WebRTC 二进制不可混用。
 
 ### Ubuntu 完整 UI 开发构建
 

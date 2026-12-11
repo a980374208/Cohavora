@@ -22,7 +22,7 @@
     <string name="contacts_org_empty">暂无可见组织架构</string>
     <string name="contacts_status_detail">状态：%s</string>
     <string name="contacts_star_cd">星标</string>
-    <string name="contacts_detail_user_meeting_id">用户 ID / 会议号</string>
+    <string name="contacts_detail_user_meeting_id">账号</string>
     <string name="contacts_detail_email">企业邮箱</string>
     <string name="contacts_detail_phone">手机号</string>
     <string name="contacts_detail_signature">个人签名</string>

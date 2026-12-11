@@ -3,10 +3,13 @@
 
 import { audio } from '@kit.AudioKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { KernelNativeBridge } from 'core_kernel';
+import { CohavoraLogger, KernelNativeBridge } from 'core_kernel';
 import { AppStrings } from 'core_model';
 
+const LOG_TAG: string = 'OhosAudioRoute';
+
 export enum AudioRouteKind {
+  SYSTEM_DEFAULT = 'system_default',
   SPEAKER = 'speaker',
   EARPIECE = 'earpiece',
   BLUETOOTH = 'bluetooth',
@@ -33,7 +36,8 @@ export type AudioRouteChangeListener = (
 export class OhosAudioRouteController {
   private routingManager: audio.AudioRoutingManager | null = null;
   private sessionManager: audio.AudioSessionManager | null = null;
-  private activeRoute: AudioRouteKind = AudioRouteKind.SPEAKER;
+  private activeRoute: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT;
+  private followSystem: boolean = true;
   private preferredSpeakerDefault: boolean = true;
   private outputMuted: boolean = false;
   private listeners: Array<AudioRouteChangeListener> = [];
@@ -44,7 +48,7 @@ export class OhosAudioRouteController {
   private readonly onCurrentOutputDeviceChanged = (ev: audio.CurrentOutputDeviceChangedEvent): void => {
     if (ev.devices.length > 0) {
       const mapped: AudioRouteKind | null = this.mapDeviceType(ev.devices[0].deviceType);
-      if (mapped !== null) {
+      if (mapped !== null && !this.followSystem) {
         this.activeRoute = mapped;
       }
     }
@@ -74,7 +78,8 @@ export class OhosAudioRouteController {
             audio.DeviceType.NEARLINK,
             audio.DeviceType.HEARING_AID
           ]);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'declareDeviceTypesCompatibility', CohavoraLogger.formatSafeError(err as Object));
         }
       }
 
@@ -91,10 +96,16 @@ export class OhosAudioRouteController {
         session.on('currentInputDeviceChanged', this.onCurrentInputDeviceChanged);
       }
 
-      await this.setSpeakerphoneOn(defaultSpeaker);
-      this.syncPreferredOutputDevice();
-    } catch (_) {
-      // Allow call flow to proceed gracefully on virtual/headless targets.
+      if (this.followSystem) {
+        this.activeRoute = AudioRouteKind.SYSTEM_DEFAULT;
+        this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+        this.notify();
+      } else {
+        await this.setSpeakerphoneOn(defaultSpeaker);
+        this.syncPreferredOutputDevice();
+      }
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'start', err as Object);
     }
   }
 
@@ -140,7 +151,8 @@ export class OhosAudioRouteController {
           }
         }
         return false;
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'deviceSupportsEarpiece', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     const dtype: string = deviceInfo.deviceType;
@@ -149,6 +161,11 @@ export class OhosAudioRouteController {
 
   public syncPreferredOutputDevice(): void {
     if (this.sessionManager === null && this.routingManager === null) {
+      this.notify();
+      return;
+    }
+    if (this.followSystem) {
+      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
       this.notify();
       return;
     }
@@ -198,8 +215,11 @@ export class OhosAudioRouteController {
       return;
     }
     try {
-      this.sessionManager.setDefaultOutputDevice(deviceType).catch(() => {});
-    } catch (_) {
+      this.sessionManager.setDefaultOutputDevice(deviceType).catch((err: Object): void => {
+        CohavoraLogger.debug(LOG_TAG, 'applyDefaultDevice.async', CohavoraLogger.formatSafeError(err));
+      });
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'applyDefaultDevice', CohavoraLogger.formatSafeError(err as Object));
     }
   }
 
@@ -212,7 +232,8 @@ export class OhosAudioRouteController {
     if (roomHandle > 0) {
       try {
         KernelNativeBridge.roomSetAudioOutputMuted(roomHandle, muted);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'setAudioOutputMuted', err as Object);
       }
     }
   }
@@ -227,20 +248,23 @@ export class OhosAudioRouteController {
       if (this.outputListenerBound) {
         try {
           sm.off('currentOutputDeviceChanged', this.onCurrentOutputDeviceChanged);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'stop.offOutputChanged', CohavoraLogger.formatSafeError(err as Object));
         }
       }
       if (this.inputListenerBound) {
         try {
           sm.off('currentInputDeviceChanged', this.onCurrentInputDeviceChanged);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'stop.offInputChanged', CohavoraLogger.formatSafeError(err as Object));
         }
       }
     }
     if (rm !== null && this.availableListenerBound) {
       try {
         rm.off('availableDeviceChange', this.onAvailableDeviceChange);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.offAvailableDevice', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     this.outputListenerBound = false;
@@ -249,6 +273,7 @@ export class OhosAudioRouteController {
   }
 
   public async setSpeakerphoneOn(enabled: boolean): Promise<void> {
+    this.followSystem = false;
     const allowEarpiece: boolean = !enabled && this.deviceSupportsEarpiece();
     this.activeRoute = allowEarpiece ? AudioRouteKind.EARPIECE : AudioRouteKind.SPEAKER;
     if (this.sessionManager !== null) {
@@ -256,8 +281,8 @@ export class OhosAudioRouteController {
         await this.sessionManager.setDefaultOutputDevice(
           allowEarpiece ? audio.DeviceType.EARPIECE : audio.DeviceType.SPEAKER
         );
-      } catch (_) {
-        // Non-fatal on emulators or devices without earpiece.
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'setSpeakerphoneOn', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     this.notify();
@@ -269,6 +294,12 @@ export class OhosAudioRouteController {
 
   public listAvailableRoutes(): Array<AudioRouteEndpoint> {
     const out: Array<AudioRouteEndpoint> = [
+      {
+        kind: AudioRouteKind.SYSTEM_DEFAULT,
+        label: AppStrings.get('media_route_system_default'),
+        deviceId: 0,
+        selected: this.activeRoute === AudioRouteKind.SYSTEM_DEFAULT
+      },
       {
         kind: AudioRouteKind.SPEAKER,
         label: AppStrings.get('media_route_speaker'),
@@ -339,13 +370,13 @@ export class OhosAudioRouteController {
             });
           }
         }
-      } catch (_) {
-        // Return baseline routes if querying devices fails.
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'listAvailableRoutes', err as Object);
       }
     }
 
     if (hasEarpiece) {
-      out.splice(1, 0, {
+      out.splice(2, 0, {
         kind: AudioRouteKind.EARPIECE,
         label: AppStrings.get('media_route_earpiece'),
         deviceId: 1,
@@ -356,11 +387,21 @@ export class OhosAudioRouteController {
   }
 
   public selectRoute(kind: AudioRouteKind): void {
-    if (kind === AudioRouteKind.SPEAKER) {
-      this.setSpeakerphoneOn(true).catch(() => {});
+    if (kind === AudioRouteKind.SYSTEM_DEFAULT) {
+      this.followSystem = true;
+      this.activeRoute = AudioRouteKind.SYSTEM_DEFAULT;
+      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.notify();
+    } else if (kind === AudioRouteKind.SPEAKER) {
+      this.setSpeakerphoneOn(true).catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'selectRoute.speaker', err);
+      });
     } else if (kind === AudioRouteKind.EARPIECE) {
-      this.setSpeakerphoneOn(false).catch(() => {});
+      this.setSpeakerphoneOn(false).catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'selectRoute.earpiece', err);
+      });
     } else {
+      this.followSystem = false;
       this.activeRoute = kind;
       this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
       this.notify();
