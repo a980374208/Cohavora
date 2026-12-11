@@ -5,6 +5,7 @@
 #include "src/core/whiteboard/whiteboard_protocol.h"
 #include "src/core/remote_control/share_annotation.h"
 #include "src/core/whiteboard/whiteboard_session_controller.h"
+#include "src/core/moderation/meeting_moderation_codec.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QPointer>
@@ -210,6 +211,14 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
             const auto admissionGeneration = owner->_admissionGeneration;
             owner->setState(MeetingState::Leaving, qDetail);
             if (!current()) return;
+            if (reason == livekit::RoomDisconnectReason::RoomDeleted &&
+                !owner->_businessRoomSid.isEmpty() && !owner->_currentMeetingId.isEmpty() &&
+                owner->_sessionManager.isLoggedIn() && !owner->_sessionInvalidated &&
+                owner->_admissionBackend.leaveMeetingWithContext) {
+                owner->_admissionBackend.leaveMeetingWithContext(
+                    owner->_currentMeetingId, {}, owner->admissionHttpContext());
+            }
+            if (!current()) return;
             auto disconnectedEmitted = std::make_shared<bool>(false);
             // A server disconnect retires the native session too. Publish
             // the terminal UI state only after its managed cleanup joins.
@@ -391,6 +400,9 @@ void MeetingCoordinator::CoordinatorRoomListener::OnRoomSidChanged(const std::st
             coordinator->_businessRoomSid = roomSid;
         }
         emit coordinator->roomSidChanged(roomSid);
+        if (!roomSid.isEmpty()) {
+            coordinator->configureWhiteboardRuntimeOnUiThread();
+        }
     });
 }
 
@@ -791,6 +803,22 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTextStreamOpened(std::shared
     });
 }
 
+void MeetingCoordinator::CoordinatorRoomListener::OnSipDtmfReceived(
+        uint32_t code,
+        const std::string &digit,
+        std::shared_ptr<livekit::RemoteParticipant> participant) {
+    if (!_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const QString senderId = participant
+        ? QString::fromStdString(participant->identity())
+        : QString();
+    const QString digitText = QString::fromStdString(digit);
+    _uiGate->Post([generation, senderId, code, digitText](MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        emit coordinator->sipDtmfReceived(senderId, static_cast<quint32>(code), digitText);
+    });
+}
+
 void MeetingCoordinator::CoordinatorRoomListener::OnByteStreamOpened(std::shared_ptr<livekit::ByteStreamReader> reader,
                         std::shared_ptr<livekit::Participant> participant) {
     auto session = _session.lock();
@@ -1025,6 +1053,91 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
             }
             return;
         }
+        if (event.topic == cohavora::moderation::TopicHandControl) {
+            if (!serverOrigin &&
+                event.sender.origin == livekit::SenderOrigin::Remote &&
+                event.data.size() <= cohavora::moderation::kMaxPayloadBytes &&
+                event.sender.encryptionCurrent() &&
+                event.sender.key.native_room_generation == _nativeRoomGeneration &&
+                livekit::IsParticipantTicketActive(event.sender.ticket, event.sender.key)) {
+                const std::string_view rawJson(
+                    reinterpret_cast<const char *>(event.data.data()), event.data.size());
+                if (const auto raised = cohavora::moderation::DecodeHandControlJson(rawJson)) {
+                    const QString senderId = QString::fromStdString(event.sender.key.identity);
+                    if (!senderId.isEmpty()) {
+                        if (const auto it = _participants.find(senderId); it != _participants.end()) {
+                            it->second.isHandRaised = *raised;
+                        }
+                        updateParticipantListAndNotify();
+                        emit participantHandRaisedChanged(senderId, *raised);
+                    }
+                }
+            }
+            return;
+        }
+        if (event.topic == cohavora::moderation::TopicModerationJson) {
+            if (!serverOrigin &&
+                event.sender.origin == livekit::SenderOrigin::Remote &&
+                event.data.size() <= cohavora::moderation::kMaxPayloadBytes &&
+                event.sender.encryptionCurrent() &&
+                event.sender.key.native_room_generation == _nativeRoomGeneration &&
+                livekit::IsParticipantTicketActive(event.sender.ticket, event.sender.key)) {
+                const std::string_view rawJson(
+                    reinterpret_cast<const char *>(event.data.data()), event.data.size());
+                if (const auto pkt = cohavora::moderation::DecodeModerationJson(rawJson)) {
+                    const QString senderId = QString::fromStdString(event.sender.key.identity);
+                    if (pkt->command == cohavora::moderation::ModerationJsonCommand::RaiseHand) {
+                        if (!senderId.isEmpty()) {
+                            if (const auto it = _participants.find(senderId); it != _participants.end()) {
+                                it->second.isHandRaised = pkt->value_bool;
+                            }
+                            updateParticipantListAndNotify();
+                            emit participantHandRaisedChanged(senderId, pkt->value_bool);
+                        }
+                    } else if (pkt->command == cohavora::moderation::ModerationJsonCommand::LowerHand) {
+                        const QString targetId = QString::fromStdString(pkt->target_identity).trimmed();
+                        const bool isSelfLower = !targetId.isEmpty() && targetId == senderId;
+                        const bool isAuthorizedHost = !senderId.isEmpty() &&
+                            senderId == _meetingDetail.effectiveHostUserId();
+                        if (isSelfLower || isAuthorizedHost) {
+                            QString localId = _sessionManager.userId();
+                            if (localId.isEmpty() && _room && _room->local_participant()) {
+                                localId = QString::fromStdString(_room->local_participant()->identity());
+                            }
+                            if (targetId.isEmpty()) {
+                                QStringList changedIds;
+                                for (auto &[id, info] : _participants) {
+                                    if (info.isHandRaised) {
+                                        info.isHandRaised = false;
+                                        changedIds.push_back(id);
+                                    }
+                                }
+                                const bool localCleared = std::exchange(_localHandRaised, false);
+                                if (!changedIds.isEmpty() || localCleared) {
+                                    updateParticipantListAndNotify();
+                                }
+                                if (localCleared) {
+                                    emit localHandRaisedChanged(false);
+                                }
+                                for (const auto &id : changedIds) {
+                                    emit participantHandRaisedChanged(id, false);
+                                }
+                            } else {
+                                if (targetId == localId && std::exchange(_localHandRaised, false)) {
+                                    emit localHandRaisedChanged(false);
+                                }
+                                if (const auto it = _participants.find(targetId); it != _participants.end()) {
+                                    it->second.isHandRaised = false;
+                                }
+                                updateParticipantListAndNotify();
+                                emit participantHandRaisedChanged(targetId, false);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
         // Named application/stream channels must not fall through to the
         // legacy text-chat parser. Empty topic retains the existing protocol;
         // server-origin control notifications keep their separate trust path.
@@ -1233,6 +1346,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
         info.name = ResolveParticipantNickname(event.participant.state);
         info.isLocal = event.participant.is_local;
         info.isHost = identity == _meetingDetail.effectiveHostUserId();
+        if (info.isLocal) info.isHandRaised = _localHandRaised;
         info.isAudioMuted = info.isLocal ? _audioMuted : true;
         info.hasScreenShareAudio = false;
         info.isScreenShareAudioMuted = true;

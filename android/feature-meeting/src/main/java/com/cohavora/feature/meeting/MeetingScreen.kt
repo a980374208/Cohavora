@@ -78,17 +78,20 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.HowToVote
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -103,6 +106,8 @@ import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -169,6 +174,7 @@ import androidx.compose.ui.unit.sp
 import com.cohavora.core.designsystem.AvatarCircle
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
+import com.cohavora.core.designsystem.CohavoraComboBox
 import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraTestTags
@@ -183,9 +189,19 @@ import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.media.AiModelCatalogClient
 import com.cohavora.core.media.AnnotationSyncBus
+import com.cohavora.core.media.DanmakuSizeTierUi
+import com.cohavora.core.media.DanmakuStyleUi
+import com.cohavora.core.media.DanmakuUiState
+import com.cohavora.core.media.MediaEffectsUiState
 import com.cohavora.core.media.MediaOperationCapabilities
 import com.cohavora.core.media.MediaOperationCapability
 import com.cohavora.core.media.NativeVideoSurfaceView
+import com.cohavora.core.media.PollCreateInput
+import com.cohavora.core.media.PollExportFormatUi
+import com.cohavora.core.media.PollManageActionUi
+import com.cohavora.core.media.PollRoomUiState
+import com.cohavora.core.media.VideoEffectConfigUi
+import com.cohavora.core.media.VirtualBackgroundPresetUi
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiCaptionDisplayMode
 import com.cohavora.core.model.AiChatMode
@@ -227,6 +243,13 @@ import com.cohavora.core.model.VoiceInputTarget
 import com.cohavora.core.model.VoiceInputUiState
 import com.cohavora.core.model.WhiteboardStrokeUi
 import com.cohavora.core.model.WhiteboardTool
+import com.cohavora.core.model.remoteSipParticipants
+import com.cohavora.core.model.resolveSipDtmfTargetIdentity
+import com.cohavora.feature.meeting.danmaku.DanmakuStageOverlay
+import com.cohavora.feature.meeting.effects.VideoEffectsBottomSheet
+import com.cohavora.feature.meeting.effects.VideoEffectsSheetStrings
+import com.cohavora.feature.meeting.poll.PollBottomSheet
+import com.cohavora.feature.meeting.poll.PollSheetStrings
 import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -239,6 +262,7 @@ private data class MoreTileSpec(
     val label: String,
     val icon: ImageVector,
     val testTag: String? = null,
+    val badgeCount: Int = 0,
     val onClick: () -> Unit
 )
 
@@ -252,7 +276,10 @@ private enum class MeetingSheet {
     LeaveConfirm,
     ShareProtection,
     ActiveShareControl,
-    EncryptionRecovery
+    EncryptionRecovery,
+    DtmfKeypad,
+    Polls,
+    VideoEffects
 }
 private enum class TelemetryTab(val labelRef: AppStringRef) {
     Network(S.meeting_telemetry_tab_network),
@@ -283,6 +310,9 @@ fun MeetingScreen(
     onToggleCam: (Boolean) -> Unit = {},
     onSwitchCamera: () -> Unit = {},
     onToggleHandRaised: () -> Unit = {},
+    inviteContactsLabel: String = "",
+    onInviteContacts: (() -> Unit)? = null,
+    onSendSipDtmf: (code: Int, digit: String, targetIdentity: String, onResult: (Boolean, String?) -> Unit) -> Unit = { _, _, _, done -> done(false, null) },
     onSendChatMessage: (String) -> Unit = {},
     onPickChatAttachment: () -> Unit = {},
     onCancelChatAttachment: (String) -> Unit = {},
@@ -298,6 +328,7 @@ fun MeetingScreen(
     copilotTranslate: Boolean = false,
     translationWorkingMode: AiTranslationWorkingMode = AiTranslationWorkingMode.RoomAgentIfAvailable,
     captionDisplayMode: AiCaptionDisplayMode = AiCaptionDisplayMode.Bilingual,
+    onChangeCaptionDisplayMode: (AiCaptionDisplayMode) -> Unit = {},
     copilotAutoMinutes: Boolean = true,
     onToggleLocalRecording: () -> Unit = {},
     onExportLocalRecording: (String) -> Unit = {},
@@ -363,9 +394,10 @@ fun MeetingScreen(
     endingMeetingBusy: Boolean = false,
     onEndMeetingForAll: () -> Unit = {},
     onLeaveMeeting: () -> Unit,
-    onOpenShare: () -> Unit,
+    autoLaunchShareProjectionNonce: Long = 0L,
+    onConsumeAutoLaunchShare: () -> Unit = {},
+    canStartWirelessShare: Boolean = true,
     onOpenWhiteboard: () -> Unit,
-    onOpenAnnotation: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAiAssistantSettings: () -> Unit = onOpenSettings,
     onOpenAiVoiceSettings: () -> Unit = onOpenAiAssistantSettings,
@@ -383,6 +415,7 @@ fun MeetingScreen(
     shareQualityMode: ShareQualityMode = shareState.qualityMode,
     overlayPermissionGranted: Boolean = false,
     annotationOverlayRunning: Boolean = false,
+    showNetworkHud: Boolean = true,
     onProjectionDialogPendingChanged: (Boolean) -> Unit = {},
     onStartScreenShare: (resultCode: Int, data: Intent, shareSystemAudio: Boolean, qualityMode: ShareQualityMode) -> Unit = { _, _, _, _ -> },
     onStopScreenShare: () -> Unit = {},
@@ -412,6 +445,32 @@ fun MeetingScreen(
     onRecoverEncryptionKey: (keyMaterial: String, onFinished: (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
     onViewportIntentChanged: (ViewportIntentUi) -> Unit = {},
     onVideoStageRectChanged: (android.graphics.Rect) -> Unit = {},
+    danmakuState: DanmakuUiState = DanmakuUiState(),
+    onDanmakuViewportChanged: (widthPx: Int, heightPx: Int, trackCount: Int, safeTopInsetPx: Int) -> Unit = { _, _, _, _ -> },
+    onPruneExpiredDanmaku: (nowMonoNanos: Long) -> Unit = {},
+    onSendDanmaku: (text: String, style: DanmakuStyleUi, colorIndex: Int, sizeTier: DanmakuSizeTierUi) -> Unit = { _, _, _, _ -> },
+    onToggleDanmakuLocalVisible: (Boolean) -> Unit = {},
+    onSetDanmakuPolicy: (enabled: Boolean, hostOnly: Boolean) -> Unit = { _, _ -> },
+    pollState: PollRoomUiState = PollRoomUiState(),
+    onCreatePoll: (PollCreateInput) -> Unit = {},
+    onCastPollVote: (pollId: String, optionIndices: List<Int>) -> Unit = { _, _ -> },
+    onManagePoll: (pollId: String, action: PollManageActionUi) -> Unit = { _, _ -> },
+    onRequestPollDetail: (pollId: String) -> Unit = {},
+    onClearPollDetail: () -> Unit = {},
+    onExportPollSnapshot: (pollId: String, format: PollExportFormatUi) -> String? = { _, _ -> null },
+    mediaEffectsState: MediaEffectsUiState = MediaEffectsUiState(),
+    onSelectBgPreset: (VirtualBackgroundPresetUi) -> Unit = {},
+    onAddCustomBgImage: (String) -> Unit = {},
+    onRemoveCustomBgImage: (String) -> Unit = {},
+    onUpdateVideoEffectConfig: (VideoEffectConfigUi) -> Unit = {},
+    onResetBeautyEffects: () -> Unit = {},
+    onResetReshapeEffects: () -> Unit = {},
+    onResetAllVideoEffects: () -> Unit = {},
+    onToggleMediaPluginActive: (pluginId: String, active: Boolean) -> Unit = { _, _ -> },
+    onRefreshMediaPluginCatalog: () -> Unit = {},
+    onImportChvpack: (String) -> Unit = {},
+    onLoadMediaPluginSchema: (String) -> Unit = {},
+    onApplyMediaPluginParams: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
@@ -426,13 +485,63 @@ fun MeetingScreen(
     val micEnabled = roomState.micEnabled
     val camEnabled = roomState.camEnabled
     val handRaised = roomState.handRaised
+    val raisedHandCount = participants.count { !it.isLocal && it.handRaised } + if (handRaised) 1 else 0
 
-    var layoutMode by rememberSaveable { mutableStateOf(MeetingLayoutMode.ImmersivePip) }
+    var layoutMode by rememberSaveable { mutableStateOf(MeetingLayoutMode.SpeakerFocus) }
     var pinnedParticipantId by rememberSaveable { mutableStateOf<String?>(null) }
     var previousPrimaryId by rememberSaveable { mutableStateOf<String?>(null) }
     var captionsOn by rememberSaveable { mutableStateOf(copilotAutoCaptions) }
     val recordingOn = roomState.localRecordingActive
     var activeSheet by remember { mutableStateOf<MeetingSheet?>(null) }
+    val connectedMeeting = roomState.connectionState == RoomConnectionBannerState.Connected
+    var previousRaisedHands by remember(roomState.meetingId) { mutableStateOf(emptySet<String>()) }
+    var raisedHandNotice by remember(roomState.meetingId) { mutableStateOf<String?>(null) }
+    val remoteRaised = remember(participants) { participants.filter { !it.isLocal && it.handRaised } }
+    LaunchedEffect(connectedMeeting, remoteRaised) {
+        val raised = if (connectedMeeting) remoteRaised.map { it.identity }.toSet() else emptySet()
+        val added = remoteRaised.filter { it.identity in raised && it.identity !in previousRaisedHands }
+        previousRaisedHands = raised
+        if (added.isNotEmpty()) {
+            raisedHandNotice = if (added.size == 1) {
+                AppStrings.get(S.meeting_remote_hand_raised, added.first().displayName)
+            } else {
+                AppStrings.get(S.meeting_remote_hands_raised, added.size)
+            }
+        } else if (!connectedMeeting || raised.isEmpty()) {
+            raisedHandNotice = null
+        }
+    }
+    LaunchedEffect(raisedHandNotice) {
+        if (raisedHandNotice != null) {
+            delay(4_500)
+            raisedHandNotice = null
+        }
+    }
+    val knownPollNames = remember(roomState.meetingId) { mutableMapOf<String, String>() }
+    LaunchedEffect(participants) {
+        participants.forEach { participant ->
+            if (participant.displayName.isNotBlank() && participant.displayName != participant.identity &&
+                (knownPollNames.containsKey(participant.identity) || knownPollNames.size < 512)
+            ) {
+                knownPollNames[participant.identity] = participant.displayName
+            }
+        }
+    }
+    var lastReadChatCount by rememberSaveable { mutableIntStateOf(0) }
+    var previousObservedChatCount by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(activeSheet, chatMessages.size) {
+        val lastAddedIsMine =
+            chatMessages.size > previousObservedChatCount && chatMessages.lastOrNull()?.isMine == true
+        if (activeSheet == MeetingSheet.Chat || chatMessages.size < lastReadChatCount || lastAddedIsMine) {
+            lastReadChatCount = chatMessages.size
+        }
+        previousObservedChatCount = chatMessages.size
+    }
+    val unreadChatCount = if (activeSheet == MeetingSheet.Chat) {
+        0
+    } else {
+        (chatMessages.size - lastReadChatCount).coerceAtLeast(0)
+    }
     LaunchedEffect(reopenAssistantNonce) {
         if (reopenAssistantNonce > 0L) {
             activeSheet = MeetingSheet.Copilot
@@ -443,11 +552,21 @@ fun MeetingScreen(
     var draftE2eeRecoveryKey by remember { mutableStateOf("") }
     var e2eeRecoveryBusy by remember { mutableStateOf(false) }
     var e2eeRecoveryError by remember { mutableStateOf<String?>(null) }
+    var dtmfToneCount by remember { mutableIntStateOf(0) }
+    var dtmfFeedback by remember { mutableStateOf<String?>(null) }
+    var dtmfFeedbackError by remember { mutableStateOf(false) }
+    var selectedDtmfTargetIdentity by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeSheet) {
         if (activeSheet != MeetingSheet.EncryptionRecovery) {
             draftE2eeRecoveryKey = ""
             e2eeRecoveryError = null
             e2eeRecoveryBusy = false
+        }
+        if (activeSheet != MeetingSheet.DtmfKeypad) {
+            dtmfToneCount = 0
+            dtmfFeedback = null
+            dtmfFeedbackError = false
+            selectedDtmfTargetIdentity = null
         }
     }
     var localBanner by rememberSaveable { mutableStateOf<String?>(null) }
@@ -489,6 +608,20 @@ fun MeetingScreen(
     var pendingShareAudio by remember { mutableStateOf(shareSystemAudioDefault) }
     var pendingShareQuality by remember { mutableStateOf(shareQualityMode) }
 
+    var audioDeviceNotice by remember(roomState.meetingId) { mutableStateOf<String?>(null) }
+    var previousAudioDevice by remember(roomState.meetingId) { mutableStateOf("") }
+    LaunchedEffect(roomState.meetingId, roomState.activeAudioDeviceLabel) {
+        val next = roomState.activeAudioDeviceLabel
+        val previous = previousAudioDevice
+        previousAudioDevice = next
+        audioDeviceNotice = null
+        if (previous.isNotBlank() && next.isNotBlank() && previous != next) {
+            audioDeviceNotice = AppStrings.get(S.meeting_audio_device_changed, next)
+            delay(3000)
+            audioDeviceNotice = null
+        }
+    }
+
     val latestProjectionPendingCb by rememberUpdatedState(onProjectionDialogPendingChanged)
     val latestStartScreenShareCb by rememberUpdatedState(onStartScreenShare)
     val latestToggleShareAudioCb by rememberUpdatedState(onToggleShareAudio)
@@ -498,7 +631,6 @@ fun MeetingScreen(
 
     val annoStrokes by AnnotationSyncBus.strokes.collectAsState()
     val annoLaser by AnnotationSyncBus.laserPoint.collectAsState()
-    val annotationDataOnly by AnnotationSyncBus.captureDataOnly.collectAsState()
 
     BackHandler(enabled = isLandscape && activeSheet == null && !isInPipMode) {
         if (!latestOrientationBackCb()) {
@@ -566,6 +698,19 @@ fun MeetingScreen(
         } else {
             pendingShareAudio = effectiveAudio
             launchMediaProjectionPicker()
+        }
+    }
+
+    LaunchedEffect(autoLaunchShareProjectionNonce, roomState.operationalReady) {
+        if (autoLaunchShareProjectionNonce != 0L && roomState.operationalReady) {
+            onConsumeAutoLaunchShare()
+            if (!shareState.active && !shareState.starting) {
+                if (canStartWirelessShare) {
+                    launchScreenShareFlow(shareSystemAudioDefault, shareQualityMode)
+                } else {
+                    showLocalBanner(AppStrings.get(S.meeting_wireless_share_host_only))
+                }
+            }
         }
     }
 
@@ -793,10 +938,14 @@ fun MeetingScreen(
         MeetingStageSelector.resolveShareOverlaySpeaker(participants, stickySpeakerId)
     }
 
-    val gridPages = remember(participants) {
-        participants.chunked(4).ifEmpty { listOf(emptyList()) }
+    val stageShortestSideDp = minOf(stageWidthDpNow, stageHeightDpNow)
+    val gridPageSize = MeetingStageSelector.resolveGridPageSize(stageShortestSideDp)
+    val sidebarLimit = MeetingStageSelector.resolveSidebarLimit(stageShortestSideDp)
+
+    val gridPages = remember(participants, gridPageSize) {
+        participants.chunked(gridPageSize).ifEmpty { listOf(emptyList()) }
     }
-    val pagerPageCount = MeetingStageSelector.resolveSharePagerPageCount(
+    val pagerPageCount = MeetingStageSelector.resolveStagePagerPageCount(
         hasRemoteShare = hasRemoteShare,
         layoutMode = layoutMode,
         gridPageCount = gridPages.size
@@ -822,12 +971,17 @@ fun MeetingScreen(
         }
     }
 
-    val currentPagerPage = if (hasRemoteShare) pagerState.currentPage else 0
+    val usesStagePager = hasRemoteShare || (layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1)
+    val currentPagerPage = if (usesStagePager) pagerState.currentPage.coerceIn(0, (pagerPageCount - 1).coerceAtLeast(0)) else 0
     val allowAutoHideChrome = (hasRemoteShare && currentPagerPage == 0) || isLandscape
     val isSharePageZero = hasRemoteShare && currentPagerPage == 0 && !shareSwappedWithSpeaker
     val isShareDetached = hasRemoteShare && !isSharePageZero
     val intentLayoutMode = if (isSharePageZero) MeetingLayoutMode.ImmersivePip else layoutMode
-    val intentPage = if (hasRemoteShare && currentPagerPage >= 1) currentPagerPage - 1 else 0
+    val intentPage = when {
+        hasRemoteShare && currentPagerPage >= 1 -> currentPagerPage - 1
+        !hasRemoteShare && layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1 -> currentPagerPage
+        else -> 0
+    }
     val intentShareKey = if (isSharePageZero) remoteShareTrackKey else null
     val intentPinnedId = if (isSharePageZero) null else pinnedParticipantId
     val intentDetachedActive = isShareDetached && !voiceOnlyMode && remoteShareTrackKey != null
@@ -836,6 +990,7 @@ fun MeetingScreen(
         pagerState.isScrollInProgress,
         intentLayoutMode,
         intentPage,
+        gridPageSize,
         stageWidthDpNow,
         stageHeightDpNow,
         dprNow,
@@ -852,7 +1007,7 @@ fun MeetingScreen(
                 ViewportIntentUi(
                     layoutMode = intentLayoutMode,
                     page = intentPage,
-                    pageSize = 4,
+                    pageSize = gridPageSize,
                     stageWidthDp = stageWidthDpNow,
                     stageHeightDp = stageHeightDpNow,
                     devicePixelRatio = dprNow,
@@ -1047,17 +1202,15 @@ fun MeetingScreen(
                                         )
                                     },
                                     transformedOverlay = { _, transform ->
-                                        if (!annotationDataOnly) {
-                                            ShareAnnotationCanvas(
-                                                strokes = annoStrokes,
-                                                draftStroke = draftAnnoStroke,
-                                                laserPoint = annoLaser,
-                                                contentAspectRatio = shareAspect,
-                                                transform = transform,
-                                                draftPointsOverride = draftAnnoPoints,
-                                                draftRevision = draftAnnoRevision
-                                            )
-                                        }
+                                        ShareAnnotationCanvas(
+                                            strokes = annoStrokes,
+                                            draftStroke = draftAnnoStroke,
+                                            laserPoint = annoLaser,
+                                            contentAspectRatio = shareAspect,
+                                            transform = transform,
+                                            draftPointsOverride = draftAnnoPoints,
+                                            draftRevision = draftAnnoRevision
+                                        )
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1233,6 +1386,7 @@ fun MeetingScreen(
                                 primaryParticipant = primaryParticipant,
                                 secondaryParticipants = secondaryParticipants,
                                 gridItems = gridItems,
+                                sidebarLimit = sidebarLimit,
                                 isLandscape = isLandscape,
                                 shouldAttachCam = { member ->
                                     pagerState.currentPage == page &&
@@ -1246,6 +1400,21 @@ fun MeetingScreen(
                                 onResizeSurface = onResizeSurface,
                                 onDetachSurface = onDetachSurface
                             )
+
+                            if (layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1) {
+                                GridPagerIndicatorPill(
+                                    currentPage = page - 1,
+                                    totalPages = gridPages.size,
+                                    onSelectPage = { targetGridPage ->
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage((targetGridPage + 1).coerceIn(1, pagerPageCount - 1))
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 44.dp)
+                                )
+                            }
 
                             // Tap-to-return-to-share pill retained on the participant grid page
                             Box(
@@ -1352,13 +1521,57 @@ fun MeetingScreen(
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(roomState.connectionState.label, color = Color(0xB3FFFFFF), fontSize = 14.sp)
                         }
+                    } else if (layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag(CohavoraTestTags.MEETING_STAGE_PAGER)
+                            ) { page ->
+                                val pageItems = gridPages[page.coerceIn(0, gridPages.lastIndex)]
+                                MeetingParticipantLayoutStage(
+                                    layoutMode = MeetingLayoutMode.Grid2x2,
+                                    participants = participants,
+                                    primaryParticipant = primaryParticipant,
+                                    secondaryParticipants = secondaryParticipants,
+                                    gridItems = pageItems,
+                                    sidebarLimit = sidebarLimit,
+                                    isLandscape = isLandscape,
+                                    shouldAttachCam = { member ->
+                                        pagerState.currentPage == page &&
+                                            !pagerState.isScrollInProgress &&
+                                            shouldAttachCam(member)
+                                    },
+                                    localCameraGeometry = roomState.localCameraGeometry,
+                                    mirrorLocalFrontCamera = mirrorLocalFrontCamera,
+                                    onTileDoubleTap = handleTileDoubleTap,
+                                    onAttachSurface = onAttachSurface,
+                                    onResizeSurface = onResizeSurface,
+                                    onDetachSurface = onDetachSurface
+                                )
+                            }
+                            GridPagerIndicatorPill(
+                                currentPage = currentPagerPage,
+                                totalPages = gridPages.size,
+                                onSelectPage = { targetPage ->
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(targetPage.coerceIn(0, gridPages.lastIndex))
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 10.dp)
+                            )
+                        }
                     } else {
                         MeetingParticipantLayoutStage(
                             layoutMode = layoutMode,
                             participants = participants,
                             primaryParticipant = primaryParticipant,
                             secondaryParticipants = secondaryParticipants,
-                            gridItems = participants.take(4),
+                            gridItems = gridPages.first(),
+                            sidebarLimit = sidebarLimit,
                             isLandscape = isLandscape,
                             shouldAttachCam = { shouldAttachCam(it) },
                             localCameraGeometry = roomState.localCameraGeometry,
@@ -1459,6 +1672,8 @@ fun MeetingScreen(
                 shareState = shareState,
                 stageSize = rootStageSize,
                 onStopShare = onStopScreenShare,
+                onToggleAnnotation = onToggleCrossAppAnnotation,
+                annotationRunning = annotationOverlayRunning,
                 onToggleShareAudio = ::handleToggleShareAudioClick,
                 dockState = shareFloatingDockState,
                 safeInsets = stageSafeInsets,
@@ -1599,6 +1814,17 @@ fun MeetingScreen(
             }
         }
 
+        // L4 touch-transparent Danmaku stage overlay (respects safe top inset, passes double-tap zoom/pan/RC through)
+        if (!isInPipMode) {
+            DanmakuStageOverlay(
+                danmakuState = danmakuState,
+                onViewportChanged = onDanmakuViewportChanged,
+                onPruneExpired = onPruneExpiredDanmaku,
+                safeTopInset = padTopDp + 4.dp,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         // L5 collapsible top Overlay Chrome
         AnimatedVisibility(
             visible = chromeVisible,
@@ -1617,14 +1843,11 @@ fun MeetingScreen(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag(CohavoraTestTags.MEETING_TOP_BAR),
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xD9121924),
-                    border = BorderStroke(1.dp, Color(0x1FFFFFFF))
+                    color = Color(0xDA101721)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        modifier = Modifier.heightIn(min = 46.dp).padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1665,18 +1888,44 @@ fun MeetingScreen(
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag(CohavoraTestTags.MEETING_TITLE)
+                                    modifier = Modifier.weight(1f, fill = false).testTag(CohavoraTestTags.MEETING_TITLE)
                                 )
+                                if (raisedHandCount > 0) {
+                                    Text(
+                                        "✋ $raisedHandCount",
+                                        color = Color(0xFFFBBF24), fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1,
+                                        modifier = Modifier.clickable(
+                                            onClickLabel = tr(S.meeting_raised_hand_count, raisedHandCount)
+                                        ) { activeSheet = MeetingSheet.Participants }
+                                    )
+                                }
                             }
-                            MeetingSubtitleText(
-                                meetingCode = roomState.meetingCode,
-                                connectionLabel = roomState.connectionState.label,
-                                fallbackElapsedSeconds = roomState.elapsedSeconds,
-                                liveTickerFlow = liveTickerFlow,
-                                modifier = Modifier.testTag(CohavoraTestTags.MEETING_SUBTITLE)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                val connected = roomState.connectionState == RoomConnectionBannerState.Connected
+                                MeetingSubtitleText(
+                                    meetingCode = copyableMeetingCode.takeUnless {
+                                        roomState.meetingTitle.filterNot(Char::isWhitespace)
+                                            .contains(it.filterNot(Char::isWhitespace))
+                                    }.orEmpty(),
+                                    connectionLabel = if (connected) "" else roomState.connectionState.label,
+                                    fallbackElapsedSeconds = roomState.elapsedSeconds,
+                                    liveTickerFlow = liveTickerFlow,
+                                    modifier = Modifier.weight(1f, fill = false).testTag(CohavoraTestTags.MEETING_SUBTITLE)
+                                )
+                                if (showNetworkHud && connected) {
+                                    MeetingTopQosPill(
+                                        fallbackQos = roomState.qosMetrics,
+                                        liveTickerFlow = liveTickerFlow,
+                                        onClick = { activeSheet = MeetingSheet.Telemetry }
+                                    )
+                                }
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (shareState.active) {
@@ -1726,11 +1975,6 @@ fun MeetingScreen(
                                     onClick = onToggleLocalRecording
                                 )
                             }
-                            MeetingTopQosPill(
-                                fallbackQos = roomState.qosMetrics,
-                                liveTickerFlow = liveTickerFlow,
-                                onClick = { activeSheet = MeetingSheet.Telemetry }
-                            )
                             if (canEnterPip) {
                                 TopBarIconPill(
                                     icon = Icons.Rounded.PictureInPictureAlt,
@@ -1828,7 +2072,8 @@ fun MeetingScreen(
                     }
                 } else null
                 val roomBanner = roomState.bannerMessage ?: localBanner
-                val visibleBanner = if (suppressPrivacyBanners) null else (roomBanner ?: networkHint)
+                val handNotice = if (roomBanner == null) raisedHandNotice else null
+                val visibleBanner = if (suppressPrivacyBanners) null else (roomBanner ?: handNotice ?: audioDeviceNotice ?: networkHint)
                 visibleBanner?.let { tip ->
                     Box(
                         modifier = Modifier
@@ -1836,9 +2081,16 @@ fun MeetingScreen(
                             .padding(horizontal = 14.dp, vertical = 2.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color(0xCC1E293B))
-                            .then(if (roomBanner == null) Modifier else Modifier.clickable {
-                                localBanner = null
-                                onClearBanner()
+                            .then(when {
+                                handNotice != null -> Modifier.clickable {
+                                    raisedHandNotice = null
+                                    activeSheet = MeetingSheet.Participants
+                                }
+                                roomBanner != null -> Modifier.clickable {
+                                    localBanner = null
+                                    onClearBanner()
+                                }
+                                else -> Modifier
                             })
                             .padding(horizontal = 12.dp, vertical = 4.dp)
                     ) {
@@ -2037,16 +2289,18 @@ fun MeetingScreen(
                         DockActionItem(
                             label = tr(S.meeting_chat),
                             icon = Icons.AutoMirrored.Rounded.Chat,
-                            badgeCount = chatMessages.size,
+                            badgeCount = unreadChatCount,
                             testTag = CohavoraTestTags.MEETING_CHAT_BTN
                         ) {
                             interactionNonce += 1
+                            lastReadChatCount = chatMessages.size
                             activeSheet = MeetingSheet.Chat
                         }
 
                         DockActionItem(
                             label = tr(S.meeting_more),
                             icon = Icons.Rounded.MoreHoriz,
+                            badgeCount = pollState.openUnvotedCount + raisedHandCount,
                             testTag = CohavoraTestTags.MEETING_MORE_BTN
                         ) {
                             interactionNonce += 1
@@ -2058,7 +2312,60 @@ fun MeetingScreen(
         }
     }
 
-    activeSheet?.let { sheet ->
+    when (val sheet = activeSheet) {
+        null -> Unit
+        MeetingSheet.Polls -> {
+            val pollStrings = rememberMeetingPollStrings()
+            val displayPollState = remember(pollState, participants) {
+                val names = participants.associate { it.identity to it.displayName }
+                fun displayName(id: String) = names[id]?.takeIf { it.isNotBlank() && it != id } ?: knownPollNames[id] ?: id
+                pollState.copy(
+                    polls = pollState.polls.map { poll ->
+                        poll.copy(
+                            creatorIdentity = if (poll.anonymous) "" else displayName(poll.creatorIdentity),
+                            options = poll.options.map { option ->
+                                option.copy(voters = option.voters.map(::displayName))
+                            },
+                        )
+                    },
+                    activeDetail = pollState.activeDetail?.let { detail ->
+                        detail.copy(optionVoters = detail.optionVoters.map { voters -> voters.map(::displayName) })
+                    },
+                )
+            }
+            PollBottomSheet(
+                pollState = displayPollState,
+                onDismiss = { activeSheet = null },
+                onCreatePoll = onCreatePoll,
+                onCastVote = onCastPollVote,
+                onManagePoll = onManagePoll,
+                onRequestDetail = onRequestPollDetail,
+                onClearDetail = onClearPollDetail,
+                onExportSnapshot = onExportPollSnapshot,
+                strings = pollStrings
+            )
+        }
+        MeetingSheet.VideoEffects -> {
+            val effectsStrings = rememberMeetingVideoEffectsStrings()
+            VideoEffectsBottomSheet(
+                effectsState = mediaEffectsState,
+                onDismiss = { activeSheet = null },
+                onSelectBgPreset = onSelectBgPreset,
+                onAddCustomBgImage = onAddCustomBgImage,
+                onRemoveCustomBgImage = onRemoveCustomBgImage,
+                onUpdateVideoConfig = onUpdateVideoEffectConfig,
+                onResetBeauty = onResetBeautyEffects,
+                onResetReshape = onResetReshapeEffects,
+                onResetAll = onResetAllVideoEffects,
+                onTogglePluginActive = onToggleMediaPluginActive,
+                onRefreshCatalog = onRefreshMediaPluginCatalog,
+                onImportChvpack = onImportChvpack,
+                onLoadPluginSchema = onLoadMediaPluginSchema,
+                onApplyPluginParams = onApplyMediaPluginParams,
+                strings = effectsStrings
+            )
+        }
+        else -> {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { activeSheet = null },
@@ -2076,6 +2383,7 @@ fun MeetingScreen(
                             MeetingSheet.More -> Modifier.testTag(CohavoraTestTags.MEETING_MORE_SHEET)
                             MeetingSheet.AudioOutputPicker -> Modifier.testTag(CohavoraTestTags.MEETING_AUDIO_ROUTE_SHEET)
                             MeetingSheet.LeaveConfirm -> Modifier.testTag(CohavoraTestTags.MEETING_LEAVE_CONFIRM_SHEET)
+                            MeetingSheet.DtmfKeypad -> Modifier.testTag(CohavoraTestTags.MEETING_DTMF_SHEET)
                             else -> Modifier
                         }
                     )
@@ -2159,10 +2467,15 @@ fun MeetingScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(tr(S.meeting_chat_title, chatMessages.size), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            StatusBadgePill(
-                                text = tr(if (roomState.chatAttachmentsSupported) S.meeting_chat_attachments_supported else S.meeting_chat_text_only),
-                                tone = if (roomState.chatAttachmentsSupported) BadgeTone.Success else BadgeTone.Warning
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                StatusBadgePill(
+                                    text = tr(if (roomState.chatAttachmentsSupported) S.meeting_chat_attachments_supported else S.meeting_chat_text_only),
+                                    tone = if (roomState.chatAttachmentsSupported) BadgeTone.Success else BadgeTone.Warning
+                                )
+                            }
                         }
                         LazyColumn(
                             state = chatListState,
@@ -2472,29 +2785,14 @@ fun MeetingScreen(
                                                             }
                                                             if (enableAgentTranslate) {
                                                                 val isLoopbackEndpoint = isLoopbackTranslationEndpoint(transEndpoint)
-                                                                Row(
-                                                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                                ) {
-                                                                    languageOptions.forEach { (code, label) ->
-                                                                        val selectedLang = targetLang == code
-                                                                        Surface(
-                                                                            shape = RoundedCornerShape(8.dp),
-                                                                            color = if (selectedLang) p.accent else p.surfaceAlt,
-                                                                            modifier = Modifier.clickable {
-                                                                                targetLang = code
-                                                                                targetLangEdited = true
-                                                                            },
-                                                                        ) {
-                                                                            Text(
-                                                                                label,
-                                                                                color = if (selectedLang) p.onAccent else p.text,
-                                                                                fontSize = 11.5.sp,
-                                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                                            )
-                                                                        }
-                                                                    }
-                                                                }
+                                                                CohavoraComboBox(
+                                                                    options = languageOptions,
+                                                                    selected = targetLang,
+                                                                    onSelect = {
+                                                                        targetLang = it
+                                                                        targetLangEdited = true
+                                                                    },
+                                                                )
                                                                 OutlinedTextField(
                                                                     value = transEndpoint,
                                                                     onValueChange = { if (it.length <= 2048) transEndpoint = it },
@@ -2627,6 +2925,15 @@ fun MeetingScreen(
                                         }
                                         if (roomState.captions.isNotEmpty()) {
                                             Text(tr(S.meeting_copilot_transcript_title, roomState.captions.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            CohavoraComboBox(
+                                                options = listOf(
+                                                    AiCaptionDisplayMode.Bilingual to tr(S.meeting_caption_mode_bilingual),
+                                                    AiCaptionDisplayMode.TranslatedOnly to tr(S.meeting_caption_mode_translated),
+                                                    AiCaptionDisplayMode.OriginalOnly to tr(S.meeting_caption_mode_original),
+                                                ),
+                                                selected = captionDisplayMode,
+                                                onSelect = onChangeCaptionDisplayMode,
+                                            )
                                             CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
                                                 val allowCaptionTranslation = copilotTranslate ||
                                                     roomState.speechTargetLanguage.isNotBlank() ||
@@ -2771,7 +3078,6 @@ fun MeetingScreen(
                         val moreParticipantsLabel = tr(S.meeting_more_participants, participants.size)
                         val moreCopilotLabel = tr(S.meeting_copilot_title)
                         val moreWhiteboardLabel = tr(S.meeting_more_whiteboard)
-                        val moreAnnotationLabel = tr(S.meeting_more_annotation)
                         val moreRecLabel = if (recordingOn) {
                             tr(S.meeting_more_stop_recording, formatElapsed(sheetRecordingSec))
                         } else {
@@ -2781,8 +3087,13 @@ fun MeetingScreen(
                         val moreTelemetryLabel = tr(S.meeting_more_telemetry)
                         val moreShareLabel = tr(if (shareState.active) S.meeting_more_share_manage else S.meeting_more_share_protect)
                         val moreVoiceLabel = tr(if (voiceOnlyMode) S.meeting_more_voice_mode_on else S.meeting_more_voice_mode_off)
-                        val moreShareConsoleLabel = tr(S.meeting_more_share_console)
                         val morePipLabel = tr(S.meeting_more_pip)
+                        val moreDtmfLabel = tr(S.meeting_more_dtmf)
+                        val moreDanmakuLabel = tr(
+                            if (danmakuState.localVisible) S.meeting_danmaku_hide else S.meeting_danmaku_show
+                        )
+                        val morePollsLabel = tr(S.meeting_more_polls)
+                        val moreEffectsLabel = tr(S.meeting_more_effects)
                         val moreE2eeRecoverLabel = tr(S.meeting_more_e2ee_recover)
                         val moreSettingsLabel = tr(S.meeting_more_settings)
                         val tiles = buildList {
@@ -2799,10 +3110,16 @@ fun MeetingScreen(
                                 }
                             )
                             add(
-                                MoreTileSpec(moreParticipantsLabel, Icons.Rounded.Group) {
+                                MoreTileSpec(moreParticipantsLabel, Icons.Rounded.Group, badgeCount = raisedHandCount) {
                                     activeSheet = MeetingSheet.Participants
                                 }
                             )
+                            if (onInviteContacts != null) {
+                                add(MoreTileSpec(inviteContactsLabel, Icons.Rounded.Group) {
+                                    activeSheet = null
+                                    onInviteContacts()
+                                })
+                            }
                             add(
                                 MoreTileSpec(moreCopilotLabel, Icons.Rounded.AutoAwesome) {
                                     activeSheet = MeetingSheet.Copilot
@@ -2816,12 +3133,6 @@ fun MeetingScreen(
                                 ) {
                                     activeSheet = null
                                     onOpenWhiteboard()
-                                }
-                            )
-                            add(
-                                MoreTileSpec(moreAnnotationLabel, Icons.Rounded.Edit) {
-                                    activeSheet = null
-                                    onOpenAnnotation()
                                 }
                             )
                             add(
@@ -2875,16 +3186,6 @@ fun MeetingScreen(
                                     activeSheet = null
                                 }
                             )
-                            add(
-                                MoreTileSpec(
-                                    label = moreShareConsoleLabel,
-                                    icon = Icons.AutoMirrored.Rounded.ScreenShare,
-                                    testTag = CohavoraTestTags.MEETING_MORE_SHARE_CONSOLE_TILE
-                                ) {
-                                    activeSheet = null
-                                    onOpenShare()
-                                }
-                            )
                             if (canEnterPip) {
                                 add(
                                     MoreTileSpec(morePipLabel, Icons.Rounded.PictureInPictureAlt) {
@@ -2893,6 +3194,19 @@ fun MeetingScreen(
                                     }
                                 )
                             }
+                            add(
+                                MoreTileSpec(
+                                    label = moreDtmfLabel,
+                                    icon = Icons.Rounded.Dialpad,
+                                    testTag = CohavoraTestTags.MEETING_MORE_DTMF_TILE
+                                ) {
+                                    dtmfToneCount = 0
+                                    dtmfFeedback = null
+                                    dtmfFeedbackError = false
+                                    selectedDtmfTargetIdentity = null
+                                    activeSheet = MeetingSheet.DtmfKeypad
+                                }
+                            )
                             if (roomState.e2eeEnabled) {
                                 add(
                                     MoreTileSpec(
@@ -2906,6 +3220,32 @@ fun MeetingScreen(
                                     }
                                 )
                             }
+                            add(
+                                MoreTileSpec(
+                                    label = moreDanmakuLabel,
+                                    icon = if (danmakuState.localVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff
+                                ) {
+                                    onToggleDanmakuLocalVisible(!danmakuState.localVisible)
+                                    activeSheet = null
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    label = morePollsLabel,
+                                    icon = Icons.Rounded.HowToVote,
+                                    badgeCount = pollState.openUnvotedCount
+                                ) {
+                                    activeSheet = MeetingSheet.Polls
+                                }
+                            )
+                            add(
+                                MoreTileSpec(
+                                    label = moreEffectsLabel,
+                                    icon = Icons.Rounded.AutoFixHigh
+                                ) {
+                                    activeSheet = MeetingSheet.VideoEffects
+                                }
+                            )
                             add(
                                 MoreTileSpec(moreSettingsLabel, Icons.Rounded.Settings) {
                                     activeSheet = null
@@ -2937,7 +3277,25 @@ fun MeetingScreen(
                                             } else {
                                                 p.accent
                                             }
-                                            Icon(tile.icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+                                            Box {
+                                                Icon(tile.icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+                                                if (tile.badgeCount > 0) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFFEF4444))
+                                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "${tile.badgeCount}",
+                                                            color = Color.White,
+                                                            fontSize = 8.5.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             Text(
                                                 tile.label,
                                                 color = p.text,
@@ -3152,10 +3510,6 @@ fun MeetingScreen(
                             onToggleFloatingBar = onUpdateShareFloatingBar,
                             onRequestOverlayPermission = onRequestOverlayPermission,
                             onToggleCrossAppAnnotation = onToggleCrossAppAnnotation,
-                            onOpenShareConsole = {
-                                activeSheet = null
-                                onOpenShare()
-                            },
                             onStopShare = {
                                 activeSheet = null
                                 onStopScreenShare()
@@ -3254,11 +3608,370 @@ fun MeetingScreen(
                             }
                         }
                     }
+
+                    MeetingSheet.DtmfKeypad -> {
+                        val dtmfDisabledByE2ee = roomState.e2eeEnabled
+                        val sipParticipants = remember(roomState.participants) {
+                            remoteSipParticipants(roomState.participants)
+                        }
+                        val targetIdentity = remember(sipParticipants, selectedDtmfTargetIdentity) {
+                            resolveSipDtmfTargetIdentity(sipParticipants, selectedDtmfTargetIdentity)
+                        }
+                        LaunchedEffect(sipParticipants, targetIdentity) {
+                            if (selectedDtmfTargetIdentity != targetIdentity) {
+                                selectedDtmfTargetIdentity = targetIdentity
+                            }
+                        }
+                        val hasNoSipTarget = sipParticipants.isEmpty()
+                        val keypadEnabled = !dtmfDisabledByE2ee && targetIdentity != null
+                        val dtmfRows = listOf(
+                            listOf("1" to 1, "2" to 2, "3" to 3),
+                            listOf("4" to 4, "5" to 5, "6" to 6),
+                            listOf("7" to 7, "8" to 8, "9" to 9),
+                            listOf("*" to 10, "0" to 0, "#" to 11),
+                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(tr(S.meeting_dtmf_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(
+                                text = when {
+                                    dtmfDisabledByE2ee -> tr(S.meeting_dtmf_e2ee_hint)
+                                    hasNoSipTarget -> tr(S.meeting_dtmf_no_sip_hint)
+                                    else -> tr(S.meeting_dtmf_subtitle)
+                                },
+                                color = if (dtmfDisabledByE2ee || hasNoSipTarget) p.danger else p.textSub,
+                                fontSize = 12.sp
+                            )
+                            if (sipParticipants.size == 1) {
+                                val singleSip = sipParticipants.single()
+                                val label = singleSip.displayName.trim().ifEmpty { singleSip.identity }
+                                CohavoraCard(
+                                    containerColor = p.surfaceAlt,
+                                    cornerRadius = 12.dp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = tr(S.meeting_dtmf_bound_target, label),
+                                        color = p.text,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else if (sipParticipants.size >= 3) {
+                                Text(tr(S.meeting_dtmf_target_label), color = p.textSub, fontSize = 12.sp)
+                                val labels = sipParticipants.map { sip ->
+                                    sip.displayName.trim().ifEmpty { sip.identity }
+                                }
+                                CohavoraComboBox(
+                                    options = sipParticipants.mapIndexed { index, sip ->
+                                        val name = labels[index]
+                                        val label = if (labels.count { it == name } > 1 && name != sip.identity) {
+                                            "$name (${sip.identity})"
+                                        } else name
+                                        sip.identity to label
+                                    },
+                                    selected = targetIdentity.orEmpty(),
+                                    enabled = !dtmfDisabledByE2ee,
+                                    onSelect = {
+                                        selectedDtmfTargetIdentity = it
+                                        dtmfFeedback = null
+                                        dtmfFeedbackError = false
+                                    },
+                                )
+                            } else if (sipParticipants.size > 1) {
+                                CohavoraCard(
+                                    containerColor = p.surfaceAlt,
+                                    cornerRadius = 12.dp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = tr(S.meeting_dtmf_target_label),
+                                            color = p.textSub,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            sipParticipants.forEach { sip ->
+                                                val isSelected = sip.identity == targetIdentity
+                                                val baseName = sip.displayName.trim().ifEmpty { sip.identity }
+                                                val duplicateName = sipParticipants.count {
+                                                    it.displayName.trim().ifEmpty { it.identity } == baseName
+                                                } > 1
+                                                val chipLabel = if (duplicateName && baseName != sip.identity) {
+                                                    "$baseName (${sip.identity})"
+                                                } else {
+                                                    baseName
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .background(if (isSelected) p.accent else p.surface)
+                                                        .border(
+                                                            1.dp,
+                                                            if (isSelected) p.accent else p.border,
+                                                            RoundedCornerShape(999.dp)
+                                                        )
+                                                        .semantics { selected = isSelected }
+                                                        .clickable(enabled = !dtmfDisabledByE2ee) {
+                                                            if (selectedDtmfTargetIdentity != sip.identity) {
+                                                                selectedDtmfTargetIdentity = sip.identity
+                                                                dtmfFeedback = null
+                                                                dtmfFeedbackError = false
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    if (isSelected) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Check,
+                                                            contentDescription = null,
+                                                            tint = p.onAccent,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = chipLabel,
+                                                        color = if (isSelected) p.onAccent else p.text,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(p.surfaceAlt)
+                                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = if (dtmfToneCount > 0) {
+                                            "•".repeat(minOf(dtmfToneCount, 24))
+                                        } else {
+                                            tr(S.meeting_dtmf_display_placeholder)
+                                        },
+                                        color = if (dtmfToneCount > 0) p.text else p.textMuted,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                CohavoraOutlineButton(
+                                    text = tr(S.meeting_dtmf_clear_btn),
+                                    onClick = {
+                                        dtmfToneCount = 0
+                                        dtmfFeedback = null
+                                        dtmfFeedbackError = false
+                                    },
+                                    height = 40.dp
+                                )
+                            }
+                            dtmfRows.forEach { row ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    row.forEach { (digit, code) ->
+                                        Button(
+                                            onClick = {
+                                                val boundTarget = targetIdentity?.trim()?.takeIf { it.isNotEmpty() } ?: return@Button
+                                                onSendSipDtmf(code, digit, boundTarget) { ok, err ->
+                                                    if (ok) {
+                                                        dtmfToneCount += 1
+                                                        dtmfFeedback = AppStrings.get(S.meeting_dtmf_sent)
+                                                        dtmfFeedbackError = false
+                                                    } else {
+                                                        dtmfFeedback = err ?: AppStrings.get(S.meeting_dtmf_send_failed)
+                                                        dtmfFeedbackError = true
+                                                    }
+                                                }
+                                            },
+                                            enabled = keypadEnabled,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = p.surfaceAlt,
+                                                contentColor = p.text,
+                                                disabledContainerColor = p.surfaceAlt.copy(alpha = 0.45f),
+                                                disabledContentColor = p.textMuted
+                                            )
+                                        ) {
+                                            Text(digit, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                            dtmfFeedback?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    color = if (dtmfFeedbackError) p.danger else p.accent,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            CohavoraOutlineButton(
+                                text = tr(S.meeting_cancel),
+                                onClick = { activeSheet = null },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    MeetingSheet.Polls,
+                    MeetingSheet.VideoEffects -> Unit
                 }
             }
         }
+        }
     }
 }
+
+@Composable
+private fun rememberMeetingPollStrings(): PollSheetStrings = PollSheetStrings(
+    sheetTitle = tr(S.meeting_poll_sheet_title),
+    createPollBtn = tr(S.meeting_poll_create_btn),
+    createTitle = tr(S.meeting_poll_create_title),
+    backLabel = tr(S.meeting_poll_back_label),
+    closeLabel = tr(S.meeting_poll_close_label),
+    emptyTitle = tr(S.meeting_poll_empty_title),
+    emptySubtitle = tr(S.meeting_poll_empty_sub),
+    statusOpen = tr(S.meeting_poll_status_open),
+    statusClosed = tr(S.meeting_poll_status_closed),
+    statusPublished = tr(S.meeting_poll_status_published),
+    statusCancelled = tr(S.meeting_poll_status_cancelled),
+    statusArchived = tr(S.meeting_poll_status_archived),
+    singleChoiceTag = tr(S.meeting_poll_single_tag),
+    multipleChoiceTag = tr(S.meeting_poll_multiple_tag),
+    anonymousTag = tr(S.meeting_poll_anonymous_tag),
+    namedTag = tr(S.meeting_poll_named_tag),
+    votersCountFormat = tr(S.meeting_poll_voters_count),
+    creatorFormat = tr(S.meeting_poll_created_by),
+    votedBadge = tr(S.meeting_poll_voted_badge),
+    submitVote = tr(S.meeting_poll_submit_vote),
+    updateVote = tr(S.meeting_poll_update_vote),
+    resultsHiddenUntilPublished = tr(S.meeting_poll_hidden_until_published),
+    resultsHiddenAfterVote = tr(S.meeting_poll_hidden_after_vote),
+    actionClose = tr(S.meeting_poll_action_close),
+    actionPublish = tr(S.meeting_poll_action_publish),
+    actionUnpublish = tr(S.meeting_poll_action_unpublish),
+    actionCancel = tr(S.meeting_poll_action_cancel),
+    actionArchive = tr(S.meeting_poll_action_archive),
+    viewVoters = tr(S.meeting_poll_view_voters),
+    exportJson = tr(S.meeting_poll_export_json),
+    exportCsv = tr(S.meeting_poll_export_csv),
+    shareJson = tr(S.meeting_poll_share_json),
+    shareCsv = tr(S.meeting_poll_share_csv),
+    voterDetailTitle = tr(S.meeting_poll_voter_detail_title),
+    noVotersYet = tr(S.meeting_poll_no_voters_yet),
+    loadMoreVoters = tr(S.meeting_poll_load_more_voters),
+    loadingVoters = tr(S.meeting_poll_loading_voters),
+    retryVoters = tr(S.meeting_poll_retry_voters),
+    voterLoadFailed = tr(S.meeting_poll_voter_load_failed),
+    titlePlaceholder = tr(S.meeting_poll_title_placeholder),
+    optionPlaceholderFormat = tr(S.meeting_poll_option_placeholder),
+    addOption = tr(S.meeting_poll_add_option),
+    removeOptionDesc = tr(S.meeting_poll_remove_option_desc),
+    choiceModeLabel = tr(S.meeting_poll_choice_mode_label),
+    minMaxChoicesFormat = tr(S.meeting_poll_min_max_choices),
+    anonymousSwitchTitle = tr(S.meeting_poll_anonymous_switch),
+    allowChangeSwitchTitle = tr(S.meeting_poll_allow_change_switch),
+    publishOnCloseSwitchTitle = tr(S.meeting_poll_publish_on_close_switch),
+    visibilityLabel = tr(S.meeting_poll_visibility_label),
+    visLivePublic = tr(S.meeting_poll_vis_live_public),
+    visAfterVote = tr(S.meeting_poll_vis_after_vote),
+    visHostOnly = tr(S.meeting_poll_vis_host_only),
+    durationLabel = tr(S.meeting_poll_duration_label),
+    durationManual = tr(S.meeting_poll_duration_manual),
+    createSubmit = tr(S.meeting_poll_create_submit),
+    createInvalidHint = tr(S.meeting_poll_create_invalid_hint),
+    exportSavedToast = tr(S.meeting_poll_export_saved_toast),
+    exportFailedToast = tr(S.meeting_poll_export_failed_toast),
+    exportUnavailableToast = tr(S.meeting_poll_export_unavailable_toast),
+)
+
+@Composable
+fun rememberMeetingVideoEffectsStrings(): VideoEffectsSheetStrings = VideoEffectsSheetStrings(
+    sheetTitle = tr(S.meeting_effects_sheet_title),
+    closeLabel = tr(S.meeting_effects_close_label),
+    resetAllLabel = tr(S.meeting_effects_reset_all),
+    tabBackground = tr(S.meeting_effects_tab_bg),
+    tabBeautyReshape = tr(S.meeting_effects_tab_beauty_reshape),
+    tabPlugins = tr(S.meeting_effects_tab_plugins),
+    bgPresetsTitle = tr(S.meeting_effects_bg_presets_title),
+    bgAddCustomImage = tr(S.meeting_effects_bg_add_custom),
+    bgBlurStrength = tr(S.meeting_effects_bg_blur_strength),
+    bgEdgeFeather = tr(S.meeting_effects_bg_edge_feather),
+    bgActiveImageLabel = tr(S.meeting_effects_bg_active_image),
+    bgHint = tr(S.meeting_effects_bg_hint),
+    presetOffLabel = tr(S.meeting_effects_preset_off),
+    presetBlurLabel = tr(S.meeting_effects_preset_blur),
+    beautyTitle = tr(S.meeting_effects_beauty_title),
+    beautyEnableTitle = tr(S.meeting_effects_beauty_enable_title),
+    beautyEnableSub = tr(S.meeting_effects_beauty_enable_sub),
+    beautySmooth = tr(S.meeting_effects_beauty_smooth),
+    beautyWhiten = tr(S.meeting_effects_beauty_whiten),
+    beautyRosiness = tr(S.meeting_effects_beauty_rosiness),
+    beautySharpen = tr(S.meeting_effects_beauty_sharpen),
+    beautyLutStrength = tr(S.meeting_effects_beauty_lut_strength),
+    resetSection = tr(S.meeting_effects_reset_section),
+    reshapeTitle = tr(S.meeting_effects_reshape_title),
+    reshapeEnableTitle = tr(S.meeting_effects_reshape_enable_title),
+    reshapeEnableSub = tr(S.meeting_effects_reshape_enable_sub),
+    reshapeMaxFacesLabel = tr(S.meeting_effects_reshape_max_faces_label),
+    reshapeMaxFacesOne = tr(S.meeting_effects_reshape_max_faces_one),
+    reshapeMaxFacesTwo = tr(S.meeting_effects_reshape_max_faces_two),
+    reshapeSlimFace = tr(S.meeting_effects_reshape_slim_face),
+    reshapeJawSlim = tr(S.meeting_effects_reshape_jaw_slim),
+    reshapeChinLength = tr(S.meeting_effects_reshape_chin_length),
+    reshapeEyeEnlarge = tr(S.meeting_effects_reshape_eye_enlarge),
+    reshapeNoseSlim = tr(S.meeting_effects_reshape_nose_slim),
+    reshapeMouthWidth = tr(S.meeting_effects_reshape_mouth_width),
+    reshapeForehead = tr(S.meeting_effects_reshape_forehead),
+    reshapeBrowLift = tr(S.meeting_effects_reshape_brow_lift),
+    e2eeRequiredBadge = tr(S.meeting_effects_e2ee_required_badge),
+    standardRoomBadge = tr(S.meeting_effects_standard_room_badge),
+    importChvpackBtn = tr(S.meeting_effects_import_chvpack_btn),
+    refreshCatalogBtn = tr(S.meeting_effects_refresh_catalog_btn),
+    emptyCatalogTitle = tr(S.meeting_effects_empty_catalog_title),
+    emptyCatalogSub = tr(S.meeting_effects_empty_catalog_sub),
+    badgeBuiltin = tr(S.meeting_effects_badge_builtin),
+    badgeSigned = tr(S.meeting_effects_badge_signed),
+    badgeUnsigned = tr(S.meeting_effects_badge_unsigned),
+    badgeE2eeBlocked = tr(S.meeting_effects_badge_e2ee_blocked),
+    badgeAudio = tr(S.meeting_effects_badge_audio),
+    badgeVideo = tr(S.meeting_effects_badge_video),
+    badgeInference = tr(S.meeting_effects_badge_inference),
+    schemaCardTitle = tr(S.meeting_effects_schema_card_title),
+    schemaEmptyHint = tr(S.meeting_effects_schema_empty_hint),
+    schemaLoadBuiltinBtn = tr(S.meeting_effects_schema_load_builtin_btn),
+    schemaApplyBtn = tr(S.meeting_effects_schema_apply_btn),
+)
 
 @Composable
 private fun MeetingSubtitleText(
@@ -3270,16 +3983,21 @@ private fun MeetingSubtitleText(
 ) {
     val elapsed = liveTickerFlow?.collectAsState()?.value?.elapsedSeconds ?: fallbackElapsedSeconds
     val text = buildString {
-        append(meetingCode.ifBlank { "LiveKit" })
-        append("·")
-        append(formatElapsed(elapsed))
-        append("·")
-        append(connectionLabel)
+        if (connectionLabel.isNotBlank()) {
+            append(connectionLabel)
+        } else {
+            if (meetingCode.isNotBlank()) {
+                append(meetingCode)
+                append(" · ")
+            }
+            append(formatElapsed(elapsed))
+        }
     }
     Text(
         text = text,
-        color = Color(0xB3FFFFFF),
+        color = if (connectionLabel.isBlank()) Color(0xB3FFFFFF) else Color(0xFFFBBF24),
         fontSize = 9.5.sp,
+        lineHeight = 13.sp,
         letterSpacing = (-0.25).sp,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -3348,27 +4066,31 @@ private fun MeetingTopQosPill(
         NetworkQualityTier.Poor -> Color(0xFFEF4444)
         NetworkQualityTier.Unknown -> Color(0xFF94A3B8)
     }
-    val qosLabel = if (qos.available && qos.rttMs >= 0.0) {
-        "${qos.rttMs.toInt()}ms"
+    val qosLabel = if (qos.available) {
+        val rtt = if (qos.rttMs >= 0.0) qos.rttMs.toInt().toString() else "–"
+        val loss = if (qos.packetLossPercent >= 0.0) {
+            String.format(Locale.getDefault(), "%.1f%%", qos.packetLossPercent)
+        } else "–"
+        val bitrate = maxOf(qos.uplinkKbps, qos.downlinkKbps).toInt().coerceAtLeast(0)
+        "${rtt}ms · $loss · ${bitrate}kbps"
     } else {
-        qos.qualityTier.label
+        "QoS"
     }
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(Color(0x1FFFFFFF))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(5.dp)
                 .clip(CircleShape)
                 .background(qosDotColor)
         )
-        Text(qosLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(qosLabel, color = Color.White, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -3445,7 +4167,11 @@ private fun TelemetrySheetContent(
             QosStatMiniCard("RTT", if (qos.rttMs >= 0.0) "${qos.rttMs.toInt()} ms" else "-", Modifier.weight(1f))
             QosStatMiniCard(tr(S.meeting_telemetry_jitter), if (qos.jitterMs >= 0.0) String.format(Locale.US, "%.1f ms", qos.jitterMs) else "-", Modifier.weight(1f))
             QosStatMiniCard(tr(S.meeting_telemetry_loss), if (qos.packetLossPercent >= 0.0) String.format(Locale.US, "%.1f%%", qos.packetLossPercent) else "-", Modifier.weight(1f))
-            QosStatMiniCard(tr(S.meeting_telemetry_throughput), "${qos.uplinkKbps}/${qos.downlinkKbps}k", Modifier.weight(1f))
+            QosStatMiniCard(
+                tr(S.meeting_telemetry_throughput),
+                if (qos.available) "${qos.uplinkKbps}/${qos.downlinkKbps}k" else "—",
+                Modifier.weight(1f)
+            )
         }
 
         when (activeTab) {
@@ -3463,7 +4189,11 @@ private fun TelemetrySheetContent(
                         modifier = Modifier.fillMaxWidth().height(92.dp)
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(tr(S.meeting_telemetry_bitrate_legend, qos.uplinkKbps, qos.downlinkKbps), color = p.textSub, fontSize = 10.5.sp)
+                    Text(
+                        if (qos.available) tr(S.meeting_telemetry_bitrate_legend, qos.uplinkKbps, qos.downlinkKbps) else "—",
+                        color = p.textSub,
+                        fontSize = 10.5.sp
+                    )
                 }
                 CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
                     Text(tr(S.meeting_telemetry_rtt_trend), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -3487,6 +4217,32 @@ private fun TelemetrySheetContent(
             }
 
             TelemetryTab.Video -> {
+                Text(tr(S.meeting_pipeline_title), color = p.text, fontWeight = FontWeight.Bold)
+                if (qos.pipelineLatency.isEmpty()) {
+                    Text(tr(S.meeting_pipeline_waiting), color = p.textSub)
+                }
+                fun ms(value: Double) = if (value >= 0.0) String.format(Locale.getDefault(), "%.1f ms", value) else "—"
+                qos.pipelineLatency.forEach { row ->
+                    CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                        Text(
+                            tr(if (row.local) S.meeting_pipeline_local else S.meeting_pipeline_remote, row.trackSid),
+                            color = p.text, fontWeight = FontWeight.Bold,
+                        )
+                        QosKeyValueRow(tr(S.meeting_pipeline_capture), ms(row.captureMs))
+                        QosKeyValueRow(tr(S.meeting_pipeline_encode), ms(row.encodeMs))
+                        QosKeyValueRow(tr(S.meeting_pipeline_send), ms(row.sendQueueMs))
+                        if (row.local) {
+                            QosKeyValueRow(tr(S.meeting_pipeline_link_rtt), ms(row.linkRttMs))
+                        } else {
+                            QosKeyValueRow(tr(S.meeting_pipeline_network), ms(row.networkRttEstimateMs))
+                            QosKeyValueRow(tr(S.meeting_pipeline_receive), "${ms(row.assemblyMs)} / ${ms(row.jitterBufferMs)}")
+                            QosKeyValueRow(tr(S.meeting_pipeline_decode), ms(row.decodeMs))
+                            QosKeyValueRow(tr(S.meeting_pipeline_render), ms(row.renderMs))
+                            QosKeyValueRow(tr(S.meeting_pipeline_draw), ms(row.renderDrawMs))
+                        }
+                    }
+                }
+
                 CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(tr(S.meeting_telemetry_local_enc), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
@@ -3510,6 +4266,11 @@ private fun TelemetrySheetContent(
             }
 
             TelemetryTab.Audio -> {
+                val playout = qos.audioPlayoutMs
+                QosKeyValueRow(
+                    tr(S.meeting_pipeline_audio),
+                    if (playout >= 0.0) String.format(Locale.getDefault(), "%.1f ms", playout) else "—"
+                )
                 CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
                     QosKeyValueRow(tr(S.meeting_telemetry_audio_codec), qos.audioCodec.ifBlank { "opus" })
                     QosKeyValueRow(
@@ -3656,12 +4417,70 @@ private fun TopBarIconPill(icon: ImageVector, desc: String, onClick: () -> Unit)
 }
 
 @Composable
+private fun GridPagerIndicatorPill(
+    currentPage: Int,
+    totalPages: Int,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (totalPages <= 1) return
+    val clamped = currentPage.coerceIn(0, totalPages - 1)
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xB30F172A))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color(0x26FFFFFF))
+                .clickable(enabled = clamped > 0) { onSelectPage(clamped - 1) },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "<",
+                color = if (clamped > 0) Color.White else Color(0x66FFFFFF),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = "${clamped + 1} / $totalPages",
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color(0x26FFFFFF))
+                .clickable(enabled = clamped + 1 < totalPages) { onSelectPage(clamped + 1) },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = ">",
+                color = if (clamped + 1 < totalPages) Color.White else Color(0x66FFFFFF),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
 private fun MeetingParticipantLayoutStage(
     layoutMode: MeetingLayoutMode,
     participants: List<ParticipantUi>,
     primaryParticipant: ParticipantUi?,
     secondaryParticipants: List<ParticipantUi>,
     gridItems: List<ParticipantUi>,
+    sidebarLimit: Int,
     isLandscape: Boolean,
     shouldAttachCam: (ParticipantUi) -> Boolean,
     localCameraGeometry: CameraPreviewGeometry,
@@ -3689,7 +4508,7 @@ private fun MeetingParticipantLayoutStage(
         }
 
         MeetingLayoutMode.SpeakerFocus -> {
-            val strip = secondaryParticipants.take(3)
+            val strip = secondaryParticipants.take(sidebarLimit.coerceAtLeast(1))
             if (isLandscape) {
                 Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (primaryParticipant != null) {
@@ -3771,45 +4590,32 @@ private fun MeetingParticipantLayoutStage(
 
         MeetingLayoutMode.Grid2x2 -> {
             val items = gridItems.ifEmpty { participants.take(4) }
-            if (isLandscape) {
-                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items.forEach { member ->
-                        VideoTileCard(
-                            participant = member,
-                            trackKeyOverride = member.cameraTrackKey,
-                            attachSurface = shouldAttachCam(member),
-                            localCameraGeometry = localCameraGeometry,
-                            mirrorLocalCamera = mirrorLocalFrontCamera,
-                            onDoubleTap = { onTileDoubleTap(member) },
-                            onAttachSurface = onAttachSurface,
-                            onResizeSurface = onResizeSurface,
-                            onDetachSurface = onDetachSurface,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                        )
-                    }
-                }
-            } else {
-                val rows = items.chunked(2)
-                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { member ->
-                                VideoTileCard(
-                                    participant = member,
-                                    trackKeyOverride = member.cameraTrackKey,
-                                    attachSurface = shouldAttachCam(member),
-                                    localCameraGeometry = localCameraGeometry,
-                                    mirrorLocalCamera = mirrorLocalFrontCamera,
-                                    onDoubleTap = { onTileDoubleTap(member) },
-                                    onAttachSurface = onAttachSurface,
-                                    onResizeSurface = onResizeSurface,
-                                    onDetachSurface = onDetachSurface,
-                                    modifier = Modifier.weight(1f).fillMaxHeight()
-                                )
-                            }
+            val columns = when {
+                items.size <= 1 -> 1
+                items.size == 2 -> if (isLandscape) 2 else 1
+                items.size <= 4 -> 2
+                else -> 3
+            }
+            val rows = items.chunked(columns)
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { member ->
+                            VideoTileCard(
+                                participant = member,
+                                trackKeyOverride = member.cameraTrackKey,
+                                attachSurface = shouldAttachCam(member),
+                                localCameraGeometry = localCameraGeometry,
+                                mirrorLocalCamera = mirrorLocalFrontCamera,
+                                onDoubleTap = { onTileDoubleTap(member) },
+                                onAttachSurface = onAttachSurface,
+                                onResizeSurface = onResizeSurface,
+                                onDetachSurface = onDetachSurface,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
                         }
                     }
                 }
@@ -3901,6 +4707,12 @@ private fun VideoTileCard(
                         detectTapGestures(onDoubleTap = { latestDoubleTap() })
                     }
             )
+        }
+
+        if (participant.handRaised) {
+            Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                StatusBadgePill(tr(S.meeting_hand_raised_badge), BadgeTone.Warning)
+            }
         }
 
         if (showParticipantBadge) {

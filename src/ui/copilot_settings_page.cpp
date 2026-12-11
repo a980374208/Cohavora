@@ -10,7 +10,9 @@
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
+#include <QtGui/QShowEvent>
 #include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
@@ -77,19 +79,74 @@ CopilotSettingsPage::CopilotSettingsPage(
 		QWidget *parent)
 	: QWidget(parent)
 	, _session(session) {
-	buildUi();
+	setObjectName(QStringLiteral("settingsCopilotRoot"));
 }
 
 CopilotSettingsPage::~CopilotSettingsPage() {
 	shutdown();
 }
 
+void CopilotSettingsPage::showEvent(QShowEvent *event) {
+	ensureReady();
+	QWidget::showEvent(event);
+}
+
+void CopilotSettingsPage::ensureUiBuilt() {
+	if (_uiBuilt) {
+		return;
+	}
+	_uiBuilt = true;
+	buildUi();
+	QWidget *filterTarget = window();
+	const auto pageWidgets = findChildren<QWidget *>();
+	for (auto *widget : pageWidgets) {
+		if (qobject_cast<QComboBox *>(widget) || qobject_cast<QAbstractSpinBox *>(widget)) {
+			if (filterTarget && filterTarget != this) {
+				widget->installEventFilter(filterTarget);
+			}
+		} else if (auto *label = qobject_cast<QLabel *>(widget)) {
+			if (!label->wordWrap() && label->maximumHeight() == QWIDGETSIZE_MAX &&
+					!label->property("keepSingleLine").toBool()) {
+				label->setWordWrap(true);
+			}
+		}
+	}
+	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
+	AppTheme::styleChoiceControls(*this, tone);
+	refreshThemeVisuals();
+	if (_hasPendingTranslationPrefs) {
+		applyTranslationPreferences(_pendingTranslationPrefs);
+	}
+	if (_translationControlsConnected) {
+		connectTranslationControls();
+	}
+	if (_pendingSubTab != 0) {
+		setSubTab(_pendingSubTab);
+	}
+}
+
+void CopilotSettingsPage::ensureReady() {
+	ensureUiBuilt();
+	if (!_controlsSynced) {
+		syncCoordinatorTransientStatus();
+		syncControls();
+	}
+}
+
 void CopilotSettingsPage::clearKeyEditors() {
+	if (!_uiBuilt) {
+		return;
+	}
 	clearCopilotKeyEditor();
 	wipeAndClearLineEdit(_copilotSttApiKey);
 }
 
 void CopilotSettingsPage::flushBeforeClose() {
+	if (!_uiBuilt || !_controlsSynced) {
+		return;
+	}
 	if (_translationPromptCommitTimer && _translationPromptCommitTimer->isActive()) {
 		_translationPromptCommitTimer->stop();
 		emit preferencesChanged();
@@ -104,6 +161,9 @@ void CopilotSettingsPage::shutdown() {
 }
 
 void CopilotSettingsPage::refreshThemeVisuals() {
+	if (!_uiBuilt) {
+		return;
+	}
 	if (_copilotNewProfileBtn) {
 		_copilotNewProfileBtn->setIcon(AppTheme::icon(AppTheme::Icon::Plus, AppTheme::ColorRole::Text));
 	}
@@ -124,6 +184,11 @@ void CopilotSettingsPage::refreshThemeVisuals() {
 }
 
 void CopilotSettingsPage::connectTranslationControls() {
+	_translationControlsConnected = true;
+	if (!_uiBuilt || _translationSignalsWired) {
+		return;
+	}
+	_translationSignalsWired = true;
 	for (auto *checkBox : {
 		_translationEnableLocal,
 		_translationPreferRoomAgent,
@@ -214,6 +279,23 @@ void CopilotSettingsPage::connectTranslationControls() {
 }
 
 void CopilotSettingsPage::readTranslationPreferences(OpenMeeting::MediaPreferences &value) const {
+	if (!_uiBuilt) {
+		if (_hasPendingTranslationPrefs) {
+			value.enableLocalMeetingTranslation = _pendingTranslationPrefs.enableLocalMeetingTranslation;
+			value.meetingTranslationRoleMode = _pendingTranslationPrefs.meetingTranslationRoleMode;
+			value.preferRoomAgentTranscript = _pendingTranslationPrefs.preferRoomAgentTranscript;
+			value.enableTranslationOutput = _pendingTranslationPrefs.enableTranslationOutput;
+			value.translationTargetLanguage = _pendingTranslationPrefs.translationTargetLanguage;
+			value.liveCaptionDisplayMode = _pendingTranslationPrefs.liveCaptionDisplayMode;
+			value.translationProfileId = _pendingTranslationPrefs.translationProfileId;
+			value.translationModelOverride = _pendingTranslationPrefs.translationModelOverride;
+			value.translationSystemPrompt = _pendingTranslationPrefs.translationSystemPrompt;
+			value.translateLocalMicrophone = _pendingTranslationPrefs.translateLocalMicrophone;
+			value.maxConcurrentStreamingAsr = _pendingTranslationPrefs.maxConcurrentStreamingAsr;
+			value.streamingIdleReleaseMs = _pendingTranslationPrefs.streamingIdleReleaseMs;
+		}
+		return;
+	}
 	value.enableLocalMeetingTranslation = _translationEnableLocal && _translationEnableLocal->isChecked();
 	if (_translationRoleModeCombo) {
 		value.meetingTranslationRoleMode = static_cast<OpenMeeting::MeetingTranslationRoleMode>(
@@ -253,6 +335,11 @@ void CopilotSettingsPage::readTranslationPreferences(OpenMeeting::MediaPreferenc
 }
 
 void CopilotSettingsPage::applyTranslationPreferences(const OpenMeeting::MediaPreferences &value) {
+	_pendingTranslationPrefs = value;
+	_hasPendingTranslationPrefs = true;
+	if (!_uiBuilt) {
+		return;
+	}
 	const auto oldUpdating = _updatingUi;
 	_updatingUi = true;
 	if (_translationEnableLocal) {
@@ -318,7 +405,11 @@ void CopilotSettingsPage::applyTranslationPreferences(const OpenMeeting::MediaPr
 }
 
 void CopilotSettingsPage::focusSearchMatch(const QString &needle) {
-	if (needle.isEmpty() || !_copilotSubPages) {
+	if (needle.isEmpty()) {
+		return;
+	}
+	ensureReady();
+	if (!_copilotSubPages) {
 		return;
 	}
 	const auto containsNeedle = [&needle](const QString &text) {
@@ -434,26 +525,7 @@ void CopilotSettingsPage::disconnectCopilotCoordinatorSignals() {
 	}
 }
 
-void CopilotSettingsPage::setAgentCoordinator(OpenMeeting::AgentCoordinator *coordinator, bool pageCurrentlyVisible) {
-	if (_agentCoordinator == coordinator) {
-		return;
-	}
-	disconnectCopilotCoordinatorSignals();
-	_agentCoordinator = coordinator;
-	if (_agentCoordinator) {
-		_ownedAgentCoordinator.reset();
-	}
-	_copilotLastModelFetchBaseUrl.clear();
-	_copilotLastSttModelFetchUrl.clear();
-	_copilotLastSttEndpointKey.clear();
-	_copilotSttModelAutoSelected = false;
-	if (_copilotModelCombo) {
-		const bool prevUpdating = _updatingUi;
-		_updatingUi = true;
-		const QSignalBlocker comboBlocker(_copilotModelCombo);
-		_copilotModelCombo->clear();
-		_updatingUi = prevUpdating;
-	}
+void CopilotSettingsPage::syncCoordinatorTransientStatus() {
 	auto &activeCoord = copilotCoordinator();
 	if (activeCoord.isFetchingModels()) {
 		setCopilotModelHint(
@@ -481,6 +553,34 @@ void CopilotSettingsPage::setAgentCoordinator(OpenMeeting::AgentCoordinator *coo
 		activeCoord.isSpeechProbing()
 			? QCoreApplication::translate("MeetingUI", "Testing connection...")
 			: QString());
+}
+
+void CopilotSettingsPage::setAgentCoordinator(OpenMeeting::AgentCoordinator *coordinator, bool pageCurrentlyVisible) {
+	if (_agentCoordinator == coordinator) {
+		return;
+	}
+	disconnectCopilotCoordinatorSignals();
+	_agentCoordinator = coordinator;
+	if (_agentCoordinator) {
+		_ownedAgentCoordinator.reset();
+	}
+	_copilotLastModelFetchBaseUrl.clear();
+	_copilotLastSttModelFetchUrl.clear();
+	_copilotLastSttEndpointKey.clear();
+	_copilotSttModelAutoSelected = false;
+	if (!_uiBuilt && !pageCurrentlyVisible) {
+		_controlsSynced = false;
+		return;
+	}
+	ensureUiBuilt();
+	if (_copilotModelCombo) {
+		const bool prevUpdating = _updatingUi;
+		_updatingUi = true;
+		const QSignalBlocker comboBlocker(_copilotModelCombo);
+		_copilotModelCombo->clear();
+		_updatingUi = prevUpdating;
+	}
+	syncCoordinatorTransientStatus();
 	syncControls();
 	if (pageCurrentlyVisible) {
 		maybeAutoRefreshModels();
@@ -2043,6 +2143,7 @@ bool CopilotSettingsPage::copilotSttReusesChatHost() const {
 }
 
 void CopilotSettingsPage::maybeAutoRefreshModels() {
+	ensureReady();
 	refreshCopilotSpeechModels(true);
 	if (!_copilotModelCombo || !_copilotBaseUrl || _copilotModelCombo->count() > 0) {
 		return;
@@ -2058,9 +2159,11 @@ void CopilotSettingsPage::maybeAutoRefreshModels() {
 }
 
 void CopilotSettingsPage::syncControls() {
+	ensureUiBuilt();
 	if (!_copilotProfileName) {
 		return;
 	}
+	_controlsSynced = true;
 	auto &coord = copilotCoordinator();
 	if (!_agentProfileConn) {
 		_agentProfileConn = connect(&coord, &OpenMeeting::AgentCoordinator::profileChanged,
@@ -3033,7 +3136,11 @@ void CopilotSettingsPage::showCopilotSpeechProfileMenu() {
 }
 
 void CopilotSettingsPage::setSubTab(int index) {
-	if (!_copilotSubPages || index < 0 || index >= _copilotSubPages->count()) {
+	if (index < 0 || index >= static_cast<int>(_copilotSubTabButtons.size())) {
+		return;
+	}
+	_pendingSubTab = index;
+	if (!_uiBuilt || !_copilotSubPages || index >= _copilotSubPages->count()) {
 		return;
 	}
 	if (_copilotSubPages->currentIndex() != index) {
@@ -3046,7 +3153,7 @@ void CopilotSettingsPage::setSubTab(int index) {
 }
 
 int CopilotSettingsPage::currentSubTab() const {
-	return _copilotSubPages ? _copilotSubPages->currentIndex() : 0;
+	return (_uiBuilt && _copilotSubPages) ? _copilotSubPages->currentIndex() : _pendingSubTab;
 }
 
 void CopilotSettingsPage::updateCopilotAdvSummaries() {

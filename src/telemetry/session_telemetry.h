@@ -1,5 +1,7 @@
 #pragma once
 
+#include "telemetry/pipeline_latency.h"
+
 #include "stats.h"
 #include "codec_sender_witness.h"
 #include "diagnostic_event.h"
@@ -10,6 +12,7 @@
 #include <atomic>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -206,6 +209,9 @@ struct RenderActivityProbe {
     explicit RenderActivityProbe(bool fine = FineRenderStatisticsEnabled())
         : fine_interval_histogram(fine ? std::make_unique<FineHistogram>() : nullptr) {}
     const std::unique_ptr<FineHistogram> fine_interval_histogram;
+    PipelineFrameWindow pipeline_submit;
+    PipelineFrameWindow pipeline_draw;
+    std::atomic<std::uint64_t> pipeline_last_token{0};
     std::atomic<std::int64_t> frame_age_sum_ns{0};
     std::atomic<std::int64_t> maximum_frame_age_ns{0};
     std::atomic<std::uint64_t> frame_age_count{0};
@@ -845,6 +851,9 @@ struct Snapshot {
         "rtc_total_processing_time_counter_delta";
     double video_decode_ms_per_frame = -1.0;
     double video_encode_ms_per_frame = -1.0;
+    double video_send_queue_ms_per_packet = -1.0;
+    double video_assembly_ms_per_frame = -1.0;
+    double video_jitter_buffer_ms_per_frame = -1.0;
 
     Availability local_device_continuity_availability = Availability::Unknown;
     std::string local_device_continuity_reason = "no_local_publication";
@@ -949,6 +958,55 @@ struct Snapshot {
     std::string audio_jitter_buffer_reason = "not_sampled";
     Availability audio_time_stretch_availability = Availability::Unknown;
     std::string audio_time_stretch_reason = "not_sampled";
+    Availability audio_source_availability = Availability::Unknown;
+    std::string audio_source_reason = "not_sampled";
+    std::string audio_source_measurement_point = "rtc_audio_source_stats";
+    Availability audio_echo_availability = Availability::Unknown;
+    std::string audio_echo_reason = "not_sampled";
+    std::uint64_t audio_source_streams = 0;
+    double audio_source_level = -1.0;
+    double audio_echo_return_loss_db = 0.0;
+    bool audio_echo_return_loss_available = false;
+    double audio_echo_return_loss_enhancement_db = 0.0;
+    bool audio_echo_return_loss_enhancement_available = false;
+
+    Availability video_source_availability = Availability::Unknown;
+    std::string video_source_reason = "not_sampled";
+    std::string video_source_measurement_point = "rtc_video_source_stats";
+    std::uint64_t video_source_streams = 0;
+    std::uint32_t video_source_width = 0;
+    std::uint32_t video_source_height = 0;
+    std::uint64_t video_source_frames = 0;
+    double video_source_fps = -1.0;
+    double video_source_vs_encoded_fps_delta = 0.0;
+    bool video_source_vs_encoded_fps_delta_available = false;
+
+    Availability data_channel_availability = Availability::Unknown;
+    std::string data_channel_reason = "not_sampled";
+    std::string data_channel_measurement_point = "rtc_data_channel_stats_window";
+    std::uint64_t data_channel_count = 0;
+    std::uint64_t data_channel_open_count = 0;
+    std::string data_channel_labels;
+    std::string data_channel_states;
+    std::uint64_t data_channel_messages_sent = 0;
+    std::uint64_t data_channel_messages_received = 0;
+    std::uint64_t data_channel_bytes_sent = 0;
+    std::uint64_t data_channel_bytes_received = 0;
+    std::uint64_t window_data_channel_messages_sent = 0;
+    std::uint64_t window_data_channel_messages_received = 0;
+    std::uint64_t window_data_channel_bytes_sent = 0;
+    std::uint64_t window_data_channel_bytes_received = 0;
+    double data_channel_tx_bitrate_bps = -1.0;
+    double data_channel_rx_bitrate_bps = -1.0;
+    double data_channel_message_rate = -1.0;
+
+    Availability remote_outbound_rtcp_availability = Availability::Unknown;
+    std::string remote_outbound_rtcp_reason = "not_sampled";
+    std::string remote_outbound_rtcp_measurement_point = "rtc_remote_outbound_rtcp_sr";
+    std::uint64_t remote_outbound_rtcp_streams = 0;
+    std::uint64_t remote_outbound_rtcp_reports_sent = 0;
+    double remote_outbound_rtcp_rtt_max_ms = -1.0;
+    double remote_outbound_rtcp_window_average_rtt_ms = -1.0;
     std::uint64_t audio_streams = 0;
     std::uint64_t audio_window_samples = 0;
     std::uint64_t audio_window_concealed_samples = 0;
@@ -957,6 +1015,7 @@ struct Snapshot {
     double audio_concealed_ratio = -1.0;
     double audio_non_silent_concealed_ratio = -1.0;
     double audio_jitter_buffer_delay_ms = -1.0;
+    double audio_playout_ms = -1.0;
     double audio_jitter_buffer_target_delay_ms = -1.0;
     double audio_jitter_buffer_minimum_delay_ms = -1.0;
     std::uint64_t audio_inserted_samples = 0;
@@ -1412,6 +1471,16 @@ private:
         bool initialized = false;
     };
 
+    struct DataChannelBaseline {
+        std::uint64_t messages_sent = 0;
+        std::uint64_t messages_received = 0;
+        std::uint64_t bytes_sent = 0;
+        std::uint64_t bytes_received = 0;
+        std::uint8_t availability_mask = 0;
+        Clock::time_point observed_at{};
+        bool initialized = false;
+    };
+
     struct VideoQualityBaseline {
         std::unordered_map<std::string, double> durations;
         std::uint32_t resolution_changes = 0;
@@ -1419,7 +1488,28 @@ private:
         bool initialized = false;
     };
 
+    struct VideoDelayCounter {
+        double seconds = 0.0;
+        std::uint64_t samples = 0;
+        bool available = false;
+
+        void AddDelta(const VideoDelayCounter& previous, VideoDelayCounter& sum) const {
+            if (!available || !previous.available || !std::isfinite(seconds) ||
+                !std::isfinite(previous.seconds) || seconds < previous.seconds ||
+                previous.seconds < 0.0 || samples <= previous.samples) return;
+            sum.seconds += seconds - previous.seconds;
+            sum.samples += samples - previous.samples;
+        }
+
+        double AverageMs() const {
+            return samples > 0 ? seconds * 1000.0 / static_cast<double>(samples) : -1.0;
+        }
+    };
+
     struct VideoStatsBaseline {
+        VideoDelayCounter send_queue;
+        VideoDelayCounter assembly;
+        VideoDelayCounter jitter_buffer;
         std::uint64_t primary_frames = 0;
         std::uint64_t secondary_frames = 0;
         std::uint64_t dropped_frames = 0;
@@ -1609,6 +1699,8 @@ private:
     std::map<std::string, NetworkStatsBaseline> inbound_network_baselines_;
     std::map<std::string, NetworkStatsBaseline> outbound_network_baselines_;
     std::map<std::string, RemoteRtcpBaseline> remote_rtcp_baselines_;
+    std::map<std::string, DataChannelBaseline> data_channel_baselines_;
+    std::map<std::string, RemoteRtcpBaseline> remote_outbound_rtcp_baselines_;
     std::map<std::string, VideoQualityBaseline> video_quality_baselines_;
     std::map<std::string, VideoStatsBaseline> video_stats_baselines_;
     std::map<std::string, TransportBaseline> transport_baselines_;

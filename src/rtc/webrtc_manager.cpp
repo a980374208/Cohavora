@@ -6,6 +6,7 @@
 #endif
 #include <asio.hpp>
 #include "webrtc_manager.h"
+#include "encoded_video_source.h"
 #include "render/native_video_frame_contract.h"
 #include "auto_hardware_video_encoder.h"
 #include "bounded_encoder_worker.h"
@@ -20,14 +21,20 @@
 #include "audio_playout_transport.h"
 #include "media/audio_apm.h"
 #include "rtc_base/ssl_adapter.h"
-#include "api/create_peerconnection_factory.h"
-#if !defined(_WIN32)
+#include "api/create_modular_peer_connection_factory.h"
+#include "api/enable_media.h"
+#include "api/rtc_event_log/rtc_event_log_factory.h"
+#ifndef WEBRTC_EXCLUDE_AUDIO_PROCESSING_MODULE
 #include "api/audio/builtin_audio_processing_builder.h"
 #endif
+#include "system_wrappers/include/clock.h"
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
+#include "api/video/i420_buffer.h"
+#include "api/video/video_frame.h"
 #include "api/video_codecs/video_encoder_factory.h"
 #include "api/video_codecs/video_decoder_factory.h"
+#include "modules/video_coding/include/video_error_codes.h"
 #include "api/video_codecs/builtin_video_encoder_factory.h"
 #include "api/video_codecs/builtin_video_decoder_factory.h"
 #include "api/video_codecs/sdp_video_format.h"
@@ -84,9 +91,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 #if defined(_WIN32)
 #include <objbase.h>
 #include <mmdeviceapi.h>
@@ -113,7 +122,7 @@ int CompareCodecName(const char* left, const char* right) {
 }
 
 enum class EncoderPreference {
-    kAuto, kSoftware, kAmf, kNvenc, kQsv, kVideoToolbox, kOhosAvCodec
+    kAuto, kSoftware, kAmf, kNvenc, kQsv, kVideoToolbox, kOhosAvCodec, kPreEncoded
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     , kVaapi
 #endif
@@ -173,6 +182,8 @@ EncoderPreference ParseEncoderPreference(const std::string& preference) {
 #endif
     if (CompareCodecName(preference.c_str(), "videotoolbox") == 0) return EncoderPreference::kVideoToolbox;
     if (CompareCodecName(preference.c_str(), "ohos_avcodec") == 0) return EncoderPreference::kOhosAvCodec;
+    if (CompareCodecName(preference.c_str(), "pre_encoded") == 0 ||
+        CompareCodecName(preference.c_str(), "pre-encoded") == 0) return EncoderPreference::kPreEncoded;
     return EncoderPreference::kAuto;
 }
 
@@ -184,6 +195,7 @@ const char* PreferenceName(EncoderPreference preference) {
     case EncoderPreference::kQsv: return "qsv";
     case EncoderPreference::kVideoToolbox: return "videotoolbox";
     case EncoderPreference::kOhosAvCodec: return "ohos_avcodec";
+    case EncoderPreference::kPreEncoded: return "pre_encoded";
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     case EncoderPreference::kVaapi: return "vaapi";
 #endif
@@ -217,6 +229,38 @@ void EmitEncoderFormat(const webrtc::SdpVideoFormat& format,
 bool H265SendingAvailable() {
     return livekit::QueryDesktopH265DecodeCapability() ==
         livekit::DesktopH265DecodeCapability::Available;
+}
+
+// Guard WebRTC against sub-millisecond monotonic clock regressions observed
+// on SMP virtualized kernels while keeping NTP conversion intact.
+class MonotonicClampedClock final : public webrtc::Clock {
+public:
+    explicit MonotonicClampedClock(webrtc::Clock* base) : base_(base) {}
+
+    webrtc::Timestamp CurrentTime() override {
+        const int64_t raw_us = base_->CurrentTime().us();
+        int64_t prev = last_us_.load(std::memory_order_acquire);
+        while (raw_us > prev) {
+            if (last_us_.compare_exchange_weak(
+                    prev, raw_us, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                return webrtc::Timestamp::Micros(raw_us);
+            }
+        }
+        return webrtc::Timestamp::Micros(prev);
+    }
+
+    webrtc::NtpTime ConvertTimestampToNtpTime(webrtc::Timestamp timestamp) override {
+        return base_->ConvertTimestampToNtpTime(timestamp);
+    }
+
+private:
+    webrtc::Clock* base_;
+    std::atomic<int64_t> last_us_{std::numeric_limits<int64_t>::min()};
+};
+
+webrtc::Clock* GetMonotonicClampedClock() {
+    static auto* const clock = new MonotonicClampedClock(webrtc::Clock::GetRealTimeClock());
+    return clock;
 }
 
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
@@ -375,7 +419,8 @@ const std::vector<webrtc::SdpVideoFormat>& CachedSoftwareFormats() {
 }
 
 std::vector<webrtc::SdpVideoFormat> BackendFormats(EncoderPreference preference) {
-    if (preference == EncoderPreference::kSoftware) return CachedSoftwareFormats();
+    if (preference == EncoderPreference::kSoftware ||
+        preference == EncoderPreference::kPreEncoded) return CachedSoftwareFormats();
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
     if (HardwareRetirementFailed()) return {};
     return CachedBackendFormats();
@@ -477,29 +522,433 @@ bool IsExplicitPlatformCodecPreference(EncoderPreference preference) {
            preference == EncoderPreference::kOhosAvCodec;
 }
 
+std::atomic<std::uint32_t> g_pre_encoded_total{0};
+std::atomic<std::uint32_t> g_pre_encoded_h264{0};
+std::atomic<std::uint32_t> g_pre_encoded_h265{0};
+std::atomic<std::uint32_t> g_pre_encoded_vp8{0};
+std::atomic<std::uint32_t> g_pre_encoded_vp9{0};
+std::atomic<std::uint32_t> g_pre_encoded_av1{0};
+
+std::atomic<std::uint32_t>* PreEncodedCodecCounter(std::string_view codec_name) noexcept {
+    char buf[16] = {};
+    std::size_t len = 0;
+    for (unsigned char ch : codec_name) {
+        if (std::isspace(ch)) continue;
+        if (len >= sizeof(buf) - 1) return nullptr;
+        buf[len++] = static_cast<char>(std::tolower(ch));
+    }
+    std::string_view norm(buf, len);
+    constexpr std::string_view kVideoPrefix = "video/";
+    if (norm.rfind(kVideoPrefix, 0) == 0) {
+        norm.remove_prefix(kVideoPrefix.size());
+    }
+    if (norm == "h264") return &g_pre_encoded_h264;
+    if (norm == "h265") return &g_pre_encoded_h265;
+    if (norm == "vp8") return &g_pre_encoded_vp8;
+    if (norm == "vp9") return &g_pre_encoded_vp9;
+    if (norm == "av1") return &g_pre_encoded_av1;
+    return nullptr;
+}
+
+bool HasFormatNamed(
+        const std::vector<webrtc::SdpVideoFormat>& formats,
+        const char* expected_name) {
+    return std::any_of(formats.begin(), formats.end(),
+        [&](const webrtc::SdpVideoFormat& format) {
+            return CodecNameEquals(format, expected_name);
+        });
+}
+
+std::vector<webrtc::SdpVideoFormat> PreEncodedFallbackH264Formats() {
+    auto formats = BuildSoftwareH264Formats();
+    if (!formats.empty()) return formats;
+    formats.push_back(webrtc::CreateH264Format(
+        webrtc::H264Profile::kProfileConstrainedBaseline,
+        webrtc::H264Level::kLevel5, "1", true));
+    formats.push_back(webrtc::CreateH264Format(
+        webrtc::H264Profile::kProfileBaseline,
+        webrtc::H264Level::kLevel4, "1", true));
+    formats.push_back(webrtc::CreateH264Format(
+        webrtc::H264Profile::kProfileConstrainedBaseline,
+        webrtc::H264Level::kLevel4, "1", true));
+    formats.push_back(webrtc::CreateH264Format(
+        webrtc::H264Profile::kProfileConstrainedBaseline,
+        webrtc::H264Level::kLevel3_1, "1", true));
+    return formats;
+}
+
+webrtc::SdpVideoFormat PreEncodedFallbackH265Format() {
+    webrtc::SdpVideoFormat h265("H265", webrtc::CodecParameterMap{
+        {"profile-id", "1"}, {"tier-flag", "0"},
+        {"level-id", "153"}, {"tx-mode", "SRST"}});
+    h265.scalability_modes = {webrtc::ScalabilityMode::kL1T1};
+    return h265;
+}
+
+bool IsValidFormatForPreEncodedRouting(const webrtc::SdpVideoFormat& format) {
+    if (CodecNameEquals(format, "AV1")) {
+        const std::vector<webrtc::SdpVideoFormat> supported{
+            webrtc::SdpVideoFormat::AV1Profile0()};
+        return format.IsCodecInList(supported);
+    }
+    if (CodecNameEquals(format, "VP9")) {
+        const auto supported = webrtc::SupportedVP9Codecs(false);
+        return supported.empty() || format.IsCodecInList(supported);
+    }
+    return CodecNameEquals(format, "VP8") ||
+           CodecNameEquals(format, "H264") ||
+           CodecNameEquals(format, "H265");
+}
+
+// Dual-mode encoder wrapper used only when at least one EncodedVideoSource /
+// PreEncoded LocalVideoTrack is active for this codec. Keeps
+// supports_native_handle=true until the first frame (or multi-stream simulcast
+// InitEncode) locks the sender into either zero-copy pre-encoded pass-through
+// or the regular hardware/software encoder without triggering premature ToI420()
+// black-frame conversion in WebRTC's VideoStreamEncoder.
+class PreEncodedRoutingVideoEncoder final : public webrtc::VideoEncoder {
+public:
+    using RegularEncoderCreator = std::function<std::unique_ptr<webrtc::VideoEncoder>()>;
+
+    PreEncodedRoutingVideoEncoder(
+        std::unique_ptr<webrtc::VideoEncoder> pass_through,
+        RegularEncoderCreator create_regular,
+        std::shared_ptr<const void> keepalive = {})
+        : keepalive_(std::move(keepalive))
+        , pass_through_(std::move(pass_through))
+        , create_regular_(std::move(create_regular))
+        , pass_through_info_(pass_through_ ? pass_through_->GetEncoderInfo() : DefaultPreEncodedInfo()) {
+        pass_through_info_.supports_native_handle = true;
+    }
+
+    ~PreEncodedRoutingVideoEncoder() override = default;
+
+    int InitEncode(
+        const webrtc::VideoCodec* codec_settings,
+        const Settings& settings) override {
+        if (!codec_settings) {
+            return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+        }
+        const auto current_mode = mode_.load(std::memory_order_acquire);
+        if (current_mode == RouteMode::kPreEncoded) {
+            return pass_through_
+                ? pass_through_->InitEncode(codec_settings, settings)
+                : WEBRTC_VIDEO_CODEC_ERROR;
+        }
+        // Pre-encoded publications never use >1 simulcast stream; lock normal
+        // simulcast camera/screen senders immediately at InitEncode time.
+        if (current_mode == RouteMode::kRegular ||
+            codec_settings->numberOfSimulcastStreams > 1) {
+            if (!EnsureRegularEncoderCreated()) {
+                return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+            }
+            const int rc = regular_encoder_->InitEncode(codec_settings, settings);
+            RefreshRegularInfo();
+            if (current_mode != RouteMode::kRegular && rc >= 0) {
+                RetirePassThrough();
+                mode_.store(RouteMode::kRegular, std::memory_order_release);
+                ReplayPendingControlToRegular();
+            }
+            return rc;
+        }
+
+        if (!pass_through_) {
+            return WEBRTC_VIDEO_CODEC_ERROR;
+        }
+        const int rc = pass_through_->InitEncode(codec_settings, settings);
+        if (rc < 0) {
+            return rc;
+        }
+        saved_codec_ = *codec_settings;
+        saved_settings_.emplace(settings);
+        has_saved_init_ = true;
+        return rc;
+    }
+
+    int32_t RegisterEncodeCompleteCallback(
+        webrtc::EncodedImageCallback* callback) override {
+        callback_ = callback;
+        if (pass_through_) {
+            pass_through_->RegisterEncodeCompleteCallback(callback);
+        }
+        if (regular_encoder_) {
+            return regular_encoder_->RegisterEncodeCompleteCallback(callback);
+        }
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
+
+    void SetFecControllerOverride(
+        webrtc::FecControllerOverride* fec_controller_override) override {
+        fec_controller_ = fec_controller_override;
+        if (regular_encoder_) {
+            regular_encoder_->SetFecControllerOverride(fec_controller_override);
+        }
+    }
+
+    int32_t Release() override {
+        int32_t rc = WEBRTC_VIDEO_CODEC_OK;
+        if (pass_through_) {
+            rc = pass_through_->Release();
+        }
+        if (regular_encoder_) {
+            rc = regular_encoder_->Release();
+        }
+        has_saved_init_ = false;
+        saved_settings_.reset();
+        saved_rates_.reset();
+        saved_loss_rate_.reset();
+        saved_rtt_ms_.reset();
+        return rc;
+    }
+
+    int32_t Encode(
+        const webrtc::VideoFrame& frame,
+        const std::vector<webrtc::VideoFrameType>* frame_types) override {
+        const auto buffer = frame.video_frame_buffer();
+        if (!buffer) {
+            return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+        }
+        const bool is_pre_encoded =
+            buffer->type() == webrtc::VideoFrameBuffer::Type::kNative &&
+            buffer->storage_representation() == kPreEncodedVideoStorageRepresentation;
+        const auto current_mode = mode_.load(std::memory_order_acquire);
+
+        if (is_pre_encoded) {
+            if (current_mode == RouteMode::kRegular) {
+                return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+            }
+            if (current_mode == RouteMode::kUndecided) {
+                if (!has_saved_init_ || !pass_through_) {
+                    return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+                }
+                if (regular_encoder_) {
+                    regular_encoder_->Release();
+                    regular_encoder_.reset();
+                }
+                create_regular_ = {};
+                mode_.store(RouteMode::kPreEncoded, std::memory_order_release);
+            }
+            if (!pass_through_) {
+                return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+            }
+            const int32_t rc = pass_through_->Encode(frame, frame_types);
+            if (rc == WEBRTC_VIDEO_CODEC_OK && saved_rates_.has_value()) {
+                pass_through_->SetRates(*saved_rates_);
+                saved_rates_.reset();
+            }
+            return rc;
+        }
+
+        if (current_mode == RouteMode::kPreEncoded) {
+            return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+        }
+        if (current_mode == RouteMode::kUndecided) {
+            if (!has_saved_init_ || !saved_settings_.has_value()) {
+                return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+            }
+            if (!EnsureRegularEncoderCreated()) {
+                return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+            }
+            const int init_rc = regular_encoder_->InitEncode(&saved_codec_, *saved_settings_);
+            if (init_rc < 0) {
+                regular_encoder_.reset();
+                return init_rc;
+            }
+            RetirePassThrough();
+            RefreshRegularInfo();
+            mode_.store(RouteMode::kRegular, std::memory_order_release);
+            ReplayPendingControlToRegular();
+        }
+        if (!regular_encoder_) {
+            return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+        }
+
+        if (buffer->type() == webrtc::VideoFrameBuffer::Type::kNative) {
+            bool supports_native = false;
+            {
+                std::lock_guard lock(info_mutex_);
+                supports_native = cached_regular_info_.supports_native_handle;
+            }
+            if (!supports_native) {
+                auto i420 = buffer->ToI420();
+                if (!i420) {
+                    return WEBRTC_VIDEO_CODEC_ERROR;
+                }
+                webrtc::VideoFrame converted(frame);
+                converted.set_video_frame_buffer(i420);
+                const int32_t rc = regular_encoder_->Encode(converted, frame_types);
+                RefreshRegularInfo();
+                return rc;
+            }
+        }
+        const int32_t rc = regular_encoder_->Encode(frame, frame_types);
+        RefreshRegularInfo();
+        return rc;
+    }
+
+    void SetRates(const RateControlParameters& parameters) override {
+        const auto current_mode = mode_.load(std::memory_order_acquire);
+        if (current_mode == RouteMode::kPreEncoded) {
+            if (pass_through_) pass_through_->SetRates(parameters);
+            return;
+        }
+        if (current_mode == RouteMode::kRegular) {
+            if (regular_encoder_) {
+                regular_encoder_->SetRates(parameters);
+                RefreshRegularInfo();
+            }
+            return;
+        }
+        saved_rates_.emplace(parameters);
+    }
+
+    void OnPacketLossRateUpdate(float packet_loss_rate) override {
+        if (mode_.load(std::memory_order_acquire) == RouteMode::kRegular) {
+            if (regular_encoder_) regular_encoder_->OnPacketLossRateUpdate(packet_loss_rate);
+            return;
+        }
+        saved_loss_rate_ = packet_loss_rate;
+    }
+
+    void OnRttUpdate(int64_t rtt_ms) override {
+        if (mode_.load(std::memory_order_acquire) == RouteMode::kRegular) {
+            if (regular_encoder_) regular_encoder_->OnRttUpdate(rtt_ms);
+            return;
+        }
+        saved_rtt_ms_ = rtt_ms;
+    }
+
+    void OnLossNotification(const LossNotification& loss_notification) override {
+        if (mode_.load(std::memory_order_acquire) == RouteMode::kRegular && regular_encoder_) {
+            regular_encoder_->OnLossNotification(loss_notification);
+        }
+    }
+
+    EncoderInfo GetEncoderInfo() const override {
+        if (mode_.load(std::memory_order_acquire) == RouteMode::kRegular) {
+            std::lock_guard lock(info_mutex_);
+            return cached_regular_info_;
+        }
+        return pass_through_info_;
+    }
+
+private:
+    enum class RouteMode : std::uint8_t {
+        kUndecided = 0,
+        kPreEncoded = 1,
+        kRegular = 2,
+    };
+
+    static EncoderInfo DefaultPreEncodedInfo() {
+        EncoderInfo info;
+        info.implementation_name = "CohavoraPreEncodedPassThrough";
+        info.supports_native_handle = true;
+        info.has_trusted_rate_controller = true;
+        info.scaling_settings = ScalingSettings::kOff;
+        info.is_hardware_accelerated = false;
+        info.supports_simulcast = false;
+        return info;
+    }
+
+    bool EnsureRegularEncoderCreated() {
+        if (regular_encoder_) return true;
+        if (!create_regular_) return false;
+        regular_encoder_ = create_regular_();
+        if (!regular_encoder_) return false;
+        if (fec_controller_.has_value()) {
+            regular_encoder_->SetFecControllerOverride(*fec_controller_);
+        }
+        if (callback_) {
+            regular_encoder_->RegisterEncodeCompleteCallback(callback_);
+        }
+        return true;
+    }
+
+    void RetirePassThrough() {
+        if (pass_through_) {
+            pass_through_->Release();
+            pass_through_.reset();
+        }
+        create_regular_ = {};
+    }
+
+    void ReplayPendingControlToRegular() {
+        if (!regular_encoder_) return;
+        if (saved_rates_.has_value()) {
+            regular_encoder_->SetRates(*saved_rates_);
+            saved_rates_.reset();
+            RefreshRegularInfo();
+        }
+        if (saved_loss_rate_.has_value()) {
+            regular_encoder_->OnPacketLossRateUpdate(*saved_loss_rate_);
+            saved_loss_rate_.reset();
+        }
+        if (saved_rtt_ms_.has_value()) {
+            regular_encoder_->OnRttUpdate(*saved_rtt_ms_);
+            saved_rtt_ms_.reset();
+        }
+    }
+
+    void RefreshRegularInfo() {
+        if (!regular_encoder_) return;
+        auto info = regular_encoder_->GetEncoderInfo();
+        std::lock_guard lock(info_mutex_);
+        cached_regular_info_ = std::move(info);
+    }
+
+    // Must outlive regular_encoder_ (which may borrow simulcast_factory_).
+    std::shared_ptr<const void> keepalive_;
+    std::unique_ptr<webrtc::VideoEncoder> pass_through_;
+    std::unique_ptr<webrtc::VideoEncoder> regular_encoder_;
+    RegularEncoderCreator create_regular_;
+    EncoderInfo pass_through_info_;
+
+    mutable std::mutex info_mutex_;
+    EncoderInfo cached_regular_info_;
+    std::atomic<RouteMode> mode_{RouteMode::kUndecided};
+
+    bool has_saved_init_ = false;
+    webrtc::VideoCodec saved_codec_{};
+    std::optional<Settings> saved_settings_;
+    webrtc::EncodedImageCallback* callback_ = nullptr;
+    std::optional<webrtc::FecControllerOverride*> fec_controller_;
+    std::optional<RateControlParameters> saved_rates_;
+    std::optional<float> saved_loss_rate_;
+    std::optional<int64_t> saved_rtt_ms_;
+};
+
 class SingleStreamVideoEncoderFactory : public webrtc::VideoEncoderFactory {
 public:
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-    SingleStreamVideoEncoderFactory() = default;
+    explicit SingleStreamVideoEncoderFactory(bool enable_pre_encoded_routing = false)
+        : enable_pre_encoded_routing_(enable_pre_encoded_routing) {}
     SingleStreamVideoEncoderFactory(EncoderPreference preference,
-                                   detail::LinuxHardwareEncoderPlan plan)
-        : frozen_preference_(preference), frozen_linux_plan_(std::move(plan)) {}
+                                   detail::LinuxHardwareEncoderPlan plan,
+                                   bool enable_pre_encoded_routing = false)
+        : frozen_preference_(preference),
+          frozen_linux_plan_(std::move(plan)),
+          enable_pre_encoded_routing_(enable_pre_encoded_routing) {}
 #else
     explicit SingleStreamVideoEncoderFactory(
         bool stable_formats = false,
-        std::optional<EncoderPreference> preference_override = std::nullopt)
+        std::optional<EncoderPreference> preference_override = std::nullopt,
+        bool enable_pre_encoded_routing = false)
         : stable_formats_(stable_formats),
-          preference_override_(preference_override) {}
+          preference_override_(preference_override),
+          enable_pre_encoded_routing_(enable_pre_encoded_routing) {}
 #endif
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override {
-        std::vector<webrtc::SdpVideoFormat> formats{
-            webrtc::SdpVideoFormat("VP8")};
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
         const auto preference = CurrentPreference();
 #else
         const auto preference = preference_override_.value_or(
             video_encoder_preference.load(std::memory_order_relaxed));
 #endif
+        if (preference == EncoderPreference::kPreEncoded) {
+            return CreatePreEncodedVideoEncoderFactory()->GetSupportedFormats();
+        }
+        std::vector<webrtc::SdpVideoFormat> formats{
+            webrtc::SdpVideoFormat("VP8")};
         const auto platform_hooks = GetPlatformVideoCodecHooks();
         const bool explicit_platform = IsExplicitPlatformCodecPreference(preference);
         const bool platform_retired =
@@ -570,14 +1019,46 @@ public:
             }
 #endif
         }
+        if (detail::HasActivePreEncodedCodec("h264") && !HasFormatNamed(formats, "H264")) {
+            auto fallback_h264 = PreEncodedFallbackH264Formats();
+            formats.insert(formats.end(),
+                std::make_move_iterator(fallback_h264.begin()),
+                std::make_move_iterator(fallback_h264.end()));
+        }
+        if (detail::HasActivePreEncodedCodec("h265") && !HasFormatNamed(formats, "H265")) {
+            formats.push_back(PreEncodedFallbackH265Format());
+        }
         const auto vp9 = webrtc::SupportedVP9Codecs(true);
         formats.insert(formats.end(), vp9.begin(), vp9.end());
+        if (detail::HasActivePreEncodedCodec("vp9") && !HasFormatNamed(formats, "VP9")) {
+            webrtc::SdpVideoFormat fallback_vp9("VP9", webrtc::CodecParameterMap{{"profile-id", "0"}});
+            fallback_vp9.scalability_modes = {webrtc::ScalabilityMode::kL1T1};
+            formats.push_back(std::move(fallback_vp9));
+        }
+        if (detail::HasActivePreEncodedCodec("av1") && !HasFormatNamed(formats, "AV1")) {
+            auto av1 = webrtc::SdpVideoFormat::AV1Profile0();
+            av1.scalability_modes.push_back(webrtc::ScalabilityMode::kL1T1);
+            formats.push_back(std::move(av1));
+        }
         return formats;
     }
 
     CodecSupport QueryCodecSupport(
         const webrtc::SdpVideoFormat& format,
         std::optional<std::string> scalability_mode) const override {
+        auto support = QueryRegularCodecSupport(format, scalability_mode);
+        if (!support.is_supported &&
+            detail::HasActivePreEncodedCodec(format.name) &&
+            (!scalability_mode.has_value() || *scalability_mode == "L1T1") &&
+            format.IsCodecInList(GetSupportedFormats())) {
+            support.is_supported = true;
+        }
+        return support;
+    }
+
+    CodecSupport QueryRegularCodecSupport(
+        const webrtc::SdpVideoFormat& format,
+        std::optional<std::string> scalability_mode) const {
         CodecSupport support;
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
         const auto preference = CurrentPreference();
@@ -585,6 +1066,9 @@ public:
         const auto preference = preference_override_.value_or(
             video_encoder_preference.load(std::memory_order_relaxed));
 #endif
+        if (preference == EncoderPreference::kPreEncoded) {
+            return CreatePreEncodedVideoEncoderFactory()->QueryCodecSupport(format, scalability_mode);
+        }
         if (CodecNameEquals(format, "H264") || CodecNameEquals(format, "H265")) {
             const auto platform_hooks = GetPlatformVideoCodecHooks();
             const bool platform_retired =
@@ -647,15 +1131,41 @@ public:
         const webrtc::Environment& env,
         const webrtc::SdpVideoFormat& format) override {
         EmitEncoderFormat(format, diagnostic::VideoFormatSource::EncoderLayerFactory);
-        if (CompareCodecName(format.name.c_str(), "VP8") == 0) {
-            return webrtc::CreateVp8Encoder(env);
-        }
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
         const auto preference = CurrentPreference();
 #else
         const auto preference = preference_override_.value_or(
             video_encoder_preference.load(std::memory_order_relaxed));
 #endif
+        if (preference == EncoderPreference::kPreEncoded) {
+            return CreatePassThroughVideoEncoder(format);
+        }
+        if (enable_pre_encoded_routing_ && detail::HasActivePreEncodedCodec(format.name)) {
+            if (!IsValidFormatForPreEncodedRouting(format)) {
+                return nullptr;
+            }
+            auto pass_through = CreatePassThroughVideoEncoder(format);
+            if (pass_through) {
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+                auto copy_factory = std::make_shared<SingleStreamVideoEncoderFactory>(
+                    CurrentPreference(),
+                    frozen_linux_plan_.value_or(detail::ResolveLinuxHardwareEncoderPlan("software", {})),
+                    false);
+#else
+                auto copy_factory = std::make_shared<SingleStreamVideoEncoderFactory>(
+                    stable_formats_, preference_override_, false);
+#endif
+                return std::make_unique<PreEncodedRoutingVideoEncoder>(
+                    std::move(pass_through),
+                    [copy_factory, env, format]() {
+                        return copy_factory->Create(env, format);
+                    },
+                    copy_factory);
+            }
+        }
+        if (CompareCodecName(format.name.c_str(), "VP8") == 0) {
+            return webrtc::CreateVp8Encoder(env);
+        }
         if (CodecNameEquals(format, "H264") || CodecNameEquals(format, "H265")) {
             const auto platform_hooks = GetPlatformVideoCodecHooks();
             const bool explicit_platform =
@@ -855,6 +1365,7 @@ private:
     bool stable_formats_ = false;
     std::optional<EncoderPreference> preference_override_;
 #endif
+    bool enable_pre_encoded_routing_ = false;
 };
 
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
@@ -909,14 +1420,14 @@ public:
                              std::vector<webrtc::SdpVideoFormat> approved)
         : linux_preference_(preference), linux_plan_(std::move(plan)),
           linux_approved_h264_(std::move(approved)),
-          simulcast_factory_(std::make_unique<SingleStreamVideoEncoderFactory>(preference, linux_plan_)) {}
+          simulcast_factory_(std::make_shared<SingleStreamVideoEncoderFactory>(preference, linux_plan_, false)) {}
 #else
     explicit CustomVideoEncoderFactory(
         bool stable_process_capabilities = false,
         std::optional<EncoderPreference> preference_override = std::nullopt)
         : preference_override_(preference_override),
-          simulcast_factory_(std::make_unique<SingleStreamVideoEncoderFactory>(
-              stable_process_capabilities, preference_override)) {
+          simulcast_factory_(std::make_shared<SingleStreamVideoEncoderFactory>(
+              stable_process_capabilities, preference_override, false)) {
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
         if (stable_process_capabilities) {
             // Factory and PeerConnection CodecVendors cache independently.
@@ -961,6 +1472,9 @@ public:
         const auto legacy_formats = stable_formats_.empty()
             ? simulcast_factory_->GetSupportedFormats() : stable_formats_;
         AppendFormatsNamed(formats, legacy_formats, "VP8");
+        if (detail::HasActivePreEncodedCodec("vp8") && !HasFormatNamed(formats, "VP8")) {
+            formats.emplace_back("VP8");
+        }
         AppendFormatsNamed(formats, legacy_formats, "H264");
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
         if (!linux_plan_.software_only) {
@@ -973,9 +1487,23 @@ public:
             });
         }
 #endif
+        if (detail::HasActivePreEncodedCodec("h264") && !HasFormatNamed(formats, "H264")) {
+            auto fallback_h264 = PreEncodedFallbackH264Formats();
+            formats.insert(formats.end(),
+                std::make_move_iterator(fallback_h264.begin()),
+                std::make_move_iterator(fallback_h264.end()));
+        }
         AppendFormatsNamed(formats, legacy_formats, "H265");
+        if (detail::HasActivePreEncodedCodec("h265") && !HasFormatNamed(formats, "H265")) {
+            formats.push_back(PreEncodedFallbackH265Format());
+        }
         const auto vp9_formats = webrtc::SupportedVP9Codecs(true);
         formats.insert(formats.end(), vp9_formats.begin(), vp9_formats.end());
+        if (detail::HasActivePreEncodedCodec("vp9") && !HasFormatNamed(formats, "VP9")) {
+            webrtc::SdpVideoFormat fallback_vp9("VP9", webrtc::CodecParameterMap{{"profile-id", "0"}});
+            fallback_vp9.scalability_modes = {webrtc::ScalabilityMode::kL1T1};
+            formats.push_back(std::move(fallback_vp9));
+        }
         // SetParameters validates an explicit mode against the advertised RTP
         // capability. Keep it consistent with QueryCodecSupport and libaom.
         auto av1 = webrtc::SdpVideoFormat::AV1Profile0();
@@ -993,6 +1521,19 @@ public:
     CodecSupport QueryCodecSupport(
         const webrtc::SdpVideoFormat& format,
         std::optional<std::string> scalability_mode) const override {
+        auto support = QueryRegularCodecSupport(format, scalability_mode);
+        if (!support.is_supported &&
+            detail::HasActivePreEncodedCodec(format.name) &&
+            (!scalability_mode.has_value() || *scalability_mode == "L1T1") &&
+            format.IsCodecInList(GetSupportedFormats())) {
+            support.is_supported = true;
+        }
+        return support;
+    }
+
+    CodecSupport QueryRegularCodecSupport(
+        const webrtc::SdpVideoFormat& format,
+        std::optional<std::string> scalability_mode) const {
         if (CodecNameEquals(format, "VP8") || CodecNameEquals(format, "H264") ||
             CodecNameEquals(format, "H265")) {
             if (!stable_formats_.empty() &&
@@ -1036,6 +1577,69 @@ public:
         const auto preference = preference_override_.value_or(
             video_encoder_preference.load(std::memory_order_relaxed));
 #endif
+        if (preference == EncoderPreference::kPreEncoded) {
+            return CreatePassThroughVideoEncoder(format);
+        }
+        if (detail::HasActivePreEncodedCodec(format.name)) {
+            if (!IsValidFormatForPreEncodedRouting(format)) {
+                return nullptr;
+            }
+            auto pass_through = CreatePassThroughVideoEncoder(format);
+            if (pass_through) {
+                auto simulcast_factory = simulcast_factory_;
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+                const auto linux_pref = linux_preference_;
+                const auto linux_plan = linux_plan_;
+                const auto linux_approved = linux_approved_h264_;
+                return std::make_unique<PreEncodedRoutingVideoEncoder>(
+                    std::move(pass_through),
+                    [env, format, simulcast_factory, linux_pref, linux_plan, linux_approved]() {
+                        return CreateRegularEncoderWithState(
+                            env, format, simulcast_factory.get(),
+                            linux_pref, linux_plan, linux_approved);
+                    },
+                    simulcast_factory);
+#else
+                const auto pref_override = preference_override_;
+                return std::make_unique<PreEncodedRoutingVideoEncoder>(
+                    std::move(pass_through),
+                    [env, format, simulcast_factory, pref_override]() {
+                        return CreateRegularEncoderWithState(
+                            env, format, simulcast_factory.get(), pref_override);
+                    },
+                    simulcast_factory);
+#endif
+            }
+        }
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+        return CreateRegularEncoderWithState(
+            env, format, simulcast_factory_.get(),
+            linux_preference_, linux_plan_, linux_approved_h264_);
+#else
+        return CreateRegularEncoderWithState(
+            env, format, simulcast_factory_.get(), preference_override_);
+#endif
+    }
+
+private:
+    static std::unique_ptr<webrtc::VideoEncoder> CreateRegularEncoderWithState(
+        const webrtc::Environment& env,
+        const webrtc::SdpVideoFormat& format,
+        webrtc::VideoEncoderFactory* simulcast_factory,
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+        EncoderPreference linux_preference,
+        const detail::LinuxHardwareEncoderPlan& linux_plan,
+        const std::vector<webrtc::SdpVideoFormat>& linux_approved_h264
+#else
+        std::optional<EncoderPreference> preference_override
+#endif
+    ) {
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+        const auto preference = linux_preference;
+#else
+        const auto preference = preference_override.value_or(
+            video_encoder_preference.load(std::memory_order_relaxed));
+#endif
         if (CodecNameEquals(format, "H264") || CodecNameEquals(format, "H265")) {
             const auto platform_hooks = GetPlatformVideoCodecHooks();
             const bool platform_retired =
@@ -1058,17 +1662,17 @@ public:
         }
         if (CodecNameEquals(format, "H265")) {
             // HEVC backend contract is SRST/L1T1. Do not wrap it in simulcast.
-            return simulcast_factory_->Create(env, format);
+            return simulcast_factory ? simulcast_factory->Create(env, format) : nullptr;
         }
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
         if (CodecNameEquals(format, "H264")) {
-            if (!linux_plan_.software_only && (detail::LinuxHardwareEncoderRetirementFailed() ||
-                linux_plan_.generation != GetVideoEncoderCapabilities().generation))
+            if (!linux_plan.software_only && (detail::LinuxHardwareEncoderRetirementFailed() ||
+                linux_plan.generation != GetVideoEncoderCapabilities().generation))
                 return nullptr;
-            if (!linux_plan_.software_only && std::none_of(linux_approved_h264_.begin(), linux_approved_h264_.end(),
+            if (!linux_plan.software_only && std::none_of(linux_approved_h264.begin(), linux_approved_h264.end(),
                 [&](const auto& approved) { return approved.parameters == format.parameters; })) return nullptr;
             auto factory = std::make_unique<SingleStreamVideoEncoderFactory>(
-                linux_preference_, linux_plan_);
+                linux_preference, linux_plan, false);
             auto adapter = std::make_unique<webrtc::SimulcastEncoderAdapter>(
                 env, factory.get(), nullptr, format);
             auto encoder = std::make_unique<LinuxOwnedSimulcastEncoder>(
@@ -1078,8 +1682,9 @@ public:
         }
 #endif
         if (CodecNameEquals(format, "VP8") || CodecNameEquals(format, "H264")) {
+            if (!simulcast_factory) return nullptr;
             auto encoder = std::make_unique<webrtc::SimulcastEncoderAdapter>(
-                env, simulcast_factory_.get(), nullptr, format);
+                env, simulcast_factory, nullptr, format);
             if (CodecNameEquals(format, "H264")) {
                 EmitEncoderFormat(format, diagnostic::VideoFormatSource::EncoderFactory);
                 return std::make_unique<detail::FinalH264LevelGuard>(std::move(encoder), format);
@@ -1093,15 +1698,14 @@ public:
             return webrtc::CreateLibaomAv1Encoder(env);
         }
         if (CodecNameEquals(format, "VP9")) {
+            if (!simulcast_factory) return nullptr;
             const auto supported_formats = webrtc::SupportedVP9Codecs(false);
             if (!format.IsCodecInList(supported_formats)) return nullptr;
             return std::make_unique<webrtc::SimulcastEncoderAdapter>(
-                env, simulcast_factory_.get(), nullptr, format);
+                env, simulcast_factory, nullptr, format);
         }
         return nullptr;
     }
-
-private:
     static bool CodecNameEquals(
         const webrtc::SdpVideoFormat& format,
         const char* expected) {
@@ -1127,7 +1731,7 @@ private:
     std::optional<EncoderPreference> preference_override_;
 #endif
     std::vector<webrtc::SdpVideoFormat> stable_formats_;
-    std::unique_ptr<webrtc::VideoEncoderFactory> simulcast_factory_;
+    std::shared_ptr<webrtc::VideoEncoderFactory> simulcast_factory_;
 };
 
 bool BuiltinSoftwareH264DecoderAvailable() {
@@ -1678,6 +2282,10 @@ public:
 
     int32_t PlayoutDelay(uint16_t* delayMS) const override {
         return inner_ ? inner_->PlayoutDelay(delayMS) : 0;
+    }
+
+    std::optional<Stats> GetStats() const override {
+        return inner_ ? inner_->GetStats() : std::nullopt;
     }
 
     // Windows uses the application's WASAPI capture. Linux uses the native
@@ -2717,14 +3325,167 @@ std::unique_ptr<webrtc::VideoEncoderFactory> CreateSingleStreamVideoEncoderFacto
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     if (parsed) {
         return std::make_unique<SingleStreamVideoEncoderFactory>(
-            *parsed, ResolveLinuxHardwareEncoderPlan(preference, {}));
+            *parsed, ResolveLinuxHardwareEncoderPlan(preference, {}), true);
     }
-    return std::make_unique<SingleStreamVideoEncoderFactory>();
+    return std::make_unique<SingleStreamVideoEncoderFactory>(true);
 #else
-    return std::make_unique<SingleStreamVideoEncoderFactory>(false, parsed);
+    return std::make_unique<SingleStreamVideoEncoderFactory>(false, parsed, true);
 #endif
 }
+
+void RegisterActivePreEncodedCodec(std::string_view codec_name) noexcept {
+    if (auto* counter = PreEncodedCodecCounter(codec_name)) {
+        counter->fetch_add(1, std::memory_order_acq_rel);
+        g_pre_encoded_total.fetch_add(1, std::memory_order_acq_rel);
+    }
+}
+
+void UnregisterActivePreEncodedCodec(std::string_view codec_name) noexcept {
+    if (auto* counter = PreEncodedCodecCounter(codec_name)) {
+        std::uint32_t current = counter->load(std::memory_order_acquire);
+        while (current > 0) {
+            if (counter->compare_exchange_weak(
+                    current, current - 1,
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire)) {
+                std::uint32_t total = g_pre_encoded_total.load(std::memory_order_acquire);
+                while (total > 0 &&
+                       !g_pre_encoded_total.compare_exchange_weak(
+                           total, total - 1,
+                           std::memory_order_acq_rel,
+                           std::memory_order_acquire)) {
+                }
+                break;
+            }
+        }
+    }
+}
+
+bool HasActivePreEncodedTracks() noexcept {
+    return g_pre_encoded_total.load(std::memory_order_acquire) > 0;
+}
+
+bool HasActivePreEncodedCodec(std::string_view codec_name) noexcept {
+    if (const auto* counter = PreEncodedCodecCounter(codec_name)) {
+        return counter->load(std::memory_order_acquire) > 0;
+    }
+    return false;
+}
 } // namespace detail
+
+namespace {
+
+// PeerConnectionFactory caches its internal CodecVendor snapshot once at
+// construction time. Forward GetRtpSenderCapabilities(VIDEO) so active
+// pre-encoded tracks (e.g. H.265 on hosts without a regular H.265 encoder) are
+// dynamically reflected in sender capability queries without advertising them
+// when no pre-encoded track is active.
+class PreEncodedAwarePeerConnectionFactory : public webrtc::PeerConnectionFactoryInterface {
+public:
+    explicit PreEncodedAwarePeerConnectionFactory(
+        webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> inner)
+        : inner_(std::move(inner)) {}
+
+    void SetOptions(const Options& options) override {
+        inner_->SetOptions(options);
+    }
+
+    webrtc::RTCErrorOr<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>>
+    CreatePeerConnectionOrError(
+        const webrtc::PeerConnectionInterface::RTCConfiguration& configuration,
+        webrtc::PeerConnectionDependencies dependencies) override {
+        return inner_->CreatePeerConnectionOrError(
+            configuration, std::move(dependencies));
+    }
+
+    webrtc::RtpCapabilities GetRtpSenderCapabilities(webrtc::MediaType kind) const override {
+        auto caps = inner_->GetRtpSenderCapabilities(kind);
+        if (kind != webrtc::MediaType::VIDEO || !detail::HasActivePreEncodedTracks()) {
+            return caps;
+        }
+        const auto encoder_factory = CreateVideoEncoderFactory();
+        if (!encoder_factory) {
+            return caps;
+        }
+        const auto initial_codecs = caps.codecs;
+        const auto resiliency_it = std::find_if(caps.codecs.begin(), caps.codecs.end(),
+            [](const webrtc::RtpCodecCapability& c) { return c.IsResiliencyCodec(); });
+        auto insert_offset = std::distance(caps.codecs.begin(), resiliency_it);
+        for (const auto& format : encoder_factory->GetSupportedFormats()) {
+            if (!detail::HasActivePreEncodedCodec(format.name)) {
+                continue;
+            }
+            const bool family_present_initially = std::any_of(
+                initial_codecs.begin(), initial_codecs.end(),
+                [&](const webrtc::RtpCodecCapability& existing) {
+                    return existing.IsMediaCodec() &&
+                        CompareCodecName(existing.name.c_str(), format.name.c_str()) == 0;
+                });
+            if (family_present_initially) {
+                continue;
+            }
+            const bool exact_duplicate = std::any_of(caps.codecs.begin(), caps.codecs.end(),
+                [&](const webrtc::RtpCodecCapability& existing) {
+                    return existing.IsMediaCodec() &&
+                        CompareCodecName(existing.name.c_str(), format.name.c_str()) == 0 &&
+                        existing.parameters == format.parameters;
+                });
+            if (exact_duplicate) {
+                continue;
+            }
+            webrtc::RtpCodecCapability cap;
+            cap.name = format.name;
+            cap.kind = webrtc::MediaType::VIDEO;
+            cap.clock_rate = 90000;
+            cap.parameters = format.parameters;
+            for (const auto& mode : format.scalability_modes) {
+                cap.scalability_modes.push_back(mode);
+            }
+            caps.codecs.insert(caps.codecs.begin() + insert_offset, std::move(cap));
+            ++insert_offset;
+        }
+        return caps;
+    }
+
+    webrtc::RtpCapabilities GetRtpReceiverCapabilities(webrtc::MediaType kind) const override {
+        return inner_->GetRtpReceiverCapabilities(kind);
+    }
+
+    webrtc::scoped_refptr<webrtc::MediaStreamInterface> CreateLocalMediaStream(
+        const std::string& stream_id) override {
+        return inner_->CreateLocalMediaStream(stream_id);
+    }
+
+    webrtc::scoped_refptr<webrtc::AudioSourceInterface> CreateAudioSource(
+        const webrtc::AudioOptions& options) override {
+        return inner_->CreateAudioSource(options);
+    }
+
+    webrtc::scoped_refptr<webrtc::VideoTrackInterface> CreateVideoTrack(
+        webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source,
+        absl::string_view label) override {
+        return inner_->CreateVideoTrack(std::move(source), label);
+    }
+
+    webrtc::scoped_refptr<webrtc::AudioTrackInterface> CreateAudioTrack(
+        const std::string& label,
+        webrtc::AudioSourceInterface* source) override {
+        return inner_->CreateAudioTrack(label, source);
+    }
+
+    bool StartAecDump(FILE* file, int64_t max_size_bytes) override {
+        return inner_->StartAecDump(file, max_size_bytes);
+    }
+
+    void StopAecDump() override {
+        inner_->StopAecDump();
+    }
+
+private:
+    webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> inner_;
+};
+
+} // namespace
 
 bool IsVideoEncoderFormatSupported(
     const std::string& codec_name,
@@ -2775,9 +3536,20 @@ bool WebRTCManager::InitializeLocked() {
         return true;
     }
 
-    // Ensure COM multithreaded apartment is initialized on the current thread
+    // Ensure COM multithreaded apartment is balanced on the caller thread during setup
 #if defined(_WIN32)
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct ScopedComMtaGuard {
+        bool should_uninit = false;
+        ScopedComMtaGuard() noexcept {
+            const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            should_uninit = SUCCEEDED(hr);
+        }
+        ~ScopedComMtaGuard() {
+            if (should_uninit) {
+                CoUninitialize();
+            }
+        }
+    } com_guard;
 #endif
 
     // Suppress native WebRTC log output
@@ -2819,7 +3591,7 @@ bool WebRTCManager::InitializeLocked() {
 #endif
     auto video_decoder_factory = CreateVideoDecoderFactory();
 
-    auto env = webrtc::CreateEnvironment();
+    auto env = webrtc::CreateEnvironment(GetMonotonicClampedClock());
     const auto audio_hooks = GetPlatformAudioDeviceHooks();
     os_managed_audio_routing_ = false;
     // Windows ADM owns a ScopedCOMInitializer. Construct it on the same
@@ -2979,28 +3751,44 @@ bool WebRTCManager::InitializeLocked() {
             [this]() { ScheduleNativeUplinkApmFallbackReapply(); });
         webrtc::BuiltinAudioProcessingBuilder apm_builder;
         apm_builder.SetCapturePostProcessing(std::move(post_processor));
-        engine_apm_ = apm_builder.Build(webrtc::CreateEnvironment());
+        engine_apm_ = apm_builder.Build(env);
         ApplyNativeUplinkApmConfigLocked();
         initial_engine_apm = engine_apm_;
     }
 #endif
 
-    factory_ = webrtc::CreatePeerConnectionFactory(
-        network_thread_.get(),
-        worker_thread_.get(),
-        signaling_thread_.get(),
-        adm_,
-        audio_encoder_factory,
-        audio_decoder_factory,
-        std::move(video_encoder_factory),
-        std::move(video_decoder_factory),
-        webrtc::scoped_refptr<webrtc::AudioMixer>(), 
+    webrtc::PeerConnectionFactoryDependencies pcf_deps;
+    pcf_deps.network_thread = network_thread_.get();
+    pcf_deps.worker_thread = worker_thread_.get();
+    pcf_deps.signaling_thread = signaling_thread_.get();
+    pcf_deps.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
+    pcf_deps.env = env;
+    if (network_thread_) {
+        pcf_deps.socket_factory = network_thread_->socketserver();
+    }
+    pcf_deps.adm = adm_;
+    pcf_deps.audio_encoder_factory = std::move(audio_encoder_factory);
+    pcf_deps.audio_decoder_factory = std::move(audio_decoder_factory);
 #if !defined(_WIN32)
-        initial_engine_apm
-#else
-        webrtc::scoped_refptr<webrtc::AudioProcessing>()
+    if (initial_engine_apm != nullptr) {
+        pcf_deps.audio_processing_builder =
+            webrtc::CustomAudioProcessing(std::move(initial_engine_apm));
+    } else
 #endif
-    );
+    {
+#ifndef WEBRTC_EXCLUDE_AUDIO_PROCESSING_MODULE
+        pcf_deps.audio_processing_builder =
+            std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
+#endif
+    }
+    pcf_deps.video_encoder_factory = std::move(video_encoder_factory);
+    pcf_deps.video_decoder_factory = std::move(video_decoder_factory);
+    webrtc::EnableMedia(pcf_deps);
+
+    auto raw_factory = webrtc::CreateModularPeerConnectionFactory(std::move(pcf_deps));
+    factory_ = raw_factory
+        ? webrtc::make_ref_counted<PreEncodedAwarePeerConnectionFactory>(std::move(raw_factory))
+        : nullptr;
 
     if (!factory_) {
         EmitRtcLifecycle(diagnostic::RtcStatus::FactoryFailed);
@@ -3865,11 +4653,11 @@ void WebRTCManager::DeinitializeLocked() {
         }
     }
 
-    if (worker_thread_) {
-        worker_thread_->BlockingCall([]() {});
-    }
     if (signaling_thread_) {
         signaling_thread_->BlockingCall([]() {});
+    }
+    if (worker_thread_) {
+        worker_thread_->BlockingCall([]() {});
     }
     if (network_thread_) {
         network_thread_->BlockingCall([]() {});

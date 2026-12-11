@@ -2,6 +2,7 @@ package com.cohavora.core.network
 
 import com.cohavora.core.model.AppStrings
 import com.cohavora.kernel.ProtocolNative
+import com.cohavora.kernel.runCatchingLogged
 import java.net.URI
 import org.json.JSONObject
 
@@ -35,8 +36,10 @@ data class ServiceEndpointEvaluation(
  * Validates and normalizes OpenMeeting server URLs, enforcing same-origin and secure-transport boundaries.
  */
 object ServiceEndpointPolicy {
+    private const val LOG_TAG = "ServiceEndpointPolicy"
+
     fun evaluate(rawUrl: String, allowInsecureHttp: Boolean): ServiceEndpointEvaluation {
-        val obj = runCatching {
+        val obj = runCatchingLogged(LOG_TAG, "evaluateEndpointJson") {
             JSONObject(ProtocolNative.evaluateEndpointJson(rawUrl, allowInsecureHttp))
         }.getOrNull() ?: return ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
         val statusCode = obj.optInt("status", 1)
@@ -45,7 +48,7 @@ object ServiceEndpointPolicy {
             0 -> ServiceEndpointEvaluation(ServiceEndpointStatus.Unconfigured, "")
             4 -> ServiceEndpointEvaluation(ServiceEndpointStatus.InsecureTransportBlocked, "")
             2, 3 -> {
-                val uri = runCatching { URI(canonical) }.getOrNull()
+                val uri = runCatchingLogged(LOG_TAG, "parseCanonicalUri") { URI(canonical) }.getOrNull()
                     ?: return ServiceEndpointEvaluation(ServiceEndpointStatus.InvalidUrl, "")
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 val host = uri.host.orEmpty().lowercase()

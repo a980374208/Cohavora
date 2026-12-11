@@ -164,6 +164,26 @@ CredentialValidationError ValidateAccountCredentials(
     return CredentialValidationError::None;
 }
 
+PasswordUpdateValidationError ValidatePasswordUpdate(
+    std::string_view current_password,
+    std::string_view new_password,
+    std::string_view confirm_password) noexcept {
+    if (current_password.empty()) {
+        return PasswordUpdateValidationError::CurrentPasswordRequired;
+    }
+    if (TrimAsciiWhitespace(new_password).size() < static_cast<size_t>(kMinPasswordLength) ||
+        new_password.size() > static_cast<size_t>(kMaxPasswordLength)) {
+        return PasswordUpdateValidationError::NewPasswordLength;
+    }
+    if (new_password != confirm_password) {
+        return PasswordUpdateValidationError::ConfirmMismatch;
+    }
+    if (new_password == current_password) {
+        return PasswordUpdateValidationError::SameAsCurrent;
+    }
+    return PasswordUpdateValidationError::None;
+}
+
 bool HasSafeServicePath(std::string_view encoded_path) noexcept {
     if (encoded_path.size() >= 2 &&
         encoded_path[encoded_path.size() - 1] == '/' &&

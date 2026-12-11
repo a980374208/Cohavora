@@ -10,6 +10,7 @@ function emptyZoomViewportContent(): void {}
 export struct ZoomableShareViewportContainer {
   @BuilderParam content: () => void = emptyZoomViewportContent;
   @BuilderParam overlayContent: () => void = emptyZoomViewportContent;
+  @Prop overlayPassThrough: boolean = false;
   @Prop zoomEnabled: boolean = true;
   @Prop stageTag: string = '';
   @Prop contentWidth: number = 0;
@@ -67,6 +68,7 @@ export struct ZoomableShareViewportContainer {
         ).height)
         .scale({ x: this.scaleValue, y: this.scaleValue, centerX: '50%', centerY: '50%' })
         .translate({ x: this.offsetX, y: this.offsetY })
+        .hitTestBehavior(this.overlayPassThrough ? HitTestMode.None : HitTestMode.Default)
       }
       if (this.scaleValue > 1.05) {
         Text(`${this.scaleValue.toFixed(1)}×`)

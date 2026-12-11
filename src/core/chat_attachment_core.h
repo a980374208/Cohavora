@@ -24,6 +24,9 @@ inline constexpr std::int64_t kRecoveryCacheBytes = 128LL * 1024 * 1024;
 inline constexpr std::int32_t kMaxRecoveryBatch = 64;
 inline constexpr std::size_t kMaxInboundTransfers = 64;
 inline constexpr std::size_t kMaxInboundTotalBytes = 64u * 1024u * 1024u;
+inline constexpr std::size_t kMaxInboundTransfersPerSender = 4;
+inline constexpr std::size_t kMaxInboundBytesPerSender = 24u * 1024u * 1024u;
+inline constexpr std::size_t kMaxInboundDecodePeakBytes = 96u * 1024u * 1024u;
 inline constexpr std::size_t kMaxCompletedTerminals = 1024;
 inline constexpr std::size_t kMaxReplayQueue = 128;
 inline constexpr std::size_t kMaxCacheEntries = 128;
@@ -37,6 +40,21 @@ using Sha256Digest = std::array<std::uint8_t, 32>;
 
 [[nodiscard]] std::string EncodeBase64(const std::uint8_t *data, std::size_t size);
 [[nodiscard]] bool DecodeBase64Strict(std::string_view input, std::vector<std::uint8_t> &out);
+
+[[nodiscard]] std::string MakeRemoteChatUiId(
+    std::string_view sender_identity,
+    std::string_view wire_msg_id,
+    std::int64_t seq = 0,
+    std::uint64_t local_counter = 0);
+
+[[nodiscard]] bool CanRemoteRecall(
+    std::string_view actor_identity,
+    bool entry_is_mine,
+    std::string_view entry_sender_identity) noexcept;
+
+[[nodiscard]] std::string BuildAttachmentCacheFileName(
+    std::string_view scope_id,
+    std::string_view raw_file_name);
 
 enum class ChatPacketKind : std::int32_t {
     PlainText = 0,
@@ -180,6 +198,10 @@ class InboundAttachmentAssembler final {
 public:
     [[nodiscard]] std::size_t activeCount() const noexcept { return transfers_.size(); }
     [[nodiscard]] std::size_t terminalCount() const noexcept { return completed_terminals_.size(); }
+    [[nodiscard]] std::size_t activeIncomingBytes() const noexcept;
+    [[nodiscard]] std::size_t peakDecodeAccountedBytes() const noexcept;
+    [[nodiscard]] std::size_t senderActiveCount(std::string_view sender_identity) const noexcept;
+    [[nodiscard]] std::size_t senderActiveBytes(std::string_view sender_identity) const noexcept;
     void SetDeferCompletionCommit(bool defer) noexcept { defer_completion_commit_ = defer; }
 
     InboundStepResult OnMediaPacket(

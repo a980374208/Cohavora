@@ -8,9 +8,11 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtCore/QUuid>
+#include <QtCore/qscopeguard.h>
 #include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QSslConfiguration>
 #include <QtNetwork/QSslSocket>
+#include <openssl/crypto.h>
 
 namespace OpenMeeting {
 namespace {
@@ -105,6 +107,7 @@ bool isTransientTransportError(QNetworkReply::NetworkError error) noexcept {
 
 struct OpenMeetingHttpClient::PostAttemptContext {
     QUrl targetUrl;
+    QString path;
     QString opId;
     QByteArray postData;
     QByteArray authToken;
@@ -112,10 +115,25 @@ struct OpenMeetingHttpClient::PostAttemptContext {
     bool authenticated = true;
     bool retryable = false;
     bool allowStaleResponse = false;
+    bool hasReplayedAfterRefresh = false;
     quint64 revision = 0;
     quint64 stateRevision = 0;
     QString service;
     std::function<void(bool ok, const QJsonValue &data, HttpError error)> finish;
+
+    ~PostAttemptContext() {
+        if (!postData.isEmpty() &&
+            (path == QStringLiteral("/user/update_user_password") ||
+             path == QStringLiteral("/user/login") ||
+             path == QStringLiteral("/user/refresh_token"))) {
+            OPENSSL_cleanse(postData.data(), static_cast<size_t>(postData.size()));
+            postData.clear();
+        }
+        if (!authToken.isEmpty()) {
+            OPENSSL_cleanse(authToken.data(), static_cast<size_t>(authToken.size()));
+            authToken.clear();
+        }
+    }
 };
 
 OpenMeetingHttpClient::OpenMeetingHttpClient(QObject *parent)
@@ -160,6 +178,10 @@ void OpenMeetingHttpClient::setToken(const QString &token) {
     _currentUser.token = token;
 }
 
+void OpenMeetingHttpClient::setTokenRefreshHandler(TokenRefreshHandler handler) {
+    _tokenRefreshHandler = std::move(handler);
+}
+
 void OpenMeetingHttpClient::setCurrentUser(const UserInfo &user) {
     ++_authRevision;
     commitCurrentUser(user);
@@ -173,6 +195,56 @@ void OpenMeetingHttpClient::commitCurrentUser(const UserInfo &user) {
     }
     _currentUser = user;
     _token = user.token;
+}
+
+void OpenMeetingHttpClient::updateRefreshedToken(const QString &newToken) {
+    if (!newToken.isEmpty()) {
+        _lastRejectedStateRevision.reset();
+        _lastRejectedService.clear();
+    }
+    _token = newToken;
+    _currentUser.token = newToken;
+}
+
+bool OpenMeetingHttpClient::tryHandleRecoverableTokenExpiry(
+    const std::shared_ptr<PostAttemptContext> &attemptContext,
+    const HttpError &err,
+    const QJsonValue &dataVal,
+    const std::function<bool()> &isCurrent) {
+    if (!attemptContext || !attemptContext->authenticated || !isCurrent() ||
+        attemptContext->hasReplayedAfterRefresh || !_tokenRefreshHandler ||
+        _currentUser.refreshToken.isEmpty() ||
+        !cohavora::auth::CanReplayAfterTokenRefresh(attemptContext->path.toStdString())) {
+        return false;
+    }
+    const auto rejection = cohavora::auth::ClassifyCredentialRejectionV2(
+        err.httpStatus, err.businessCode != 0 ? err.businessCode : err.code, {});
+    if (rejection != cohavora::auth::CredentialRejectionV2::RecoverableAccessExpired) {
+        return false;
+    }
+
+    const QPointer<OpenMeetingHttpClient> self(this);
+    const QString failedToken = QString::fromUtf8(attemptContext->authToken);
+    _tokenRefreshHandler(failedToken, [self, attemptContext, err, dataVal, isCurrent](
+            TokenRefreshStatus status, const QString &newToken) {
+        if (status == TokenRefreshStatus::Refreshed && !newToken.isEmpty()) {
+            if (!self || !isCurrent()) {
+                attemptContext->finish(false, QJsonValue(), supersededRequest());
+                return;
+            }
+            attemptContext->hasReplayedAfterRefresh = true;
+            attemptContext->authToken = newToken.toUtf8();
+            attemptContext->opId = QString::number(QDateTime::currentMSecsSinceEpoch());
+            self->sendPostAttempt(attemptContext, 1);
+            return;
+        }
+        if (status == TokenRefreshStatus::TerminalFailure && self && self->_token.isEmpty()) {
+            self->_lastRejectedStateRevision = attemptContext->stateRevision;
+            self->_lastRejectedService = attemptContext->service;
+        }
+        attemptContext->finish(false, dataVal, err);
+    });
+    return true;
 }
 
 void OpenMeetingHttpClient::sendPost(
@@ -264,6 +336,7 @@ void OpenMeetingHttpClient::sendPostToEndpoint(
 
     auto attemptContext = std::make_shared<PostAttemptContext>();
     attemptContext->targetUrl = targetUrl;
+    attemptContext->path = path;
     if (path == QStringLiteral("/meeting/create_immediate_meeting")
             || path == QStringLiteral("/meeting/book_meeting"))
         attemptContext->creationEncryption = context.creationEncryption;
@@ -360,6 +433,12 @@ void OpenMeetingHttpClient::sendPostAttempt(
     const auto rejectCredential = [self, attemptContext, isCurrent](const HttpError &error) {
         if (!isCurrent() || !attemptContext->authenticated || attemptContext->authToken.isEmpty() ||
             error.failureLayer != HttpFailureLayer::Business || !error.isTokenExpired()) return;
+        const auto rejection = cohavora::auth::ClassifyCredentialRejectionV2(
+            error.httpStatus, error.businessCode != 0 ? error.businessCode : error.code, {});
+        if (rejection == cohavora::auth::CredentialRejectionV2::None ||
+            rejection == cohavora::auth::CredentialRejectionV2::TransientBackendUnavailable) {
+            return;
+        }
         self->_lastRejectedStateRevision = attemptContext->stateRevision;
         self->_lastRejectedService = attemptContext->service;
         emit self->credentialRejected(error.code);
@@ -432,6 +511,9 @@ void OpenMeetingHttpClient::sendPostAttempt(
                 err.message = errMsg;
                 err.failureLayer = hasErrCode
                     ? HttpFailureLayer::Business : HttpFailureLayer::Network;
+                if (tryHandleRecoverableTokenExpiry(attemptContext, err, dataVal, isCurrent)) {
+                    return;
+                }
                 rejectCredential(err);
                 attemptContext->finish(false, dataVal, err);
                 return;
@@ -442,6 +524,10 @@ void OpenMeetingHttpClient::sendPostAttempt(
         if (reply->error() != QNetworkReply::NoError) {
             err.code = static_cast<int>(ErrorCode::NetworkError);
             err.failureLayer = HttpFailureLayer::Network;
+            if (httpStatus == 401 &&
+                tryHandleRecoverableTokenExpiry(attemptContext, err, QJsonValue(), isCurrent)) {
+                return;
+            }
             const QString rawErr = reply->errorString();
             if (httpStatus == 502 || rawErr.contains("Bad Gateway", Qt::CaseInsensitive)) {
                 err.message = QCoreApplication::translate("MeetingUI", "502 Bad Gateway: The OpenMeeting server is not running. Run mage start on the server.");
@@ -553,10 +639,21 @@ void OpenMeetingHttpClient::login(const QString &account, const QString &passwor
 }
 
 void OpenMeetingHttpClient::requestLogin(const QString &account, const QString &password, ResultCallback<UserInfo> callback) {
+    requestLogin(account, password, LoginClientMetadata{}, std::move(callback));
+}
+
+void OpenMeetingHttpClient::requestLogin(const QString &account,
+                                         const QString &password,
+                                         const LoginClientMetadata &metadata,
+                                         ResultCallback<UserInfo> callback) {
     if (rejectInvalidCredentials(this, account, password, callback)) return;
     QJsonObject body;
     body["account"] = account;
     body["password"] = password;
+    if (!metadata.deviceId.isEmpty()) body["deviceID"] = metadata.deviceId;
+    if (!metadata.platform.isEmpty()) body["platform"] = metadata.platform;
+    if (!metadata.deviceName.isEmpty()) body["deviceName"] = metadata.deviceName;
+    if (!metadata.appVersion.isEmpty()) body["appVersion"] = metadata.appVersion;
 
     sendPost("/user/login", body, [callback](bool ok, const QJsonValue &data, const HttpError &err) {
         if (!ok) {
@@ -623,6 +720,62 @@ void OpenMeetingHttpClient::requestLogout(ResultCallback<bool> callback) {
     sendPost("/user/logout", body, [callback](bool ok, const QJsonValue &, const HttpError &err) {
         if (callback) callback(ok, ok, err);
     });
+}
+
+void OpenMeetingHttpClient::refreshToken(const QString &refreshToken,
+                                         const QString &deviceId,
+                                         const QString &platform,
+                                         ResultCallback<RefreshTokenResult> callback) {
+    QJsonObject body;
+    body[QStringLiteral("refreshToken")] = refreshToken;
+    body[QStringLiteral("deviceID")] = deviceId;
+    body[QStringLiteral("platform")] = platform;
+
+    sendPost(QStringLiteral("/user/refresh_token"), body,
+        [callback](bool ok, const QJsonValue &data, const HttpError &err) {
+            if (!ok) {
+                if (callback) callback(false, RefreshTokenResult{}, err);
+                return;
+            }
+            if (!data.isObject()) {
+                auto error = parseError(err, QCoreApplication::translate(
+                    "MeetingUI", "The token refresh response contains invalid data."));
+                if (callback) callback(false, RefreshTokenResult{}, error);
+                return;
+            }
+            if (callback) callback(true, RefreshTokenResult::fromJson(data.toObject()), err);
+        }, false);
+}
+
+void OpenMeetingHttpClient::listUserSessions(ResultCallback<QList<ActiveSessionInfo>> callback) {
+    sendPost(QStringLiteral("/user/sessions"), QJsonObject{},
+        [callback](bool ok, const QJsonValue &data, const HttpError &err) {
+            if (!ok) {
+                if (callback) callback(false, QList<ActiveSessionInfo>{}, err);
+                return;
+            }
+            QList<ActiveSessionInfo> list;
+            if (data.isObject()) {
+                const auto arr = data.toObject().value(QStringLiteral("sessions")).toArray();
+                list.reserve(arr.size());
+                for (const auto &item : arr) {
+                    if (item.isObject()) {
+                        list.append(ActiveSessionInfo::fromJson(item.toObject()));
+                    }
+                }
+            }
+            if (callback) callback(true, list, err);
+        });
+}
+
+void OpenMeetingHttpClient::revokeSession(const QString &sessionId, ResultCallback<bool> callback) {
+    QJsonObject body;
+    body[QStringLiteral("sessionID")] = sessionId;
+    sendPost(QStringLiteral("/user/revoke_session"), body,
+        [callback](bool ok, const QJsonValue &data, const HttpError &err) {
+            const bool revoked = ok && (!data.isObject() || data.toObject().value(QStringLiteral("revoked")).toBool(true));
+            if (callback) callback(ok, revoked, err);
+        });
 }
 
 void OpenMeetingHttpClient::createImmediateMeeting(
@@ -810,6 +963,12 @@ void OpenMeetingHttpClient::bookMeeting(
                 if (callback) callback(false, MeetingCatalogDetail{}, parseError(err, message));
                 return;
             }
+            if (!detail.record.e2eeRequired.has_value()) {
+                const auto topLevelE2ee = data.toObject().value(QStringLiteral("e2eeRequired"));
+                if (topLevelE2ee.isBool()) {
+                    detail.record.e2eeRequired = topLevelE2ee.toBool();
+                }
+            }
             if (callback) callback(true, detail, err);
         },
         true,
@@ -877,6 +1036,20 @@ void OpenMeetingHttpClient::endMeeting(const QString &meetingId,
     sendPost("/meeting/end_meeting", body, [callback](bool ok, const QJsonValue &, const HttpError &err) {
         if (callback) callback(ok, ok, err);
     }, true, std::move(context));
+}
+
+void OpenMeetingHttpClient::removeMeetingParticipant(const QString &meetingId, const QString &participantId,
+                                                      ResultCallback<bool> callback, HttpRequestContext context) {
+    const QJsonObject body{
+        {"meetingID", meetingId},
+        {"userID", _currentUser.userId},
+        {"participantUserIDs", QJsonArray{participantId}},
+    };
+    sendPost("/meeting/remove_participants", body,
+        [callback, participantId](bool ok, const QJsonValue &data, const HttpError &err) {
+            const bool removed = ok && data.toObject().value("successUserIDList").toArray().contains(participantId);
+            if (callback) callback(removed, removed, err);
+        }, true, std::move(context));
 }
 
 void OpenMeetingHttpClient::setMeetingHost(const QString &meetingId, const QString &hostUserId,
@@ -1039,6 +1212,40 @@ void OpenMeetingHttpClient::updateUserProfile(const std::optional<QString> &nick
             const auto profObj = root.value(QStringLiteral("profile")).isObject()
                 ? root.value(QStringLiteral("profile")).toObject() : root;
             if (callback) callback(true, parseUserProfile(profObj), err);
+        });
+}
+
+void OpenMeetingHttpClient::updateUserPassword(const QString &currentPassword,
+                                               const QString &newPassword,
+                                               ResultCallback<bool> callback) {
+    if (!isLoggedIn() || _currentUser.userId.trimmed().isEmpty()) {
+        HttpError error;
+        error.code = static_cast<int>(ErrorCode::InvalidCredentials);
+        error.failureLayer = HttpFailureLayer::Policy;
+        error.message = QCoreApplication::translate("MeetingUI", "You must be signed in with a standard account to change the password.");
+        QTimer::singleShot(0, this, [callback = std::move(callback), error]() {
+            if (callback) callback(false, false, error);
+        });
+        return;
+    }
+    const auto validation = validatePasswordUpdate(currentPassword, newPassword, newPassword);
+    if (validation != PasswordUpdateValidationError::None) {
+        HttpError error;
+        error.code = static_cast<int>(ErrorCode::InvalidCredentials);
+        error.failureLayer = HttpFailureLayer::Policy;
+        error.message = passwordUpdateValidationMessage(validation);
+        QTimer::singleShot(0, this, [callback = std::move(callback), error]() {
+            if (callback) callback(false, false, error);
+        });
+        return;
+    }
+    QJsonObject body;
+    body[QStringLiteral("userID")] = _currentUser.userId;
+    body[QStringLiteral("currentPassword")] = currentPassword;
+    body[QStringLiteral("password")] = newPassword;
+    sendPost(QStringLiteral("/user/update_user_password"), body,
+        [callback](bool ok, const QJsonValue &, const HttpError &err) {
+            if (callback) callback(ok, ok, err);
         });
 }
 
@@ -1206,6 +1413,10 @@ void OpenMeetingHttpClient::startCall(const StartCallRequest &request, ResultCal
     body[QStringLiteral("mediaType")] = callMediaTypeToWire(request.mediaType);
     if (!request.meetingId.isEmpty()) body[QStringLiteral("meetingID")] = request.meetingId;
     if (request.e2eeRequired) body[QStringLiteral("e2eeRequired")] = true;
+    if (!request.keyOffer.isEmpty()) {
+        body[QStringLiteral("keyOffer")] = request.keyOffer;
+        body[QStringLiteral("keyRoomSID")] = request.keyRoomSid;
+    }
     sendPost(QStringLiteral("/call/start"), body,
         [callback](bool ok, const QJsonValue &data, const HttpError &err) {
             if (!ok || !data.isObject()) {
@@ -1220,7 +1431,11 @@ void OpenMeetingHttpClient::startCall(const StartCallRequest &request, ResultCal
 }
 
 void OpenMeetingHttpClient::acceptCall(const QString &callId, ResultCallback<AcceptCallResponse> callback) {
-    QJsonObject body;
+    advanceInviteKey(callId, {}, std::move(callback));
+}
+
+void OpenMeetingHttpClient::advanceInviteKey(const QString &callId, QJsonObject body,
+                                             ResultCallback<AcceptCallResponse> callback) {
     body[QStringLiteral("callID")] = callId;
     sendPost(QStringLiteral("/call/accept"), body,
         [callback](bool ok, const QJsonValue &data, const HttpError &err) {

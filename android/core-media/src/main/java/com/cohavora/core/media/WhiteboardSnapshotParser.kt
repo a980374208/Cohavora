@@ -14,16 +14,34 @@ import org.json.JSONObject
  */
 object WhiteboardSnapshotParser {
 
-    fun stateLabelFor(stateInt: Int): String = AppStrings.get(
-        when (stateInt) {
-            0 -> S.media_wb_state_syncing
-            1 -> S.media_wb_state_online
-            2 -> S.media_wb_state_readonly
-            3 -> S.media_wb_state_locked
-            4 -> S.media_wb_state_ended
+    fun stateLabelFor(stateInt: Int, locked: Boolean = false): String = AppStrings.get(
+        when {
+            stateInt == 1 && locked -> S.media_wb_state_locked
+            stateInt == 0 -> S.media_wb_state_syncing
+            stateInt == 1 -> S.media_wb_state_online
+            stateInt == 2 -> S.media_wb_state_readonly
+            stateInt == 3 -> S.media_wb_state_locked
+            stateInt == 4 -> S.media_wb_state_ended
             else -> S.media_wb_state_default
         }
     )
+
+    fun parseHostUserIdFromRoomMetadata(metadataJson: String?): String {
+        val raw = metadataJson?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return ""
+        val detail = root.optJSONObject("detail") ?: return ""
+        val info = detail.optJSONObject("info") ?: return ""
+        val creatorDef = info.optJSONObject("creatorDefinedMeeting")
+        val sysGen = info.optJSONObject("systemGenerated")
+        val hostFromCreatorDef = creatorDef?.optString("hostUserID", "")?.trim().orEmpty()
+        if (hostFromCreatorDef.isNotEmpty()) return hostFromCreatorDef
+        val hostFromInfo = info.optString("hostUserID", "").trim()
+        if (hostFromInfo.isNotEmpty()) return hostFromInfo
+        val creatorFromSysGen = sysGen?.optString("creatorUserID", "")?.trim().orEmpty()
+        if (creatorFromSysGen.isNotEmpty()) return creatorFromSysGen
+        return info.optString("creatorUserID", "").trim()
+    }
 
     fun parseProjection(
         sequence: Long,
@@ -34,9 +52,12 @@ object WhiteboardSnapshotParser {
         activePageId: String,
         activePageEpoch: Long,
         interactionEpoch: Long,
-        snapshotJson: String?
+        snapshotJson: String?,
+        locked: Boolean = false,
+        writersOpen: Boolean = true,
+        authorityIdentity: String = ""
     ): WhiteboardProjectionState {
-        val stateLabel = stateLabelFor(stateInt)
+        val stateLabel = stateLabelFor(stateInt, locked)
 
         val parsedPages = if (!snapshotJson.isNullOrBlank()) {
             parseDocumentPages(snapshotJson)
@@ -53,7 +74,11 @@ object WhiteboardSnapshotParser {
             interactionEpoch = maxOf(1L, interactionEpoch),
             canEdit = canEdit,
             canAdmin = canAdmin,
-            isLocked = stateInt == 3,
+            isLocked = locked,
+            writersOpen = writersOpen,
+            isFrozen = stateInt == 3,
+            sequence = sequence,
+            authorityIdentity = authorityIdentity,
             pages = parsedPages
         )
     }

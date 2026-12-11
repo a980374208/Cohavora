@@ -66,7 +66,8 @@ data class SettingsSearchEntry(
     val aiSubTab: AiSubTab? = null,
     val aboutSubTab: AboutSubTab? = null,
     val keywords: List<String> = emptyList(),
-    val opensProfileSheet: Boolean = false
+    val opensProfileSheet: Boolean = false,
+    val opensPasswordSheet: Boolean = false
 ) {
     val subTabLabel: String?
         get() = avSubTab?.label
@@ -90,7 +91,8 @@ object SettingsSearchIndex {
         val aiSubTab: AiSubTab? = null,
         val aboutSubTab: AboutSubTab? = null,
         val keywords: List<String> = emptyList(),
-        val opensProfileSheet: Boolean = false
+        val opensProfileSheet: Boolean = false,
+        val opensPasswordSheet: Boolean = false
     ) {
         fun toEntry(): SettingsSearchEntry = SettingsSearchEntry(
             id = id,
@@ -102,7 +104,8 @@ object SettingsSearchIndex {
             aiSubTab = aiSubTab,
             aboutSubTab = aboutSubTab,
             keywords = keywords,
-            opensProfileSheet = opensProfileSheet
+            opensProfileSheet = opensProfileSheet,
+            opensPasswordSheet = opensPasswordSheet
         )
     }
 
@@ -131,6 +134,29 @@ object SettingsSearchIndex {
                 "个人资料", "资料", "昵称", "签名", "邮箱", "手机", "头像", "账号"
             ),
             opensProfileSheet = true
+        ),
+        EntrySpec(
+            id = "biometric_login",
+            titleRef = S.settings_search_biometric_title,
+            subtitleRef = S.settings_search_biometric_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.E2ee,
+            keywords = listOf(
+                "biometric", "fingerprint", "face", "unlock", "quick", "security", "crypto", "keystore",
+                "生物识别", "指纹", "面容", "刷脸", "快捷登录", "免密", "账号安全", "安全"
+            )
+        ),
+        EntrySpec(
+            id = "password_change",
+            titleRef = S.settings_search_password_title,
+            subtitleRef = S.settings_search_password_sub,
+            page = SettingsPage.ShareSecurity,
+            shareSecuritySubTab = ShareSecuritySubTab.E2ee,
+            keywords = listOf(
+                "password", "passwd", "security", "login", "account", "change", "reset",
+                "修改密码", "登录密码", "改密", "账号安全", "密码"
+            ),
+            opensPasswordSheet = true
         ),
         EntrySpec(
             id = "logout",
@@ -183,6 +209,13 @@ object SettingsSearchIndex {
             )
         ),
         EntrySpec(
+            id = "network_hud",
+            titleRef = S.settings_network_hud_title,
+            subtitleRef = S.settings_network_hud_sub,
+            page = SettingsPage.General,
+            keywords = listOf("qos", "network", "latency", "packet loss", "bitrate", "网络", "延迟", "丢包", "码率")
+        ),
+        EntrySpec(
             id = "keep_screen_on",
             titleRef = S.settings_keep_screen_on_title,
             subtitleRef = S.settings_keep_screen_on_sub,
@@ -233,7 +266,8 @@ object SettingsSearchIndex {
             avSubTab = AvSubTab.Video,
             keywords = listOf(
                 "camera", "camera2", "preview", "selfie", "video", "test", "check",
-                "摄像头", "相机", "预览", "自检", "视频", "音视频"
+                "beauty", "effects",
+                "摄像头", "相机", "预览", "自检", "视频", "音视频", "美颜", "虚拟背景", "背景虚化", "特效"
             )
         ),
         EntrySpec(

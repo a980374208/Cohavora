@@ -7,6 +7,8 @@ export {
 export { SafeLogRedactor } from './src/main/ets/SafeLogRedactor';
 export {
   CredentialRejection,
+  CredentialRejectionV2,
+  SessionRecoveryAction,
   AuthRequestPolicy
 } from './src/main/ets/AuthRequestPolicy';
 export {
@@ -20,8 +22,13 @@ export {
 } from './src/main/ets/OpenMeetingJsonParsers';
 export {
   HttpApiResult,
+  InviteKeySignal,
   TokenExpiredHandler,
   CredentialRejectedHandler,
+  CredentialRejectedV2Handler,
+  TokenRefreshStatus,
+  TokenRefreshOutcome,
+  TokenRefreshNeededHandler,
   OpenMeetingHttpClient
 } from './src/main/ets/OpenMeetingHttpClient';
 export {
@@ -30,6 +37,7 @@ export {
   UserStreamEvent,
   UserStreamEventListener,
   EventStreamStateListener,
+  WsTokenRefreshNeededHandler,
   UserEventStreamClient
 } from './src/main/ets/UserEventStreamClient';
 export {

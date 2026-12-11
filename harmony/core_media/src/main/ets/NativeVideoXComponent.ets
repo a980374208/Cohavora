@@ -1,9 +1,65 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
+  CohavoraLogger,
   KernelNativeBridge,
   KernelTrackSource,
   NativeXComponentMetrics
 } from 'core_kernel';
+
+const LOG_TAG: string = 'NativeVideoXComponent';
+
+export interface AggregateXComponentRenderStats {
+  boundCount: number;
+  renderedFrames: number;
+  droppedFrames: number;
+  surfaceIds: Array<string>;
+}
+
+const activeBoundSurfaceIds: Set<string> = new Set<string>();
+
+export function getActiveBoundXComponentSurfaceIds(): Array<string> {
+  const out: Array<string> = [];
+  activeBoundSurfaceIds.forEach((sid: string): void => {
+    out.push(sid);
+  });
+  return out;
+}
+
+export function getAggregateBoundXComponentRenderStats(): AggregateXComponentRenderStats {
+  const surfaceIds: Array<string> = [];
+  let boundCount: number = 0;
+  let renderedFrames: number = 0;
+  let droppedFrames: number = 0;
+  activeBoundSurfaceIds.forEach((sid: string): void => {
+    surfaceIds.push(sid);
+    try {
+      const m: NativeXComponentMetrics = KernelNativeBridge.getXComponentRenderMetrics(sid);
+      if (m.bound) {
+        boundCount += 1;
+      }
+      renderedFrames += m.renderedFrames;
+      droppedFrames += m.droppedFrames;
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'getAggregateStats.surface', err as Object);
+    }
+  });
+  if (surfaceIds.length === 0) {
+    try {
+      const fallback: NativeXComponentMetrics = KernelNativeBridge.getAggregateXComponentRenderMetrics();
+      boundCount = fallback.activeSurfaces;
+      renderedFrames = fallback.renderedFrames;
+      droppedFrames = fallback.droppedFrames;
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'getAggregateStats.fallback', err as Object);
+    }
+  }
+  return {
+    boundCount: boundCount,
+    renderedFrames: renderedFrames,
+    droppedFrames: droppedFrames,
+    surfaceIds: surfaceIds
+  };
+}
 
 let nextXComponentSeq: number = 0;
 
@@ -62,46 +118,78 @@ export struct NativeVideoXComponent {
   private lastAppliedBindingKey: string = '';
   private firstFrameNotified: boolean = false;
   private activeCallbackBindingKey: string = '';
+  private disposed: boolean = false;
+  private rebindScheduled: boolean = false;
 
   private xcController: NativeXComponentController = new NativeXComponentController(
     (surfaceId: string) => {
+      if (this.disposed) {
+        return;
+      }
       if (deviceInfo.sdkApiVersion >= 22) {
         try {
           this.xcController.setXComponentSurfaceConfig({ isOpaque: true });
-        } catch (_) {}
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'setSurfaceConfig', CohavoraLogger.formatSafeError(err as Object));
+        }
       }
       try {
         KernelNativeBridge.attachXComponentSurface(this.resolvedComponentId, surfaceId);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'attachSurface', err as Object);
+      }
       this.surfaceReady = true;
+      this.rebindScheduled = false;
       this.bindCurrentTrack(true);
     },
     (_surfaceId: string, width: number, height: number) => {
+      if (this.disposed) {
+        return;
+      }
       try {
         KernelNativeBridge.updateXComponentSurfaceSize(this.resolvedComponentId, width, height);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'updateSurfaceSize', CohavoraLogger.formatSafeError(err as Object));
+      }
     },
     (_surfaceId: string) => {
       this.surfaceReady = false;
       this.unbindSurface(this.resolvedComponentId);
       try {
         KernelNativeBridge.detachXComponentSurface(this.resolvedComponentId);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'detachSurface.destroyed', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   );
 
   aboutToAppear(): void {
-    if (this.surfaceComponentId.length > 0 && this.surfaceComponentId !== 'cohavora_video_surface') {
-      this.resolvedComponentId = this.surfaceComponentId;
-    } else {
-      nextXComponentSeq += 1;
-      const base: string = this.surfaceComponentId.length > 0 ? this.surfaceComponentId : 'cohavora_video_surface';
-      this.resolvedComponentId = `${base}_${nextXComponentSeq}`;
-    }
+    this.disposed = false;
+    this.rebindScheduled = false;
+    nextXComponentSeq += 1;
+    const trimmed: string = this.surfaceComponentId.trim();
+    const base: string = trimmed.length > 0 ? trimmed : 'cohavora_video_surface';
+    this.resolvedComponentId = `${base}_${nextXComponentSeq}`;
   }
 
   onTrackBindingChanged(): void {
-    this.bindCurrentTrack(false);
+    if (this.disposed || !this.surfaceReady) {
+      return;
+    }
+    if (this.boundSurfaceActive && this.buildBindingKey() === this.lastAppliedBindingKey) {
+      return;
+    }
+    this.firstFrameNotified = false;
+    this.activeCallbackBindingKey = '';
+    if (!this.rebindScheduled) {
+      this.rebindScheduled = true;
+      Promise.resolve().then(() => {
+        this.rebindScheduled = false;
+        if (!this.disposed && this.surfaceReady) {
+          this.bindCurrentTrack(false);
+        }
+      });
+    }
   }
 
   onMirrorChanged(): void {
@@ -111,14 +199,20 @@ export struct NativeVideoXComponent {
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
+    this.rebindScheduled = false;
     this.surfaceReady = false;
     this.unbindSurface(this.resolvedComponentId);
     try {
       KernelNativeBridge.detachXComponentSurface(this.resolvedComponentId);
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'detachSurface.disappear', CohavoraLogger.formatSafeError(err as Object));
+    }
     try {
       KernelNativeBridge.unregisterXComponentSurface(this.resolvedComponentId);
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'unregisterSurface.disappear', CohavoraLogger.formatSafeError(err as Object));
+    }
   }
 
   private buildBindingKey(): string {
@@ -127,10 +221,13 @@ export struct NativeVideoXComponent {
   }
 
   private bindCurrentTrack(force: boolean = false): void {
-    if (!this.surfaceReady || this.resolvedComponentId.length === 0) {
+    if (this.disposed || !this.surfaceReady || this.resolvedComponentId.length === 0) {
       return;
     }
     if (!this.isLocalCamera && (this.roomHandle <= 0 || this.participantIdentity.length === 0)) {
+      if (this.boundSurfaceActive) {
+        this.unbindSurface(this.resolvedComponentId);
+      }
       return;
     }
     const bindingKey: string = this.buildBindingKey();
@@ -170,18 +267,24 @@ export struct NativeVideoXComponent {
       this.boundRoomHandle = this.roomHandle;
       this.boundSurfaceActive = true;
       this.lastAppliedBindingKey = bindingKey;
+      activeBoundSurfaceIds.add(this.resolvedComponentId);
       if (this.onMetricsSampled !== undefined) {
         const metrics: NativeXComponentMetrics =
           KernelNativeBridge.getXComponentRenderMetrics(this.resolvedComponentId);
         this.onMetricsSampled(metrics);
       }
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'bindCurrentTrack', err as Object);
+    }
   }
 
   private unbindSurface(componentId: string): void {
     this.lastAppliedBindingKey = '';
     this.firstFrameNotified = false;
     this.activeCallbackBindingKey = '';
+    if (componentId.length > 0) {
+      activeBoundSurfaceIds.delete(componentId);
+    }
     if ((!this.boundSurfaceActive && this.boundRoomHandle <= 0) || componentId.length === 0) {
       return;
     }
@@ -190,10 +293,14 @@ export struct NativeVideoXComponent {
     this.boundSurfaceActive = false;
     try {
       KernelNativeBridge.setXComponentFrameSizeCallback(componentId, null);
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'clearFrameSizeCallback', CohavoraLogger.formatSafeError(err as Object));
+    }
     try {
       KernelNativeBridge.unbindXComponentSurface(targetRoom, componentId);
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'unbindSurface', err as Object);
+    }
   }
 
   build() {

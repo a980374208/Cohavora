@@ -35,7 +35,8 @@ enum ChatItemRoles {
     RecalledAtRole,
     RecalledByNameRole,
     ThumbnailRole,
-    ItemRole
+    ItemRole,
+    DisplayOrderRole
 };
 
 /**
@@ -79,6 +80,7 @@ private:
     std::vector<ChatMessageItem> _items;
     QHash<QString, int> _idToRow;
     QHash<QString, QPixmap> _thumbnails;
+    uint64_t _lastDisplayOrder = 0;
 };
 
 /**

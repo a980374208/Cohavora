@@ -5,6 +5,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QStyledItemDelegate>
@@ -169,15 +170,52 @@ private:
 };
 
 // Policy and recovery UI. Installation alone never renders a verified/green lock.
+class EncryptionBannerShadowOverlay final : public QWidget {
+public:
+    explicit EncryptionBannerShadowOverlay(QWidget* parent = nullptr) : QWidget(parent) {
+        setObjectName(QStringLiteral("meetingEncryptionPanelShadow"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFocusPolicy(Qt::NoFocus);
+        setFixedHeight(8);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (width() <= 0 || height() <= 0) {
+            return;
+        }
+        QPainter painter(this);
+        const bool dark = AppTheme::effectiveTheme() == AppTheme::Theme::Dark;
+        painter.fillRect(
+            0, 0, width(), 1,
+            dark ? QColor(255, 255, 255, 24) : QColor(15, 23, 42, 20));
+        QLinearGradient grad(0.0, 0.0, 0.0, static_cast<qreal>(height()));
+        if (dark) {
+            grad.setColorAt(0.0, QColor(0, 0, 0, 88));
+            grad.setColorAt(0.45, QColor(0, 0, 0, 32));
+            grad.setColorAt(1.0, QColor(0, 0, 0, 0));
+        } else {
+            grad.setColorAt(0.0, QColor(15, 23, 42, 34));
+            grad.setColorAt(0.45, QColor(15, 23, 42, 12));
+            grad.setColorAt(1.0, QColor(15, 23, 42, 0));
+        }
+        painter.fillRect(rect(), grad);
+    }
+};
+
 class MeetingEncryptionPanel final : public QWidget {
 public:
+    static constexpr int kUnencryptedNoticeTimeoutMs = 3500;
+
     explicit MeetingEncryptionPanel(QWidget* parent = nullptr) : QWidget(parent) {
         setObjectName(QStringLiteral("meetingEncryptionPanel"));
         unencryptedNoticeTimer_ = new QTimer(this);
         unencryptedNoticeTimer_->setObjectName(QStringLiteral("unencryptedNoticeTimer"));
         unencryptedNoticeTimer_->setSingleShot(true);
         unencryptedNoticeTimer_->setTimerType(Qt::PreciseTimer);
-        unencryptedNoticeTimer_->setInterval(20000);
+        unencryptedNoticeTimer_->setInterval(kUnencryptedNoticeTimeoutMs);
         connect(unencryptedNoticeTimer_, &QTimer::timeout, this, [this] {
             if (required_ || !connected_) return;
             unencryptedNoticeDismissed_ = true;

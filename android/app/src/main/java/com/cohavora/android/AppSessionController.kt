@@ -1,6 +1,9 @@
 package com.cohavora.android
 
+import android.app.Activity
 import android.content.Context
+import android.os.Build
+import android.os.CancellationSignal
 import android.util.Log
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiCaptionDisplayMode
@@ -14,12 +17,15 @@ import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.AudioRoute
+import com.cohavora.core.model.ActiveSessionInfo
 import com.cohavora.core.model.ApiError
+import com.cohavora.core.model.ApiFailureLayer
 import com.cohavora.core.model.mergeEncryptionRequirement
 import com.cohavora.core.model.ApiResult
 import com.cohavora.core.model.EncryptionAdmission
 import com.cohavora.core.model.decideEncryptionAdmission
 import com.cohavora.core.model.AuthUserSession
+import com.cohavora.core.model.S as ModelS
 import com.cohavora.core.model.CallAcceptedPayload
 import com.cohavora.core.model.CallMediaType
 import com.cohavora.core.model.CallMode
@@ -31,6 +37,7 @@ import com.cohavora.core.model.ContactUi
 import com.cohavora.core.model.EventStreamConnectionState
 import com.cohavora.core.model.UserProfileDetail
 import com.cohavora.core.model.LiveKitAuthCredentials
+import com.cohavora.core.model.MeetingAssistantUi
 import com.cohavora.core.model.MeetingDisconnectNoticeFormatter
 import com.cohavora.core.model.MeetingEndedNotice
 import com.cohavora.core.model.MeetingScheduleItem
@@ -40,7 +47,6 @@ import com.cohavora.core.model.PresenceStatus
 import com.cohavora.core.model.RoomAgentTranslationConfig
 import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.core.model.VideoCodecPreference
-import com.cohavora.core.model.ContactPresenceSnapshot
 import com.cohavora.core.model.ViewportIntentUi
 import com.cohavora.core.model.normalizeMeetingId
 import com.cohavora.core.model.removeEndedMeetingFromList
@@ -48,36 +54,52 @@ import com.cohavora.core.media.MeetingAssistantCommand
 import com.cohavora.core.media.MeetingRoomEngine
 import com.cohavora.core.media.PrejoinDeviceChecks
 import com.cohavora.feature.annotation.OverlayAnnotationService
-import com.cohavora.core.network.CallInviteCoordinatorBridge
-import com.cohavora.core.network.CallTransitionPlan
+import com.cohavora.core.network.AuthRequestPolicy
 import com.cohavora.core.network.CredentialRejection
+import com.cohavora.core.network.CredentialRejectionV2
 import com.cohavora.core.network.MeetingCatalogCoordinatorBridge
 import com.cohavora.core.network.OpenMeetingHttpClient
 import com.cohavora.core.network.OpenMeetingJsonParsers
-import com.cohavora.core.network.PresenceWatchCoordinatorBridge
 import com.cohavora.core.network.S as NetworkS
 import com.cohavora.core.network.SafeLogRedactor
 import com.cohavora.core.network.ServiceEndpointPolicy
+import com.cohavora.core.network.SessionRecoveryAction
+import com.cohavora.core.network.TokenRefreshOutcome
 import com.cohavora.core.network.UserEventStreamClient
 import com.cohavora.core.network.UserStreamEvent
-import com.cohavora.kernel.CallInviteNative
+import com.cohavora.kernel.CohavoraLog
 import com.cohavora.kernel.PresenceWatchNative
 import com.cohavora.kernel.ProtocolNative
+import com.cohavora.kernel.runCatchingLogged
 import com.cohavora.core.storage.AiSecretStore
 import com.cohavora.core.storage.AiSessionHistoryStore
 import com.cohavora.core.storage.AppSettingsStore
-import com.cohavora.core.storage.ContactSnapshotCache
+import com.cohavora.core.storage.BiometricEnrollPrepareResult
+import com.cohavora.core.storage.BiometricProtectionMode
+import com.cohavora.core.storage.BiometricRestoreResult
+import com.cohavora.core.storage.BiometricUnlockPrepareResult
 import com.cohavora.core.storage.CredentialStore
 import com.cohavora.core.storage.PushRegistrationStore
+import com.cohavora.feature.auth.AndroidBiometricAuth
+import com.cohavora.feature.auth.BiometricAvailability
+import com.cohavora.feature.auth.BiometricStrength
+import com.cohavora.kernel.AuthRequestPolicyNative
+import com.cohavora.android.push.PushWakeManager
 import com.cohavora.android.push.PushWakeSignal
 import com.cohavora.core.storage.SavedSessionMetadata
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +123,15 @@ sealed class AppNavEvent {
 data class AppSessionUiState(
     val savedMeta: SavedSessionMetadata,
     val hasSavedToken: Boolean = false,
+    val biometricProtected: Boolean = false,
+    val biometricLoginMode: Int = AuthRequestPolicyNative.BIO_LOGIN_PASSWORD_ONLY,
+    val biometricLogoutMode: Int = AuthRequestPolicyNative.BIO_LOGOUT_DIRECT_REVOKE,
+    val shouldAutoPromptBiometric: Boolean = false,
+    val shouldHideUnprotectedResume: Boolean = false,
+    val showBiometricEnrollDialog: Boolean = false,
+    val biometricPromptActive: Boolean = false,
+    val biometricDeviceReady: Boolean = false,
+    val biometricStrongCrypto: Boolean = false,
     val isAuthenticated: Boolean = false,
     val currentUser: AuthUserSession? = null,
     val authBusy: Boolean = false,
@@ -132,7 +163,10 @@ data class AppSessionUiState(
     val hasMeetingKey: Boolean = false,
     val userProfile: UserProfileDetail = UserProfileDetail(),
     val incomingCall: CallSessionUi? = null,
-    val outgoingCall: CallSessionUi? = null
+    val outgoingCall: CallSessionUi? = null,
+    val activeSessions: List<ActiveSessionInfo> = emptyList(),
+    val activeSessionsLoading: Boolean = false,
+    val revokingSessionId: String? = null
 ) {
     companion object {
         fun defaultGroups(): List<ContactGroupUi> = listOf(
@@ -160,19 +194,23 @@ class AppSessionController(
     private val pushRegistrationStore: PushRegistrationStore = PushRegistrationStore(context.applicationContext),
     private val aiSecretStore: AiSecretStore = AiSecretStore(context.applicationContext),
     private val aiSessionHistoryStore: AiSessionHistoryStore = AiSessionHistoryStore(context.applicationContext),
+    private val activePushProviderResolver: (() -> String?)? = null,
 ) {
     private val appContext = context.applicationContext
     val deviceChecks = PrejoinDeviceChecks(context)
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val sessionJobs = kotlinx.coroutines.SupervisorJob()
     private val sessionScope = CoroutineScope(sessionJobs + mainDispatcher)
+    @Volatile
+    private var inFlightPushSyncKey: String? = null
+    @Volatile
+    private var inFlightPushSyncProvider: String? = null
     private var meetingKey: ByteArray? = null
-    private val callCoordinator = CallInviteCoordinatorBridge()
     private val catalogCoordinator = MeetingCatalogCoordinatorBridge()
-    private val presenceCoordinator = PresenceWatchCoordinatorBridge()
-    private val earlyAcceptedPayloads = HashMap<String, CallAcceptedPayload>()
-    private var callTimeoutJob: kotlinx.coroutines.Job? = null
-    private var presenceFlushJob: kotlinx.coroutines.Job? = null
+    private val refreshMutex = Mutex()
+    private var inFlightRefresh: CompletableDeferred<TokenRefreshOutcome>? = null
+    private var proactiveRefreshJob: Job? = null
+    val assistantState: StateFlow<MeetingAssistantUi> = meetingEngine.assistantState
     private val mutableAiAssistantApiKey = MutableStateFlow("")
     val aiAssistantApiKey: StateFlow<String> = mutableAiAssistantApiKey.asStateFlow()
     private val mutableAiApiKeyPersisted = MutableStateFlow(false)
@@ -634,11 +672,12 @@ class AppSessionController(
         }
     }
 
-    internal inline fun <T> runSuspendCatching(block: () -> T): Result<T> = try {
+    internal inline fun <T> runSuspendCatching(op: String = "suspend_op", block: () -> T): Result<T> = try {
         Result.success(block())
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
+        CohavoraLog.w("CohavoraE2E", op, t)
         Result.failure(t)
     }
 
@@ -678,21 +717,18 @@ class AppSessionController(
 
     private fun syncCoordinatorsAuthGeneration() {
         val rev = httpClient.currentAuthRevision()
-        callTimeoutJob?.cancel()
-        callTimeoutJob = null
-        presenceFlushJob?.cancel()
-        presenceFlushJob = null
-        earlyAcceptedPayloads.clear()
-        callCoordinator.setAuthGeneration(rev)
+        callSignalingCoordinator.resetForAuthGeneration(rev)
         catalogCoordinator.resetForAuthGeneration(rev)
-        presenceCoordinator.reset(rev)
+        contactsOrgCoordinator.resetForAuthGeneration(rev)
     }
 
     private fun retireAccountWork() {
         stopHostRefresh()
-        ++deptTreeGeneration
-        ++directorySearchGeneration
-        presenceSnapshot.clear()
+        proactiveRefreshJob?.cancel()
+        proactiveRefreshJob = null
+        contactsOrgCoordinator.retireAccountWork()
+        inFlightPushSyncKey = null
+        inFlightPushSyncProvider = null
         sessionJobs.children.forEach { it.cancel() }
         meetingEngine.resetAssistantSession()
         syncCoordinatorsAuthGeneration()
@@ -712,9 +748,7 @@ class AppSessionController(
     }
 
     private val credentialStore = CredentialStore(context.applicationContext)
-    private val contactCache = ContactSnapshotCache(context.applicationContext)
     private val eventStream = UserEventStreamClient()
-    private val presenceSnapshot = ContactPresenceSnapshot()
 
     private val httpClient = OpenMeetingHttpClient(
         retryDelayMs = httpRetryDelayMs,
@@ -726,15 +760,14 @@ class AppSessionController(
         }
     )
 
-    private var lastDefaultCoreGroupName: String = AppStrings.get(S.app_group_core)
-    private var lastDefaultCollabGroupName: String = AppStrings.get(S.app_group_collab)
     private var lastDefaultMeetingTitle: String = AppStrings.get(S.app_default_meeting_title)
     private var lastDefaultHostName: String = AppStrings.get(NetworkS.net_default_host_name)
 
     private val mutableUiState = MutableStateFlow(
         AppSessionUiState(
             savedMeta = credentialStore.loadSavedMetadata(),
-            hasSavedToken = credentialStore.hasSavedToken()
+            hasSavedToken = credentialStore.hasSavedToken(),
+            biometricProtected = credentialStore.isBiometricProtected()
         )
     )
     val uiState: StateFlow<AppSessionUiState> = mutableUiState.asStateFlow()
@@ -742,8 +775,54 @@ class AppSessionController(
     private val mutableNavEvents = MutableSharedFlow<AppNavEvent>(extraBufferCapacity = 16)
     val navEvents: SharedFlow<AppNavEvent> = mutableNavEvents.asSharedFlow()
 
-    @Volatile
-    private var lastLoadedOrgTreeVersion: Long = 0L
+    private val contactsOrgCoordinator = ContactsOrgCoordinator(
+        appContext = appContext,
+        sessionScopeProvider = { sessionScope },
+        httpClient = httpClient,
+        eventStream = eventStream,
+        uiStateProvider = { mutableUiState.value },
+        updateUiState = { transform -> mutableUiState.update(transform) },
+        formatApiError = ::formatApiError,
+    )
+
+    private val callSignalingCoordinator = CallSignalingCoordinator(
+        sessionScopeProvider = { sessionScope },
+        mainDispatcher = mainDispatcher,
+        httpClient = httpClient,
+        eventStream = eventStream,
+        settingsStore = settingsStore,
+        meetingEngine = meetingEngine,
+        catalogCoordinator = catalogCoordinator,
+        uiStateProvider = { mutableUiState.value },
+        updateUiState = { transform -> mutableUiState.update(transform) },
+        formatApiError = ::formatApiError,
+        formatMeetingCode = ::formatMeetingCode,
+        copyMeetingKey = { meetingKey?.copyOf() },
+        startRealMeetingWithCredentials = { creds, title, code, mediaType, encReq, key, callMode ->
+            startRealMeetingWithCredentials(
+                credentials = creds,
+                title = title,
+                code = code,
+                mediaType = mediaType,
+                encryptionRequired = encReq,
+                e2eeKeyOverride = key,
+                callMode = callMode,
+            )
+        },
+        canAutoResumeForPush = {
+            !mutableUiState.value.isAuthenticated &&
+                !credentialStore.isBiometricProtected() &&
+                mutableUiState.value.savedMeta.autoLogin &&
+                credentialStore.hasSavedToken()
+        },
+        resumeSavedSessionAutomatic = { resumeSavedSession(automatic = true) },
+    )
+
+    private var isColdStartLaunch: Boolean = true
+    private var coldStartAutoPromptConsumed: Boolean = false
+    private var lockedByUserThisSession: Boolean = false
+    private var exitedFromError: Boolean = false
+    private var activeBiometricCancel: CancellationSignal? = null
 
     init {
         meetingEngine.setAssistantChatMode(settingsStore.state.value.aiChatMode)
@@ -761,9 +840,97 @@ class AppSessionController(
         observeAppLanguageChanges()
         observeEventStream()
         observeMeetingSessionEnded()
+        httpClient.onTokenRefreshNeeded = { failedToken ->
+            refreshAccessTokenSingleFlight(failedToken)
+        }
+        httpClient.onCredentialRejectedV2 = { revision, rejection ->
+            scope.launch {
+                handleCredentialRejectedV2(revision, rejection)
+            }
+        }
+        eventStream.onRecoverableAccessExpired = { failedToken ->
+            refreshAccessTokenSingleFlight(failedToken)
+        }
         val initialMeta = mutableUiState.value.savedMeta
-        if (initialMeta.autoLogin && mutableUiState.value.hasSavedToken) {
+        val initialBioReady = AndroidBiometricAuth.checkAvailability(appContext) == BiometricAvailability.Ready
+        evaluateAndApplyBiometricPolicy(deviceReady = initialBioReady)
+        if (!credentialStore.isBiometricProtected() && initialMeta.autoLogin && credentialStore.hasSavedToken()) {
             resumeSavedSession(automatic = true)
+        }
+    }
+
+    fun onLoginScreenBiometricAvailabilityChanged(deviceReady: Boolean) {
+        evaluateAndApplyBiometricPolicy(deviceReady = deviceReady)
+    }
+
+    private fun evaluateAndApplyBiometricPolicy(
+        deviceReady: Boolean = AndroidBiometricAuth.checkAvailability(appContext) == BiometricAvailability.Ready,
+        showEnrollPromptAfterPasswordLogin: Boolean = false,
+        promptActiveOverride: Boolean? = null
+    ) {
+        var hasSaved = credentialStore.hasSavedToken()
+        var bioProtected = credentialStore.isBiometricProtected()
+        val meta = credentialStore.loadSavedMetadata()
+        val user = mutableUiState.value.currentUser
+        val scopeServer = user?.serverBaseUrl ?: meta.serverUrl
+        val scopeUser = user?.userId ?: meta.userId
+        val enrollDismissed = if (scopeUser.isNotBlank()) {
+            credentialStore.isEnrollPromptDismissed(scopeServer, scopeUser)
+        } else {
+            false
+        }
+        val promptActive = promptActiveOverride ?: mutableUiState.value.biometricPromptActive
+        var decision = AuthRequestPolicyNative.evaluateBiometric(
+            hasSaved,
+            bioProtected,
+            deviceReady,
+            lockedByUserThisSession,
+            exitedFromError,
+            meta.rememberAccount,
+            enrollDismissed,
+            false,
+            isColdStartLaunch && !coldStartAutoPromptConsumed,
+            promptActive
+        )
+        var invalidatedNotice: String? = null
+        if (decision.shouldInvalidateBiometricBinding) {
+            credentialStore.invalidateBiometricBinding()
+            hasSaved = credentialStore.hasSavedToken()
+            bioProtected = credentialStore.isBiometricProtected()
+            invalidatedNotice = AppStrings.get(S.app_auth_err_biometric_unenrolled)
+            decision = AuthRequestPolicyNative.evaluateBiometric(
+                hasSaved,
+                bioProtected,
+                deviceReady,
+                lockedByUserThisSession,
+                exitedFromError,
+                meta.rememberAccount,
+                enrollDismissed,
+                false,
+                isColdStartLaunch && !coldStartAutoPromptConsumed,
+                promptActive
+            )
+        }
+        val isStrong = credentialStore.biometricMode() == BiometricProtectionMode.STRONG_CRYPTO
+        mutableUiState.update { state ->
+            state.copy(
+                savedMeta = credentialStore.loadSavedMetadata(),
+                hasSavedToken = hasSaved,
+                biometricProtected = bioProtected,
+                biometricLoginMode = decision.loginMode,
+                biometricLogoutMode = decision.logoutMode,
+                shouldAutoPromptBiometric = decision.shouldAutoPromptBiometric,
+                shouldHideUnprotectedResume = decision.shouldHideUnprotectedResume,
+                showBiometricEnrollDialog = if (showEnrollPromptAfterPasswordLogin) {
+                    decision.shouldShowEnrollPrompt
+                } else {
+                    state.showBiometricEnrollDialog
+                },
+                biometricPromptActive = promptActive,
+                biometricDeviceReady = deviceReady,
+                biometricStrongCrypto = isStrong,
+                authError = invalidatedNotice ?: state.authError
+            )
         }
     }
 
@@ -781,27 +948,15 @@ class AppSessionController(
     }
 
     internal fun refreshLocalizedDefaults() {
-        val prevCore = lastDefaultCoreGroupName
-        val prevCollab = lastDefaultCollabGroupName
         val prevTitle = lastDefaultMeetingTitle
         val prevHost = lastDefaultHostName
-        val nextCore = AppStrings.get(S.app_group_core)
-        val nextCollab = AppStrings.get(S.app_group_collab)
         val nextTitle = AppStrings.get(S.app_default_meeting_title)
         val nextHost = AppStrings.get(NetworkS.net_default_host_name)
-        lastDefaultCoreGroupName = nextCore
-        lastDefaultCollabGroupName = nextCollab
         lastDefaultMeetingTitle = nextTitle
         lastDefaultHostName = nextHost
         meetingEngine.refreshLocaleLabels()
         mutableUiState.update { state ->
-            val updatedGroups = state.contactGroups.map { grp ->
-                when {
-                    grp.groupId == "core" && grp.name == prevCore -> grp.copy(name = nextCore)
-                    grp.groupId == "collab" && grp.name == prevCollab -> grp.copy(name = nextCollab)
-                    else -> grp
-                }
-            }
+            val updatedGroups = contactsOrgCoordinator.refreshLocalizedGroupDefaults(state.contactGroups)
             val updatedMeetings = state.meetings.map { item ->
                 val refreshedTimeRange = if (
                     item.displayStartTimeSeconds > 0L ||
@@ -895,13 +1050,29 @@ class AppSessionController(
         }
 
         sessionScope.launch {
-            when (val result = httpClient.login(account, password, regEval.canonicalUrl)) {
+            val deviceId = credentialStore.getOrCreateDeviceId()
+            val deviceName = listOfNotNull(Build.MANUFACTURER, Build.MODEL)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(" ")
+                .ifBlank { "Android" }
+            val appVersion = runCatchingLogged(E2E_LOG_TAG, "build_version_name") { BuildConfig.VERSION_NAME }.getOrDefault("1.0.0")
+            when (val result = httpClient.login(
+                account = account,
+                password = password,
+                registrationBaseUrl = regEval.canonicalUrl,
+                deviceId = deviceId,
+                deviceName = deviceName,
+                appVersion = appVersion
+            )) {
                 is ApiResult.Success -> {
                     Log.i(E2E_LOG_TAG, "[Auth] login success userId=${result.data.userId}")
                     completeAuthenticatedLogin(
                         session = result.data,
                         rememberAccount = remember,
-                        autoLogin = autoLogin
+                        autoLogin = autoLogin,
+                        fromExplicitPasswordLogin = true
                     )
                 }
                 is ApiResult.Failure -> {
@@ -965,19 +1136,328 @@ class AppSessionController(
         }
     }
 
-    fun resumeSavedSession() = resumeSavedSession(automatic = false)
+    fun resumeSavedSession() = resumeSavedSession(automatic = false, bypassBiometricGuard = false)
 
-    private fun resumeSavedSession(automatic: Boolean) {
+    fun resumeSavedSessionAfterBiometric() = resumeSavedSession(automatic = false, bypassBiometricGuard = true)
+
+    fun requestBiometricUnlock(activity: Activity, automatic: Boolean = false) {
+        if (mutableUiState.value.authBusy || mutableUiState.value.biometricPromptActive) return
+        if (automatic) {
+            if (!mutableUiState.value.shouldAutoPromptBiometric) return
+            coldStartAutoPromptConsumed = true
+        }
+        val deviceReady = AndroidBiometricAuth.checkAvailability(activity) == BiometricAvailability.Ready
+        if (!deviceReady) {
+            evaluateAndApplyBiometricPolicy(deviceReady = false)
+            return
+        }
+        when (val prep = credentialStore.prepareBiometricUnlock()) {
+            BiometricUnlockPrepareResult.KeyPermanentlyInvalidated -> {
+                exitedFromError = true
+                mutableUiState.update { it.copy(authError = AppStrings.get(S.app_auth_err_biometric_invalidated)) }
+                evaluateAndApplyBiometricPolicy(deviceReady = deviceReady, promptActiveOverride = false)
+            }
+            BiometricUnlockPrepareResult.UnavailableOrCorrupt -> {
+                mutableUiState.update { it.copy(authError = AppStrings.get(S.app_auth_err_saved_session_invalid)) }
+                evaluateAndApplyBiometricPolicy(deviceReady = deviceReady, promptActiveOverride = false)
+            }
+            is BiometricUnlockPrepareResult.StrongCipherReady -> {
+                val meta = credentialStore.loadSavedMetadata()
+                val accountLabel = meta.accountEmail.ifBlank { meta.displayName }
+                activeBiometricCancel?.cancel()
+                evaluateAndApplyBiometricPolicy(deviceReady = deviceReady, promptActiveOverride = true)
+                activeBiometricCancel = AndroidBiometricAuth.authenticateWithCrypto(
+                    activity = activity,
+                    cipher = prep.cipher,
+                    title = AppStrings.get(S.app_biometric_prompt_title),
+                    subtitle = AppStrings.get(S.app_biometric_prompt_subtitle, accountLabel),
+                    negativeButtonText = AppStrings.get(S.app_biometric_prompt_cancel),
+                    notEnrolledMessage = AppStrings.get(S.app_biometric_err_not_enrolled),
+                    unavailableMessage = AppStrings.get(S.app_biometric_err_unavailable),
+                    fallbackErrorMessage = AppStrings.get(S.app_biometric_failed),
+                    onSuccess = { authedCipher ->
+                        activeBiometricCancel = null
+                        if (authedCipher == null) {
+                            mutableUiState.update { it.copy(authError = AppStrings.get(S.app_auth_err_saved_session_invalid)) }
+                            evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                            return@authenticateWithCrypto
+                        }
+                        when (val restored = credentialStore.restoreSessionWithBiometricCipher(meta, authedCipher)) {
+                            is BiometricRestoreResult.Success -> {
+                                evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                                finishBiometricSessionRestore(restored.session)
+                            }
+                            BiometricRestoreResult.KeyPermanentlyInvalidated -> {
+                                exitedFromError = true
+                                mutableUiState.update { it.copy(authError = AppStrings.get(S.app_auth_err_biometric_invalidated)) }
+                                evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                            }
+                            BiometricRestoreResult.InvalidOrMismatch -> {
+                                mutableUiState.update { it.copy(authError = AppStrings.get(S.app_auth_err_saved_session_invalid)) }
+                                evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                            }
+                        }
+                    },
+                    onCanceled = {
+                        activeBiometricCancel = null
+                        evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                    },
+                    onError = { msg ->
+                        activeBiometricCancel = null
+                        mutableUiState.update { it.copy(authError = msg) }
+                        evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                    }
+                )
+            }
+            BiometricUnlockPrepareResult.WeakGateReady -> {
+                val meta = credentialStore.loadSavedMetadata()
+                val accountLabel = meta.accountEmail.ifBlank { meta.displayName }
+                activeBiometricCancel?.cancel()
+                evaluateAndApplyBiometricPolicy(deviceReady = deviceReady, promptActiveOverride = true)
+                activeBiometricCancel = AndroidBiometricAuth.authenticate(
+                    activity = activity,
+                    title = AppStrings.get(S.app_biometric_prompt_title),
+                    subtitle = AppStrings.get(S.app_biometric_prompt_subtitle, accountLabel),
+                    negativeButtonText = AppStrings.get(S.app_biometric_prompt_cancel),
+                    notEnrolledMessage = AppStrings.get(S.app_biometric_err_not_enrolled),
+                    unavailableMessage = AppStrings.get(S.app_biometric_err_unavailable),
+                    fallbackErrorMessage = AppStrings.get(S.app_biometric_failed),
+                    onSuccess = {
+                        activeBiometricCancel = null
+                        val restored = credentialStore.restoreSessionAfterWeakBiometricGate(meta)
+                        evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                        if (restored != null) {
+                            finishBiometricSessionRestore(restored)
+                        } else {
+                            mutableUiState.update { it.copy(authError = AppStrings.get(S.app_auth_err_saved_session_invalid)) }
+                            evaluateAndApplyBiometricPolicy()
+                        }
+                    },
+                    onCanceled = {
+                        activeBiometricCancel = null
+                        evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                    },
+                    onError = { msg ->
+                        activeBiometricCancel = null
+                        mutableUiState.update { it.copy(authError = msg) }
+                        evaluateAndApplyBiometricPolicy(promptActiveOverride = false)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun finishBiometricSessionRestore(restored: AuthUserSession) {
+        val eval = httpClient.configureEndpoint(restored.serverBaseUrl, restored.allowInsecureHttp)
+        if (!eval.requestAllowed) {
+            mutableUiState.update {
+                it.copy(authError = AppStrings.get(S.app_auth_err_saved_server_blocked, eval.reason))
+            }
+            return
+        }
+        val normalizedSession = restored.copy(serverBaseUrl = eval.canonicalUrl)
+        httpClient.setSession(normalizedSession)
+        val cachedMeta = credentialStore.loadSavedMetadata()
+        completeAuthenticatedLogin(
+            session = normalizedSession,
+            rememberAccount = cachedMeta.rememberAccount,
+            autoLogin = cachedMeta.autoLogin,
+            persistSession = false,
+            fromExplicitPasswordLogin = false
+        )
+    }
+
+    fun dismissBiometricEnrollPrompt() {
+        val user = mutableUiState.value.currentUser
+        if (user != null) {
+            credentialStore.setEnrollPromptDismissed(user.serverBaseUrl, user.userId, true)
+        }
+        mutableUiState.update { it.copy(showBiometricEnrollDialog = false) }
+        evaluateAndApplyBiometricPolicy()
+    }
+
+    fun confirmBiometricEnrollPrompt(activity: Activity) {
+        val user = mutableUiState.value.currentUser
+        mutableUiState.update { it.copy(showBiometricEnrollDialog = false) }
+        setBiometricProtectionEnabled(activity, true) { ok, err ->
+            if (ok) {
+                mutableUiState.update {
+                    it.copy(
+                        statusMessage = AppStrings.get(S.app_biometric_enroll_success),
+                        statusIsError = false
+                    )
+                }
+            } else {
+                if (user != null) {
+                    credentialStore.setEnrollPromptDismissed(user.serverBaseUrl, user.userId, true)
+                }
+                if (!err.isNullOrBlank()) {
+                    mutableUiState.update { it.copy(statusMessage = err, statusIsError = true) }
+                }
+            }
+            evaluateAndApplyBiometricPolicy()
+        }
+    }
+
+    fun setBiometricProtectionEnabled(
+        activity: Activity?,
+        enable: Boolean,
+        onFinished: (Boolean, String?) -> Unit
+    ) {
+        val st = mutableUiState.value
+        val user = st.currentUser
+        if (!st.isAuthenticated || user == null) {
+            onFinished(false, AppStrings.get(S.app_password_unauthenticated))
+            return
+        }
+        if (!enable) {
+            credentialStore.disableBiometricProtection(user)
+            evaluateAndApplyBiometricPolicy()
+            onFinished(true, null)
+            return
+        }
+        val meta = credentialStore.loadSavedMetadata()
+        if (!meta.rememberAccount) {
+            onFinished(false, AppStrings.get(S.app_biometric_require_remember_session))
+            return
+        }
+        if (activity == null) {
+            onFinished(false, AppStrings.get(S.app_biometric_err_unavailable))
+            return
+        }
+        val strength = AndroidBiometricAuth.checkStrength(activity)
+        if (strength == BiometricStrength.NONE) {
+            val msg = if (AndroidBiometricAuth.checkAvailability(activity) == BiometricAvailability.NotEnrolled) {
+                AppStrings.get(S.app_biometric_err_not_enrolled)
+            } else {
+                AppStrings.get(S.app_biometric_err_unavailable)
+            }
+            evaluateAndApplyBiometricPolicy(deviceReady = false)
+            onFinished(false, msg)
+            return
+        }
+        val accountLabel = user.account.ifBlank { user.displayName }
+        if (strength == BiometricStrength.STRONG_CRYPTO) {
+            val prep = credentialStore.prepareStrongBiometricEnrollment(
+                session = user,
+                rememberAccount = meta.rememberAccount,
+                autoLogin = meta.autoLogin
+            )
+            if (prep is BiometricEnrollPrepareResult.StrongCipherReady) {
+                activeBiometricCancel?.cancel()
+                evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = true)
+                activeBiometricCancel = AndroidBiometricAuth.authenticateWithCrypto(
+                    activity = activity,
+                    cipher = prep.cipher,
+                    title = AppStrings.get(S.app_biometric_prompt_title),
+                    subtitle = AppStrings.get(S.app_biometric_prompt_enroll_subtitle, accountLabel),
+                    negativeButtonText = AppStrings.get(S.app_biometric_prompt_cancel),
+                    notEnrolledMessage = AppStrings.get(S.app_biometric_err_not_enrolled),
+                    unavailableMessage = AppStrings.get(S.app_biometric_err_unavailable),
+                    fallbackErrorMessage = AppStrings.get(S.app_biometric_failed),
+                    onSuccess = { authedCipher ->
+                        activeBiometricCancel = null
+                        val latestUser = mutableUiState.value.currentUser ?: user
+                        val latestMeta = credentialStore.loadSavedMetadata()
+                        val ok = authedCipher != null && credentialStore.commitStrongBiometricEnrollment(
+                            session = latestUser,
+                            rememberAccount = latestMeta.rememberAccount,
+                            autoLogin = latestMeta.autoLogin,
+                            pending = prep,
+                            authedCipher = authedCipher
+                        )
+                        evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = false)
+                        onFinished(ok, if (ok) null else AppStrings.get(S.app_biometric_err_enable_failed))
+                    },
+                    onCanceled = {
+                        activeBiometricCancel = null
+                        evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = false)
+                        onFinished(false, null)
+                    },
+                    onError = { msg ->
+                        activeBiometricCancel = null
+                        evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = false)
+                        onFinished(false, msg)
+                    }
+                )
+                return
+            }
+        }
+        // WEAK_GATE fallback (Class 2 biometrics or hardware key fallback)
+        activeBiometricCancel?.cancel()
+        evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = true)
+        activeBiometricCancel = AndroidBiometricAuth.authenticate(
+            activity = activity,
+            title = AppStrings.get(S.app_biometric_prompt_title),
+            subtitle = AppStrings.get(S.app_biometric_prompt_enroll_subtitle, accountLabel),
+            negativeButtonText = AppStrings.get(S.app_biometric_prompt_cancel),
+            notEnrolledMessage = AppStrings.get(S.app_biometric_err_not_enrolled),
+            unavailableMessage = AppStrings.get(S.app_biometric_err_unavailable),
+            fallbackErrorMessage = AppStrings.get(S.app_biometric_failed),
+            onSuccess = {
+                activeBiometricCancel = null
+                val latestUser = mutableUiState.value.currentUser ?: user
+                val latestMeta = credentialStore.loadSavedMetadata()
+                val ok = credentialStore.enableWeakBiometricProtection(
+                    session = latestUser,
+                    rememberAccount = latestMeta.rememberAccount,
+                    autoLogin = latestMeta.autoLogin
+                )
+                evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = false)
+                onFinished(ok, if (ok) null else AppStrings.get(S.app_biometric_err_enable_failed))
+            },
+            onCanceled = {
+                activeBiometricCancel = null
+                evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = false)
+                onFinished(false, null)
+            },
+            onError = { msg ->
+                activeBiometricCancel = null
+                evaluateAndApplyBiometricPolicy(deviceReady = true, promptActiveOverride = false)
+                onFinished(false, msg)
+            }
+        )
+    }
+
+    fun clearSavedBiometricCredentials() {
+        activeBiometricCancel?.cancel()
+        activeBiometricCancel = null
+        credentialStore.clearSessionToken()
+        lockedByUserThisSession = false
+        exitedFromError = false
+        mutableUiState.update {
+            it.copy(authError = null, kickedNotice = null, biometricPromptActive = false)
+        }
+        evaluateAndApplyBiometricPolicy()
+    }
+
+    private fun resumeSavedSession(
+        automatic: Boolean,
+        bypassBiometricGuard: Boolean = false
+    ) {
         if (mutableUiState.value.authBusy) return
+        if (!bypassBiometricGuard && credentialStore.isBiometricProtected()) {
+            if (!automatic) {
+                mutableUiState.update {
+                    it.copy(
+                        biometricProtected = true,
+                        authError = AppStrings.get(S.app_auth_err_biometric_required)
+                    )
+                }
+            }
+            return
+        }
         val restored = credentialStore.restoreSession(mutableUiState.value.savedMeta, automatic)
         if (restored == null) {
             Log.i(E2E_LOG_TAG, "[Auth] resumeSavedSession empty")
             mutableUiState.update {
                 it.copy(
                     hasSavedToken = credentialStore.hasSavedToken(),
-                    authError = AppStrings.get(S.app_auth_err_saved_session_invalid)
+                    biometricProtected = credentialStore.isBiometricProtected(),
+                    authError = if (automatic) it.authError else AppStrings.get(S.app_auth_err_saved_session_invalid)
                 )
             }
+            evaluateAndApplyBiometricPolicy()
             return
         }
 
@@ -996,40 +1476,73 @@ class AppSessionController(
             session = normalizedSession,
             rememberAccount = cachedMeta.rememberAccount,
             autoLogin = cachedMeta.autoLogin,
-            persistSession = false
+            persistSession = false,
+            fromExplicitPasswordLogin = false
         )
     }
 
-    fun logout() {
+    fun logout() = logoutWithChoice(keepBiometric = false)
+
+    fun logoutWithChoice(keepBiometric: Boolean) {
         val currentAccount = mutableUiState.value.currentUser
-        retireAccountWork()
         val leavingSession = httpClient.currentSession()
+        val bioProtected = credentialStore.isBiometricProtected()
+        val choice = if (keepBiometric) {
+            AuthRequestPolicyNative.BIO_CHOICE_LOCK_KEEP_BIOMETRIC
+        } else {
+            AuthRequestPolicyNative.BIO_CHOICE_WIPE_AND_REVOKE
+        }
+        val effect = AuthRequestPolicyNative.resolveLogoutChoice(bioProtected, choice)
         val pushDeviceId = pushRegistrationStore.getOrCreateDeviceId()
-        val pushProvider = pushRegistrationStore.loadLocalToken()?.first.orEmpty()
-        pushRegistrationStore.clearSyncedFingerprint()
+        val pushProviders = collectProvidersForUnregister()
+        activeBiometricCancel?.cancel()
+        activeBiometricCancel = null
+        retireAccountWork()
+        if (effect.shouldUnbindPushToken) {
+            pushRegistrationStore.clearSyncedFingerprints()
+        }
         meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
-        eventStream.stop()
-        credentialStore.clearSessionToken()
+        if (effect.shouldStopEventStream) {
+            eventStream.stop()
+        }
+        if (effect.shouldSetLockedByUser) {
+            credentialStore.setLockedByUser(true)
+            lockedByUserThisSession = true
+            coldStartAutoPromptConsumed = true
+            exitedFromError = false
+        } else {
+            lockedByUserThisSession = false
+            exitedFromError = false
+        }
+        if (effect.shouldClearSavedCredentials || effect.shouldClearBiometricBinding) {
+            credentialStore.clearSessionToken()
+        }
         httpClient.setSession(null)
         syncCoordinatorsAuthGeneration()
         teardownLocalSession(kickedNotice = null)
 
         val serverUrl = currentAccount?.serverBaseUrl ?: leavingSession?.serverBaseUrl
         val userId = currentAccount?.userId ?: leavingSession?.userId
-        if (!serverUrl.isNullOrBlank() && !userId.isNullOrBlank()) {
-            contactCache.clearAccount(serverUrl, userId)
+        if (!effect.shouldSetLockedByUser && !serverUrl.isNullOrBlank() && !userId.isNullOrBlank()) {
+            contactsOrgCoordinator.clearAccountCache(serverUrl, userId)
         }
         if (leavingSession != null) {
             scope.launch {
-                runSuspendCatching {
-                    httpClient.unregisterDetachedPushToken(
-                        session = leavingSession,
-                        deviceId = pushDeviceId,
-                        provider = pushProvider
-                    )
+                if (effect.shouldUnbindPushToken) {
+                    for (provider in pushProviders) {
+                        runSuspendCatching("unregister_push_logout") {
+                            httpClient.unregisterDetachedPushToken(
+                                session = leavingSession,
+                                deviceId = pushDeviceId,
+                                provider = provider
+                            )
+                        }
+                    }
                 }
-                runSuspendCatching { httpClient.revokeDetachedSession(leavingSession) }
+                if (effect.shouldRevokeServerToken) {
+                    runSuspendCatching("revoke_session_logout") { httpClient.revokeDetachedSession(leavingSession) }
+                }
             }
         }
     }
@@ -1067,19 +1580,6 @@ class AppSessionController(
         val authRev = httpClient.currentAuthRevision()
         fun isCurrent(): Boolean =
             authRev == httpClient.currentAuthRevision() && meetingEngine.isCurrentAssistantSession(epoch, inMeeting)
-
-        if (command.toolId == "set_join_media_preferences") {
-            settingsStore.update { cur ->
-                var next = cur
-                if (args.has("enable_microphone_on_join")) next = next.copy(autoMicOnJoin = args.optBoolean("enable_microphone_on_join"))
-                if (args.has("enable_camera_on_join")) next = next.copy(autoCamOnJoin = args.optBoolean("enable_camera_on_join"))
-                if (args.has("cam_mirror")) next = next.copy(camMirror = args.optBoolean("cam_mirror"))
-                if (args.has("prefer_front_camera")) next = next.copy(preferFrontCamera = args.optBoolean("prefer_front_camera"))
-                next
-            }
-            complete(true, AppStrings.get(S.app_assistant_join_prefs_saved))
-            return
-        }
 
         if (command.toolId == "update_client_preferences") {
             settingsStore.update { cur ->
@@ -1321,139 +1821,29 @@ class AppSessionController(
                     }
                 }
                 "manage_contact_group" -> {
-                    val act = args.optString("action")
-                    val groupId = args.optString("group_id")
-                    val name = args.optString("name")
-                    val sortOrder = when (act) {
-                        "create" -> mutableUiState.value.contactGroups.size + 1
-                        "reorder" -> args.optInt("sort_order", 0)
-                        else -> 0
-                    }
-                    val res = httpClient.manageContactGroup(action = act, groupId = groupId, name = name, sortOrder = sortOrder)
-                    if (authRev != httpClient.currentAuthRevision()) return@launch
-                    when (res) {
-                        is ApiResult.Success -> {
-                            if (res.data.isNotEmpty()) {
-                                mutableUiState.update { it.copy(contactGroups = res.data) }
-                            }
-                            refreshContacts(includeRequests = false)
-                            if (isCurrent()) complete(true, AppStrings.get(S.app_assistant_group_action_done, act))
-                        }
-                        is ApiResult.Failure -> if (isCurrent()) complete(false, formatApiError(AppStrings.get(S.app_err_prefix_group_action), res.error))
-                    }
+                    contactsOrgCoordinator.executeAssistantManageContactGroup(
+                        authRev = authRev,
+                        args = args,
+                        isCurrent = ::isCurrent,
+                        complete = complete,
+                    )
                 }
                 "update_contact_relation" -> {
-                    val act = args.optString("action", "update")
-                    val targetId = args.optString("target_user_id")
-                    val displayName = args.optString("display_name").ifBlank { targetId }
-                    val res = if (act == "remove") {
-                        httpClient.removeContactRelation(targetId)
-                    } else {
-                        httpClient.upsertContactRelation(
-                            targetUserId = targetId,
-                            remark = if (args.has("remark")) args.optString("remark") else null,
-                            isFavorite = if (args.has("is_favorite")) args.optBoolean("is_favorite") else null,
-                            isBlocked = if (args.has("is_blocked")) args.optBoolean("is_blocked") else null,
-                            groupIds = stringList("group_ids"),
-                        )
-                    }
-                    if (authRev != httpClient.currentAuthRevision()) return@launch
-                    when (res) {
-                        is ApiResult.Success -> {
-                            refreshContacts(includeRequests = false)
-                            if (isCurrent()) {
-                                complete(
-                                    true,
-                                    AppStrings.get(
-                                        if (act == "remove") S.app_assistant_contact_removed else S.app_assistant_contact_updated,
-                                        displayName
-                                    )
-                                )
-                            }
-                        }
-                        is ApiResult.Failure -> if (isCurrent()) complete(false, formatApiError(AppStrings.get(S.app_err_prefix_update_contact), res.error))
-                    }
+                    contactsOrgCoordinator.executeAssistantUpdateContactRelation(
+                        authRev = authRev,
+                        args = args,
+                        stringList = ::stringList,
+                        isCurrent = ::isCurrent,
+                        complete = complete,
+                    )
                 }
                 "manage_contact_request" -> {
-                    when (val act = args.optString("action")) {
-                        "accept", "reject" -> {
-                            val reqId = args.optString("request_id")
-                            val peerName = args.optString("peer_name").ifBlank { reqId }
-                            val accept = act == "accept"
-                            val res = httpClient.handleContactRequest(reqId, accept)
-                            if (authRev != httpClient.currentAuthRevision()) return@launch
-                            when (res) {
-                                is ApiResult.Success -> {
-                                    refreshContacts(includeRequests = true)
-                                    if (isCurrent()) {
-                                        complete(
-                                            true,
-                                            AppStrings.get(
-                                                if (accept) S.app_assistant_contact_req_accepted else S.app_assistant_contact_req_rejected,
-                                                peerName
-                                            )
-                                        )
-                                    }
-                                }
-                                is ApiResult.Failure -> if (isCurrent()) complete(false, formatApiError(AppStrings.get(S.app_err_prefix_handle_contact_req), res.error))
-                            }
-                        }
-                        "send" -> {
-                            val greeting = args.optString("greeting")
-                            var targetId = args.optString("target_user_id").trim()
-                            var displayName = args.optString("display_name").ifBlank { targetId }
-                            if (targetId.isEmpty()) {
-                                val keyword = args.optString("account_or_keyword").trim()
-                                when (val lookup = httpClient.searchDirectory(keyword = keyword, limit = 20L)) {
-                                    is ApiResult.Failure -> {
-                                        if (isCurrent()) complete(false, formatApiError(AppStrings.get(S.app_err_prefix_search_contact), lookup.error))
-                                        return@launch
-                                    }
-                                    is ApiResult.Success -> {
-                                        if (authRev != httpClient.currentAuthRevision()) return@launch
-                                        val matches = lookup.data.filter { c ->
-                                            c.userId.equals(keyword, ignoreCase = true) ||
-                                                c.account.equals(keyword, ignoreCase = true) ||
-                                                c.email.equals(keyword, ignoreCase = true) ||
-                                                c.employeeNo.equals(keyword, ignoreCase = true)
-                                        }
-                                        if (matches.size != 1) {
-                                            if (isCurrent()) {
-                                                complete(
-                                                    false,
-                                                    AppStrings.get(
-                                                        if (matches.isEmpty()) S.app_assistant_user_not_found else S.app_assistant_user_ambiguous
-                                                    )
-                                                )
-                                            }
-                                            return@launch
-                                        }
-                                        val recipient = matches.first()
-                                        if (recipient.userId == mutableUiState.value.currentUser?.userId) {
-                                            if (isCurrent()) complete(false, AppStrings.get(S.app_assistant_cannot_add_self))
-                                            return@launch
-                                        }
-                                        if (mutableUiState.value.contacts.any { it.userId == recipient.userId }) {
-                                            if (isCurrent()) complete(false, AppStrings.get(S.app_assistant_already_contact, recipient.name))
-                                            return@launch
-                                        }
-                                        targetId = recipient.userId
-                                        displayName = recipient.name.ifBlank { recipient.userId }
-                                    }
-                                }
-                            }
-                            val res = httpClient.sendContactRequest(targetId, greeting)
-                            if (authRev != httpClient.currentAuthRevision()) return@launch
-                            when (res) {
-                                is ApiResult.Success -> {
-                                    refreshContacts(includeRequests = true)
-                                    if (isCurrent()) complete(true, AppStrings.get(S.app_assistant_contact_req_sent, displayName))
-                                }
-                                is ApiResult.Failure -> if (isCurrent()) complete(false, formatApiError(AppStrings.get(S.app_err_prefix_send_contact_req), res.error))
-                            }
-                        }
-                        else -> complete(false, AppStrings.get(S.app_assistant_unsupported_contact_req_action))
-                    }
+                    contactsOrgCoordinator.executeAssistantManageContactRequest(
+                        authRev = authRev,
+                        args = args,
+                        isCurrent = ::isCurrent,
+                        complete = complete,
+                    )
                 }
                 "update_my_profile" -> {
                     val nickname = if (args.has("nickname")) args.optString("nickname") else null
@@ -1480,40 +1870,13 @@ class AppSessionController(
                     }
                 }
                 "call_contact" -> {
-                    val targetId = args.optString("target_user_id").trim()
-                    val displayName = args.optString("display_name").ifBlank { targetId }
-                    val mediaType = CallMediaType.fromWire(args.optString("media_type", "video"))
-                    if (!inMeeting) {
-                        if (targetId.isEmpty()) {
-                            complete(false, AppStrings.get(S.app_assistant_user_not_found))
-                            return@launch
-                        }
-                        startDirectCallInternal(
-                            calleeUserId = targetId,
-                            mediaType = mediaType,
-                            displayNameOverride = displayName,
-                        ) { ok, msg ->
-                            if (isCurrent()) complete(ok, msg)
-                        }
-                        return@launch
-                    }
-                    val activeMeetingId = mutableUiState.value.activeMeetingId
-                    if (activeMeetingId.isBlank()) {
-                        complete(false, AppStrings.get(S.app_assistant_no_active_meeting_to_invite))
-                        return@launch
-                    }
-                    val res = httpClient.startCall(
-                        calleeUserId = targetId,
-                        mode = CallMode.MeetingInvite,
-                        mediaType = mediaType,
-                        meetingId = activeMeetingId,
-                        e2eeRequired = meetingEngine.uiState.value.e2eeEnabled,
+                    callSignalingCoordinator.executeAssistantCallContact(
+                        authRev = authRev,
+                        inMeeting = inMeeting,
+                        args = args,
+                        isCurrent = ::isCurrent,
+                        complete = complete,
                     )
-                    if (authRev != httpClient.currentAuthRevision()) return@launch
-                    when (res) {
-                        is ApiResult.Success -> if (isCurrent()) complete(true, AppStrings.get(S.app_assistant_meeting_invite_sent, displayName))
-                        is ApiResult.Failure -> if (isCurrent()) complete(false, formatApiError(AppStrings.get(S.app_err_prefix_send_meeting_invite), res.error))
-                    }
                 }
                 else -> complete(false, AppStrings.get(S.app_assistant_unsupported_action))
             }
@@ -2079,7 +2442,7 @@ class AppSessionController(
         }
         if (meetingId.isNotEmpty()) {
             sessionScope.launch {
-                runSuspendCatching { httpClient.leaveMeeting(meetingId) }
+                runSuspendCatching("leave_meeting_http") { httpClient.leaveMeeting(meetingId) }
                 if (authRev == httpClient.currentAuthRevision()) refreshMeetings()
             }
         }
@@ -2199,443 +2562,51 @@ class AppSessionController(
         }
     }
 
-    fun refreshContacts(includeRequests: Boolean = true) {
-        val st = mutableUiState.value
-        val user = st.currentUser ?: return
-        val authRev = httpClient.currentAuthRevision()
-        sessionScope.launch {
-            val snapDeferred = async { httpClient.syncContactSnapshot() }
-            val reqDeferred = if (includeRequests) async { httpClient.listContactRequests() } else null
+    fun refreshContacts(includeRequests: Boolean = true) =
+        contactsOrgCoordinator.refreshContacts(includeRequests)
 
-            when (val snapRes = snapDeferred.await()) {
-                is ApiResult.Success -> {
-                    if (authRev != httpClient.currentAuthRevision()) return@launch
-                    val snap = snapRes.data
-                    contactCache.saveSnapshot(user.serverBaseUrl, user.userId, snap)
-                    val merged = applyPresence(snap.contacts)
-                    mutableUiState.update {
-                        it.copy(
-                            contacts = merged,
-                            contactGroups = snap.groups
-                        )
-                    }
-                    val streamConnected = eventStream.state.value == EventStreamConnectionState.Connected
-                    presenceCoordinator.setFixedIds(
-                        authGen = authRev,
-                        ids = merged.filter { it.starred }.take(500).map { c -> c.userId },
-                        streamConnected = streamConnected
-                    )?.let { plan ->
-                        eventStream.sendPresenceWatch(fixedUserIds = plan.fixedIds, viewportUserIds = plan.viewportIds)
-                    }
-                }
-                is ApiResult.Failure -> {
-                    if (authRev != httpClient.currentAuthRevision()) return@launch
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_sync_contacts), snapRes.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
+    fun refreshContactRequests() =
+        contactsOrgCoordinator.refreshContactRequests()
 
-            reqDeferred?.let { deferred ->
-                when (val reqRes = deferred.await()) {
-                    is ApiResult.Success -> {
-                        if (authRev != httpClient.currentAuthRevision()) return@launch
-                        mutableUiState.update { it.copy(contactRequests = reqRes.data) }
-                    }
-                    is ApiResult.Failure -> Unit
-                }
-            }
-        }
-    }
+    fun refreshOrgTree(force: Boolean = false) =
+        contactsOrgCoordinator.refreshOrgTree(force)
 
-    fun refreshContactRequests() {
-        val st = mutableUiState.value
-        if (!st.isAuthenticated) return
-        sessionScope.launch {
-            when (val res = httpClient.listContactRequests()) {
-                is ApiResult.Success -> mutableUiState.update { it.copy(contactRequests = res.data) }
-                is ApiResult.Failure -> Unit
-            }
-        }
-    }
+    fun expandDepartment(deptId: String) =
+        contactsOrgCoordinator.expandDepartment(deptId)
 
-    private var deptTreeGeneration = 0L
+    fun watchVisibleContacts(ids: List<String>, source: Int = PresenceWatchNative.SOURCE_PAGE) =
+        contactsOrgCoordinator.watchVisibleContacts(ids, source)
 
-    fun refreshOrgTree(force: Boolean = false) {
-        val st = mutableUiState.value
-        val user = st.currentUser ?: return
-        val version = if (force) 0L else lastLoadedOrgTreeVersion
-        sessionScope.launch {
-            when (val res = httpClient.getOrgTree(version)) {
-                is ApiResult.Success -> {
-                    val tree = res.data
-                    if (!tree.notModified) {
-                        ++deptTreeGeneration
-                        lastLoadedOrgTreeVersion = tree.treeVersion
-                        contactCache.saveOrgTree(user.serverBaseUrl, user.userId, tree)
-                        mutableUiState.update {
-                            it.copy(
-                                orgDepartments = tree.departments,
-                                deptMembers = emptyMap(),
-                                nextDeptOffsets = emptyMap(),
-                                loadingDeptIds = emptySet(),
-                                restrictedDeptIds = emptySet()
-                            )
-                        }
-                    } else if (force) {
-                        ++deptTreeGeneration
-                        mutableUiState.update {
-                            it.copy(
-                                deptMembers = emptyMap(),
-                                nextDeptOffsets = emptyMap(),
-                                loadingDeptIds = emptySet(),
-                                restrictedDeptIds = emptySet()
-                            )
-                        }
-                    }
-                }
-                is ApiResult.Failure -> Unit
-            }
-        }
-    }
+    fun searchDirectory(keyword: String) =
+        contactsOrgCoordinator.searchDirectory(keyword)
 
-    fun expandDepartment(deptId: String) {
-        val st = mutableUiState.value
-        if (deptId.isBlank()) return
-        if (!st.isAuthenticated) return
-        if (deptId in st.loadingDeptIds) return
-        val offset = st.nextDeptOffsets[deptId] ?: if (deptId in st.deptMembers) return else 0L
-        val generation = deptTreeGeneration
-        val pageSize = 100L
+    fun handleContactRequest(requestId: String, accept: Boolean) =
+        contactsOrgCoordinator.handleContactRequest(requestId, accept)
 
-        mutableUiState.update { it.copy(loadingDeptIds = it.loadingDeptIds + deptId) }
-        sessionScope.launch {
-            val res = httpClient.getDeptMembersPage(deptId, offset, pageSize)
-            if (generation != deptTreeGeneration) return@launch
-            when (res) {
-                is ApiResult.Success -> {
-                    val page = res.data
-                    val nextOffset = offset + page.receivedCount
-                    val hasMore = !page.restricted && page.receivedCount > 0 &&
-                        (if (page.total >= 0) nextOffset < page.total else page.receivedCount.toLong() == pageSize)
-                    val members = applyPresence(page.members)
-                    mutableUiState.update { state ->
-                        val nextRestricted = if (page.restricted) {
-                            state.restrictedDeptIds + deptId
-                        } else {
-                            state.restrictedDeptIds - deptId
-                        }
-                        val merged = if (page.restricted) emptyList() else
-                            (state.deptMembers[deptId].orEmpty() + members).distinctBy { it.userId }
-                        state.copy(
-                            deptMembers = state.deptMembers + (deptId to merged),
-                            nextDeptOffsets = if (hasMore) state.nextDeptOffsets + (deptId to nextOffset)
-                                else state.nextDeptOffsets - deptId,
-                            loadingDeptIds = state.loadingDeptIds - deptId,
-                            restrictedDeptIds = nextRestricted
-                        )
-                    }
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update { state ->
-                        state.copy(loadingDeptIds = state.loadingDeptIds - deptId)
-                    }
-                }
-            }
-        }
-    }
+    fun sendContactRequest(userId: String, greeting: String) =
+        contactsOrgCoordinator.sendContactRequest(userId, greeting)
 
-    fun watchVisibleContacts(ids: List<String>, source: Int = PresenceWatchNative.SOURCE_PAGE) {
-        val st = mutableUiState.value
-        if (!st.isAuthenticated) return
-        val authRev = httpClient.currentAuthRevision()
-        val delayMs = presenceCoordinator.setViewportIds(
-            authGen = authRev,
-            source = source,
-            ids = ids,
-            nowMs = System.currentTimeMillis()
-        )
-        if (delayMs < 0L) return
-        schedulePresenceFlush(authRev, delayMs)
-    }
-
-    private fun schedulePresenceFlush(authRev: Long, delayMs: Long) {
-        presenceFlushJob?.cancel()
-        presenceFlushJob = sessionScope.launch {
-            if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
-            if (authRev != httpClient.currentAuthRevision()) return@launch
-            val streamConnected = eventStream.state.value == EventStreamConnectionState.Connected
-            presenceCoordinator.flushIfDue(
-                authGen = authRev,
-                nowMs = System.currentTimeMillis(),
-                streamConnected = streamConnected
-            )?.let { plan ->
-                eventStream.sendPresenceWatch(fixedUserIds = plan.fixedIds, viewportUserIds = plan.viewportIds)
-            }
-        }
-    }
-
-    private var directorySearchJob: kotlinx.coroutines.Job? = null
-    private var directorySearchGeneration = 0L
-
-    fun searchDirectory(keyword: String) {
-        directorySearchJob?.cancel()
-        mutableUiState.update { it.copy(directoryResults = emptyList()) }
-        val generation = ++directorySearchGeneration
-        val q = keyword.trim()
-        val st = mutableUiState.value
-        if (q.isEmpty()) return
-        if (!st.isAuthenticated) return
-        val authRev = httpClient.currentAuthRevision()
-        directorySearchJob = sessionScope.launch {
-            kotlinx.coroutines.delay(300L)
-            when (val res = httpClient.searchDirectory(q)) {
-                is ApiResult.Success -> {
-                    if (generation != directorySearchGeneration || authRev != httpClient.currentAuthRevision()) return@launch
-                    val merged = applyPresence(res.data)
-                    mutableUiState.update { it.copy(directoryResults = merged) }
-                }
-                is ApiResult.Failure -> Unit
-            }
-        }
-    }
-
-    fun handleContactRequest(requestId: String, accept: Boolean) {
-        sessionScope.launch {
-            when (val res = httpClient.handleContactRequest(requestId, accept)) {
-                is ApiResult.Success -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = AppStrings.get(
-                                if (accept) S.app_contact_req_accepted_status else S.app_contact_req_rejected_status
-                            ),
-                            statusIsError = false
-                        )
-                    }
-                    refreshContacts(includeRequests = true)
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_handle_contact_req), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun sendContactRequest(userId: String, greeting: String) {
-        val target = userId.trim()
-        if (target.isEmpty()) return
-        sessionScope.launch {
-            when (val res = httpClient.sendContactRequest(target, greeting.trim())) {
-                is ApiResult.Success -> {
-                    mutableUiState.update {
-                        it.copy(statusMessage = AppStrings.get(S.app_contact_req_sent_status), statusIsError = false)
-                    }
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_send_request), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun toggleFavorite(userId: String, favorite: Boolean) {
-        mutableUiState.update { state ->
-            state.copy(
-                contacts = state.contacts.map {
-                    if (it.userId == userId) it.copy(starred = favorite) else it
-                }
-            )
-        }
-        sessionScope.launch {
-            when (val res = httpClient.upsertContactFavorite(userId, favorite)) {
-                is ApiResult.Failure -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            contacts = state.contacts.map {
-                                if (it.userId == userId) it.copy(starred = !favorite) else it
-                            },
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_update_favorite), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-                is ApiResult.Success -> Unit
-            }
-        }
-    }
+    fun toggleFavorite(userId: String, favorite: Boolean) =
+        contactsOrgCoordinator.toggleFavorite(userId, favorite)
 
     fun updateContactRelation(
         targetUserId: String,
         remark: String,
         groupIds: List<String>,
         favorite: Boolean
-    ) {
-        val cleanId = targetUserId.trim()
-        if (cleanId.isEmpty()) return
-        val st = mutableUiState.value
-        val cleanRemark = remark.trim()
-        val cleanGroups = groupIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        sessionScope.launch {
-            when (
-                val res = httpClient.upsertContactRelation(
-                    targetUserId = cleanId,
-                    remark = cleanRemark,
-                    isFavorite = favorite,
-                    groupIds = cleanGroups
-                )
-            ) {
-                is ApiResult.Success -> {
-                    mutableUiState.update {
-                        it.copy(statusMessage = AppStrings.get(S.app_contact_info_updated_status), statusIsError = false)
-                    }
-                    refreshContacts(includeRequests = false)
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_update_contact), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
-        }
-    }
+    ) = contactsOrgCoordinator.updateContactRelation(targetUserId, remark, groupIds, favorite)
 
-    fun removeContact(targetUserId: String) {
-        val cleanId = targetUserId.trim()
-        if (cleanId.isEmpty()) return
-        sessionScope.launch {
-            when (val res = httpClient.removeContactRelation(cleanId)) {
-                is ApiResult.Success -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            contacts = state.contacts.filterNot { it.userId == cleanId },
-                            statusMessage = AppStrings.get(S.app_contact_removed_status),
-                            statusIsError = false
-                        )
-                    }
-                    refreshContacts(includeRequests = false)
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_remove_contact), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun removeContact(targetUserId: String) =
+        contactsOrgCoordinator.removeContact(targetUserId)
 
-    fun createContactGroup(name: String) {
-        val clean = name.trim()
-        if (clean.isEmpty()) {
-            mutableUiState.update {
-                it.copy(statusMessage = AppStrings.get(S.app_group_name_empty), statusIsError = true)
-            }
-            return
-        }
-        val st = mutableUiState.value
-        sessionScope.launch {
-            when (val res = httpClient.manageContactGroup(action = "create", name = clean, sortOrder = st.contactGroups.size + 1)) {
-                is ApiResult.Success -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            contactGroups = if (res.data.isNotEmpty()) res.data else state.contactGroups,
-                            statusMessage = AppStrings.get(S.app_group_created_status, clean),
-                            statusIsError = false
-                        )
-                    }
-                    refreshContacts(includeRequests = false)
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_create_group), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun createContactGroup(name: String) =
+        contactsOrgCoordinator.createContactGroup(name)
 
-    fun renameContactGroup(groupId: String, newName: String) {
-        val cleanId = groupId.trim()
-        val clean = newName.trim()
-        if (cleanId.isEmpty() || clean.isEmpty()) {
-            mutableUiState.update {
-                it.copy(statusMessage = AppStrings.get(S.app_group_name_empty), statusIsError = true)
-            }
-            return
-        }
-        sessionScope.launch {
-            when (val res = httpClient.manageContactGroup(action = "rename", groupId = cleanId, name = clean)) {
-                is ApiResult.Success -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            contactGroups = if (res.data.isNotEmpty()) res.data else state.contactGroups.map {
-                                if (it.groupId == cleanId) it.copy(name = clean) else it
-                            },
-                            statusMessage = AppStrings.get(S.app_group_renamed_status, clean),
-                            statusIsError = false
-                        )
-                    }
-                    refreshContacts(includeRequests = false)
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_rename_group), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun renameContactGroup(groupId: String, newName: String) =
+        contactsOrgCoordinator.renameContactGroup(groupId, newName)
 
-    fun deleteContactGroup(groupId: String) {
-        val cleanId = groupId.trim()
-        if (cleanId.isEmpty()) return
-        sessionScope.launch {
-            when (val res = httpClient.manageContactGroup(action = "delete", groupId = cleanId)) {
-                is ApiResult.Success -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            contactGroups = if (res.data.isNotEmpty()) res.data else state.contactGroups.filterNot { it.groupId == cleanId },
-                            statusMessage = AppStrings.get(S.app_group_deleted_status),
-                            statusIsError = false
-                        )
-                    }
-                    refreshContacts(includeRequests = false)
-                }
-                is ApiResult.Failure -> {
-                    mutableUiState.update {
-                        it.copy(
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_delete_group), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun deleteContactGroup(groupId: String) =
+        contactsOrgCoordinator.deleteContactGroup(groupId)
 
     fun refreshMyProfile() {
         val st = mutableUiState.value
@@ -2722,247 +2693,82 @@ class AppSessionController(
         }
     }
 
-    fun startCall(calleeUserId: String, mediaType: CallMediaType) {
-        startDirectCallInternal(calleeUserId = calleeUserId, mediaType = mediaType)
-    }
-
-    private fun startDirectCallInternal(
-        calleeUserId: String,
-        mediaType: CallMediaType,
-        displayNameOverride: String? = null,
-        onOutcome: ((Boolean, String) -> Unit)? = null,
+    fun updateMyPassword(
+        currentPassword: String,
+        newPassword: String,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
     ) {
-        val cleanCalleeId = calleeUserId.trim()
         val st = mutableUiState.value
-        val callee = st.contacts.firstOrNull { it.userId == cleanCalleeId }
-            ?: st.directoryResults.firstOrNull { it.userId == cleanCalleeId }
-        val calleeName = displayNameOverride?.trim()?.takeIf { it.isNotEmpty() }
-            ?: callee?.name
-            ?: cleanCalleeId
-
-        val authRev = httpClient.currentAuthRevision()
-        val localInMeeting = st.activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting
-        val callerId = st.currentUser?.userId
-        if (callerId == null) {
-            onOutcome?.invoke(false, AppStrings.get(S.app_assistant_session_stale))
+        if (!st.isAuthenticated || st.actionBusy) {
+            val msg = AppStrings.get(S.app_password_unauthenticated)
+            onResult(false, msg)
             return
         }
-        val beginPlan = callCoordinator.beginOutgoing(authRev, callerId, cleanCalleeId, localInMeeting)
-        if (!beginPlan.accepted) {
-            val blockedMsg = AppStrings.get(
-                if (localInMeeting) S.app_call_blocked_in_meeting else S.app_call_blocked_busy
-            )
-            mutableUiState.update {
-                it.copy(
-                    statusMessage = blockedMsg,
-                    statusIsError = true
-                )
-            }
-            onOutcome?.invoke(false, blockedMsg)
-            return
-        }
-
-        val callGen = beginPlan.callGeneration
         sessionScope.launch {
-            val res = httpClient.startCall(
-                cleanCalleeId,
-                CallMode.Direct,
-                mediaType,
-                e2eeRequired = settingsStore.state.value.e2eeDefault
-            )
-            if (authRev != httpClient.currentAuthRevision()) {
-                onOutcome?.invoke(false, AppStrings.get(S.app_assistant_session_stale))
-                return@launch
-            }
-            when (res) {
+            when (val res = httpClient.updateUserPassword(currentPassword, newPassword)) {
                 is ApiResult.Success -> {
-                    val session = res.data.let { raw ->
-                        if (raw.calleeNickname.isBlank()) raw.copy(calleeNickname = calleeName) else raw
+                    val okMsg = AppStrings.get(S.app_password_updated_status)
+                    mutableUiState.update {
+                        it.copy(statusMessage = okMsg, statusIsError = false)
                     }
-                    val startedPlan = callCoordinator.onOutgoingStarted(
-                        authGen = authRev,
-                        callGen = callGen,
-                        ok = true,
-                        session = session,
-                        nowMs = System.currentTimeMillis()
-                    )
-                    if (startedPlan.ignoredStale) {
-                        onOutcome?.invoke(false, AppStrings.get(S.app_assistant_session_stale))
-                        return@launch
-                    }
-                    if (startedPlan.sendCancelCallId.isNotEmpty()) {
-                        mutableUiState.update {
-                            it.copy(
-                                outgoingCall = null,
-                                statusMessage = AppStrings.get(S.app_call_cancelling),
-                                statusIsError = false
-                            )
-                        }
-                        val cancelRes = httpClient.cancelCall(startedPlan.sendCancelCallId)
-                        if (authRev == httpClient.currentAuthRevision()) {
-                            callCoordinator.onCancelOutgoingFinished(authRev, startedPlan.callGeneration, cancelRes is ApiResult.Success)
-                            mutableUiState.update {
-                                it.copy(
-                                    outgoingCall = null,
-                                    statusMessage = AppStrings.get(S.app_call_cancelled),
-                                    statusIsError = false
-                                )
-                            }
-                        }
-                        onOutcome?.invoke(false, AppStrings.get(S.app_call_cancelled))
-                        return@launch
-                    }
-                    if (startedPlan.emitAcceptedHandoff) {
-                        val payload = earlyAcceptedPayloads.remove(startedPlan.sessionCallId)
-                        if (payload != null) {
-                            completeAcceptedCallHandoff(authRev, startedPlan.callGeneration, payload, matchedOutgoing = true)
-                            onOutcome?.invoke(true, AppStrings.get(S.app_assistant_direct_call_started, calleeName))
-                        } else {
-                            callCoordinator.completeMeetingHandoff(authRev, startedPlan.callGeneration)
-                            val err = AppStrings.get(S.app_call_answered_missing_media)
-                            mutableUiState.update {
-                                it.copy(
-                                    outgoingCall = null,
-                                    statusMessage = err,
-                                    statusIsError = true
-                                )
-                            }
-                            onOutcome?.invoke(false, err)
-                        }
-                        return@launch
-                    }
-                    if (startedPlan.emitEnded) {
-                        earlyAcceptedPayloads.remove(startedPlan.sessionCallId)
-                        val err = terminalReasonMessage(startedPlan.terminalReason)
-                        mutableUiState.update {
-                            it.copy(
-                                outgoingCall = null,
-                                statusMessage = err,
-                                statusIsError = startedPlan.terminalReason != CallInviteNative.REASON_CANCELLED
-                            )
-                        }
-                        onOutcome?.invoke(false, err)
-                        return@launch
-                    }
-                    mutableUiState.update { it.copy(outgoingCall = session) }
-                    if (startedPlan.armTimeout && startedPlan.timeoutMs > 0L) {
-                        scheduleCallTimeout(authRev, startedPlan.callGeneration, startedPlan.timeoutMs, outgoing = true)
-                    }
-                    onOutcome?.invoke(true, AppStrings.get(S.app_assistant_direct_call_started, calleeName))
+                    onResult(true, null)
+                    // Option 3A: revoke all sessions including the initiating device.
+                    forceKickToLogin(AppStrings.get(ModelS.model_err_password_changed))
                 }
                 is ApiResult.Failure -> {
-                    callCoordinator.onOutgoingStarted(
-                        authGen = authRev,
-                        callGen = callGen,
-                        ok = false,
-                        session = null,
-                        nowMs = System.currentTimeMillis(),
-                        errorCode = res.error.code.toString()
-                    )
-                    val err = formatApiError(AppStrings.get(S.app_err_prefix_start_call), res.error)
+                    val err = formatApiError(AppStrings.get(S.app_err_prefix_update_password), res.error)
                     mutableUiState.update {
-                        it.copy(
-                            outgoingCall = null,
-                            statusMessage = err,
-                            statusIsError = true
-                        )
+                        it.copy(statusMessage = err, statusIsError = true)
                     }
-                    onOutcome?.invoke(false, err)
+                    onResult(false, err)
                 }
             }
         }
     }
 
-    fun acceptIncomingCall() {
-        val call = mutableUiState.value.incomingCall ?: return
+    fun startCall(calleeUserId: String, mediaType: CallMediaType) =
+        callSignalingCoordinator.startDirectCall(calleeUserId = calleeUserId, mediaType = mediaType)
+
+    fun acceptIncomingCall() =
+        callSignalingCoordinator.acceptIncomingCall()
+
+    fun inviteContactToMeeting(userId: String, name: String, complete: (Boolean, String) -> Unit) {
         val authRev = httpClient.currentAuthRevision()
-        val acceptPlan = callCoordinator.beginAcceptIncoming(authRev)
-        if (!acceptPlan.accepted) return
-        callTimeoutJob?.cancel()
-        val callGen = acceptPlan.callGeneration
-        Log.i(E2E_LOG_TAG, "[Call] accepting callId=${call.callId}")
         sessionScope.launch {
-            val res = httpClient.acceptCall(call.callId)
-            if (authRev != httpClient.currentAuthRevision()) return@launch
-            when (res) {
-                is ApiResult.Success -> {
-                    val accepted = res.data
-                    val donePlan = callCoordinator.onIncomingAccepted(authRev, callGen, true, accepted)
-                    if (donePlan.ignoredStale || !donePlan.emitAcceptedHandoff) {
-                        Log.i(E2E_LOG_TAG, "[Call] ignore stale accept response callId=${call.callId}")
-                        return@launch
-                    }
-                    completeAcceptedCallHandoff(authRev, callGen, accepted, matchedOutgoing = false, fallbackIncoming = call)
-                }
-                is ApiResult.Failure -> {
-                    val donePlan = callCoordinator.onIncomingAccepted(authRev, callGen, false, null, res.error.code.toString())
-                    if (donePlan.ignoredStale) return@launch
-                    Log.w(E2E_LOG_TAG, "[Call] accept failed callId=${call.callId} code=${res.error.code}")
-                    mutableUiState.update {
-                        it.copy(
-                            incomingCall = null,
-                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_accept_call), res.error),
-                            statusIsError = true
-                        )
-                    }
-                }
-            }
+            callSignalingCoordinator.inviteActiveMeeting(authRev, userId, name, CallMediaType.Video,
+                { authRev == httpClient.currentAuthRevision() }, complete)
         }
     }
 
-    fun rejectIncomingCall() {
-        val call = mutableUiState.value.incomingCall ?: return
-        val authRev = httpClient.currentAuthRevision()
-        val plan = callCoordinator.rejectIncoming(authRev)
-        if (!plan.accepted) return
-        callTimeoutJob?.cancel()
-        val targetCallId = plan.sendRejectCallId.ifEmpty { call.callId }
-        Log.i(E2E_LOG_TAG, "[Call] rejecting callId=$targetCallId")
-        mutableUiState.update { it.copy(incomingCall = null) }
-        sessionScope.launch {
-            runSuspendCatching { httpClient.rejectCall(targetCallId, plan.sendRejectReason.ifEmpty { "declined" }) }
-        }
-    }
+    fun rejectIncomingCall() =
+        callSignalingCoordinator.rejectIncomingCall()
 
-    fun cancelOutgoingCall() {
-        val authRev = httpClient.currentAuthRevision()
-        val plan = callCoordinator.beginCancelOutgoing(authRev)
-        if (!plan.accepted) return
-        callTimeoutJob?.cancel()
-        val targetCallId = plan.sendCancelCallId
-        Log.i(E2E_LOG_TAG, "[Call] cancelling callId=$targetCallId phase=${plan.phase}")
-        mutableUiState.update { it.copy(outgoingCall = null) }
-        if (targetCallId.isNotEmpty()) {
-            val callGen = plan.callGeneration
-            sessionScope.launch {
-                val res = runSuspendCatching { httpClient.cancelCall(targetCallId) }.getOrNull()
-                if (authRev == httpClient.currentAuthRevision()) {
-                    callCoordinator.onCancelOutgoingFinished(authRev, callGen, res is ApiResult.Success)
-                }
-            }
-        }
-    }
+    fun cancelOutgoingCall() =
+        callSignalingCoordinator.cancelOutgoingCall()
 
     private fun completeAuthenticatedLogin(
         session: AuthUserSession,
         rememberAccount: Boolean,
         autoLogin: Boolean,
-        persistSession: Boolean = true
+        persistSession: Boolean = true,
+        fromExplicitPasswordLogin: Boolean = false
     ) {
         retireAccountWork()
+        lockedByUserThisSession = false
+        exitedFromError = false
+        isColdStartLaunch = false
+        coldStartAutoPromptConsumed = true
         if (persistSession) {
             credentialStore.saveAuthenticatedSession(session, rememberAccount, autoLogin)
         }
-        val cachedSnap = contactCache.loadSnapshot(session.serverBaseUrl, session.userId)
-        val cachedTree = contactCache.loadOrgTree(session.serverBaseUrl, session.userId)
-        lastLoadedOrgTreeVersion = cachedTree?.treeVersion ?: 0L
-        val savedSeq = contactCache.loadEventSeq(session.serverBaseUrl, session.userId)
+        val (cachedSnap, cachedTree, savedSeq) = contactsOrgCoordinator.loadCachedState(session.serverBaseUrl, session.userId)
         eventStream.setInitialSinceSeq(savedSeq)
 
         mutableUiState.update {
             it.copy(
                 savedMeta = credentialStore.loadSavedMetadata(),
                 hasSavedToken = credentialStore.hasSavedToken(),
+                biometricProtected = credentialStore.isBiometricProtected(),
                 isAuthenticated = true,
                 currentUser = session,
                 authBusy = false,
@@ -2981,6 +2787,9 @@ class AppSessionController(
                     account = session.account,
                     nickname = session.nickname
                 ),
+                activeSessions = normalizeActiveSessions(session.initialActiveSessions, session.sessionId),
+                activeSessionsLoading = false,
+                revokingSessionId = null,
                 syncSeq = savedSeq
             )
         }
@@ -3002,157 +2811,133 @@ class AppSessionController(
             token = session.token,
             sinceSeq = savedSeq
         )
+        scheduleProactiveRefresh(session)
 
         refreshMyProfile()
         refreshMeetings()
         refreshContacts(includeRequests = true)
         refreshOrgTree(force = cachedTree == null)
         syncPushTokenIfAuthenticated()
+        evaluateAndApplyBiometricPolicy(showEnrollPromptAfterPasswordLogin = fromExplicitPasswordLogin)
         mutableNavEvents.tryEmit(AppNavEvent.NavigateHome)
     }
 
     fun onAppReturnedToForeground() {
         if (!mutableUiState.value.isAuthenticated) return
         httpClient.evictIdleConnections()
+        val session = httpClient.currentSession()
+        if (session != null && session.refreshToken.isNotBlank() && session.accessTokenExpiresAtMs > 0L) {
+            val delayMs = AuthRequestPolicy.nextProactiveRefreshDelayMs(
+                clientNowMs = System.currentTimeMillis(),
+                serverClockOffsetMs = session.serverClockOffsetMs,
+                accessIssuedAtMs = session.accessIssuedAtMs,
+                accessExpiresAtMs = session.accessTokenExpiresAtMs,
+                jitterPermille = 0
+            )
+            if (delayMs in 0L..60_000L) {
+                sessionScope.launch {
+                    refreshAccessTokenSingleFlight("")
+                }
+            }
+        }
         eventStream.reconnectNow(forceProbeIfConnected = true)
         syncPushTokenIfAuthenticated()
     }
 
-    fun syncPushTokenIfAuthenticated() {
+    private fun resolveTargetPushProvider(explicitProvider: String? = null): String? {
+        val normalizedExplicit = explicitProvider?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { null }
+        if (activePushProviderResolver != null) {
+            val active = activePushProviderResolver.invoke()?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { null }
+                ?: return null
+            return if (normalizedExplicit == null || normalizedExplicit == active) active else null
+        }
+        if (PushWakeManager.isInitialized()) {
+            val active = PushWakeManager.activeProviderId()?.wire ?: return null
+            return if (normalizedExplicit == null || normalizedExplicit == active) active else null
+        }
+        if (normalizedExplicit != null) {
+            return normalizedExplicit
+        }
+        if (appContext is CohavoraApplication) {
+            return null
+        }
+        return pushRegistrationStore.loadLocalToken()?.first
+    }
+
+    private fun collectProvidersForUnregister(): List<String> {
+        val providers = LinkedHashSet<String>()
+        for (synced in pushRegistrationStore.loadSyncedProviders()) {
+            val clean = synced.trim().lowercase(Locale.ROOT)
+            if (clean.isNotEmpty()) providers.add(clean)
+        }
+        inFlightPushSyncProvider?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }?.let {
+            providers.add(it)
+        }
+        if (providers.isEmpty()) {
+            resolveTargetPushProvider(null)?.takeIf { it.isNotEmpty() }?.let {
+                providers.add(it)
+            }
+        }
+        return providers.toList()
+    }
+
+    @JvmOverloads
+    fun syncPushTokenIfAuthenticated(targetProvider: String? = null) {
         sessionScope.launch(mainDispatcher) {
             val st = mutableUiState.value
             val user = st.currentUser ?: return@launch
             if (!st.isAuthenticated) return@launch
-            val local = pushRegistrationStore.loadLocalToken() ?: return@launch
-            val (provider, token) = local
+            val provider = resolveTargetPushProvider(targetProvider) ?: return@launch
+            val token = pushRegistrationStore.loadLocalToken(provider) ?: return@launch
             if (!pushRegistrationStore.needsServerSync(user.userId, user.serverBaseUrl, provider, token)) {
                 return@launch
             }
-            val deviceId = pushRegistrationStore.getOrCreateDeviceId()
             val rev = httpClient.currentAuthRevision()
-            val appId = appContext.packageName.orEmpty().ifBlank { "com.cohavora.android" }
-            Log.i(E2E_LOG_TAG, "[Push] syncing device push token provider=$provider rev=$rev")
-            val resResult = runSuspendCatching {
-                httpClient.registerPushToken(
-                    deviceId = deviceId,
-                    provider = provider,
-                    token = token,
-                    appId = appId,
-                    platform = "android"
-                )
+            val syncKey = "$rev|${user.userId}|${user.serverBaseUrl}|$provider|$token"
+            if (inFlightPushSyncKey == syncKey) {
+                return@launch
             }
-            resResult.onFailure { err ->
-                Log.w(E2E_LOG_TAG, "[Push] sync push token exception=${err.javaClass.simpleName}")
-            }
-            val res = resResult.getOrNull()
-            if (rev == httpClient.currentAuthRevision() && res is ApiResult.Success) {
-                pushRegistrationStore.markServerSynced(user.userId, user.serverBaseUrl, provider, token)
-                Log.i(E2E_LOG_TAG, "[Push] synced device push token provider=$provider")
-            } else if (res is ApiResult.Failure) {
-                Log.w(
-                    E2E_LOG_TAG,
-                    "[Push] sync push token failed provider=$provider code=${res.error.code} layer=${res.error.layer} msg=${SafeLogRedactor.redactText(res.error.message)}"
-                )
-            } else if (rev != httpClient.currentAuthRevision()) {
-                Log.w(E2E_LOG_TAG, "[Push] sync push token discarded stale rev=$rev")
-            }
-        }
-    }
-
-    suspend fun handlePushWakeSignal(signal: PushWakeSignal): Boolean {
-        val nowMs = System.currentTimeMillis()
-        if (signal.callId.isBlank() || signal.type.isBlank() || signal.isExpired(nowMs)) {
-            return false
-        }
-        val authReady = kotlinx.coroutines.withContext(mainDispatcher) {
-            if (!mutableUiState.value.isAuthenticated &&
-                mutableUiState.value.savedMeta.autoLogin &&
-                credentialStore.hasSavedToken()
-            ) {
-                resumeSavedSession(automatic = true)
-            }
-            mutableUiState.value.isAuthenticated
-        }
-        if (!authReady) return false
-
-        val authRev = httpClient.currentAuthRevision()
-        return when (signal.type) {
-            PushWakeSignal.TYPE_CALL_INCOMING -> {
-                httpClient.evictIdleConnections()
-                eventStream.reconnectNow(forceProbeIfConnected = true)
-                val activeRes = runSuspendCatching { httpClient.getActiveIncomingCall() }.getOrNull()
-                if (activeRes !is ApiResult.Success) return false
-                val activeSession = activeRes.data
-                kotlinx.coroutines.withContext(mainDispatcher) {
-                    val st = mutableUiState.value
-                    if (authRev != httpClient.currentAuthRevision() || !st.isAuthenticated) {
-                        return@withContext false
-                    }
-                    val localInMeeting = st.activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting
-                    if (activeSession != null) {
-                        val plan = callCoordinator.applyStreamEvent(
-                            authGen = authRev,
-                            kind = CallInviteNative.EVENT_INCOMING,
-                            session = activeSession,
-                            nowMs = System.currentTimeMillis(),
-                            localInMeeting = localInMeeting
-                        )
-                        if (plan.emitIncoming) {
-                            mutableUiState.update { it.copy(incomingCall = activeSession) }
-                            if (plan.armTimeout && plan.timeoutMs > 0L) {
-                                scheduleCallTimeout(authRev, plan.callGeneration, plan.timeoutMs, outgoing = false)
-                            }
-                        } else if (plan.sendRejectCallId.isNotEmpty()) {
-                            sessionScope.launch {
-                                runSuspendCatching {
-                                    httpClient.rejectCall(plan.sendRejectCallId, plan.sendRejectReason.ifEmpty { "busy" })
-                                }
-                            }
-                        }
-                        return@withContext true
-                    }
-                    val currentIncoming = st.incomingCall
-                    if (currentIncoming != null && currentIncoming.callId == signal.callId) {
-                        handleTerminalCallStreamEvent(
-                            authRev = authRev,
-                            kind = CallInviteNative.EVENT_CANCELLED,
-                            session = currentIncoming,
-                            notice = AppStrings.get(S.app_call_cancelled),
-                            nowMs = System.currentTimeMillis(),
-                            localInMeeting = localInMeeting
-                        )
-                    }
-                    false
-                }
-            }
-            PushWakeSignal.TYPE_CALL_CANCELLED,
-            PushWakeSignal.TYPE_CALL_TIMEOUT,
-            PushWakeSignal.TYPE_CALL_ENDED -> {
-                kotlinx.coroutines.withContext(mainDispatcher) {
-                    val st = mutableUiState.value
-                    if (authRev != httpClient.currentAuthRevision() || !st.isAuthenticated) {
-                        return@withContext false
-                    }
-                    val currentIncoming = st.incomingCall ?: return@withContext false
-                    if (currentIncoming.callId != signal.callId) {
-                        return@withContext false
-                    }
-                    val localInMeeting = st.activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting
-                    val isTimeout = signal.type == PushWakeSignal.TYPE_CALL_TIMEOUT
-                    handleTerminalCallStreamEvent(
-                        authRev = authRev,
-                        kind = if (isTimeout) CallInviteNative.EVENT_TIMEOUT else CallInviteNative.EVENT_CANCELLED,
-                        session = currentIncoming,
-                        notice = AppStrings.get(if (isTimeout) S.app_call_timeout_no_answer else S.app_call_cancelled),
-                        nowMs = System.currentTimeMillis(),
-                        localInMeeting = localInMeeting
+            inFlightPushSyncKey = syncKey
+            inFlightPushSyncProvider = provider
+            try {
+                val deviceId = pushRegistrationStore.getOrCreateDeviceId()
+                val appId = appContext.packageName.orEmpty().ifBlank { "com.cohavora.android" }
+                Log.i(E2E_LOG_TAG, "[Push] syncing device push token provider=$provider rev=$rev")
+                val resResult = runSuspendCatching("register_push_token") {
+                    httpClient.registerPushToken(
+                        deviceId = deviceId,
+                        provider = provider,
+                        token = token,
+                        appId = appId,
+                        platform = "android"
                     )
-                    true
+                }
+                resResult.onFailure { err ->
+                    Log.w(E2E_LOG_TAG, "[Push] sync push token exception=${err.javaClass.simpleName}")
+                }
+                val res = resResult.getOrNull()
+                if (rev == httpClient.currentAuthRevision() && res is ApiResult.Success) {
+                    pushRegistrationStore.markServerSynced(user.userId, user.serverBaseUrl, provider, token)
+                    Log.i(E2E_LOG_TAG, "[Push] synced device push token provider=$provider")
+                } else if (res is ApiResult.Failure) {
+                    Log.w(
+                        E2E_LOG_TAG,
+                        "[Push] sync push token failed provider=$provider code=${res.error.code} layer=${res.error.layer} msg=${SafeLogRedactor.redactText(res.error.message)}"
+                    )
+                } else if (rev != httpClient.currentAuthRevision()) {
+                    Log.w(E2E_LOG_TAG, "[Push] sync push token discarded stale rev=$rev")
+                }
+            } finally {
+                if (inFlightPushSyncKey == syncKey) {
+                    inFlightPushSyncKey = null
+                    inFlightPushSyncProvider = null
                 }
             }
-            else -> false
         }
     }
+
+    suspend fun handlePushWakeSignal(signal: PushWakeSignal): Boolean =
+        callSignalingCoordinator.handlePushWakeSignal(signal)
 
     private fun observeMeetingSessionEnded() {
         scope.launch {
@@ -3198,13 +2983,11 @@ class AppSessionController(
                 mutableUiState.update { it.copy(streamState = connState) }
                 val authRev = httpClient.currentAuthRevision()
                 if (connState == EventStreamConnectionState.Connected) {
-                    presenceCoordinator.onStreamConnected(authRev)?.let { plan ->
-                        eventStream.sendPresenceWatch(fixedUserIds = plan.fixedIds, viewportUserIds = plan.viewportIds)
-                    }
+                    contactsOrgCoordinator.onStreamConnected(authRev)
                     syncPushTokenIfAuthenticated()
                 } else if (connState == EventStreamConnectionState.Disconnected ||
                     connState == EventStreamConnectionState.Reconnecting) {
-                    presenceCoordinator.onStreamDisconnected(authRev)
+                    contactsOrgCoordinator.onStreamDisconnected(authRev)
                 }
             }
         }
@@ -3230,49 +3013,59 @@ class AppSessionController(
                     "[WS] hello latestSeq=${ev.latestSeq} syncReset=${ev.syncResetRequired} incomingCall=${ev.activeIncomingCall?.callId.orEmpty()}"
                 )
                 if (ev.syncResetRequired && user != null) {
-                    contactCache.resetEventSeq(user.serverBaseUrl, user.userId)
+                    contactsOrgCoordinator.resetEventSeq(user.serverBaseUrl, user.userId)
                     mutableUiState.update { it.copy(syncSeq = 0L) }
                     refreshContacts(includeRequests = true)
                     refreshOrgTree(force = true)
                     refreshMeetings()
                 }
-                ev.activeIncomingCall?.let { incoming ->
-                    val plan = callCoordinator.applyStreamEvent(
-                        authGen = eventAuthRevision,
-                        kind = CallInviteNative.EVENT_INCOMING,
-                        session = incoming,
-                        nowMs = nowMs,
-                        localInMeeting = localInMeeting
-                    )
-                    if (plan.emitIncoming) {
-                        mutableUiState.update { it.copy(incomingCall = incoming) }
-                        if (plan.armTimeout && plan.timeoutMs > 0L) {
-                            scheduleCallTimeout(eventAuthRevision, plan.callGeneration, plan.timeoutMs, outgoing = false)
-                        }
-                    } else if (plan.sendRejectCallId.isNotEmpty()) {
-                        sessionScope.launch { runSuspendCatching { httpClient.rejectCall(plan.sendRejectCallId, plan.sendRejectReason.ifEmpty { "busy" }) } }
-                    }
-                }
-                val watchIds = st.contacts.filter { it.starred }.take(500).map { it.userId }
-                presenceCoordinator.setFixedIds(eventAuthRevision, watchIds, streamConnected = true)?.let { plan ->
-                    eventStream.sendPresenceWatch(fixedUserIds = plan.fixedIds, viewportUserIds = plan.viewportIds)
+                callSignalingCoordinator.handleHelloIncomingCall(
+                    authRev = eventAuthRevision,
+                    incoming = ev.activeIncomingCall,
+                    nowMs = nowMs,
+                    localInMeeting = localInMeeting,
+                )
+                contactsOrgCoordinator.onHelloWatchFixedIds(eventAuthRevision, st.contacts)
+                if (ev.hasActiveSessions) {
+                    val sid = mutableUiState.value.currentUser?.sessionId.orEmpty()
+                    mutableUiState.update { it.copy(activeSessions = normalizeActiveSessions(ev.activeSessions, sid)) }
                 }
             }
             is UserStreamEvent.SyncSeqAdvanced -> if (user != null) {
-                contactCache.saveEventSeq(user.serverBaseUrl, user.userId, ev.seq)
+                contactsOrgCoordinator.saveEventSeq(user.serverBaseUrl, user.userId, ev.seq)
                 mutableUiState.update { it.copy(syncSeq = ev.seq) }
+            }
+            is UserStreamEvent.SessionDevicesChanged -> {
+                val sid = mutableUiState.value.currentUser?.sessionId.orEmpty()
+                mutableUiState.update { it.copy(activeSessions = normalizeActiveSessions(ev.sessions, sid)) }
             }
             is UserStreamEvent.SessionKicked -> {
                 Log.w(E2E_LOG_TAG, "[WS] session.kicked reason=${ev.reason}")
-                forceKickToLogin(
-                    AppStrings.get(S.app_session_kicked_other_device, ev.reason.ifBlank { "duplicated_login" })
-                )
+                val rejV2 = AuthRequestPolicy.classifyV2(401, 0, ev.reason)
+                val notice = when (rejV2) {
+                    CredentialRejectionV2.None,
+                    CredentialRejectionV2.RecoverableAccessExpired,
+                    CredentialRejectionV2.TransientBackendUnavailable -> AppStrings.get(
+                        S.app_session_kicked_other_device,
+                        ev.reason.ifBlank { "duplicated_login" }
+                    )
+                    else -> localizedRejectionNotice(rejV2, ev.reason)
+                }
+                forceKickToLogin(notice)
             }
             is UserStreamEvent.SessionAuthRejected -> {
                 Log.w(E2E_LOG_TAG, "[WS] auth rejected reason=${ev.reason}")
-                forceKickToLogin(
-                    AppStrings.get(S.app_session_auth_rejected, ev.reason.ifBlank { "unauthorized" })
-                )
+                val rejV2 = AuthRequestPolicy.classifyV2(401, 0, ev.reason)
+                val notice = when (rejV2) {
+                    CredentialRejectionV2.None,
+                    CredentialRejectionV2.RecoverableAccessExpired,
+                    CredentialRejectionV2.TransientBackendUnavailable -> AppStrings.get(
+                        S.app_session_auth_rejected,
+                        ev.reason.ifBlank { "unauthorized" }
+                    )
+                    else -> localizedRejectionNotice(rejV2, ev.reason)
+                }
+                forceKickToLogin(notice)
             }
             UserStreamEvent.ContactRelationUpdated,
             UserStreamEvent.ContactRequestHandled -> {
@@ -3282,70 +3075,25 @@ class AppSessionController(
                 refreshContactRequests()
             }
             is UserStreamEvent.OrgTreeUpdated -> {
-                if (ev.treeVersion > lastLoadedOrgTreeVersion) {
-                    refreshOrgTree(force = true)
-                }
+                contactsOrgCoordinator.onOrgTreeUpdated(ev.treeVersion)
             }
             UserStreamEvent.MeetingInvited -> {
                 refreshMeetings()
             }
             is UserStreamEvent.PresenceBatch -> {
-                var changed = false
-                ev.items.forEach { item -> if (presenceSnapshot.update(item)) changed = true }
-                if (!changed) return
-                mutableUiState.update { state ->
-                    state.copy(
-                        contacts = applyPresence(state.contacts),
-                        directoryResults = applyPresence(state.directoryResults),
-                        deptMembers = state.deptMembers.mapValues { (_, list) -> applyPresence(list) }
-                    )
-                }
+                contactsOrgCoordinator.onPresenceBatch(ev.items)
             }
             is UserStreamEvent.CallIncoming -> {
-                Log.i(E2E_LOG_TAG, "[Call] incoming callId=${ev.session.callId} from=${ev.session.callerUserId} state=${ev.session.state}")
-                val plan = callCoordinator.applyStreamEvent(
-                    authGen = eventAuthRevision,
-                    kind = CallInviteNative.EVENT_INCOMING,
-                    session = ev.session,
-                    nowMs = nowMs,
-                    localInMeeting = localInMeeting
-                )
-                if (plan.emitIncoming) {
-                    mutableUiState.update { it.copy(incomingCall = ev.session) }
-                    if (plan.armTimeout && plan.timeoutMs > 0L) {
-                        scheduleCallTimeout(eventAuthRevision, plan.callGeneration, plan.timeoutMs, outgoing = false)
-                    }
-                } else if (plan.sendRejectCallId.isNotEmpty()) {
-                    sessionScope.launch {
-                        runSuspendCatching { httpClient.rejectCall(plan.sendRejectCallId, plan.sendRejectReason.ifEmpty { "busy" }) }
-                    }
-                }
+                callSignalingCoordinator.handleCallIncoming(eventAuthRevision, ev.session, nowMs, localInMeeting)
             }
             is UserStreamEvent.CallAccepted -> {
-                Log.i(E2E_LOG_TAG, "[Call] accepted callId=${ev.payload.session.callId} meetingId=${ev.payload.liveKit?.meetingId ?: ev.payload.session.meetingId}")
-                val plan = callCoordinator.applyStreamEvent(
-                    authGen = eventAuthRevision,
-                    kind = CallInviteNative.EVENT_ACCEPTED,
-                    session = ev.payload.session,
-                    liveKit = ev.payload.liveKit,
-                    nowMs = nowMs,
-                    localInMeeting = localInMeeting
-                )
-                if (plan.buffered) {
-                    if (earlyAcceptedPayloads.size >= 32) earlyAcceptedPayloads.clear()
-                    earlyAcceptedPayloads[ev.payload.session.callId] = ev.payload
-                    return
-                }
-                if (plan.emitAcceptedHandoff) {
-                    callTimeoutJob?.cancel()
-                    completeAcceptedCallHandoff(eventAuthRevision, plan.callGeneration, ev.payload, matchedOutgoing = plan.matchedOutgoing)
-                }
+                callSignalingCoordinator.handleCallAccepted(eventAuthRevision, ev.payload, nowMs, localInMeeting)
             }
             is UserStreamEvent.CallRejected -> {
                 Log.i(E2E_LOG_TAG, "[Call] rejected callId=${ev.session.callId}")
-                handleTerminalCallStreamEvent(
+                callSignalingCoordinator.handleTerminalCallStreamEvent(
                     eventAuthRevision,
-                    CallInviteNative.EVENT_REJECTED,
+                    com.cohavora.kernel.CallInviteNative.EVENT_REJECTED,
                     ev.session,
                     AppStrings.get(S.app_call_rejected),
                     nowMs,
@@ -3354,9 +3102,9 @@ class AppSessionController(
             }
             is UserStreamEvent.CallCancelled -> {
                 Log.i(E2E_LOG_TAG, "[Call] cancelled callId=${ev.session.callId}")
-                handleTerminalCallStreamEvent(
+                callSignalingCoordinator.handleTerminalCallStreamEvent(
                     eventAuthRevision,
-                    CallInviteNative.EVENT_CANCELLED,
+                    com.cohavora.kernel.CallInviteNative.EVENT_CANCELLED,
                     ev.session,
                     AppStrings.get(S.app_call_cancelled),
                     nowMs,
@@ -3365,118 +3113,256 @@ class AppSessionController(
             }
             is UserStreamEvent.CallTimeout -> {
                 Log.i(E2E_LOG_TAG, "[Call] timeout callId=${ev.session.callId}")
-                handleTerminalCallStreamEvent(
+                callSignalingCoordinator.handleTerminalCallStreamEvent(
                     eventAuthRevision,
-                    CallInviteNative.EVENT_TIMEOUT,
+                    com.cohavora.kernel.CallInviteNative.EVENT_TIMEOUT,
                     ev.session,
                     AppStrings.get(S.app_call_timeout_no_answer),
                     nowMs,
                     localInMeeting
                 )
             }
-        }
-    }
-
-    private fun handleTerminalCallStreamEvent(
-        authRev: Long,
-        kind: Int,
-        session: CallSessionUi,
-        notice: String,
-        nowMs: Long,
-        localInMeeting: Boolean
-    ) {
-        val plan = callCoordinator.applyStreamEvent(authRev, kind, session, nowMs = nowMs, localInMeeting = localInMeeting)
-        if (plan.buffered || !plan.emitEnded) return
-        callTimeoutJob?.cancel()
-        earlyAcceptedPayloads.remove(session.callId)
-        mutableUiState.update { state ->
-            val clearOut = state.outgoingCall?.callId == session.callId
-            val clearIn = state.incomingCall?.callId == session.callId
-            state.copy(
-                outgoingCall = if (clearOut) null else state.outgoingCall,
-                incomingCall = if (clearIn) null else state.incomingCall,
-                statusMessage = notice,
-                statusIsError = kind != CallInviteNative.EVENT_CANCELLED
-            )
-        }
-    }
-
-    private fun completeAcceptedCallHandoff(
-        authRev: Long,
-        callGen: Long,
-        payload: CallAcceptedPayload,
-        matchedOutgoing: Boolean,
-        fallbackIncoming: CallSessionUi? = null
-    ) {
-        val lk = payload.liveKit
-        val roomId = lk?.meetingId ?: payload.session.meetingId
-        val peerName = if (matchedOutgoing) {
-            payload.session.calleeNickname.ifBlank { payload.session.calleeUserId }
-        } else {
-            val callerNick = payload.session.callerNickname.ifBlank { fallbackIncoming?.callerNickname.orEmpty() }
-            val callerId = payload.session.callerUserId.ifBlank { fallbackIncoming?.callerUserId.orEmpty() }
-            callerNick.ifBlank { callerId }
-        }
-        val title = payload.session.meetingTitle.ifBlank { AppStrings.get(S.app_call_title_direct, peerName) }
-        val code = formatMeetingCode(roomId)
-        catalogCoordinator.setActiveMeeting(authRev, roomId, code)
-        mutableUiState.update {
-            it.copy(
-                outgoingCall = if (matchedOutgoing) null else it.outgoingCall,
-                incomingCall = if (!matchedOutgoing) null else it.incomingCall,
-                activeLiveKit = lk,
-                activeMeetingId = roomId,
-                activeMeetingTitle = title,
-                activeMeetingCode = code
-            )
-        }
-        callCoordinator.completeMeetingHandoff(authRev, callGen)
-        if (lk != null) {
-            startRealMeetingWithCredentials(lk, title, code, payload.session.mediaType, payload.session.e2eeRequired)
-        } else {
-            mutableUiState.update {
-                it.copy(statusMessage = AppStrings.get(S.app_call_accepted_missing_media), statusIsError = true)
+            is UserStreamEvent.CallHandledElsewhere -> {
+                callSignalingCoordinator.handleCallHandledElsewhere(
+                    authRev = eventAuthRevision,
+                    callId = ev.callId,
+                    handledSessionId = ev.handledSessionId,
+                    action = ev.action,
+                    nowMs = nowMs,
+                    localInMeeting = localInMeeting,
+                )
             }
         }
     }
 
-    private fun scheduleCallTimeout(authRev: Long, callGen: Long, timeoutMs: Long, outgoing: Boolean) {
-        callTimeoutJob?.cancel()
-        callTimeoutJob = sessionScope.launch {
-            kotlinx.coroutines.delay(timeoutMs)
-            if (authRev != httpClient.currentAuthRevision()) return@launch
-            val plan = if (outgoing) {
-                callCoordinator.onOutgoingTimeout(authRev, callGen)
-            } else {
-                callCoordinator.onIncomingTimeout(authRev, callGen)
-            }
-            if (plan.ignoredStale || !plan.accepted) return@launch
-            if (outgoing) {
-                mutableUiState.update {
-                    it.copy(outgoingCall = null, statusMessage = AppStrings.get(S.app_call_timeout_no_answer), statusIsError = true)
-                }
-                if (plan.sendCancelCallId.isNotEmpty()) {
-                    val cancelRes = runSuspendCatching { httpClient.cancelCall(plan.sendCancelCallId, "timeout") }.getOrNull()
-                    if (authRev == httpClient.currentAuthRevision()) {
-                        callCoordinator.onCancelOutgoingFinished(authRev, callGen, cancelRes is ApiResult.Success)
+    private fun normalizeActiveSessions(
+        sessions: List<ActiveSessionInfo>,
+        currentSessionId: String
+    ): List<ActiveSessionInfo> {
+        val cleanSid = currentSessionId.trim()
+        return sessions.map { item ->
+            val isCur = if (cleanSid.isNotEmpty()) item.sessionId == cleanSid else item.isCurrent
+            item.copy(isCurrent = isCur, online = if (isCur) true else item.online)
+        }.sortedWith(
+            compareByDescending<ActiveSessionInfo> { it.isCurrent }
+                .thenByDescending { it.online }
+                .thenByDescending { it.lastActiveAtMs }
+        )
+    }
+
+    fun refreshActiveSessions() {
+        if (!mutableUiState.value.isAuthenticated) return
+        mutableUiState.update { it.copy(activeSessionsLoading = true) }
+        sessionScope.launch {
+            when (val res = httpClient.listUserSessions()) {
+                is ApiResult.Success -> {
+                    mutableUiState.update { state ->
+                        val sid = state.currentUser?.sessionId.orEmpty()
+                        state.copy(
+                            activeSessions = normalizeActiveSessions(res.data, sid),
+                            activeSessionsLoading = false
+                        )
                     }
                 }
-            } else {
-                mutableUiState.update {
-                    it.copy(incomingCall = null, statusMessage = AppStrings.get(S.app_call_incoming_timeout), statusIsError = true)
+                is ApiResult.Failure -> {
+                    mutableUiState.update { it.copy(activeSessionsLoading = false) }
                 }
             }
         }
     }
 
-    private fun terminalReasonMessage(reason: Int): String = AppStrings.get(
-        when (reason) {
-            CallInviteNative.REASON_REJECTED -> S.app_call_rejected
-            CallInviteNative.REASON_TIMEOUT -> S.app_call_timeout_no_answer
-            CallInviteNative.REASON_CANCELLED -> S.app_call_cancelled
-            else -> S.app_call_ended
+    fun revokeRemoteSession(sessionId: String) {
+        val cleanId = sessionId.trim()
+        if (cleanId.isEmpty() || !mutableUiState.value.isAuthenticated) return
+        mutableUiState.update { it.copy(revokingSessionId = cleanId) }
+        sessionScope.launch {
+            when (val res = httpClient.revokeSession(cleanId)) {
+                is ApiResult.Success -> {
+                    mutableUiState.update { state ->
+                        state.copy(
+                            activeSessions = state.activeSessions.filterNot { it.sessionId == cleanId },
+                            revokingSessionId = null
+                        )
+                    }
+                    refreshActiveSessions()
+                }
+                is ApiResult.Failure -> {
+                    mutableUiState.update {
+                        it.copy(
+                            revokingSessionId = null,
+                            statusMessage = res.error.message.ifBlank { null },
+                            statusIsError = res.error.message.isNotBlank()
+                        )
+                    }
+                }
+            }
         }
-    )
+    }
+
+    private fun scheduleProactiveRefresh(session: AuthUserSession) {
+        proactiveRefreshJob?.cancel()
+        proactiveRefreshJob = null
+        if (session.refreshToken.isBlank() || session.accessTokenExpiresAtMs <= 0L) return
+        val jitter = ((System.nanoTime() and 0x7fffffffL) % 1000L).toInt()
+        val delayMs = AuthRequestPolicy.nextProactiveRefreshDelayMs(
+            clientNowMs = System.currentTimeMillis(),
+            serverClockOffsetMs = session.serverClockOffsetMs,
+            accessIssuedAtMs = session.accessIssuedAtMs,
+            accessExpiresAtMs = session.accessTokenExpiresAtMs,
+            jitterPermille = jitter
+        )
+        if (delayMs < 0L) return
+        proactiveRefreshJob = sessionScope.launch {
+            delay(delayMs)
+            refreshAccessTokenSingleFlight("")
+        }
+    }
+
+    private suspend fun refreshAccessTokenSingleFlight(failedToken: String): TokenRefreshOutcome {
+        val existingOrCreated: Pair<CompletableDeferred<TokenRefreshOutcome>, Boolean>
+        val capturedRev: Long
+        val capturedSession: AuthUserSession
+        refreshMutex.withLock {
+            val current = httpClient.currentSession() ?: return TokenRefreshOutcome.TerminalFailure
+            if (failedToken.isNotBlank() && current.token != failedToken) {
+                return TokenRefreshOutcome.Refreshed(current.token)
+            }
+            val inFlight = inFlightRefresh
+            if (inFlight != null) {
+                existingOrCreated = inFlight to false
+                capturedRev = httpClient.currentAuthRevision()
+                capturedSession = current
+            } else {
+                if (current.refreshToken.isBlank()) {
+                    return TokenRefreshOutcome.TerminalFailure
+                }
+                val created = CompletableDeferred<TokenRefreshOutcome>()
+                inFlightRefresh = created
+                existingOrCreated = created to true
+                capturedRev = httpClient.currentAuthRevision()
+                capturedSession = current
+            }
+        }
+
+        val (deferred, isLeader) = existingOrCreated
+        if (!isLeader) {
+            return deferred.await()
+        }
+
+        var outcome: TokenRefreshOutcome = TokenRefreshOutcome.TransientFailure
+        try {
+            val deviceId = credentialStore.getOrCreateDeviceId()
+            outcome = when (val res = httpClient.refreshToken(
+                refreshToken = capturedSession.refreshToken,
+                deviceId = deviceId,
+                platform = "android"
+            )) {
+                is ApiResult.Success -> {
+                    val data = res.data
+                    val latest = httpClient.currentSession()
+                    if (httpClient.currentAuthRevision() != capturedRev || latest == null) {
+                        TokenRefreshOutcome.TerminalFailure
+                    } else if (data.tokenVersion > 0L &&
+                        latest.tokenVersion > 0L &&
+                        data.tokenVersion < latest.tokenVersion
+                    ) {
+                        TokenRefreshOutcome.Refreshed(latest.token)
+                    } else {
+                        val nowMs = System.currentTimeMillis()
+                        val clockOffset = if (data.serverTimeMs > 0L) {
+                            data.serverTimeMs - nowMs
+                        } else {
+                            latest.serverClockOffsetMs
+                        }
+                        val updated = latest.copy(
+                            token = data.accessToken,
+                            refreshToken = data.refreshToken.ifBlank { latest.refreshToken },
+                            sessionId = data.sessionId.ifBlank { latest.sessionId },
+                            tokenVersion = maxOf(data.tokenVersion, latest.tokenVersion),
+                            accessIssuedAtMs = nowMs,
+                            accessTokenExpiresAtMs = if (data.accessTokenExpiresAtMs > 0L) {
+                                data.accessTokenExpiresAtMs
+                            } else {
+                                latest.accessTokenExpiresAtMs
+                            },
+                            refreshTokenExpiresAtMs = if (data.refreshTokenExpiresAtMs > 0L) {
+                                data.refreshTokenExpiresAtMs
+                            } else {
+                                latest.refreshTokenExpiresAtMs
+                            },
+                            serverClockOffsetMs = clockOffset
+                        )
+                        httpClient.updateRefreshedSession(updated)
+                        eventStream.updateToken(updated.token)
+                        val meta = credentialStore.loadSavedMetadata()
+                        if (meta.rememberAccount) {
+                            credentialStore.saveAuthenticatedSession(updated, meta.rememberAccount, meta.autoLogin)
+                        }
+                        mutableUiState.update { it.copy(currentUser = updated) }
+                        scheduleProactiveRefresh(updated)
+                        TokenRefreshOutcome.Refreshed(updated.token)
+                    }
+                }
+                is ApiResult.Failure -> {
+                    val err = res.error
+                    val bizCode = if (err.businessCode != 0) err.businessCode else err.code
+                    val rejV2 = AuthRequestPolicy.classifyV2(err.httpStatus, bizCode, err.message)
+                    val transportFailed = err.layer == ApiFailureLayer.Network ||
+                        err.httpStatus == 503 || err.httpStatus == 502 || err.httpStatus == 504
+                    val action = AuthRequestPolicy.decideRecoveryAction(
+                        rejection = rejV2,
+                        refreshTransportFailed = transportFailed,
+                        hasRefreshToken = false
+                    )
+                    if (action == SessionRecoveryAction.ForceLogoutWithReason) {
+                        scope.launch {
+                            handleCredentialRejectedV2(capturedRev, rejV2)
+                        }
+                        TokenRefreshOutcome.TerminalFailure
+                    } else {
+                        TokenRefreshOutcome.TransientFailure
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            CohavoraLog.w(E2E_LOG_TAG, "refresh_token", t)
+            outcome = TokenRefreshOutcome.TransientFailure
+        } finally {
+            refreshMutex.withLock {
+                if (inFlightRefresh === deferred) {
+                    inFlightRefresh = null
+                }
+            }
+            deferred.complete(outcome)
+        }
+        return outcome
+    }
+
+    private fun localizedRejectionNotice(rejection: CredentialRejectionV2, rawReason: String = ""): String =
+        when (rejection) {
+            CredentialRejectionV2.TerminalDuplicatedLogin -> AppStrings.get(
+                S.app_session_kicked_other_device,
+                rawReason.ifBlank { "duplicated_login" }
+            )
+            CredentialRejectionV2.TerminalPasswordChanged -> AppStrings.get(ModelS.model_err_password_changed)
+            CredentialRejectionV2.TerminalAccountDisabled -> AppStrings.get(ModelS.model_err_account_disabled)
+            CredentialRejectionV2.TerminalSessionRevoked -> AppStrings.get(ModelS.model_err_session_revoked)
+            CredentialRejectionV2.TerminalRefreshExpired -> AppStrings.get(S.app_session_refresh_expired)
+            CredentialRejectionV2.RecoverableAccessExpired -> AppStrings.get(S.app_session_cred_expired)
+            CredentialRejectionV2.TransientBackendUnavailable,
+            CredentialRejectionV2.None -> AppStrings.get(
+                S.app_session_revoked_generic,
+                rawReason.ifBlank { "session_revoked" }
+            )
+        }
+
+    private fun handleCredentialRejectedV2(revision: Long, rejection: CredentialRejectionV2) {
+        if (revision != httpClient.currentAuthRevision()) return
+        val effect = AuthRequestPolicyNative.resolveServerRejection(rejection.ordinal)
+        if (!effect.shouldClearSavedCredentials && !effect.shouldClearBiometricBinding) return
+        forceKickToLogin(localizedRejectionNotice(rejection))
+    }
 
     private fun handleCredentialRejected(revision: Long, rejection: CredentialRejection) {
         if (revision != httpClient.currentAuthRevision()) return
@@ -3492,8 +3378,16 @@ class AppSessionController(
     }
 
     private fun forceKickToLogin(reason: String) {
+        val leavingSession = httpClient.currentSession()
+        val pushDeviceId = pushRegistrationStore.getOrCreateDeviceId()
+        val pushProviders = collectProvidersForUnregister()
+        activeBiometricCancel?.cancel()
+        activeBiometricCancel = null
+        lockedByUserThisSession = false
+        exitedFromError = true
+        coldStartAutoPromptConsumed = true
         retireAccountWork()
-        pushRegistrationStore.clearSyncedFingerprint()
+        pushRegistrationStore.clearSyncedFingerprints()
         Log.w(E2E_LOG_TAG, "[Auth] forceKickToLogin")
         meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
@@ -3502,6 +3396,19 @@ class AppSessionController(
         httpClient.setSession(null)
         syncCoordinatorsAuthGeneration()
         teardownLocalSession(kickedNotice = reason)
+        if (leavingSession != null && pushProviders.isNotEmpty()) {
+            scope.launch {
+                for (provider in pushProviders) {
+                    runSuspendCatching("unregister_push_kicked") {
+                        httpClient.unregisterDetachedPushToken(
+                            session = leavingSession,
+                            deviceId = pushDeviceId,
+                            provider = provider
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun startRealMeetingWithCredentials(
@@ -3516,6 +3423,7 @@ class AppSessionController(
         e2eeKeyOverride: ByteArray? = null,
         localDisplayNameOverride: String? = null,
         initialHostUserId: String? = null,
+        callMode: CallMode? = null,
     ): String? {
         val st = mutableUiState.value
         val settings = settingsStore.state.value
@@ -3560,20 +3468,27 @@ class AppSessionController(
         }
         Log.i(E2E_LOG_TAG, "[Call] startRealMeeting meetingId=${credentials.meetingId} allowInsecure=$allowInsecure")
         logPrejoinDeviceChecks()
+        val (resolvedMic, resolvedCam) = resolveCallJoinMediaDefaults(
+            mode = callMode,
+            mediaType = mediaType,
+            defaultMicOn = settings.autoMicOnJoin,
+            defaultCamOn = settings.autoCamOnJoin,
+        )
         meetingEngine.joinRoom(
             credentials = credentials,
             title = title,
             code = code,
             localDisplayName = displayName,
             allowInsecureHttp = allowInsecure,
-            autoMicOnJoin = autoMicOverride ?: settings.autoMicOnJoin,
-            autoCamOnJoin = if (mediaType == CallMediaType.Audio) false else (autoCamOverride ?: settings.autoCamOnJoin),
+            autoMicOnJoin = autoMicOverride ?: resolvedMic,
+            autoCamOnJoin = autoCamOverride ?: resolvedCam,
             e2eeSharedKey = finalKey,
             enableE2ee = finalE2ee,
             codecPreference = settings.codecPreference,
             audioRoute = settings.audioRoute,
             participantNameResolver = ::resolveKnownUserDisplayName,
-            initialFrontCamera = settings.preferFrontCamera
+            initialFrontCamera = settings.preferFrontCamera,
+            cameraPreset = settings.cameraVideoPreset,
         )
         initialHostUserId?.trim()?.takeIf { it.isNotEmpty() }?.let {
             meetingEngine.updateMeetingHost(credentials.meetingId, it)
@@ -3587,13 +3502,8 @@ class AppSessionController(
         if (userId.isBlank()) return null
         val st = mutableUiState.value
         st.currentUser?.takeIf { it.userId == userId }?.let { return it.displayName }
-        st.contacts.firstOrNull { it.userId == userId }?.name?.takeIf { it.isNotBlank() }?.let { return it }
-        st.directoryResults.firstOrNull { it.userId == userId }?.name?.takeIf { it.isNotBlank() }?.let { return it }
-        for (members in st.deptMembers.values) {
-            members.firstOrNull { it.userId == userId }?.name?.takeIf { it.isNotBlank() }?.let { return it }
-        }
-        st.incomingCall?.takeIf { it.callerUserId == userId }?.callerNickname?.takeIf { it.isNotBlank() }?.let { return it }
-        st.outgoingCall?.takeIf { it.calleeUserId == userId }?.calleeNickname?.takeIf { it.isNotBlank() }?.let { return it }
+        contactsOrgCoordinator.resolveDisplayName(userId, st)?.let { return it }
+        callSignalingCoordinator.resolveDisplayNameFromCalls(userId, st)?.let { return it }
         return null
     }
 
@@ -3607,7 +3517,7 @@ class AppSessionController(
         if (overlayStopper != null) {
             overlayStopper.invoke()
         } else {
-            runCatching { OverlayAnnotationService.stop(appContext) }
+            runCatchingLogged(E2E_LOG_TAG, "stop_overlay_annotation") { OverlayAnnotationService.stop(appContext) }
         }
     }
 
@@ -3633,22 +3543,13 @@ class AppSessionController(
             AppSessionUiState(
                 savedMeta = credentialStore.loadSavedMetadata(),
                 hasSavedToken = credentialStore.hasSavedToken(),
+                biometricProtected = credentialStore.isBiometricProtected(),
                 kickedNotice = kickedNotice
             )
         }
+        evaluateAndApplyBiometricPolicy()
         meetingEngine.setAssistantSessions("", emptyList())
         mutableNavEvents.tryEmit(AppNavEvent.NavigateLogin)
-    }
-
-    private fun applyPresence(items: List<ContactUi>): List<ContactUi> {
-        if (items.isEmpty()) return items
-        return items.map { contact ->
-            val p = presenceSnapshot[contact.userId] ?: return@map contact
-            contact.copy(
-                status = p.status,
-                statusDetail = p.status.label
-            )
-        }
     }
 
     private fun formatMeetingCode(rawId: String): String {

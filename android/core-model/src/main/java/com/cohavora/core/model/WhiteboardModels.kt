@@ -92,6 +92,10 @@ data class WhiteboardProjectionState(
     val canEdit: Boolean = true,
     val canAdmin: Boolean = true,
     val isLocked: Boolean = false,
+    val writersOpen: Boolean = true,
+    val isFrozen: Boolean = false,
+    val sequence: Long = 0L,
+    val authorityIdentity: String = "",
     val pages: List<WhiteboardPageProjection> = emptyList(),
     val lastRejectedCommandId: String? = null
 )

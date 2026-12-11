@@ -6,6 +6,10 @@ export class OpenMeetingEndpoints {
   public static readonly REGISTER: string = '/admin/user/register';
   public static readonly USER_GET_PROFILE: string = '/user/get_profile';
   public static readonly USER_UPDATE_PROFILE: string = '/user/update_profile';
+  public static readonly USER_UPDATE_PASSWORD: string = '/user/update_user_password';
+  public static readonly USER_REFRESH_TOKEN: string = '/user/refresh_token';
+  public static readonly USER_SESSIONS: string = '/user/sessions';
+  public static readonly USER_REVOKE_SESSION: string = '/user/revoke_session';
   public static readonly USER_REGISTER_PUSH_TOKEN: string = '/user/register_push_token';
   public static readonly USER_UNREGISTER_PUSH_TOKEN: string = '/user/unregister_push_token';
 
@@ -16,7 +20,6 @@ export class OpenMeetingEndpoints {
   public static readonly GET_MEETING: string = '/meeting/get_meeting';
   public static readonly BOOK_MEETING: string = '/meeting/book_meeting';
   public static readonly UPDATE_MEETING: string = '/meeting/update_meeting';
-  public static readonly CANCEL_MEETING: string = '/meeting/cancel_meeting';
   public static readonly END_MEETING: string = '/meeting/end_meeting';
   public static readonly LEAVE_MEETING: string = '/meeting/leave_meeting';
   public static readonly SET_MEETING_HOST: string = '/meeting/set_meeting_host_info';

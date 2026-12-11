@@ -13,6 +13,7 @@
 #include <QtCore/QElapsedTimer>
 #include "src/telemetry/diagnostic_event.h"
 #include "src/telemetry/diagnostic_file_sink.h"
+#include <atomic>
 #include <deque>
 #include <chrono>
 #include <functional>
@@ -55,6 +56,7 @@ public slots:
 	void copyAllLogs();
 	void onFilterChanged(const QString &filterText);
 	void drainPending();
+	void ensureDrainTimerRunning();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -93,6 +95,7 @@ private:
 		size_t pendingBytes = 0;
 		quint64 dropped = 0;
 		quint64 pipelineDropped = 0;
+		std::atomic<bool> drainScheduled{false};
 		bool closed = false;
 	};
 	static std::shared_ptr<SharedQueue> sharedQueue();
@@ -146,8 +149,8 @@ private:
 	size_t _cacheBytes = 0;
 	size_t _visibleCount = 0;
 	QString _currentFilter;
-	static constexpr size_t kMaxLogEntries = 5000;
-	static constexpr size_t kMaxCacheBytes = 8 * 1024 * 1024;
+	static constexpr size_t kMaxLogEntries = 2000;
+	static constexpr size_t kMaxCacheBytes = 2 * 1024 * 1024;
 	static constexpr size_t kMaxPendingEntries = 2048;
 	static constexpr size_t kMaxPendingBytes = 2 * 1024 * 1024;
 	static constexpr size_t kMaxDormantPendingEntries = 256;

@@ -52,8 +52,11 @@ const char* SessionTerminalName(StabilitySessionTerminal terminal) noexcept {
 }
 
 bool IsConfirmedEvidenceSource(const std::string& source) {
+    constexpr std::string_view kPluginRvaPrefix = "windows_seh_plugin_rva:";
     return source == "windows_wer" || source == "external_supervisor" ||
-        source == "windows_seh_metadata";
+        source == "windows_seh_metadata" ||
+        (source.size() > kPluginRvaPrefix.size() &&
+         source.compare(0, kPluginRvaPrefix.size(), kPluginRvaPrefix) == 0);
 }
 
 bool IsOpaqueRunId(const std::string& value) {

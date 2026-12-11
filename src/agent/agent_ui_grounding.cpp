@@ -500,12 +500,13 @@ QString buildClientUiNavigationGuidePrompt() {
 		QStringLiteral("- Main Window: Top bar (workspace switcher %1; [%2], [%3], [%4]: %5); command bar ([%6] + 9-digit meeting ID input + [%7]); ")
 			.arg(mainNavTabs, uiTr("AI Copilot"), kSettings, uiTr("Account menu"), accountMenuItems,
 				uiTr("Start Instant Meeting"), uiTr("Join"))
-		+ QStringLiteral("secondary row (%1; [%2] supports [%3] -> [%4], and its [%5] / [%6] checkboxes default to current [%7 > %8 > %9]); ")
+		+ QStringLiteral("secondary row (%1; [%2] supports [%3] -> [%4], [%5] / [%6], and per-meeting [%7] toggle editable at creation; ")
 			.arg(secondaryActions, uiTr("Schedule Meeting"), uiTr("Invitees"), uiTr("Select Contacts..."),
 				uiTr("Enable camera on joining"), uiTr("Enable microphone on joining"),
-				kSettings, kGeneral, uiTr("Default Join Preferences"))
-		+ QStringLiteral("schedule card ([%1] with [%2]); bottom [%3] strip (Mic / Camera / Encryption quick toggles, [%4]).")
-			.arg(uiTr("Upcoming Meetings"), uiTr("Refresh"), uiTr("Join Presets"), uiTr("More Settings")));
+				uiTr("End-to-end encryption (E2EE) for this meeting"))
+		+ QStringLiteral("default preferences live in [%1 > %2 > %3]; schedule card ([%4] with [%5]); bottom [%6] strip (Mic / Camera / Encryption quick toggles, [%7]).")
+			.arg(kSettings, kGeneral, uiTr("Default Join Preferences"),
+				uiTr("Upcoming Meetings"), uiTr("Refresh"), uiTr("Join Presets"), uiTr("More Settings")));
 
 	const QString personalProfileReadOnly = bracketedList({
 		uiTr("Account"),
@@ -523,8 +524,9 @@ QString buildClientUiNavigationGuidePrompt() {
 		QStringLiteral("- [%1] Dialog (open via [%2] > [%3] or [%4] on self detail card): read-only org/identity fields (%5; Employee No. is auto-assigned on joining an organization, immutable and never reused; Job Title can only be changed by the organization founder); ")
 			.arg(uiTr("Personal Profile"), uiTr("Account menu"), uiTr("Personal Profile..."),
 				uiTr("Edit Personal Profile"), personalProfileReadOnly)
-		+ QStringLiteral("editable personal fields (%1 + [%2], editable anytime whether in an organization or not); self-only [%3] list (shows active/historical employee numbers and removal reasons).")
+		+ QStringLiteral("editable personal fields (%1 + [%2], editable anytime whether in an organization or not); [%3] > [%4] card for non-guest password updates; self-only [%5] list (shows active/historical employee numbers and removal reasons).")
 			.arg(personalProfileEditable, uiTr("Save Changes"),
+				uiTr("Account Security"), uiTr("Change Login Password"),
 				uiTr("My Employee No. & Organization History (Only Visible to You)")));
 
 	const QString contactsPlusMenu = bracketedList({
@@ -709,9 +711,10 @@ QString buildClientUiNavigationGuidePrompt() {
 		uiTr("Encrypt all meetings"),
 	});
 	lines.push_back(QStringLiteral(
-		"  * [%1 > %2]: [%3] (%4); [%5] (session memory only; [%6], [%7]; E2EE supports VP8 / H.264).")
+		"  * [%1 > %2]: [%3] (%4); [%5] (session memory only; [%6], [%7]; E2EE supports VP8 / H.264); [%8] -> [%9] card (verify current password and set new login password for non-guest accounts).")
 		.arg(kSettings, kSecurity, uiTr("End-to-end encryption (E2EE)"), e2eeChecks,
-			uiTr("Encryption key"), uiTr("Save key"), uiTr("Clear key")));
+			uiTr("Encryption key"), uiTr("Save key"), uiTr("Clear key"),
+			uiTr("Account Security"), uiTr("Change Login Password")));
 
 	const QString copilotConnFields = bracketedList({
 		uiTr("Active Profile"),
@@ -768,8 +771,8 @@ QString buildClientUiNavigationGuidePrompt() {
 				uiTr("Speech Recognition & Dictation (ASR / STT)"), copilotSttFields,
 				uiTr("Live Translation & Room Agent"), copilotTranslationFields));
 
-	lines.push_back(QStringLiteral("  * [%1 > %2]: version info, [%3].")
-		.arg(kSettings, kAbout, uiTr("Check for Updates")));
+	lines.push_back(QStringLiteral("  * [%1 > %2]: version info, [%3], [%4].")
+		.arg(kSettings, kAbout, uiTr("Check for Updates"), uiTr("Diagnostic Logs...")));
 
 	// 3. In-Meeting Window Operations
 	lines.push_back(QStringLiteral("- In-Meeting Operations:"));
@@ -784,11 +787,16 @@ QString buildClientUiNavigationGuidePrompt() {
 	lines.push_back(
 		QStringLiteral("  * Top Bar: [%1] + duration timer; network signal icon ([%2] with [%3]); Meeting ID badge (click to copy); active speaker pill; ")
 			.arg(uiTr("Meetings"), uiTr("Meeting telemetry"), uiTr("Reports"))
-		+ QStringLiteral("[%1] popup ([%2] + [%3], [%4]: %5, [%6]); [%7] / [%8] ([%9]) chips.")
+		+ QStringLiteral("[%1] popup ([%2] + [%3], [%4]: %5, [%6])%7.")
 			.arg(roomTr("Layout"), roomTr("Gallery"),
 				roomTr("%1 per screen").arg(QStringLiteral("9/25/49")), roomTr("Speaker layouts"),
 				speakerLayouts, roomTr("Show only speaking people in the member list"),
-				uiTr("Console"), uiTr("Simulate"), uiTr("Simulate Scenario")));
+#if COHAVORA_SHOW_CONSOLE_BUTTON
+				QStringLiteral("; [%1] / [%2] ([%3]) chips").arg(uiTr("Console"), uiTr("Simulate"), uiTr("Simulate Scenario"))
+#else
+				QString()
+#endif
+				));
 
 	const QString mediaToggles = QStringLiteral("[%1]/[%2], [%3]/[%4], [%5]/[%6]")
 		.arg(uiTr("Mute"), uiTr("Unmute"), uiTr("Speaker"), uiTr("Enable Speaker"),
@@ -801,9 +809,16 @@ QString buildClientUiNavigationGuidePrompt() {
 		+ QStringLiteral("active share banner: [%1], [%2], [%3])")
 			.arg(uiTr("Share quality"), uiTr("Annotate"), uiTr("Shared audio"));
 	lines.push_back(
-		QStringLiteral("  * Bottom Toolbar: %1 (click icon to toggle; dropdown arrow or right-click to pick device; hold Space to temporarily unmute); %2; [%3] ([%4] / [%5]); [%6]; [%7] (text/image/file); [%8]; [%9]; ")
+		QStringLiteral("  * Bottom Toolbar: %1 (click icon to toggle; dropdown arrow or right-click to pick device; hold Space to temporarily unmute); %2; [%3] ([%4] / [%5]); [%6] ([%7]/[%8], [%9], [%10], [%11]%12); [%13]; [%14] (text/image/file); [%15]; [%16]; ")
 			.arg(mediaToggles, shareControls, uiTr("Invite"), uiTr("Copy Meeting ID Invitation"),
-				uiTr("Invite Contacts..."), uiTr("Participants"), uiTr("Chat"),
+				uiTr("Invite Contacts..."), uiTr("More"), uiTr("Raise Hand"), uiTr("Lower Hand"),
+				uiTr("Keypad (DTMF)..."), uiTr("Local Recording"), uiTr("Diagnostic Logs..."),
+#if COHAVORA_SHOW_CONSOLE_BUTTON
+				QStringLiteral(", [%1]").arg(uiTr("Simulate Scenario"))
+#else
+				QString()
+#endif
+				, uiTr("Participants"), uiTr("Chat"),
 				uiTr("Whiteboard"), uiTr("Copilot"))
 		+ QStringLiteral("[%1] (host: [%2] / [%3]; participant: [%4]).")
 			.arg(uiTr("End Meeting"), uiTr("Leave Only"), uiTr("End for Everyone"), uiTr("Leave Meeting")));
@@ -813,14 +828,16 @@ QString buildClientUiNavigationGuidePrompt() {
 		uiTr("Request Unmute"),
 		uiTr("Turn Off Participant Video"),
 		uiTr("Request Camera On"),
+		uiTr("Lower Hand"),
 		uiTr("Transfer Host"),
 		uiTr("Remove from Meeting"),
 	});
 	lines.push_back(QStringLiteral(
-		"  * [%1] Sidebar & Moderation: search bar; self '...' ([%2]/[%3], [%4]/[%5]); host buttons ([%6], [%7]) & participant '...' (%8).")
+		"  * [%1] Sidebar & Moderation: search bar; self '...' ([%2]/[%3], [%4]/[%5], [%6]/[%7]); host buttons ([%8], [%9], [%10]) & participant '...' (%11).")
 		.arg(uiTr("Participants"), uiTr("Mute Myself"), uiTr("Enable Microphone"),
 			uiTr("Turn Off Camera"), uiTr("Turn On Camera"),
-			uiTr("Mute All"), uiTr("Unmute"), hostActions));
+			uiTr("Raise Hand"), uiTr("Lower Hand"),
+			uiTr("Mute All"), uiTr("Unmute"), uiTr("Lower All Hands"), hostActions));
 
 	const QString wbTools = bracketedList({
 		wbTr("Pen"),

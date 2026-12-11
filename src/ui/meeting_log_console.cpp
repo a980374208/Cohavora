@@ -1,4 +1,5 @@
 #include "src/platform/qt_path.h"
+#include "src/ui/whiteboard/accessible_combo_box.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/meeting_log_console.h"
 #include "src/ui/app_theme.h"
@@ -51,6 +52,7 @@ struct LogBlockId final : QTextBlockUserData {
     quint64 id;
 };
 std::atomic<MeetingUI::MeetingLogConsoleWindow*> g_activeConsole{nullptr};
+std::mutex g_activeConsoleMutex;
 
 QPointer<MeetingUI::MeetingLogConsoleWindow>& SingletonConsole() {
 	static QPointer<MeetingUI::MeetingLogConsoleWindow> instance;
@@ -319,7 +321,11 @@ MeetingLogConsoleWindow::MeetingLogConsoleWindow(QWidget *parent)
 		if (isVisible()) _refreshThemeProjection();
 	});
 	AppTheme::makeDialogAdaptive(*this, QSize(780, 520));
-	g_activeConsole.store(this, std::memory_order_release);
+	{
+		std::lock_guard<std::mutex> lock(g_activeConsoleMutex);
+		g_activeConsole.store(this, std::memory_order_release);
+	}
+	_queue->drainScheduled.store(true, std::memory_order_release);
 	_drainTimer = new QTimer(this);
 	_drainTimer->setInterval(50);
 	connect(_drainTimer, &QTimer::timeout, this, &MeetingLogConsoleWindow::drainPending);
@@ -327,6 +333,7 @@ MeetingLogConsoleWindow::MeetingLogConsoleWindow(QWidget *parent)
 }
 
 MeetingLogConsoleWindow::~MeetingLogConsoleWindow() {
+	std::lock_guard<std::mutex> lock(g_activeConsoleMutex);
 	g_activeConsole.store(nullptr, std::memory_order_release);
 }
 
@@ -359,7 +366,7 @@ void MeetingLogConsoleWindow::initUi() {
 	_autoScrollBox->setChecked(true);
 	topLayout->addWidget(_autoScrollBox);
 
-	_copyScope = new QComboBox(this);
+	_copyScope = createAccessibleComboBox(this);
 	_copyScope->setObjectName(QStringLiteral("consoleCopyScope"));
 	_copyScope->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copy scope"));
 	_copyScope->addItem(QCoreApplication::translate("MeetingUI", "Visible results"));
@@ -375,7 +382,7 @@ void MeetingLogConsoleWindow::initUi() {
 
 	mainLayout->addLayout(topLayout);
 	auto *filters = new QHBoxLayout();
-	_severityFilter = new QComboBox(this);
+	_severityFilter = createAccessibleComboBox(this);
 	_severityFilter->setObjectName(QStringLiteral("consoleSeverityFilter"));
 	_severityFilter->setAccessibleName(QCoreApplication::translate("MeetingUI", "Severity filter"));
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "All levels"));
@@ -385,7 +392,7 @@ void MeetingLogConsoleWindow::initUi() {
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "Warning"), QStringLiteral("warning"));
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "Error"), QStringLiteral("error"));
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "Fatal"), QStringLiteral("fatal"));
-	_componentFilter = new QComboBox(this);
+	_componentFilter = createAccessibleComboBox(this);
 	_componentFilter->setObjectName(QStringLiteral("consoleComponentFilter"));
 	_componentFilter->setAccessibleName(QCoreApplication::translate("MeetingUI", "Component filter"));
 	_componentFilter->addItem(QCoreApplication::translate("MeetingUI", "All components"));
@@ -503,6 +510,7 @@ void MeetingLogConsoleWindow::initUi() {
 			_queue->clearFuture = std::async(std::launch::async, [root] {
 				return livekit::diagnostic::DiagnosticFileSink::ClearInactiveHistory(root);
 			});
+			ensureDrainTimerRunning();
 			_clearSavedBtn->setEnabled(false);
 			showStorageMessage(QCoreApplication::translate(
 				"MeetingUI", "Clearing previous logs..."));
@@ -532,7 +540,7 @@ void MeetingLogConsoleWindow::initUi() {
 	_logView->setObjectName(QStringLiteral("consoleLogView"));
 	_logView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Debug Logs"));
 	_logView->setReadOnly(true);
-	_logView->setMaximumBlockCount(3000);
+	_logView->setMaximumBlockCount(static_cast<int>(kMaxLogEntries));
 	mainLayout->addWidget(_logView);
 	connect(_autoScrollBox, &QCheckBox::toggled, this, [this](bool enabled) {
 		if (enabled) {
@@ -575,7 +583,7 @@ void MeetingLogConsoleWindow::enqueueLog(LogCategory category, const QString &ta
 		if (category != LogCategory::Error) return;
 		entry.message = QStringLiteral("[suppressed: unregistered diagnostic]");
 	}
-	entry.timeStr = QDateTime::currentDateTime().toString("hh:mm:ss.zzz");
+	entry.timeStr = FormatMirrorTimeLocal(QDateTime::currentMSecsSinceEpoch());
 	entry.severity = category == LogCategory::Error
 		? QStringLiteral("error") : QStringLiteral("info");
 	entry.component = QStringLiteral("legacy");
@@ -592,20 +600,36 @@ void MeetingLogConsoleWindow::offer(const std::shared_ptr<SharedQueue> &queue,
 	const bool active = g_activeConsole.load(std::memory_order_acquire) != nullptr;
 	const size_t maxEntries = active ? kMaxPendingEntries : kMaxDormantPendingEntries;
 	const size_t maxBytes = active ? kMaxPendingBytes : kMaxDormantPendingBytes;
-	std::lock_guard lock(queue->mutex);
-	if (queue->closed || entry.chargeBytes > maxBytes) {
-		++queue->dropped;
-		return;
+	bool wakeTimer = false;
+	{
+		std::lock_guard lock(queue->mutex);
+		if (queue->closed || entry.chargeBytes > maxBytes) {
+			++queue->dropped;
+			return;
+		}
+		while (!queue->pending.empty() &&
+			(queue->pending.size() >= maxEntries ||
+			 queue->pendingBytes + entry.chargeBytes > maxBytes)) {
+			queue->pendingBytes -= queue->pending.front().chargeBytes;
+			queue->pending.pop_front();
+			++queue->dropped;
+		}
+		queue->pendingBytes += entry.chargeBytes;
+		queue->pending.push_back(std::move(entry));
+		if (!queue->drainScheduled.load(std::memory_order_acquire)) {
+			queue->drainScheduled.store(true, std::memory_order_release);
+			wakeTimer = true;
+		}
 	}
-	while (!queue->pending.empty() &&
-		(queue->pending.size() >= maxEntries ||
-		 queue->pendingBytes + entry.chargeBytes > maxBytes)) {
-		queue->pendingBytes -= queue->pending.front().chargeBytes;
-		queue->pending.pop_front();
-		++queue->dropped;
+	if (wakeTimer) {
+		std::lock_guard<std::mutex> consoleLock(g_activeConsoleMutex);
+		if (auto *console = g_activeConsole.load(std::memory_order_acquire)) {
+			QMetaObject::invokeMethod(
+				console, "ensureDrainTimerRunning", Qt::QueuedConnection);
+		} else {
+			queue->drainScheduled.store(false, std::memory_order_release);
+		}
 	}
-	queue->pendingBytes += entry.chargeBytes;
-	queue->pending.push_back(std::move(entry));
 }
 
 std::function<void(const livekit::diagnostic::Event&)>
@@ -859,6 +883,14 @@ void MeetingLogConsoleWindow::renderVisible(QElapsedTimer &elapsed, bool allowHi
 	if (appended) scroll->setValue(followTail ? scroll->maximum() : previousPosition);
 }
 
+void MeetingLogConsoleWindow::ensureDrainTimerRunning() {
+	if (_drainTimer && !_drainTimer->isActive() &&
+		(_queue->drainScheduled.load(std::memory_order_acquire) ||
+		 isVisible() || _queue->clearFuture.valid() || _clipboardCopyPending)) {
+		_drainTimer->start();
+	}
+}
+
 void MeetingLogConsoleWindow::drainPending() {
 	if (_queue->clearFuture.valid() && _queue->clearFuture.wait_for(
 			std::chrono::milliseconds::zero()) == std::future_status::ready) {
@@ -886,6 +918,13 @@ void MeetingLogConsoleWindow::drainPending() {
 	}
 	renderVisible(elapsed);
 	refreshStatus();
+	if (_drainTimer && _drainTimer->isActive() && !isVisible() && !_clipboardCopyPending) {
+		std::lock_guard lock(_queue->mutex);
+		if (!_queue->clearFuture.valid() && _queue->pending.empty()) {
+			_queue->drainScheduled.store(false, std::memory_order_release);
+			_drainTimer->stop();
+		}
+	}
 }
 
 void MeetingLogConsoleWindow::refreshStatus() {
@@ -1010,7 +1049,7 @@ void MeetingLogConsoleWindow::clearLogs() {
 		_queue->pendingBytes = 0;
 	}
 	_logEntries.clear();
-	_visibleIds.clear();
+	std::deque<quint64>{}.swap(_visibleIds);
 	_nextVisibleId = _nextEntryId;
 	_cacheBytes = 0;
 	_visibleCount = 0;
@@ -1124,11 +1163,24 @@ void MeetingLogConsoleWindow::showEvent(QShowEvent *e) {
 		renderVisible(elapsed);
 	}
 	refreshStatus();
+	ensureDrainTimerRunning();
 }
 
 void MeetingLogConsoleWindow::closeEvent(QCloseEvent *e) {
 	++_clipboardCopyGeneration;
 	_clipboardCopyPending = false;
+	if (_filterTimer) _filterTimer->stop();
+	if (_logView) {
+		// Releasing the rich-text QPlainTextEdit buffer only on closeEvent keeps
+		// programmatic hide() projections/selections intact while freeing ~512+ KiB
+		// between long-soak cycles; showEvent/copyAllLogs rebuilds from _logEntries.
+		const QSignalBlocker blocker(_logView);
+		_logView->clear();
+	}
+	std::deque<quint64>{}.swap(_visibleIds);
+	_visibleCount = 0;
+	_nextVisibleId = _logEntries.empty() ? _nextEntryId : _logEntries.front().id;
+	_pendingRebuild = !_logEntries.empty();
 	hide();
 	e->ignore();
 }

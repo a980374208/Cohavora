@@ -18,7 +18,7 @@ addHomeStr('pill_wireless_share', '无线共享', 'Wireless Share');
 addHomeStr('pill_ai_minutes', 'AI 纪要', 'AI Minutes');
 addHomeStr('active_meeting_badge', '会议进行中', 'Active Meeting');
 addHomeStr('return_meeting_btn', '回到会议', 'Return');
-addHomeStr('copied_code_toast', '已复制个人会议号：{0}', 'Copied personal meeting ID: {0}');
+addHomeStr('copied_code_toast', '已复制 ID：{0}', 'Copied ID: {0}');
 addHomeStr('copied_invite_toast', '已复制会议邀请信息', 'Copied meeting invite');
 addHomeStr('refresh_btn', '刷新', 'Refresh');
 addHomeStr('upcoming_header', '今日与近期日程 ({0})', 'Upcoming Schedule ({0})');
@@ -58,6 +58,7 @@ addHomeStr('err_e2ee_key_invalid', '会议共享密钥须为 1 至 4096 个可�
 addHomeStr('schedule_sheet_title', '预约会议', 'Schedule Meeting');
 addHomeStr('schedule_default_title', 'Cohavora 协同评审会', 'Cohavora Sync Meeting');
 addHomeStr('schedule_topic_label', '会议主题', 'Meeting Topic');
+addHomeStr('schedule_custom', '自定义', 'Custom');
 addHomeStr('schedule_delay_label', '多少分钟后开始', 'Starts In (Minutes)');
 addHomeStr('schedule_duration_label', '会议时长 (分钟)', 'Duration (Minutes)');
 addHomeStr('delay_15m', '15 分钟后', 'In 15m');
@@ -70,6 +71,8 @@ addHomeStr('dur_60m', '60 分钟', '60m');
 addHomeStr('dur_90m', '90 分钟', '90m');
 addHomeStr('schedule_pwd_label', '入会密码（留空不设）', 'Password (Optional)');
 addHomeStr('schedule_e2ee_on', '启用端到端加密 (E2EE)', 'Enable End-to-End Encryption (E2EE)');
+addHomeStr('schedule_e2ee_locked_sub', '预约创建后加密属性已锁定，暂不支持修改', 'Encryption is locked after creation and cannot be changed when editing');
+addHomeStr('schedule_e2ee_unknown_sub', '加密状态待服务端确认，编辑预约暂不支持变更加密属性', 'Encryption status is unconfirmed by server and cannot be changed when editing');
 addHomeStr('schedule_submit_btn', '提交预约', 'Create Scheduled Meeting');
 addHomeStr('err_topic_empty', '请输入会议主题', 'Please enter a meeting topic.');
 addHomeStr('detail_time_label', '开始时间', 'Start Time');
@@ -95,6 +98,10 @@ addHomeStr('schedule_edit_title', '修改预约会议', 'Edit Scheduled Meeting'
 addHomeStr('schedule_update_submit', '保存修改', 'Save Changes');
 addHomeStr('detail_edit_btn', '编辑', 'Edit');
 addHomeStr('detail_pwd_label', '会议密码', 'Password');
+addHomeStr('detail_e2ee_label', '端到端加密', 'Encryption');
+addHomeStr('detail_e2ee_on', '已启用', 'Enabled');
+addHomeStr('detail_e2ee_off', '未启用', 'Disabled');
+addHomeStr('detail_e2ee_unknown', '待服务端确认', 'Unconfirmed');
 addHomeStr('detail_repeat_label', '重复频率', 'Recurrence');
 addHomeStr('detail_invitees_label', '受邀成员', 'Invitees');
 addHomeStr('detail_invitees_count', '{0} 位受邀人', '{0} invitees');
@@ -151,6 +158,18 @@ addHomeStr('assistant_status_open', '打开', 'Open');
 addHomeStr('assistant_paused_in_meeting', '当前正在会议中，会前大厅 AI 助手已暂停。请返回会议界面使用会中 AI 助手。', 'You are currently in a meeting, so the lobby AI Copilot is paused. Please return to the meeting to use the in-meeting Copilot.');
 addHomeStr('copilot_lobby_title', '大厅 AI 助手', 'Lobby AI Copilot');
 addHomeStr('copilot_status_confirmed', '已确认', 'Confirmed');
+addHomeStr('multi_device_banner', '当前已有 {0} 台设备同时在线 · 查看', '{0} devices signed in · View');
+addHomeStr('sessions_sheet_title', '已登录设备管理', 'Signed-in Devices');
+addHomeStr('sessions_sheet_subtitle', '可查看已登录设备在线状态，并支持远程踢出指定设备', 'View online status and sign out other signed-in devices');
+addHomeStr('sessions_refresh', '刷新列表', 'Refresh');
+addHomeStr('sessions_current_badge', '当前设备', 'Current Device');
+addHomeStr('sessions_sign_out_btn', '踢出下线', 'Sign Out');
+addHomeStr('sessions_empty', '暂无其他在线设备记录。', 'No active device records found.');
+addHomeStr('sessions_loading', '正在加载在线设备…', 'Loading signed-in devices…');
+addHomeStr('sessions_status_online', '在线', 'Online');
+addHomeStr('sessions_status_offline', '离线', 'Offline');
+addHomeStr('sessions_meta', '{0} · {1} · 最近活跃 {2}', '{0} · {1} · Last active {2}');
+addHomeStr('sessions_unknown_device', '未知设备', 'Unknown Device');
 
 export class HomeStrings {
   public static tr(key: string, langCode: string = AppStrings.currentLanguageCode()): string {

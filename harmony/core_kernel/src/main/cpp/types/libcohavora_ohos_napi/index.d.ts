@@ -1,5 +1,37 @@
 // Native C++ NAPI declaration matching src/kernel_ohos_napi/ exports in libcohavora_ohos_napi.so.
 
+export interface RawNapiBiometricPolicyInput {
+  hasSavedToken: boolean;
+  biometricProtected: boolean;
+  deviceBiometricReady: boolean;
+  lockedByUser: boolean;
+  exitedFromError: boolean;
+  rememberAccount: boolean;
+  enrollPromptDismissed: boolean;
+  isGuest: boolean;
+  isColdStart: boolean;
+  biometricPromptActive: boolean;
+}
+
+export interface RawNapiBiometricPolicyDecision {
+  loginMode: number;
+  logoutMode: number;
+  shouldAutoPromptBiometric: boolean;
+  shouldInvalidateBiometricBinding: boolean;
+  shouldShowEnrollPrompt: boolean;
+  showPasswordFormAndBiometricCardOnly: boolean;
+  shouldHideUnprotectedResume: boolean;
+}
+
+export interface RawNapiBiometricLogoutEffect {
+  shouldRevokeServerToken: boolean;
+  shouldClearSavedCredentials: boolean;
+  shouldClearBiometricBinding: boolean;
+  shouldSetLockedByUser: boolean;
+  shouldStopEventStream: boolean;
+  shouldUnbindPushToken: boolean;
+}
+
 export interface RawNapiPlatformIdentity {
   os: string;
   osVersion: string;
@@ -77,6 +109,19 @@ export interface RawNapiRoomCreateResult {
   room: Object | null;
 }
 
+export interface RawNapiIceServer {
+  urls: Array<string>;
+  username?: string;
+  credential?: string;
+}
+
+export interface RawNapiRtcConfig {
+  iceServers?: Array<RawNapiIceServer>;
+  iceTransportType?: number;
+  continualGatheringPolicy?: number;
+  forceRelay?: boolean;
+}
+
 export interface RawNapiConnectOptions {
   url: string;
   token: string;
@@ -84,17 +129,33 @@ export interface RawNapiConnectOptions {
   autoSubscribe?: boolean;
   allowInsecureTransport?: boolean;
   signalingOnly?: boolean;
+  adaptiveStream?: boolean;
+  autoSubscribeDataTrack?: boolean;
+  enablePacketTrailer?: boolean;
+  rtcConfig?: RawNapiRtcConfig;
+}
+
+export interface RawNapiDataTrackSubscribeOptions {
+  bufferSize?: number;
+  targetFps?: number;
+  maxPartialFrames?: number;
 }
 
 export interface RawNapiParticipantInfo {
   identity: string;
   name: string;
   isLocal: boolean;
+  kind?: number;
 }
 
 export interface RawNapiRoomSidResult {
   status: number;
   sid: string;
+}
+
+export interface RawNapiRoomMetadataResult {
+  status: number;
+  metadata: string;
 }
 
 export interface RawNapiRoomGenerationResult {
@@ -108,6 +169,7 @@ export interface RawNapiResolveTrackSidResult {
 }
 
 export interface RawNapiRoomStats {
+  pipelineLatencyJson?: string;
   timestampMs: number;
   rttMs: number;
   jitterMs: number;
@@ -198,11 +260,62 @@ export interface RawNapiRoomMediaCallbacks {
   ) => void;
 }
 
+export interface RawNapiVideoFrameMetadata {
+  hasUserTimestampUs: boolean;
+  userTimestampUs: number;
+  hasFrameId: boolean;
+  frameId: number;
+  userData: Uint8Array | null;
+}
+
+export interface RawNapiVideoFrameMetadataInput {
+  hasUserTimestampUs?: boolean;
+  userTimestampUs?: number;
+  hasFrameId?: boolean;
+  frameId?: number;
+  userData?: ArrayBuffer | Uint8Array | null;
+}
+
+export interface RawNapiEncodedVideoPacketInput {
+  data: ArrayBuffer | Uint8Array;
+  timestampUs?: number;
+  rtpTimestamp?: number;
+  isKeyFrame?: boolean;
+  encodedWidth?: number;
+  encodedHeight?: number;
+  rotationDegrees?: number;
+  metadata?: RawNapiVideoFrameMetadataInput | null;
+}
+
+export interface RawNapiEncodedVideoFeedback {
+  requestKeyFrame: boolean;
+  hasTargetBitrateBps: boolean;
+  targetBitrateBps: number;
+  hasTargetFps: boolean;
+  targetFps: number;
+}
+
+export interface RawNapiEncodedVideoFeedbackResult {
+  status: number;
+  feedback: RawNapiEncodedVideoFeedback | null;
+}
+
+export interface RawNapiTokenEndpointOptions {
+  url: string;
+  method?: string;
+  headersJson?: string;
+  timeoutMs?: number;
+  cacheRefreshMarginS?: number;
+  allowInsecureTransport?: boolean;
+}
+
 export interface RawNapiPublishVideoOptions {
   source: number;
   trackName?: string;
   videoCodec?: string;
   simulcast?: boolean;
+  frameMetadataFlags?: number;
+  encoderBackend?: number;
 }
 
 export interface RawNapiPublishAudioOptions {
@@ -284,6 +397,11 @@ export interface RawNapiRoomDataCallbacks {
     isFinal: boolean,
     isTranslated: boolean
   ) => void;
+  onSipDtmfReceived?: (
+    participantIdentity: string,
+    code: number,
+    digit: string
+  ) => void;
 }
 
 export interface RawNapiDataPublishOptions {
@@ -309,6 +427,8 @@ export interface RawNapiWhiteboardProjection {
   state: number;
   canEdit: boolean;
   canAdmin: boolean;
+  locked?: boolean;
+  writersOpen?: boolean;
   hasContent: boolean;
   documentId: string;
   localIdentity: string;
@@ -381,6 +501,7 @@ export interface RawNapiE2eeStatusResult {
 
 export interface RawNapiXComponentStats {
   surfaceReady: boolean;
+  activeSurfaces?: number;
   width: number;
   height: number;
   framesSubmitted: number;
@@ -462,6 +583,12 @@ export interface RawNapiRcInput {
   code: number;
   down: boolean;
   extended: boolean;
+  keyEncoding?: number;
+}
+
+export interface RawNapiRcShaperBatchResult {
+  status: number;
+  items: Array<RawNapiRcInput>;
 }
 
 export interface RawNapiRcMessage {
@@ -685,6 +812,7 @@ export interface RawNapiRpcReturnValue {
   rpcErrorCode?: number;
   payload?: string;
   error?: string;
+  errorData?: string;
 }
 
 export interface RawNapiRecorderFlushResult {
@@ -958,6 +1086,110 @@ export interface RawNapiVideoFrameView {
   planes: Array<RawNapiVideoPlane>;
 }
 
+export interface RawNapiMediaPackImportResult {
+  status: number;
+  packId: string;
+}
+
+export interface RawNapiMediaStringResult {
+  status: number;
+  value: string;
+}
+
+export interface RawNapiPlatform3aDirectiveResult {
+  status: number;
+  keepPlatformAec: boolean;
+  disablePlatformNs: boolean;
+  keepPlatformAgc: boolean;
+}
+
+export interface RawNapiAudioUplinkDiagnosticsResult {
+  status: number;
+  activeNsBackend: number;
+  framesProcessed: number;
+  framesFailed: number;
+  framesBypassed: number;
+  lockWaitP50Us: number;
+  lockWaitP99Us: number;
+  lockWaitMaxUs: number;
+  frameTimeP50Us: number;
+  frameTimeP99Us: number;
+  frameTimeMaxUs: number;
+  auxSinkP50Us: number;
+  auxSinkP99Us: number;
+  auxSinkMaxUs: number;
+  pluginErrors: number;
+  pluginFaulted: boolean;
+}
+
+export interface RawNapiDanmakuConfig {
+  localIsHost: boolean;
+  localIsCohost: boolean;
+  localVisible: boolean;
+  localIdentity: string;
+  localDisplayName?: string;
+  hostIdentity?: string;
+}
+
+export interface RawNapiDanmakuViewport {
+  widthPx: number;
+  heightPx: number;
+  trackCount: number;
+  safeTopInsetPx: number;
+  durationMs: number;
+}
+
+export interface RawNapiDanmakuSendInput {
+  style: number;
+  colorIndex: number;
+  sizeTier: number;
+  text: string;
+}
+
+export interface RawNapiDanmakuSendResult {
+  status: number;
+  retryAfterMs: number;
+}
+
+export interface RawNapiDanmakuLaunchedItem {
+  trackIndex: number;
+  startTimeMs: number;
+  durationMs: number;
+  speedPxPerSec: number;
+  estimatedWidthPx: number;
+  colorIndex: number;
+  sizeTier: number;
+  style: number;
+  isLocal: boolean;
+  id: string;
+  senderIdentity: string;
+  senderName: string;
+  text: string;
+}
+
+export interface RawNapiDanmakuCallbacks {
+  onItemLaunched?: (item: RawNapiDanmakuLaunchedItem) => void;
+  onPolicyChanged?: (enabled: boolean, hostOnly: boolean, epoch: number, revision: number) => void;
+}
+
+export interface RawNapiPollConfig {
+  localIsHost: boolean;
+  localIsCohost: boolean;
+  roomSid?: string;
+  localIdentity: string;
+  hostIdentity?: string;
+}
+
+export interface RawNapiPollCallbacks {
+  onStateJson?: (stateJson: string, revision: number) => void;
+  onAuthorityChanged?: (hostIdentity: string, localIsAuthority: boolean) => void;
+}
+
+export interface RawNapiPollExportResult {
+  status: number;
+  content: string;
+}
+
 export interface CohavoraOhosNapiModule {
   kernelAbiVersion(): number;
   kernelAbiTag(): string;
@@ -981,6 +1213,7 @@ export interface CohavoraOhosNapiModule {
   roomConnectionState(room: Object): number;
   roomGetParticipants(room: Object): Array<RawNapiParticipantInfo>;
   roomGetSid(room: Object): RawNapiRoomSidResult;
+  roomGetMetadata(room: Object): RawNapiRoomMetadataResult;
   roomGetSessionGeneration(room: Object): RawNapiRoomGenerationResult;
   roomResolveLocalTrackSid(room: Object, sidIn: string): RawNapiResolveTrackSidResult;
   roomAttachRecorder(room: Object, recorder: Object | null): number;
@@ -989,6 +1222,19 @@ export interface CohavoraOhosNapiModule {
 
   videoSourceCreate(runtime: Object, width: number, height: number): RawNapiSourceCreateResult;
   videoSourcePushFrame(source: Object, frame: RawNapiVideoFrameInput): number;
+  videoSourcePushFrameWithMetadata(
+    source: Object,
+    frame: RawNapiVideoFrameInput,
+    metadata: RawNapiVideoFrameMetadataInput | null
+  ): number;
+  encodedVideoSourceCreate(
+    runtime: Object,
+    width: number,
+    height: number,
+    codec: string
+  ): RawNapiSourceCreateResult;
+  encodedVideoSourcePush(source: Object, packet: RawNapiEncodedVideoPacketInput): number;
+  encodedVideoSourceTakeFeedback(source: Object): RawNapiEncodedVideoFeedbackResult;
   videoSourceMuteOnReconnect(source: Object): void;
   videoSourceDestroy(source: Object): void;
 
@@ -1010,6 +1256,7 @@ export interface CohavoraOhosNapiModule {
   audioSourceDestroy(source: Object): void;
 
   videoFrameGetView(frame: Object): RawNapiVideoFrameView | null;
+  videoFrameGetMetadata(frame: Object): RawNapiVideoFrameMetadata | null;
   videoFrameCopyI420(frame: Object): Object | null;
   videoFrameRetain(frame: Object): Object | null;
   videoFrameRelease(frame: Object): void;
@@ -1074,6 +1321,23 @@ export interface CohavoraOhosNapiModule {
   dataTrackSid(track: Object): RawNapiDataTrackSidResult;
   dataTrackUnpublish(track: Object): void;
   dataTrackDestroy(track: Object): void;
+  roomSubscribeDataTrackAsync(
+    room: Object,
+    trackSid: string,
+    options: RawNapiDataTrackSubscribeOptions | null,
+    onFrame: ((
+      participantIdentity: string,
+      trackSid: string,
+      payload: Uint8Array,
+      hasTimestamp: boolean,
+      timestampUs: number
+    ) => void) | null,
+    onClosed: ((trackSid: string, status: number, detail: string) => void) | null,
+    onCompleted: (status: number, stream: Object | null, detail: string) => void
+  ): number;
+  remoteDataTrackSetPipelineOptions(stream: Object, maxPartialFrames: number): number;
+  remoteDataTrackClose(stream: Object): void;
+  remoteDataTrackDestroy(stream: Object): void;
   roomWhiteboardSetLocked(room: Object, locked: boolean): number;
   roomWhiteboardSetWritersOpen(room: Object, open: boolean): number;
   roomRegisterRpcMethod(
@@ -1088,16 +1352,13 @@ export interface CohavoraOhosNapiModule {
     method: string,
     payload: string,
     responseTimeoutMs: number,
-    onCompleted: (status: number, rpcErrorCode: number, payload: string, detail: string) => void
-  ): number;
-  roomPublishAgentCaption(
-    room: Object,
-    speakerIdentity: string,
-    trackSid: string,
-    segmentId: string,
-    text: string,
-    language: string,
-    isFinal: boolean
+    onCompleted: (
+      status: number,
+      rpcErrorCode: number,
+      payload: string,
+      detail: string,
+      errorData: string
+    ) => void
   ): number;
 
   roomSetDataCallbacks(room: Object, callbacks: RawNapiRoomDataCallbacks | null): number;
@@ -1107,6 +1368,12 @@ export interface CohavoraOhosNapiModule {
     payload: ArrayBuffer | string
   ): number;
   roomSendText(room: Object, topic: string, text: string): number;
+  roomPublishDtmf(
+    room: Object,
+    code: number,
+    digit: string | null,
+    destinationIdentities?: Array<string>
+  ): number;
   roomPrepareCaptionAgent(room: Object): number;
   roomPublishAgentCaptionEx(
     room: Object,
@@ -1138,6 +1405,38 @@ export interface CohavoraOhosNapiModule {
   roomE2eeGetStatus(room: Object): RawNapiE2eeStatusResult;
   roomE2eeRecoverSharedKey(room: Object, key: ArrayBuffer, expectedGen: number): number;
 
+  createInviteKey(room: Object | null, localKey: ArrayBuffer | Uint8Array | null): Object | null;
+  destroyInviteKey(key: Object): void;
+  inviteKeyRoomSid(key: Object): string | null;
+  inviteKeyMessage(key: Object): Uint8Array | null;
+  inviteKeyRespond(
+    key: Object,
+    fields: Array<string>,
+    peer: Uint8Array,
+    peerProof: Uint8Array | null
+  ): Uint8Array | null;
+  inviteKeyVerify(key: Object, fields: Array<string>, confirmation: Uint8Array): boolean;
+
+  tokenSourceCreateEndpoint(
+    runtime: Object,
+    options: RawNapiTokenEndpointOptions
+  ): RawNapiSourceCreateResult;
+  tokenSourceFetchAsync(
+    source: Object,
+    requestOptionsJson: string | null,
+    onComplete: (
+      status: number,
+      httpStatus: number,
+      serverUrl: string,
+      participantToken: string,
+      participantName: string,
+      roomName: string,
+      detail: string
+    ) => void
+  ): number;
+  tokenSourceInvalidate(source: Object): number;
+  tokenSourceDestroy(source: Object): void;
+
   xcomponentBindTrackTarget(
     xcomponentId: string,
     room: Object | null,
@@ -1145,6 +1444,10 @@ export interface CohavoraOhosNapiModule {
     trackSid: string,
     isLocalCamera?: boolean
   ): void;
+  xcomponentBindVideoSource(
+    xcomponentId: string,
+    videoSource?: Object | null
+  ): boolean;
   xcomponentSetFrameSizeCallback(
     xcomponentId: string,
     onSizeChanged: ((width: number, height: number) => void) | null
@@ -1296,6 +1599,20 @@ export interface CohavoraOhosNapiModule {
   rcRuntimePause(runtime: Object, paused: boolean, grantId: string | null, nowMs: number): number;
   rcRuntimeTick(runtime: Object, nowMs: number): number;
   rcRuntimeStop(runtime: Object, reason: number): number;
+  rcInputShaperCreate(): Object | null;
+  rcInputShaperDestroy(shaper: Object): void;
+  rcInputShaperReset(shaper: Object): void;
+  rcInputShaperOffer(
+    shaper: Object,
+    input: RawNapiRcInput,
+    nowMs: number,
+    softBackpressure: boolean
+  ): RawNapiRcShaperBatchResult;
+  rcInputShaperFlush(
+    shaper: Object,
+    nowMs: number,
+    softBackpressure: boolean
+  ): RawNapiRcShaperBatchResult;
   annotationShouldProject(
     selectedOwner: string,
     selectedTrack: string,
@@ -1317,6 +1634,31 @@ export interface CohavoraOhosNapiModule {
   chatBuildRecallJson(messageId: string, isPrivate: boolean, toIdentity?: string): string;
   chatBuildMediaUnavailableJson(wireTransferId: string): string;
   chatBuildMediaResumeJson(wireTransferId: string, missingChunks: Array<number>): string;
+  chatTextDedupCreate(): Object | null;
+  chatTextDedupDestroy(dedup: Object): void;
+  chatTextDedupClear(dedup: Object): void;
+  chatTextDedupTryAdmit(
+    dedup: Object,
+    coordinatorSession: number,
+    nativeRoomGeneration: number,
+    participantIncarnation: number,
+    encryptionRevision: number,
+    roomSid: string,
+    senderIdentity: string,
+    wireMsgId: string,
+    nowMs: number
+  ): boolean;
+  chatFormatRemoteUiId(
+    senderIdentity: string,
+    wireMsgId: string,
+    seq: number,
+    localCounter: number
+  ): string;
+  chatCanRemoteRecall(
+    actorIdentity: string,
+    entryIsMine: boolean,
+    entrySenderIdentity: string
+  ): boolean;
   attachmentAssemblerCreate(): Object;
   attachmentAssemblerDestroy(assembler: Object): void;
   attachmentAssemblerActiveCount(assembler: Object): number;
@@ -1740,6 +2082,11 @@ export interface CohavoraOhosNapiModule {
     autoLogin: boolean,
     allowedAfterLogout: boolean
   ): number;
+  accountValidatePasswordUpdate(
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string
+  ): number;
   authCanRetryWithoutResponse(path: string): boolean;
   updateManifestAuthenticate(
     envelope: ArrayBuffer | Uint8Array,
@@ -1748,12 +2095,36 @@ export interface CohavoraOhosNapiModule {
 
   accountServiceScope(endpoint: string, account: string): string;
   authClassifyCredentialRejection(code: number): number;
+  authClassifyRejectionV2(httpStatus: number, businessCode: number, reason: string): number;
+  authCanReplayAfterRefresh(path: string): boolean;
+  authNextProactiveRefreshDelayMs(
+    clientNowMs: number,
+    serverClockOffsetMs: number,
+    accessIssuedAtMs: number,
+    accessExpiresAtMs: number,
+    jitterPermille: number
+  ): number;
+  authDecideRecoveryAction(
+    rejectionV2: number,
+    refreshTransportFailed: boolean,
+    hasRefreshToken: boolean
+  ): number;
   eventsRetryDelayMs(
     initialMs: number,
     maxMs: number,
     attempt: number,
     jitterPermille: number
   ): number;
+  biometricPolicyEvaluate(
+    input: RawNapiBiometricPolicyInput
+  ): RawNapiBiometricPolicyDecision;
+  biometricPolicyOnLogoutChoice(
+    biometricProtected: boolean,
+    choice: number
+  ): RawNapiBiometricLogoutEffect;
+  biometricPolicyOnServerRejection(
+    rejectionV2: number
+  ): RawNapiBiometricLogoutEffect;
 
   prejoinEvaluateDeviceCheck(
     observed: number,
@@ -1835,7 +2206,7 @@ export interface CohavoraOhosNapiModule {
     forceTokenExpired: boolean
   ): number;
   annotationPacketEncodeJson(inputJson: string): string;
-  annotationPacketDecodeJson(senderIdentity: string, rawJson: string, scoped: boolean): string;
+  annotationPacketDecodeJson(senderIdentity: string, rawJson: string): string;
   moderationEncodeJson(
     command: number,
     senderIdentity: string,
@@ -1853,6 +2224,8 @@ export interface CohavoraOhosNapiModule {
     micOn: boolean
   ): ArrayBuffer;
   moderationDecodeStreamOperateLocal(payload: ArrayBuffer | Uint8Array, localUserId: string): string;
+  moderationEncodeHandJson(raised: boolean): string;
+  moderationDecodeHandJson(rawJson: string): number;
   transcriptAggregatorCreate(maxEntries: number): Object;
   transcriptAggregatorDestroy(handle: Object): void;
   transcriptAggregatorClear(handle: Object): void;
@@ -1874,6 +2247,83 @@ export interface CohavoraOhosNapiModule {
     resolvedSpeakerName: string
   ): boolean;
   transcriptAggregatorEntriesJson(handle: Object): string;
+
+  mediaPluginRegisterPackDir(runtime: Object, dirPath: string): number;
+  mediaPluginImportChvpack(
+    runtime: Object,
+    chvpackPath: string,
+    requireE2eeSignature: boolean
+  ): RawNapiMediaPackImportResult;
+  mediaPluginListCatalogJson(runtime: Object): RawNapiMediaStringResult;
+  mediaPluginGetSchemaJson(runtime: Object, pluginId: string): RawNapiMediaStringResult;
+  mediaPluginSetActive(
+    runtime: Object,
+    pluginId: string,
+    active: boolean,
+    e2eeRequired: boolean
+  ): number;
+  mediaPluginSetE2eeRequired(runtime: Object, e2eeRequired: boolean): number;
+  videoEffectSetConfigJson(runtime: Object, configJson: string): number;
+  videoEffectGetConfigJson(runtime: Object): RawNapiMediaStringResult;
+  videoEffectAttachSource(runtime: Object, source: Object): number;
+  videoEffectDetachSource(runtime: Object, source: Object): number;
+  audioDenoiseSetMode(
+    source: Object,
+    mode: number,
+    pluginId?: string,
+    optionsJson?: string
+  ): number;
+  audioDenoiseGet3aDirective(source: Object): RawNapiPlatform3aDirectiveResult;
+  audioSourceGetDiagnostics(source: Object): RawNapiAudioUplinkDiagnosticsResult;
+
+  roomDanmakuConfigure(
+    room: Object,
+    config: RawNapiDanmakuConfig,
+    callbacks?: RawNapiDanmakuCallbacks | null
+  ): number;
+  roomDanmakuUpdateViewport(room: Object, viewport: RawNapiDanmakuViewport): number;
+  roomDanmakuSend(room: Object, input: RawNapiDanmakuSendInput): RawNapiDanmakuSendResult;
+  roomDanmakuSetPolicy(room: Object, enabled: boolean, hostOnly: boolean): number;
+  roomDanmakuSetLocalVisible(room: Object, visible: boolean): number;
+  roomDanmakuOnLocalChat(room: Object, messageId: string, text: string): number;
+  roomDanmakuSetAuthority(room: Object, hostIdentity: string, localIsCohost: boolean): number;
+  roomDanmakuRetire(room: Object): void;
+
+  roomPollConfigure(
+    room: Object,
+    config: RawNapiPollConfig,
+    callbacks?: RawNapiPollCallbacks | null
+  ): number;
+  roomPollSetAuthority(room: Object, hostIdentity: string, localIsCohost: boolean): number;
+  roomPollCreateAsync(
+    room: Object,
+    createJson: string,
+    onDone?: ((status: number, pollId: string, safeDetail: string) => void) | null
+  ): number;
+  roomPollCastVoteAsync(
+    room: Object,
+    pollId: string,
+    optionIndices: Array<number>,
+    onDone?: ((status: number, pollId: string, safeDetail: string) => void) | null
+  ): number;
+  roomPollManageAsync(
+    room: Object,
+    pollId: string,
+    actionKind: number,
+    onDone?: ((status: number, pollId: string, safeDetail: string) => void) | null
+  ): number;
+  roomPollRequestDetailAsync(
+    room: Object,
+    pollId: string,
+    onDone?: ((status: number, pollId: string, detailJson: string, safeDetail: string) => void) | null,
+    offset?: number
+  ): number;
+  roomPollExportSnapshot(
+    room: Object,
+    pollId: string,
+    format: number
+  ): RawNapiPollExportResult;
+  roomPollRetire(room: Object): void;
 }
 
 declare const nativeKernel: CohavoraOhosNapiModule;

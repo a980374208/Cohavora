@@ -17,11 +17,23 @@ struct HttpResponse {
     bool transfer_encoding_chunked = false;
 };
 
+struct HttpRequestOptions {
+    std::string method = "GET";
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+    std::chrono::milliseconds timeout{5000};
+    CredentialUrlPolicy policy{};
+};
+
 class HttpClient {
 public:
     // Native validate/region metadata budgets (wire headers and response body).
     static constexpr size_t kMaxHeaderBytes = 64 * 1024;
     static constexpr size_t kMaxBodyBytes = 1024 * 1024;
+
+    static asio::awaitable<HttpResponse> Request(asio::ssl::context& ssl_ctx,
+                                                 const std::string& url_str,
+                                                 HttpRequestOptions options = {});
 
     static asio::awaitable<HttpResponse> Get(asio::ssl::context& ssl_ctx, 
                                              const std::string& url_str, 

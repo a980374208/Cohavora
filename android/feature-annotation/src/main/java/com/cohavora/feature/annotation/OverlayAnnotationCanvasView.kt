@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.Build
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import com.cohavora.core.media.AnnotationSyncBus
@@ -120,6 +122,11 @@ class OverlayAnnotationCanvasView(context: Context) : View(context) {
                         end = if (freehand) null else pt
                     )
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    AnnotationSyncBus.vectorOnlyShare.value
+                ) {
+                    performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+                }
                 invalidate()
                 return true
             }
@@ -173,7 +180,7 @@ class OverlayAnnotationCanvasView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (AnnotationSyncBus.captureDataOnly.value) return
+        if (AnnotationSyncBus.vectorOnlyShare.value) return
         val alphaFactor = if (interactive) 1f else 0.7f
         strokes.forEach { drawStroke(canvas, it, alphaFactor) }
         draftStroke?.let {

@@ -111,6 +111,23 @@
     <string name="app_err_prefix_register">注册失败</string>
     <string name="app_auth_err_saved_session_invalid">本地加密会话已失效或不可用，请重新输入密码登录</string>
     <string name="app_auth_err_saved_server_blocked">已保存的服务地址不受策略允许：%s</string>
+    <string name="app_auth_err_biometric_required">当前加密会话受生物识别保护，请先完成指纹 / 面容验证</string>
+    <string name="app_auth_err_biometric_invalidated">系统指纹或面容信息已变更，原快捷登录凭据已失效，请重新输入密码登录</string>
+    <string name="app_auth_err_biometric_unenrolled">未检测到系统指纹或面容，已停用快捷登录，请输入密码登录</string>
+    <string name="app_biometric_enroll_title">开启指纹 / 面容快捷登录？</string>
+    <string name="app_biometric_enroll_body">开启后可通过本机生物识别快速解锁账号，凭证受硬件密钥库保护；你也可以随时在安全设置中开关。</string>
+    <string name="app_biometric_enroll_confirm">立即开启</string>
+    <string name="app_biometric_enroll_dismiss">暂不开启</string>
+    <string name="app_biometric_enroll_success">已开启指纹 / 面容快捷登录</string>
+    <string name="app_biometric_require_remember_session">请先在登录时勾选“记住会话”后再开启指纹 / 面容登录</string>
+    <string name="app_biometric_err_not_enrolled">当前设备尚未录入指纹或面容，请先在系统设置中录入</string>
+    <string name="app_biometric_err_unavailable">当前设备不支持指纹或面容认证</string>
+    <string name="app_biometric_err_enable_failed">开启指纹 / 面容快捷登录失败，请重试</string>
+    <string name="app_biometric_prompt_title">指纹 / 面容验证</string>
+    <string name="app_biometric_prompt_subtitle">验证身份以登录 Cohavora（%s）</string>
+    <string name="app_biometric_prompt_enroll_subtitle">验证身份以绑定指纹 / 面容硬件保护（%s）</string>
+    <string name="app_biometric_prompt_cancel">取消</string>
+    <string name="app_biometric_failed">指纹或面容验证未通过，请重试</string>
     <string name="app_assistant_join_prefs_saved">入会音视频默认设置已保存。</string>
     <string name="app_assistant_prefs_updated">客户端偏好设置已更新。</string>
     <string name="app_meeting_already_in_leave_first">当前已在会议中，请先离开当前会议再加入或发起新会议。</string>
@@ -204,6 +221,8 @@
     <string name="app_call_answered_missing_media">对方已接听，但未返回房间媒体凭据</string>
     <string name="app_err_prefix_start_call">发起呼叫失败</string>
     <string name="app_err_prefix_accept_call">接听呼叫失败</string>
+    <string name="app_invite_key_confirmation_failed">会议加密密钥确认失败。</string>
+    <string name="app_invite_meeting_contacts">邀请联系人</string>
     <string name="app_session_kicked_other_device">您的账号已在其他设备登录（%s），当前会话已下线</string>
     <string name="app_session_auth_rejected">登录凭据已失效（%s），请重新登录</string>
     <string name="app_call_rejected">对方已拒绝通话</string>
@@ -223,4 +242,11 @@
     <string name="app_copilot_export_failed">导出 AI 对话失败。</string>
     <string name="app_copilot_image_limit_reached">每条消息最多可附加 %d 张图片。</string>
     <string name="app_share_dnd_settings_failed">无法打开系统勿扰权限设置页</string>
+    <string name="app_password_unauthenticated">请先登录正式账号后再修改登录密码。</string>
+    <string name="app_password_updated_status">登录密码已更新。</string>
+    <string name="app_err_prefix_update_password">修改登录密码失败</string>
+    <string name="app_session_revoked_generic">当前会话已下线（%s），请重新登录</string>
+    <string name="app_session_refresh_expired">登录态已长期失效，请重新登录</string>
+    <string name="app_overlay_annotation">批注</string>
+    <string name="app_overlay_annotation_viewers_only">批注\n仅观看者可见</string>
 </resources>

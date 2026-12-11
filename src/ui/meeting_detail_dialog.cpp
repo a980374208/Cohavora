@@ -1,4 +1,5 @@
 #include <QtCore/QCoreApplication>
+#include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/meeting_detail_dialog.h"
@@ -133,6 +134,7 @@ MeetingDetailDialog::MeetingDetailDialog(
 	_timeZoneLabel = detailValue(this);
 	_meetingStatusLabel = detailValue(this);
 	_repeatLabel = detailValue(this);
+	_encryptionLabel = detailValue(this);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Meeting ID"), _meetingIdLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Created By"), _creatorLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Scheduled For"), _timeLabel);
@@ -140,6 +142,7 @@ MeetingDetailDialog::MeetingDetailDialog(
 	form->addRow(QCoreApplication::translate("MeetingUI", "Time Zone"), _timeZoneLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Status"), _meetingStatusLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Repeat"), _repeatLabel);
+	form->addRow(QCoreApplication::translate("MeetingUI", "Encryption"), _encryptionLabel);
 	root->addLayout(form);
 
 	_stateLabel = new QLabel(this);
@@ -273,6 +276,15 @@ void MeetingDetailDialog::populate(
 		? QCoreApplication::translate("MeetingUI", "System Time Zone") : meeting.timeZone);
 	_meetingStatusLabel->setText(MeetingListModel::statusText(meeting.status));
 	_repeatLabel->setText(MeetingListModel::repeatText(meeting.repeatRule, meeting.timeZone));
+	if (_encryptionLabel) {
+		if (meeting.e2eeRequired.has_value()) {
+			_encryptionLabel->setText(*meeting.e2eeRequired
+				? QCoreApplication::translate("MeetingUI", "End-to-End Encrypted (E2EE)")
+				: QCoreApplication::translate("MeetingUI", "Standard Transport Encryption"));
+		} else {
+			_encryptionLabel->setText(QCoreApplication::translate("MeetingUI", "Not specified"));
+		}
+	}
 
 	const bool ownsMeeting = !meeting.creatorUserId.isEmpty() &&
 		meeting.creatorUserId == _session.userId();
@@ -572,9 +584,16 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 			minutesMeta->setText(err);
 		});
 	connect(regenBtn, &QPushButton::clicked, &dialog, [&]() {
-		const bool encrypted = _session.meetingSecurityPreferences().allMeetingsE2ee;
+		const std::optional<bool> effectiveE2ee = archive.e2eeRequired.has_value()
+			? archive.e2eeRequired
+			: (_detail ? _detail->record.e2eeRequired : std::nullopt);
+		const auto policy = !effectiveE2ee.has_value()
+			? OpenMeeting::MinutesEncryptionPolicy::UnknownForceLocal
+			: (*effectiveE2ee
+				? OpenMeeting::MinutesEncryptionPolicy::Encrypted
+				: OpenMeeting::MinutesEncryptionPolicy::Unencrypted);
 		minutesService->generateMinutes(
-			_meetingId, title, archive.entries, archive.minutes.participants, encrypted, true);
+			_meetingId, title, archive.entries, archive.minutes.participants, policy, true);
 	});
 
 	// Tab 2: Multi-speaker Transcript (MVD)
@@ -588,7 +607,8 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	auto *searchEdit = new QLineEdit(transcriptTab);
 	searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search transcript..."));
 	searchEdit->setClearButtonEnabled(true);
-	auto *speakerCombo = new QComboBox(transcriptTab);
+	auto *speakerCombo = createAccessibleComboBox(transcriptTab);
+	speakerCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Transcript Speaker Filter"));
 	speakerCombo->addItem(QCoreApplication::translate("MeetingUI", "All Speakers"), QString());
 	AppTheme::styleChoiceControls(*speakerCombo, AppTheme::Tone::Dark);
 	filterRow->addWidget(searchEdit, 1);

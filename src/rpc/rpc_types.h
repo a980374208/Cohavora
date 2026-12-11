@@ -6,7 +6,6 @@
 #include <functional>
 #include <exception>
 #include <asio.hpp>
-#include <nlohmann/json.hpp>
 
 namespace livekit {
 
@@ -59,7 +58,7 @@ enum class RpcPacketType {
     Ack
 };
 
-enum class RpcWireFormat { ProtobufV1, LegacyJson, StreamV2 };
+enum class RpcWireFormat { ProtobufV1, StreamV2 };
 
 struct RpcPacket {
     static constexpr size_t kMaxPayloadBytes = 15360;
@@ -99,54 +98,6 @@ struct RpcPacket {
     int error_code = 0;
     std::string error_message;
     std::string error_data;
-
-    std::string Encode() const {
-        nlohmann::json j;
-        j["type"] = (type == RpcPacketType::Request) ? "request" : "response";
-        j["request_id"] = request_id;
-        j["method"] = method;
-        j["payload"] = payload;
-        j["caller_identity"] = caller_identity;
-        j["destination_identity"] = destination_identity;
-        j["timeout_sec"] = timeout_sec;
-        if (has_error) {
-            nlohmann::json err = {
-                {"code", error_code},
-                {"message", error_message}
-            };
-            if (!error_data.empty()) {
-                err["data"] = error_data;
-            }
-            j["error"] = std::move(err);
-        }
-        return j.dump();
-    }
-
-    static std::optional<RpcPacket> Decode(const std::string& json_str) {
-        try {
-            auto j = nlohmann::json::parse(json_str);
-            RpcPacket packet;
-            packet.wire_format = RpcWireFormat::LegacyJson;
-            std::string type_str = j.value("type", "request");
-            packet.type = (type_str == "response") ? RpcPacketType::Response : RpcPacketType::Request;
-            packet.request_id = j.value("request_id", "");
-            packet.method = j.value("method", "");
-            packet.payload = j.value("payload", "");
-            packet.caller_identity = j.value("caller_identity", "");
-            packet.destination_identity = j.value("destination_identity", "");
-            packet.timeout_sec = j.value("timeout_sec", 15.0);
-
-            if (j.contains("error") && j["error"].is_object()) {
-                packet.has_error = true;
-                packet.error_code = j["error"].value("code", 1);
-                packet.error_message = j["error"].value("message", "Unknown RPC Error");
-                packet.error_data = j["error"].value("data", "");
-            }
-            return packet;
-        } catch (...) {
-            return std::nullopt;
-        }
-    }
 };
 
 } // namespace livekit

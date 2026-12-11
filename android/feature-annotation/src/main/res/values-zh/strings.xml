@@ -30,6 +30,8 @@
     <string name="anno_color_purple">紫</string>
     <string name="anno_overlay_mode_passthrough">穿透中</string>
     <string name="anno_overlay_mode_draw">批注中</string>
+    <string name="anno_overlay_mode_viewers">仅观看者可见</string>
+    <string name="anno_viewer_only_hint">笔迹和激光点仅观看者可见。</string>
     <string name="anno_overlay_undo">撤销</string>
     <string name="anno_overlay_clear">清空</string>
     <string name="anno_overlay_collapse">收起</string>

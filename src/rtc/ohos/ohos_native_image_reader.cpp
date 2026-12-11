@@ -408,15 +408,18 @@ struct OhosNativeImageReader::State {
     static void OnFrameCallback(void* context) {
         auto* self = static_cast<State*>(context);
         if (!self) return;
-        if (!self->logged_first_cb_.exchange(true, std::memory_order_acq_rel)) {
-            COHAVORA_OHOS_LOGI(
-                "OhosNativeImageReader first OnFrameCallback surfaceId=%{public}llu path=%{public}d",
-                static_cast<unsigned long long>(self->surface_id),
-                static_cast<int>(self->path));
-        }
+        uint64_t seq = 0;
         {
             std::lock_guard lock(self->signal_mutex);
-            ++self->frame_seq;
+            seq = ++self->frame_seq;
+        }
+        if (seq == 1) {
+            self->logged_first_cb_.store(true, std::memory_order_release);
+            COHAVORA_OHOS_LOGI(
+                "OhosNativeImageReader OnFrameCallback seq=%{public}llu surfaceId=%{public}llu path=%{public}d",
+                static_cast<unsigned long long>(seq),
+                static_cast<unsigned long long>(self->surface_id),
+                static_cast<int>(self->path));
         }
         self->frame_cv.notify_all();
     }
@@ -784,9 +787,12 @@ std::unique_ptr<OhosNativeImageReader::Frame> OhosNativeImageReader::AcquireLate
 
     ++stats.acquired;
     stats.peak = std::max(stats.peak, ++stats.held);
-    if (!state_->logged_first_acq_.exchange(true, std::memory_order_acq_rel)) {
+    if (stats.acquired == 1) {
+        state_->logged_first_acq_.store(true, std::memory_order_release);
         COHAVORA_OHOS_LOGI(
-            "OhosNativeImageReader first acquired: %{public}dx%{public}d fmt=%{public}d usage=0x%{public}x stride=%{public}d ready_fd=%{public}d",
+            "OhosNativeImageReader acquired #%{public}llu (held=%{public}u, %{public}dx%{public}d fmt=%{public}d usage=0x%{public}x stride=%{public}d ready_fd=%{public}d)",
+            static_cast<unsigned long long>(stats.acquired),
+            static_cast<unsigned>(stats.held),
             cfg.width, cfg.height, cfg.format, cfg.usage, cfg.stride, desc.ready_sync.fd);
     }
     return std::unique_ptr<Frame>(frame);

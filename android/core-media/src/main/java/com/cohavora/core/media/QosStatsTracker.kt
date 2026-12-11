@@ -3,6 +3,7 @@ package com.cohavora.core.media
 import com.cohavora.core.model.MeetingQosMetrics
 import com.cohavora.core.model.NetworkQualityTier
 import com.cohavora.core.model.QosHistorySample
+import com.cohavora.core.model.PipelineLatencySample
 import org.json.JSONObject
 
 /**
@@ -126,8 +127,35 @@ class QosStatsTracker {
 
         val tier = classifyQuality(rttMs, windowLossPct)
         val availKbps = if (availBps > 0.0) (availBps / 1000.0).toInt() else -1
+        val entries = obj.optJSONArray("pipelineLatency")
+        val pipeline = buildList {
+            if (entries != null) {
+                for (index in 0 until minOf(entries.length(), 32)) {
+                    val row = entries.optJSONObject(index) ?: continue
+                    val sid = row.optString("trackSid")
+                    if (sid.isBlank()) continue
+                    add(PipelineLatencySample(
+                        trackSid = sid,
+                        local = row.optBoolean("local"),
+                        captureMs = row.optDouble("captureMs", -1.0),
+                        encodeMs = row.optDouble("encodeMs", -1.0),
+                        sendQueueMs = row.optDouble("sendQueueMs", -1.0),
+                        linkRttMs = row.optDouble("linkRttMs", -1.0),
+                        networkRttEstimateMs = row.optDouble("networkRttEstimateMs", -1.0),
+                        assemblyMs = row.optDouble("assemblyMs", -1.0),
+                        jitterBufferMs = row.optDouble("jitterBufferMs", -1.0),
+                        decodeMs = row.optDouble("decodeMs", -1.0),
+                        renderMs = row.optDouble("renderMs", -1.0),
+                        renderDrawMs = row.optDouble("renderDrawMs", -1.0),
+                        audioPlayoutMs = row.optDouble("audioPlayoutMs", -1.0),
+                    ))
+                }
+            }
+        }
         return MeetingQosMetrics(
             available = true,
+            pipelineLatency = pipeline,
+            audioPlayoutMs = entries?.optJSONObject(0)?.optDouble("audioPlayoutMs", -1.0) ?: -1.0,
             qualityTier = tier,
             rttMs = rttMs,
             jitterMs = jitterMs,

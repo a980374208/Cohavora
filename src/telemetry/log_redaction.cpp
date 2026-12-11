@@ -95,12 +95,13 @@ struct SdpMediaDetail {
 
 bool IsSensitiveText(std::string_view value) {
     const auto lower = LowerAscii(value);
-    constexpr std::array<std::string_view, 19> markers = {
+    constexpr std::array<std::string_view, 22> markers = {
         "access_token=", "access_token%3d", "refresh_token=", "refresh_token%3d",
+        "refreshtoken", "rt_",
         "token=", "token%3d", "password=", "password%3d", "credential=",
         "credential%3d", "secret=", "secret%3d", "authorization:",
         "proxy-authorization:", "cookie:", "set-cookie:", "a=ice-pwd:",
-        "a=ice-ufrag:", "candidate:"
+        "a=ice-ufrag:", "candidate:", "\"token\":"
     };
     for (const auto marker : markers) {
         if (lower.find(marker) != std::string::npos) return true;

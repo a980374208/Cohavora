@@ -11,6 +11,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QThread>
 #include <QtCore/QUuid>
+#include <openssl/crypto.h>
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -71,41 +72,22 @@ std::shared_ptr<SecretBytes> encode(const StoredSession &session) {
     if (session.service.isEmpty() || canonicalServiceUrl(session.service) != session.service ||
             !serviceAllowsCredentialPersistence(session.service) || session.account.isEmpty() ||
             session.user.userId.isEmpty() || session.user.token.isEmpty()) return {};
-    QJsonObject object;
-    object["version"] = 2;
-    object["service"] = session.service;
-    object["account"] = session.account;
-    object["user"] = session.user.toJson();
-    object["autoLogin"] = session.autoLogin;
-    auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (bytes.size() > kMaxPlaintext) {
-        auto wipeOnExit = std::make_shared<SecretBytes>(std::move(bytes));
+    auto bytes = serializeStoredSessionJson(session);
+    if (bytes.isEmpty() || bytes.size() > kMaxPlaintext) {
+        if (!bytes.isEmpty()) {
+            OPENSSL_cleanse(bytes.data(), static_cast<size_t>(bytes.size()));
+            bytes.clear();
+        }
         return {};
     }
     return std::make_shared<SecretBytes>(std::move(bytes));
 }
 
 CredentialLoadResult decode(const SecretBytes &secret, const QString &service, const QString &account) {
-    if (secret.bytes().isEmpty() || secret.bytes().size() > kMaxPlaintext) return {CredentialStatus::InvalidRecord, {}};
-    QJsonParseError error;
-    const auto document = QJsonDocument::fromJson(secret.bytes(), &error);
-    if (error.error != QJsonParseError::NoError || !document.isObject()) return {CredentialStatus::InvalidRecord, {}};
-    const auto object = document.object();
-    const auto user = object.value("user");
-    if (!object.value("version").isDouble() || object.value("version").toDouble() != 2 ||
-            !object.value("service").isString() || !object.value("account").isString() ||
-            !object.value("autoLogin").isBool() || !user.isObject() ||
-            !user.toObject().value("token").isString() || !user.toObject().value("userID").isString())
+    if (canonicalServiceUrl(service) != service) {
         return {CredentialStatus::InvalidRecord, {}};
-    StoredSession session;
-    session.service = object.value("service").toString();
-    session.account = object.value("account").toString();
-    session.autoLogin = object.value("autoLogin").toBool();
-    session.user = UserInfo::fromJson(user.toObject());
-    if (service.isEmpty() || canonicalServiceUrl(service) != service ||
-            session.service != service || session.account != account || account.isEmpty() ||
-            session.user.token.isEmpty() || session.user.userId.isEmpty()) return {CredentialStatus::InvalidRecord, {}};
-    return {CredentialStatus::Ready, std::move(session)};
+    }
+    return deserializeStoredSessionJson(secret.bytes(), service, account);
 }
 
 class LinuxCredentialStore final : public QObject, public CredentialStore {
@@ -345,17 +327,6 @@ private:
         if (QFileInfo(source).isSymLink()) return CredentialStatus::Unavailable;
         QLockFile sourceLock(source + QStringLiteral(".lock"));
         if (!sourceLock.tryLock(0)) return CredentialStatus::Busy;
-        const auto legacy = settings_.property("cohavoraLegacyKeyringMetadata").toMap();
-        const auto legacyPath = legacy.value("source_path").toString();
-        std::unique_ptr<QLockFile> legacyLock;
-        if (!legacyPath.isEmpty() && legacyPath != source) {
-            if (QFileInfo(legacyPath).isSymLink()) return CredentialStatus::Unavailable;
-            // A fresh install has no legacy namespace directory yet. Keep the
-            // same source-lock boundary instead of treating its absence as busy.
-            if (!QDir().mkpath(QFileInfo(legacyPath).absolutePath())) return CredentialStatus::Unavailable;
-            legacyLock = std::make_unique<QLockFile>(legacyPath + QStringLiteral(".lock"));
-            if (!legacyLock->tryLock(0)) return CredentialStatus::Busy;
-        }
         if (settings_.status() != QSettings::NoError) return CredentialStatus::Unavailable;
         bool ok = true;
         metadata.revision = settings_.value(kRevision, qulonglong(0)).toULongLong(&ok);
@@ -370,25 +341,10 @@ private:
             if (!id.isEmpty() && !metadata.journal.contains(id)) metadata.journal.push_back(id);
         }
         metadata.legacyPending = settings_.contains("auth/password") ||
-            settings_.contains("auth/protectedSessionV2") || settings_.contains("user/token") ||
-            settings_.contains("auth/rememberPassword") || settings_.contains("auth/autoLogin");
+            settings_.contains("auth/protectedSessionV2") || settings_.contains("auth/protectedSessionV3") ||
+            settings_.contains("user/token") || settings_.contains("auth/rememberPassword") ||
+            settings_.contains("auth/autoLogin");
         metadata.sourceMalformed = !ok;
-        metadata.legacyPending = metadata.legacyPending || legacy.value("has_legacy_secret_fields").toBool();
-        // The integration layer passes only nonsecret metadata from the old
-        // application namespace. Never splice bindings or activate either one.
-        const auto oldJournal = legacy.value(kJournal).toStringList();
-        for (const auto &id : oldJournal)
-            if (!metadata.journal.contains(id)) metadata.journal.push_back(id);
-        for (const auto key : {kActive, kPending}) {
-            const auto id = legacy.value(key).toString();
-            if (!id.isEmpty() && !metadata.journal.contains(id)) metadata.journal.push_back(id);
-        }
-        const auto oldCreating = legacy.value(kCreating).toMap();
-        for (auto it = oldCreating.cbegin(); it != oldCreating.cend(); ++it) {
-            if (metadata.creating.contains(it.key()) && metadata.creating.value(it.key()) != it.value())
-                metadata.sourceMalformed = true;
-            else metadata.creating.insert(it.key(), it.value());
-        }
         metadata.disabled = true;
         return persist(metadata) ? CredentialStatus::Ready : CredentialStatus::Unavailable;
     }

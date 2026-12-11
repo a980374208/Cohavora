@@ -21,7 +21,7 @@ object OpenMeetingErrorCodes {
 
     val TOKEN_EXPIRED_SET = setOf(
         1501, 1502, 1503, 1504, 1505, 1506, 1507,
-        100004, 100010
+        100004, 100010, 100011, 100012, 100013, 100014, 100015, 100016
     )
 }
 
@@ -43,6 +43,29 @@ sealed class ApiResult<out T> {
     data class Failure(val error: ApiError) : ApiResult<Nothing>()
 }
 
+data class ActiveSessionInfo(
+    val sessionId: String,
+    val deviceId: String,
+    val deviceName: String = "",
+    val appVersion: String = "",
+    val platform: String = "",
+    val platformGroup: String = "",
+    val createdAtMs: Long = 0L,
+    val lastActiveAtMs: Long = 0L,
+    val isCurrent: Boolean = false,
+    val online: Boolean = true
+)
+
+data class RefreshTokenResult(
+    val accessToken: String,
+    val refreshToken: String,
+    val sessionId: String,
+    val tokenVersion: Long = 0L,
+    val accessTokenExpiresAtMs: Long = 0L,
+    val refreshTokenExpiresAtMs: Long = 0L,
+    val serverTimeMs: Long = 0L
+)
+
 data class AuthUserSession(
     val userId: String,
     val account: String,
@@ -51,7 +74,15 @@ data class AuthUserSession(
     val token: String,
     val serverBaseUrl: String,
     val registrationBaseUrl: String = serverBaseUrl,
-    val allowInsecureHttp: Boolean = false
+    val allowInsecureHttp: Boolean = false,
+    val refreshToken: String = "",
+    val sessionId: String = "",
+    val tokenVersion: Long = 0L,
+    val accessIssuedAtMs: Long = 0L,
+    val accessTokenExpiresAtMs: Long = 0L,
+    val refreshTokenExpiresAtMs: Long = 0L,
+    val serverClockOffsetMs: Long = 0L,
+    val initialActiveSessions: List<ActiveSessionInfo> = emptyList()
 ) {
     val displayName: String
         get() = nickname.trim().ifEmpty { account.trim().ifEmpty { userId } }

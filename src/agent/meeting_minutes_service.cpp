@@ -2,6 +2,7 @@
 
 #include "src/agent/agent_coordinator.h"
 #include "src/agent/openai_compatible_transport.h"
+#include "src/core/meeting_coordinator.h"
 #include "src/core/meeting_minutes_policy.h"
 
 #include <QtCore/QCoreApplication>
@@ -179,6 +180,22 @@ bool MeetingMinutesService::generateMinutes(
     const QStringList &participants,
     bool encryptedMeeting,
     bool allowLocalFallback) {
+    return generateMinutes(
+        meetingId,
+        meetingTitle,
+        entries,
+        participants,
+        encryptedMeeting ? MinutesEncryptionPolicy::Encrypted : MinutesEncryptionPolicy::Unencrypted,
+        allowLocalFallback);
+}
+
+bool MeetingMinutesService::generateMinutes(
+    const QString &meetingId,
+    const QString &meetingTitle,
+    const QVector<MeetingTranscriptItem> &entries,
+    const QStringList &participants,
+    MinutesEncryptionPolicy encryptionPolicy,
+    bool allowLocalFallback) {
     cancel();
 
     QVector<MeetingTranscriptItem> usable;
@@ -199,10 +216,28 @@ bool MeetingMinutesService::generateMinutes(
     qint64 endMs = 0;
     computeTimeBounds(usable, startMs, endMs);
 
-    const bool e2eeAuthorized = _agentCoordinator &&
+    if (encryptionPolicy == MinutesEncryptionPolicy::UnknownForceLocal) {
+        if (allowLocalFallback) {
+            MeetingMinutesDocument doc = buildExtractiveMinutes(
+                meetingId, meetingTitle, usable, mergedParticipants);
+            emit minutesGenerated(doc);
+            return true;
+        }
+        emit generationFailed(QCoreApplication::translate(
+            "MeetingUI",
+            "Meeting encryption policy is unknown: cloud AI upload is blocked; only local summary is permitted."));
+        return false;
+    }
+
+    bool e2eeAuthorized = false;
+    if (_agentCoordinator &&
         _agentCoordinator->isEncryptedMeeting() &&
-        _agentCoordinator->isE2eeContextAuthorized();
-    if (encryptedMeeting && !e2eeAuthorized) {
+        _agentCoordinator->isE2eeContextAuthorized()) {
+        const auto *attached = _agentCoordinator->attachedMeeting();
+        const QString activeMeetingId = attached ? attached->currentMeetingId().trimmed() : QString();
+        e2eeAuthorized = !activeMeetingId.isEmpty() && activeMeetingId == meetingId.trimmed();
+    }
+    if (encryptionPolicy == MinutesEncryptionPolicy::Encrypted && !e2eeAuthorized) {
         if (allowLocalFallback) {
             MeetingMinutesDocument doc = buildExtractiveMinutes(
                 meetingId, meetingTitle, usable, mergedParticipants);

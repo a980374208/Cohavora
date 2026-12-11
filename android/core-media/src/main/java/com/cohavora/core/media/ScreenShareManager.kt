@@ -14,6 +14,7 @@ import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.kernel.KernelV1
+import com.cohavora.kernel.runCatchingLogged
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -248,7 +249,7 @@ class ScreenShareManager : ScreenShareController {
             pipelineLabel = AppStrings.get(S.media_share_pipeline_surface_hw, hwName)
         }
 
-        val display = runCatching {
+        val display = runCatchingLogged(TAG, "create_virtual_display") {
             projection.createVirtualDisplay(
                 "cohavora-screen-share",
                 encW,
@@ -340,7 +341,8 @@ class ScreenShareManager : ScreenShareController {
         val reader = ImageReader.newInstance(encW, encH, PixelFormat.RGBA_8888, 3)
         var firstFrame = onFirstFrame
         reader.setOnImageAvailableListener({ r ->
-            val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+            val img = runCatchingLogged(TAG, "acquire_latest_image") { r.acquireLatestImage() }.getOrNull()
+                ?: return@setOnImageAvailableListener
             try {
                 if (!pausedFlag && synchronized(lock) { activeGeneration == captureGen && imageReader === r }) {
                     if (pushScreenImage(img, videoSourceHandle, fallback, encW, encH)) {
@@ -480,7 +482,7 @@ class ScreenShareManager : ScreenShareController {
             val vd = virtualDisplay
             val surf = surfaceEncoder?.inputSurface ?: imageReader?.surface
             if (vd != null) {
-                runCatching { vd.surface = if (paused) null else surf }
+                runCatchingLogged(TAG, "set_paused_surface") { vd.surface = if (paused) null else surf }
             }
             if (!paused) {
                 surfaceEncoder?.requestKeyFrame()
@@ -606,7 +608,7 @@ class ScreenShareManager : ScreenShareController {
             }
         }
         if (!accepted) {
-            runCatching { started.close() }
+            runCatchingLogged(TAG, "close_stale_sys_audio") { started.close() }
             return false
         }
         mutableState.update { it.copy(shareSystemAudio = true, statusMessage = null) }
@@ -644,20 +646,20 @@ class ScreenShareManager : ScreenShareController {
             val oldReader = imageReader
             val (width, height) = computeAlignedCaptureSize(rawScreenWidth, rawScreenHeight, mode)
             if (oldReader != null && (width != activeCaptureWidth || height != activeCaptureHeight)) {
-                val nextReader = runCatching {
+                val nextReader = runCatchingLogged(TAG, "create_resized_reader") {
                     createScreenImageReader(generation, currentScreenVideoSource, width, height, handler, onFirstFrame)
                 }.getOrNull()
-                val applied = nextReader != null && runCatching {
+                val applied = nextReader != null && runCatchingLogged(TAG, "resize_virtual_display") {
                     display.resize(width, height, rawDensityDpi)
                     display.surface = nextReader.surface
                 }.isSuccess
                 if (!applied) {
                     if (nextReader != null) {
-                        runCatching {
+                        runCatchingLogged(TAG, "rollback_virtual_display") {
                             display.resize(activeCaptureWidth, activeCaptureHeight, rawDensityDpi)
                             display.surface = oldReader.surface
                         }
-                        runCatching { nextReader.close() }
+                        runCatchingLogged(TAG, "close_failed_reader") { nextReader.close() }
                     }
                     mutableState.update { it.copy(statusMessage = AppStrings.get(S.media_share_resize_failed)) }
                     return
@@ -665,7 +667,7 @@ class ScreenShareManager : ScreenShareController {
                 imageReader = nextReader
                 activeCaptureWidth = width
                 activeCaptureHeight = height
-                runCatching { oldReader.close() }
+                runCatchingLogged(TAG, "close_old_reader") { oldReader.close() }
                 Log.i("CohavoraE2E", "[ScreenShare] resized ${width}x${height} source=${rawScreenWidth}x${rawScreenHeight}")
             }
             if (requestedMode != null && mode != state.qualityMode) {
@@ -729,19 +731,19 @@ class ScreenShareManager : ScreenShareController {
             activeCaptureHeight = 0
         }
 
-        runCatching { prevTicker?.cancel(false) }
-        runCatching { prevSysAudio?.close() }
-        runCatching { prevVd?.release() }
-        runCatching { prevReader?.close() }
-        runCatching { prevEncoder?.close() }
-        runCatching {
+        runCatchingLogged(TAG, "cancel_elapsed_ticker") { prevTicker?.cancel(false) }
+        runCatchingLogged(TAG, "close_sys_audio") { prevSysAudio?.close() }
+        runCatchingLogged(TAG, "release_virtual_display") { prevVd?.release() }
+        runCatchingLogged(TAG, "close_image_reader") { prevReader?.close() }
+        runCatchingLogged(TAG, "close_surface_encoder") { prevEncoder?.close() }
+        runCatchingLogged(TAG, "stop_media_projection") {
             if (prevProj != null && prevCallback != null) {
                 prevProj.unregisterCallback(prevCallback)
             }
             prevProj?.stop()
         }
         if (prevThread != null) {
-            runCatching { prevThread.quitSafely() }
+            runCatchingLogged(TAG, "quit_reader_thread") { prevThread.quitSafely() }
             if (Thread.currentThread() !== prevThread) {
                 var interrupted = false
                 while (prevThread.isAlive) {
@@ -771,6 +773,7 @@ class ScreenShareManager : ScreenShareController {
     }
 
     companion object {
+        private const val TAG = "ScreenShareManager"
         private const val PIXEL_FORMAT_RGBA = 3
 
         fun computeAlignedCaptureSize(

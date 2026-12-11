@@ -240,6 +240,43 @@ void VideoCanvas::setStageOverlay(QWidget* widget) {
     if (widget) widget->installEventFilter(this);
     stage_dirty_ = true; frame_dirty_.store(true, std::memory_order_release);
 }
+void VideoCanvas::addRemoteInputExclusionWidget(QWidget* widget) {
+    Q_ASSERT(QThread::currentThread() == thread());
+    std::erase_if(remote_input_exclusion_widgets_, [](const QPointer<QWidget>& entry) {
+        return entry.isNull();
+    });
+    if (!widget) return;
+    const bool exists = std::any_of(remote_input_exclusion_widgets_.begin(),
+        remote_input_exclusion_widgets_.end(),
+        [widget](const QPointer<QWidget>& entry) { return entry == widget; });
+    if (!exists) {
+        remote_input_exclusion_widgets_.emplace_back(widget);
+    }
+}
+void VideoCanvas::removeRemoteInputExclusionWidget(QWidget* widget) {
+    Q_ASSERT(QThread::currentThread() == thread());
+    std::erase_if(remote_input_exclusion_widgets_, [widget](const QPointer<QWidget>& entry) {
+        return entry.isNull() || entry == widget;
+    });
+}
+bool VideoCanvas::isPointInExclusionWidget(const QPoint& point) const {
+    const auto hitsWidget = [this, &point](const QWidget* overlay) {
+        if (!overlay || !overlay->isVisible() || overlay->size().isEmpty()) return false;
+        return overlay->rect().contains(overlay->mapFromGlobal(mapToGlobal(point)));
+    };
+    if (hitsWidget(stage_overlay_.data())) return true;
+    for (const auto& widget : remote_input_exclusion_widgets_) {
+        if (hitsWidget(widget.data())) return true;
+    }
+    return false;
+}
+bool VideoCanvas::acceptsRemoteInputAt(const std::string& key, const QPointF& localPos) const {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (key.empty()) return false;
+    const QPoint point = localPos.toPoint();
+    if (isPointInExclusionWidget(point)) return false;
+    return hitTest(point, /*pinOnly=*/false) == key;
+}
 bool VideoCanvas::eventFilter(QObject* object, QEvent* event) {
     if (object == stage_overlay_ && !painting_stage_) {
         if (event->type() == QEvent::Show || event->type() == QEvent::Hide ||
@@ -441,8 +478,7 @@ bool VideoCanvas::canShowTileToolTip(const QPoint& point) const {
         hovered_tile_.empty() || hovered_tile_ == remote_input_key_ ||
         !rect().contains(point) || hitTest(point) != hovered_tile_ ||
         QApplication::mouseButtons() != Qt::NoButton || QApplication::activePopupWidget()) return false;
-    return !stage_overlay_ || !stage_overlay_->isVisible() ||
-        !stage_overlay_->rect().contains(stage_overlay_->mapFromGlobal(mapToGlobal(point)));
+    return !isPointInExclusionWidget(point);
 }
 
 void VideoCanvas::scheduleTileToolTip(const QPoint& point) {
@@ -486,7 +522,11 @@ void VideoCanvas::setRemoteInputKey(std::string key) {
     if (remote_input_key_ == key) return;
     cancelTileToolTip();
     remote_input_key_ = std::move(key);
-    updateTileToolTip();
+    if (isVisible() && (underMouse() || !hovered_tile_.empty())) {
+        updateHovered(pointerLocalPos());
+    } else {
+        updateTileToolTip();
+    }
     frame_dirty_.store(true, std::memory_order_release);
 }
 

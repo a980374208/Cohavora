@@ -177,4 +177,9 @@ object CohavoraTestTags {
     const val SETTINGS_AI_SPEECH_FETCH_MODELS_BTN = "cohavora_settings_ai_speech_fetch_models_btn"
     const val SETTINGS_AI_TRANSLATION_ADVANCED_TOGGLE = "cohavora_settings_ai_translation_advanced_toggle"
     const val COPILOT_CONFIRM_FOLLOWUP_CHIP = "cohavora_copilot_confirm_followup_chip"
+    const val HOME_SCHEDULE_E2EE_SWITCH = "cohavora_home_schedule_e2ee_switch"
+    const val SETTINGS_CHANGE_PASSWORD_BTN = "cohavora_settings_change_password_btn"
+    const val SETTINGS_PASSWORD_SHEET = "cohavora_settings_password_sheet"
+    const val MEETING_MORE_DTMF_TILE = "cohavora_meeting_more_dtmf_tile"
+    const val MEETING_DTMF_SHEET = "cohavora_meeting_dtmf_sheet"
 }

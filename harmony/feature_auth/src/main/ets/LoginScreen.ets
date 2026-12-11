@@ -21,7 +21,6 @@ import {
   StatusBadgeTone,
   paletteForMode
 } from 'core_designsystem';
-import { AuthBiometricHelper, BiometricAuthCallbacks } from './AuthBiometricHelper';
 import { AuthStrings } from './AuthStrings';
 import { AuthMode, LoginCallbacks, createDefaultLoginCallbacks } from './AuthTypes';
 
@@ -36,6 +35,9 @@ export struct LoginScreen {
   @Prop hasSavedToken: boolean = false;
   @Prop biometricAvailable: boolean = false;
   @Prop biometricProtected: boolean = false;
+  @Prop @Watch('onAutoPromptFlagChanged') shouldAutoPromptBiometric: boolean = false;
+  @Prop shouldHideUnprotectedResume: boolean = false;
+  @Prop showBiometricCardOnly: boolean = false;
   @Prop @Watch('onServerUrlChanged') serverUrl: string = '';
   @Prop @Watch('onRegUrlChanged') regUrl: string = '';
   @Prop @Watch('onAllowHttpChanged') allowHttp: boolean = false;
@@ -45,6 +47,8 @@ export struct LoginScreen {
   @Prop @Watch('onLoginPrefsPropChanged') rememberAccount: boolean = true;
   @Prop @Watch('onLoginPrefsPropChanged') autoLogin: boolean = true;
   callbacks: LoginCallbacks = createDefaultLoginCallbacks();
+  onClearSavedCredentials?: () => void;
+  onBiometricAutoPromptConsumed?: () => void;
 
   @State authMode: AuthMode = AuthMode.Account;
   @State accountDraft: string = '';
@@ -68,6 +72,8 @@ export struct LoginScreen {
   private serverUrlEdited: boolean = false;
   private regUrlEdited: boolean = false;
   private allowHttpEdited: boolean = false;
+  private autoPromptDispatched: boolean = false;
+  private autoPromptTimerId: number = -1;
 
   aboutToAppear(): void {
     this.accountDraft = this.savedAccount;
@@ -77,6 +83,41 @@ export struct LoginScreen {
     this.allowHttpDraft = this.allowHttp;
     this.rememberDraft = this.rememberAccount;
     this.autoLoginDraft = this.autoLogin;
+    this.maybeTriggerAutoBiometricPrompt();
+  }
+
+  aboutToDisappear(): void {
+    if (this.autoPromptTimerId >= 0) {
+      clearTimeout(this.autoPromptTimerId);
+      this.autoPromptTimerId = -1;
+    }
+  }
+
+  onAutoPromptFlagChanged(): void {
+    this.maybeTriggerAutoBiometricPrompt();
+  }
+
+  private maybeTriggerAutoBiometricPrompt(): void {
+    if (
+      this.shouldAutoPromptBiometric &&
+      !this.autoPromptDispatched &&
+      this.authMode === AuthMode.Account &&
+      !this.busy &&
+      !this.biometricPending &&
+      this.hasSavedToken &&
+      this.biometricProtected &&
+      this.biometricAvailable
+    ) {
+      this.autoPromptDispatched = true;
+      this.onBiometricAutoPromptConsumed?.();
+      if (this.autoPromptTimerId >= 0) {
+        clearTimeout(this.autoPromptTimerId);
+      }
+      this.autoPromptTimerId = setTimeout(() => {
+        this.autoPromptTimerId = -1;
+        this.triggerBiometricSignIn();
+      }, 120);
+    }
   }
 
   onLoginPrefsPropChanged(): void {
@@ -197,31 +238,7 @@ export struct LoginScreen {
       return;
     }
     this.localErrorText = '';
-    if (this.biometricProtected) {
-      this.callbacks.onBiometricLogin();
-      return;
-    }
-    this.biometricPending = true;
-    const authCallbacks: BiometricAuthCallbacks = {
-      onSuccess: (): void => {
-        this.biometricPending = false;
-        this.callbacks.onBiometricLogin();
-      },
-      onCanceled: (): void => {
-        this.biometricPending = false;
-      },
-      onError: (message: string): void => {
-        this.biometricPending = false;
-        if (message.length > 0) {
-          this.localErrorText = message;
-        }
-      }
-    };
-    AuthBiometricHelper.startAuthentication(
-      this.t('biometric_prompt'),
-      this.appLangCode,
-      authCallbacks
-    );
+    this.callbacks.onBiometricLogin();
   }
 
   @Builder
@@ -267,6 +284,7 @@ export struct LoginScreen {
               .borderRadius(14)
               .backgroundColor(this.palette().isDark ? '#1AFFFFFF' : '#FFFFFFFF')
             CohavoraLogoMark({ sizeVp: 30 })
+              .accessibilityLevel('no')
           }
           Column({ space: 2 }) {
             Text('Cohavora')
@@ -301,7 +319,7 @@ export struct LoginScreen {
   @Builder
   private renderAccountForm() {
     Column({ space: 12 }) {
-      if (this.hasSavedToken && !this.biometricProtected) {
+      if (this.hasSavedToken && !this.biometricProtected && !this.shouldHideUnprotectedResume) {
         Row({ space: 10 }) {
           Row({ space: 10 }) {
             AvatarCircle({
@@ -346,6 +364,63 @@ export struct LoginScreen {
         .borderRadius(14)
         .backgroundColor(this.palette().accentSoft)
         .alignItems(VerticalAlign.Center)
+      }
+
+      if (this.hasSavedToken && this.biometricProtected && (this.biometricAvailable || this.showBiometricCardOnly)) {
+        Column({ space: 10 }) {
+          Row({ space: 10 }) {
+            AvatarCircle({
+              displayName: this.savedAccount.length > 0 ? this.savedAccount : 'C',
+              sizeVp: 40,
+              highlighted: true
+            })
+            Column({ space: 3 }) {
+              Text(this.savedAccount.length > 0 ? this.savedAccount : this.t('biometric_card_title'))
+                .fontSize(14)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette().text)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              StatusBadgePill({
+                text: this.t('biometric_card_badge'),
+                tone: StatusBadgeTone.SUCCESS
+              })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+
+          CohavoraPrimaryButton({
+            label: this.t('biometric_btn'),
+            loading: this.busy || this.biometricPending,
+            enabledState: !this.busy && !this.biometricPending,
+            btnTag: 'cohavora_login_biometric_btn',
+            onAction: () => {
+              this.triggerBiometricSignIn();
+            }
+          })
+
+          Button(this.t('biometric_switch_clear_btn'))
+            .id('cohavora_login_clear_biometric_btn')
+            .width('100%')
+            .height(34)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().textSub)
+            .backgroundColor('transparent')
+            .enabled(!this.busy && !this.biometricPending)
+            .onClick(() => {
+              this.localErrorText = '';
+              this.onClearSavedCredentials?.();
+            })
+        }
+        .id('cohavora_login_biometric_card')
+        .width('100%')
+        .padding(12)
+        .borderRadius(14)
+        .backgroundColor(this.palette().accentSoft)
+        .border({ width: 1, color: this.palette().accent })
       }
 
       Column({ space: 6 }) {
@@ -457,17 +532,6 @@ export struct LoginScreen {
           this.submitCurrentMode();
         }
       })
-
-      if (this.biometricAvailable) {
-        CohavoraOutlineButton({
-          label: this.t('biometric_btn'),
-          enabledState: !this.busy && !this.biometricPending,
-          btnTag: 'cohavora_login_biometric_btn',
-          onAction: () => {
-            this.triggerBiometricSignIn();
-          }
-        })
-      }
     }
     .width('100%')
   }

@@ -154,15 +154,11 @@ AnnotationTool ParseAnnotationTool(std::string_view raw) noexcept {
     return AnnotationTool::Pen;
 }
 
-std::optional<std::string> EncodeAnnotationPacket(
-    const AnnotationPacket& packet,
-    bool scoped) {
-    if (scoped) {
-        if (!IsValidIdentifier(packet.share_owner) ||
-            !IsValidIdentifier(packet.share_track_sid) ||
-            packet.revision == 0) {
-            return std::nullopt;
-        }
+std::optional<std::string> EncodeAnnotationPacket(const AnnotationPacket& packet) {
+    if (!IsValidIdentifier(packet.share_owner) ||
+        !IsValidIdentifier(packet.share_track_sid) ||
+        packet.revision == 0) {
+        return std::nullopt;
     }
     if (packet.action == AnnotationAction::Add) {
         if (!packet.has_stroke || !IsValidIdentifier(packet.stroke.id, kMaxStrokeIdBytes)) {
@@ -187,12 +183,10 @@ std::optional<std::string> EncodeAnnotationPacket(
 
     nlohmann::json root = nlohmann::json::object();
     root["action"] = AnnotationActionToWire(packet.action);
-    if (packet.revision > 0 || scoped) {
-        root["shareOwner"] = packet.share_owner;
-        root["shareTrackSid"] = packet.share_track_sid;
-        root["revision"] = packet.revision;
-        root["inVideo"] = packet.in_video;
-    }
+    root["shareOwner"] = packet.share_owner;
+    root["shareTrackSid"] = packet.share_track_sid;
+    root["revision"] = packet.revision;
+    root["inVideo"] = packet.in_video;
     if (!packet.author_id.empty()) {
         root["authorId"] = packet.author_id;
     }
@@ -237,8 +231,7 @@ std::optional<std::string> EncodeAnnotationPacket(
 
 std::optional<AnnotationPacket> DecodeAnnotationPacket(
     std::string_view sender_identity,
-    std::string_view raw_json,
-    bool scoped) {
+    std::string_view raw_json) {
     if (!IsValidIdentifier(sender_identity) ||
         raw_json.empty() ||
         raw_json.size() > MaxPacketBytes) {
@@ -275,12 +268,12 @@ std::optional<AnnotationPacket> DecodeAnnotationPacket(
     if (root.contains("inVideo")) {
         if (root["inVideo"].is_boolean()) {
             in_video = root["inVideo"].get<bool>();
-        } else if (scoped) {
+        } else {
             return std::nullopt;
         }
     }
 
-    if (scoped && !validEnvelope(sender_identity, share_owner, share_track, revision, in_video)) {
+    if (!validEnvelope(sender_identity, share_owner, share_track, revision, in_video)) {
         return std::nullopt;
     }
 

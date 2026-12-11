@@ -1,7 +1,7 @@
 import { http } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { JSON, util } from '@kit.ArkTS';
-import { BusinessNativeBridge } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger } from 'core_kernel';
 import {
   AiAgentProfile,
   AiModelCapabilities,
@@ -16,6 +16,7 @@ import {
   createDefaultAiAgentProfile
 } from 'core_model';
 import { JsonFieldReader, SafeLogRedactor } from 'core_network';
+import { CoreMediaStrings } from './CoreMediaStrings';
 import { AiModelCapabilitiesResolver, AppliedCustomHeaderFlags } from './AiModelCapabilities';
 import {
   AiEndpointResolver,
@@ -26,6 +27,8 @@ import {
   TurnRole
 } from './AiStreamingTransport';
 import { SafeAiHttpHelper } from './SafeAiHttpHelper';
+
+const MINUTES_LOG_TAG: string = 'AiMeetingMinutes';
 
 export interface StructuredMeetingMinutes {
   title: string;
@@ -227,7 +230,9 @@ export class AiModelCatalogClient {
       if (activeReq !== null) {
         try {
           activeReq.destroy();
-        } catch (_) {}
+        } catch (err) {
+          CohavoraLogger.debug(MINUTES_LOG_TAG, 'fetchModels.cancelDestroy', CohavoraLogger.formatSafeError(err as Object));
+        }
         activeReq = null;
       }
     };
@@ -943,7 +948,7 @@ export class AiMeetingMinutes {
   }
 
   private static defaultUnassignedOwnerLabel(): string {
-    return AppStrings.currentLanguageCode() === 'en' ? 'Unassigned' : '待分配';
+    return CoreMediaStrings.minutesUnassignedOwner();
   }
 
   public static parseActionItemsFromStrings(lines: Array<string>): Array<CopilotActionItemUi> {
@@ -1202,7 +1207,9 @@ export class AiMeetingMinutes {
         if (activeReq !== null) {
           try {
             activeReq.destroy();
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.debug(MINUTES_LOG_TAG, 'generateMinutes.cancelDestroy', CohavoraLogger.formatSafeError(err as Object));
+          }
         }
       };
     }
@@ -1227,7 +1234,7 @@ export class AiMeetingMinutes {
       if (cancelled) {
         return {
           content: '',
-          errorMessage: AppStrings.currentLanguageCode() === 'en' ? 'Request cancelled.' : '已取消生成。'
+          errorMessage: CoreMediaStrings.requestCancelled()
         };
       }
 
@@ -1247,14 +1254,16 @@ export class AiMeetingMinutes {
           if (cancelled && req !== null) {
             try {
               req.destroy();
-            } catch (_) {}
+            } catch (err) {
+              CohavoraLogger.debug(MINUTES_LOG_TAG, 'generateMinutes.abortHandleDestroy', CohavoraLogger.formatSafeError(err as Object));
+            }
           }
         }
       );
       if (cancelled) {
         return {
           content: '',
-          errorMessage: AppStrings.currentLanguageCode() === 'en' ? 'Request cancelled.' : '已取消生成。'
+          errorMessage: CoreMediaStrings.requestCancelled()
         };
       }
       if (completed.content.trim().length === 0) {
@@ -1265,7 +1274,7 @@ export class AiMeetingMinutes {
       if (cancelled) {
         return {
           content: '',
-          errorMessage: AppStrings.currentLanguageCode() === 'en' ? 'Request cancelled.' : '已取消生成。'
+          errorMessage: CoreMediaStrings.requestCancelled()
         };
       }
       const rawMsg: string = err instanceof Error ? err.message : String(err);
@@ -1365,7 +1374,8 @@ export class MeetingMinutesHistoryStore {
       );
       this.items = parsed.slice(0, MAX_SAVED_MINUTES_HISTORY);
       return this.items.slice();
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(MINUTES_LOG_TAG, 'history.load', err as Object);
       this.items = [];
       return [];
     }
@@ -1420,9 +1430,13 @@ export class MeetingMinutesHistoryStore {
         if (fileIo.accessSync(targetPath)) {
           fileIo.unlinkSync(targetPath);
         }
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(MINUTES_LOG_TAG, 'history.unlinkPrevious', CohavoraLogger.formatSafeError(err as Object));
+      }
       fileIo.renameSync(tmpPath, targetPath);
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.warn(MINUTES_LOG_TAG, 'history.persistSync', err as Object);
+    }
   }
 
   private static encodeUtf8(text: string): ArrayBuffer {

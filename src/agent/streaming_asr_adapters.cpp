@@ -1256,8 +1256,8 @@ void BaseWsStreamingAsrSession::failFromStrand(const QString &safeError) {
 }
 
 bool BaseWsStreamingAsrSession::isFinishingOnStrand() const {
-	return _impl->state.load(std::memory_order_acquire) == StreamingAsrState::Finishing ||
-		_impl->finishRequested.load(std::memory_order_acquire);
+	return _impl->finishSent ||
+		_impl->state.load(std::memory_order_acquire) == StreamingAsrState::Finishing;
 }
 
 std::chrono::steady_clock::time_point BaseWsStreamingAsrSession::lastAudioSentOnStrand() const {

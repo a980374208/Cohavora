@@ -17,8 +17,10 @@ UPSTREAM_REPO = "https://github.com/a980374208/webrtc_hardEncoder"
 UPSTREAM_BRANCH = "m_144_hard_encoder"
 DEFAULT_WSL_DISTRO = "Cohavora-Android"
 DEFAULT_WSL_WORK_ROOT = "/work/cohavora"
-DEFAULT_OHOS_NDK = Path(r"C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\native")
-DEFAULT_SDK_BASE = Path("F:/WebRTC/sdk")
+DEFAULT_OHOS_NDK = Path(os.environ.get(
+    "OHOS_SDK_NATIVE",
+    r"C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\native"))
+DEFAULT_SDK_BASE = Path(os.environ.get("COHAVORA_WEBRTC_SDK_BASE", "sdk"))
 HEADER_EXTENSIONS = (".h", ".hpp", ".inc", ".inl")
 GEN_HEADER_EXTENSIONS = (".h", ".hpp", ".inc")
 
@@ -462,7 +464,7 @@ echo "boringssl=$(git -C third_party/boringssl/src rev-parse HEAD)"
     return revs
 
 
-def package_arch(distro: str, src_root: str, sdk_base: Path, profile_out: Path, arch: str) -> None:
+def package_arch(distro: str, src_root: str, sdk_base: Path, profile_out, arch: str) -> None:
     """Assemble SDK tree for one OHOS arch and write metadata/package.json + reviewed profile."""
     spec = ARCH_SPECS[arch]
     sdk_root = sdk_base / spec["platform"] / SDK_VERSION_DIR
@@ -572,7 +574,11 @@ def package_arch(distro: str, src_root: str, sdk_base: Path, profile_out: Path, 
         },
         "configurations": profile_configs,
     }
-    write_json(profile_out, reviewed_profile)
+    if profile_out is not None:
+        write_json(profile_out, reviewed_profile)
+    else:
+        write_json(sdk_root / "metadata/profile.json", reviewed_profile)
+        profile_out = sdk_root / "metadata/profile.json"
     print(f"[SDK] Assembled {sdk_root} (include={inc_count}) and wrote {profile_out}", flush=True)
 
 
@@ -589,6 +595,10 @@ def parse_args():
     parser.add_argument("--skip-prefix-gen", action="store_true")
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--jobs", type=int, default=(os.cpu_count() or 28))
+    parser.add_argument("--patches-dir", type=Path,
+                        help="Directory with the OHOS musl patches (default: webrtc-patches or patches next to this script)")
+    parser.add_argument("--profile-out-dir", type=Path,
+                        help="Where to write reviewed webrtc-ohos-<arch>-profile.json (default: next to this script when present, else <sdk>/metadata/profile.json)")
     parser.add_argument("--execute", action="store_true")
     return parser.parse_args()
 
@@ -597,7 +607,12 @@ def main():
     args = parse_args()
     src_root = f"{args.wsl_work_root}/src"
     ndk_root = f"{args.wsl_work_root}/ohos-ndk"
-    patches_dir = Path(__file__).resolve().with_name("webrtc-patches")
+    script_dir = Path(__file__).resolve().parent
+    patches_dir = args.patches_dir
+    if patches_dir is None:
+        patches_dir = next((script_dir / name for name in ("webrtc-patches", "patches")
+                            if (script_dir / name / "0002-ohos-musl-platform-thread-types.patch").is_file()),
+                           script_dir / "webrtc-patches")
     arches = ["x86_64", "arm64"] if args.arch == "all" else [args.arch]
     configs = ["Debug", "Release"] if args.config == "all" else [args.config]
 
@@ -630,9 +645,14 @@ def main():
                 build_config(args.wsl_distro, src_root, ndk_root, arch, cfg, args.jobs, clean=args.clean)
 
     if args.step in ("package", "all"):
-        prepare_dir = Path(__file__).resolve().parent
         for arch in arches:
-            profile_out = prepare_dir / f"webrtc-ohos-{arch}-profile.json"
+            name = f"webrtc-ohos-{arch}-profile.json"
+            if args.profile_out_dir is not None:
+                profile_out = args.profile_out_dir / name
+            elif (script_dir / name).is_file():
+                profile_out = script_dir / name
+            else:
+                profile_out = None
             package_arch(args.wsl_distro, src_root, args.sdk_base, profile_out, arch)
 
 

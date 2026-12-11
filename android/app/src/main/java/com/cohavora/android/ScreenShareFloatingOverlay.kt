@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.cohavora.core.media.AnnotationSyncBus
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.FloatingDockState
 import com.cohavora.core.model.FloatingWindowPhysics
@@ -33,6 +34,7 @@ internal class ScreenShareFloatingOverlay(
     private val context: Context,
     private val onStopShare: () -> Unit,
     private val onToggleAudio: (Boolean) -> Unit,
+    private val onToggleAnnotation: () -> Unit,
     private val onReturnToMeeting: () -> Unit,
     private val onDockStateChanged: (FloatingDockState) -> Unit = {}
 ) {
@@ -55,6 +57,18 @@ internal class ScreenShareFloatingOverlay(
     private lateinit var stopLabelView: TextView
     private lateinit var returnColumn: LinearLayout
     private lateinit var returnLabelView: TextView
+    private lateinit var annotationButton: LinearLayout
+    private lateinit var annotationLabel: TextView
+    private var annotationActive = false
+
+    fun setAnnotationActive(active: Boolean) {
+        annotationActive = active
+        if (::annotationButton.isInitialized) {
+            annotationButton.isSelected = active
+            (annotationButton.getChildAt(0).background as? GradientDrawable)
+                ?.setColor(if (active) 0xFF2563EB.toInt() else 0xFF2B3340.toInt())
+        }
+    }
     private lateinit var audioColumn: LinearLayout
     private lateinit var audioIconCircle: FrameLayout
     private lateinit var audioIconView: ImageView
@@ -213,10 +227,25 @@ internal class ScreenShareFloatingOverlay(
         }
         returnLabelView = createdReturnLabel
 
+        val (createdAnnotation, createdAnnotationLabel) = makeActionButtonColumn(
+            iconRes = R.drawable.ic_overlay_annotation,
+            circleColor = 0xFF2B3340.toInt(),
+            label = AppStrings.get(S.app_overlay_annotation),
+            circleSizeDp = 36,
+            onTap = onToggleAnnotation,
+        )
+        annotationButton = createdAnnotation
+        annotationLabel = createdAnnotationLabel.apply {
+            isSingleLine = false
+            maxLines = 2
+        }
+        setAnnotationActive(annotationActive)
+
         expandedCard.addView(stopColumn)
         expandedCard.addView(divider1)
         expandedCard.addView(audioColumn)
         expandedCard.addView(divider2)
+        expandedCard.addView(annotationButton)
         expandedCard.addView(returnColumn)
         expandedCard.addView(collapseBtn)
         attachDragAndTap(expandedCard) {}
@@ -359,6 +388,11 @@ internal class ScreenShareFloatingOverlay(
         stopColumn.contentDescription = stopLabel
         val returnLabel = AppStrings.get(S.app_overlay_return_meeting)
         returnLabelView.text = returnLabel
+        annotationLabel.text = AppStrings.get(
+            if (AnnotationSyncBus.vectorOnlyShare.value) S.app_overlay_annotation_viewers_only
+            else S.app_overlay_annotation
+        )
+        annotationButton.contentDescription = annotationLabel.text
         returnColumn.contentDescription = returnLabel
 
         val audioOn = shareState.shareSystemAudio

@@ -1,5 +1,7 @@
 package com.cohavora.feature.annotation
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -66,6 +68,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -99,13 +102,14 @@ fun AnnotationScreen(
 ) {
     val p = CohavoraThemeTokens.palette
     val context = LocalContext.current
+    val view = LocalView.current
     val textMeasurer = rememberTextMeasurer()
 
     val passthrough by AnnotationSyncBus.overlayPassthrough.collectAsState()
     val overlayRunning by AnnotationSyncBus.overlayRunning.collectAsState()
     val strokes by AnnotationSyncBus.strokes.collectAsState()
-    val captureDataOnly by AnnotationSyncBus.captureDataOnly.collectAsState()
     val remoteLaser by AnnotationSyncBus.laserPoint.collectAsState()
+    val vectorOnlyShare by AnnotationSyncBus.vectorOnlyShare.collectAsState()
 
     var collapsedFab by rememberSaveable { mutableStateOf(false) }
     var activeTool by rememberSaveable { mutableStateOf(AnnotationTool.Pen) }
@@ -171,6 +175,15 @@ fun AnnotationScreen(
                     Text(tr(S.anno_exit_btn), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
+        }
+
+        if (vectorOnlyShare) {
+            Text(
+                tr(S.anno_viewer_only_hint),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                color = Color.White,
+                fontSize = 12.sp
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -271,7 +284,7 @@ fun AnnotationScreen(
             } else {
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(activeTool, activeColor) {
+                    .pointerInput(activeTool, activeColor, view) {
                         detectDragGestures(
                             onDragStart = { startOffset ->
                                 val nx = (startOffset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -287,6 +300,11 @@ fun AnnotationScreen(
                                     WhiteboardStrokeUi("ad-${System.currentTimeMillis()}", mapped, activeColor, 3.5f, start = pt, end = pt)
                                 }
                                 draftRevision++
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                                    AnnotationSyncBus.vectorOnlyShare.value
+                                ) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+                                }
                             },
                             onDrag = { change, _ ->
                                 val d = draft ?: return@detectDragGestures
@@ -327,8 +345,8 @@ fun AnnotationScreen(
             }
 
             Canvas(modifier = drawModifier) {
+                if (vectorOnlyShare || AnnotationSyncBus.vectorOnlyShare.value) return@Canvas
                 val alphaFactor = if (passthrough) 0.7f else 1f
-                if (captureDataOnly) return@Canvas
                 val activeDraftRev = draftRevision
                 strokes.forEach {
                     drawVectorStroke(

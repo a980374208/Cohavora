@@ -45,7 +45,9 @@ add_library(cohavora_h265_decoder OBJECT
     "${PROJECT_SOURCE_DIR}/src/rtc/h265_video_decoder.cpp")
 target_compile_features(cohavora_h265_decoder PRIVATE cxx_std_20)
 target_include_directories(cohavora_h265_decoder PRIVATE
-    "${COHAVORA_H265_RUNTIME_ROOT}/include" "${PROJECT_SOURCE_DIR}/src"
+    "${COHAVORA_H265_RUNTIME_ROOT}/include"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/src"
     "${WEBRTC_ROOT}/include/third_party/abseil-cpp")
 if(MSVC)
     target_compile_options(cohavora_h265_decoder PRIVATE /utf-8)

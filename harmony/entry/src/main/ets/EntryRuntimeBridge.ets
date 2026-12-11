@@ -19,6 +19,7 @@ export interface EntryAbilityWantCommand {
   shareAction: string;
   voipPushCallId: string;
   voipPushCallerName: string;
+  voipPushCallerUserId?: string;
   voipPushCallType: string;
   voipPushSignalJson?: string;
   debugPushWakeJson?: string;

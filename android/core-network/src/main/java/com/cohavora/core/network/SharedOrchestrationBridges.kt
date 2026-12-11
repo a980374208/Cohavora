@@ -9,10 +9,13 @@ import com.cohavora.core.model.LiveKitAuthCredentials
 import com.cohavora.kernel.CallInviteNative
 import com.cohavora.kernel.MeetingCatalogNative
 import com.cohavora.kernel.PresenceWatchNative
+import com.cohavora.kernel.runCatchingLogged
 import java.io.Closeable
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
+
+private const val LOG_TAG = "SharedOrchestrationBridges"
 
 data class CallTransitionPlan(
     val accepted: Boolean = false,
@@ -186,7 +189,7 @@ class CallInviteCoordinatorBridge : Closeable {
             val h = nativeHandle
             nativeHandle = 0L
             if (h != 0L) {
-                runCatching { CallInviteNative.nativeDestroy(h) }
+                runCatchingLogged(LOG_TAG, "closeCallInviteCoordinator") { CallInviteNative.nativeDestroy(h) }
             }
         }
     }
@@ -351,7 +354,7 @@ class MeetingCatalogCoordinatorBridge : Closeable {
             val h = nativeHandle
             nativeHandle = 0L
             if (h != 0L) {
-                runCatching { MeetingCatalogNative.nativeDestroy(h) }
+                runCatchingLogged(LOG_TAG, "closeMeetingCatalogCoordinator") { MeetingCatalogNative.nativeDestroy(h) }
             }
         }
     }
@@ -436,7 +439,7 @@ class PresenceWatchCoordinatorBridge : Closeable {
             val h = nativeHandle
             nativeHandle = 0L
             if (h != 0L) {
-                runCatching { PresenceWatchNative.nativeDestroy(h) }
+                runCatchingLogged(LOG_TAG, "closePresenceWatchCoordinator") { PresenceWatchNative.nativeDestroy(h) }
             }
         }
     }

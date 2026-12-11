@@ -544,6 +544,194 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 		};
 		registerTool(std::move(t));
 	}
+
+	// send_danmaku (Domain C active meeting)
+	{
+		RegisteredTool t;
+		QJsonObject props;
+		props.insert(QStringLiteral("text"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Danmaku text content to launch across the room stage (1-80 characters).")));
+		props.insert(QStringLiteral("style"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Optional position style: 'scroll' (default) or 'top' (top-pinned, host only).")));
+		props.insert(QStringLiteral("color_index"), makeProp(
+			QStringLiteral("integer"),
+			QStringLiteral("Optional color preset index (0-7, default 0).")));
+		props.insert(QStringLiteral("size_tier"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Optional font tier: 'normal' (default) or 'large'.")));
+		t.definition = {
+			QStringLiteral("send_danmaku"),
+			QStringLiteral("Send a floating danmaku message to the active meeting room (requires user confirmation)."),
+			makeObjectSchema(props, {QStringLiteral("text")}),
+			AgentToolRisk::RequiresConfirmation,
+			AgentToolScope::ActiveMeeting,
+		};
+		t.legacyToolDefinitions = false;
+		t.isAvailable = [](const AgentToolViewContext &ctx) {
+			return ctx.canShareMeetingData && ctx.meeting != nullptr;
+		};
+		t.prepareAction = [](const QJsonObject &args, const AgentToolViewContext &ctx,
+				PreparedPendingAction &out, QString &outError) {
+			if (ctx.meeting && !ctx.meeting->danmakuPolicyEnabled()) {
+				outError = QStringLiteral("Danmaku is currently disabled by the host.");
+				return false;
+			}
+			const QString text = args.value(QStringLiteral("text")).toString().trimmed();
+			if (text.isEmpty() || text.size() > 80) {
+				outError = QStringLiteral("Danmaku text must be 1 to 80 characters.");
+				return false;
+			}
+			const QString style = args.value(QStringLiteral("style")).toString(QStringLiteral("scroll")).trimmed().toLower();
+			if (style != QStringLiteral("scroll") && style != QStringLiteral("top") && style != QStringLiteral("top_pinned")) {
+				outError = QStringLiteral("style must be 'scroll' or 'top'.");
+				return false;
+			}
+			const int colorIdx = qBound(0, args.value(QStringLiteral("color_index")).toInt(0), 7);
+			const QString tier = args.value(QStringLiteral("size_tier")).toString(QStringLiteral("normal")).trimmed().toLower();
+			if (tier != QStringLiteral("normal") && tier != QStringLiteral("large")) {
+				outError = QStringLiteral("size_tier must be 'normal' or 'large'.");
+				return false;
+			}
+			out.normalizedArgs.insert(QStringLiteral("text"), text);
+			out.normalizedArgs.insert(QStringLiteral("style"), style);
+			out.normalizedArgs.insert(QStringLiteral("color_index"), colorIdx);
+			out.normalizedArgs.insert(QStringLiteral("size_tier"), tier);
+			out.title = QCoreApplication::translate("MeetingUI", "Send Danmaku");
+			out.summary = QCoreApplication::translate("MeetingUI", "Send danmaku: \"%1\"").arg(text.left(80));
+			return true;
+		};
+		t.executeConfirmed = [](const QJsonObject &args, const AgentToolExecuteContext &ctx) {
+			const QString name = QStringLiteral("send_danmaku");
+			if (!ctx.meeting || ctx.meeting->state() == MeetingState::Idle) {
+				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Meeting session is no longer active.")));
+			}
+			cohavora::danmaku::DanmakuSendInput input;
+			input.text = args.value(QStringLiteral("text")).toString().toStdString();
+			input.color_index = args.value(QStringLiteral("color_index")).toInt(0);
+			const QString style = args.value(QStringLiteral("style")).toString();
+			if (style == QStringLiteral("top") || style == QStringLiteral("top_pinned")) {
+				input.style = cohavora::danmaku::DanmakuStyle::TopPinned;
+			} else {
+				input.style = cohavora::danmaku::DanmakuStyle::Scroll;
+			}
+			const QString tier = args.value(QStringLiteral("size_tier")).toString();
+			if (tier == QStringLiteral("large")) {
+				input.size_tier = cohavora::danmaku::DanmakuSizeTier::Large;
+			} else {
+				input.size_tier = cohavora::danmaku::DanmakuSizeTier::Normal;
+			}
+			ctx.meeting->sendDanmaku(input);
+			QJsonObject payload;
+			payload.insert(QStringLiteral("sent"), true);
+			payload.insert(QStringLiteral("text"), args.value(QStringLiteral("text")).toString());
+			return makeSimpleOutcome(makeOkResult(name, payload), QCoreApplication::translate("MeetingUI", "Executed."));
+		};
+		registerTool(std::move(t));
+	}
+
+	// get_poll_state (Domain C read-only)
+	{
+		RegisteredTool t;
+		t.definition = {
+			QStringLiteral("get_poll_state"),
+			QStringLiteral("Read current meeting polls, options, vote counts, and active poll status."),
+			makeObjectSchema({}),
+			AgentToolRisk::ReadOnly,
+			AgentToolScope::ActiveMeeting,
+		};
+		t.legacyToolDefinitions = false;
+		t.isAvailable = [](const AgentToolViewContext &ctx) {
+			return ctx.canShareMeetingData && ctx.meeting != nullptr;
+		};
+		t.executeReadOnly = [](const QJsonObject &, const AgentToolViewContext &ctx) {
+			const QString name = QStringLiteral("get_poll_state");
+			if (!ctx.meeting || ctx.meeting->state() == MeetingState::Idle || !ctx.meetingOverview.inMeeting) {
+				return makeErrorResult(name, QStringLiteral("No active meeting session."));
+			}
+			QJsonObject payload;
+			payload.insert(QStringLiteral("revision"), static_cast<qint64>(ctx.meeting->latestPollStateRevision()));
+			const QJsonDocument doc = QJsonDocument::fromJson(ctx.meeting->latestPollStateJson().toUtf8());
+			if (doc.isObject()) {
+				payload.insert(QStringLiteral("state"), doc.object());
+			} else if (doc.isArray()) {
+				payload.insert(QStringLiteral("state"), doc.array());
+			}
+			return makeOkResult(name, payload);
+		};
+		registerTool(std::move(t));
+	}
+
+	// vote_poll (Domain C confirmation-gated)
+	{
+		RegisteredTool t;
+		QJsonObject props;
+		props.insert(QStringLiteral("poll_id"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Target poll ID to vote on.")));
+		props.insert(QStringLiteral("option_indices"), makeArrayProp(
+			QStringLiteral("integer"),
+			QStringLiteral("Zero-based option indices to select.")));
+		t.definition = {
+			QStringLiteral("vote_poll"),
+			QStringLiteral("Submit a vote on an active meeting poll (requires user confirmation)."),
+			makeObjectSchema(props, {QStringLiteral("poll_id"), QStringLiteral("option_indices")}),
+			AgentToolRisk::RequiresConfirmation,
+			AgentToolScope::ActiveMeeting,
+		};
+		t.legacyToolDefinitions = false;
+		t.isAvailable = [](const AgentToolViewContext &ctx) {
+			return ctx.canShareMeetingData && ctx.meeting != nullptr;
+		};
+		t.prepareAction = [](const QJsonObject &args, const AgentToolViewContext &,
+				PreparedPendingAction &out, QString &outError) {
+			const QString pollId = args.value(QStringLiteral("poll_id")).toString().trimmed();
+			const QJsonArray indices = args.value(QStringLiteral("option_indices")).toArray();
+			if (pollId.isEmpty() || indices.isEmpty()) {
+				outError = QStringLiteral("Both non-empty 'poll_id' and non-empty 'option_indices' are required.");
+				return false;
+			}
+			QStringList idxStrings;
+			QJsonArray normalized;
+			for (const auto &v : indices) {
+				if (!v.isDouble()) {
+					outError = QStringLiteral("option_indices must contain integers.");
+					return false;
+				}
+				const int idx = v.toInt(-1);
+				if (idx < 0) {
+					outError = QStringLiteral("option_indices must be non-negative.");
+					return false;
+				}
+				normalized.append(idx);
+				idxStrings.push_back(QString::number(idx));
+			}
+			out.normalizedArgs.insert(QStringLiteral("poll_id"), pollId);
+			out.normalizedArgs.insert(QStringLiteral("option_indices"), normalized);
+			out.title = QCoreApplication::translate("MeetingUI", "Vote in Poll");
+			out.summary = QCoreApplication::translate("MeetingUI", "Submit vote for poll %1 (options: %2)")
+				.arg(pollId, idxStrings.join(QStringLiteral(", ")));
+			return true;
+		};
+		t.executeConfirmed = [](const QJsonObject &args, const AgentToolExecuteContext &ctx) {
+			const QString name = QStringLiteral("vote_poll");
+			if (!ctx.meeting || ctx.meeting->state() == MeetingState::Idle) {
+				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Meeting session is no longer active.")));
+			}
+			const QString pollId = args.value(QStringLiteral("poll_id")).toString();
+			std::vector<std::int32_t> indices;
+			for (const auto &v : args.value(QStringLiteral("option_indices")).toArray()) {
+				indices.push_back(static_cast<std::int32_t>(v.toInt()));
+			}
+			ctx.meeting->castPollVote(pollId, indices);
+			QJsonObject payload;
+			payload.insert(QStringLiteral("pollId"), pollId);
+			payload.insert(QStringLiteral("submitted"), true);
+			return makeSimpleOutcome(makeOkResult(name, payload), QCoreApplication::translate("MeetingUI", "Executed."));
+		};
+		registerTool(std::move(t));
+	}
 }
 
 void MeetingToolRegistry::registerHostModerationTools() {
@@ -753,6 +941,90 @@ void MeetingToolRegistry::registerHostModerationTools() {
 			QCoreApplication::translate("MeetingUI", "Executed."));
 	};
 	registerTool(std::move(t));
+
+	// create_poll (Domain C host-only)
+	{
+		RegisteredTool pollTool;
+		QJsonObject props;
+		props.insert(QStringLiteral("title"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Poll question or title (1-120 characters).")));
+		props.insert(QStringLiteral("options"), makeArrayProp(
+			QStringLiteral("string"),
+			QStringLiteral("2 to 10 poll option labels.")));
+		props.insert(QStringLiteral("multi_select"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Allow selecting multiple options (default false).")));
+		props.insert(QStringLiteral("anonymous"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Hide individual voter identities (default true).")));
+		props.insert(QStringLiteral("allow_change_vote"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Allow participants to change their vote while open (default false).")));
+		props.insert(QStringLiteral("duration_sec"), makeProp(
+			QStringLiteral("integer"),
+			QStringLiteral("Optional auto-close duration in seconds (0 = manual close).")));
+		pollTool.definition = {
+			QStringLiteral("create_poll"),
+			QStringLiteral("Host-only: create and publish a new meeting poll (requires user confirmation)."),
+			makeObjectSchema(props, {QStringLiteral("title"), QStringLiteral("options")}),
+			AgentToolRisk::RequiresConfirmation,
+			AgentToolScope::MeetingHost,
+		};
+		pollTool.legacyToolDefinitions = false;
+		pollTool.isAvailable = [](const AgentToolViewContext &ctx) {
+			return ctx.canShareMeetingData && ctx.meeting != nullptr && ctx.meeting->isHost();
+		};
+		pollTool.prepareAction = [](const QJsonObject &args, const AgentToolViewContext &ctx,
+				PreparedPendingAction &out, QString &outError) {
+			if (!ctx.meeting || ctx.meeting->state() != MeetingState::InMeeting || !ctx.meeting->isHost()) {
+				outError = QStringLiteral("Host permissions in an active meeting are required.");
+				return false;
+			}
+			const QString title = args.value(QStringLiteral("title")).toString().trimmed();
+			const QJsonArray rawOpts = args.value(QStringLiteral("options")).toArray();
+			QJsonArray opts;
+			for (const auto &v : rawOpts) {
+				const QString s = v.toString().trimmed();
+				if (!s.isEmpty()) {
+					opts.append(s.left(80));
+				}
+			}
+			if (title.isEmpty() || opts.size() < 2 || opts.size() > 10) {
+				outError = QStringLiteral("Poll requires non-empty title and 2 to 10 non-empty options.");
+				return false;
+			}
+			out.normalizedArgs.insert(QStringLiteral("title"), title.left(120));
+			out.normalizedArgs.insert(QStringLiteral("options"), opts);
+			out.normalizedArgs.insert(QStringLiteral("multiple"), args.value(QStringLiteral("multi_select")).toBool(false));
+			out.normalizedArgs.insert(QStringLiteral("anonymous"), args.value(QStringLiteral("anonymous")).toBool(true));
+			out.normalizedArgs.insert(QStringLiteral("allow_change_vote"), args.value(QStringLiteral("allow_change_vote")).toBool(false));
+			out.normalizedArgs.insert(QStringLiteral("duration_sec"), std::max(0, args.value(QStringLiteral("duration_sec")).toInt(0)));
+			out.title = QCoreApplication::translate("MeetingUI", "Create Meeting Poll");
+			out.summary = QCoreApplication::translate("MeetingUI", "Create poll \"%1\" with %2 options")
+				.arg(title.left(120)).arg(opts.size());
+			return true;
+		};
+		pollTool.executeConfirmed = [](const QJsonObject &args, const AgentToolExecuteContext &ctx) {
+			const QString name = QStringLiteral("create_poll");
+			if (!ctx.meeting || ctx.meeting->state() != MeetingState::InMeeting || !ctx.meeting->isHost()) {
+				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Host permissions in an active meeting are required.")));
+			}
+			QJsonObject spec;
+			spec.insert(QStringLiteral("title"), args.value(QStringLiteral("title")).toString());
+			spec.insert(QStringLiteral("options"), args.value(QStringLiteral("options")).toArray());
+			spec.insert(QStringLiteral("multiple"), args.value(QStringLiteral("multiple")).toBool(false));
+			spec.insert(QStringLiteral("anonymous"), args.value(QStringLiteral("anonymous")).toBool(true));
+			spec.insert(QStringLiteral("allow_change_vote"), args.value(QStringLiteral("allow_change_vote")).toBool(false));
+			spec.insert(QStringLiteral("duration_sec"), args.value(QStringLiteral("duration_sec")).toInt(0));
+			ctx.meeting->createPoll(QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact)));
+			QJsonObject payload;
+			payload.insert(QStringLiteral("created"), true);
+			payload.insert(QStringLiteral("title"), args.value(QStringLiteral("title")).toString());
+			return makeSimpleOutcome(makeOkResult(name, payload), QCoreApplication::translate("MeetingUI", "Executed."));
+		};
+		registerTool(std::move(pollTool));
+	}
 }
 
 } // namespace OpenMeeting

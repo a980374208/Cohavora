@@ -24,42 +24,51 @@
 #include <set>
 #include <limits>
 #include <algorithm>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
 
 namespace MeetingUI {
 namespace {
 class LiveTelemetryDialog final : public QDialog {
 public:
     LiveTelemetryDialog(QWidget *parent,SessionKey key,
-        std::weak_ptr<livekit::telemetry::TelemetryHistoryStore> store)
-    :QDialog(parent),key_(std::move(key)),store_(std::move(store)) {
+        std::weak_ptr<livekit::telemetry::TelemetryHistoryStore> store,
+        std::weak_ptr<livekit::Room> room)
+    :QDialog(parent),key_(std::move(key)),store_(std::move(store)),room_(std::move(room)) {
         setObjectName(QStringLiteral("telemetryLiveDialog"));setAttribute(Qt::WA_DeleteOnClose);
         AppTheme::configureModelessWindow(*this);AppTheme::applySurfacePalette(*this,AppTheme::Tone::Dark);
         setWindowFlag(Qt::WindowMinimizeButtonHint,false);
         AppTheme::setStyleVariant(*this,"telemetry-panel");
-        setWindowTitle(QStringLiteral("会议遥测 · 实时"));resize(960,740);setMinimumSize(680,480);
+        setWindowTitle(QCoreApplication::translate("MeetingUI", "Meeting Telemetry · Live"));resize(960,740);setMinimumSize(680,480);
         auto *layout=new QVBoxLayout(this);
         summary_=new QLabel(this);summary_->setWordWrap(true);summary_->setObjectName(QStringLiteral("telemetryLiveSummary"));layout->addWidget(summary_);
         auto *toolbar=new QHBoxLayout;
         range_=createAccessibleComboBox(this);range_->setObjectName(QStringLiteral("telemetryTimeWindow"));
-        range_->addItem(QStringLiteral("默认"),0);
-        range_->addItem(QStringLiteral("60 秒"),60);range_->addItem(QStringLiteral("5 分钟"),300);
-        range_->setToolTip(QStringLiteral("默认使用现有历史缓存；固定时长使用独立图表缓存，数据不足时逐步积累。"));
-        range_->setAccessibleName(QStringLiteral("遥测时间范围"));toolbar->addWidget(range_);
-        persistent_=new QCheckBox(QStringLiteral("持久化"),this);
+        range_->addItem(QCoreApplication::translate("MeetingUI", "Default"),0);
+        range_->addItem(QCoreApplication::translate("MeetingUI", "60 seconds"),60);range_->addItem(QCoreApplication::translate("MeetingUI", "5 minutes"),300);
+        range_->setToolTip(QCoreApplication::translate("MeetingUI", "Default uses the existing history cache; fixed durations use dedicated chart caches that accumulate over time."));
+        range_->setAccessibleName(QCoreApplication::translate("MeetingUI", "Telemetry time range"));toolbar->addWidget(range_);
+        persistent_=new QCheckBox(QCoreApplication::translate("MeetingUI", "Persist"),this);
         persistent_->setObjectName(QStringLiteral("telemetryPersistHistory"));
-        persistent_->setToolTip(QStringLiteral("仅本次会议：关闭窗口后继续采样，重开保留所选档位和图表；离会即清空，不保存到磁盘。"));
+        persistent_->setToolTip(QCoreApplication::translate("MeetingUI", "This meeting only: continue sampling after closing this window and keep the selected range and charts until leaving; never saved to disk."));
         toolbar->addWidget(persistent_);
         retained_=new QLabel(this);retained_->setObjectName(QStringLiteral("telemetryRetainedHistory"));toolbar->addWidget(retained_,1);
-        auto *legacy=new QPushButton(QStringLiteral("完整指标、导出与历史…"),this);toolbar->addWidget(legacy);
-        auto *closeButton=new QPushButton(tr("Close"),this);
+        auto *legacy=new QPushButton(QCoreApplication::translate("MeetingUI", "Full Metrics, Export & History..."),this);toolbar->addWidget(legacy);
+        auto *closeButton=new QPushButton(QCoreApplication::translate("MeetingUI", "Close"),this);
         closeButton->setObjectName(QStringLiteral("telemetryLiveClose"));
         closeButton->setAutoDefault(false);
         connect(closeButton,&QPushButton::clicked,this,&QDialog::close);
         toolbar->addWidget(closeButton);
         layout->addLayout(toolbar);
         tabs_=new QTabWidget(this);tabs_->setObjectName(QStringLiteral("telemetryLiveTabs"));layout->addWidget(tabs_,1);
-        const QStringList names={QStringLiteral("网络"),QStringLiteral("声音"),QStringLiteral("资源"),QStringLiteral("视频诊断"),QStringLiteral("会话时间线")};
+        const QStringList names={
+            QCoreApplication::translate("MeetingUI", "Network"),
+            QCoreApplication::translate("MeetingUI", "Audio"),
+            QCoreApplication::translate("MeetingUI", "Resources"),
+            QCoreApplication::translate("MeetingUI", "Video Diagnostics"),
+            QCoreApplication::translate("MeetingUI", "Session Timeline")};
         for(int page=0;page<5;++page) {
             auto *scroll=new QScrollArea(tabs_);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
             auto *content=new QWidget(scroll);auto *vertical=new QVBoxLayout(content);auto *grid=new QGridLayout;
@@ -68,14 +77,20 @@ public:
                 timelineStatus_=new QLabel(content);timelineStatus_->setWordWrap(true);
                 timelineStatus_->setObjectName(QStringLiteral("telemetryTimelineStatus"));grid->addWidget(timelineStatus_,0,0);
                 timelineFilter_=createAccessibleComboBox(content);timelineFilter_->setObjectName(QStringLiteral("telemetryTimelineFilter"));
-                timelineFilter_->addItem(QStringLiteral("整个已保留会话"),QString());grid->addWidget(timelineFilter_,1,0);
+                timelineFilter_->setAccessibleName(QCoreApplication::translate("MeetingUI", "Timeline scope"));
+                timelineFilter_->addItem(QCoreApplication::translate("MeetingUI", "Entire retained session"),QString());grid->addWidget(timelineFilter_,1,0);
                 timelineLanes_=new TelemetryTimelineWidget(content);timelineLanes_->setObjectName(QStringLiteral("telemetryTimelineLanes"));grid->addWidget(timelineLanes_,2,0);
-                timelineDetail_=new QLabel(QStringLiteral("点击泳道阶段或事件行查看测量端点、关联与安全原因"),content);
+                timelineDetail_=new QLabel(QCoreApplication::translate("MeetingUI", "Click a lane phase or event row to inspect measurement points, parent linkage, and safe reasons"),content);
                 timelineDetail_->setObjectName(QStringLiteral("telemetryTimelineDetail"));timelineDetail_->setWordWrap(true);grid->addWidget(timelineDetail_,3,0);
                 timelineLanes_->SetSelectionHandler([this](const QString &text){timelineDetail_->setText(text);});
                 connect(timelineFilter_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int){timelineSequence_=~std::uint64_t{};PresentTimeline(timelineSource_);});
                 timelineModel_=new TelemetryTableModel(content);
-                timelineModel_->setHeaders({QStringLiteral("相对时间"),QStringLiteral("事件"),QStringLiteral("操作"),QStringLiteral("父操作"),QStringLiteral("状态")});
+                timelineModel_->setHeaders({
+                    QCoreApplication::translate("MeetingUI", "Relative time"),
+                    QCoreApplication::translate("MeetingUI", "Event"),
+                    QCoreApplication::translate("MeetingUI", "Operation"),
+                    QCoreApplication::translate("MeetingUI", "Parent operation"),
+                    QCoreApplication::translate("MeetingUI", "Status")});
                 timelineTable_=new QTableView(content);timelineTable_->setObjectName(QStringLiteral("telemetryTimeline"));
                 timelineTable_->setModel(timelineModel_);
                 timelineTable_->setItemDelegate(new TelemetryTableItemDelegate(timelineTable_));
@@ -92,7 +107,7 @@ public:
                 timelineTable_->setColumnWidth(3,120);
                 timelineTable_->setMinimumHeight(440);grid->addWidget(timelineTable_,4,0);
                 connect(timelineTable_,&QTableView::clicked,this,[this](const QModelIndex &index){if(index.isValid())timelineDetail_->setText(index.data(Qt::ToolTipRole).toString());});
-                auto *note=new QLabel(QStringLiteral("按事件浏览整个已保留会话；并行操作通过父操作关联，不将各阶段耗时相加。\n缺少开始/结束的操作不推算耗时。关闭页面不删除会话证据，重开会重新装载；裁剪不等于没有发生。"),content);
+                auto *note=new QLabel(QCoreApplication::translate("MeetingUI", "Browse the entire retained session by event; parallel operations are linked via parent operations without summing phase durations.\nDurations are omitted when start or end events are missing. Closing keeps session evidence in memory until leave; trimming does not mean events never occurred."),content);
                 note->setWordWrap(true);grid->addWidget(note,5,0);
                 scroll->setWidget(content);tabs_->addTab(scroll,names[page]);continue;
             }
@@ -112,17 +127,26 @@ public:
                 video_=new QLabel(content);video_->setWordWrap(true);grid->addWidget(video_,0,0,1,2);
                 chart({MetricId::WindowSubmitFps},1,0,2);
                 histogramMode_=createAccessibleComboBox(content);histogramMode_->setObjectName(QStringLiteral("telemetryHistogramMode"));
-                histogramMode_->addItems({QStringLiteral("粗桶 · 个数"),QStringLiteral("粗桶 · 占比"),QStringLiteral("细桶 · 个数"),QStringLiteral("细桶 · 占比")});
+                histogramMode_->setAccessibleName(QCoreApplication::translate("MeetingUI", "Histogram display mode"));
+                histogramMode_->addItems({
+                    QCoreApplication::translate("MeetingUI", "Coarse bins · Count"),
+                    QCoreApplication::translate("MeetingUI", "Coarse bins · Ratio"),
+                    QCoreApplication::translate("MeetingUI", "Fine bins · Count"),
+                    QCoreApplication::translate("MeetingUI", "Fine bins · Ratio")});
                 grid->addWidget(histogramMode_,2,0,1,2);
                 histogram_=new TelemetryHistogramWidget(content);histogram_->setObjectName(QStringLiteral("telemetryHistogram"));grid->addWidget(histogram_,3,0,1,2);
                 connect(histogramMode_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int mode){histogram_->SetMode(mode>=2,mode%2!=0);});
                 stalls_=new TelemetryStallWidget(content);stalls_->setObjectName(QStringLiteral("telemetryStalls"));grid->addWidget(stalls_,4,0,1,2);
                 bars_=new TelemetryStageBarsWidget(content);bars_->setObjectName(QStringLiteral("telemetryStageBars"));grid->addWidget(bars_,5,0,1,2);
-                auto *note=new QLabel(QStringLiteral("各阶段为独立累计最大值，不可相加；CPU 提交/阻塞计时不等于 GPU 执行。\nDX11 可合并 Render + Present，无独立采样的阶段显示缺测。"),content);
+                auto *note=new QLabel(QCoreApplication::translate("MeetingUI", "Stages are independent cumulative maxima and must not be summed; CPU submit/block time does not equal GPU execution.\nDX11 may combine Render + Present; unsampled stages show as missing."),content);
                 note->setWordWrap(true);grid->addWidget(note,6,0,1,2);
             }
             auto *detailsModel=new TelemetryTableModel(content);
-            detailsModel->setHeaders({QStringLiteral("指标"),QStringLiteral("当前值"),QStringLiteral("状态 / 数据龄"),QStringLiteral("口径")});
+            detailsModel->setHeaders({
+                QCoreApplication::translate("MeetingUI", "Metric"),
+                QCoreApplication::translate("MeetingUI", "Current value"),
+                QCoreApplication::translate("MeetingUI", "Status / Age"),
+                QCoreApplication::translate("MeetingUI", "Definition")});
             auto *details=new QTableView(content);
             details->setModel(detailsModel);
             details->setItemDelegate(new TelemetryTableItemDelegate(details));
@@ -149,15 +173,31 @@ public:
             detailsModel->setRows(std::move(initRows));
             detailTables_[page]=details;
             detailModels_[page]=detailsModel;
-            auto *toggle=new QPushButton(QStringLiteral("展开指标口径"),content);toggle->setCheckable(true);
+            auto *toggle=new QPushButton(QCoreApplication::translate("MeetingUI", "Show Metric Definitions"),content);toggle->setCheckable(true);
             connect(toggle,&QPushButton::toggled,details,&QWidget::setVisible);
             connect(toggle,&QPushButton::toggled,this,[this,toggle](bool shown){
-                toggle->setText(shown ? QStringLiteral("收起指标口径") : QStringLiteral("展开指标口径"));
+                toggle->setText(shown
+                    ? QCoreApplication::translate("MeetingUI", "Hide Metric Definitions")
+                    : QCoreApplication::translate("MeetingUI", "Show Metric Definitions"));
                 if(shown && lastFrame_)Present(lastFrame_);
             });details->hide();
             vertical->addWidget(toggle);vertical->addWidget(details);
             scroll->setWidget(content);tabs_->addTab(scroll,names[page]);
         }
+        auto *pipelineTable = new QTableView(tabs_);
+        pipelineTable->setObjectName(QStringLiteral("telemetryPipelineLatency"));
+        pipelineModel_ = new TelemetryTableModel(pipelineTable);
+        pipelineModel_->setHeaders({
+            QCoreApplication::translate("MeetingUI", "Metric"),
+            QCoreApplication::translate("MeetingUI", "Value"),
+            QCoreApplication::translate("MeetingUI", "Video track")});
+        pipelineTable->setModel(pipelineModel_);
+        pipelineTable->setItemDelegate(new TelemetryTableItemDelegate(pipelineTable));
+        pipelineTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        pipelineTable->setColumnWidth(0, 260);
+        pipelineTable->setColumnWidth(1, 180);
+        pipelineTable->horizontalHeader()->setStretchLastSection(true);
+        tabs_->addTab(pipelineTable, QCoreApplication::translate("MeetingUI", "Pipeline latency"));
         AppTheme::styleChoiceControls(*this,AppTheme::Tone::Dark);
         controller_=new TelemetryPanelController(store_,this);controller_->BindSession(key_);
         connect(persistent_,&QCheckBox::toggled,this,[this](bool checked) {
@@ -167,8 +207,9 @@ public:
         connect(controller_,&TelemetryPanelController::FrameReady,this,[this](PanelFramePtr frame){Present(std::move(frame));});
         auto view=[this] {
             histogramPublished_=false;
-            range_->setVisible(tabs_->currentIndex()!=4);
-            controller_->SetView(static_cast<TelemetryPage>(tabs_->currentIndex()),range_->currentData().toInt());
+            const int page = tabs_->currentIndex();
+            range_->setVisible(page < 4);
+            controller_->SetView(static_cast<TelemetryPage>(page == 5 ? 3 : page), range_->currentData().toInt());
         };
         connect(tabs_,&QTabWidget::currentChanged,this,[view](int){view();});
         connect(range_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[view](int){view();});
@@ -182,8 +223,9 @@ public:
                     }
                 }
             }
+            projection.insert(QStringLiteral("pipelineLatency"), PipelineValue());
             auto *dialog=OpenTelemetryDetailsDialog(this,projection);
-            dialog->setWindowTitle(QStringLiteral("完整遥测快照 · 导出与历史（打开时数据）"));
+            dialog->setWindowTitle(QCoreApplication::translate("MeetingUI", "Full Telemetry Snapshot · Export & History (At Open)"));
         });
     }
     ~LiveTelemetryDialog() override {
@@ -205,16 +247,34 @@ protected:
     void closeEvent(QCloseEvent *e) override {if(!persistent_->isChecked())controller_->Stop();QDialog::closeEvent(e);}
     void done(int result) override {if(!persistent_->isChecked())controller_->Stop();QDialog::done(result);}
 private:
+    QVariantList PipelineValue() const {
+        const auto room = room_.lock();
+        if (!room) return {};
+        const auto json = QByteArray::fromStdString(room->PipelineLatencySnapshotJson());
+        return QJsonDocument::fromJson(json).array().toVariantList();
+    }
+
+    void PresentPipeline() {
+        std::vector<std::vector<TelemetryTableCell>> cells;
+        for (const auto& row : PipelineLatencyTableRows(PipelineValue())) {
+            cells.push_back({{row[0], {}, {}}, {row[1], {}, {}}, {row[3], {}, {}}});
+        }
+        if (cells.empty()) {
+            cells.push_back({{QCoreApplication::translate("MeetingUI", "Waiting for video samples"), {}, {}}, {}, {}});
+        }
+        pipelineModel_->setRows(std::move(cells));
+    }
+
     void Present(PanelFramePtr frame) {
         lastFrame_=frame;
         auto text=[&](MetricId id){return TelemetryReadingText(id,frame->readings[static_cast<size_t>(id)]);};
-        summary_->setText(QStringLiteral("接收 %1    发送 %2    RTT %3\nCPU %4    私有内存 %5（内存展示每 5 秒更新）")
+        summary_->setText(QCoreApplication::translate("MeetingUI", "Rx %1    Tx %2    RTT %3\nCPU %4    Private Memory %5 (memory updates every 5s)")
             .arg(text(MetricId::Receive),text(MetricId::Send),text(MetricId::Rtt),text(MetricId::Cpu),text(MetricId::PrivateMemory)));
-        retained_->setText(frame->waiting?QStringLiteral("等待本会话采样"):
+        retained_->setText(frame->waiting?QCoreApplication::translate("MeetingUI", "Waiting for session samples"):
             (range_->currentData().toInt()==0
-                ?QStringLiteral("实际保留 %1 秒 · 源版本 %2").arg(frame->retainedSeconds).arg(frame->sourceRevision)
-                :QStringLiteral("图表已保留 %1 秒 · 窗口 %2 秒").arg(frame->retainedSeconds).arg(range_->currentData().toInt())));
-        if(tabs_->currentIndex()==4)retained_->setText(QStringLiteral("会话证据 · 不受图表时间范围限制"));
+                ?QCoreApplication::translate("MeetingUI", "Retained %1 s · Revision %2").arg(frame->retainedSeconds).arg(frame->sourceRevision)
+                :QCoreApplication::translate("MeetingUI", "Chart retained %1 s · Window %2 s").arg(frame->retainedSeconds).arg(range_->currentData().toInt())));
+        if(tabs_->currentIndex()==4)retained_->setText(QCoreApplication::translate("MeetingUI", "Session evidence · Independent of chart window"));
         for(const auto &chart:charts_) if(chart.page==tabs_->currentIndex()) {
             auto data=std::make_shared<ChartFrame>();data->begin=frame->begin;data->end=frame->end;
             data->timeOrigin=frame->timeOrigin;
@@ -222,7 +282,7 @@ private:
             chart.widget->SetFrame(data);
         }
         if(tabs_->currentIndex()==3) {
-            video_->setText(QStringLiteral("窗口合计提交率：%1 · 连续绑定：%2\n累计平均提交率：%3（不是屏幕呈现 FPS）\n当前状态：%4 · 累计停顿：%5 / %6\n原生停顿事件丢失 %7（不补造丢失区间）")
+            video_->setText(QCoreApplication::translate("MeetingUI", "Window submit rate: %1 · Continuous bindings: %2\nCumulative avg submit rate: %3 (not display FPS)\nState: %4 · Cumulative stalls: %5 / %6\nNative stall events dropped: %7 (unobserved intervals not interpolated)")
                 .arg(text(MetricId::WindowSubmitFps),text(MetricId::RenderBindings),text(MetricId::SubmitFps),
                     text(MetricId::StallActive),text(MetricId::StallCount),text(MetricId::StallDuration)).arg(frame->renderEventDrops));
             if(!histogramPublished_ || histogramScope_!=frame->histogram.scope || histogramAvailability_!=frame->histogram.availability
@@ -234,6 +294,7 @@ private:
             auto data=std::make_shared<StageBarsFrame>();for(size_t i=0;i<4;++i)data->readings[i]=frame->readings[size_t(MetricId::Convert)+i];bars_->SetFrame(data);
         }
         if(tabs_->currentIndex()==4) PresentTimeline(frame->timeline);
+        if(tabs_->currentIndex()==5) PresentPipeline();
         for(int page=0;page<4;++page) {
             int start=page==0?0:page==1?7:page==2?10:17;
             auto *table=detailTables_[page];auto *model=detailModels_[page];
@@ -243,13 +304,16 @@ private:
                 const auto valueText=text(id);
                 model->setCell(row,1,valueText);
                 auto age=r.freshnessAt==TelemetryClock::time_point{}?QStringLiteral("—"):
-                    QString::number(std::chrono::duration<double>(frame->end-r.freshnessAt).count(),'f',1)+QStringLiteral(" 秒");
+                    QCoreApplication::translate("MeetingUI", "%1 s").arg(QString::number(std::chrono::duration<double>(frame->end-r.freshnessAt).count(),'f',1));
                 auto statusText=TelemetryAvailabilityText(r.display)+QStringLiteral(" / ")+age;
                 if(id==MetricId::Threads && r.sampledAt!=TelemetryClock::time_point{})
-                    statusText=TelemetryAvailabilityText(r.display)+QStringLiteral(" / 缓存龄 %1 秒")
+                    statusText=QCoreApplication::translate("MeetingUI", "%1 / Cache age %2 s")
+                        .arg(TelemetryAvailabilityText(r.display))
                         .arg(std::chrono::duration<double>(frame->end-r.sampledAt).count(),0,'f',1);
-                const auto tipText=QStringLiteral("原生状态：%1；%2；值版本 %3").arg(TelemetryAvailabilityText(r.native),
-                    r.observedTime?QStringLiteral("首次观察时间"):QStringLiteral("源采样时间")).arg(r.sourceRevision);
+                const auto tipText=QCoreApplication::translate("MeetingUI", "Native status: %1; %2; rev %3").arg(TelemetryAvailabilityText(r.native),
+                    r.observedTime
+                        ? QCoreApplication::translate("MeetingUI", "First observed time")
+                        : QCoreApplication::translate("MeetingUI", "Source sample time")).arg(r.sourceRevision);
                 model->setCell(row,2,statusText,tipText);
             }
         }
@@ -257,9 +321,9 @@ private:
     void PresentTimeline(TimelineFramePtr frame) {
         timelineSource_=frame;
         if(!frame) {
-            timelineStatus_->setText(QStringLiteral("尚无会话事件"));timelineModel_->clear();
-            timelineLanes_->SetFrame({});timelineDetail_->setText(QStringLiteral("暂无操作详情"));
-            QSignalBlocker blocked(timelineFilter_);timelineFilter_->clear();timelineFilter_->addItem(QStringLiteral("整个已保留会话"),QString());
+            timelineStatus_->setText(QCoreApplication::translate("MeetingUI", "No session events yet"));timelineModel_->clear();
+            timelineLanes_->SetFrame({});timelineDetail_->setText(QCoreApplication::translate("MeetingUI", "No operation details"));
+            QSignalBlocker blocked(timelineFilter_);timelineFilter_->clear();timelineFilter_->addItem(QCoreApplication::translate("MeetingUI", "Entire retained session"),QString());
             timelineSequence_=~std::uint64_t{};return;
         }
         const auto last=frame->events.empty()?0:frame->events.back().event_sequence;
@@ -268,31 +332,31 @@ private:
         timelineSequence_=last;timelineCount_=frame->events.size();timelineOmitted_=frame->omitted;timelineDrops_=frame->admissionDrops;
         {
             QSignalBlocker blocked(timelineFilter_);const auto selected=timelineFilter_->currentData().toString();
-            timelineFilter_->clear();timelineFilter_->addItem(QStringLiteral("整个已保留会话"),QString());
+            timelineFilter_->clear();timelineFilter_->addItem(QCoreApplication::translate("MeetingUI", "Entire retained session"),QString());
             int reconnect=0;std::set<std::string> options;
             for(const auto &e:frame->events) {
                 if((e.event_name=="admission.started" || e.event_name=="admission.terminal") && options.insert(e.operation_id).second)
-                    timelineFilter_->addItem(QStringLiteral("入会"),QString::fromStdString(e.operation_id));
+                    timelineFilter_->addItem(QCoreApplication::translate("MeetingUI", "Join"),QString::fromStdString(e.operation_id));
                 else if((e.event_name=="reconnect.episode.started" || e.event_name=="reconnect.episode.terminal") && options.insert(e.operation_id).second)
-                    timelineFilter_->addItem(QStringLiteral("保留重连 %1").arg(++reconnect),QString::fromStdString(e.operation_id));
+                    timelineFilter_->addItem(QCoreApplication::translate("MeetingUI", "Retained reconnect %1").arg(++reconnect),QString::fromStdString(e.operation_id));
             }
             auto index=timelineFilter_->findData(selected);
-            if(index<0 && !selected.isEmpty()) {timelineFilter_->addItem(QStringLiteral("所选操作已裁剪"),selected);index=timelineFilter_->count()-1;}
+            if(index<0 && !selected.isEmpty()) {timelineFilter_->addItem(QCoreApplication::translate("MeetingUI", "Selected operation trimmed"),selected);index=timelineFilter_->count()-1;}
             timelineFilter_->setCurrentIndex(std::max(0,index));
         }
         auto view=BuildTimelineView(frame,timelineFilter_->currentData().toString().toStdString());
         const auto visible=view.tableEvents;
         timelineLanes_->SetFrame(std::move(view));
-        QString admission=QStringLiteral("入会 → 可用：证据未齐");
+        QString admission=QCoreApplication::translate("MeetingUI", "Join -> Ready: incomplete evidence");
         for(const auto &terminal:frame->events) {
             if(terminal.event_name!="startup.terminal")continue;
             const auto start=std::find_if(frame->events.begin(),frame->events.end(),[&](const auto &e){return e.event_name=="admission.started" && e.operation_id==terminal.parent_operation_id;});
             if(start==frame->events.end())continue;
             if((terminal.outcome=="success" || terminal.outcome=="degraded_success") && terminal.source_monotonic_us>=start->source_monotonic_us)
-                admission=QStringLiteral("入会 → 可用：%1 ms（生命周期入队观测时间，不等于首帧）").arg(double(terminal.source_monotonic_us-start->source_monotonic_us)/1000,0,'f',1);
-            else admission=QStringLiteral("入会 → 可用：")+QString::fromStdString(terminal.outcome);
+                admission=QCoreApplication::translate("MeetingUI", "Join -> Ready: %1 ms (lifecycle enqueue time, not first frame)").arg(double(terminal.source_monotonic_us-start->source_monotonic_us)/1000,0,'f',1);
+            else admission=QCoreApplication::translate("MeetingUI", "Join -> Ready: %1").arg(QString::fromStdString(terminal.outcome));
         }
-        timelineStatus_->setText(admission+QStringLiteral("\n")+QStringLiteral("会话事件 %1 条 · 裁剪 %2 · 管线丢弃 %3（后两项为进程累计）\n实时页显示已接受事件，磁盘是否完整以导出结果为准；时间从最早保留事件起算。\n原生停顿事件丢失 %4；未记录区间不可推算。")
+        timelineStatus_->setText(admission+QStringLiteral("\n")+QCoreApplication::translate("MeetingUI", "Session events: %1 · Trimmed: %2 · Pipeline dropped: %3 (process totals)\nLive view shows accepted events; check export for disk completeness. Times are relative to the earliest retained event.\nNative stall drops: %4; unrecorded intervals cannot be estimated.")
             .arg(frame->events.size()).arg(frame->omitted).arg(frame->admissionDrops).arg(lastFrame_?lastFrame_->renderEventDrops:0));
         std::uint64_t origin=(std::numeric_limits<std::uint64_t>::max)();std::set<std::string> starts;
         for(const auto &e:frame->events) {if(e.source_monotonic_us)origin=std::min(origin,e.source_monotonic_us);if(e.event_name.ends_with(".started"))starts.insert(e.operation_id);}
@@ -301,26 +365,26 @@ private:
         for(const auto index:visible) {
             const auto &e=frame->events[index];
             QString name=QString::fromStdString(e.event_name);
-            if(e.event_name=="admission.started")name=QStringLiteral("入会请求接受");
-            else if(e.event_name=="admission.terminal")name=QStringLiteral("入会请求结束");
-            else if(e.event_name=="room.connect.started")name=QStringLiteral("连接房间开始");
-            else if(e.event_name=="room.connect.terminal")name=QStringLiteral("连接房间结束");
-            else if(e.event_name=="startup.terminal")name=QStringLiteral("媒体启动结束");
-            else if(e.event_name=="reconnect.episode.started")name=QStringLiteral("重连开始");
-            else if(e.event_name=="reconnect.episode.terminal")name=QStringLiteral("重连结束");
-            else if(e.event_name=="media.first_observed")name=e.measurement_point=="first_decoded"?QStringLiteral("首帧解码"):
-                e.measurement_point=="first_pcm"?QStringLiteral("首份 PCM"):QStringLiteral("首次渲染提交");
-            else if(e.event_name=="render.stall.interval")name=QStringLiteral("停顿 · ")+QString::fromStdString(e.boundary);
+            if(e.event_name=="admission.started")name=QCoreApplication::translate("MeetingUI", "Admission accepted");
+            else if(e.event_name=="admission.terminal")name=QCoreApplication::translate("MeetingUI", "Admission ended");
+            else if(e.event_name=="room.connect.started")name=QCoreApplication::translate("MeetingUI", "Room connect started");
+            else if(e.event_name=="room.connect.terminal")name=QCoreApplication::translate("MeetingUI", "Room connect ended");
+            else if(e.event_name=="startup.terminal")name=QCoreApplication::translate("MeetingUI", "Media startup ended");
+            else if(e.event_name=="reconnect.episode.started")name=QCoreApplication::translate("MeetingUI", "Reconnect started");
+            else if(e.event_name=="reconnect.episode.terminal")name=QCoreApplication::translate("MeetingUI", "Reconnect ended");
+            else if(e.event_name=="media.first_observed")name=e.measurement_point=="first_decoded"?QCoreApplication::translate("MeetingUI", "First frame decoded"):
+                e.measurement_point=="first_pcm"?QCoreApplication::translate("MeetingUI", "First PCM audio"):QCoreApplication::translate("MeetingUI", "First render submit");
+            else if(e.event_name=="render.stall.interval")name=QCoreApplication::translate("MeetingUI", "Stall · %1").arg(QString::fromStdString(e.boundary));
             QString state=QString::fromStdString(e.outcome);
-            if((e.event_name.ends_with(".terminal") || e.event_name.ends_with(".completed")) && !starts.count(e.operation_id))state+=QStringLiteral(" · 缺少开始");
+            if((e.event_name.ends_with(".terminal") || e.event_name.ends_with(".completed")) && !starts.count(e.operation_id))state+=QCoreApplication::translate("MeetingUI", " · Missing start");
             if(e.event_name.ends_with(".started")) {
                 const bool terminal=std::any_of(frame->events.begin(),frame->events.end(),[&](const auto &other){return other.operation_id==e.operation_id && (other.event_name.ends_with(".terminal") || other.event_name.ends_with(".completed"));});
-                if(!terminal)state+=QStringLiteral(" · 未见结束");
+                if(!terminal)state+=QCoreApplication::translate("MeetingUI", " · Missing end");
             }
-            const QString timeStr=e.source_monotonic_us?QStringLiteral("%1 秒").arg(double(e.source_monotonic_us-origin)/1e6,0,'f',3):QStringLiteral("时间未知");
+            const QString timeStr=e.source_monotonic_us?QCoreApplication::translate("MeetingUI", "%1 s").arg(double(e.source_monotonic_us-origin)/1e6,0,'f',3):QCoreApplication::translate("MeetingUI", "Unknown time");
             const QString opStr=QString::fromStdString(e.operation_id.substr(0,12));
             const QString parentStr=QString::fromStdString(e.parent_operation_id.substr(0,12));
-            const QString tip=QStringLiteral("operation: %1\nparent: %2\n会话代际 %3 · 房间代际 %4 · 绑定 %5 · 事件 %6\n安全原因 %7 / %8 · 结果 %9\n测量端点 %10 · 恢复代际 %11")
+            const QString tip=QCoreApplication::translate("MeetingUI", "operation: %1\nparent: %2\nsession gen %3 · room gen %4 · binding %5 · event %6\nsafe reason %7 / %8 · outcome %9\nmeasurement point %10 · recovery epoch %11")
                 .arg(QString::fromStdString(e.operation_id),QString::fromStdString(e.parent_operation_id))
                 .arg(e.session_generation).arg(e.room_generation).arg(e.binding_epoch).arg(e.event_sequence)
                 .arg(QString::fromStdString(e.error_code),QString::fromStdString(e.error_layer),QString::fromStdString(e.outcome),QString::fromStdString(e.measurement_point)).arg(e.recovery_epoch);
@@ -339,6 +403,8 @@ private:
     livekit::telemetry::Availability histogramAvailability_=livekit::telemetry::Availability::Unknown;
     SessionKey key_;
     std::weak_ptr<livekit::telemetry::TelemetryHistoryStore> store_;
+    std::weak_ptr<livekit::Room> room_;
+    TelemetryTableModel *pipelineModel_ = nullptr;
     TelemetryPanelController *controller_=nullptr;
     QTabWidget *tabs_=nullptr;QComboBox *range_=nullptr;
     QCheckBox *persistent_=nullptr;
@@ -354,8 +420,8 @@ private:
 };
 }
 QDialog *OpenLiveTelemetryDialog(QWidget *parent,SessionKey key,
-    std::weak_ptr<livekit::telemetry::TelemetryHistoryStore> store) {
-    auto *dialog=new LiveTelemetryDialog(parent,std::move(key),std::move(store));dialog->show();return dialog;
+    std::weak_ptr<livekit::telemetry::TelemetryHistoryStore> store, std::weak_ptr<livekit::Room> room) {
+    auto *dialog=new LiveTelemetryDialog(parent,std::move(key),std::move(store),std::move(room));dialog->show();return dialog;
 }
 void CloseLiveTelemetryDialog(QDialog *dialog) {
     if(auto *live=dynamic_cast<LiveTelemetryDialog*>(dialog)) live->EndSession();

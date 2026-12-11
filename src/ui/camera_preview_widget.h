@@ -12,6 +12,11 @@
 #include <cstdint>
 #include <memory>
 
+namespace cohavora::plugin {
+class VideoEffectController;
+class VideoEffectPipeline;
+} // namespace cohavora::plugin
+
 namespace MeetingUI {
 
 class CameraPreviewWidget final : public QWidget {
@@ -22,6 +27,15 @@ public:
 	~CameraPreviewWidget() override;
 
 	QSize sizeHint() const override;
+
+	void setVideoEffectController(std::shared_ptr<cohavora::plugin::VideoEffectController> controller);
+	void syncVideoEffectsBackground();
+	[[nodiscard]] std::shared_ptr<livekit::VideoSource> videoSource() const noexcept { return _source; }
+	[[nodiscard]] std::shared_ptr<cohavora::plugin::VideoEffectPipeline> videoEffectPipeline() const noexcept {
+		return _effectPipeline;
+	}
+	[[nodiscard]] bool isCapturing() const noexcept;
+	void followMeetingCamera(const std::shared_ptr<livekit::VideoSource> &source);
 
 public slots:
 	void startPreview(const QString &deviceId, int width, int height, int fps);
@@ -41,7 +55,10 @@ private:
 
 	std::shared_ptr<livekit::VideoSource> _source;
 	std::shared_ptr<livekit::CameraSourceManager> _camera;
+	std::shared_ptr<cohavora::plugin::VideoEffectController> _effectController;
+	std::shared_ptr<cohavora::plugin::VideoEffectPipeline> _effectPipeline;
 	livekit::render::LocalVideoRenderInput _input;
+	std::weak_ptr<livekit::VideoSource> _meetingSource;
 	livekit::render::QtCpuVideoRenderer _renderer;
 	QTimer _renderTimer;
 	QElapsedTimer _firstFrameWait;

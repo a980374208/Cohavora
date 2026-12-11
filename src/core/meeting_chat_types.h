@@ -17,10 +17,10 @@ enum class ChatMessageType {
 };
 
 enum class MessageSendStatus {
-    Sending,   // Sending / uploading
-    Sent,      // Sent successfully / delivered / received
-    Failed,    // Failed
-    Receiving  // Receiving / downloading
+    Sending,   // Outgoing message or attachment is currently sending / uploading
+    Sent,      // Settled terminal state: published (outgoing) or received/completed/recalled (incoming)
+    Failed,    // Outgoing send or inbound receive failed
+    Receiving  // Inbound attachment is currently receiving / downloading
 };
 
 /**
@@ -37,7 +37,8 @@ struct ChatMessageItem {
     QByteArray fileData;    // Binary payload for image or file (not persisted to JSON history)
     QString localFilePath;  // Local path retained for locally sent files to open directly
     qint64 timestamp = 0;   // Timestamp in milliseconds
-    qint64 seq = 0;         // Globally monotonically increasing sequence number
+    qint64 seq = 0;         // Sender-scoped monotonic sequence number; UI ordering uses displayOrder
+    uint64_t displayOrder{0}; // Local monotonically increasing commit/receive order for UI display (E1=A)
     bool isMine = false;
     MessageSendStatus status = MessageSendStatus::Sent;
     int progress = 100;     // Transfer progress 0-100

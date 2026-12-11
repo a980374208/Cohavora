@@ -29,13 +29,17 @@ import {
   ParticipantRole,
   ParticipantTileVm,
   ParticipantUiState,
+  PipelineLatencySample,
   QosMetricsSnapshot,
   QosTier,
+  RemoteControlPhase,
+  RemoteControlRole,
   RecordingPhase,
   TranscriptSegment,
   UserSettings,
   VideoQualityPreset,
   ViewportTransformState,
+  ShareViewportMath,
   VoiceInputPhase,
   VoiceInputTarget,
   VoiceInputUiState,
@@ -48,9 +52,11 @@ import {
   resolveTranslationProfile
 } from 'core_model';
 import {
+  CohavoraLogger,
   KernelNativeBridge,
   KernelTrackSource,
-  NativeE2eeStatus
+  NativeE2eeStatus,
+  NativeXComponentMetrics
 } from 'core_kernel';
 import {
   AvatarCircleV2,
@@ -62,6 +68,8 @@ import {
   CohavoraTestTags,
   CopilotChatPanel,
   StatusBadgePill,
+  CohavoraComboBox,
+  CohavoraComboOptionItem,
   StatusBadgeTone,
   ZoomableShareViewportContainer,
   paletteForMode
@@ -71,26 +79,53 @@ import {
   AiMeetingMinutes,
   AiMinutesLlmOptions,
   AiModelCapabilitiesResolver,
+  AudioLevelListener,
   AudioRouteEndpoint,
   AudioRouteKind,
+  BUILTIN_VIDEO_EFFECT_SCHEMA_ID,
   ChatAttachmentCoordinatorBridge,
   CrashEvidenceRecord,
+  DanmakuActiveItem,
+  DanmakuPolicySnapshot,
+  DanmakuPollController,
+  DanmakuPollControllerListener,
+  EffectSchemaGroupUi,
+  MediaEffectsController,
+  MediaEffectsControllerListener,
+  MediaEffectsUiState,
   MeetingRoomEngine,
   MeetingStateListener,
   ModerationCommandType,
   NativeVideoXComponent,
   OhosFileExporter,
   OhosScreenShareManager,
+  PluginCatalogItemUi,
+  PollActionOutcome,
+  PollDetailSnapshot,
+  PollRoomSnapshot,
+  PollViewSnapshot,
   QosUpdateListener,
   RoomAgentTranslationConfig,
   StreamCancelHandle,
-  StructuredMeetingMinutes
+  StructuredMeetingMinutes,
+  VideoEffectConfigUi,
+  ViewportPlanUpdateOptions,
+  VirtualBackgroundModeUi,
+  VirtualBackgroundPresetKind,
+  VirtualBackgroundPresetUi,
+  createDefaultVideoEffectConfig,
+  defaultVirtualBgPresets,
+  hasAnyActiveVideoEffect,
+  parseEffectSchemaGroups,
+  parseVirtualBackgroundModeWire,
+  videoEffectConfigToJson
 } from 'core_media';
 import {
   ActiveScreenShareSheet,
   ScreenShareProtectionSheet,
   ShareFloatingOverlayBar,
   ShareProtectionOptions,
+  ShareStrings,
   copyShareProtectionOptions,
   createDefaultShareProtectionOptions,
   toMediaShareOptions
@@ -105,6 +140,65 @@ import {
   AudioRouteRowDelegate,
   TranscriptSegmentDelegate
 } from './mvd/TranscriptSegmentDelegate';
+import {
+  DanmakuRenderItem,
+  DanmakuStageOverlay
+} from './danmaku/DanmakuStageOverlay';
+import { PollCreateDraftSpec, PollSheet } from './poll/PollSheet';
+import { PollCardItem } from './mvd/PollCardDelegate';
+import { PollOptionItem } from './mvd/PollOptionRowDelegate';
+import {
+  VideoEffectsConfigState,
+  VideoEffectsSheet,
+  VideoPluginCatalogItem,
+  VideoSchemaControlItem,
+  VideoSchemaOptionItem,
+  VirtualBgPresetItem,
+  createDefaultVideoEffectsConfigState
+} from './effects/VideoEffectsSheet';
+
+const LOG_TAG: string = 'MeetingScreen';
+
+const ROOM_AGENT_ZH: Map<string, string> = new Map<string, string>([
+  ['endpoint_label', '翻译接口地址 (Endpoint)'],
+  ['model_label', '翻译模型 (Model)'],
+  ['api_key_label', 'API 密钥（仅本场临时生效）'],
+  ['loopback_optional', '本地回环服务可留空'],
+  ['hide', '隐藏'],
+  ['show', '显示'],
+  ['system_prompt_label', '翻译系统提示词 (SystemPrompt)'],
+  ['system_prompt_placeholder', '可选自定义提示词（支持 {target_language} 占位符）'],
+  ['invalid_override_hint', '请填写有效的 HTTPS/回环接口地址、模型名称与 API 密钥（本地回环可留空）。'],
+  ['recommended_badge', '优先推荐']
+]);
+
+const ROOM_AGENT_EN: Map<string, string> = new Map<string, string>([
+  ['endpoint_label', 'Translation Endpoint'],
+  ['model_label', 'Translation Model'],
+  ['api_key_label', 'API Key (session only)'],
+  ['loopback_optional', 'Optional for local loopback'],
+  ['hide', 'Hide'],
+  ['show', 'Show'],
+  ['system_prompt_label', 'Translation System Prompt'],
+  ['system_prompt_placeholder', 'Optional custom prompt ({target_language} supported)'],
+  ['invalid_override_hint', 'Provide a valid HTTPS/loopback endpoint, model, and API key (optional on loopback).'],
+  ['recommended_badge', 'Recommended']
+]);
+
+function roomAgentLocalized(key: string, langCode: string): string {
+  const table: Map<string, string> = langCode === 'en' ? ROOM_AGENT_EN : ROOM_AGENT_ZH;
+  return table.get(key) ?? key;
+}
+
+interface MoreActionTileSpec {
+  key: string;
+  label: string;
+  symbolRes: Resource;
+  accentOverride?: string;
+  highlighted?: boolean;
+  testTag?: string;
+  onTap: () => void;
+}
 
 @Component
 struct MeetingDockButton {
@@ -113,6 +207,7 @@ struct MeetingDockButton {
   @Prop active: boolean = false;
   @Prop danger: boolean = false;
   @Prop badgeCount: number = 0;
+  @Prop a11yText: string = '';
   onTap: () => void = () => {};
 
   build() {
@@ -152,6 +247,7 @@ struct MeetingDockButton {
       }
     }
     .id(this.tag)
+    .accessibilityText(this.a11yText.length > 0 ? this.a11yText : this.label)
     .width('100%')
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .onClick(() => {
@@ -199,6 +295,9 @@ struct MeetingAudioMeterBadgeV2 {
 struct MeetingVideoTileV2 {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
   @Param tile: ParticipantTileVm | null = null;
+  @Param tileIdentity: string = '';
+  @Param tileCameraTrackSid: string = '';
+  @Param tileCameraEnabled: boolean = false;
   @Param roomHandle: number = 0;
   @Param voiceOnlyMode: boolean = false;
   @Param mirrorLocalCamera: boolean = true;
@@ -215,13 +314,13 @@ struct MeetingVideoTileV2 {
   }
 
   private computeTileBindingSig(): string {
-    const id: string = this.tile !== null ? this.tile.identity : '';
-    const sid: string = this.tile !== null ? this.tile.cameraTrackSid : '';
-    const cam: boolean = this.tile !== null ? this.tile.cameraEnabled : false;
-    return `${id}|${sid}|${cam ? 1 : 0}|${this.voiceOnlyMode ? 1 : 0}|${this.surfaceActive ? 1 : 0}`;
+    const id: string = this.tile !== null ? this.tile.identity : this.tileIdentity;
+    const sid: string = this.tile !== null ? this.tile.cameraTrackSid : this.tileCameraTrackSid;
+    const cam: boolean = this.tile !== null ? this.tile.cameraEnabled : this.tileCameraEnabled;
+    return `${this.roomHandle}|${id}|${sid}|${cam ? 1 : 0}|${this.voiceOnlyMode ? 1 : 0}|${this.surfaceActive ? 1 : 0}`;
   }
 
-  @Monitor('tile', 'voiceOnlyMode', 'surfaceActive')
+  @Monitor('tile', 'tileIdentity', 'tileCameraTrackSid', 'tileCameraEnabled', 'roomHandle', 'voiceOnlyMode', 'surfaceActive')
   onTileBindingChanged(): void {
     const sig: string = this.computeTileBindingSig();
     if (sig !== this.lastTileBindingSig) {
@@ -259,8 +358,13 @@ struct MeetingVideoTileV2 {
               mirrorHorizontal: this.tile.isLocal && this.mirrorLocalCamera,
               isSecure: this.isSecure,
               placeholderColor: '#FF131B28',
-              onFirstFrameRendered: (_bindingKey: string): void => {
-                if (this.shouldShowLiveVideo() && this.surfaceActive) {
+              onFirstFrameRendered: (bindingKey: string): void => {
+                if (
+                  this.tile !== null &&
+                  this.shouldShowLiveVideo() &&
+                  this.surfaceActive &&
+                  bindingKey.indexOf(`|${this.roomHandle}|${this.tile.identity}|${this.tile.cameraTrackSid}|`) >= 0
+                ) {
                   this.firstFrameReady = true;
                 }
               }
@@ -306,6 +410,30 @@ struct MeetingVideoTileV2 {
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
             .borderRadius(999)
             .position({ x: 8, y: 8 })
+        }
+
+        if (this.tile.handRaised) {
+          Row() {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.hand_raised_fingers_spread'))
+                .fontSize(12)
+                .fontColor(['#FF0B111A'])
+                .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+                .accessibilityLevel('no')
+              Text(MeetingStrings.handRaisedBadge())
+                .fontSize(10)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FF0B111A')
+            }
+            .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+            .borderRadius(999)
+            .backgroundColor('#FFF59E0B')
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.End)
+          .padding({ top: 8, right: 8 })
+          .position({ x: 0, y: 0 })
+          .hitTestBehavior(HitTestMode.None)
         }
 
         MeetingAudioMeterBadgeV2({ tile: this.tile })
@@ -665,7 +793,10 @@ enum MeetingActiveSheet {
   PARTICIPANTS = 'participants',
   CHAT = 'chat',
   MINUTES = 'minutes',
-  QOS_DRAWER = 'qos_drawer'
+  QOS_DRAWER = 'qos_drawer',
+  SIP_DTMF = 'sip_dtmf',
+  POLLS = 'polls',
+  VIDEO_EFFECTS = 'video_effects'
 }
 
 @Component
@@ -696,6 +827,10 @@ export struct MeetingScreen {
   @Prop copilotSlashCommands: Array<CopilotSlashCommand> = [];
   @Prop copilotQuickPromptHints: Array<string> = [];
   @Prop @Watch('onReopenCopilotNonceChanged') reopenCopilotNonce: number = 0;
+  @Prop viewportPageSyncPage: number = 0;
+  @Prop viewportPageSyncPageSize: number = 0;
+  @Prop viewportPageSyncLayoutMode: string = '';
+  @Prop @Watch('onViewportPageSyncChanged') viewportPageSyncNonce: number = 0;
 
   onLeaveCompleted: (endAllForRoom: boolean) => void = (_endAll: boolean) => {};
   onAskCopilot: (prompt: string) => void = (_p: string) => {};
@@ -726,7 +861,9 @@ export struct MeetingScreen {
   onSwitchShareSource?: () => void;
   onChangeCaptionDisplayMode?: (mode: AiCaptionDisplayMode) => void;
   onSaveGeneratedMinutes: (minutes: StructuredMeetingMinutes) => void = (_m: StructuredMeetingMinutes) => {};
-  onOpenShareConsole: () => void = () => {};
+  @Prop @Watch('tryAutoLaunchShare') shareAutoLaunchNonce: number = 0;
+  onConsumeWirelessShare: (nonce: number) => void = (_nonce: number) => {};
+  onStartScreenShare?: (opts: ShareProtectionOptions) => Promise<MediaIntentOutcome> | undefined;
   onOpenWhiteboardScreen: () => void = () => {};
   onOpenSubWindowAnnotation: () => void = () => {};
   onShareOptionsChanged: (next: ShareProtectionOptions) => void = (_opts: ShareProtectionOptions) => {};
@@ -734,10 +871,12 @@ export struct MeetingScreen {
   onToggleShareOrientation: () => void = () => {};
   onLandscapeLockChanged: (locked: boolean) => void = (_locked: boolean) => {};
   onRequestManualPip: () => void = () => {};
+  onOpenMeetingSettings: () => void = () => {};
   onRemoveParticipantRest: (targetIdentity: string) => void = (_id: string) => {};
   onTransferHostRest: (targetIdentity: string) => void = (_id: string) => {};
 
   @State meetingState: MeetingUiState = createInitialMeetingUiState();
+  @State transcriptSegments: Array<TranscriptSegment> = [];
   @State roomHandle: number = 0;
   @State shareOptions: ShareProtectionOptions = createDefaultShareProtectionOptions();
   @State sharePaused: boolean = false;
@@ -751,7 +890,10 @@ export struct MeetingScreen {
   @State annotationDrawMode: boolean = true;
   @State showInlineWhiteboard: boolean = false;
   @State currentPagerIndex: number = 0;
-  @State videoLayout: MeetingVideoLayout = MeetingVideoLayout.GRID_2X2;
+  @State private remoteControlPhase: RemoteControlPhase = RemoteControlPhase.IDLE;
+  @State private remoteControlRole: RemoteControlRole = RemoteControlRole.NONE;
+  @State private remoteControlNotice: string = '';
+  @State videoLayout: MeetingVideoLayout = MeetingVideoLayout.SPEAKER_FOCUS;
   @State userPickedLayout: boolean = false;
   @State gridPageIndex: number = 0;
   @State gridPageCount: number = 1;
@@ -759,6 +901,7 @@ export struct MeetingScreen {
   @State landscapeLocked: boolean = false;
   @State meetingElapsedText: string = '00:00';
   @State toastBannerText: string = '';
+  @State handToastAction: boolean = false;
   @State shareStarting: boolean = false;
 
   @State sheetVisible: boolean = false;
@@ -774,6 +917,10 @@ export struct MeetingScreen {
   @State unreadChatCount: number = 0;
   @State e2eeInputPassphrase: string = '';
   @State e2eeRecoveryStatusText: string = '';
+  @State dtmfMaskedText: string = '';
+  @State dtmfShowExtended: boolean = false;
+  @State dtmfSending: boolean = false;
+  @State dtmfTargetIdentity: string = '';
   @State qosText: string = '';
   @State generatedMinutes: StructuredMeetingMinutes | null = null;
   @State generatingMinutes: boolean = false;
@@ -791,10 +938,54 @@ export struct MeetingScreen {
   @State activeCaptionDisplayMode: AiCaptionDisplayMode = AiCaptionDisplayMode.BILINGUAL;
   @State speechMode: MeetingSpeechMode = MeetingSpeechMode.OFF;
   @State speechStatusText: string = '';
-  @State activeAudioRoute: AudioRouteKind = AudioRouteKind.SPEAKER;
+  @State activeAudioRoute: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT;
   @State pipSpeaker: ParticipantUiState | null = null;
   @State audioRoutesSnapshot: Array<AudioRouteEndpoint> = [];
   @State proximityBlackout: boolean = false;
+  @State captionBarVisible: boolean = true;
+  @State danmakuRenderItems: Array<DanmakuRenderItem> = [];
+  @State danmakuPolicy: DanmakuPolicySnapshot = {
+    enabled: true,
+    hostOnly: false,
+    localVisible: true,
+    epoch: 0,
+    revision: 0,
+    localIsAuthority: false
+  };
+  @State danmakuCooldownMs: number = 0;
+  @State pollCards: Array<PollCardItem> = [];
+  @State pollLocalIsHost: boolean = false;
+  @State pollLocalIsAuthority: boolean = false;
+  @State pollActiveUnvotedCount: number = 0;
+  @State pollActionBusy: boolean = false;
+  @State pollStatusBanner: string = '';
+  @State pollDetailPollId: string = '';
+  @State pollDetailOptionVoters: Array<Array<string>> = [];
+  @State pollDetailLoading: boolean = false;
+  @State pollDetailError: string = '';
+  @State pollDetailHasMore: boolean = false;
+  @State pollDetailLoaded: boolean = false;
+  private pollDetailOffset: number = 0;
+  private pollDetailRequest: number = 0;
+  @State mediaEffectsConfig: VideoEffectsConfigState = createDefaultVideoEffectsConfigState();
+  @State mediaEffectsHasActiveVideo: boolean = false;
+  @State mediaEffectsPresets: Array<VirtualBgPresetItem> = [];
+  @State mediaEffectsPlugins: Array<VideoPluginCatalogItem> = [];
+  @State mediaEffectsSchemaControls: Array<VideoSchemaControlItem> = [];
+  @State mediaEffectsE2eeRequired: boolean = false;
+  @State mediaEffectsE2eeBlockedId: string = '';
+  @State mediaEffectsStatusMessage: string = '';
+  @State moreRendererMetrics: NativeXComponentMetrics = {
+    bound: false,
+    activeSurfaces: 0,
+    renderedFrames: 0,
+    droppedFrames: 0,
+    hwFrames: 0,
+    cpuFrames: 0,
+    width: 0,
+    height: 0,
+    lastPtsUs: 0
+  };
 
   private readonly storeV2: MeetingRoomStoreV2 = new MeetingRoomStoreV2();
   private v2CompatStoreRef: MeetingRoomStoreV2 | null = null;
@@ -807,14 +998,27 @@ export struct MeetingScreen {
   private qosCanvasCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.qosCanvasSettings);
   private qosCanvasWidth: number = 0;
   private qosCanvasHeight: number = 0;
+  private qosRttCanvasCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.qosCanvasSettings);
+  private qosRttCanvasWidth: number = 0;
+  private qosRttCanvasHeight: number = 0;
 
   private stateListener: MeetingStateListener | null = null;
+  private transcriptUnsubscribe: (() => void) | null = null;
   private qosListener: QosUpdateListener | null = null;
+  private audioLevelListener: AudioLevelListener | null = null;
+  private lastGridSignature: string = '';
+  private lastRecipientSignature: string = '';
   private routeListener: ((active: AudioRouteKind, routes: Array<AudioRouteEndpoint>) => void) | null = null;
+  private danmakuPollListener: DanmakuPollControllerListener | null = null;
+  private mediaEffectsListener: MediaEffectsControllerListener | null = null;
+  private latestMediaEffectsState: MediaEffectsUiState | null = null;
   private shareStartedAtMs: number = 0;
   private shareTimerId: number = -1;
   private meetingTimerId: number = -1;
   private toastTimerId: number = -1;
+  private readonly knownParticipantNames: Map<string, string> = new Map<string, string>();
+  private remoteHands: Set<string> = new Set<string>();
+  private trackedHandRoom: number = 0;
   private lastShownErrorBanner: string = '';
   private gravityDebounceTimerId: number = -1;
   private gravitySubscribed: boolean = false;
@@ -832,12 +1036,29 @@ export struct MeetingScreen {
   private pendingSheetDismissResolve: (() => void) | null = null;
   private pendingSheetDismissTimerId: number = -1;
   private lastHandledReopenCopilotNonce: number = 0;
+  private lastWirelessShareNonce: number = 0;
+  @State private remoteShareVisible: boolean = false;
+  @State private isTabletStage: boolean = false;
+  private stageWidthVp: number = 360;
+  private stageHeightVp: number = 640;
+  private remoteShareViewportWidth: number = 0;
+  private remoteShareViewportHeight: number = 0;
+  private remoteShareTransform: ViewportTransformState = { scale: 1, offsetX: 0, offsetY: 0 };
+  private remoteControlPanOffset: number = 0;
+  private lastHandledViewportPageSyncNonce: number = 0;
+  private pendingSyncGridPage: number = -1;
   private localMinutesCancelHandle: StreamCancelHandle | null = null;
   private localMinutesCanceled: boolean = false;
   private minutesSheetVoiceCanceled: boolean = false;
 
   aboutToAppear(): void {
     this.activeCaptionDisplayMode = this.userSettings.captionDisplayMode;
+    try {
+      const disp: display.Display = display.getDefaultDisplaySync();
+      const density: number = Math.max(1, disp.densityPixels);
+      this.syncStageMetrics(disp.width / density, disp.height / density);
+    } catch (_dispErr) {
+    }
     if (deviceInfo.sdkApiVersion >= 19) {
       try {
         this.v2CompatStoreRef = UIUtils.enableV2Compatibility(this.storeV2);
@@ -859,6 +1080,11 @@ export struct MeetingScreen {
       };
       this.stateListener = sListener;
       this.meetingEngine.addStateListener(sListener);
+      this.transcriptUnsubscribe = this.meetingEngine.addTranscriptListener(
+        (segments: Array<TranscriptSegment>) => {
+          this.transcriptSegments = segments;
+        }
+      );
 
       const qListener: QosUpdateListener = (snap: QosMetricsSnapshot) => {
         this.applyQosSnapshot(snap);
@@ -866,13 +1092,59 @@ export struct MeetingScreen {
       this.qosListener = qListener;
       this.meetingEngine.addQosListener(qListener);
 
+      const aListener: AudioLevelListener = (identity: string, level: number, isSpeaking: boolean) => {
+        this.storeV2.updateParticipantAudioLevel(identity, level, isSpeaking);
+      };
+      this.audioLevelListener = aListener;
+      this.meetingEngine.addAudioLevelListener(aListener);
+
       const rListener = (active: AudioRouteKind, routes: Array<AudioRouteEndpoint>) => {
+        const previousLabel: string = this.audioRoutesSnapshot.find(
+          (entry: AudioRouteEndpoint): boolean => entry.selected)?.label ?? '';
         this.activeAudioRoute = active;
         this.audioRoutesSnapshot = routes.slice(0);
+        const selectedLabel: string = routes.find((entry: AudioRouteEndpoint): boolean => entry.selected)?.label ?? '';
+        if (this.meetingState.connected && previousLabel.length > 0 && selectedLabel.length > 0 &&
+          previousLabel !== selectedLabel) {
+          this.showTempToast(MeetingStrings.audioOutputChanged(selectedLabel), 3000);
+        }
         this.updateProximityBlackout();
       };
       this.routeListener = rListener;
       this.meetingEngine.getAudioRouteController().addListener(rListener);
+
+      const dpCtrl: DanmakuPollController = this.meetingEngine.getDanmakuPollController();
+      this.syncDanmakuItems(dpCtrl.getActiveDanmakuItems());
+      this.danmakuPolicy = dpCtrl.getDanmakuPolicy();
+      this.danmakuCooldownMs = dpCtrl.getCooldownRemainingMs();
+      this.syncPollSnapshot(dpCtrl.getPollSnapshot());
+      const dpListener: DanmakuPollControllerListener = {
+        onDanmakuItemsChanged: (items: Array<DanmakuActiveItem>) => {
+          this.syncDanmakuItems(items);
+        },
+        onDanmakuPolicyChanged: (policy: DanmakuPolicySnapshot) => {
+          this.danmakuPolicy = policy;
+        },
+        onDanmakuCooldownChanged: (remainingMs: number) => {
+          this.danmakuCooldownMs = remainingMs;
+        },
+        onPollStateChanged: (snapshot: PollRoomSnapshot) => {
+          this.syncPollSnapshot(snapshot);
+        }
+      };
+      this.danmakuPollListener = dpListener;
+      dpCtrl.addListener(dpListener);
+
+      this.meetingEngine.ensureMediaEffectsRuntimeBound();
+      const fxCtrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+      this.syncMediaEffectsFromState(fxCtrl.getState());
+      const fxListener: MediaEffectsControllerListener = {
+        onStateChanged: (fxState: MediaEffectsUiState) => {
+          this.syncMediaEffectsFromState(fxState);
+        }
+      };
+      this.mediaEffectsListener = fxListener;
+      fxCtrl.addListener(fxListener);
     }
     this.startMeetingElapsedTicker();
     this.startGravityMonitor();
@@ -882,6 +1154,50 @@ export struct MeetingScreen {
       this.minutesSheetTab = 'copilot';
       this.openSheet(MeetingActiveSheet.MINUTES);
     }
+    if (this.viewportPageSyncNonce > 0) {
+      this.applyViewportPageSync();
+    }
+  }
+
+  onViewportPageSyncChanged(): void {
+    this.applyViewportPageSync();
+  }
+
+  private applyViewportPageSync(): void {
+    if (
+      this.viewportPageSyncNonce <= 0 ||
+      this.viewportPageSyncNonce === this.lastHandledViewportPageSyncNonce
+    ) {
+      return;
+    }
+    this.lastHandledViewportPageSyncNonce = this.viewportPageSyncNonce;
+    const modeRaw: string = this.viewportPageSyncLayoutMode.trim().toLowerCase();
+    if (modeRaw === 'grid') {
+      this.videoLayout = MeetingVideoLayout.GRID_2X2;
+      this.userPickedLayout = true;
+    } else if (modeRaw === 'speaker') {
+      this.videoLayout = MeetingVideoLayout.SPEAKER_FOCUS;
+      this.userPickedLayout = true;
+    } else if (modeRaw === 'pip') {
+      this.videoLayout = MeetingVideoLayout.IMMERSIVE_PIP;
+      this.userPickedLayout = true;
+    } else if (this.viewportPageSyncPage > 0 && this.videoLayout !== MeetingVideoLayout.GRID_2X2) {
+      this.videoLayout = MeetingVideoLayout.GRID_2X2;
+      this.userPickedLayout = true;
+    }
+    if (this.effectiveVideoLayout() === MeetingVideoLayout.GRID_2X2) {
+      this.currentPagerIndex = this.hasActiveShareStage() ? 1 : 0;
+    }
+    this.pendingSyncGridPage = this.viewportPageSyncPage;
+    this.syncGridPages(this.meetingState.participants);
+    const maxPage: number = Math.max(0, this.gridPageCount - 1);
+    if (this.viewportPageSyncPage <= maxPage) {
+      this.gridPageIndex = Math.max(0, this.viewportPageSyncPage);
+      this.pendingSyncGridPage = -1;
+    } else {
+      this.gridPageIndex = maxPage;
+    }
+    this.pushViewportPlan();
   }
 
   onUserSettingsPropChanged(): void {
@@ -900,6 +1216,8 @@ export struct MeetingScreen {
   }
 
   aboutToDisappear(): void {
+    this.remoteShareVisible = false;
+    this.meetingEngine?.setRemoteControlViewVisible(false);
     if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.MINUTES) {
       this.handleMinutesSheetClosed();
     }
@@ -927,36 +1245,443 @@ export struct MeetingScreen {
           this.attachedPipSurfaceId = '';
         }
         KernelNativeBridge.unregisterXComponentSurface(this.pipSurfaceId);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'aboutToDisappearPipCleanup', err as Object);
+      }
       this.lastPipTargetKey = '';
       this.lastPipRoomHandle = 0;
     }
     if (this.meetingEngine !== null) {
+      if (this.transcriptUnsubscribe !== null) {
+        this.transcriptUnsubscribe();
+        this.transcriptUnsubscribe = null;
+      }
       if (this.stateListener !== null) {
         this.meetingEngine.removeStateListener(this.stateListener);
       }
       if (this.qosListener !== null) {
         this.meetingEngine.removeQosListener(this.qosListener);
       }
+      if (this.audioLevelListener !== null) {
+        this.meetingEngine.removeAudioLevelListener(this.audioLevelListener);
+      }
       if (this.routeListener !== null) {
         this.meetingEngine.getAudioRouteController().removeListener(this.routeListener);
+      }
+      if (this.danmakuPollListener !== null) {
+        this.meetingEngine.getDanmakuPollController().removeListener(this.danmakuPollListener);
+      }
+      if (this.mediaEffectsListener !== null) {
+        this.meetingEngine.getMediaEffectsController().removeListener(this.mediaEffectsListener);
       }
     }
     this.stateListener = null;
     this.qosListener = null;
+    this.audioLevelListener = null;
     this.routeListener = null;
+    this.danmakuPollListener = null;
+    this.mediaEffectsListener = null;
+    this.latestMediaEffectsState = null;
     this.v2CompatStoreRef = null;
+  }
+
+  private syncDanmakuItems(items: Array<DanmakuActiveItem>): void {
+    const next: Array<DanmakuRenderItem> = [];
+    for (let i: number = 0; i < items.length; i++) {
+      const it: DanmakuActiveItem = items[i];
+      next.push({
+        trackIndex: it.trackIndex,
+        startTimeMs: it.startTimeMs,
+        durationMs: it.durationMs,
+        speedPxPerSec: it.speedPxPerSec,
+        estimatedWidthPx: it.estimatedWidthPx,
+        colorIndex: it.colorIndex,
+        sizeTier: it.sizeTier,
+        style: it.style,
+        isLocal: it.isLocal,
+        id: it.id,
+        senderIdentity: it.senderIdentity,
+        senderName: it.senderName,
+        text: it.text
+      });
+    }
+    this.danmakuRenderItems = next;
+  }
+
+  private syncPollSnapshot(snapshot: PollRoomSnapshot): void {
+    const cards: Array<PollCardItem> = [];
+    for (let i: number = 0; i < snapshot.polls.length; i++) {
+      const p: PollViewSnapshot = snapshot.polls[i];
+      const opts: Array<PollOptionItem> = [];
+      for (let j: number = 0; j < p.options.length; j++) {
+        opts.push({
+          index: p.options[j].index,
+          text: p.options[j].text,
+          count: p.options[j].count,
+          percentage: p.options[j].percentage,
+          voters: p.options[j].voters.map((id: string): string => this.findParticipantName(id))
+        });
+      }
+      cards.push({
+        pollId: p.pollId,
+        revision: p.revision,
+        title: p.title,
+        status: p.status,
+        statusCode: p.statusCode,
+        choiceMode: p.choiceMode,
+        minChoices: p.minChoices,
+        maxChoices: p.maxChoices,
+        anonymous: p.anonymous,
+        allowChangeVote: p.allowChangeVote,
+        visibility: p.visibility,
+        publishOnClose: p.publishOnClose,
+        createdAtMs: p.createdAtMs,
+        deadlineMs: p.deadlineMs,
+        creatorDisplayName: !p.anonymous && p.creatorIdentity.length > 0
+          ? this.findParticipantName(p.creatorIdentity) : '',
+        totalVoters: p.totalVoters,
+        totalVotes: p.totalVotes,
+        countsVisible: p.countsVisible,
+        hasVoted: p.hasVoted,
+        myOptions: p.myOptions.slice(),
+        options: opts
+      });
+    }
+    this.pollCards = cards;
+    this.pollLocalIsHost = snapshot.localIsHost;
+    this.pollLocalIsAuthority = snapshot.localIsAuthority;
+    this.pollActiveUnvotedCount = snapshot.activeUnvotedCount;
+  }
+
+  private resolveSchemaControlCurrentValue(
+    path: string,
+    defaultValue: string,
+    state: MediaEffectsUiState
+  ): string {
+    const targetPlugin: string = state.selectedSchemaPluginId.trim();
+    const isBuiltin: boolean = targetPlugin.length === 0 || targetPlugin === BUILTIN_VIDEO_EFFECT_SCHEMA_ID;
+    const rawJson: string = isBuiltin
+      ? videoEffectConfigToJson(state.videoConfig)
+      : state.videoConfig.externalPlugin.pluginParamsJson;
+    if (rawJson.trim().length === 0) {
+      return defaultValue;
+    }
+    try {
+      const parsed: Object | null = JSON.parse(rawJson) as Object | null;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return defaultValue;
+      }
+      const segments: Array<string> = path.split('.');
+      let cursor: Object = parsed;
+      for (let i: number = 0; i < segments.length; i++) {
+        if (cursor === null || typeof cursor !== 'object' || Array.isArray(cursor)) {
+          return defaultValue;
+        }
+        const rec: Record<string, Object> = cursor as Record<string, Object>;
+        const nextVal: Object | undefined = rec[segments[i]];
+        if (nextVal === undefined) {
+          return defaultValue;
+        }
+        cursor = nextVal;
+      }
+      if (cursor !== null && typeof cursor !== 'object') {
+        return String(cursor);
+      }
+    } catch (_) {
+    }
+    return defaultValue;
+  }
+
+  private syncMediaEffectsFromState(state: MediaEffectsUiState): void {
+    this.latestMediaEffectsState = state;
+    const cfg: VideoEffectConfigUi = state.videoConfig;
+    this.mediaEffectsHasActiveVideo = hasAnyActiveVideoEffect(cfg);
+    this.mediaEffectsConfig = {
+      schemaVersion: cfg.schemaVersion,
+      virtualBackground: {
+        mode: cfg.virtualBackground.mode,
+        blurStrength: cfg.virtualBackground.blurStrength,
+        imagePath: cfg.virtualBackground.imagePath,
+        edgeFeather: cfg.virtualBackground.edgeFeather
+      },
+      beauty: {
+        enabled: cfg.beauty.enabled,
+        smooth: cfg.beauty.smooth,
+        whiten: cfg.beauty.whiten,
+        rosiness: cfg.beauty.rosiness,
+        sharpen: cfg.beauty.sharpen,
+        lutStrength: cfg.beauty.lutStrength,
+        lutId: cfg.beauty.lutId
+      },
+      reshape: {
+        enabled: cfg.reshape.enabled,
+        maxFaces: cfg.reshape.maxFaces,
+        slimFace: cfg.reshape.slimFace,
+        jawSlim: cfg.reshape.jawSlim,
+        chinLength: cfg.reshape.chinLength,
+        eyeEnlarge: cfg.reshape.eyeEnlarge,
+        noseSlim: cfg.reshape.noseSlim,
+        mouthWidth: cfg.reshape.mouthWidth,
+        forehead: cfg.reshape.forehead,
+        browLift: cfg.reshape.browLift
+      },
+      externalPlugin: {
+        activePluginId: cfg.externalPlugin.activePluginId,
+        active: cfg.externalPlugin.active,
+        pluginParamsJson: cfg.externalPlugin.pluginParamsJson
+      }
+    };
+
+    const presets: Array<VirtualBgPresetItem> = [];
+    for (let i: number = 0; i < state.virtualBgPresets.length; i++) {
+      const p: VirtualBackgroundPresetUi = state.virtualBgPresets[i];
+      presets.push({
+        id: p.id,
+        title: p.title,
+        kind: p.kind,
+        imagePath: p.imagePath,
+        pluginId: p.pluginId,
+        swatchStartHex: p.swatchStartHex,
+        swatchEndHex: p.swatchEndHex,
+        isCustom: p.isCustom,
+        available: p.available
+      });
+    }
+    this.mediaEffectsPresets = presets;
+
+    const plugins: Array<VideoPluginCatalogItem> = [];
+    for (let i: number = 0; i < state.catalog.length; i++) {
+      const c: PluginCatalogItemUi = state.catalog[i];
+      if (!c.supportsVideo && c.supportsAudio) {
+        continue;
+      }
+      plugins.push({
+        pluginId: c.pluginId,
+        version: c.version,
+        moduleLabel: c.moduleLabel,
+        capabilitiesMask: c.capabilitiesMask,
+        isBuiltin: c.isBuiltin,
+        isSignedVerified: c.isSignedVerified,
+        active: c.active,
+        e2eeBlocked: c.e2eeBlocked,
+        supportsAudio: c.supportsAudio,
+        supportsVideo: c.supportsVideo,
+        supportsInference: c.supportsInference,
+        isTrustedForE2ee: c.isTrustedForE2ee
+      });
+    }
+    this.mediaEffectsPlugins = plugins;
+
+    const schemaGroups: Array<EffectSchemaGroupUi> = parseEffectSchemaGroups(state.selectedSchemaJson);
+    const controls: Array<VideoSchemaControlItem> = [];
+    for (let g: number = 0; g < schemaGroups.length; g++) {
+      const grp: EffectSchemaGroupUi = schemaGroups[g];
+      for (let p: number = 0; p < grp.properties.length; p++) {
+        const prop = grp.properties[p];
+        const opts: Array<VideoSchemaOptionItem> = [];
+        for (let o: number = 0; o < prop.options.length; o++) {
+          opts.push({ value: prop.options[o].value, label: prop.options[o].label });
+        }
+        controls.push({
+          key: prop.key,
+          path: prop.path,
+          type: prop.type,
+          label: prop.label,
+          currentValue: this.resolveSchemaControlCurrentValue(prop.path, prop.defaultValue, state),
+          minValue: prop.minValue,
+          maxValue: prop.maxValue,
+          stepValue: prop.stepValue,
+          options: opts
+        });
+      }
+    }
+    this.mediaEffectsSchemaControls = controls;
+    this.mediaEffectsE2eeRequired = state.e2eeRequired;
+    this.mediaEffectsE2eeBlockedId = state.e2eeBlockedPluginId;
+    this.mediaEffectsStatusMessage = state.lastActionError ? state.lastActionMessage : '';
+  }
+
+  private toNativeVideoConfig(src: VideoEffectsConfigState): VideoEffectConfigUi {
+    const modeEnum: VirtualBackgroundModeUi = parseVirtualBackgroundModeWire(src.virtualBackground.mode);
+    const base: VideoEffectConfigUi = createDefaultVideoEffectConfig();
+    base.schemaVersion = src.schemaVersion;
+    base.virtualBackground = {
+      mode: modeEnum,
+      blurStrength: src.virtualBackground.blurStrength,
+      imagePath: src.virtualBackground.imagePath,
+      edgeFeather: src.virtualBackground.edgeFeather
+    };
+    base.beauty = {
+      enabled: src.beauty.enabled,
+      smooth: src.beauty.smooth,
+      whiten: src.beauty.whiten,
+      rosiness: src.beauty.rosiness,
+      sharpen: src.beauty.sharpen,
+      lutStrength: src.beauty.lutStrength,
+      lutId: src.beauty.lutId
+    };
+    base.reshape = {
+      enabled: src.reshape.enabled,
+      maxFaces: src.reshape.maxFaces,
+      slimFace: src.reshape.slimFace,
+      jawSlim: src.reshape.jawSlim,
+      chinLength: src.reshape.chinLength,
+      eyeEnlarge: src.reshape.eyeEnlarge,
+      noseSlim: src.reshape.noseSlim,
+      mouthWidth: src.reshape.mouthWidth,
+      forehead: src.reshape.forehead,
+      browLift: src.reshape.browLift
+    };
+    base.externalPlugin = {
+      activePluginId: src.externalPlugin.activePluginId,
+      active: src.externalPlugin.active,
+      pluginParamsJson: src.externalPlugin.pluginParamsJson
+    };
+    return base;
+  }
+
+  private handleSelectVirtualBgPreset(preset: VirtualBgPresetItem): void {
+    if (this.meetingEngine === null) {
+      return;
+    }
+    const ctrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+    const currentPresets: Array<VirtualBackgroundPresetUi> =
+      this.latestMediaEffectsState !== null
+        ? this.latestMediaEffectsState.virtualBgPresets
+        : defaultVirtualBgPresets();
+    for (let i: number = 0; i < currentPresets.length; i++) {
+      if (currentPresets[i].id === preset.id) {
+        ctrl.selectVirtualBackgroundPreset(currentPresets[i]);
+        return;
+      }
+    }
+    const fallbackKind: VirtualBackgroundPresetKind =
+      preset.kind === 'blur'
+        ? VirtualBackgroundPresetKind.BLUR
+        : (preset.kind === 'image'
+          ? VirtualBackgroundPresetKind.IMAGE
+          : (preset.kind === 'plugin' ? VirtualBackgroundPresetKind.PLUGIN : VirtualBackgroundPresetKind.OFF));
+    ctrl.selectVirtualBackgroundPreset({
+      id: preset.id,
+      title: preset.title,
+      kind: fallbackKind,
+      imagePath: preset.imagePath,
+      pluginId: preset.pluginId,
+      swatchStartHex: preset.swatchStartHex,
+      swatchEndHex: preset.swatchEndHex,
+      isCustom: preset.isCustom,
+      available: preset.available
+    });
+  }
+
+  private handleUpdateVideoSchemaValue(path: string, rawValue: string): void {
+    if (this.meetingEngine === null) {
+      return;
+    }
+    const ctrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+    const state: MediaEffectsUiState = ctrl.getState();
+    const targetPlugin: string = state.selectedSchemaPluginId.trim().length > 0
+      ? state.selectedSchemaPluginId.trim()
+      : BUILTIN_VIDEO_EFFECT_SCHEMA_ID;
+
+    let ctrlType: string = 'string';
+    for (let i: number = 0; i < this.mediaEffectsSchemaControls.length; i++) {
+      if (this.mediaEffectsSchemaControls[i].path === path) {
+        ctrlType = this.mediaEffectsSchemaControls[i].type;
+        break;
+      }
+    }
+    let typedVal: Object = rawValue;
+    if (ctrlType === 'bool') {
+      typedVal = rawValue.trim().toLowerCase() === 'true';
+    } else if (ctrlType === 'int') {
+      const parsedInt: number = Number(rawValue);
+      typedVal = Number.isFinite(parsedInt) ? Math.round(parsedInt) : 0;
+    } else if (ctrlType === 'float') {
+      const parsedFloat: number = Number(rawValue);
+      typedVal = Number.isFinite(parsedFloat) ? parsedFloat : 0;
+    }
+
+    const baseJson: string = targetPlugin === BUILTIN_VIDEO_EFFECT_SCHEMA_ID
+      ? videoEffectConfigToJson(state.videoConfig)
+      : state.videoConfig.externalPlugin.pluginParamsJson;
+    let root: Record<string, Object> = {};
+    try {
+      const parsed: Object | null = JSON.parse(baseJson) as Object | null;
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        root = parsed as Record<string, Object>;
+      }
+    } catch (_) {
+      root = {};
+    }
+
+    const segments: Array<string> = path.split('.');
+    if (segments.length <= 1) {
+      root[path] = typedVal;
+    } else {
+      let cursor: Record<string, Object> = root;
+      for (let i: number = 0; i < segments.length - 1; i++) {
+        const seg: string = segments[i];
+        const existing: Object | undefined = cursor[seg];
+        if (existing !== undefined && existing !== null && typeof existing === 'object' && !Array.isArray(existing)) {
+          cursor = existing as Record<string, Object>;
+        } else {
+          const child: Record<string, Object> = {};
+          cursor[seg] = child;
+          cursor = child;
+        }
+      }
+      cursor[segments[segments.length - 1]] = typedVal;
+    }
+    ctrl.updateExternalPluginParamsJson(targetPlugin, JSON.stringify(root));
   }
 
   private applyEngineState(next: MeetingUiState): void {
     const prevShareId: string = this.meetingState.activeShareParticipantId;
     this.meetingState = next;
+    this.tryAutoLaunchShare();
+    let pollNamesChanged: boolean = false;
     if (prevShareId.trim().length === 0 && next.activeShareParticipantId.trim().length > 0) {
       this.currentPagerIndex = 0;
     }
     if (this.meetingEngine !== null) {
       this.roomHandle = this.meetingEngine.getRoomHandle();
       this.sharePaused = this.meetingEngine.getScreenShareManager().isPaused();
+      const rc = this.meetingEngine.getRemoteControlState();
+      this.remoteControlPhase = rc.phase;
+      this.remoteControlRole = rc.role;
+      this.remoteControlNotice = this.meetingEngine.getRemoteControlStatusNotice();
+    }
+    this.syncRemoteControlViewport();
+    if (this.trackedHandRoom !== this.roomHandle || !next.connected) {
+      this.trackedHandRoom = this.roomHandle;
+      this.remoteHands.clear();
+      this.knownParticipantNames.clear();
+      this.lastGridSignature = '';
+      this.lastRecipientSignature = '';
+    }
+    if (next.connected) {
+      const raised: Set<string> = new Set<string>();
+      const newlyRaised: Array<string> = [];
+      for (const participant of next.participants) {
+        if (participant.displayName.length > 0 && participant.displayName !== participant.identity &&
+          (this.knownParticipantNames.has(participant.identity) || this.knownParticipantNames.size < 512)) {
+          if (this.knownParticipantNames.get(participant.identity) !== participant.displayName) {
+            this.knownParticipantNames.set(participant.identity, participant.displayName);
+            pollNamesChanged = true;
+          }
+        } else if ((participant.displayName.length === 0 || participant.displayName === participant.identity) &&
+          this.knownParticipantNames.delete(participant.identity)) {
+          pollNamesChanged = true;
+        }
+        if (participant.identity === next.localIdentity || !participant.handRaised) continue;
+        raised.add(participant.identity);
+        if (!this.remoteHands.has(participant.identity)) newlyRaised.push(participant.displayName);
+      }
+      this.remoteHands = raised;
+      if (newlyRaised.length > 0 && !this.shareOptions.privacyMode) {
+        this.showTempToast(MeetingStrings.remoteHandRaised(newlyRaised[0], newlyRaised.length), 4500, true);
+      }
     }
     if (next.screenShareEnabled) {
       if (this.shareStartedAtMs <= 0) {
@@ -984,6 +1709,9 @@ export struct MeetingScreen {
     }
     this.lastChatCount = next.chatMessages.length;
 
+    if (pollNamesChanged && this.pollCards.length > 0 && this.meetingEngine !== null) {
+      this.syncPollSnapshot(this.meetingEngine.getDanmakuPollController().getPollSnapshot());
+    }
     this.storeV2.syncFromEngineState(next, this.roomHandle);
     this.pipSpeaker = resolvePipSpeaker(
       next.participants,
@@ -1027,7 +1755,8 @@ export struct MeetingScreen {
     this.onLandscapeLockChanged(locked);
   }
 
-  private showTempToast(msg: string, durationMs: number = 2800): void {
+  private showTempToast(msg: string, durationMs: number = 2800, opensParticipants: boolean = false): void {
+    this.handToastAction = opensParticipants;
     this.toastBannerText = msg;
     if (this.toastTimerId >= 0) {
       clearTimeout(this.toastTimerId);
@@ -1057,6 +1786,54 @@ export struct MeetingScreen {
     const startMs: number = this.meetingEngine !== null ? this.meetingEngine.getMeetingStartedAtMs() : 0;
     const elapsed: number = startMs > 0 ? Math.max(0, Date.now() - startMs) : 0;
     this.meetingElapsedText = AppLocale.formatDurationMs(elapsed);
+    if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.MORE) {
+      this.refreshMoreRendererMetrics();
+    }
+  }
+
+  private refreshMoreRendererMetrics(): void {
+    try {
+      this.moreRendererMetrics = KernelNativeBridge.getAggregateXComponentRenderMetrics();
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'refreshMoreRendererMetrics', err as Object);
+    }
+  }
+
+  private resolveActiveAudioRouteLabel(): string {
+    for (let i: number = 0; i < this.audioRoutesSnapshot.length; i++) {
+      if (this.audioRoutesSnapshot[i].selected && this.audioRoutesSnapshot[i].label.trim().length > 0) {
+        return this.audioRoutesSnapshot[i].label.trim();
+      }
+    }
+    switch (this.activeAudioRoute) {
+      case AudioRouteKind.SYSTEM_DEFAULT:
+        return AppStrings.get('media_route_system_default');
+      case AudioRouteKind.SPEAKER:
+        return AppStrings.get('media_route_speaker');
+      case AudioRouteKind.EARPIECE:
+        return AppStrings.get('media_route_earpiece');
+      case AudioRouteKind.BLUETOOTH:
+        return AppStrings.get('media_route_bluetooth');
+      case AudioRouteKind.NEARLINK:
+        return AppStrings.get('media_route_nearlink');
+      case AudioRouteKind.WIRED_HEADSET:
+        return AppStrings.get('media_route_wired');
+      case AudioRouteKind.USB_AUDIO:
+        return AppStrings.get('media_route_usb');
+      default:
+        return AppStrings.get('media_route_speaker');
+    }
+  }
+
+  private handleToggleHandRaised(): void {
+    if (this.meetingEngine === null) {
+      return;
+    }
+    const nextRaised: boolean = this.meetingEngine.toggleHandRaised();
+    this.showTempToast(MeetingStrings.handRaisedToast(nextRaised), 2200);
+    if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.MORE) {
+      this.dismissSheet();
+    }
   }
 
   private startGravityMonitor(): void {
@@ -1068,7 +1845,8 @@ export struct MeetingScreen {
     try {
       sensor.on(sensor.SensorId.GRAVITY, cb, { interval: 200000000 });
       this.gravitySubscribed = true;
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'gravitySensorUnavailable', CohavoraLogger.formatSafeError(err as Object));
       this.gravitySubscribed = false;
       this.gravityCallback = null;
     }
@@ -1100,7 +1878,8 @@ export struct MeetingScreen {
     try {
       sensor.on(sensor.SensorId.PROXIMITY, cb, { interval: 200000000 });
       this.proximitySubscribed = true;
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'proximitySensorUnavailable', CohavoraLogger.formatSafeError(err as Object));
       this.proximitySubscribed = false;
       this.proximityCallback = null;
     }
@@ -1158,25 +1937,48 @@ export struct MeetingScreen {
     }, 300);
   }
 
-  private resolveGridPageSize(): number {
-    try {
-      const perf: deviceInfo.PerformanceClassLevel = deviceInfo.performanceClass;
-      if (perf === deviceInfo.PerformanceClassLevel.CLASS_LEVEL_HIGH) {
-        return 9;
-      }
-      if (perf === deviceInfo.PerformanceClassLevel.CLASS_LEVEL_MEDIUM) {
-        return 6;
-      }
-    } catch (_) {
+  private syncStageMetrics(widthVp: number, heightVp: number): boolean {
+    if (!Number.isFinite(widthVp) || !Number.isFinite(heightVp) || widthVp <= 0 || heightVp <= 0) {
+      return false;
     }
-    return 4;
+    const cleanW: number = Math.max(160, Math.round(widthVp));
+    const cleanH: number = Math.max(90, Math.round(heightVp));
+    const nextTablet: boolean = Math.min(cleanW, cleanH) >= 600;
+    const sizeChanged: boolean =
+      Math.abs(cleanW - this.stageWidthVp) >= 4 ||
+      Math.abs(cleanH - this.stageHeightVp) >= 4 ||
+      nextTablet !== this.isTabletStage;
+    this.stageWidthVp = cleanW;
+    this.stageHeightVp = cleanH;
+    this.isTabletStage = nextTablet;
+    return sizeChanged;
+  }
+
+  private resolveGridPageSize(): number {
+    if (this.viewportPageSyncPageSize > 0) {
+      return Math.max(1, Math.min(49, this.viewportPageSyncPageSize));
+    }
+    return this.isTabletStage ? 9 : 4;
   }
 
   private syncGridPages(participants: Array<ParticipantUiState>): void {
     const pageSize: number = this.resolveGridPageSize();
+    let gridSig: string = `${pageSize}:${this.pendingSyncGridPage}`;
+    for (let i = 0; i < participants.length; i++) {
+      const p: ParticipantUiState = participants[i];
+      gridSig += `|${p.identity}:${p.displayName}:${p.faceUrl}:${p.role}:${p.cameraEnabled ? 1 : 0}:${p.micMuted ? 1 : 0}:${p.isSpeaking ? 1 : 0}:${p.screenShareEnabled ? 1 : 0}:${p.handRaised ? 1 : 0}:${p.quality}:${p.cameraTrackSid}`;
+    }
+    if (gridSig === this.lastGridSignature && this.gridPageCount > 0) {
+      return;
+    }
+    this.lastGridSignature = gridSig;
+
     const pageCount: number = Math.max(1, Math.ceil(participants.length / pageSize));
     this.gridPageCount = pageCount;
-    if (this.gridPageIndex >= pageCount) {
+    if (this.pendingSyncGridPage >= 0 && this.pendingSyncGridPage < pageCount) {
+      this.gridPageIndex = this.pendingSyncGridPage;
+      this.pendingSyncGridPage = -1;
+    } else if (this.gridPageIndex >= pageCount) {
       this.gridPageIndex = Math.max(0, pageCount - 1);
     }
     const pages: Array<GridPageItem> = [];
@@ -1198,6 +2000,18 @@ export struct MeetingScreen {
   }
 
   private syncChatRecipients(participants: Array<ParticipantUiState>): void {
+    let recSig: string = this.selectedChatRecipientId;
+    for (let i = 0; i < participants.length; i++) {
+      const p: ParticipantUiState = participants[i];
+      if (!p.isLocal) {
+        recSig += `|${p.identity}:${p.displayName}`;
+      }
+    }
+    if (recSig === this.lastRecipientSignature) {
+      return;
+    }
+    this.lastRecipientSignature = recSig;
+
     let stillPresent: boolean = this.selectedChatRecipientId.length === 0;
     const items: Array<ChatRecipientOption> = [
       {
@@ -1233,9 +2047,6 @@ export struct MeetingScreen {
   }
 
   private effectiveVideoLayout(): MeetingVideoLayout {
-    if (!this.userPickedLayout && !this.hasActiveShareStage() && this.meetingState.participants.length === 2) {
-      return MeetingVideoLayout.IMMERSIVE_PIP;
-    }
     return this.videoLayout;
   }
 
@@ -1287,8 +2098,9 @@ export struct MeetingScreen {
 
   private resolveSpeakerSecondaryStrip(): Array<ParticipantUiState> {
     const primary: ParticipantUiState | null = this.resolvePrimarySpotlightParticipant();
+    const limit: number = this.isTabletStage ? 4 : 3;
     const out: Array<ParticipantUiState> = [];
-    for (let i = 0; i < this.meetingState.participants.length && out.length < 3; i++) {
+    for (let i = 0; i < this.meetingState.participants.length && out.length < limit; i++) {
       const p = this.meetingState.participants[i];
       if (primary !== null && p.identity === primary.identity) {
         continue;
@@ -1299,6 +2111,7 @@ export struct MeetingScreen {
   }
 
   onPipActiveChanged(): void {
+    this.syncRemoteControlViewport();
     this.syncPipSurfaceBinding(this.meetingState);
   }
 
@@ -1376,7 +2189,9 @@ export struct MeetingScreen {
       );
       this.lastPipTargetKey = nextKey;
       this.lastPipRoomHandle = handle;
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'syncPipSurfaceBinding', err as Object);
+    }
   }
 
   private applyQosSnapshot(snap: QosMetricsSnapshot): void {
@@ -1392,86 +2207,79 @@ export struct MeetingScreen {
     ) {
       this.drawQosSparkline();
     }
-    if (!this.userSettings.showNetworkHud && snap.tier === QosTier.EXCELLENT) {
+    if (snap.timestampMs <= 0) {
       this.qosText = '';
       return;
     }
-    const rttDisplay: number = snap.rttMs >= 0 ? Math.round(snap.rttMs) : 0;
-    const lossDisplay: number = snap.packetLossPct >= 0 ? snap.packetLossPct : 0;
-    const bw: number = Math.max(0, snap.outboundBitrateKbps, snap.inboundBitrateKbps);
-    this.qosText = `${rttDisplay}ms · ${lossDisplay.toFixed(1)}% · ${Math.round(bw)}kbps`;
+    const rttDisplay: string = snap.rttMs >= 0 ? `${Math.round(snap.rttMs)}ms` : '—';
+    const lossDisplay: string = snap.packetLossPct >= 0 ? `${snap.packetLossPct.toFixed(1)}%` : '—';
+    const bw: number = Math.max(snap.outboundBitrateKbps, snap.inboundBitrateKbps);
+    const bitrate: string = bw >= 0 ? `${Math.round(bw)}kbps` : '—';
+    this.qosText = `${rttDisplay} · ${lossDisplay} · ${bitrate}`;
+  }
+
+  private raisedHandCount(): number {
+    return this.meetingState.participants.filter((p: ParticipantUiState): boolean =>
+      p.identity !== this.meetingState.localIdentity && p.handRaised).length + (this.meetingState.handRaised ? 1 : 0);
+  }
+
+  private qosHudColor(): string {
+    if (this.qosLatest.timestampMs <= 0) {
+      return '#FF94A3B8';
+    }
+    switch (this.qosLatest.tier) {
+      case QosTier.EXCELLENT: return '#FF4ADE80';
+      case QosTier.GOOD: return '#FF38BDF8';
+      case QosTier.FAIR: return '#FFFBBF24';
+      case QosTier.POOR:
+      case QosTier.CRITICAL: return '#FFEF4444';
+      default: return '#FF94A3B8';
+    }
   }
 
   private drawQosSparkline(): void {
-    const w: number = this.qosCanvasWidth;
-    const h: number = this.qosCanvasHeight;
-    if (w <= 10 || h <= 10 || this.meetingEngine === null) {
+    if (this.meetingEngine === null) {
       return;
     }
     const history: Array<QosMetricsSnapshot> = this.meetingEngine.getQosHistory();
-    try {
-      const c = this.qosCanvasCtx;
-      c.clearRect(0, 0, w, h);
-      c.fillStyle = '#0E1520';
-      c.fillRect(0, 0, w, h);
+    this.drawQosTrend(this.qosCanvasCtx, this.qosCanvasWidth, this.qosCanvasHeight, history, false);
+    this.drawQosTrend(this.qosRttCanvasCtx, this.qosRttCanvasWidth, this.qosRttCanvasHeight, history, true);
+  }
 
-      c.strokeStyle = '#1E293B';
-      c.lineWidth = 1;
-      for (let g = 1; g <= 3; g++) {
-        const yGrid: number = (h * g) / 4;
-        c.beginPath();
-        c.moveTo(0, yGrid);
-        c.lineTo(w, yGrid);
-        c.stroke();
-      }
-      if (history.length < 2) {
-        return;
-      }
-      let maxKbps: number = 100;
-      let maxRtt: number = 100;
-      for (let i = 0; i < history.length; i++) {
-        const s = history[i];
-        maxKbps = Math.max(maxKbps, s.inboundBitrateKbps, s.outboundBitrateKbps);
-        maxRtt = Math.max(maxRtt, s.rttMs);
-      }
-      const stepX: number = w / Math.max(1, history.length - 1);
-
-      // Inbound bitrate (Teal)
-      c.strokeStyle = '#2DD4BF';
-      c.lineWidth = 2;
-      c.beginPath();
-      for (let i = 0; i < history.length; i++) {
-        const x: number = i * stepX;
-        const y: number = h - 8 - ((h - 16) * Math.max(0, history[i].inboundBitrateKbps)) / maxKbps;
-        if (i === 0) c.moveTo(x, y);
-        else c.lineTo(x, y);
-      }
-      c.stroke();
-
-      // Outbound bitrate (Sky)
-      c.strokeStyle = '#38BDF8';
-      c.lineWidth = 2;
-      c.beginPath();
-      for (let i = 0; i < history.length; i++) {
-        const x: number = i * stepX;
-        const y: number = h - 8 - ((h - 16) * Math.max(0, history[i].outboundBitrateKbps)) / maxKbps;
-        if (i === 0) c.moveTo(x, y);
-        else c.lineTo(x, y);
-      }
-      c.stroke();
-
-      // RTT ms (Amber)
-      c.strokeStyle = '#F59E0B';
-      c.lineWidth = 1.5;
-      c.beginPath();
-      for (let i = 0; i < history.length; i++) {
-        const x: number = i * stepX;
-        const y: number = h - 8 - ((h - 16) * Math.max(0, history[i].rttMs)) / maxRtt;
-        if (i === 0) c.moveTo(x, y);
-        else c.lineTo(x, y);
-      }
-      c.stroke();
-    } catch (_err) {
+  private drawQosTrend(ctx: CanvasRenderingContext2D, width: number, height: number,
+    history: Array<QosMetricsSnapshot>, rtt: boolean): void {
+    if (width <= 10 || height <= 10) {
+      return;
+    }
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#0E1520';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '11vp sans-serif';
+    if (history.length < 2) {
+      ctx.textAlign = 'center';
+      ctx.fillText(MeetingStrings.qosWaitingForSamples(), width / 2, height / 2);
+      return;
+    }
+    const peak: number = history.reduce((maxValue: number, sample: QosMetricsSnapshot): number =>
+      Math.max(maxValue, rtt ? sample.rttMs : Math.max(sample.inboundBitrateKbps, sample.outboundBitrateKbps)), 0);
+    ctx.textAlign = 'right';
+    ctx.fillText(MeetingStrings.qosTrendPeak(Math.round(peak), rtt ? 'ms' : 'kbps'), width - 8, 16);
+    ctx.lineWidth = 2;
+    for (let series: number = 0; series < (rtt ? 1 : 2); series++) {
+      ctx.strokeStyle = rtt ? '#F59E0B' : (series === 0 ? '#22C55E' : '#38BDF8');
+      ctx.beginPath();
+      history.forEach((sample: QosMetricsSnapshot, index: number): void => {
+        const value: number = rtt ? sample.rttMs : (series === 0 ? sample.outboundBitrateKbps : sample.inboundBitrateKbps);
+        const x: number = 4 + index * (width - 8) / (history.length - 1);
+        const y: number = height - 6 - (height - 28) * Math.max(0, value) / Math.max(1, peak);
+        if (index === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
+      });
+      ctx.stroke();
     }
   }
 
@@ -1485,6 +2293,11 @@ export struct MeetingScreen {
     this.updateProximityBlackout();
   }
 
+  private quantize32Vp(vp: number): number {
+    if (vp <= 0) return 0;
+    return Math.max(1, Math.floor((vp + 15) / 32)) * 32;
+  }
+
   private pushViewportPlan(): void {
     if (this.meetingEngine === null || this.roomHandle <= 0) {
       return;
@@ -1495,12 +2308,39 @@ export struct MeetingScreen {
     } catch (_dErr) {
       density = 2;
     }
+    const clampedDpr: number = Math.min(4.0, Math.max(1.0, density));
+    const quantizedDpr: number = Math.round(clampedDpr * 4.0) / 4.0;
+    const stageW: number = Math.max(160, this.quantize32Vp(this.stageWidthVp));
+    const stageH: number = Math.max(120, this.quantize32Vp(this.stageHeightVp));
+    const gridPageSize: number = this.resolveGridPageSize();
     const layout: MeetingVideoLayout = this.effectiveVideoLayout();
+    const remoteShareId: string = this.meetingState.activeShareParticipantId.trim();
+    const remoteShareSid: string = this.meetingState.activeShareTrackSid.trim();
+    const hasRemoteShare: boolean = !this.meetingState.screenShareEnabled &&
+      remoteShareId.length > 0 &&
+      remoteShareId !== this.meetingState.localIdentity &&
+      remoteShareSid.length > 0;
+    const isSharePageActive: boolean = hasRemoteShare && this.isShareStagePageActive();
+    const isShareDetachedPage: boolean = hasRemoteShare && !isSharePageActive;
+
     const visible: Array<string> = [];
     let layoutInt: number = 0;
-    let maxTiles: number = 4;
+    let maxTiles: number = gridPageSize;
+    let effectivePage: number = 0;
     if (this.voiceOnlyMode) {
+      layoutInt = layout === MeetingVideoLayout.GRID_2X2 ? 0 : (layout === MeetingVideoLayout.IMMERSIVE_PIP ? 2 : 1);
       maxTiles = 0;
+    } else if (isSharePageActive) {
+      layoutInt = 2;
+      maxTiles = 2;
+      const primary = this.resolveImmersivePrimaryParticipant();
+      const overlay = this.resolveImmersiveOverlayPip();
+      if (primary !== null) {
+        visible.push(primary.identity);
+      }
+      if (overlay !== null && visible.indexOf(overlay.identity) < 0) {
+        visible.push(overlay.identity);
+      }
     } else if (layout === MeetingVideoLayout.IMMERSIVE_PIP) {
       layoutInt = 2;
       maxTiles = 2;
@@ -1514,7 +2354,7 @@ export struct MeetingScreen {
       }
     } else if (layout === MeetingVideoLayout.SPEAKER_FOCUS) {
       layoutInt = 1;
-      maxTiles = 4;
+      maxTiles = this.isTabletStage ? 5 : 4;
       const spotlight = this.resolvePrimarySpotlightParticipant();
       if (spotlight !== null) {
         visible.push(spotlight.identity);
@@ -1527,8 +2367,9 @@ export struct MeetingScreen {
       }
     } else {
       layoutInt = 0;
-      maxTiles = this.resolveGridPageSize();
-      const start: number = Math.max(0, this.gridPageIndex) * maxTiles;
+      maxTiles = gridPageSize;
+      effectivePage = Math.max(0, this.gridPageIndex);
+      const start: number = effectivePage * maxTiles;
       for (let i = start; i < this.meetingState.participants.length && visible.length < maxTiles; i++) {
         visible.push(this.meetingState.participants[i].identity);
       }
@@ -1540,6 +2381,23 @@ export struct MeetingScreen {
       : (layout === MeetingVideoLayout.GRID_2X2 && visible.length > 2 ? 0.6 : 1.0);
     const reqW: number = Math.min(baseW, Math.max(320, Math.round((baseW * scaleFactor * Math.min(3, density)) / 2)));
     const reqH: number = Math.min(baseH, Math.max(240, Math.round((baseH * scaleFactor * Math.min(3, density)) / 2)));
+    const opts: ViewportPlanUpdateOptions = {
+      stageWidthVp: stageW,
+      stageHeightVp: stageH,
+      devicePixelRatio: quantizedDpr,
+      remoteVideoEnabled: !this.voiceOnlyMode,
+      windowVisible: true,
+      pageSize: gridPageSize,
+      localParticipantPresent: this.meetingState.cameraEnabled,
+      localScreenSharePresent: this.meetingState.screenShareEnabled,
+      shareParticipantIdentity: isSharePageActive ? remoteShareId : '',
+      shareTrackSid: isSharePageActive ? remoteShareSid : '',
+      detachedShareActive: isShareDetachedPage && !this.voiceOnlyMode,
+      detachedShareWidthVp: isShareDetachedPage ? stageW : 0,
+      detachedShareHeightVp: isShareDetachedPage ? stageH : 0,
+      detachedShareParticipantIdentity: isShareDetachedPage ? remoteShareId : '',
+      detachedShareTrackSid: isShareDetachedPage ? remoteShareSid : ''
+    };
     this.meetingEngine.updateViewportPlan(
       maxTiles,
       reqW,
@@ -1547,7 +2405,8 @@ export struct MeetingScreen {
       this.meetingState.pinnedParticipantId,
       visible,
       layoutInt,
-      this.gridPageIndex
+      effectivePage,
+      opts
     );
   }
 
@@ -1625,6 +2484,78 @@ export struct MeetingScreen {
     this.dismissSheet();
   }
 
+  private tryAutoLaunchShare(): void {
+    const nonce: number = this.shareAutoLaunchNonce;
+    if (nonce <= 0 || nonce === this.lastWirelessShareNonce || !this.meetingState.connected ||
+      this.meetingEngine === null) return;
+    this.lastWirelessShareNonce = nonce;
+    this.onConsumeWirelessShare(nonce);
+    if (this.meetingState.screenShareEnabled) {
+      this.openActiveShareSheet();
+    } else if (!this.shareStarting) {
+      this.startLocalScreenShare(this.shareOptions);
+    }
+  }
+
+  private syncRemoteControlViewport(): void {
+    this.meetingEngine?.setRemoteControlViewVisible(this.remoteShareVisible && !this.pipActive &&
+      this.meetingState.connected && !this.meetingState.screenShareEnabled && this.isShareStagePageActive() &&
+      this.meetingState.activeShareParticipantId.length > 0);
+  }
+
+  private remoteControlOwnsInput(): boolean {
+    return this.remoteShareVisible && this.meetingState.connected && !this.pipActive && this.isShareStagePageActive() &&
+      this.remoteControlRole === RemoteControlRole.VIEWER_CONTROLLER &&
+      this.remoteControlPhase === RemoteControlPhase.ACTIVE && !this.annotationOverlayActive;
+  }
+
+  private remoteControlBusy(): boolean {
+    return this.remoteControlPhase === RemoteControlPhase.REQUESTING ||
+      this.remoteControlPhase === RemoteControlPhase.PENDING_APPROVAL ||
+      this.remoteControlPhase === RemoteControlPhase.ACTIVE;
+  }
+
+  private sendShareControl(x: number, y: number, scroll: number = 0): void {
+    if (!this.remoteControlOwnsInput() || this.meetingEngine === null ||
+      this.remoteShareViewportWidth <= 0 || this.remoteShareViewportHeight <= 0 ||
+      this.remoteShareFrameWidth <= 0 || this.remoteShareFrameHeight <= 0) return;
+    const point: Array<number> = ShareViewportMath.inverseTransformNormalized(
+      x, y, this.remoteShareViewportWidth, this.remoteShareViewportHeight,
+      this.remoteShareFrameWidth, this.remoteShareFrameHeight, this.remoteShareTransform);
+    if (point[0] <= 0 || point[0] >= 1 || point[1] <= 0 || point[1] >= 1) return;
+    if (scroll !== 0) {
+      this.meetingEngine.sendRemoteControlScroll(point[0], point[1], scroll);
+    } else {
+      this.meetingEngine.sendRemoteControlTap(point[0], point[1], 1);
+    }
+  }
+
+  private meetingTopSubtitle(): string {
+    if (this.meetingState.reconnecting) {
+      return MeetingStrings.reconnecting(this.meetingState.reconnectAttempt);
+    }
+    if (!this.meetingState.connected) return MeetingStrings.meetingConnecting();
+    const code: string = this.meetingState.meetingNumber.trim();
+    if (code.length === 0 || this.meetingState.title.replace(/\s/g, '').includes(code.replace(/\s/g, ''))) {
+      return this.meetingElapsedText;
+    }
+    return code + ' \u00B7 ' + this.meetingElapsedText;
+  }
+
+  @Builder
+  private meetingTopAction(glyph: string, label: string, onAction: () => void, selected: boolean = false) {
+    Button(glyph)
+      .width(28)
+      .height(30)
+      .padding(0)
+      .fontSize(16)
+      .fontColor(selected ? '#FF0B111A' : '#FFFFFFFF')
+      .backgroundColor(selected ? '#FF2DD4BF' : '#22FFFFFF')
+      .borderRadius(8)
+      .accessibilityText(label)
+      .onClick(() => { onAction(); })
+  }
+
   private handleShareButtonClick(): void {
     if (this.meetingState.screenShareEnabled) {
       this.openActiveShareSheet();
@@ -1644,7 +2575,6 @@ export struct MeetingScreen {
     this.shareStarting = true;
     try {
       this.shareOptions = copyShareProtectionOptions(opts);
-      this.onShareOptionsChanged(this.shareOptions);
       await this.dismissSheetAndWait(350);
       if (this.meetingEngine === null) {
         return;
@@ -1653,10 +2583,15 @@ export struct MeetingScreen {
         if (!OhosScreenShareManager.isEmulatorDevice()) {
           this.showTempToast(AppStrings.get('share_starting_prompt'), 2500);
         }
-        const outcome: MediaIntentOutcome = await this.meetingEngine.toggleScreenShare(
-          true,
-          toMediaShareOptions(opts)
-        );
+        let outcome: MediaIntentOutcome;
+        if (this.onStartScreenShare !== undefined) {
+          const request: Promise<MediaIntentOutcome> | undefined = this.onStartScreenShare(this.shareOptions);
+          if (request === undefined) return;
+          outcome = await request;
+        } else {
+          this.onShareOptionsChanged(this.shareOptions);
+          outcome = await this.meetingEngine.toggleScreenShare(true, toMediaShareOptions(opts));
+        }
         if (!outcome.allowed && outcome.reasonMessage.trim().length > 0) {
           this.showTempToast(outcome.reasonMessage, 4500);
         }
@@ -1761,10 +2696,11 @@ export struct MeetingScreen {
   private findParticipantName(identity: string): string {
     for (let i = 0; i < this.meetingState.participants.length; i++) {
       if (this.meetingState.participants[i].identity === identity) {
-        return this.meetingState.participants[i].displayName;
+        const name: string = this.meetingState.participants[i].displayName.trim();
+        return name.length > 0 ? name : identity;
       }
     }
-    return identity;
+    return this.knownParticipantNames.get(identity) ?? identity;
   }
 
   private async pickAndSendAttachment(): Promise<void> {
@@ -1990,7 +2926,7 @@ export struct MeetingScreen {
           };
       const result: StructuredMeetingMinutes = await AiMeetingMinutes.generate(
         this.meetingState.title,
-        this.meetingState.transcripts,
+        this.transcriptSegments,
         endpoint,
         apiKey,
         model,
@@ -2036,7 +2972,9 @@ export struct MeetingScreen {
       if (saved.length > 0) {
         this.showTempToast(MeetingStrings.minutesExportedToast());
       }
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'exportGeneratedMinutesMarkdown', err as Object);
+    }
   }
 
   private formatBulletListText(items: Array<string>): string {
@@ -2065,6 +3003,11 @@ export struct MeetingScreen {
     return !this.meetingState.e2eeEnabled &&
       this.userSettings.aiPreferRoomAgentTranslation &&
       this.userSettings.translationWorkingMode !== AiTranslationWorkingMode.LOCAL_ONLY;
+  }
+
+  private meetingComboOption(id: string, title: string, selected: string): CohavoraComboOptionItem {
+    return { id: id, title: title, subtitle: '', selected: id === selected,
+      badgeText: '', badgeTone: StatusBadgeTone.NEUTRAL };
   }
 
   private roomAgentLanguageOptions(): Array<RoomAgentLanguageOption> {
@@ -2247,12 +3190,14 @@ export struct MeetingScreen {
         lines.push(m.content);
       }
     }
-    OhosFileExporter.copyTextToClipboard(lines.join('\n')).catch(() => {});
+    OhosFileExporter.copyTextToClipboard(lines.join('\n')).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'copyCopilotFallback', err);
+    });
     this.showTempToast(MeetingStrings.copilotExportedToast());
   }
 
   private recentOverlayCaptions(): Array<TranscriptSegment> {
-    const list: Array<TranscriptSegment> = this.meetingState.transcripts;
+    const list: Array<TranscriptSegment> = this.transcriptSegments;
     if (list.length <= 2) {
       return list;
     }
@@ -2310,6 +3255,30 @@ export struct MeetingScreen {
   }
 
   @Builder
+  private renderRemoteShareAnnotation(passive: boolean) {
+    if (this.meetingEngine !== null) {
+      ShareAnnotationOverlay({
+        roomHandle: this.roomHandle,
+        localIdentity: this.meetingState.localIdentity,
+        targetStreamId: this.meetingState.activeShareTrackSid,
+        drawMode: !passive && this.annotationDrawMode,
+        hideBottomToolbar: passive,
+        annotationBus: this.meetingEngine.getAnnotationBus(),
+        onToggleDrawMode: (nextDraw: boolean) => {
+          this.annotationDrawMode = nextDraw;
+        },
+        onExit: () => {
+          this.annotationOverlayActive = false;
+        }
+      })
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(passive ? HitTestMode.None :
+        (this.annotationDrawMode ? HitTestMode.Default : HitTestMode.Transparent))
+    }
+  }
+
+  @Builder
   private renderShareOrSpotlightPage() {
     if (this.meetingState.screenShareEnabled) {
       Column({ space: 14 }) {
@@ -2351,14 +3320,14 @@ export struct MeetingScreen {
         }
 
         Row({ space: 10 }) {
-          Button(this.sharePaused ? MeetingStrings.sharing() : MeetingStrings.shareConsoleBtn())
+          Button(MeetingStrings.share())
             .height(40)
             .fontSize(13)
             .fontColor('#FFFFFFFF')
             .backgroundColor('#28FFFFFF')
             .borderRadius(14)
             .onClick(() => {
-              this.onOpenShareConsole();
+              this.openActiveShareSheet();
             })
 
           Button(MeetingStrings.annotateBtn())
@@ -2368,7 +3337,7 @@ export struct MeetingScreen {
             .backgroundColor('#FF2DD4BF')
             .borderRadius(14)
             .onClick(() => {
-              this.annotationOverlayActive = !this.annotationOverlayActive;
+              this.onOpenSubWindowAnnotation();
             })
         }
       }
@@ -2382,41 +3351,49 @@ export struct MeetingScreen {
     } else if (this.meetingState.activeShareParticipantId.trim().length > 0) {
       Stack({ alignContent: Alignment.TopStart }) {
         ZoomableShareViewportContainer({
-          zoomEnabled: !this.annotationOverlayActive,
+          zoomEnabled: !this.annotationOverlayActive && !this.remoteControlOwnsInput(),
+          overlayPassThrough: true,
           stageTag: CohavoraTestTags.MEETING_SHARE_VIEWPORT,
           contentWidth: this.remoteShareFrameWidth,
           contentHeight: this.remoteShareFrameHeight,
           onTransformChanged: (t: ViewportTransformState) => {
+            this.remoteShareTransform = t;
             if (Math.round(t.scale * 10) !== Math.round(this.shareZoomScale * 10)) {
               this.shareZoomScale = t.scale;
             }
           },
           content: () => {
             this.renderRemoteShareVideo();
+          },
+          overlayContent: () => {
+            if (!this.annotationOverlayActive) {
+              this.renderRemoteShareAnnotation(true);
+            }
           }
         })
         .width('100%')
         .height('100%')
 
-        if (this.annotationOverlayActive && this.meetingEngine !== null) {
-          ShareAnnotationOverlay({
-            roomHandle: this.roomHandle,
-            localIdentity: this.meetingState.localIdentity,
-            targetStreamId: this.meetingState.activeShareTrackSid.length > 0
-              ? this.meetingState.activeShareTrackSid
-              : 'screen_share',
-            drawMode: this.annotationDrawMode,
-            annotationBus: this.meetingEngine.getAnnotationBus(),
-            onToggleDrawMode: (nextDraw: boolean) => {
-              this.annotationDrawMode = nextDraw;
-            },
-            onExit: () => {
-              this.annotationOverlayActive = false;
-            }
-          })
-          .width('100%')
-          .height('100%')
-          .hitTestBehavior(this.annotationDrawMode ? HitTestMode.Default : HitTestMode.Transparent)
+        if (this.remoteControlOwnsInput()) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('transparent')
+            .onClick((event: ClickEvent) => { this.sendShareControl(event.x, event.y); })
+            .gesture(PanGesture({ fingers: 1 })
+              .onActionStart((event: GestureEvent) => { this.remoteControlPanOffset = event.offsetY; })
+              .onActionUpdate((event: GestureEvent) => {
+                const delta: number = Math.round((event.offsetY - this.remoteControlPanOffset) * 4);
+                if (delta !== 0 && event.fingerList.length > 0) {
+                  this.remoteControlPanOffset = event.offsetY;
+                  const finger = event.fingerList[0];
+                  this.sendShareControl(finger.localX, finger.localY, delta);
+                }
+              }))
+        }
+
+        if (this.annotationOverlayActive) {
+          this.renderRemoteShareAnnotation(false);
         }
 
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
@@ -2449,18 +3426,45 @@ export struct MeetingScreen {
           Button(MeetingStrings.annotateBtn())
             .height(28)
             .fontSize(11)
-            .fontColor(this.annotationOverlayActive ? '#FF0B111A' : '#FFFFFFFF')
-            .backgroundColor(this.annotationOverlayActive ? '#FF2DD4BF' : '#AA111824')
+            .fontColor('#FFFFFFFF')
+            .backgroundColor('#AA111824')
             .borderRadius(999)
             .margin({ right: 6, bottom: 6 })
             .onClick(() => {
               this.annotationOverlayActive = !this.annotationOverlayActive;
             })
+
+          Button(this.remoteControlBusy() ? ShareStrings.releaseRemoteControl() : ShareStrings.requestRemoteControl())
+            .height(28)
+            .fontSize(11)
+            .fontColor('#FFFFFFFF')
+            .backgroundColor(this.remoteControlOwnsInput() ? '#FF0F766E' : '#AA111824')
+            .borderRadius(999)
+            .margin({ right: 6, bottom: 6 })
+            .onClick(() => {
+              if (this.remoteControlBusy()) {
+                this.meetingEngine?.releaseRemoteControl();
+              } else {
+                this.annotationOverlayActive = false;
+                this.meetingEngine?.requestRemoteControl();
+              }
+            })
+          if (this.remoteControlNotice.length > 0) {
+            StatusBadgePill({ text: this.remoteControlNotice, tone: StatusBadgeTone.NEUTRAL })
+          }
         }
         .width('100%')
         .padding(10)
         .hitTestBehavior(HitTestMode.Transparent)
       }
+      .onSizeChange((_oldSize: SizeOptions, size: SizeOptions) => {
+        this.remoteShareViewportWidth = Number(size.width);
+        this.remoteShareViewportHeight = Number(size.height);
+      })
+      .onVisibleAreaChange([0, 0.5], (visible: boolean, ratio: number) => {
+        this.remoteShareVisible = visible && ratio >= 0.5;
+        this.syncRemoteControlViewport();
+      })
       .width('100%')
       .height('100%')
       .borderRadius(18)
@@ -2474,6 +3478,15 @@ export struct MeetingScreen {
             tile: this.resolvePrimarySpotlightParticipant() !== null
               ? this.storeV2.findTile(this.resolvePrimarySpotlightParticipant()!.identity)
               : null,
+            tileIdentity: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.identity
+              : '',
+            tileCameraTrackSid: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.cameraTrackSid
+              : '',
+            tileCameraEnabled: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.cameraEnabled
+              : false,
             roomHandle: this.roomHandle,
             voiceOnlyMode: this.voiceOnlyMode,
             mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
@@ -2505,6 +3518,9 @@ export struct MeetingScreen {
     MeetingVideoTileV2({
       themeMode: this.themeMode,
       tile: slot !== null ? this.storeV2.findTile(slot.identity) : null,
+      tileIdentity: slot !== null ? slot.identity : '',
+      tileCameraTrackSid: slot !== null ? slot.cameraTrackSid : '',
+      tileCameraEnabled: slot !== null ? slot.cameraEnabled : false,
       roomHandle: this.roomHandle,
       voiceOnlyMode: this.voiceOnlyMode,
       mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
@@ -2522,7 +3538,7 @@ export struct MeetingScreen {
   @Builder
   private renderFourUpGridCard(page: GridPageItem, activePage: boolean) {
     Column({ space: 8 }) {
-      if (page.slots.length > 6) {
+      if (page.slots.length > 4) {
         Row({ space: 6 }) {
           this.renderGridSlot(page.slots.length > 0 ? page.slots[0] : null, activePage)
           this.renderGridSlot(page.slots.length > 1 ? page.slots[1] : null, activePage)
@@ -2564,15 +3580,6 @@ export struct MeetingScreen {
           .width('100%')
           .layoutWeight(1)
         }
-
-        if (page.slots.length > 4) {
-          Row({ space: 8 }) {
-            this.renderGridSlot(page.slots[4], activePage)
-            this.renderGridSlot(page.slots.length > 5 ? page.slots[5] : null, activePage)
-          }
-          .width('100%')
-          .layoutWeight(1)
-        }
       }
     }
     .width('100%')
@@ -2589,6 +3596,15 @@ export struct MeetingScreen {
             tile: this.resolveImmersivePrimaryParticipant() !== null
               ? this.storeV2.findTile(this.resolveImmersivePrimaryParticipant()!.identity)
               : null,
+            tileIdentity: this.resolveImmersivePrimaryParticipant() !== null
+              ? this.resolveImmersivePrimaryParticipant()!.identity
+              : '',
+            tileCameraTrackSid: this.resolveImmersivePrimaryParticipant() !== null
+              ? this.resolveImmersivePrimaryParticipant()!.cameraTrackSid
+              : '',
+            tileCameraEnabled: this.resolveImmersivePrimaryParticipant() !== null
+              ? this.resolveImmersivePrimaryParticipant()!.cameraEnabled
+              : false,
             roomHandle: this.roomHandle,
             voiceOnlyMode: this.voiceOnlyMode,
             mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
@@ -2613,6 +3629,15 @@ export struct MeetingScreen {
             tile: this.resolvePrimarySpotlightParticipant() !== null
               ? this.storeV2.findTile(this.resolvePrimarySpotlightParticipant()!.identity)
               : null,
+            tileIdentity: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.identity
+              : '',
+            tileCameraTrackSid: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.cameraTrackSid
+              : '',
+            tileCameraEnabled: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.cameraEnabled
+              : false,
             roomHandle: this.roomHandle,
             voiceOnlyMode: this.voiceOnlyMode,
             mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
@@ -2634,6 +3659,9 @@ export struct MeetingScreen {
                 MeetingVideoTileV2({
                   themeMode: this.themeMode,
                   tile: this.storeV2.findTile(this.resolveSpeakerSecondaryStrip()[0].identity),
+                  tileIdentity: this.resolveSpeakerSecondaryStrip()[0].identity,
+                  tileCameraTrackSid: this.resolveSpeakerSecondaryStrip()[0].cameraTrackSid,
+                  tileCameraEnabled: this.resolveSpeakerSecondaryStrip()[0].cameraEnabled,
                   roomHandle: this.roomHandle,
                   voiceOnlyMode: this.voiceOnlyMode,
                   mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
@@ -2651,6 +3679,9 @@ export struct MeetingScreen {
                 MeetingVideoTileV2({
                   themeMode: this.themeMode,
                   tile: this.storeV2.findTile(this.resolveSpeakerSecondaryStrip()[1].identity),
+                  tileIdentity: this.resolveSpeakerSecondaryStrip()[1].identity,
+                  tileCameraTrackSid: this.resolveSpeakerSecondaryStrip()[1].cameraTrackSid,
+                  tileCameraEnabled: this.resolveSpeakerSecondaryStrip()[1].cameraEnabled,
                   roomHandle: this.roomHandle,
                   voiceOnlyMode: this.voiceOnlyMode,
                   mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
@@ -2668,11 +3699,34 @@ export struct MeetingScreen {
                 MeetingVideoTileV2({
                   themeMode: this.themeMode,
                   tile: this.storeV2.findTile(this.resolveSpeakerSecondaryStrip()[2].identity),
+                  tileIdentity: this.resolveSpeakerSecondaryStrip()[2].identity,
+                  tileCameraTrackSid: this.resolveSpeakerSecondaryStrip()[2].cameraTrackSid,
+                  tileCameraEnabled: this.resolveSpeakerSecondaryStrip()[2].cameraEnabled,
                   roomHandle: this.roomHandle,
                   voiceOnlyMode: this.voiceOnlyMode,
                   mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
                   surfaceActive: this.isGridPageActive(),
                   isPinned: this.resolveSpeakerSecondaryStrip()[2].identity === this.meetingState.pinnedParticipantId,
+                  isSecure: this.meetingState.e2eeEnabled,
+                  onDoubleTapTile: (id: string) => {
+                    this.meetingEngine?.pinParticipant(id);
+                  }
+                })
+                .layoutWeight(1)
+                .height('100%')
+              }
+              if (this.resolveSpeakerSecondaryStrip().length > 3) {
+                MeetingVideoTileV2({
+                  themeMode: this.themeMode,
+                  tile: this.storeV2.findTile(this.resolveSpeakerSecondaryStrip()[3].identity),
+                  tileIdentity: this.resolveSpeakerSecondaryStrip()[3].identity,
+                  tileCameraTrackSid: this.resolveSpeakerSecondaryStrip()[3].cameraTrackSid,
+                  tileCameraEnabled: this.resolveSpeakerSecondaryStrip()[3].cameraEnabled,
+                  roomHandle: this.roomHandle,
+                  voiceOnlyMode: this.voiceOnlyMode,
+                  mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+                  surfaceActive: this.isGridPageActive(),
+                  isPinned: this.resolveSpeakerSecondaryStrip()[3].identity === this.meetingState.pinnedParticipantId,
                   isSecure: this.meetingState.e2eeEnabled,
                   onDoubleTapTile: (id: string) => {
                     this.meetingEngine?.pinParticipant(id);
@@ -2703,6 +3757,7 @@ export struct MeetingScreen {
           .loop(false)
           .indicator(this.gridPageCount > 1)
           .onChange((idx: number) => {
+            this.pendingSyncGridPage = -1;
             this.gridPageIndex = idx;
             this.pushViewportPlan();
           })
@@ -2719,9 +3774,11 @@ export struct MeetingScreen {
                 .backgroundColor('#AA111824')
                 .borderRadius(12)
                 .padding(0)
+                .accessibilityText(AppStrings.get('a11y_btn_back'))
                 .enabled(this.gridPageIndex > 0)
                 .onClick(() => {
                   if (this.gridPageIndex > 0) {
+                    this.pendingSyncGridPage = -1;
                     this.gridPageIndex -= 1;
                     this.pushViewportPlan();
                   }
@@ -2739,9 +3796,11 @@ export struct MeetingScreen {
                 .backgroundColor('#AA111824')
                 .borderRadius(12)
                 .padding(0)
+                .accessibilityText(AppStrings.get('a11y_btn_more'))
                 .enabled(this.gridPageIndex + 1 < this.gridPageCount)
                 .onClick(() => {
                   if (this.gridPageIndex + 1 < this.gridPageCount) {
+                    this.pendingSyncGridPage = -1;
                     this.gridPageIndex += 1;
                     this.pushViewportPlan();
                   }
@@ -2762,198 +3821,405 @@ export struct MeetingScreen {
     .height('100%')
   }
 
+  private buildMoreActionRows(): Array<Array<MoreActionTileSpec>> {
+    const recordingActive: boolean =
+      this.meetingState.recordingStatus.phase === RecordingPhase.RECORDING ||
+      this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED;
+    const recDurationMs: number = this.meetingEngine !== null
+      ? this.meetingEngine.getState().recordingStatus.durationMs
+      : this.meetingState.recordingStatus.durationMs;
+    const tiles: Array<MoreActionTileSpec> = [
+      {
+        key: 'raise_hand',
+        label: MeetingStrings.raiseHandTile(this.meetingState.handRaised),
+        symbolRes: $r('sys.symbol.hand_raised_fingers_spread'),
+        highlighted: this.meetingState.handRaised,
+        accentOverride: this.meetingState.handRaised ? '#FFF59E0B' : undefined,
+        onTap: () => {
+          this.handleToggleHandRaised();
+        }
+      },
+      {
+        key: 'captions_bar',
+        label: MeetingStrings.moreCaptionsTile(this.captionBarVisible),
+        symbolRes: $r('sys.symbol.AI_subtitles'),
+        onTap: () => {
+          this.captionBarVisible = !this.captionBarVisible;
+          this.showTempToast(MeetingStrings.captionBarToast(this.captionBarVisible), 2200);
+          this.dismissSheet();
+        }
+      },
+      {
+        key: 'participants',
+        label: this.raisedHandCount() > 0 ? MeetingStrings.raisedHandCount(this.raisedHandCount()) :
+          MeetingStrings.moreParticipantsTile(this.meetingState.participants.length),
+        highlighted: this.raisedHandCount() > 0,
+        accentOverride: this.raisedHandCount() > 0 ? '#FFF59E0B' : undefined,
+        symbolRes: $r('sys.symbol.person_2_fill'),
+        onTap: () => {
+          this.openSheet(MeetingActiveSheet.PARTICIPANTS);
+        }
+      },
+      {
+        key: 'copilot_minutes',
+        label: MeetingStrings.moreCopilotTile(),
+        symbolRes: $r('sys.symbol.AI_star_3'),
+        onTap: () => {
+          this.openSheet(MeetingActiveSheet.MINUTES);
+        }
+      },
+      {
+        key: 'whiteboard',
+        label: MeetingStrings.whiteboard(),
+        symbolRes: $r('sys.symbol.paintbrush_fill'),
+        onTap: () => {
+          this.dismissSheet();
+          this.showInlineWhiteboard = true;
+        }
+      },
+      {
+        key: 'local_recording',
+        label: MeetingStrings.moreRecordingTile(recordingActive, AppLocale.formatDurationMs(recDurationMs)),
+        symbolRes: $r('sys.symbol.record_circle'),
+        highlighted: recordingActive,
+        accentOverride: recordingActive ? '#FFEF4444' : undefined,
+        onTap: () => {
+          if (this.meetingEngine !== null) {
+            this.meetingEngine.toggleLocalRecording();
+          }
+          this.dismissSheet();
+        }
+      },
+      {
+        key: 'audio_route',
+        label: MeetingStrings.moreAudioOutputTile(this.resolveActiveAudioRouteLabel()),
+        symbolRes: $r('sys.symbol.speaker_wave_2_fill'),
+        testTag: CohavoraTestTags.MEETING_MORE_AUDIO_ROUTE_TILE,
+        onTap: () => {
+          this.syncAudioRoutes();
+          this.openSheet(MeetingActiveSheet.AUDIO_ROUTE);
+        }
+      },
+      {
+        key: 'telemetry',
+        label: MeetingStrings.moreTelemetryTile(),
+        symbolRes: $r('sys.symbol.waveform_path_ecg_square'),
+        onTap: () => {
+          if (this.meetingEngine !== null) {
+            this.qosLatest = this.meetingEngine.getLatestQos();
+            this.qosHistoryCount = this.meetingEngine.getQosHistory().length;
+            this.diagnosticsCrashCount = this.meetingEngine.getRecentCrashRecords().length;
+          }
+          this.openSheet(MeetingActiveSheet.QOS_DRAWER);
+        }
+      },
+      {
+        key: 'share_protection',
+        label: MeetingStrings.moreShareProtectionTile(this.meetingState.screenShareEnabled),
+        symbolRes: $r('sys.symbol.slider_horizontal_2'),
+        testTag: CohavoraTestTags.MEETING_MORE_SHARE_PROTECTION_TILE,
+        onTap: () => {
+          this.openSheet(
+            this.meetingState.screenShareEnabled
+              ? MeetingActiveSheet.ACTIVE_SHARE
+              : MeetingActiveSheet.SHARE_PROTECTION
+          );
+        }
+      },
+      {
+        key: 'voice_mode',
+        label: MeetingStrings.moreVoiceModeTile(this.voiceOnlyMode),
+        symbolRes: $r('sys.symbol.hi_waveform_2'),
+        highlighted: this.voiceOnlyMode,
+        testTag: CohavoraTestTags.MEETING_VOICE_MODE_TILE,
+        onTap: () => {
+          this.voiceOnlyMode = !this.voiceOnlyMode;
+          this.pushViewportPlan();
+          this.showTempToast(MeetingStrings.voiceModeToast(this.voiceOnlyMode), 2400);
+          this.dismissSheet();
+        }
+      },
+      {
+        key: 'pip',
+        label: MeetingStrings.morePipTile(),
+        symbolRes: $r('sys.symbol.dual_view_PIP'),
+        onTap: () => {
+          this.dismissSheet();
+          this.onRequestManualPip();
+        }
+      }
+    ];
+
+    if (this.meetingState.cameraEnabled) {
+      tiles.push({
+        key: 'switch_camera',
+        label: MeetingStrings.moreSwitchCameraTile(),
+        symbolRes: $r('sys.symbol.arrow_triangle_2_circlepath_camera'),
+        onTap: () => {
+          if (this.meetingEngine !== null) {
+            this.meetingEngine.switchCamera();
+          }
+          this.dismissSheet();
+        }
+      });
+    }
+
+    tiles.push({
+      key: 'danmaku',
+      label: MeetingStrings.moreDanmakuToggleTile(this.danmakuPolicy.localVisible),
+      symbolRes: this.danmakuPolicy.localVisible
+        ? $r('sys.symbol.eye')
+        : $r('sys.symbol.eye_slash'),
+      highlighted: this.danmakuPolicy.localVisible,
+      testTag: 'cohavora_meeting_more_danmaku_tile',
+      onTap: () => {
+        this.meetingEngine?.getDanmakuPollController().setDanmakuLocalVisible(
+          !this.danmakuPolicy.localVisible
+        );
+        this.dismissSheet();
+      }
+    });
+
+    tiles.push({
+      key: 'polls',
+      label: MeetingStrings.morePollsTile(),
+      symbolRes: $r('sys.symbol.dot_grid_2x2'),
+      highlighted: this.pollActiveUnvotedCount > 0,
+      testTag: 'cohavora_meeting_more_polls_tile',
+      onTap: () => {
+        this.pollStatusBanner = '';
+        this.openSheet(MeetingActiveSheet.POLLS);
+      }
+    });
+
+    tiles.push({
+      key: 'video_effects',
+      label: MeetingStrings.moreVideoEffectsTile(),
+      symbolRes: $r('sys.symbol.AI_star_3'),
+      highlighted: this.mediaEffectsHasActiveVideo,
+      testTag: 'cohavora_meeting_more_video_effects_tile',
+      onTap: () => {
+        if (this.meetingEngine !== null) {
+          this.meetingEngine.ensureMediaEffectsRuntimeBound();
+          const fxCtrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+          fxCtrl.loadSchema(BUILTIN_VIDEO_EFFECT_SCHEMA_ID);
+          this.syncMediaEffectsFromState(fxCtrl.getState());
+        }
+        this.openSheet(MeetingActiveSheet.VIDEO_EFFECTS);
+      }
+    });
+
+    tiles.push({
+      key: 'dtmf',
+      label: MeetingStrings.moreDtmfTile(),
+      symbolRes: $r('sys.symbol.dot_grid_2x2'),
+      testTag: CohavoraTestTags.MEETING_MORE_DTMF_TILE,
+      onTap: () => {
+        this.openSheet(MeetingActiveSheet.SIP_DTMF);
+      }
+    });
+
+    if (this.meetingState.e2eeEnabled) {
+      tiles.push({
+        key: 'e2ee_recover',
+        label: MeetingStrings.moreE2eeRecoverTile(),
+        symbolRes: $r('sys.symbol.lock_shield_fill'),
+        testTag: CohavoraTestTags.MEETING_MORE_E2EE_RECOVER_TILE,
+        onTap: () => {
+          this.e2eeRecoveryStatusText = '';
+          this.openSheet(MeetingActiveSheet.E2EE_RECOVER);
+        }
+      });
+    }
+
+    tiles.push({
+      key: 'settings',
+      label: MeetingStrings.moreSettingsTile(),
+      symbolRes: $r('sys.symbol.gearshape_fill'),
+      onTap: () => {
+        this.dismissSheet();
+        this.onOpenMeetingSettings();
+      }
+    });
+
+    const rows: Array<Array<MoreActionTileSpec>> = [];
+    for (let i: number = 0; i < tiles.length; i += 3) {
+      rows.push(tiles.slice(i, i + 3));
+    }
+    return rows;
+  }
+
+  @Builder
+  private renderMoreActionTile(tile: MoreActionTileSpec) {
+    Column({ space: 6 }) {
+      SymbolGlyph(tile.symbolRes)
+        .fontSize(22)
+        .fontColor([
+          tile.accentOverride !== undefined
+            ? tile.accentOverride
+            : paletteForMode(this.themeMode).accent
+        ])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        .accessibilityLevel('no')
+
+      Text(tile.label)
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(paletteForMode(this.themeMode).text)
+        .textAlign(TextAlign.Center)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+    }
+    .id(tile.testTag !== undefined && tile.testTag.length > 0 ? tile.testTag : undefined)
+    .accessibilityText(tile.label)
+    .layoutWeight(1)
+    .constraintSize({ minHeight: 74 })
+    .padding({ left: 6, right: 6, top: 12, bottom: 12 })
+    .borderRadius(14)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor(
+      tile.highlighted === true
+        ? paletteForMode(this.themeMode).accentSoft
+        : paletteForMode(this.themeMode).surfaceAlt
+    )
+    .border({
+      width: 1,
+      color: tile.highlighted === true
+        ? (tile.accentOverride !== undefined ? tile.accentOverride : paletteForMode(this.themeMode).accent)
+        : paletteForMode(this.themeMode).border
+    })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .onClick(() => {
+      tile.onTap();
+    })
+  }
+
   @Builder
   private renderMoreSheet() {
-    Column({ space: 10 }) {
+    Column({ space: 12 }) {
       Text(MeetingStrings.moreSheetTitle())
-        .fontSize(18)
+        .fontSize(17)
         .fontWeight(FontWeight.Bold)
         .fontColor(paletteForMode(this.themeMode).text)
         .width('100%')
 
       Scroll() {
-        Column({ space: 8 }) {
-          Button(MeetingStrings.participantsTile())
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              this.openSheet(MeetingActiveSheet.PARTICIPANTS);
-            })
-
-          Button(MeetingStrings.audioRouteTile())
-            .id(CohavoraTestTags.MEETING_MORE_AUDIO_ROUTE_TILE)
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              this.syncAudioRoutes();
-              this.openSheet(MeetingActiveSheet.AUDIO_ROUTE);
-            })
-
-          Button(MeetingStrings.shareProtectionTile())
-            .id(CohavoraTestTags.MEETING_MORE_SHARE_PROTECTION_TILE)
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              this.openSheet(MeetingActiveSheet.SHARE_PROTECTION);
-            })
-
-          Button(MeetingStrings.shareConsoleTile())
-            .id(CohavoraTestTags.MEETING_MORE_SHARE_CONSOLE_TILE)
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              this.dismissSheet();
-              this.onOpenShareConsole();
-            })
-
-          Button(MeetingStrings.voiceModeTile(this.voiceOnlyMode))
-            .id(CohavoraTestTags.MEETING_VOICE_MODE_TILE)
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(this.voiceOnlyMode ? paletteForMode(this.themeMode).onAccent : paletteForMode(this.themeMode).text)
-            .backgroundColor(this.voiceOnlyMode ? paletteForMode(this.themeMode).accent : paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              this.voiceOnlyMode = !this.voiceOnlyMode;
-              this.pushViewportPlan();
-              this.dismissSheet();
-            })
-
-          Button(MeetingStrings.minutesTile())
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              this.openSheet(MeetingActiveSheet.MINUTES);
-            })
-
-          Button(MeetingStrings.switchCameraTile())
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              if (this.meetingEngine !== null) {
-                this.meetingEngine.switchCamera();
-              }
-              this.dismissSheet();
-            })
-
-          Button(MeetingStrings.raiseHandTile(this.meetingState.handRaised))
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              if (this.meetingEngine !== null) {
-                this.meetingEngine.sendModerationCommand(
-                  this.meetingState.handRaised
-                    ? ModerationCommandType.LOWER_HAND
-                    : ModerationCommandType.RAISE_HAND,
-                  this.meetingState.localIdentity,
-                  !this.meetingState.handRaised
-                );
-              }
-              this.dismissSheet();
-            })
-
-          Button(
-            MeetingStrings.recordingTile(
-              this.meetingState.recordingStatus.phase === RecordingPhase.RECORDING ||
-                this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED
-            )
-          )
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              if (this.meetingEngine !== null) {
-                this.meetingEngine.toggleLocalRecording();
-              }
-              this.dismissSheet();
-            })
-
-          if (
-            this.meetingState.recordingStatus.phase === RecordingPhase.RECORDING ||
-            this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED
-          ) {
-            Button(MeetingStrings.recordingPauseTile(this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED))
-              .width('100%')
-              .height(44)
-              .fontSize(14)
+        Column({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text(MeetingStrings.moreRendererSummary(this.moreRendererMetrics.activeSurfaces))
+              .fontSize(13)
+              .fontWeight(600)
               .fontColor(paletteForMode(this.themeMode).text)
-              .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-              .borderRadius(14)
-              .onClick(() => {
-                if (this.meetingEngine !== null) {
-                  this.meetingEngine.toggleLocalRecordingPause();
+              .width('100%')
+
+            Text(
+              MeetingStrings.moreRendererFrames(
+                this.moreRendererMetrics.hwFrames,
+                this.moreRendererMetrics.cpuFrames,
+                this.moreRendererMetrics.droppedFrames
+              )
+            )
+              .fontSize(11.5)
+              .fontColor(paletteForMode(this.themeMode).textSub)
+              .width('100%')
+
+            if (
+              this.meetingState.recordingStatus.phase === RecordingPhase.RECORDING ||
+              this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED
+            ) {
+              Row({ space: 8 }) {
+                Text(
+                  MeetingStrings.moreRecordingStatusSummary(
+                    this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED,
+                    AppLocale.formatDurationMs(
+                      this.meetingEngine !== null
+                        ? this.meetingEngine.getState().recordingStatus.durationMs
+                        : this.meetingState.recordingStatus.durationMs
+                    )
+                  )
+                )
+                  .fontSize(11.5)
+                  .fontWeight(600)
+                  .fontColor(
+                    this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED
+                      ? paletteForMode(this.themeMode).warning
+                      : '#FFEF4444'
+                  )
+                  .layoutWeight(1)
+
+                Button(
+                  MeetingStrings.recordingPauseTile(
+                    this.meetingState.recordingStatus.phase === RecordingPhase.PAUSED
+                  )
+                )
+                  .height(28)
+                  .fontSize(11)
+                  .fontColor(paletteForMode(this.themeMode).text)
+                  .backgroundColor(paletteForMode(this.themeMode).surface)
+                  .border({ width: 1, color: paletteForMode(this.themeMode).border })
+                  .borderRadius(999)
+                  .padding({ left: 10, right: 10 })
+                  .onClick(() => {
+                    if (this.meetingEngine !== null) {
+                      this.meetingEngine.toggleLocalRecordingPause();
+                    }
+                  })
+              }
+              .width('100%')
+              .margin({ top: 6 })
+            } else if (
+              this.meetingEngine !== null &&
+              this.meetingEngine.getLastRecordingPath().length > 0
+            ) {
+              Text(MeetingStrings.moreRecordingReadySummary())
+                .fontSize(11.5)
+                .fontWeight(600)
+                .fontColor(paletteForMode(this.themeMode).accent)
+                .width('100%')
+                .margin({ top: 4 })
+
+              CohavoraPrimaryButton({
+                label: MeetingStrings.exportRecordingTile(),
+                btnHeight: 38,
+                onAction: () => {
+                  this.dismissSheet();
+                  this.exportLastRecording();
                 }
-                this.dismissSheet();
               })
+              .margin({ top: 4 })
+            }
           }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .borderRadius(14)
+          .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+          .border({ width: 1, color: paletteForMode(this.themeMode).border })
+          .alignItems(HorizontalAlign.Start)
 
-          Button(MeetingStrings.exportRecordingTile())
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).accent)
-            .backgroundColor(paletteForMode(this.themeMode).accentSoft)
-            .borderRadius(14)
-            .onClick(() => {
-              this.dismissSheet();
-              this.exportLastRecording();
+          Repeat<Array<MoreActionTileSpec>>(this.buildMoreActionRows())
+            .each((rowRi: RepeatItem<Array<MoreActionTileSpec>>) => {
+              Row({ space: 8 }) {
+                Repeat<MoreActionTileSpec>(rowRi.item)
+                  .each((tileRi: RepeatItem<MoreActionTileSpec>) => {
+                    this.renderMoreActionTile(tileRi.item)
+                  })
+                  .key((tile: MoreActionTileSpec) =>
+                    `${tile.key}_${tile.label}_${tile.highlighted === true ? 1 : 0}`
+                  )
+                if (rowRi.item.length < 3) {
+                  Column().layoutWeight(1)
+                }
+                if (rowRi.item.length < 2) {
+                  Column().layoutWeight(1)
+                }
+              }
+              .width('100%')
             })
-
-          Button(MeetingStrings.qosDrawerTitle())
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).text)
-            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
-            .borderRadius(14)
-            .onClick(() => {
-              this.openSheet(MeetingActiveSheet.QOS_DRAWER);
-            })
-
-          Button(MeetingStrings.e2eeRecoverTile())
-            .id(CohavoraTestTags.MEETING_MORE_E2EE_RECOVER_TILE)
-            .width('100%')
-            .height(44)
-            .fontSize(14)
-            .fontColor(paletteForMode(this.themeMode).accent)
-            .backgroundColor(paletteForMode(this.themeMode).accentSoft)
-            .borderRadius(14)
-            .onClick(() => {
-              this.e2eeRecoveryStatusText = '';
-              this.openSheet(MeetingActiveSheet.E2EE_RECOVER);
-            })
+            .key((rowItems: Array<MoreActionTileSpec>, rowIndex: number) =>
+              `more_row_${rowIndex}_${rowItems.map((it: MoreActionTileSpec) => `${it.key}:${it.label}:${it.highlighted === true ? 1 : 0}`).join('_')}`
+            )
         }
         .width('100%')
         .padding({ bottom: 16 })
@@ -2964,7 +4230,12 @@ export struct MeetingScreen {
     .id(CohavoraTestTags.MEETING_MORE_SHEET)
     .width('100%')
     .height('100%')
-    .padding(18)
+    .padding({
+      left: 16,
+      right: 16,
+      top: 6,
+      bottom: Math.max(16, this.bottomAvoidInsetVp + 8)
+    })
     .backgroundColor(paletteForMode(this.themeMode).surface)
   }
 
@@ -2990,6 +4261,277 @@ export struct MeetingScreen {
       })
     }
     .id(CohavoraTestTags.MEETING_AUDIO_ROUTE_SHEET)
+    .width('100%')
+    .height('100%')
+    .padding(18)
+    .backgroundColor(paletteForMode(this.themeMode).surface)
+  }
+
+  private remoteSipParticipants(): Array<ParticipantUiState> {
+    const out: Array<ParticipantUiState> = [];
+    for (let i: number = 0; i < this.meetingState.participants.length; i++) {
+      const p: ParticipantUiState = this.meetingState.participants[i];
+      if (!p.isLocal && p.isSip === true && p.identity.trim().length > 0) {
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
+  private resolvedDtmfTargetIdentity(): string {
+    const sipList: Array<ParticipantUiState> = this.remoteSipParticipants();
+    if (sipList.length === 0) {
+      return '';
+    }
+    if (sipList.length === 1) {
+      return sipList[0].identity;
+    }
+    for (let i: number = 0; i < sipList.length; i++) {
+      if (sipList[i].identity === this.dtmfTargetIdentity) {
+        return sipList[i].identity;
+      }
+    }
+    return sipList[0].identity;
+  }
+
+  private resolvedDtmfTargetDisplayName(): string {
+    const targetId: string = this.resolvedDtmfTargetIdentity();
+    if (targetId.length === 0) {
+      return '';
+    }
+    const sipList: Array<ParticipantUiState> = this.remoteSipParticipants();
+    for (let i: number = 0; i < sipList.length; i++) {
+      if (sipList[i].identity === targetId) {
+        return sipList[i].displayName.trim().length > 0 ? sipList[i].displayName : sipList[i].identity;
+      }
+    }
+    return targetId;
+  }
+
+  private canSendDtmf(): boolean {
+    return (
+      !this.meetingState.e2eeEnabled &&
+      this.meetingState.connected &&
+      !this.dtmfSending &&
+      this.resolvedDtmfTargetIdentity().length > 0
+    );
+  }
+
+  private sendDtmfKey(digit: string, code: number): void {
+    if (this.meetingEngine === null || !this.canSendDtmf()) {
+      return;
+    }
+    const targetIdentity: string = this.resolvedDtmfTargetIdentity();
+    if (targetIdentity.length === 0) {
+      this.showTempToast(MeetingStrings.dtmfNoSipParticipant());
+      return;
+    }
+    this.dtmfSending = true;
+    const ok: boolean = this.meetingEngine.publishDtmf(digit, code, [targetIdentity]);
+    this.dtmfSending = false;
+    if (ok) {
+      this.dtmfMaskedText = `${this.dtmfMaskedText}•`;
+      this.showTempToast(MeetingStrings.dtmfSentToast(), 1400);
+    } else {
+      this.showTempToast(MeetingStrings.dtmfFailedToast());
+    }
+  }
+
+  @Builder
+  private renderSipDtmfKeyBtn(digit: string, code: number) {
+    Button(digit)
+      .layoutWeight(1)
+      .height(48)
+      .fontSize(18)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(paletteForMode(this.themeMode).text)
+      .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+      .borderRadius(12)
+      .enabled(this.canSendDtmf())
+      .opacity(this.canSendDtmf() ? 1.0 : 0.45)
+      .onClick(() => {
+        this.sendDtmfKey(digit, code);
+      })
+  }
+
+  @Builder
+  private renderSipDtmfSheet() {
+    Column({ space: 12 }) {
+      Text(MeetingStrings.dtmfSheetTitle())
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(paletteForMode(this.themeMode).text)
+        .width('100%')
+
+      if (this.meetingState.e2eeEnabled) {
+        Text(MeetingStrings.dtmfE2eeBlocked())
+          .fontSize(12)
+          .fontColor(paletteForMode(this.themeMode).danger)
+          .width('100%')
+      } else if (this.remoteSipParticipants().length === 0) {
+        Text(MeetingStrings.dtmfNoSipParticipant())
+          .fontSize(12)
+          .fontColor(paletteForMode(this.themeMode).warning)
+          .width('100%')
+      } else if (this.remoteSipParticipants().length === 1) {
+        Text(MeetingStrings.dtmfBoundTargetLabel(this.resolvedDtmfTargetDisplayName()))
+          .fontSize(12)
+          .fontColor(paletteForMode(this.themeMode).textSub)
+          .width('100%')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      } else {
+        Column({ space: 6 }) {
+          Text(MeetingStrings.dtmfSelectTargetLabel())
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(paletteForMode(this.themeMode).textSub)
+            .width('100%')
+
+          if (this.remoteSipParticipants().length >= 3) {
+            CohavoraComboBox({
+              themeMode: this.themeMode,
+              selectedTitle: this.resolvedDtmfTargetDisplayName(),
+              items: this.remoteSipParticipants().map((participant: ParticipantUiState): CohavoraComboOptionItem =>
+                this.meetingComboOption(participant.identity,
+                  participant.displayName.trim().length > 0 ? participant.displayName : participant.identity,
+                  this.resolvedDtmfTargetIdentity())),
+              onChoose: (id: string) => { this.dtmfTargetIdentity = id; }
+            })
+          } else {
+            Scroll() {
+              Row({ space: 6 }) {
+                Repeat<ParticipantUiState>(this.remoteSipParticipants())
+                  .each((ri: RepeatItem<ParticipantUiState>) => {
+                    Button(ri.item.displayName.trim().length > 0 ? ri.item.displayName : ri.item.identity)
+                      .height(30)
+                      .fontSize(11.5)
+                      .fontWeight(
+                        this.resolvedDtmfTargetIdentity() === ri.item.identity
+                          ? FontWeight.Bold
+                          : FontWeight.Medium
+                      )
+                      .fontColor(
+                        this.resolvedDtmfTargetIdentity() === ri.item.identity
+                          ? paletteForMode(this.themeMode).onAccent
+                          : paletteForMode(this.themeMode).text
+                      )
+                      .backgroundColor(
+                        this.resolvedDtmfTargetIdentity() === ri.item.identity
+                          ? paletteForMode(this.themeMode).accent
+                          : paletteForMode(this.themeMode).surfaceAlt
+                      )
+                      .border({
+                        width: 1,
+                        color: this.resolvedDtmfTargetIdentity() === ri.item.identity
+                          ? paletteForMode(this.themeMode).accent
+                          : paletteForMode(this.themeMode).border
+                      })
+                      .borderRadius(999)
+                      .padding({ left: 12, right: 12 })
+                      .onClick(() => {
+                        this.dtmfTargetIdentity = ri.item.identity;
+                      })
+                  })
+                  .key((p: ParticipantUiState) =>
+                    `sip_dtmf_${p.identity}_${p.displayName}_${this.resolvedDtmfTargetIdentity() === p.identity ? 1 : 0}`
+                  )
+              }
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+          }
+        }
+        .width('100%')
+      }
+
+      Row({ space: 8 }) {
+        Text(this.dtmfMaskedText.length > 0 ? this.dtmfMaskedText : MeetingStrings.dtmfEmptyHistory())
+          .layoutWeight(1)
+          .fontSize(this.dtmfMaskedText.length > 0 ? 18 : 12)
+          .fontColor(
+            this.dtmfMaskedText.length > 0
+              ? paletteForMode(this.themeMode).text
+              : paletteForMode(this.themeMode).textSub
+          )
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.dtmfMaskedText.length > 0) {
+          Button(MeetingStrings.dtmfClearBtn())
+            .height(30)
+            .fontSize(12)
+            .fontColor(paletteForMode(this.themeMode).accent)
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+            .borderRadius(8)
+            .onClick(() => {
+              this.dtmfMaskedText = '';
+            })
+        }
+      }
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+      .borderRadius(12)
+      .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+
+      Row({ space: 8 }) {
+        this.renderSipDtmfKeyBtn('1', 1)
+        this.renderSipDtmfKeyBtn('2', 2)
+        this.renderSipDtmfKeyBtn('3', 3)
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        this.renderSipDtmfKeyBtn('4', 4)
+        this.renderSipDtmfKeyBtn('5', 5)
+        this.renderSipDtmfKeyBtn('6', 6)
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        this.renderSipDtmfKeyBtn('7', 7)
+        this.renderSipDtmfKeyBtn('8', 8)
+        this.renderSipDtmfKeyBtn('9', 9)
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        this.renderSipDtmfKeyBtn('*', 10)
+        this.renderSipDtmfKeyBtn('0', 0)
+        this.renderSipDtmfKeyBtn('#', 11)
+      }
+      .width('100%')
+
+      if (this.dtmfShowExtended) {
+        Row({ space: 8 }) {
+          this.renderSipDtmfKeyBtn('A', 12)
+          this.renderSipDtmfKeyBtn('B', 13)
+          this.renderSipDtmfKeyBtn('C', 14)
+          this.renderSipDtmfKeyBtn('D', 15)
+        }
+        .width('100%')
+      }
+
+      Row({ space: 10 }) {
+        CohavoraOutlineButton({
+          label: MeetingStrings.dtmfExtendedToggle(this.dtmfShowExtended),
+          onAction: () => {
+            this.dtmfShowExtended = !this.dtmfShowExtended;
+          }
+        })
+        .layoutWeight(1)
+
+        CohavoraPrimaryButton({
+          label: MeetingStrings.dtmfCloseBtn(),
+          onAction: () => {
+            this.dismissSheet();
+          }
+        })
+        .layoutWeight(1)
+      }
+      .width('100%')
+    }
+    .id(CohavoraTestTags.MEETING_DTMF_SHEET)
     .width('100%')
     .height('100%')
     .padding(18)
@@ -3161,41 +4703,102 @@ export struct MeetingScreen {
     .backgroundColor(paletteForMode(this.themeMode).surface)
   }
 
+  private submitChatDraft(): void {
+    const trimmed: string = this.chatInputText.trim();
+    if (trimmed.length > 0 && this.meetingEngine !== null) {
+      this.meetingEngine.sendChatMessage(trimmed, null, this.selectedChatRecipientId);
+      this.chatInputText = '';
+    }
+  }
+
   @Builder
   private renderChatSheet() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text(MeetingStrings.chatTitle())
-          .fontSize(18)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(paletteForMode(this.themeMode).text)
-          .layoutWeight(1)
+        Row({ space: 6 }) {
+          Text(MeetingStrings.chatTitle())
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(paletteForMode(this.themeMode).text)
+            .maxLines(1)
 
-        Button(
+          Text(MeetingStrings.chatCountBadge(this.meetingState.chatMessages.length))
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(paletteForMode(this.themeMode).accent)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(paletteForMode(this.themeMode).accentSoft)
+            .borderRadius(999)
+        }
+        .layoutWeight(1)
+
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            Text(
+              MeetingStrings.chatRecipientPrefix(
+                this.selectedChatRecipientId.length === 0
+                  ? MeetingStrings.chatEveryoneOption()
+                  : this.findParticipantName(this.selectedChatRecipientId)
+              )
+            )
+              .fontSize(12)
+              .fontColor(
+                this.selectedChatRecipientId.length > 0
+                  ? paletteForMode(this.themeMode).onAccent
+                  : paletteForMode(this.themeMode).accent
+              )
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 124 })
+
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(11)
+              .fontColor([
+                this.selectedChatRecipientId.length > 0
+                  ? paletteForMode(this.themeMode).onAccent
+                  : paletteForMode(this.themeMode).accent
+              ])
+              .accessibilityLevel('no')
+          }
+          .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+        }
+        .accessibilityText(
           MeetingStrings.chatRecipientPrefix(
             this.selectedChatRecipientId.length === 0
               ? MeetingStrings.chatEveryoneOption()
               : this.findParticipantName(this.selectedChatRecipientId)
           )
         )
-          .height(30)
-          .fontSize(11)
-          .fontColor(
-            this.selectedChatRecipientId.length > 0
-              ? paletteForMode(this.themeMode).onAccent
-              : paletteForMode(this.themeMode).accent
-          )
-          .backgroundColor(
-            this.selectedChatRecipientId.length > 0
-              ? paletteForMode(this.themeMode).accent
-              : paletteForMode(this.themeMode).accentSoft
-          )
-          .borderRadius(999)
-          .onClick(() => {
-            this.chatRecipientPickerOpen = !this.chatRecipientPickerOpen;
-          })
+        .backgroundColor(
+          this.selectedChatRecipientId.length > 0
+            ? paletteForMode(this.themeMode).accent
+            : paletteForMode(this.themeMode).accentSoft
+        )
+        .borderRadius(999)
+        .onClick(() => {
+          this.chatRecipientPickerOpen = !this.chatRecipientPickerOpen;
+        })
+
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(14)
+            .fontColor([paletteForMode(this.themeMode).textSub])
+            .accessibilityLevel('no')
+        }
+        .accessibilityText(MeetingStrings.chatCloseBtn())
+        .width(30)
+        .height(30)
+        .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+        .border({ width: 1, color: paletteForMode(this.themeMode).border })
+        .onClick(() => {
+          this.dismissSheet();
+        })
       }
       .width('100%')
+
+      Divider()
+        .strokeWidth(1)
+        .color(paletteForMode(this.themeMode).border)
 
       if (this.chatRecipientPickerOpen) {
         List({ space: 4 }) {
@@ -3222,36 +4825,66 @@ export struct MeetingScreen {
         .width('100%')
         .height(140)
         .cachedCount(4)
+        .padding(8)
+        .backgroundColor(paletteForMode(this.themeMode).bg)
+        .borderRadius(14)
+        .border({ width: 1, color: paletteForMode(this.themeMode).border })
       }
 
-      if (this.meetingState.chatMessages.length === 0) {
-        Column() {
-          Text(MeetingStrings.chatEmpty())
-            .fontSize(13)
-            .fontColor(paletteForMode(this.themeMode).textMuted)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else {
-        MeetingChatRepeatListV2({
-          themeMode: this.themeMode,
-          messages: this.meetingState.chatMessages,
-          onRecall: (mid: string) => {
-            this.meetingEngine?.recallChatMessage(mid);
-          },
-          onPreviewAttachment: (uri: string, name: string, mime: string) => {
-            this.previewChatAttachment(uri, name, mime);
-          },
-          onSaveAttachment: (uri: string, name: string) => {
-            this.saveChatAttachment(uri, name);
+      Column() {
+        if (this.meetingState.chatMessages.length === 0) {
+          Column({ space: 10 }) {
+            Column() {
+              SymbolGlyph($r('sys.symbol.message_fill'))
+                .fontSize(24)
+                .fontColor([paletteForMode(this.themeMode).accent])
+                .accessibilityLevel('no')
+            }
+            .width(48)
+            .height(48)
+            .borderRadius(24)
+            .backgroundColor(paletteForMode(this.themeMode).accentSoft)
+            .justifyContent(FlexAlign.Center)
+
+            Text(MeetingStrings.chatEmpty())
+              .fontSize(13)
+              .fontColor(paletteForMode(this.themeMode).textMuted)
+              .textAlign(TextAlign.Center)
           }
-        })
+          .width('100%')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+        } else {
+          MeetingChatRepeatListV2({
+            themeMode: this.themeMode,
+            messages: this.meetingState.chatMessages,
+            onRecall: (mid: string) => {
+              this.meetingEngine?.recallChatMessage(mid);
+            },
+            onPreviewAttachment: (uri: string, name: string, mime: string) => {
+              this.previewChatAttachment(uri, name, mime);
+            },
+            onSaveAttachment: (uri: string, name: string) => {
+              this.saveChatAttachment(uri, name);
+            }
+          })
+        }
       }
+      .width('100%')
+      .layoutWeight(1)
+      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .backgroundColor(paletteForMode(this.themeMode).bg)
+      .borderRadius(16)
+      .border({ width: 1, color: paletteForMode(this.themeMode).border })
+
+      Divider()
+        .strokeWidth(1)
+        .color(paletteForMode(this.themeMode).border)
 
       Row({ space: 8 }) {
         Button(MeetingStrings.attachFile())
-          .height(40)
+          .height(38)
           .fontSize(12)
           .fontColor(paletteForMode(this.themeMode).accent)
           .backgroundColor(paletteForMode(this.themeMode).accentSoft)
@@ -3265,60 +4898,59 @@ export struct MeetingScreen {
           text: this.chatInputText
         })
           .layoutWeight(1)
-          .height(40)
+          .height(38)
           .fontSize(14)
-          .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+          .fontColor(paletteForMode(this.themeMode).text)
+          .placeholderColor(paletteForMode(this.themeMode).textMuted)
+          .backgroundColor(paletteForMode(this.themeMode).bg)
+          .border({ width: 1, color: paletteForMode(this.themeMode).border })
           .borderRadius(12)
+          .enterKeyType(EnterKeyType.Send)
+          .onSubmit((_enterKey: EnterKeyType) => {
+            this.submitChatDraft();
+          })
           .onChange((val: string) => {
             this.chatInputText = val;
           })
 
-        Button(MeetingStrings.send())
-          .height(40)
-          .fontSize(13)
-          .fontColor(paletteForMode(this.themeMode).onAccent)
-          .backgroundColor(paletteForMode(this.themeMode).accent)
-          .borderRadius(12)
-          .onClick(() => {
-            const trimmed: string = this.chatInputText.trim();
-            if (trimmed.length > 0 && this.meetingEngine !== null) {
-              this.meetingEngine.sendChatMessage(trimmed, null, this.selectedChatRecipientId);
-              this.chatInputText = '';
-            }
-          })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.paperplane'))
+              .fontSize(14)
+              .fontColor([paletteForMode(this.themeMode).onAccent])
+              .accessibilityLevel('no')
+            Text(MeetingStrings.send())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(paletteForMode(this.themeMode).onAccent)
+          }
+          .padding({ left: 12, right: 12 })
+        }
+        .accessibilityText(MeetingStrings.send())
+        .height(38)
+        .backgroundColor(paletteForMode(this.themeMode).accent)
+        .opacity(this.chatInputText.trim().length > 0 ? 1.0 : 0.55)
+        .borderRadius(12)
+        .onClick(() => {
+          this.submitChatDraft();
+        })
       }
       .width('100%')
-      .padding({ bottom: 8 })
+      .padding({ bottom: 6 })
     }
     .width('100%')
     .height('100%')
-    .padding(18)
+    .padding({ left: 16, right: 16, top: 14, bottom: 14 })
     .backgroundColor(paletteForMode(this.themeMode).surface)
   }
 
-  @Builder
-  private renderCaptionDisplayModeChip(mode: AiCaptionDisplayMode, label: string) {
-    Button(label)
-      .layoutWeight(1)
-      .height(26)
-      .fontSize(11)
-      .fontWeight(this.activeCaptionDisplayMode === mode ? FontWeight.Bold : FontWeight.Medium)
-      .fontColor(
-        this.activeCaptionDisplayMode === mode
-          ? paletteForMode(this.themeMode).onAccent
-          : paletteForMode(this.themeMode).textSub
-      )
-      .backgroundColor(
-        this.activeCaptionDisplayMode === mode
-          ? paletteForMode(this.themeMode).accent
-          : Color.Transparent
-      )
-      .borderRadius(999)
-      .padding({ left: 6, right: 6 })
-      .onClick(() => {
-        this.activeCaptionDisplayMode = mode;
-        this.onChangeCaptionDisplayMode?.(mode);
-      })
+  private captionDisplayChoices(): Array<CohavoraComboOptionItem> {
+    const modes: Array<AiCaptionDisplayMode> = [AiCaptionDisplayMode.BILINGUAL,
+      AiCaptionDisplayMode.TRANSLATED_ONLY, AiCaptionDisplayMode.ORIGINAL_ONLY];
+    const titles: Array<string> = [MeetingStrings.captionModeBilingual(),
+      MeetingStrings.captionModeTranslatedOnly(), MeetingStrings.captionModeOriginalOnly()];
+    return modes.map((mode: AiCaptionDisplayMode, index: number): CohavoraComboOptionItem =>
+      this.meetingComboOption(mode, titles[index], this.activeCaptionDisplayMode));
   }
 
   @Builder
@@ -3427,12 +5059,8 @@ export struct MeetingScreen {
 
       Text(
         this.speechMode === MeetingSpeechMode.CONFLICT
-          ? (this.appLangCode === 'en'
-              ? 'Another room caption agent is active. Confirming will take over room captions.'
-              : '房间内已有字幕代理在运行，确认后将接管房间共享字幕代理。')
-          : (this.appLangCode === 'en'
-              ? 'Start shared room caption agent to publish live captions across participants.'
-              : '开启共享房间字幕代理，为参会成员统一协调并下发实时字幕。')
+          ? AppStrings.get('room_agent_confirm_desc_conflict')
+          : AppStrings.get('room_agent_confirm_desc_start')
       )
         .fontSize(11.5)
         .lineHeight(16)
@@ -3466,44 +5094,14 @@ export struct MeetingScreen {
             .fontColor(paletteForMode(this.themeMode).textSub)
             .width('100%')
 
-          Scroll() {
-            Row({ space: 6 }) {
-              Repeat<RoomAgentLanguageOption>(this.roomAgentLanguageOptions())
-                .each((ri: RepeatItem<RoomAgentLanguageOption>) => {
-                  Button(ri.item.label)
-                    .height(28)
-                    .fontSize(11.5)
-                    .fontWeight(this.agentTargetLang === ri.item.code ? FontWeight.Bold : FontWeight.Medium)
-                    .fontColor(
-                      this.agentTargetLang === ri.item.code
-                        ? paletteForMode(this.themeMode).onAccent
-                        : paletteForMode(this.themeMode).text
-                    )
-                    .backgroundColor(
-                      this.agentTargetLang === ri.item.code
-                        ? paletteForMode(this.themeMode).accent
-                        : paletteForMode(this.themeMode).surface
-                    )
-                    .border({
-                      width: 1,
-                      color: this.agentTargetLang === ri.item.code
-                        ? paletteForMode(this.themeMode).accent
-                        : paletteForMode(this.themeMode).border
-                    })
-                    .borderRadius(999)
-                    .padding({ left: 10, right: 10 })
-                    .onClick(() => {
-                      this.agentTargetLang = ri.item.code;
-                    })
-                })
-                .key((opt: RoomAgentLanguageOption) =>
-                  `${opt.code}_${opt.label}_${this.agentTargetLang === opt.code ? 1 : 0}`
-                )
-            }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
+          CohavoraComboBox({
+            themeMode: this.themeMode,
+            selectedTitle: this.roomAgentLanguageOptions().find((item: RoomAgentLanguageOption): boolean =>
+              item.code === this.agentTargetLang)?.label ?? this.agentTargetLang,
+            items: this.roomAgentLanguageOptions().map((item: RoomAgentLanguageOption): CohavoraComboOptionItem =>
+              this.meetingComboOption(item.code, item.label, this.agentTargetLang)),
+            onChoose: (id: string) => { this.agentTargetLang = id; }
+          })
         }
         .width('100%')
 
@@ -3530,7 +5128,7 @@ export struct MeetingScreen {
 
           if (this.agentOverrideExpanded) {
             Column({ space: 6 }) {
-              Text(this.appLangCode === 'en' ? 'Translation Endpoint' : '翻译接口地址 (Endpoint)')
+              Text(roomAgentLocalized('endpoint_label', this.appLangCode))
                 .fontSize(11)
                 .fontColor(paletteForMode(this.themeMode).textSub)
                 .width('100%')
@@ -3548,7 +5146,7 @@ export struct MeetingScreen {
                   this.agentOverrideEndpoint = val.slice(0, 2048);
                 })
 
-              Text(this.appLangCode === 'en' ? 'Translation Model' : '翻译模型 (Model)')
+              Text(roomAgentLocalized('model_label', this.appLangCode))
                 .fontSize(11)
                 .fontColor(paletteForMode(this.themeMode).textSub)
                 .width('100%')
@@ -3566,7 +5164,7 @@ export struct MeetingScreen {
                   this.agentOverrideModel = val.slice(0, 160);
                 })
 
-              Text(this.appLangCode === 'en' ? 'API Key (session only)' : 'API 密钥（仅本场临时生效）')
+              Text(roomAgentLocalized('api_key_label', this.appLangCode))
                 .fontSize(11)
                 .fontColor(paletteForMode(this.themeMode).textSub)
                 .width('100%')
@@ -3574,7 +5172,7 @@ export struct MeetingScreen {
                 TextInput({
                   text: this.agentOverrideKey,
                   placeholder: this.isAgentOverrideLoopbackEndpoint()
-                    ? (this.appLangCode === 'en' ? 'Optional for local loopback' : '本地回环服务可留空')
+                    ? roomAgentLocalized('loopback_optional', this.appLangCode)
                     : 'sk-...'
                 })
                   .layoutWeight(1)
@@ -3591,8 +5189,8 @@ export struct MeetingScreen {
 
                 Button(
                   this.agentOverrideKeyVisible
-                    ? (this.appLangCode === 'en' ? 'Hide' : '隐藏')
-                    : (this.appLangCode === 'en' ? 'Show' : '显示')
+                    ? roomAgentLocalized('hide', this.appLangCode)
+                    : roomAgentLocalized('show', this.appLangCode)
                 )
                   .height(34)
                   .fontSize(11)
@@ -3606,15 +5204,13 @@ export struct MeetingScreen {
               }
               .width('100%')
 
-              Text(this.appLangCode === 'en' ? 'Translation System Prompt' : '翻译系统提示词 (SystemPrompt)')
+              Text(roomAgentLocalized('system_prompt_label', this.appLangCode))
                 .fontSize(11)
                 .fontColor(paletteForMode(this.themeMode).textSub)
                 .width('100%')
               TextArea({
                 text: this.agentOverrideSystemPrompt,
-                placeholder: this.appLangCode === 'en'
-                  ? 'Optional custom prompt ({target_language} supported)'
-                  : '可选自定义提示词（支持 {target_language} 占位符）'
+                placeholder: roomAgentLocalized('system_prompt_placeholder', this.appLangCode)
               })
                 .width('100%')
                 .height(64)
@@ -3627,11 +5223,7 @@ export struct MeetingScreen {
                 })
 
               if (!this.canConfirmRoomAgentStart()) {
-                Text(
-                  this.appLangCode === 'en'
-                    ? 'Provide a valid HTTPS/loopback endpoint, model, and API key (optional on loopback).'
-                    : '请填写有效的 HTTPS/回环接口地址、模型名称与 API 密钥（本地回环可留空）。'
-                )
+                Text(roomAgentLocalized('invalid_override_hint', this.appLangCode))
                   .fontSize(11)
                   .fontColor(paletteForMode(this.themeMode).danger)
                   .width('100%')
@@ -3769,7 +5361,7 @@ export struct MeetingScreen {
 
               if (this.preferRoomAgentTranslationMode()) {
                 StatusBadgePill({
-                  text: this.appLangCode === 'en' ? 'Recommended' : '优先推荐',
+                  text: roomAgentLocalized('recommended_badge', this.appLangCode),
                   tone: StatusBadgeTone.ACCENT
                 })
               }
@@ -3809,29 +5401,17 @@ export struct MeetingScreen {
           .width('100%')
         }
 
-        Row({ space: 4 }) {
-          Text(MeetingStrings.captionDisplayLabel())
-            .fontSize(11)
-            .fontColor(paletteForMode(this.themeMode).textSub)
-            .padding({ left: 6, right: 4 })
-
-          this.renderCaptionDisplayModeChip(
-            AiCaptionDisplayMode.BILINGUAL,
-            MeetingStrings.captionModeBilingual()
-          )
-          this.renderCaptionDisplayModeChip(
-            AiCaptionDisplayMode.TRANSLATED_ONLY,
-            MeetingStrings.captionModeTranslatedOnly()
-          )
-          this.renderCaptionDisplayModeChip(
-            AiCaptionDisplayMode.ORIGINAL_ONLY,
-            MeetingStrings.captionModeOriginalOnly()
-          )
-        }
-        .width('100%')
-        .padding(3)
-        .borderRadius(999)
-        .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+        CohavoraComboBox({
+          themeMode: this.themeMode,
+          selectedTitle: this.captionDisplayChoices().find((item: CohavoraComboOptionItem): boolean =>
+            item.selected)?.title ?? MeetingStrings.captionModeBilingual(),
+          selectedSubtitle: MeetingStrings.captionDisplayLabel(),
+          items: this.captionDisplayChoices(),
+          onChoose: (id: string) => {
+            this.activeCaptionDisplayMode = id as AiCaptionDisplayMode;
+            this.onChangeCaptionDisplayMode?.(this.activeCaptionDisplayMode);
+          }
+        })
 
         if (
           (!this.resolvedCopilotEndpointConfigured() && !this.meetingState.e2eeEnabled && this.onOpenAiSettings !== undefined) ||
@@ -4076,13 +5656,13 @@ export struct MeetingScreen {
           .width('100%')
           .scrollBar(BarState.Auto)
           .constraintSize({
-            maxHeight: this.meetingState.transcripts.length === 0
+            maxHeight: this.transcriptSegments.length === 0
               ? '62%'
               : (this.confirmRoomAgent ? '56%' : '42%')
           })
         }
 
-        if (this.meetingState.transcripts.length === 0) {
+        if (this.transcriptSegments.length === 0) {
           Column() {
             Text(MeetingStrings.transcriptsEmpty())
               .fontSize(13)
@@ -4094,7 +5674,7 @@ export struct MeetingScreen {
         } else {
           MeetingTranscriptsRepeatListV2({
             themeMode: this.themeMode,
-            segments: this.meetingState.transcripts,
+            segments: this.transcriptSegments,
             captionDisplayMode: this.activeCaptionDisplayMode
           })
         }
@@ -4290,14 +5870,83 @@ export struct MeetingScreen {
     .padding({ top: 6, bottom: 6 })
   }
 
+  private latencyMs(value: number): string {
+    return value >= 0 ? `${value.toFixed(1)} ms` : '—';
+  }
+
+  @Builder
+  private renderPipelineTrack(row: PipelineLatencySample) {
+    Column({ space: 2 }) {
+      Text(MeetingStrings.pipelineTrackLabel(row.local, row.trackSid))
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(paletteForMode(this.themeMode).text)
+      this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Capture preprocessing'), this.latencyMs(row.captureMs))
+      this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Encode'), this.latencyMs(row.encodeMs))
+      this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Send queue (ms/packet)'), this.latencyMs(row.sendQueueMs))
+      if (row.local) {
+        this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Publisher link RTT'), this.latencyMs(row.linkRttMs))
+      } else {
+        this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Network (RTT estimate)'),
+          this.latencyMs(row.networkRttEstimateMs))
+        this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Receive: assembly / jitter buffer'),
+          `${this.latencyMs(row.assemblyMs)} / ${this.latencyMs(row.jitterBufferMs)}`)
+        this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Decode'), this.latencyMs(row.decodeMs))
+        this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Render: decode to submit'), this.latencyMs(row.renderMs))
+        this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Draw and submit'), this.latencyMs(row.renderDrawMs))
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(10)
+    .borderRadius(12)
+    .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+  }
+
+  @Builder
+  private renderQosKpi(label: string, value: string) {
+    Column({ space: 4 }) {
+      Text(label)
+        .fontSize(11)
+        .fontColor(paletteForMode(this.themeMode).textSub)
+      Text(value)
+        .fontSize(11)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(paletteForMode(this.themeMode).text)
+        .textAlign(TextAlign.Center)
+    }
+    .layoutWeight(1)
+    .padding({ top: 8, bottom: 8, left: 3, right: 3 })
+    .borderRadius(10)
+    .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+  }
+
   @Builder
   private renderQosDrawerSheet() {
     Column({ space: 12 }) {
-      Text(MeetingStrings.qosDrawerTitle())
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(paletteForMode(this.themeMode).text)
-        .width('100%')
+      Row({ space: 8 }) {
+        Column({ space: 3 }) {
+          Text(MeetingStrings.qosDrawerTitle())
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(paletteForMode(this.themeMode).text)
+          Text(MeetingStrings.qosSamplingHint())
+            .fontSize(11)
+            .fontColor(paletteForMode(this.themeMode).textSub)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        if (this.qosLatest.timestampMs > 0) {
+          Text(MeetingStrings.qosQualityLabel(this.qosLatest.tier))
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.qosHudColor())
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+            .borderRadius(999)
+            .padding({ top: 5, bottom: 5, left: 8, right: 8 })
+        }
+      }
+      .width('100%')
 
       Row({ space: 6 }) {
         this.renderQosDrawerTabChip(QosDrawerTab.OVERVIEW, MeetingStrings.qosTabOverview())
@@ -4307,86 +5956,183 @@ export struct MeetingScreen {
       }
       .width('100%')
 
+      Row({ space: 5 }) {
+        this.renderQosKpi('RTT', this.qosLatest.timestampMs > 0 ? this.latencyMs(this.qosLatest.rttMs) : '—')
+        this.renderQosKpi(MeetingStrings.qosMetricLabel('Jitter'),
+          this.qosLatest.timestampMs > 0 ? this.latencyMs(this.qosLatest.jitterMs) : '—')
+        this.renderQosKpi(MeetingStrings.qosMetricLabel('Packet Loss'),
+          this.qosLatest.timestampMs > 0 && this.qosLatest.packetLossPct >= 0
+            ? `${this.qosLatest.packetLossPct.toFixed(1)}%` : '—')
+        this.renderQosKpi(MeetingStrings.qosMetricLabel('Up / Down'),
+          this.qosLatest.timestampMs > 0 && this.qosLatest.outboundBitrateKbps >= 0 &&
+            this.qosLatest.inboundBitrateKbps >= 0
+            ? `${Math.round(this.qosLatest.outboundBitrateKbps)} / ${Math.round(this.qosLatest.inboundBitrateKbps)} kbps` : '—')
+      }
+      .width('100%')
+
       Scroll() {
         Column({ space: 10 }) {
           if (this.qosDrawerTab === QosDrawerTab.OVERVIEW) {
-            Text(MeetingStrings.qosTrendHeader())
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(paletteForMode(this.themeMode).textSub)
-              .width('100%')
+            Column({ space: 6 }) {
+              Text(MeetingStrings.qosTrendHeader())
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(paletteForMode(this.themeMode).textSub)
+                .width('100%')
 
-            Canvas(this.qosCanvasCtx)
-              .width('100%')
-              .height(130)
-              .borderRadius(12)
-              .onReady(() => {
-                this.drawQosSparkline();
-              })
-              .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
-                this.qosCanvasWidth = Number(newSize.width);
-                this.qosCanvasHeight = Number(newSize.height);
-                this.drawQosSparkline();
-              })
+              Canvas(this.qosCanvasCtx)
+                .width('100%')
+                .height(130)
+                .borderRadius(12)
+                .onReady(() => {
+                  this.drawQosSparkline();
+                })
+                .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+                  this.qosCanvasWidth = Number(newSize.width);
+                  this.qosCanvasHeight = Number(newSize.height);
+                  this.drawQosSparkline();
+                })
 
-            this.renderQosMetricRow(
-              'RTT / Jitter',
-              `${Math.max(0, Math.round(this.qosLatest.rttMs))} ms / ${Math.max(0, Math.round(this.qosLatest.jitterMs))} ms`
-            )
-            this.renderQosMetricRow('Packet Loss', `${Math.max(0, this.qosLatest.packetLossPct).toFixed(2)} %`)
-            this.renderQosMetricRow(
-              'Bitrate (Up / Down)',
-              `${Math.round(this.qosLatest.outboundBitrateKbps)} / ${Math.round(this.qosLatest.inboundBitrateKbps)} kbps`
-            )
-            this.renderQosMetricRow('Available BWE', `${Math.round(this.qosLatest.availableSendBitrateKbps)} kbps`)
-            this.renderQosMetricRow(
-              'Transport / Samples',
-              `${this.qosLatest.transportProtocol || 'UDP/ICE'} · ${this.qosHistoryCount} pts`
-            )
+              Text(this.qosLatest.timestampMs > 0 && this.qosLatest.outboundBitrateKbps >= 0 &&
+                this.qosLatest.inboundBitrateKbps >= 0
+                ? MeetingStrings.qosBitrateLegend(
+                  Math.round(this.qosLatest.outboundBitrateKbps), Math.round(this.qosLatest.inboundBitrateKbps)) : '—')
+                .fontSize(11)
+                .fontColor(paletteForMode(this.themeMode).textSub)
+
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+            Column({ space: 6 }) {
+              Text(MeetingStrings.qosRttTrendHeader())
+                .fontSize(12)
+                .fontColor(paletteForMode(this.themeMode).textSub)
+              Canvas(this.qosRttCanvasCtx)
+                .width('100%')
+                .height(110)
+                .borderRadius(12)
+                .onReady(() => { this.drawQosSparkline(); })
+                .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+                  this.qosRttCanvasWidth = Number(newSize.width);
+                  this.qosRttCanvasHeight = Number(newSize.height);
+                  this.drawQosSparkline();
+                })
+
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+            Column({ space: 6 }) {
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Available BWE'),
+                `${Math.round(this.qosLatest.availableSendBitrateKbps)} kbps`)
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Transport / Samples'),
+                `${this.qosLatest.transportProtocol || '—'} · ${MeetingStrings.qosSamples(this.qosHistoryCount)}`)
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Peer Connections'),
+                `${this.qosLatest.successfulPeerConnectionCount ?? 0} / ${this.qosLatest.peerConnectionCount ?? 0}`)
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
           } else if (this.qosDrawerTab === QosDrawerTab.VIDEO) {
-            this.renderQosMetricRow(
-              'Send Video',
-              `${this.qosLatest.videoSendWidth ?? 0}x${this.qosLatest.videoSendHeight ?? 0} @ ${Math.round(this.qosLatest.encodeFps)} fps`
-            )
-            this.renderQosMetricRow(
-              'Recv Video',
-              `${this.qosLatest.videoRecvWidth ?? 0}x${this.qosLatest.videoRecvHeight ?? 0} @ ${Math.round(this.qosLatest.decodeFps)} fps`
-            )
-            this.renderQosMetricRow(
-              'Encoder',
-              `${this.qosLatest.videoSendCodec || 'auto'}${(this.qosLatest.videoEncoderImpl ?? '').length > 0 ? ` · ${this.qosLatest.videoEncoderImpl ?? ''}` : ''} (${MeetingStrings.qosHardwareBadge(this.qosLatest.powerEfficientEncoder === true)})`
-            )
-            this.renderQosMetricRow(
-              'Decoder',
-              `${this.qosLatest.videoRecvCodec || 'auto'}${(this.qosLatest.videoDecoderImpl ?? '').length > 0 ? ` · ${this.qosLatest.videoDecoderImpl ?? ''}` : ''} (${MeetingStrings.qosHardwareBadge(this.qosLatest.powerEfficientDecoder === true)})`
-            )
-            this.renderQosMetricRow(
-              'Freezes / Dropped',
-              `${this.qosLatest.videoFreezeCount ?? 0} / ${this.qosLatest.videoFramesDropped ?? 0}`
-            )
-            this.renderQosMetricRow('Quality Limit', this.qosLatest.qualityLimitationReason || 'none')
+            Text(MeetingStrings.qosMetricLabel('Video pipeline latency'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(paletteForMode(this.themeMode).text)
+            if ((this.qosLatest.pipelineLatency?.length ?? 0) === 0) {
+              Text(MeetingStrings.qosMetricLabel('Waiting for video samples'))
+                .fontColor(paletteForMode(this.themeMode).textSub)
+            } else {
+              Repeat<PipelineLatencySample>(this.qosLatest.pipelineLatency ?? [])
+                .each((item: RepeatItem<PipelineLatencySample>) => {
+                  this.renderPipelineTrack(item.item)
+                })
+                .key((row: PipelineLatencySample): string => row.trackSid)
+            }
+
+            Column({ space: 6 }) {
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Send Video'),
+                `${this.qosLatest.videoSendWidth ?? 0}x${this.qosLatest.videoSendHeight ?? 0} @ ${Math.round(this.qosLatest.encodeFps)} fps`
+              )
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Recv Video'),
+                `${this.qosLatest.videoRecvWidth ?? 0}x${this.qosLatest.videoRecvHeight ?? 0} @ ${Math.round(this.qosLatest.decodeFps)} fps`
+              )
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Encoder'),
+                `${this.qosLatest.videoSendCodec || 'auto'}${(this.qosLatest.videoEncoderImpl ?? '').length > 0 ? ` · ${this.qosLatest.videoEncoderImpl ?? ''}` : ''} (${MeetingStrings.qosHardwareBadge(this.qosLatest.powerEfficientEncoder === true)})`
+              )
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Decoder'),
+                `${this.qosLatest.videoRecvCodec || 'auto'}${(this.qosLatest.videoDecoderImpl ?? '').length > 0 ? ` · ${this.qosLatest.videoDecoderImpl ?? ''}` : ''} (${MeetingStrings.qosHardwareBadge(this.qosLatest.powerEfficientDecoder === true)})`
+              )
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Freezes / Dropped'),
+                `${this.qosLatest.videoFreezeCount ?? 0} / ${this.qosLatest.videoFramesDropped ?? 0}`
+              )
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Quality Limit'), this.qosLatest.qualityLimitationReason || 'none')
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
           } else if (this.qosDrawerTab === QosDrawerTab.AUDIO) {
-            this.renderQosMetricRow('Audio Codec', this.qosLatest.audioCodec || 'opus/48000')
-            this.renderQosMetricRow('Audio Route', this.activeAudioRoute)
-            this.renderQosMetricRow(
-              'Jitter Buffer',
-              `${(this.qosLatest.audioJitterBufferDelayMs ?? 0).toFixed(1)} ms`
-            )
-            this.renderQosMetricRow(
-              'Concealed / Total',
-              `${this.qosLatest.audioConcealedSamples ?? 0} / ${this.qosLatest.audioTotalSamples ?? 0}`
-            )
-            this.renderQosMetricRow(
-              'Rx / Tx Packets',
-              `${this.qosLatest.inboundPacketsReceived ?? 0} / ${this.qosLatest.outboundPacketsSent ?? 0}`
-            )
+            Column({ space: 6 }) {
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Room audio playout'),
+                this.latencyMs(this.qosLatest.audioPlayoutMs ?? -1))
+
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Audio Codec'), this.qosLatest.audioCodec || 'opus/48000')
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Audio Route'), this.activeAudioRoute)
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Jitter Buffer'),
+                `${(this.qosLatest.audioJitterBufferDelayMs ?? 0).toFixed(1)} ms`
+              )
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Concealed / Total'),
+                `${this.qosLatest.audioConcealedSamples ?? 0} / ${this.qosLatest.audioTotalSamples ?? 0}`
+              )
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Rx / Tx Packets'),
+                `${this.qosLatest.inboundPacketsReceived ?? 0} / ${this.qosLatest.outboundPacketsSent ?? 0}`
+              )
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
           } else {
-            this.renderQosMetricRow(
-              'Peer Connections',
-              `${this.qosLatest.successfulPeerConnectionCount ?? 0} / ${this.qosLatest.peerConnectionCount ?? 0}`
-            )
-            this.renderQosMetricRow('Crash / Fault Records', `${this.diagnosticsCrashCount}`)
-            this.renderQosMetricRow('Meeting ID', this.meetingState.meetingId || '—')
+            Repeat<PipelineLatencySample>(this.renderDiagnosticTracks())
+              .each((item: RepeatItem<PipelineLatencySample>) => {
+                Column({ space: 6 }) {
+                  Text(MeetingStrings.pipelineTrackLabel(false, item.item.trackSid))
+                    .fontSize(12)
+                    .fontColor(paletteForMode(this.themeMode).text)
+                  this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Render: decode to submit'),
+                    this.latencyMs(item.item.renderMs))
+                  this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Draw and submit'),
+                    this.latencyMs(item.item.renderDrawMs))
+                }
+                .width('100%')
+                .padding(10)
+                .borderRadius(12)
+                .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+              })
+              .key((row: PipelineLatencySample): string => row.trackSid)
+            Column({ space: 6 }) {
+              this.renderQosMetricRow(
+                MeetingStrings.qosMetricLabel('Peer Connections'),
+                `${this.qosLatest.successfulPeerConnectionCount ?? 0} / ${this.qosLatest.peerConnectionCount ?? 0}`
+              )
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Crash / Fault Records'), `${this.diagnosticsCrashCount}`)
+              this.renderQosMetricRow(MeetingStrings.qosMetricLabel('Meeting ID'), this.meetingState.meetingId || '—')
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
             CohavoraPrimaryButton({
               label: MeetingStrings.qosExportDiagnosticsBtn(),
               onAction: () => {
@@ -4396,15 +6142,19 @@ export struct MeetingScreen {
           }
         }
         .width('100%')
-        .padding({ bottom: 16 })
+        .padding({ bottom: Math.max(16, this.bottomAvoidInsetVp) })
       }
-      .layoutWeight(1)
+      .constraintSize({ maxHeight: 480 })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')
-    .height('100%')
     .padding(18)
     .backgroundColor(paletteForMode(this.themeMode).surface)
+  }
+
+  private renderDiagnosticTracks(): Array<PipelineLatencySample> {
+    return (this.qosLatest.pipelineLatency ?? []).filter((row: PipelineLatencySample): boolean => !row.local);
   }
 
   private openSheet(kind: MeetingActiveSheet): void {
@@ -4417,14 +6167,77 @@ export struct MeetingScreen {
       this.minutesSheetVoiceCanceled = false;
       this.confirmRoomAgent = false;
     }
+    if (kind === MeetingActiveSheet.MORE) {
+      this.syncAudioRoutes();
+      this.refreshMoreRendererMetrics();
+    }
     this.activeSheet = kind;
     this.sheetVisible = true;
+  }
+
+  private clearPollDetail(): void {
+    this.pollDetailRequest += 1;
+    this.pollDetailPollId = '';
+    this.pollDetailOptionVoters = [];
+    this.pollDetailError = '';
+    this.pollDetailHasMore = false;
+    this.pollDetailLoaded = false;
+    this.pollDetailOffset = 0;
+    this.pollDetailLoading = false;
+  }
+
+  private requestPollDetailPage(pollId: string): void {
+    const engine = this.meetingEngine;
+    if (engine === null) return;
+    if (this.pollDetailPollId !== pollId) {
+      this.clearPollDetail();
+      this.pollDetailPollId = pollId;
+    }
+    if (this.pollDetailLoading || (this.pollDetailLoaded && !this.pollDetailHasMore)) return;
+
+    const offset: number = this.pollDetailOffset;
+    const request: number = ++this.pollDetailRequest;
+    this.pollDetailLoading = true;
+    this.pollDetailError = '';
+    engine.getDanmakuPollController().requestPollDetailAsync(pollId, offset)
+      .then((detail: PollDetailSnapshot) => {
+        if (request !== this.pollDetailRequest || engine !== this.meetingEngine) return;
+        this.pollDetailLoading = false;
+        if (!detail.ok) {
+          if (detail.safeDetail === 'detail_unavailable') {
+            this.clearPollDetail();
+            this.pollDetailPollId = pollId;
+          }
+          this.pollDetailError = MeetingStrings.pollActionFailedToast(detail.safeDetail);
+          return;
+        }
+        if (detail.pollId !== pollId || detail.optionVoters.length === 0 ||
+          detail.nextOffset < offset || (detail.hasMore && detail.nextOffset === offset)) {
+          this.pollDetailError = MeetingStrings.pollActionFailedToast('invalid_response');
+          return;
+        }
+        this.pollDetailOptionVoters = detail.optionVoters.map((voters: Array<string>, index: number): Array<string> =>
+          Array.from(new Set<string>((this.pollDetailOptionVoters[index] ?? []).concat(voters))));
+        this.pollDetailLoaded = true;
+        this.pollDetailOffset = detail.nextOffset;
+        this.pollDetailHasMore = detail.hasMore;
+      })
+      .catch((err: Object) => {
+        if (request !== this.pollDetailRequest || engine !== this.meetingEngine) return;
+        CohavoraLogger.warn(LOG_TAG, 'requestPollDetail', err);
+        this.pollDetailLoading = false;
+        this.pollDetailError = MeetingStrings.pollActionFailedToast('dispatch_failed');
+      });
   }
 
   private dismissSheet(): void {
     if (this.activeSheet === MeetingActiveSheet.MINUTES) {
       this.handleMinutesSheetClosed();
     }
+    if (this.activeSheet === MeetingActiveSheet.SIP_DTMF) {
+      this.dtmfMaskedText = '';
+    }
+    if (this.activeSheet === MeetingActiveSheet.POLLS) this.clearPollDetail();
     this.sheetVisible = false;
     this.stopShareTicker();
   }
@@ -4443,13 +6256,25 @@ export struct MeetingScreen {
     });
   }
 
-  private activeSheetHeight(): SheetSize {
-    if (this.activeSheet === MeetingActiveSheet.LEAVE_CONFIRM) {
+  private activeSheetHeight(): SheetSize | Length {
+    if (this.activeSheet === MeetingActiveSheet.LEAVE_CONFIRM ||
+      this.activeSheet === MeetingActiveSheet.POLLS ||
+      this.activeSheet === MeetingActiveSheet.QOS_DRAWER) {
       return SheetSize.FIT_CONTENT;
+    }
+    if (this.activeSheet === MeetingActiveSheet.CHAT) {
+      return this.landscapeLocked ? '82%' : '70%';
+    }
+    if (this.activeSheet === MeetingActiveSheet.MORE) {
+      return this.landscapeLocked ? SheetSize.LARGE : '68%';
+    }
+    if (this.activeSheet === MeetingActiveSheet.VIDEO_EFFECTS) {
+      return this.landscapeLocked ? '72%' : '58%';
     }
     if (
       this.activeSheet === MeetingActiveSheet.AUDIO_ROUTE ||
-      this.activeSheet === MeetingActiveSheet.E2EE_RECOVER
+      this.activeSheet === MeetingActiveSheet.E2EE_RECOVER ||
+      this.activeSheet === MeetingActiveSheet.SIP_DTMF
     ) {
       return SheetSize.MEDIUM;
     }
@@ -4470,10 +6295,155 @@ export struct MeetingScreen {
       this.renderAudioRouteSheet()
     } else if (this.activeSheet === MeetingActiveSheet.E2EE_RECOVER) {
       this.renderE2eeRecoverSheet()
+    } else if (this.activeSheet === MeetingActiveSheet.SIP_DTMF) {
+      this.renderSipDtmfSheet()
     } else if (this.activeSheet === MeetingActiveSheet.MINUTES) {
       this.renderMinutesSheet()
     } else if (this.activeSheet === MeetingActiveSheet.QOS_DRAWER) {
       this.renderQosDrawerSheet()
+    } else if (this.activeSheet === MeetingActiveSheet.POLLS) {
+      PollSheet({
+        themeMode: this.themeMode,
+        polls: this.pollCards,
+        localIsHost: this.pollLocalIsHost,
+        localIsAuthority: this.pollLocalIsAuthority,
+        busy: this.pollActionBusy,
+        statusBanner: this.pollStatusBanner,
+        detailPollId: this.pollDetailPollId,
+        detailOptionVoters: this.pollDetailOptionVoters.map((voters: Array<string>): Array<string> =>
+          voters.map((id: string): string => this.findParticipantName(id))),
+        detailError: this.pollDetailError,
+        detailHasMore: this.pollDetailHasMore,
+        detailLoaded: this.pollDetailLoaded,
+        onCloseDetail: () => { this.clearPollDetail(); },
+        detailLoading: this.pollDetailLoading,
+        strings: MeetingStrings.pollUiStrings(),
+        onCreatePoll: (spec: PollCreateDraftSpec) => {
+          if (this.meetingEngine === null) {
+            return;
+          }
+          this.pollActionBusy = true;
+          this.pollStatusBanner = '';
+          this.meetingEngine.getDanmakuPollController().createPollAsync({
+            title: spec.title,
+            options: spec.options,
+            choiceMode: spec.choiceMode,
+            minChoices: spec.minChoices,
+            maxChoices: spec.maxChoices,
+            anonymous: spec.anonymous,
+            allowChangeVote: spec.allowChangeVote,
+            visibility: spec.visibility,
+            durationSec: spec.durationSec,
+            publishOnClose: spec.publishOnClose
+          }).then((outcome: PollActionOutcome) => {
+            this.pollActionBusy = false;
+            if (!outcome.ok) {
+              this.pollStatusBanner = MeetingStrings.pollActionFailedToast(outcome.safeDetail);
+            }
+          });
+        },
+        onSubmitVote: (pollId: string, optionIndices: Array<number>) => {
+          if (this.meetingEngine === null) {
+            return;
+          }
+          this.pollActionBusy = true;
+          this.pollStatusBanner = '';
+          this.meetingEngine.getDanmakuPollController().castVoteAsync(pollId, optionIndices)
+            .then((outcome: PollActionOutcome) => {
+              this.pollActionBusy = false;
+              if (!outcome.ok) {
+                this.pollStatusBanner = MeetingStrings.pollActionFailedToast(outcome.safeDetail);
+              }
+            });
+        },
+        onManageAction: (pollId: string, actionKind: number) => {
+          if (this.meetingEngine === null) {
+            return;
+          }
+          this.pollActionBusy = true;
+          this.pollStatusBanner = '';
+          this.meetingEngine.getDanmakuPollController().managePollAsync(pollId, actionKind)
+            .then((outcome: PollActionOutcome) => {
+              this.pollActionBusy = false;
+              if (!outcome.ok) {
+                this.pollStatusBanner = MeetingStrings.pollActionFailedToast(outcome.safeDetail);
+              }
+            });
+        },
+        onRequestDetail: (pollId: string) => {
+          this.requestPollDetailPage(pollId);
+        },
+        onGenerateExportSnapshot: (pollId: string, format: number): string => {
+          if (this.meetingEngine === null) {
+            return '';
+          }
+          const res = this.meetingEngine.getDanmakuPollController().exportPollSnapshot(pollId, format);
+          return res.status === 0 ? res.content : '';
+        },
+        onExportResult: (_ok: boolean, message: string) => {
+          if (message.length > 0) {
+            this.showTempToast(message);
+          }
+        },
+        onClose: () => {
+          this.dismissSheet();
+        }
+      })
+    } else if (this.activeSheet === MeetingActiveSheet.VIDEO_EFFECTS) {
+      VideoEffectsSheet({
+        themeMode: this.themeMode,
+        config: this.mediaEffectsConfig,
+        virtualBgPresets: this.mediaEffectsPresets,
+        pluginCatalog: this.mediaEffectsPlugins,
+        schemaControls: this.mediaEffectsSchemaControls,
+        e2eeRequired: this.mediaEffectsE2eeRequired,
+        e2eeBlockedPluginId: this.mediaEffectsE2eeBlockedId,
+        statusMessage: this.mediaEffectsStatusMessage,
+        strings: MeetingStrings.videoEffectsSheetStrings(),
+        onSelectVirtualBgPreset: (preset: VirtualBgPresetItem) => {
+          this.handleSelectVirtualBgPreset(preset);
+        },
+        onAddCustomVirtualBg: (sandboxPath: string, title: string) => {
+          if (this.meetingEngine !== null) {
+            const fxCtrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+            const added: VirtualBackgroundPresetUi | null = fxCtrl.addCustomVirtualBackground(sandboxPath, title);
+            if (added !== null) {
+              fxCtrl.selectVirtualBackgroundPreset(added);
+            }
+          }
+        },
+        onRemoveCustomVirtualBg: (presetId: string) => {
+          this.meetingEngine?.getMediaEffectsController().removeCustomVirtualBackground(presetId);
+        },
+        onUpdateConfig: (nextConfig: VideoEffectsConfigState) => {
+          if (this.meetingEngine !== null) {
+            this.meetingEngine.getMediaEffectsController().setVideoEffectConfig(
+              this.toNativeVideoConfig(nextConfig)
+            );
+          }
+        },
+        onResetBeauty: () => {
+          this.meetingEngine?.getMediaEffectsController().resetBeauty();
+        },
+        onResetReshape: () => {
+          this.meetingEngine?.getMediaEffectsController().resetReshape();
+        },
+        onResetAll: () => {
+          this.meetingEngine?.getMediaEffectsController().resetAllVideoEffects();
+        },
+        onSetPluginActive: (pluginId: string, active: boolean) => {
+          this.meetingEngine?.getMediaEffectsController().setPluginActive(pluginId, active);
+        },
+        onInspectPluginSchema: (pluginId: string) => {
+          this.meetingEngine?.getMediaEffectsController().loadSchema(pluginId);
+        },
+        onUpdateSchemaValue: (path: string, rawValue: string) => {
+          this.handleUpdateVideoSchemaValue(path, rawValue);
+        },
+        onClose: () => {
+          this.dismissSheet();
+        }
+      })
     } else if (this.activeSheet === MeetingActiveSheet.SHARE_PROTECTION) {
       ScreenShareProtectionSheet({
         options: this.shareOptions,
@@ -4508,10 +6478,6 @@ export struct MeetingScreen {
         onOptionsChange: (next: ShareProtectionOptions) => {
           this.handleShareOptionsLiveUpdate(next);
         },
-        onOpenConsole: () => {
-          this.closeActiveShareSheet();
-          this.onOpenShareConsole();
-        },
         onSwitchShareSource: () => {
           if (this.onSwitchShareSource !== undefined) {
             this.onSwitchShareSource();
@@ -4545,25 +6511,47 @@ export struct MeetingScreen {
 
       Column({ space: 10 }) {
         // Immersive Meeting Top Bar
-        Row({ space: 8 }) {
-          Column({ space: 3 }) {
-            Row({ space: 6 }) {
+        Row({ space: 4 }) {
+          Column({ space: 1 }) {
+            Row({ space: 4 }) {
               Text(
                 this.meetingState.title.length > 0
                   ? this.meetingState.title
                   : MeetingStrings.noMeetingTitle()
               )
                 .id(CohavoraTestTags.MEETING_TITLE)
-                .fontSize(15)
+                .fontSize(13)
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#FFFFFFFF')
                 .maxLines(1)
-                .constraintSize({ maxWidth: 160 })
+                .layoutWeight(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
 
               if (this.meetingState.e2eeEnabled) {
-                StatusBadgePill({
-                  text: MeetingStrings.e2eeActive(),
-                  tone: StatusBadgeTone.SUCCESS
+                SymbolGlyph($r('sys.symbol.lock_shield_fill'))
+                  .fontSize(12)
+                  .fontColor(['#FF4ADE80'])
+                  .accessibilityText(MeetingStrings.e2eeActive())
+              }
+
+              if (this.raisedHandCount() > 0) {
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.hand_raised_fingers_spread'))
+                    .fontSize(11)
+                    .fontColor(['#FF0B111A'])
+                    .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+                    .accessibilityLevel('no')
+                  Text(String(this.raisedHandCount()))
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor('#FF0B111A')
+                }
+                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                .borderRadius(999)
+                .backgroundColor('#FFF59E0B')
+                .accessibilityText(MeetingStrings.raisedHandCount(this.raisedHandCount()))
+                .onClick(() => {
+                  this.openSheet(MeetingActiveSheet.PARTICIPANTS);
                 })
               }
 
@@ -4608,78 +6596,48 @@ export struct MeetingScreen {
               }
             })
 
-            Text(
-              this.meetingState.reconnecting
-                ? MeetingStrings.reconnecting(this.meetingState.reconnectAttempt)
-                : `${this.meetingState.meetingNumber} · ${this.meetingElapsedText} · ${MeetingStrings.participantsCount(this.meetingState.participants.length)}`
-            )
-              .id(CohavoraTestTags.MEETING_SUBTITLE)
-              .width('100%')
-              .fontSize(11)
-              .fontColor('#FF94A3B8')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-            if (this.qosText.length > 0 || this.meetingState.connected) {
-              Text(this.qosText.length > 0 ? this.qosText : 'QoS')
-                .id('cohavora_meeting_qos_pill')
-                .fontSize(10.5)
-                .fontColor('#FF2DD4BF')
+            Row({ space: 4 }) {
+              Text(this.meetingTopSubtitle())
+                .id(CohavoraTestTags.MEETING_SUBTITLE)
+                .fontSize(10)
+                .fontColor(this.meetingState.connected && !this.meetingState.reconnecting
+                  ? '#FFCBD5E1' : '#FFFBBF24')
                 .maxLines(1)
+                .layoutWeight(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: '100%' })
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .borderRadius(999)
-                .backgroundColor('#1F2DD4BF')
-                .onClick(() => {
-                  if (this.meetingEngine !== null) {
-                    this.qosLatest = this.meetingEngine.getLatestQos();
-                    this.qosHistoryCount = this.meetingEngine.getQosHistory().length;
-                    this.diagnosticsCrashCount = this.meetingEngine.getRecentCrashRecords().length;
-                  }
-                  this.openSheet(MeetingActiveSheet.QOS_DRAWER);
-                })
+
+              if (this.userSettings.showNetworkHud && this.meetingState.connected && !this.meetingState.reconnecting) {
+                Text(this.qosText.length > 0 ? this.qosText : 'QoS')
+                  .id('cohavora_meeting_qos_pill')
+                  .fontSize(9)
+                  .fontColor(this.qosHudColor())
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: '76%' })
+                  .onClick(() => {
+                    if (this.meetingEngine !== null) {
+                      this.applyQosSnapshot(this.meetingEngine.getLatestQos());
+                    }
+                    this.openSheet(MeetingActiveSheet.QOS_DRAWER);
+                  })
+              }
             }
+            .width('100%')
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           .clip(true)
 
           if (!this.hasActiveShareStage()) {
-            Button(MeetingStrings.layoutLabel(this.effectiveVideoLayout()))
-              .height(28)
-              .fontSize(11)
-              .fontColor('#FFFFFFFF')
-              .backgroundColor('#22FFFFFF')
-              .borderRadius(999)
-              .padding({ left: 8, right: 8 })
-              .onClick(() => {
-                this.cycleVideoLayout();
-              })
+            this.meetingTopAction('\u25A6', MeetingStrings.layoutLabel(this.effectiveVideoLayout()),
+              () => { this.cycleVideoLayout(); })
           }
 
-          Button(MeetingStrings.landscapeBtn(this.landscapeLocked))
-            .height(28)
-            .fontSize(11)
-            .fontColor(this.landscapeLocked ? '#FF0B111A' : '#FFFFFFFF')
-            .backgroundColor(this.landscapeLocked ? '#FF2DD4BF' : '#22FFFFFF')
-            .borderRadius(999)
-            .padding({ left: 8, right: 8 })
-            .onClick(() => {
-              this.autoRotatedByGravity = false;
-              this.setLandscapeLocked(!this.landscapeLocked);
-            })
-
-          Button(MeetingStrings.manualPipBtn())
-            .height(28)
-            .fontSize(11)
-            .fontColor('#FFFFFFFF')
-            .backgroundColor('#22FFFFFF')
-            .borderRadius(999)
-            .padding({ left: 8, right: 8 })
-            .onClick(() => {
-              this.onRequestManualPip();
-            })
+          this.meetingTopAction('\u21BB', MeetingStrings.landscapeBtn(this.landscapeLocked), () => {
+            this.autoRotatedByGravity = false;
+            this.setLandscapeLocked(!this.landscapeLocked);
+          }, this.landscapeLocked)
+          this.meetingTopAction('\u25A3', MeetingStrings.manualPipBtn(), () => { this.onRequestManualPip(); })
 
           if (this.hasActiveShareStage()) {
             Button(
@@ -4703,13 +6661,14 @@ export struct MeetingScreen {
                 if (this.meetingState.screenShareEnabled) {
                   this.openActiveShareSheet();
                 } else {
-                  this.onOpenShareConsole();
+                  this.currentPagerIndex = 0;
                 }
               })
           }
 
           Button(MeetingStrings.leave())
             .id(CohavoraTestTags.MEETING_LEAVE_BTN)
+            .accessibilityText(AppStrings.get('a11y_meeting_leave'))
             .height(30)
             .fontSize(12)
             .fontWeight(FontWeight.Bold)
@@ -4724,11 +6683,13 @@ export struct MeetingScreen {
         .id(CohavoraTestTags.MEETING_TOP_BAR)
         .width('100%')
         .padding({
-          left: 14,
-          right: 14,
-          top: Math.max(10, this.topAvoidInsetVp + 8),
-          bottom: 4
+          left: 10,
+          right: 10,
+          top: this.topAvoidInsetVp + 3,
+          bottom: 3
         })
+        .constraintSize({ minHeight: this.topAvoidInsetVp + 46 })
+        .backgroundColor('#DA101721')
 
         // Multi-page Stage Pager
         Stack({ alignContent: Alignment.TopEnd }) {
@@ -4747,9 +6708,19 @@ export struct MeetingScreen {
           .indicator(true)
           .onChange((idx: number) => {
             this.currentPagerIndex = idx;
+            this.syncRemoteControlViewport();
+            this.pushViewportPlan();
           })
           .width('100%')
           .height('100%')
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            const w: number = Number(newArea.width);
+            const h: number = Number(newArea.height);
+            if (this.syncStageMetrics(w, h)) {
+              this.syncGridPages(this.meetingState.participants);
+              this.pushViewportPlan();
+            }
+          })
 
           if (this.hasActiveShareStage() && !this.voiceOnlyMode && this.pipSpeaker !== null) {
             DraggableSpeakerPip({
@@ -4812,7 +6783,29 @@ export struct MeetingScreen {
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
-          if (this.meetingState.captionSettings.enabled && this.meetingState.transcripts.length > 0) {
+          DanmakuStageOverlay({
+            items: this.danmakuRenderItems,
+            localVisible: this.danmakuPolicy.localVisible,
+            safeTopInsetVp: 12,
+            onViewportChanged: (
+              widthVp: number,
+              heightVp: number,
+              trackCount: number,
+              safeTopInsetVp: number
+            ) => {
+              this.meetingEngine?.getDanmakuPollController().updateViewport(
+                widthVp,
+                heightVp,
+                trackCount,
+                safeTopInsetVp
+              );
+            },
+            onItemsExpired: () => {
+              this.meetingEngine?.getDanmakuPollController().pruneExpiredItems();
+            }
+          })
+
+          if (this.captionBarVisible && this.meetingState.captionSettings.enabled && this.transcriptSegments.length > 0) {
             Column({ space: 6 }) {
               Repeat<TranscriptSegment>(this.recentOverlayCaptions())
                 .each((ri: RepeatItem<TranscriptSegment>) => {
@@ -4860,7 +6853,13 @@ export struct MeetingScreen {
               .borderRadius(16)
               .backgroundColor('#CC0B111A')
               .margin({ top: 14, left: 14, right: 14 })
-              .hitTestBehavior(HitTestMode.None)
+              .hitTestBehavior(this.handToastAction ? HitTestMode.Default : HitTestMode.None)
+              .onClick(() => {
+                if (this.handToastAction) {
+                  this.toastBannerText = '';
+                  this.openSheet(MeetingActiveSheet.PARTICIPANTS);
+                }
+              })
           }
 
           if (this.meetingState.screenShareEnabled && this.shareOptions.floatingBar) {
@@ -4868,6 +6867,8 @@ export struct MeetingScreen {
               isPaused: this.sharePaused,
               audioEnabled: this.shareOptions.captureSystemAudio,
               elapsedMs: this.shareElapsedMs,
+              annotationLabel: MeetingStrings.annotateBtn(),
+              onOpenAnnotation: () => { this.onOpenSubWindowAnnotation(); },
               onToggleAudio: () => {
                 this.handleShareOptionsLiveUpdate({
                   captureSystemAudio: !this.shareOptions.captureSystemAudio,
@@ -4901,6 +6902,7 @@ export struct MeetingScreen {
             active: this.meetingState.micEnabled,
             danger: !this.meetingState.micEnabled,
             badgeCount: 0,
+            a11yText: AppStrings.get('a11y_meeting_mic'),
             onTap: () => {
               this.handleMicToggle();
             }
@@ -4927,6 +6929,7 @@ export struct MeetingScreen {
             active: this.meetingState.cameraEnabled,
             danger: false,
             badgeCount: 0,
+            a11yText: AppStrings.get('a11y_meeting_camera'),
             onTap: () => {
               this.handleCameraToggle();
             }
@@ -4939,20 +6942,9 @@ export struct MeetingScreen {
             active: this.meetingState.screenShareEnabled,
             danger: false,
             badgeCount: 0,
+            a11yText: AppStrings.get('a11y_meeting_share'),
             onTap: () => {
               this.handleShareButtonClick();
-            }
-          })
-          .layoutWeight(1)
-
-          MeetingDockButton({
-            tag: CohavoraTestTags.MEETING_WHITEBOARD_BTN,
-            label: MeetingStrings.whiteboard(),
-            active: this.showInlineWhiteboard,
-            danger: false,
-            badgeCount: 0,
-            onTap: () => {
-              this.showInlineWhiteboard = true;
             }
           })
           .layoutWeight(1)
@@ -4963,6 +6955,7 @@ export struct MeetingScreen {
             active: this.sheetVisible && this.activeSheet === MeetingActiveSheet.CHAT,
             danger: false,
             badgeCount: this.unreadChatCount,
+            a11yText: AppStrings.get('a11y_meeting_chat'),
             onTap: () => {
               this.unreadChatCount = 0;
               this.openSheet(MeetingActiveSheet.CHAT);
@@ -4975,7 +6968,8 @@ export struct MeetingScreen {
             label: MeetingStrings.more(),
             active: this.sheetVisible && this.activeSheet === MeetingActiveSheet.MORE,
             danger: false,
-            badgeCount: 0,
+            badgeCount: this.raisedHandCount() + this.pollActiveUnvotedCount,
+            a11yText: AppStrings.get('a11y_btn_more'),
             onTap: () => {
               this.openSheet(MeetingActiveSheet.MORE);
             }
@@ -5004,7 +6998,11 @@ export struct MeetingScreen {
           roomHandle: this.roomHandle,
           localIdentity: this.meetingState.localIdentity,
           isHost: this.isLocalHost(),
+          isLandscape: this.landscapeLocked,
           meetingEngine: this.meetingEngine,
+          onToggleLandscape: (landscape: boolean) => {
+            this.setLandscapeLocked(landscape);
+          },
           onClose: () => {
             this.showInlineWhiteboard = false;
           }
@@ -5026,14 +7024,16 @@ export struct MeetingScreen {
     .height('100%')
     .bindSheet($$this.sheetVisible, this.renderActiveMeetingSheet(), {
       height: this.activeSheetHeight(),
-      dragBar: true,
+      dragBar: this.activeSheet !== MeetingActiveSheet.VIDEO_EFFECTS,
       showClose: false,
+      maskColor: this.activeSheet === MeetingActiveSheet.VIDEO_EFFECTS ? '#1A000000' : '#33000000',
       preferType: SheetType.BOTTOM,
       backgroundColor: paletteForMode(this.themeMode).surface,
       onDisappear: () => {
         if (this.activeSheet === MeetingActiveSheet.MINUTES) {
           this.handleMinutesSheetClosed();
         }
+        if (this.activeSheet === MeetingActiveSheet.POLLS) this.clearPollDetail();
         this.sheetVisible = false;
         this.activeSheet = MeetingActiveSheet.NONE;
         this.stopShareTicker();

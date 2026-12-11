@@ -230,6 +230,27 @@ void DataTrackStream::SetFrameCallback(FrameCallback callback) {
     frame_callback_ = std::move(callback);
 }
 
+void DataTrackStream::SetEosCallback(EosCallback callback) {
+    std::optional<SubscribeDataTrackError> ready_err;
+    EosCallback immediate_cb;
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_) {
+            return;
+        }
+        if (eof_) {
+            immediate_cb = std::move(callback);
+            ready_err = terminal_error_;
+            eos_callback_ = nullptr;
+        } else {
+            eos_callback_ = std::move(callback);
+        }
+    }
+    if (immediate_cb) {
+        immediate_cb(std::move(ready_err));
+    }
+}
+
 std::optional<SubscribeDataTrackError> DataTrackStream::TerminalError() const {
     std::lock_guard lock(mutex_);
     return terminal_error_;
@@ -263,6 +284,7 @@ void DataTrackStream::Close() {
         }
         frames_.clear();
         frame_callback_ = nullptr;
+        eos_callback_ = nullptr;
         close_handler = std::move(on_close_);
     }
     cv_.notify_all();
@@ -295,6 +317,8 @@ void DataTrackStream::PushFrame(DataTrackFrame frame) {
 }
 
 void DataTrackStream::PushEos(std::optional<SubscribeDataTrackError> error) {
+    EosCallback eos_cb;
+    std::optional<SubscribeDataTrackError> cb_err;
     {
         std::lock_guard lock(mutex_);
         if (closed_ || eof_) {
@@ -302,8 +326,13 @@ void DataTrackStream::PushEos(std::optional<SubscribeDataTrackError> error) {
         }
         eof_ = true;
         terminal_error_ = std::move(error);
+        cb_err = terminal_error_;
+        eos_cb = std::move(eos_callback_);
     }
     cv_.notify_all();
+    if (eos_cb) {
+        eos_cb(std::move(cb_err));
+    }
 }
 
 void DataTrackStream::SetCloseHandler(CloseHandler on_close) {

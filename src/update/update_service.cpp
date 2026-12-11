@@ -205,10 +205,12 @@ UpdateService::UpdateService(Configuration configuration, QString currentVersion
     : QObject(parent)
     , configuration_(std::move(configuration))
     , currentVersion_(std::move(currentVersion))
-    , network_(network ? network : new QNetworkAccessManager(this))
+    , network_(network)
     , deadline_(new QTimer(this)) {
-    Q_ASSERT(network_->thread() == thread());
-    network_->setParent(this);
+    if (network_) {
+        Q_ASSERT(network_->thread() == thread());
+        network_->setParent(this);
+    }
     deadline_->setSingleShot(true);
     connect(deadline_, &QTimer::timeout, this, [this] {
         if (operation_ == Operation::Manifest || operation_ == Operation::Installer) {
@@ -410,6 +412,9 @@ void UpdateService::beginRequest(const QUrl &url) {
     request.setRawHeader("Accept-Encoding", "identity");
     request.setRawHeader("Accept", operation_ == Operation::Manifest ? "application/json" : "application/octet-stream");
     request.setRawHeader("User-Agent", "Cohavora/" + currentVersion_.toLatin1() + " Updater");
+    if (!network_) {
+        network_ = new QNetworkAccessManager(this);
+    }
     auto *reply = network_->get(request);
     reply_ = reply;
     drainQueued_ = false;

@@ -1,6 +1,7 @@
 import { fileIo } from '@kit.CoreFileKit';
 import {
   BusinessNativeBridge,
+  CohavoraLogger,
   NativeAttachmentRecoveryResult,
   NativeAttachmentStepListResult,
   NativeChatAttachmentValidation,
@@ -13,6 +14,8 @@ import {
 } from 'core_kernel';
 import { ChatAttachmentMetadata } from 'core_model';
 import { util } from '@kit.ArkTS';
+
+const LOG_TAG: string = 'ChatAttachmentBridge';
 
 export const TOPIC_CHAT_DATA: string = 'chat';
 const DEFAULT_MAX_ATTACHMENT_BYTES: number = 25 * 1024 * 1024;
@@ -118,7 +121,9 @@ export class ChatTransferSession {
       try {
         BusinessNativeBridge.attachmentAssemblerClearAll(h);
         BusinessNativeBridge.attachmentAssemblerDestroy(h);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'destroy.assembler', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
     if (this.outboundHandle > 0) {
       const h: number = this.outboundHandle;
@@ -126,7 +131,9 @@ export class ChatTransferSession {
       try {
         BusinessNativeBridge.outboundQueueClearAll(h);
         BusinessNativeBridge.outboundQueueDestroy(h);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'destroy.outboundQueue', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 
@@ -182,7 +189,8 @@ export class ChatTransferSession {
         authorizedRecipients,
         Date.now()
       );
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'enqueueOutboundFileAsync', err as Object);
       return null;
     }
   }
@@ -327,7 +335,8 @@ export class ChatTransferSession {
         await fileIo.close(f);
       }
       return targetPath;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'persistCompletedBytesAsync', err as Object);
       return '';
     }
   }

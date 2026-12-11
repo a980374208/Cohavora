@@ -1,5 +1,16 @@
 #include "src/platform/uia_window_cleanup.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <objbase.h>
+#include <UIAutomation.h>
+#include <oleauto.h>
+
 #include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
@@ -12,6 +23,7 @@
 #include <QtCore/QTimer>
 #include <QtGui/QAccessible>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QWindow>
 
 #include <algorithm>
 #include <atomic>
@@ -19,16 +31,6 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-
-struct IRawElementProviderSimple;
 
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 QT_BEGIN_NAMESPACE
@@ -96,6 +98,30 @@ bool IsInInboundSendMessage() noexcept {
 	return (::InSendMessageEx(nullptr) & (ISMEX_REPLIED | ISMEX_SEND)) == ISMEX_SEND;
 }
 
+bool IsSafeForIdleDisconnectAll() noexcept {
+	if (QCoreApplication::closingDown() || IsInInboundSendMessage()) {
+		return false;
+	}
+	if (QGuiApplication::modalWindow() != nullptr) {
+		return false;
+	}
+	const auto windows = QGuiApplication::topLevelWindows();
+	for (const QWindow *win : windows) {
+		if (!win) {
+			continue;
+		}
+		if (win->objectName().startsWith(QLatin1String("MeetingRoomWindow"))) {
+			return false;
+		}
+		if (win->isVisible() &&
+				(win->type() != Qt::Window ||
+				 win->objectName() != QLatin1String("MeetingMainWindowWindow"))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool VerifyMirrorTable(
 		QWindowsUiaProviderCache *cache,
 		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> *out) {
@@ -155,7 +181,31 @@ public:
 		connect(&_idleTimer, &QTimer::timeout, this, &UiaProviderSweepState::flushIdleProviders);
 	}
 
-	void scheduleIdleFlush(int delayMs = 25) {
+	static constexpr int kMaxDeferredDeleteRetries = 8;
+
+	void scheduleDeferredFlush(int delayMs = 25) {
+		if (QCoreApplication::closingDown()) {
+			return;
+		}
+		if (QThread::currentThread() != thread()) {
+			return;
+		}
+		if (_deferredRoots.empty() && _deferredTargets.empty() &&
+				_deferredDeleteWidgets.empty() && !_pendingIdleSweep) {
+			return;
+		}
+		if (!::GetModuleHandleW(L"uiautomationcore.dll") || !QAccessible::isActive()) {
+			_deferredRoots.clear();
+			_deferredTargets.clear();
+			_deferredDeleteWidgets.clear();
+			_deferredDeleteRetries.clear();
+			_pendingIdleSweep = false;
+			return;
+		}
+		_idleTimer.start(delayMs);
+	}
+
+	void scheduleIdleSweep(int delayMs = 100) {
 		if (QCoreApplication::closingDown()) {
 			return;
 		}
@@ -163,46 +213,54 @@ public:
 			return;
 		}
 		if (!::GetModuleHandleW(L"uiautomationcore.dll") || !QAccessible::isActive()) {
+			_pendingIdleSweep = false;
 			return;
 		}
-		_idleTimer.start(delayMs);
+		_pendingIdleSweep = true;
+		if (_deferredRoots.empty() && _deferredTargets.empty() && _deferredDeleteWidgets.empty()) {
+			_idleTimer.start(delayMs);
+		} else if (!_idleTimer.isActive()) {
+			_idleTimer.start(delayMs);
+		}
 	}
 
 	void stopSweep() {
 		_idleTimer.stop();
+		_deferredRoots.clear();
+		_deferredTargets.clear();
+		_deferredDeleteWidgets.clear();
+		_deferredDeleteRetries.clear();
+		_pendingIdleSweep = false;
 	}
 
 	bool inDisconnect() const noexcept {
 		return _disconnectDepth.load(std::memory_order_acquire) > 0;
 	}
 
-	void disconnectWidgetTree(QObject *root) noexcept {
+	bool disconnectWidgetTree(QObject *root, bool pruneTreeCells = true) noexcept {
 		if (!root || QCoreApplication::closingDown() || QThread::currentThread() != thread()) {
-			return;
+			return true;
 		}
 		const HMODULE uiaModule = ::GetModuleHandleW(L"uiautomationcore.dll");
 		if (!uiaModule || !QAccessible::isActive()) {
-			return;
-		}
-		if (IsInInboundSendMessage()) {
-			scheduleIdleFlush(25);
-			return;
+			return true;
 		}
 		const auto disconnectProvider = reinterpret_cast<UiaDisconnectProviderFn>(
 			::GetProcAddress(uiaModule, "UiaDisconnectProvider"));
 		if (!disconnectProvider) {
-			return;
+			return true;
 		}
 
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 		auto *cache = QWindowsUiaProviderCache::instance();
 		if (!cache) {
-			return;
+			return true;
 		}
 		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> all;
 		if (!VerifyMirrorTable(cache, &all)) {
-			scheduleIdleFlush(25);
-			return;
+			enqueueDeferredRoot(root);
+			scheduleDeferredFlush(25);
+			return false;
 		}
 		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> targets;
 		targets.reserve(all.size());
@@ -212,46 +270,148 @@ public:
 			}
 		}
 		if (targets.empty()) {
-			return;
+			return true;
 		}
-		DisconnectDepthGuard guard(_disconnectDepth);
-		for (const auto &entry : targets) {
-			QWindowsUiaBaseProvider *base = entry.second.data();
-			if (!base) {
-				continue;
-			}
-			// Only disconnect while QAccessibleInterface is still valid; Qt 5 returns
-			// UIA_E_ELEMENTNOTAVAILABLE from GetRuntimeId once accessible is gone.
-			if (QAccessible::accessibleInterface(entry.first) == nullptr) {
-				continue;
-			}
-			const QMetaObject *meta = base->metaObject();
-			if (!meta || std::strcmp(meta->className(), "QWindowsUiaMainProvider") != 0) {
-				continue;
-			}
-			auto *rawSimple = reinterpret_cast<IRawElementProviderSimple *>(
-				reinterpret_cast<char *>(base) + sizeof(QWindowsUiaBaseProvider));
-			disconnectProvider(rawSimple);
+		if (IsInInboundSendMessage()) {
+			enqueueDeferredTargets(targets);
+			enqueueDeferredRoot(root);
+			scheduleDeferredFlush(25);
+			return false;
 		}
+		disconnectTargetBatch(disconnectProvider, targets, pruneTreeCells);
+		return true;
 #else
 		Q_UNUSED(disconnectProvider);
+		Q_UNUSED(pruneTreeCells);
+		return true;
 #endif
+	}
+
+	bool shouldDelayDeferredDelete(QObject *watched) noexcept {
+		if (disconnectWidgetTree(watched, /*pruneTreeCells=*/true)) {
+			eraseDeferredDeleteRetry(watched);
+			return false;
+		}
+		if (QCoreApplication::closingDown()) {
+			eraseDeferredDeleteRetry(watched);
+			return false;
+		}
+		int &retries = retryCountFor(watched);
+		if (retries < kMaxDeferredDeleteRetries) {
+			++retries;
+			enqueueDeferredDeleteWidget(watched);
+			scheduleDeferredFlush(25);
+			return true;
+		}
+		eraseDeferredDeleteRetry(watched);
+		return false;
 	}
 
 	void flushIdleProviders() noexcept {
 		if (_flushing || QCoreApplication::closingDown() || QThread::currentThread() != thread()) {
 			return;
 		}
+		if (_deferredRoots.empty() && _deferredTargets.empty() &&
+				_deferredDeleteWidgets.empty() && !_pendingIdleSweep) {
+			return;
+		}
 		const HMODULE uiaModule = ::GetModuleHandleW(L"uiautomationcore.dll");
 		if (!uiaModule || !QAccessible::isActive()) {
+			_deferredRoots.clear();
+			_deferredTargets.clear();
+			_deferredDeleteWidgets.clear();
+			_deferredDeleteRetries.clear();
+			_pendingIdleSweep = false;
 			return;
 		}
 		if (IsInInboundSendMessage()) {
-			scheduleIdleFlush(25);
+			scheduleDeferredFlush(25);
 			return;
 		}
-		if (QGuiApplication::modalWindow() != nullptr) {
-			scheduleIdleFlush(50);
+		const auto disconnectProvider = reinterpret_cast<UiaDisconnectProviderFn>(
+			::GetProcAddress(uiaModule, "UiaDisconnectProvider"));
+		if (!disconnectProvider) {
+			_deferredRoots.clear();
+			_deferredTargets.clear();
+			_deferredDeleteWidgets.clear();
+			_deferredDeleteRetries.clear();
+			_pendingIdleSweep = false;
+			return;
+		}
+		QScopedValueRollback<bool> flushGuard(_flushing, true);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+		std::vector<QPointer<QObject>> deleteBatch;
+		deleteBatch.swap(_deferredDeleteWidgets);
+		const bool hadDeferredDeletes = !deleteBatch.empty();
+		for (const auto &ptr : deleteBatch) {
+			if (QObject *obj = ptr.data()) {
+				disconnectWidgetTree(obj, /*pruneTreeCells=*/true);
+				eraseDeferredDeleteRetry(obj);
+				obj->deleteLater();
+			}
+		}
+
+		std::vector<QPointer<QObject>> roots;
+		roots.swap(_deferredRoots);
+		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> batch;
+		batch.swap(_deferredTargets);
+
+		if (!roots.empty()) {
+			if (auto *cache = QWindowsUiaProviderCache::instance()) {
+				std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> all;
+				if (VerifyMirrorTable(cache, &all)) {
+					for (const auto &rootPtr : roots) {
+						if (const QObject *rootObj = rootPtr.data()) {
+							for (const auto &entry : all) {
+								if (IsAccessibleInSubtree(entry.first, rootObj)) {
+									const bool exists = std::any_of(
+										batch.begin(),
+										batch.end(),
+										[id = entry.first](const auto &item) { return item.first == id; });
+									if (!exists) {
+										batch.push_back(entry);
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if (!batch.empty()) {
+			disconnectTargetBatch(disconnectProvider, batch, /*pruneTreeCells=*/false);
+		}
+#else
+		const bool hadDeferredDeletes = false;
+		_deferredRoots.clear();
+		_deferredTargets.clear();
+		_deferredDeleteWidgets.clear();
+		_deferredDeleteRetries.clear();
+		Q_UNUSED(disconnectProvider);
+#endif
+		if (_pendingIdleSweep) {
+			if (hadDeferredDeletes || !_deferredDeleteWidgets.empty()) {
+				_idleTimer.start(100);
+			} else {
+				_pendingIdleSweep = false;
+				if (IsSafeForIdleDisconnectAll()) {
+					const auto disconnectAll = reinterpret_cast<UiaDisconnectAllProvidersFn>(
+						::GetProcAddress(uiaModule, "UiaDisconnectAllProviders"));
+					if (disconnectAll) {
+						DisconnectDepthGuard disconnectGuard(_disconnectDepth);
+						disconnectAll();
+					}
+				}
+			}
+		}
+	}
+
+	void disconnectAllProvidersForShutdown() noexcept {
+		if (_flushing || QThread::currentThread() != thread()) {
+			return;
+		}
+		const HMODULE uiaModule = ::GetModuleHandleW(L"uiautomationcore.dll");
+		if (!uiaModule || IsInInboundSendMessage()) {
 			return;
 		}
 		const auto disconnectAll = reinterpret_cast<UiaDisconnectAllProvidersFn>(
@@ -265,9 +425,121 @@ public:
 	}
 
 private:
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+	void enqueueDeferredRoot(QObject *root) {
+		if (!root) {
+			return;
+		}
+		for (const auto &existing : _deferredRoots) {
+			if (existing.data() == root) {
+				return;
+			}
+		}
+		_deferredRoots.emplace_back(root);
+	}
+
+	void enqueueDeferredTargets(
+			const std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> &targets) {
+		for (const auto &entry : targets) {
+			const bool exists = std::any_of(
+				_deferredTargets.begin(),
+				_deferredTargets.end(),
+				[id = entry.first](const auto &item) { return item.first == id; });
+			if (!exists) {
+				_deferredTargets.push_back(entry);
+			}
+		}
+	}
+
+	void enqueueDeferredDeleteWidget(QObject *obj) {
+		if (!obj) {
+			return;
+		}
+		for (const auto &existing : _deferredDeleteWidgets) {
+			if (existing.data() == obj) {
+				return;
+			}
+		}
+		_deferredDeleteWidgets.emplace_back(obj);
+	}
+
+	int &retryCountFor(QObject *obj) {
+		_deferredDeleteRetries.erase(
+			std::remove_if(
+				_deferredDeleteRetries.begin(),
+				_deferredDeleteRetries.end(),
+				[](const auto &entry) { return entry.first.isNull(); }),
+			_deferredDeleteRetries.end());
+		for (auto &entry : _deferredDeleteRetries) {
+			if (entry.first.data() == obj) {
+				return entry.second;
+			}
+		}
+		_deferredDeleteRetries.emplace_back(QPointer<QObject>(obj), 0);
+		return _deferredDeleteRetries.back().second;
+	}
+
+	void eraseDeferredDeleteRetry(QObject *obj) {
+		_deferredDeleteRetries.erase(
+			std::remove_if(
+				_deferredDeleteRetries.begin(),
+				_deferredDeleteRetries.end(),
+				[obj](const auto &entry) { return entry.first.isNull() || entry.first.data() == obj; }),
+			_deferredDeleteRetries.end());
+	}
+
+	void disconnectTargetBatch(
+			UiaDisconnectProviderFn disconnectProvider,
+			const std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> &targets,
+			bool pruneTreeCells) noexcept {
+		std::vector<QAccessible::Id> treeCellsToDelete;
+		{
+			DisconnectDepthGuard guard(_disconnectDepth);
+			for (const auto &entry : targets) {
+				QWindowsUiaBaseProvider *base = entry.second.data();
+				if (!base) {
+					continue;
+				}
+				// Only disconnect while QAccessibleInterface is still valid; Qt 5 returns
+				// UIA_E_ELEMENTNOTAVAILABLE from GetRuntimeId once accessible is gone.
+				QAccessibleInterface *acc = QAccessible::accessibleInterface(entry.first);
+				if (acc == nullptr) {
+					continue;
+				}
+				const QMetaObject *meta = base->metaObject();
+				if (!meta || std::strcmp(meta->className(), "QWindowsUiaMainProvider") != 0) {
+					continue;
+				}
+				// Qt 5.15 QAccessibleTree::child() registers QAccessibleTableCell /
+				// QAccessibleTableHeaderCell (object()==nullptr) in global QAccessibleCache
+				// without adding them to childToId, so ~QAccessibleTable() leaks them.
+				const bool isLeakedTreeVirtualChild = pruneTreeCells &&
+					acc->object() == nullptr &&
+					acc->isValid() &&
+					acc->parent() != nullptr &&
+					acc->parent()->role() == QAccessible::Tree;
+				auto *rawSimple = reinterpret_cast<IRawElementProviderSimple *>(
+					reinterpret_cast<char *>(base) + sizeof(QWindowsUiaBaseProvider));
+				disconnectProvider(rawSimple);
+				if (isLeakedTreeVirtualChild) {
+					treeCellsToDelete.push_back(entry.first);
+				}
+			}
+		}
+		for (const QAccessible::Id cellId : treeCellsToDelete) {
+			QAccessible::deleteAccessibleInterface(cellId);
+		}
+	}
+#endif
+
 	QTimer _idleTimer;
+	std::vector<QPointer<QObject>> _deferredRoots;
+	std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> _deferredTargets;
+	std::vector<QPointer<QObject>> _deferredDeleteWidgets;
+	std::vector<std::pair<QPointer<QObject>, int>> _deferredDeleteRetries;
 	std::atomic<int> _disconnectDepth{0};
 	bool _flushing = false;
+	bool _pendingIdleSweep = false;
 };
 
 class WindowsUiaWindowCleanupFilter final : public QAbstractNativeEventFilter {
@@ -325,10 +597,17 @@ public:
 			return false;
 		}
 		if (event->type() == QEvent::DeferredDelete && watched->isWidgetType()) {
-			_sweepState.disconnectWidgetTree(watched);
+			if (_sweepState.shouldDelayDeferredDelete(watched)) {
+				return true;
+			}
 			if (watched->inherits("QDialog") ||
 					watched->inherits("MeetingUI::MeetingRoomWindow")) {
-				_sweepState.scheduleIdleFlush(25);
+				_sweepState.scheduleIdleSweep(100);
+			}
+		} else if (event->type() == QEvent::Hide && !event->spontaneous() && watched->isWidgetType()) {
+			if ((watched->inherits("QDialog") || watched->inherits("QMenu")) &&
+					!IsInInboundSendMessage()) {
+				_sweepState.disconnectWidgetTree(watched, /*pruneTreeCells=*/false);
 			}
 		}
 		return false;
@@ -340,14 +619,52 @@ private:
 
 void DisconnectUiaTreeImpl(QObject *root) noexcept {
 	if (auto *state = g_activeSweepState.load(std::memory_order_acquire)) {
-		state->disconnectWidgetTree(root);
+		state->disconnectWidgetTree(root, /*pruneTreeCells=*/true);
 	}
 }
 
 void ScheduleUiaIdleImpl() noexcept {
 	if (auto *state = g_activeSweepState.load(std::memory_order_acquire)) {
-		state->scheduleIdleFlush(25);
+		state->scheduleIdleSweep(100);
 	}
+}
+
+void NotifyUiaStatusImpl(QObject *object, const QString &text) noexcept {
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+	const auto app = QCoreApplication::instance();
+	const auto sweep = g_activeSweepState.load(std::memory_order_acquire);
+	if (!object || !app || QThread::currentThread() != app->thread()
+		|| !sweep || sweep->inDisconnect() || QCoreApplication::closingDown()
+		|| IsInInboundSendMessage() || !QAccessible::isActive()) {
+		return;
+	}
+	const auto module = ::GetModuleHandleW(L"uiautomationcore.dll");
+	if (!module) return;
+	const auto raise = reinterpret_cast<decltype(&::UiaRaiseNotificationEvent)>(
+		::GetProcAddress(module, "UiaRaiseNotificationEvent"));
+	if (!raise) return;
+
+	const auto accessible = QAccessible::queryAccessibleInterface(object);
+	const auto cache = QWindowsUiaProviderCache::instance();
+	const auto base = accessible && accessible->isValid() && cache
+		? cache->providerForId(QAccessible::uniqueId(accessible)) : nullptr;
+	if (!base || std::strcmp(base->metaObject()->className(), "QWindowsUiaMainProvider") != 0) return;
+	// Use the existing Qt 5.15 provider while the control is alive.
+	auto *provider = reinterpret_cast<IRawElementProviderSimple *>(
+		reinterpret_cast<char *>(base) + sizeof(QWindowsUiaBaseProvider));
+	const auto message = ::SysAllocStringLen(reinterpret_cast<const OLECHAR *>(text.utf16()), text.size());
+	const auto activity = ::SysAllocString(L"CohavoraDevicePopup");
+	if (message && activity) {
+		provider->AddRef();
+		raise(provider, NotificationKind_ActionCompleted, NotificationProcessing_All, message, activity);
+		provider->Release();
+	}
+	::SysFreeString(activity);
+	::SysFreeString(message);
+#else
+	Q_UNUSED(object);
+	Q_UNUSED(text);
+#endif
 }
 
 } // namespace
@@ -370,6 +687,7 @@ ScopedUiaWindowCleanup::ScopedUiaWindowCleanup(QCoreApplication &app)
 	auto &hooks = detail::uiaCleanupHooks();
 	hooks.disconnectTree.store(&DisconnectUiaTreeImpl, std::memory_order_release);
 	hooks.scheduleIdle.store(&ScheduleUiaIdleImpl, std::memory_order_release);
+	hooks.notify.store(&NotifyUiaStatusImpl, std::memory_order_release);
 	app.installNativeEventFilter(&_impl->nativeFilter);
 	app.installEventFilter(&_impl->qtFilter);
 }
@@ -379,13 +697,14 @@ ScopedUiaWindowCleanup::~ScopedUiaWindowCleanup() {
 		auto &hooks = detail::uiaCleanupHooks();
 		hooks.disconnectTree.store(nullptr, std::memory_order_release);
 		hooks.scheduleIdle.store(nullptr, std::memory_order_release);
+		hooks.notify.store(nullptr, std::memory_order_release);
 		g_activeSweepState.store(nullptr, std::memory_order_release);
 		_impl->sweepState.stopSweep();
 		if (_impl->app) {
 			_impl->app->removeEventFilter(&_impl->qtFilter);
 			_impl->app->removeNativeEventFilter(&_impl->nativeFilter);
 		}
-		_impl->sweepState.flushIdleProviders();
+		_impl->sweepState.disconnectAllProvidersForShutdown();
 	}
 }
 

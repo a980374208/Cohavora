@@ -10,10 +10,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * DataChannel packet codec for screen-sharing overlay annotations (topic = "cohavora.annotation.v1").
+ * DataChannel packet codec for screen-sharing overlay annotations (topic = "cohavora.annotation.v2").
  */
 object AnnotationPacketCodec {
-    const val TOPIC = "cohavora.annotation.v1"
     const val SCOPED_TOPIC = "cohavora.annotation.v2"
     private const val MAX_POINTS = 512
     internal const val MAX_PACKET_BYTES = 64 * 1024
@@ -32,14 +31,15 @@ object AnnotationPacketCodec {
             AnnotationSyncAction.Clear -> 2
             AnnotationSyncAction.Laser -> 4
         }
-        val scoped = msg.revision > 0L && msg.shareOwner.isNotBlank() && msg.shareTrackSid.isNotBlank()
+        if (msg.revision <= 0L || msg.shareOwner.isBlank() || msg.shareTrackSid.isBlank()) {
+            return ByteArray(0)
+        }
         val json = ProtocolNative.annotationEncodeJson(
             actionInt,
             msg.shareOwner,
             msg.shareTrackSid,
             msg.revision,
             msg.inVideo,
-            scoped,
             msg.senderIdentity,
             stroke != null,
             stroke?.id.orEmpty(),
@@ -61,9 +61,9 @@ object AnnotationPacketCodec {
         return json.toByteArray(Charsets.UTF_8)
     }
 
-    fun decode(senderIdentity: String, payload: ByteArray, scoped: Boolean = false): AnnotationSyncMessage? {
+    fun decode(senderIdentity: String, payload: ByteArray): AnnotationSyncMessage? {
         if (senderIdentity.isBlank() || payload.isEmpty() || payload.size > MAX_PACKET_BYTES) return null
-        val json = ProtocolNative.annotationDecodeJson(senderIdentity, payload, scoped) ?: return null
+        val json = ProtocolNative.annotationDecodeJson(senderIdentity, payload) ?: return null
         val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
         val action = when (root.optInt("action", -1)) {
             0 -> AnnotationSyncAction.Add

@@ -140,34 +140,19 @@ if(WIN32)
     endif()
 endif()
 
-function(cohavora_compat_option current legacy description default_value)
-    if(DEFINED CACHE{${current}})
-        set(initial_value "${${current}}")
-    elseif(DEFINED CACHE{${legacy}})
-        set(initial_value "${${legacy}}")
-    else()
-        set(initial_value "${default_value}")
-    endif()
-    if(DEFINED CACHE{${legacy}})
-        message(DEPRECATION
-            "${legacy} is deprecated; use ${current}. ${current} takes precedence when both are set.")
-    endif()
-    option(${current} "${description}" "${initial_value}")
-endfunction()
-
 if(WIN32)
     set(cohavora_samples_default ON)
 else()
     set(cohavora_samples_default OFF)
 endif()
-cohavora_compat_option(COHAVORA_BUILD_SAMPLES LIVEKIT_BUILD_SAMPLES
+option(COHAVORA_BUILD_SAMPLES
     "Build standalone sample applications" ${cohavora_samples_default})
 if(APPLE OR COHAVORA_IS_OHOS)
     set(cohavora_meeting_app_default OFF)
 else()
     set(cohavora_meeting_app_default ON)
 endif()
-cohavora_compat_option(COHAVORA_BUILD_MEETING_APP LIVEKIT_BUILD_MEETING_APP
+option(COHAVORA_BUILD_MEETING_APP
     "Build the Qt meeting application" ${cohavora_meeting_app_default})
 
 option(COHAVORA_LINUX_PRODUCT_UI "Build the shared product UI on Linux" OFF)
@@ -349,6 +334,10 @@ include(cmake/CohavoraWhiteboardModel.cmake)
 include(cmake/CohavoraBusinessCore.cmake)
 include(cmake/CohavoraBusinessC.cmake)
 include(cmake/CohavoraAutomationWs.cmake)
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+include(cmake/CohavoraPlugins.cmake)
 include(cmake/CohavoraKernel.cmake)
 
 if(WIN32)
@@ -394,6 +383,11 @@ set(WEBRTC_REQUIRED_PATHS
     "${WEBRTC_RELEASE_GENERATED_DIR}/build/chromeos_buildflags.h"
     "${WEBRTC_DEBUG_LIB}"
     "${WEBRTC_RELEASE_LIB}")
+
+if(WIN32)
+    list(APPEND WEBRTC_REQUIRED_PATHS
+        "${WEBRTC_ROOT}/include/modules/video_coding/codecs/external/amf_hevc_level_limits.h")
+endif()
 if(WIN32)
     list(APPEND WEBRTC_REQUIRED_PATHS
         "${WEBRTC_ROOT}/include/third_party/boringssl/src/include/openssl/ssl.h")

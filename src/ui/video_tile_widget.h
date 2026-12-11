@@ -53,6 +53,7 @@ public:
 
 	bool isAudioMuted() const { return _isAudioMuted; }
 	void setAudioMuted(bool muted);
+	void setHandRaised(bool raised);
 	void setConnectionQuality(livekit::ConnectionQuality quality);
 	void setVideoStreamPaused(bool paused);
 	bool isVideoStreamPaused() const { return _isVideoStreamPaused; }
@@ -174,6 +175,7 @@ private:
 	bool _isVideoStreamPaused = false;
 	livekit::TrackPublication::SubscriptionError _videoSubscriptionError =
 		livekit::TrackPublication::SubscriptionError::None;
+	bool _handRaised = false;
 	livekit::ConnectionQuality _connectionQuality = livekit::ConnectionQuality::Unknown;
 	bool _isSpeaking = false;
 	bool _isPinned = false;

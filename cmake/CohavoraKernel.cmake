@@ -5,6 +5,7 @@ set(COHAVORA_KERNEL_RTC_SOURCES
     src/signal/credential_url.cpp
     src/signal/websocket_client.cpp
     src/signal/region_provider.cpp
+    src/signal/token_source.cpp
     src/signal/signal_stream.cpp
     src/signal/signal_client.cpp
     src/core/participant.cpp
@@ -12,6 +13,7 @@ set(COHAVORA_KERNEL_RTC_SOURCES
     src/core/room_publish_negotiation.cpp
     src/core/room_remote_subscription.cpp
     src/core/room_data_rpc.cpp
+    src/core/room_pipeline_latency.cpp
     src/core/room_data_track.cpp
     src/core/local_audio_track.cpp
     src/core/local_video_track.cpp
@@ -23,6 +25,8 @@ set(COHAVORA_KERNEL_RTC_SOURCES
     src/core/data_track/dtp_packet.cpp
     src/core/data_track.cpp
     src/core/whiteboard/whiteboard_session_controller.cpp
+    src/core/danmaku/danmaku_session_controller.cpp
+    src/core/poll/poll_session_controller.cpp
     src/rtc/webrtc_manager.cpp
     src/rtc/retained_vp8_decoder.cpp
     src/rtc/retained_vp8_decoder.h
@@ -34,6 +38,8 @@ set(COHAVORA_KERNEL_RTC_SOURCES
     src/rtc/video_source.cpp
     src/rtc/audio_stream.cpp
     src/rtc/video_stream.cpp
+    src/rtc/packet_trailer.cpp
+    src/rtc/encoded_video_source.cpp
     src/rtc/rtc_audio_source.cpp
     src/rtc/rtc_video_source.cpp
     src/render/owned_i420_frame.cpp
@@ -50,6 +56,7 @@ set(COHAVORA_KERNEL_RTC_SOURCES
     src/media/audio_apm.cpp
     src/media/uplink_noise_suppressor.cpp
     src/e2ee/key_provider.cpp
+    src/e2ee/invite_key_confirmation.cpp
     src/e2ee/frame_cryptor.cpp
     src/telemetry/crash_handler.cpp
     src/telemetry/crash_evidence_provider.cpp
@@ -88,6 +95,7 @@ set(COHAVORA_KERNEL_RTC_HEADERS
     src/signal/credential_url.h
     src/signal/websocket_client.h
     src/signal/region_provider.h
+    src/signal/token_source.h
     src/signal/signal_stream.h
     src/signal/signal_client.h
     src/core/room.h
@@ -107,6 +115,8 @@ set(COHAVORA_KERNEL_RTC_HEADERS
     src/core/data_track.h
     src/core/whiteboard/whiteboard_transport.h
     src/core/whiteboard/whiteboard_session_controller.h
+    src/core/danmaku/danmaku_session_controller.h
+    src/core/poll/poll_session_controller.h
     src/rtc/webrtc_manager.h
     src/rtc/audio_frame.h
     src/rtc/video_frame.h
@@ -117,6 +127,8 @@ set(COHAVORA_KERNEL_RTC_HEADERS
     src/rtc/video_source.h
     src/rtc/audio_stream.h
     src/rtc/video_stream.h
+    src/rtc/packet_trailer.h
+    src/rtc/encoded_video_source.h
     src/rtc/rtc_audio_source.h
     src/rtc/rtc_video_source.h
     src/render/owned_i420_frame.h
@@ -203,6 +215,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_PRODUCT_UI)
         src/media/linux_microphone_capture.cpp
         src/media/linux_desktop_capture.cpp
         src/media/linux/wayland_screencast.cpp
+        src/media/linux/x11_capture.cpp
         src/media/linux/pipewire_capture.cpp
         src/media/linux/system_audio_capture.cpp)
 endif()
@@ -246,6 +259,8 @@ set_target_properties(cohavora_kernel_rtc PROPERTIES
 target_link_libraries(cohavora_kernel_rtc PUBLIC
     cohavora_media_diagnostics
     cohavora_whiteboard_model
+    cohavora_business_core
+    cohavora_plugins
     asio::asio
     OpenSSL::SSL
     OpenSSL::Crypto
@@ -264,6 +279,8 @@ target_include_directories(cohavora_kernel_rtc BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rpc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/telemetry
     ${GEN_DIR}
+)
+target_include_directories(cohavora_kernel_rtc SYSTEM BEFORE PUBLIC
     ${WEBRTC_ROOT}/include
     ${WEBRTC_ROOT}/include/third_party/libyuv/include
 )

@@ -687,6 +687,12 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_chat_build_media_resum
     char* out_buf,
     size_t out_cap,
     size_t* out_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_chat_build_attachment_cache_filename(
+    const char* scope_id,
+    const char* raw_file_name,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
 
 COHAVORA_BUSINESS_C_API cohavora_attachment_assembler* cohavora_attachment_assembler_create(void);
 COHAVORA_BUSINESS_C_API void cohavora_attachment_assembler_destroy(
@@ -1573,6 +1579,24 @@ typedef enum cohavora_credential_rejection {
     COHAVORA_CRED_REJECTION_REPLACED = 3
 } cohavora_credential_rejection;
 
+typedef enum cohavora_credential_rejection_v2 {
+    COHAVORA_CRED_V2_NONE = 0,
+    COHAVORA_CRED_V2_RECOVERABLE_ACCESS_EXPIRED = 1,
+    COHAVORA_CRED_V2_TERMINAL_DUPLICATED_LOGIN = 2,
+    COHAVORA_CRED_V2_TERMINAL_PASSWORD_CHANGED = 3,
+    COHAVORA_CRED_V2_TERMINAL_ACCOUNT_DISABLED = 4,
+    COHAVORA_CRED_V2_TERMINAL_SESSION_REVOKED = 5,
+    COHAVORA_CRED_V2_TERMINAL_REFRESH_EXPIRED = 6,
+    COHAVORA_CRED_V2_TRANSIENT_BACKEND_UNAVAILABLE = 7
+} cohavora_credential_rejection_v2;
+
+typedef enum cohavora_session_recovery_action {
+    COHAVORA_RECOVERY_IGNORE = 0,
+    COHAVORA_RECOVERY_SILENT_REFRESH_REPLAY = 1,
+    COHAVORA_RECOVERY_KEEP_SESSION_BACKOFF = 2,
+    COHAVORA_RECOVERY_FORCE_LOGOUT = 3
+} cohavora_session_recovery_action;
+
 COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_account_service_scope(
     const char* endpoint,
     const char* account,
@@ -1588,6 +1612,22 @@ COHAVORA_BUSINESS_C_API int32_t cohavora_auth_classify_credential_rejection(
     int32_t business_code);
 COHAVORA_BUSINESS_C_API uint8_t cohavora_auth_can_retry_without_response(
     const char* path);
+COHAVORA_BUSINESS_C_API int32_t cohavora_auth_classify_rejection_v2(
+    int32_t http_status,
+    int32_t business_code,
+    const char* ws_or_header_reason);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_auth_can_replay_after_refresh(
+    const char* path);
+COHAVORA_BUSINESS_C_API int64_t cohavora_auth_next_proactive_refresh_delay_ms(
+    int64_t client_now_ms,
+    int64_t server_clock_offset_ms,
+    int64_t access_issued_at_ms,
+    int64_t access_expires_at_ms,
+    int32_t jitter_permille);
+COHAVORA_BUSINESS_C_API int32_t cohavora_auth_decide_recovery_action(
+    int32_t rejection_v2,
+    uint8_t refresh_transport_failed,
+    uint8_t has_refresh_token);
 COHAVORA_BUSINESS_C_API int64_t cohavora_events_retry_delay_ms(
     int64_t initial_ms,
     int64_t maximum_ms,
@@ -1696,7 +1736,6 @@ COHAVORA_BUSINESS_C_API void cohavora_offline_asr_destroy(
  * 10. Collaboration Codecs (Share Annotation, Moderation, Live Transcript)
  * ========================================================================= */
 
-#define COHAVORA_ANNOTATION_V1_TOPIC "cohavora.annotation.v1"
 #define COHAVORA_ANNOTATION_V2_TOPIC "cohavora.annotation.v2"
 #define COHAVORA_ANNOTATION_MAX_POINTS 512
 #define COHAVORA_MODERATION_HAND_TOPIC "cohavora.control"
@@ -1752,8 +1791,7 @@ typedef struct cohavora_annotation_packet_input {
     uint8_t has_start;
     uint8_t has_end;
     uint8_t has_laser_point;
-    uint8_t scoped;
-    uint8_t reserved[2];
+    uint8_t reserved[3];
 } cohavora_annotation_packet_input;
 
 typedef struct cohavora_annotation_packet_view {
@@ -1796,7 +1834,6 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_annotation_packet_enco
 COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_annotation_packet_decode_json(
     const char* sender_identity,
     const char* raw_json,
-    uint8_t scoped,
     cohavora_annotation_packet_fn visitor,
     void* user_data);
 COHAVORA_BUSINESS_C_API cohavora_annotation_tracker* cohavora_annotation_tracker_create(void);
@@ -1812,7 +1849,6 @@ COHAVORA_BUSINESS_C_API uint8_t cohavora_annotation_tracker_check_and_project(
     const char* selected_track,
     const char* sender_identity,
     const char* raw_json,
-    uint8_t scoped,
     cohavora_annotation_packet_fn visitor,
     void* user_data);
 
@@ -2079,7 +2115,11 @@ typedef enum cohavora_om_error_key {
     COHAVORA_OM_ERR_SERVER_DATA = 26,
     COHAVORA_OM_ERR_PARSE_FAILED = 27,
     COHAVORA_OM_ERR_POLICY_BLOCKED = 28,
-    COHAVORA_OM_ERR_UNKNOWN = 29
+    COHAVORA_OM_ERR_UNKNOWN = 29,
+    COHAVORA_OM_ERR_ACCOUNT_DISABLED = 30,
+    COHAVORA_OM_ERR_PASSWORD_CHANGED = 31,
+    COHAVORA_OM_ERR_SESSION_REVOKED = 32,
+    COHAVORA_OM_ERR_REFRESH_TOKEN_EXPIRED = 33
 } cohavora_om_error_key;
 
 typedef enum cohavora_event_stream_state {
@@ -2262,6 +2302,10 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_redact_log_text(
 COHAVORA_BUSINESS_C_API int32_t cohavora_account_validate_credentials(
     const char* account,
     const char* password);
+COHAVORA_BUSINESS_C_API int32_t cohavora_account_validate_password_update(
+    const char* current_password,
+    const char* new_password,
+    const char* confirm_password);
 COHAVORA_BUSINESS_C_API int32_t cohavora_om_classify_error(
     int32_t failure_layer,
     int32_t client_code,
@@ -2698,6 +2742,140 @@ COHAVORA_BUSINESS_C_API uint8_t cohavora_screen_share_adaptor_observe(
 COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_screen_share_adaptor_current_profile(
     const cohavora_screen_share_adaptor* adaptor,
     cohavora_screen_share_profile* out_profile);
+
+/* =========================================================================
+ * 14. Biometric Auth Policy (Shared Single Source of Truth)
+ * ========================================================================= */
+
+typedef enum cohavora_biometric_login_mode {
+    COHAVORA_BIO_LOGIN_PASSWORD_ONLY = 0,
+    COHAVORA_BIO_LOGIN_RESUME_UNPROTECTED = 1,
+    COHAVORA_BIO_LOGIN_BIOMETRIC_LOCKED = 2
+} cohavora_biometric_login_mode;
+
+typedef enum cohavora_biometric_logout_mode {
+    COHAVORA_BIO_LOGOUT_DIRECT_REVOKE = 0,
+    COHAVORA_BIO_LOGOUT_TWO_OPTION_SHEET = 1
+} cohavora_biometric_logout_mode;
+
+typedef enum cohavora_biometric_logout_choice {
+    COHAVORA_BIO_CHOICE_LOCK_KEEP_BIOMETRIC = 0,
+    COHAVORA_BIO_CHOICE_WIPE_AND_REVOKE = 1
+} cohavora_biometric_logout_choice;
+
+#pragma pack(push, 8)
+typedef struct cohavora_biometric_policy_input {
+    uint32_t struct_size;
+    uint8_t has_saved_token;
+    uint8_t biometric_protected;
+    uint8_t device_biometric_ready;
+    uint8_t locked_by_user;
+    uint8_t exited_from_error;
+    uint8_t remember_account;
+    uint8_t enroll_prompt_dismissed;
+    uint8_t is_guest;
+    uint8_t is_cold_start;
+    uint8_t biometric_prompt_active;
+    uint8_t reserved[2];
+} cohavora_biometric_policy_input;
+
+typedef struct cohavora_biometric_policy_decision {
+    uint32_t struct_size;
+    int32_t login_mode;  /* cohavora_biometric_login_mode */
+    int32_t logout_mode; /* cohavora_biometric_logout_mode */
+    uint8_t should_auto_prompt_biometric;
+    uint8_t should_invalidate_biometric_binding;
+    uint8_t should_show_enroll_prompt;
+    uint8_t show_password_form_and_biometric_card_only;
+    uint8_t should_hide_unprotected_resume;
+    uint8_t reserved[3];
+} cohavora_biometric_policy_decision;
+
+typedef struct cohavora_biometric_logout_effect {
+    uint32_t struct_size;
+    uint8_t should_revoke_server_token;
+    uint8_t should_clear_saved_credentials;
+    uint8_t should_clear_biometric_binding;
+    uint8_t should_set_locked_by_user;
+    uint8_t should_stop_event_stream;
+    uint8_t should_unbind_push_token;
+    uint8_t reserved[2];
+} cohavora_biometric_logout_effect;
+#pragma pack(pop)
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_biometric_policy_evaluate(
+    const cohavora_biometric_policy_input* input,
+    cohavora_biometric_policy_decision* out_decision);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_biometric_policy_on_logout_choice(
+    uint8_t biometric_protected,
+    int32_t choice, /* cohavora_biometric_logout_choice */
+    cohavora_biometric_logout_effect* out_effect);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_biometric_policy_on_server_rejection(
+    int32_t rejection_v2, /* cohavora_credential_rejection_v2 */
+    cohavora_biometric_logout_effect* out_effect);
+
+/* =========================================================================
+ * 15. Remote Control 120Hz Input Shaper (Move<=30Hz / Wheel<=60Hz / Edge Flush)
+ * ========================================================================= */
+
+typedef struct cohavora_rc_input_shaper cohavora_rc_input_shaper;
+
+COHAVORA_BUSINESS_C_API cohavora_rc_input_shaper* cohavora_rc_input_shaper_create(void);
+COHAVORA_BUSINESS_C_API void cohavora_rc_input_shaper_destroy(
+    cohavora_rc_input_shaper* shaper);
+COHAVORA_BUSINESS_C_API void cohavora_rc_input_shaper_reset(
+    cohavora_rc_input_shaper* shaper);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_rc_input_shaper_offer(
+    cohavora_rc_input_shaper* shaper,
+    const cohavora_rc_input* input,
+    uint64_t now_ms,
+    uint8_t soft_backpressure,
+    cohavora_rc_input* out_batch,
+    size_t out_cap,
+    size_t* out_count);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_rc_input_shaper_flush(
+    cohavora_rc_input_shaper* shaper,
+    uint64_t now_ms,
+    uint8_t soft_backpressure,
+    cohavora_rc_input* out_batch,
+    size_t out_cap,
+    size_t* out_count);
+
+/* =========================================================================
+ * 16. Chat Inbound Deduplication, Scoped UI ID & Remote Recall Auth
+ * ========================================================================= */
+
+typedef struct cohavora_chat_text_dedup cohavora_chat_text_dedup;
+
+COHAVORA_BUSINESS_C_API cohavora_chat_text_dedup* cohavora_chat_text_dedup_create(void);
+COHAVORA_BUSINESS_C_API void cohavora_chat_text_dedup_destroy(
+    cohavora_chat_text_dedup* dedup);
+COHAVORA_BUSINESS_C_API void cohavora_chat_text_dedup_clear(
+    cohavora_chat_text_dedup* dedup);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_chat_text_dedup_try_admit(
+    cohavora_chat_text_dedup* dedup,
+    uint64_t coordinator_session,
+    uint64_t native_room_generation,
+    uint64_t participant_incarnation,
+    uint64_t encryption_revision,
+    const char* room_sid,
+    const char* sender_identity,
+    const char* wire_msg_id,
+    int64_t now_ms);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_chat_format_remote_ui_id(
+    const char* sender_identity,
+    const char* wire_msg_id,
+    int64_t seq,
+    uint64_t local_counter,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+COHAVORA_BUSINESS_C_API uint8_t cohavora_chat_can_remote_recall(
+    const char* actor_identity,
+    uint8_t entry_is_mine,
+    const char* entry_sender_identity);
 
 #ifdef __cplusplus
 }

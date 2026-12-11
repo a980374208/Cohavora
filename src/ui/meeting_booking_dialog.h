@@ -89,6 +89,7 @@ private:
 	QPushButton *_selectInviteesButton = nullptr;
 	QCheckBox *_cameraOnJoin = nullptr;
 	QCheckBox *_microphoneOnJoin = nullptr;
+	QCheckBox *_e2eeOnMeeting = nullptr;
 	QLabel *_statusLabel = nullptr;
 	QPushButton *_submitButton = nullptr;
 	QPushButton *_cancelButton = nullptr;

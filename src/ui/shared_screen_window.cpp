@@ -93,6 +93,7 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     _annotation->hide();
     _scale = createAccessibleComboBox(_toolbar);
     _scale->setObjectName(QStringLiteral("sharedScreenScale"));
+    _scale->setAccessibleName(tr("Zoom"));
     AppTheme::setStyleVariant(*_scale, "screen-share-picker");
     for (const auto value : {0, 100, 125, 150, 200, 400})
         _scale->addItem(value ? QString::number(value) + "%" : tr("Fit to window"), value);

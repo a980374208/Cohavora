@@ -1,4 +1,5 @@
 #include "src/ui/meeting_chat_model.h"
+#include "src/core/chat_attachment_core.h"
 
 #include <QtCore/QDateTime>
 #include <QtGui/QImage>
@@ -126,6 +127,8 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
         return item.isRecalled || item.id.isEmpty() ? QVariant() : QVariant::fromValue(_thumbnails.value(item.id));
     case ItemRole:
         return QVariant::fromValue(item);
+    case DisplayOrderRole:
+        return QVariant::fromValue<qulonglong>(item.displayOrder);
     default:
         return {};
     }
@@ -167,17 +170,54 @@ void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
     if (!item.id.isEmpty() && _idToRow.contains(item.id)) {
         const int existingRow = _idToRow.value(item.id);
         if (existingRow >= 0 && existingRow < static_cast<int>(_items.size())) {
-            _items[static_cast<std::size_t>(existingRow)] = item;
-            cacheThumbnailForItem(item);
-            const QModelIndex idx = index(existingRow);
-            emit dataChanged(idx, idx);
-            return;
+            const auto &existing = _items[static_cast<std::size_t>(existingRow)];
+            const bool sameOwner =
+                (existing.isMine == item.isMine) &&
+                (existing.senderIdentity == item.senderIdentity);
+            if (sameOwner) {
+                if (existing.isRecalled) {
+                    return;
+                }
+                if (existing.displayOrder > 0) {
+                    item.displayOrder = existing.displayOrder;
+                } else if (item.displayOrder == 0) {
+                    item.displayOrder = ++_lastDisplayOrder;
+                } else {
+                    _lastDisplayOrder = (std::max)(_lastDisplayOrder, item.displayOrder);
+                }
+                _items[static_cast<std::size_t>(existingRow)] = item;
+                cacheThumbnailForItem(item);
+                const QModelIndex idx = index(existingRow);
+                emit dataChanged(idx, idx);
+                return;
+            }
+            const std::uint64_t nextOrder =
+                item.displayOrder > 0 ? item.displayOrder : (_lastDisplayOrder + 1);
+            QString scopedId = QString::fromStdString(cohavora::chat::MakeRemoteChatUiId(
+                item.senderIdentity.toStdString(),
+                item.id.toStdString(),
+                item.seq,
+                nextOrder));
+            if (_idToRow.contains(scopedId)) {
+                std::uint64_t suffix = 1;
+                while (_idToRow.contains(QStringLiteral("%1#%2").arg(scopedId).arg(suffix))) {
+                    ++suffix;
+                }
+                scopedId = QStringLiteral("%1#%2").arg(scopedId).arg(suffix);
+            }
+            item.id = std::move(scopedId);
         }
+    }
+
+    if (item.displayOrder == 0) {
+        item.displayOrder = ++_lastDisplayOrder;
+    } else {
+        _lastDisplayOrder = (std::max)(_lastDisplayOrder, item.displayOrder);
     }
 
     int insertIndex = static_cast<int>(_items.size());
     for (int i = static_cast<int>(_items.size()) - 1; i >= 0; --i) {
-        if (item.seq >= _items[static_cast<std::size_t>(i)].seq) {
+        if (item.displayOrder >= _items[static_cast<std::size_t>(i)].displayOrder) {
             insertIndex = i + 1;
             break;
         }
@@ -196,15 +236,19 @@ void MeetingChatModel::setMessages(const QVector<ChatMessageItem> &messages) {
     _items.clear();
     _idToRow.clear();
     _thumbnails.clear();
+    _lastDisplayOrder = 0;
     _items.reserve(static_cast<std::size_t>(messages.size()));
     for (auto item : messages) {
         if (item.seq <= 0) {
             item.seq = (item.timestamp > 0) ? item.timestamp : QDateTime::currentMSecsSinceEpoch();
         }
+        _lastDisplayOrder = (std::max)(_lastDisplayOrder, item.displayOrder);
         _items.push_back(std::move(item));
     }
     std::stable_sort(_items.begin(), _items.end(),
-        [](const ChatMessageItem &a, const ChatMessageItem &b) { return a.seq < b.seq; });
+        [](const ChatMessageItem &a, const ChatMessageItem &b) {
+            return a.displayOrder < b.displayOrder;
+        });
     rebuildIndexMapFrom(0);
     for (const auto &item : _items) {
         cacheThumbnailForItem(item);
@@ -213,6 +257,7 @@ void MeetingChatModel::setMessages(const QVector<ChatMessageItem> &messages) {
 }
 
 void MeetingChatModel::clear() {
+    _lastDisplayOrder = 0;
     if (_items.empty()) {
         return;
     }
@@ -313,7 +358,7 @@ bool MeetingChatModel::markRecalled(
     bool bypassSenderCheck) {
     int row = _idToRow.value(messageId, -1);
     const QString prefix = QStringLiteral("attachment-seq/");
-    if (!bypassSenderCheck && messageId.startsWith(prefix)) {
+    if (!bypassSenderCheck && row < 0 && messageId.startsWith(prefix)) {
         bool valid = false;
         const auto seq = messageId.mid(prefix.size()).toLongLong(&valid);
         if (!valid || seq <= 0 || actorIdentity.isEmpty()) return false;
@@ -324,6 +369,15 @@ bool MeetingChatModel::markRecalled(
         if (it == _items.end()) return false;
         row = static_cast<int>(it - _items.begin());
     }
+    if (!bypassSenderCheck && row < 0 && !actorIdentity.isEmpty() && !messageId.isEmpty() &&
+        !messageId.startsWith(prefix)) {
+        const QString scopedId = QString::fromStdString(cohavora::chat::MakeRemoteChatUiId(
+            actorIdentity.toStdString(),
+            messageId.toStdString(),
+            0,
+            0));
+        row = _idToRow.value(scopedId, -1);
+    }
     if (row < 0 || row >= static_cast<int>(_items.size())) {
         return false;
     }
@@ -332,7 +386,10 @@ bool MeetingChatModel::markRecalled(
         return false;
     }
     if (!bypassSenderCheck) {
-        if (actorIdentity.isEmpty() || item.senderIdentity != actorIdentity) {
+        if (!cohavora::chat::CanRemoteRecall(
+                actorIdentity.toStdString(),
+                item.isMine,
+                item.senderIdentity.toStdString())) {
             return false;
         }
     }

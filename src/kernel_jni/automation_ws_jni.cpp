@@ -175,7 +175,7 @@ Java_com_cohavora_kernel_AutomationWsBridge_nativeStart(
         if (!global_cb || env->ExceptionCheck()) {
             ClearPendingJavaException(env);
             if (global_cb) {
-                env->DeleteLocalRef(global_cb);
+                env->DeleteGlobalRef(global_cb);
             }
             ScrubStdString(secret_utf8);
             return static_cast<jint>(COHAVORA_STATUS_INTERNAL_ERROR);

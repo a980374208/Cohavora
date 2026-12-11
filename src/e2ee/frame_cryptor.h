@@ -71,17 +71,26 @@ struct E2eeOptions {
     int media_key_index{0};
 };
 
+struct FrameCryptorControl {
+    std::atomic<int> override_key_index{-1};
+    std::atomic<bool> gate_enabled{true};
+    std::atomic<int> key_ring_size{16};
+    std::atomic<EncryptionState> live_state{EncryptionState::NEW};
+};
+
 class FrameCryptor {
 public:
     FrameCryptor(const std::string& participant_identity,
                  const std::string& track_sid,
-                 std::shared_ptr<KeyProvider> key_provider);
+                 std::shared_ptr<KeyProvider> key_provider,
+                 std::shared_ptr<FrameCryptorControl> control = nullptr);
 
-    bool enabled() const { return enabled_; }
-    void set_enabled(bool enabled) { enabled_ = enabled; }
+    bool enabled() const;
+    void set_enabled(bool enabled);
 
-    EncryptionState state() const { return state_; }
-    void set_key_index(int index) { key_index_ = index; }
+    EncryptionState state() const;
+    int key_index() const noexcept;
+    void set_key_index(int index);
 
     // AES-256-GCM Encrypt Frame Payload
     bool EncryptFrame(const std::vector<uint8_t>& unencrypted_payload, std::vector<uint8_t>& encrypted_payload);
@@ -93,8 +102,9 @@ private:
     std::string participant_identity_;
     std::string track_sid_;
     std::shared_ptr<KeyProvider> key_provider_;
-    bool enabled_{true};
-    int key_index_{0};
+    std::shared_ptr<FrameCryptorControl> control_;
+    std::atomic<bool> enabled_{true};
+    std::atomic<int> key_index_{0};
     EncryptionState state_{EncryptionState::NEW};
 };
 
@@ -185,7 +195,8 @@ public:
     webrtc::scoped_refptr<webrtc::FrameTransformerInterface> CreateSenderCryptor(
         webrtc::Thread* signaling, const std::string& identity,
         const std::string& track, const std::string& codec, uint64_t generation,
-        bool allow_vp8_fallback = false);
+        bool allow_vp8_fallback = false,
+        std::function<void()>* retire = nullptr);
     webrtc::scoped_refptr<webrtc::FrameTransformerInterface> CreateReceiverCryptor(
         webrtc::Thread* signaling, const std::string& identity,
         const std::string& track, bool video, uint64_t generation,
@@ -232,11 +243,33 @@ public:
 
     std::vector<std::shared_ptr<FrameCryptor>> frame_cryptors() const;
 
+    void RetireTrackControl(const std::string& participant_identity,
+                            const std::string& track_sid,
+                            uint64_t generation = 0);
+    void RetireParticipantControls(const std::string& participant_identity,
+                                   uint64_t generation = 0);
+    void RetireStaleGenerationControls(uint64_t min_active_generation);
+    std::size_t cryptor_control_count() const;
+
     void RatchetKey() {
         (void)RatchetSharedKey(0);
     }
 
 private:
+    struct ControlRegistry;
+    std::shared_ptr<FrameCryptorControl> GetOrCreateControlLocked(
+        const std::string& participant_identity,
+        const std::string& track_sid);
+    std::shared_ptr<FrameCryptorControl> FindControlLocked(
+        const std::string& participant_identity,
+        const std::string& track_sid) const;
+    std::pair<std::shared_ptr<FrameCryptorControl>, std::shared_ptr<void>>
+    AcquireBindingControlLocked(
+        const std::string& participant_identity,
+        const std::string& track_sid,
+        uint64_t generation);
+    int ResolveKeyRingSize() const noexcept;
+
     E2eeOptions options_;
     std::shared_ptr<void> media_owner_ = std::make_shared<int>(0);
     bool enabled_{true};
@@ -244,7 +277,7 @@ private:
     uint64_t data_packet_policy_revision_{0};
     std::shared_ptr<DataPacketCryptor> data_packet_cryptor_;
     mutable std::mutex mutex_;
-    std::map<std::pair<std::string, std::string>, std::shared_ptr<FrameCryptor>> cryptors_;
+    std::shared_ptr<ControlRegistry> control_registry_;
     MediaStateChangedHandler media_state_changed_handler_;
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     std::shared_ptr<BoundedMediaFrameTrace> media_frame_trace_;

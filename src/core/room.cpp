@@ -22,10 +22,36 @@
 #endif
 #include <future>
 #include <limits>
+#if __has_include(<spdlog/spdlog.h>)
+#include <spdlog/spdlog.h>
+#define COHAVORA_ROOM_HAS_SPDLOG 1
+#else
+#define COHAVORA_ROOM_HAS_SPDLOG 0
+#endif
 
 namespace livekit {
 
 namespace {
+
+std::string ExtractSdpIceUfrag(std::string_view sdp) {
+    std::size_t pos = 0;
+    while (pos < sdp.size()) {
+        const std::size_t end = sdp.find('\n', pos);
+        std::string_view line = (end == std::string_view::npos)
+            ? sdp.substr(pos)
+            : sdp.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        constexpr std::string_view kPrefix = "a=ice-ufrag:";
+        if (line.starts_with(kPrefix)) {
+            return std::string(line.substr(kPrefix.size()));
+        }
+        if (end == std::string_view::npos) break;
+        pos = end + 1;
+    }
+    return {};
+}
 
 TrackSource TrackSourceFromProto(proto::TrackSource source) {
     switch (source) {
@@ -1234,6 +1260,20 @@ void Room::EnqueueParticipantEventLocked(ParticipantEvent event,
         };
     }
     participant_events_.emplace_back(std::move(event), std::move(e2ee_owner), encryption_revision);
+    const std::size_t queue_depth = participant_events_.size();
+    if (queue_depth > kParticipantEventQueueWarnDepth) {
+        const auto now = std::chrono::steady_clock::now();
+        if (last_event_queue_depth_warn_at_.time_since_epoch().count() == 0 ||
+            (now - last_event_queue_depth_warn_at_) >= std::chrono::seconds(1)) {
+            last_event_queue_depth_warn_at_ = now;
+#if COHAVORA_ROOM_HAS_SPDLOG
+            spdlog::warn(
+                "[Room] participant_events_ queue depth {} exceeded threshold {}",
+                queue_depth,
+                kParticipantEventQueueWarnDepth);
+#endif
+        }
+    }
     if (participant_event_drain_scheduled_) return;
 
     participant_event_drain_scheduled_ = true;
@@ -1290,19 +1330,62 @@ void Room::EnqueueRosterLocked() {
 void Room::DrainParticipantEvents() {
     std::vector<QueuedParticipantEvent> batch;
     std::vector<std::shared_ptr<RoomListener>> listeners;
+    std::size_t queue_depth_before_pop = 0;
+    std::chrono::milliseconds max_dwell_ms{0};
+    bool warn_depth = false;
+    bool warn_dwell = false;
     {
         std::lock_guard lock(room_mutex_);
         if (participant_event_drain_paused_) {
             ++participant_event_paused_attempts_;
             return;
         }
+        const auto now = std::chrono::steady_clock::now();
+        queue_depth_before_pop = participant_events_.size();
         const auto count = std::min<std::size_t>(64, participant_events_.size());
         batch.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
-            batch.push_back(std::move(participant_events_.front()));
+            auto& front = participant_events_.front();
+            const auto dwell = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - front.enqueued_at);
+            if (dwell > max_dwell_ms) {
+                max_dwell_ms = dwell;
+            }
+            batch.push_back(std::move(front));
             participant_events_.pop_front();
         }
+        if (queue_depth_before_pop > kParticipantEventQueueWarnDepth &&
+            (last_event_queue_depth_log_at_.time_since_epoch().count() == 0 ||
+             (now - last_event_queue_depth_log_at_) >= std::chrono::seconds(1))) {
+            last_event_queue_depth_log_at_ = now;
+            warn_depth = true;
+        }
+        if (max_dwell_ms > kParticipantEventDwellWarnThreshold &&
+            (last_event_queue_dwell_warn_at_.time_since_epoch().count() == 0 ||
+             (now - last_event_queue_dwell_warn_at_) >= std::chrono::seconds(1))) {
+            last_event_queue_dwell_warn_at_ = now;
+            warn_dwell = true;
+        }
         listeners = listeners_;
+    }
+
+    if (warn_depth) {
+        Log("WARNING", "EVENT_QUEUE_DEPTH",
+            "Room participant event queue depth=" + std::to_string(queue_depth_before_pop) +
+            " exceeded threshold=" + std::to_string(kParticipantEventQueueWarnDepth));
+    }
+    if (warn_dwell) {
+#if COHAVORA_ROOM_HAS_SPDLOG
+        spdlog::warn(
+            "[Room] participant_events_ item dwell {}ms exceeded threshold {}ms (queue_depth={})",
+            max_dwell_ms.count(),
+            kParticipantEventDwellWarnThreshold.count(),
+            queue_depth_before_pop);
+#endif
+        Log("WARNING", "EVENT_QUEUE_DWELL",
+            "Room participant event dwell_ms=" + std::to_string(max_dwell_ms.count()) +
+            " exceeded threshold_ms=" + std::to_string(kParticipantEventDwellWarnThreshold.count()) +
+            " (queue_depth=" + std::to_string(queue_depth_before_pop) + ")");
     }
 
     for (const auto& event : batch) {
@@ -1382,7 +1465,7 @@ SenderContext Room::ResolveSenderContextLocked(
             sender.key = membership->key;
             sender.ticket = membership;
             const auto snapshot = resolved->SnapshotState();
-            sender.display_name = snapshot.name.empty() ? snapshot.identity : snapshot.name;
+            sender.display_name = ResolveParticipantDisplayName(snapshot);
         }
     } else if (participant_sid.empty() && participant_identity.empty()) {
         sender.origin = SenderOrigin::Server;
@@ -1501,10 +1584,14 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             ResetReliableDataStateLocked();
         }
         generation = session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (e2ee_manager_) {
+            e2ee_manager_->RetireStaleGenerationControls(generation);
+        }
         connect_accepted_at = std::chrono::steady_clock::now();
         operation_timeouts_ = attempt_options.timeouts;
         session_rtc_config_ = attempt_options.rtc_config;
         session_signal_url_ = attempt_url;
+        session_enable_packet_trailer_ = attempt_options.enable_packet_trailer;
         require_media_connection_ = attempt_options.create_webrtc_pc;
         instrumentation_hooks = connect_attempt_instrumentation_;
         telemetry_owner = session_telemetry_.lock();
@@ -1819,13 +1906,45 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                 }
             }
         );
+        local_participant_->SetPublishDtmfHandler(
+            [weak_local_owner, generation, local_sender](
+                uint32_t code, const std::string& digit,
+                const std::vector<std::string>& destination_identities) -> bool {
+                if (auto owner = weak_local_owner.lock()) {
+                    return owner->PublishDtmfDetailed(
+                               code, digit, destination_identities, generation, local_sender) ==
+                        Room::PublishDtmfStatus::Accepted;
+                }
+                return false;
+            }
+        );
+        local_participant_->SetAsyncPublishDtmfHandler(
+            [weak_local_owner, generation, local_sender](
+                uint32_t code, std::string digit,
+                std::vector<std::string> destination_identities) -> asio::awaitable<bool> {
+                auto owner = weak_local_owner.lock();
+                if (!owner) {
+                    co_return false;
+                }
+                co_return co_await owner->PublishDtmfAsync(
+                    code, std::move(digit), std::move(destination_identities),
+                    Room::kDefaultDtmfMinInterval, generation, local_sender);
+            }
+        );
 
         // Bind LocalParticipant native track publish handler
         local_participant_->SetAsyncPublishTrackHandler(
-            [self, generation](std::shared_ptr<Track> track,
+            [weak_local_owner, generation](std::shared_ptr<Track> track,
                    const proto::SignalRequest& request)
                 -> asio::awaitable<std::shared_ptr<TrackPublication>> {
-                co_return co_await self->PublishLocalTrackAsync(std::move(track), request, generation);
+                auto owner = weak_local_owner.lock();
+                if (!owner) {
+                    throw OperationError(OperationKind::PublishTrack,
+                                         OperationErrorCode::SessionInvalid,
+                                         "publish_validate",
+                                         "local participant session expired");
+                }
+                co_return co_await owner->PublishLocalTrackAsync(std::move(track), request, generation);
             }
         );
 
@@ -1966,6 +2085,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             subscriber_observer_ = std::move(native.subscriber_observer);
             publisher_pc_ = std::move(native.publisher);
             subscriber_pc_ = std::move(native.subscriber);
+            ResetIceCandidateStateLocked(true, true);
             native_e2ee_policy_ = std::move(native.encryption_policy);
             reliable_dc_ = std::move(native.reliable);
             lossy_dc_ = std::move(native.lossy);
@@ -2168,6 +2288,8 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         ConnectionState previous_state = ConnectionState::Disconnected;
         bool emit_disconnected = false;
         uint64_t rollback_generation = 0;
+        std::shared_ptr<E2eeManager> rollback_e2ee;
+        std::vector<std::string> rollback_identities;
         {
             std::lock_guard lock(room_mutex_);
             previous_state = connection_state_;
@@ -2183,6 +2305,15 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                     !restart_connect && previous_state != ConnectionState::Disconnected;
             }
             if (owns_installed_session) {
+                rollback_e2ee = e2ee_manager_;
+                if (local_participant_ && !local_participant_->identity().empty()) {
+                    rollback_identities.push_back(local_participant_->identity());
+                }
+                for (const auto& [_, remote] : remote_participants_) {
+                    if (remote && !remote->identity().empty()) {
+                        rollback_identities.push_back(remote->identity());
+                    }
+                }
                 installed_session_generation_ = 0;
                 signal = std::move(signal_client_);
                 join_response_.reset();
@@ -2199,6 +2330,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                 subscriber = std::move(subscriber_pc_);
                 publisher_observer = std::move(publisher_observer_);
                 subscriber_observer = std::move(subscriber_observer_);
+                ResetIceCandidateStateLocked(true, true);
                 if (reliable_dc_) {
                     data_channels.push_back(reliable_dc_);
                     reliable_dc_ = nullptr;
@@ -2253,7 +2385,18 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         data_channels.clear();
         if (publisher) publisher->Close();
         if (subscriber && subscriber != publisher) subscriber->Close();
+        if (cleanup_shared_state && !rollback_e2ee) {
+            std::lock_guard lock(room_mutex_);
+            rollback_e2ee = e2ee_manager_;
+        }
         DetachRemoteTrackSinks(std::move(track_sinks));
+        if (rollback_e2ee) {
+            const uint64_t cutoff = rollback_generation != 0 ? rollback_generation : (generation + 1);
+            for (const auto& id : rollback_identities) {
+                rollback_e2ee->RetireParticipantControls(id, generation);
+            }
+            rollback_e2ee->RetireStaleGenerationControls(cutoff);
+        }
         publisher = nullptr;
         subscriber = nullptr;
         publisher_observer.reset();
@@ -2287,12 +2430,15 @@ void Room::Disconnect(RoomDisconnectReason reason) {
     std::vector<RemoteTrackSinkBinding> track_sinks;
     PendingOperationCleanup pending;
     std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
+    std::shared_ptr<E2eeManager> disconnect_e2ee;
+    std::vector<std::string> session_identities;
     uint64_t disconnected_generation = 0;
     {
         std::lock_guard lock(room_mutex_);
         if (connection_state_ == ConnectionState::Disconnected &&
             installed_session_generation_ == 0 &&
             !reconnect_active_) {
+            CancelPendingDtmfLocked();
             retired_events.swap(participant_events_);
             return; // The lock is destroyed before the local payload queue.
         }
@@ -2303,6 +2449,15 @@ void Room::Disconnect(RoomDisconnectReason reason) {
         disconnected_generation =
             session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
         installed_session_generation_ = 0;
+        disconnect_e2ee = e2ee_manager_;
+        if (local_participant_ && !local_participant_->identity().empty()) {
+            session_identities.push_back(local_participant_->identity());
+        }
+        for (const auto& [_, remote] : remote_participants_) {
+            if (remote && !remote->identity().empty()) {
+                session_identities.push_back(remote->identity());
+            }
+        }
         listeners_snapshot = listeners_;
         signal = std::move(signal_client_);
         join_response_.reset();
@@ -2313,6 +2468,7 @@ void Room::Disconnect(RoomDisconnectReason reason) {
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        ResetIceCandidateStateLocked(true, true);
         if (local_participant_) {
             local_participant_->set_disconnect_reason(reason);
         }
@@ -2402,6 +2558,12 @@ void Room::Disconnect(RoomDisconnectReason reason) {
     if (publisher) publisher->Close();
     if (subscriber && subscriber != publisher) subscriber->Close();
     DetachRemoteTrackSinks(std::move(track_sinks));
+    if (disconnect_e2ee) {
+        for (const auto& id : session_identities) {
+            disconnect_e2ee->RetireParticipantControls(id, disconnected_generation);
+        }
+        disconnect_e2ee->RetireStaleGenerationControls(disconnected_generation);
+    }
 
     publisher = nullptr;
     subscriber = nullptr;
@@ -2436,12 +2598,15 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
     std::vector<RemoteTrackSinkBinding> track_sinks;
     PendingOperationCleanup pending;
     std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
+    std::shared_ptr<E2eeManager> disconnect_e2ee;
+    std::vector<std::string> session_identities;
     uint64_t disconnected_generation = 0;
     {
         std::lock_guard lock(room_mutex_);
         if (connection_state_ == ConnectionState::Disconnected &&
             installed_session_generation_ == 0 &&
             !reconnect_active_) {
+            CancelPendingDtmfLocked();
             retired_events.swap(participant_events_);
             co_return; // Payloads outlive the lock, including this early exit.
         }
@@ -2452,6 +2617,15 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
         disconnected_generation =
             session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
         installed_session_generation_ = 0;
+        disconnect_e2ee = e2ee_manager_;
+        if (local_participant_ && !local_participant_->identity().empty()) {
+            session_identities.push_back(local_participant_->identity());
+        }
+        for (const auto& [_, remote] : remote_participants_) {
+            if (remote && !remote->identity().empty()) {
+                session_identities.push_back(remote->identity());
+            }
+        }
         listeners_snapshot = listeners_;
         signal = std::move(signal_client_);
         join_response_.reset();
@@ -2462,6 +2636,7 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        ResetIceCandidateStateLocked(true, true);
         if (local_participant_) {
             local_participant_->set_disconnect_reason(reason);
         }
@@ -2557,6 +2732,12 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
     if (publisher) publisher->Close();
     if (subscriber && subscriber != publisher) subscriber->Close();
     DetachRemoteTrackSinks(std::move(track_sinks));
+    if (disconnect_e2ee) {
+        for (const auto& id : session_identities) {
+            disconnect_e2ee->RetireParticipantControls(id, disconnected_generation);
+        }
+        disconnect_e2ee->RetireStaleGenerationControls(disconnected_generation);
+    }
 
     publisher = nullptr;
     subscriber = nullptr;
@@ -2639,6 +2820,8 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
     std::vector<std::shared_ptr<webrtc::DataChannelObserver>> data_channel_observers;
     std::vector<RemoteTrackSinkBinding> track_sinks;
     PendingOperationCleanup pending;
+    std::shared_ptr<E2eeManager> disconnect_e2ee;
+    std::vector<std::string> session_identities;
     uint64_t disconnected_generation = 0;
     {
         std::lock_guard lock(room_mutex_);
@@ -2646,6 +2829,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         if (connection_state_ == ConnectionState::Disconnected &&
             installed_session_generation_ == 0) {
             server_disconnect_finalizing_ = false;
+            CancelPendingDtmfLocked();
             retired_events.swap(participant_events_);
             co_return;
         }
@@ -2657,6 +2841,15 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         disconnected_generation =
             session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
         installed_session_generation_ = 0;
+        disconnect_e2ee = e2ee_manager_;
+        if (local_participant_ && !local_participant_->identity().empty()) {
+            session_identities.push_back(local_participant_->identity());
+        }
+        for (const auto& [_, remote] : remote_participants_) {
+            if (remote && !remote->identity().empty()) {
+                session_identities.push_back(remote->identity());
+            }
+        }
         listeners_snapshot = listeners_;
         signal = std::move(signal_client_);
         join_response_.reset();
@@ -2667,6 +2860,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        ResetIceCandidateStateLocked(true, true);
         if (local_participant_) {
             local_participant_->set_disconnect_reason(reason);
         }
@@ -2720,6 +2914,12 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
     if (publisher) publisher->Close();
     if (subscriber && subscriber != publisher) subscriber->Close();
     DetachRemoteTrackSinks(std::move(track_sinks));
+    if (disconnect_e2ee) {
+        for (const auto& id : session_identities) {
+            disconnect_e2ee->RetireParticipantControls(id, disconnected_generation);
+        }
+        disconnect_e2ee->RetireStaleGenerationControls(disconnected_generation);
+    }
     LifecycleListenerDelivery delivery;
     delivery.kind = LifecycleListenerEventKind::Disconnected;
     delivery.generation = disconnected_generation;
@@ -2800,6 +3000,7 @@ void Room::TriggerMediaReconnect(uint64_t generation, const char* reason) {
             return;
         }
         connection_state_ = ConnectionState::Reconnecting;
+        InvalidatePipelineSamplingLocked();
         reconnect_attempts_++;
         CancelIceDisconnectWatchLocked(-1);
         PauseSubscriptionSendingLocked();
@@ -3115,6 +3316,9 @@ Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
     incoming_data_streams_ = std::make_unique<IncomingDataStreamAssembler>();
     incoming_reader_budget_ = std::make_shared<DataStreamReaderBudget>();
     PendingOperationCleanup pending;
+    if (inbound_rpc_admission_) {
+        inbound_rpc_admission_->ResetDedup();
+    }
     {
         std::lock_guard lock(pending_rpc_mutex_);
         for (auto& [id, call] : pending_rpc_calls_) {
@@ -3150,9 +3354,19 @@ Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
     }
     pending_track_publishes_.clear();
     published_sender_track_ids_.clear();
+    auto sender_crypto_retires = std::move(published_sender_crypto_retires_);
+    published_sender_crypto_retires_.clear();
+    CancelPendingDtmfLocked();
     if (!reconnect_active_) {
         media_publication_policies_.clear();
         if (!publisher_pc_ && !subscriber_pc_) native_e2ee_policy_.reset();
+    }
+    for (auto& [_, retire_list] : sender_crypto_retires) {
+        for (auto& retire_fn : retire_list) {
+            if (retire_fn) {
+                try { retire_fn(); } catch (...) {}
+            }
+        }
     }
     return pending;
 }
@@ -3315,6 +3529,7 @@ void Room::HandleSignalEvent(const SignalEvent& event, uint64_t event_generation
                            connection_state_ == ConnectionState::Connected &&
                            reconnect_attempts_ < kMaxReconnectAttempts) {
                     connection_state_ = ConnectionState::Reconnecting;
+                    InvalidatePipelineSamplingLocked();
                     reconnect_attempts_++;
                     PauseSubscriptionSendingLocked();
                     CancelIceDisconnectWatchLocked(-1);
@@ -3872,12 +4087,18 @@ void Room::HandleSignalMessage(
         std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
         std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
         std::string telemetry_key;
+        std::shared_ptr<E2eeManager> unpub_e2ee;
+        std::string unpub_identity;
+        std::vector<std::string> unpub_sender_ids;
+        std::vector<std::function<void()>> unpub_retire_cryptors;
         {
             std::lock_guard lock(room_mutex_);
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             event_generation = session_generation_.load(std::memory_order_acquire);
+            unpub_e2ee = e2ee_manager_;
             if (local_participant_) {
                 local_snapshot = local_participant_;
+                unpub_identity = local_participant_->identity();
                 pub = local_participant_->get_publication(track_sid);
                 if (pub) {
                     track = pub->track();
@@ -3893,17 +4114,40 @@ void Room::HandleSignalMessage(
                                    return record.previous_sid == track_sid || (track && record.track == track);
                                }),
                 published_track_records_.end());
+            pub_pc = publisher_pc_;
             pending_local_unpublishes_.erase(track_sid);
             if (track) {
                 media_publication_policies_.erase(track.get());
-                published_sender_track_ids_.erase(track.get());
+                if (const auto ids_it = published_sender_track_ids_.find(track.get());
+                    ids_it != published_sender_track_ids_.end()) {
+                    unpub_sender_ids = ids_it->second;
+                }
+                if (!pub_pc || !pub) {
+                    if (const auto ret_it = published_sender_crypto_retires_.find(track.get());
+                        ret_it != published_sender_crypto_retires_.end()) {
+                        unpub_retire_cryptors = std::move(ret_it->second);
+                        published_sender_crypto_retires_.erase(ret_it);
+                    }
+                    published_sender_track_ids_.erase(track.get());
+                }
                 if (track->rtc_track()) {
                     telemetry_key = LocalPublishTelemetryKey(track->rtc_track()->id());
+                    unpub_sender_ids.push_back(track->rtc_track()->id());
                 }
             }
-            pub_pc = publisher_pc_;
             telemetry_owner = session_telemetry_.lock();
             listeners_snapshot = listeners_;
+        }
+        for (auto& retire_fn : unpub_retire_cryptors) {
+            if (retire_fn) {
+                try { retire_fn(); } catch (...) {}
+            }
+        }
+        if (unpub_e2ee && !unpub_identity.empty()) {
+            for (const auto& sender_id : unpub_sender_ids) {
+                unpub_e2ee->RetireTrackControl(unpub_identity, sender_id, event_generation);
+            }
+            unpub_e2ee->RetireTrackControl(unpub_identity, track_sid, event_generation);
         }
         if (pub) {
             if (pub_pc && track) {
@@ -4095,6 +4339,9 @@ void Room::UpdateParticipants(
 
     std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
     std::shared_ptr<SignalClient> signal_snapshot;
+    std::shared_ptr<E2eeManager> e2ee_snapshot;
+    std::vector<std::pair<std::string, std::string>> retired_remote_track_controls;
+    std::vector<std::string> departed_identities;
     std::vector<TrackKey> removed_track_keys;
     std::vector<std::string> removed_video_telemetry_keys;
     std::vector<std::string> removed_audio_telemetry_keys;
@@ -4105,6 +4352,7 @@ void Room::UpdateParticipants(
         if (!IsSignalGenerationCurrentLocked(event_generation)) return;
         event_generation = session_generation_.load(std::memory_order_acquire);
         signal_snapshot = signal_client_;
+        e2ee_snapshot = e2ee_manager_;
         const bool emit_events = (connection_state_ != ConnectionState::Connecting);
         if (emit_events) {
             listeners_snapshot = listeners_;
@@ -4160,6 +4408,9 @@ void Room::UpdateParticipants(
                 retire_remote_data_track_locked(remote, dt_sid);
             }
             for (const auto& [sid, publication] : remote->tracks()) {
+                if (!remote->identity().empty() && !sid.empty()) {
+                    retired_remote_track_controls.emplace_back(remote->identity(), sid);
+                }
                 const auto intent_key = MakeSubscriptionIntentKeyLocked(
                     remote->sid(), remote->identity(), sid);
                 subscription_intents_.erase(intent_key);
@@ -4557,6 +4808,15 @@ void Room::UpdateParticipants(
                 }
             }
         }
+        for (const auto& departed : disconnected) {
+            if (!departed || departed->identity().empty()) continue;
+            if (local_participant_ && local_participant_->identity() == departed->identity()) {
+                continue;
+            }
+            if (!RemoteParticipantByIdentityLocked(departed->identity())) {
+                departed_identities.push_back(departed->identity());
+            }
+        }
     }
 
     if (const auto telemetry_owner = session_telemetry_.lock()) {
@@ -4590,6 +4850,19 @@ void Room::UpdateParticipants(
         }
     }
     DetachRemoteTrackSinks(TakeRemoteTrackSinksForTrackKeys(removed_track_keys));
+    if (e2ee_snapshot) {
+        for (const auto& [remote_p, pub] : unpublished_tracks) {
+            if (remote_p && pub) {
+                e2ee_snapshot->RetireTrackControl(remote_p->identity(), pub->sid(), event_generation);
+            }
+        }
+        for (const auto& [identity, track_sid] : retired_remote_track_controls) {
+            e2ee_snapshot->RetireTrackControl(identity, track_sid, event_generation);
+        }
+        for (const auto& identity : departed_identities) {
+            e2ee_snapshot->RetireParticipantControls(identity, event_generation);
+        }
+    }
     RemoveRemoteMediaTrackReferences(removed_tracks);
 
     for (const auto& [publication, serial] : encryption_rejected_bindings)
@@ -4927,6 +5200,9 @@ void Room::EnableE2ee(const E2eeOptions& options) {
         (e2ee_manager_ && e2ee_manager_->HasActiveMediaBindings())) {
         throw std::logic_error("retire media publications before replacing encryption policy");
     }
+    if (options.encryption_type != EncryptionType::NONE) {
+        CancelPendingDtmfLocked();
+    }
     e2ee_manager_ = std::make_shared<E2eeManager>(options);
     std::weak_ptr<E2eeManager> manager = e2ee_manager_;
     e2ee_manager_->SetMediaStateChangedHandler([weak = weak_from_this(), manager](
@@ -5028,6 +5304,130 @@ void Room::SendTrickleCandidate(const std::string& sdp, const std::string& sdp_m
     if (signal) signal->Send(req);
 }
 
+void Room::ResetIceCandidateStateLocked(bool bump_pub, bool bump_sub) {
+    if (bump_pub) {
+        ++pub_ice_epoch_;
+        pending_pub_ice_candidates_.clear();
+        pending_pub_ice_bytes_ = 0;
+    }
+    if (bump_sub) {
+        ++sub_ice_epoch_;
+        pending_sub_ice_candidates_.clear();
+        pending_sub_ice_bytes_ = 0;
+        last_sub_remote_ice_ufrag_.clear();
+    }
+}
+
+void Room::PurgeExpiredPendingIceLocked(
+    std::deque<PendingIceCandidate>& queue,
+    std::size_t& total_bytes,
+    uint64_t current_epoch,
+    std::chrono::steady_clock::time_point now) {
+    for (auto it = queue.begin(); it != queue.end();) {
+        const bool stale_epoch = (it->epoch != current_epoch);
+        const bool expired = (now >= it->enqueued_at &&
+                              (now - it->enqueued_at) > kPendingIceCandidateTtl);
+        if (stale_epoch || expired) {
+            total_bytes = total_bytes >= it->byte_size ? (total_bytes - it->byte_size) : 0;
+            it = queue.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool Room::EnqueuePendingIceCandidateLocked(
+    bool is_publisher,
+    uint64_t expected_epoch,
+    std::string sdp_mid,
+    int sdp_mline_index,
+    std::string sdp,
+    std::chrono::steady_clock::time_point now) {
+    const uint64_t current_epoch = is_publisher ? pub_ice_epoch_ : sub_ice_epoch_;
+    if (expected_epoch == 0 || expected_epoch != current_epoch) {
+        return false;
+    }
+    const std::size_t candidate_bytes = sdp_mid.size() + sdp.size();
+    if (candidate_bytes > kMaxPendingIceCandidateBytes) {
+        return false;
+    }
+    auto& queue = is_publisher ? pending_pub_ice_candidates_ : pending_sub_ice_candidates_;
+    auto& total_bytes = is_publisher ? pending_pub_ice_bytes_ : pending_sub_ice_bytes_;
+    PurgeExpiredPendingIceLocked(queue, total_bytes, current_epoch, now);
+    while (!queue.empty() &&
+           (queue.size() >= kMaxPendingIceCandidates ||
+            total_bytes + candidate_bytes > kMaxPendingIceBufferBytes)) {
+        total_bytes = total_bytes >= queue.front().byte_size
+            ? (total_bytes - queue.front().byte_size)
+            : 0;
+        queue.pop_front();
+    }
+    PendingIceCandidate entry;
+    entry.sdp_mid = std::move(sdp_mid);
+    entry.sdp_mline_index = sdp_mline_index;
+    entry.sdp = std::move(sdp);
+    entry.epoch = current_epoch;
+    entry.byte_size = candidate_bytes;
+    entry.enqueued_at = now;
+    total_bytes += candidate_bytes;
+    queue.push_back(std::move(entry));
+    return true;
+}
+
+void Room::ReplayPendingIceCandidates(
+    const webrtc::scoped_refptr<webrtc::PeerConnectionInterface>& pc,
+    bool is_publisher,
+    uint64_t expected_epoch,
+    uint64_t generation,
+    const char* log_tag) {
+    if (!pc) return;
+    std::deque<PendingIceCandidate> pending_cands;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsSignalGenerationCurrentLocked(generation)) {
+            return;
+        }
+        const uint64_t current_epoch = is_publisher ? pub_ice_epoch_ : sub_ice_epoch_;
+        if (expected_epoch == 0 || expected_epoch != current_epoch) {
+            return;
+        }
+        auto& queue = is_publisher ? pending_pub_ice_candidates_ : pending_sub_ice_candidates_;
+        auto& total_bytes = is_publisher ? pending_pub_ice_bytes_ : pending_sub_ice_bytes_;
+        PurgeExpiredPendingIceLocked(
+            queue, total_bytes, current_epoch, std::chrono::steady_clock::now());
+        pending_cands = std::move(queue);
+        queue.clear();
+        total_bytes = 0;
+    }
+    if (pending_cands.empty()) return;
+
+    Log("SIGNAL", "ICE_FLUSH",
+        "Replaying " + std::to_string(pending_cands.size()) + " buffered early " +
+        (is_publisher ? "Publisher" : "Subscriber") + " candidates...");
+    std::vector<bool> results;
+    results.reserve(pending_cands.size());
+    WebRTCManager::Instance().signaling_thread()->BlockingCall([pc, &pending_cands, &results]() {
+        for (const auto& pcand : pending_cands) {
+            webrtc::SdpParseError p_err;
+            std::unique_ptr<webrtc::IceCandidateInterface> cand(
+                webrtc::CreateIceCandidate(
+                    pcand.sdp_mid, pcand.sdp_mline_index, pcand.sdp, &p_err));
+            bool ok = false;
+            if (cand && pc) {
+                ok = pc->AddIceCandidate(cand.get());
+            }
+            results.push_back(ok);
+        }
+    });
+    const char* tag = (log_tag && log_tag[0] != '\0')
+        ? log_tag
+        : (is_publisher ? "ICE_PUB_REPLAY" : "ICE_SUB_REPLAY");
+    for (bool ok : results) {
+        Log("SIGNAL", tag,
+            std::string("Early candidate replay result=") + (ok ? "success" : "failure"));
+    }
+}
+
 void Room::HandleOfferSignal(
     const proto::SessionDescription& offer,
     uint64_t event_generation) {
@@ -5039,6 +5439,8 @@ void Room::HandleOfferSignal(
     std::shared_ptr<diagnostic::SdpNegotiationTrace> trace;
     std::shared_ptr<SignalClient> client;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
+    uint64_t expected_sub_epoch = 0;
+    const std::string offer_ufrag = ExtractSdpIceUfrag(offer.sdp());
     {
         std::lock_guard lock(room_mutex_);
         if (!IsSignalGenerationCurrentLocked(event_generation)) return;
@@ -5053,6 +5455,14 @@ void Room::HandleOfferSignal(
             Log("WARNING", "UNEXPECTED_OFFER", "Ignoring server Offer in Single PC mode");
             return;
         }
+        if (!last_sub_remote_ice_ufrag_.empty() && !offer_ufrag.empty() &&
+            offer_ufrag != last_sub_remote_ice_ufrag_) {
+            ResetIceCandidateStateLocked(/*bump_pub=*/false, /*bump_sub=*/true);
+        }
+        if (!offer_ufrag.empty()) {
+            last_sub_remote_ice_ufrag_ = offer_ufrag;
+        }
+        expected_sub_epoch = sub_ice_epoch_;
     }
 
     if (!pc || !client) {
@@ -5065,7 +5475,7 @@ void Room::HandleOfferSignal(
         secure_log::SdpSummary("subscriber_offer_received", offer.sdp()));
     auto self = shared_from_this();
     WebRTCManager::Instance().SetRemoteDescription(pc, offer.type(), offer.sdp(), executor_,
-        [self, client, pc, event_generation, trace](const std::string& set_remote_err) {
+        [self, client, pc, event_generation, expected_sub_epoch, trace](const std::string& set_remote_err) {
             {
                 std::lock_guard lock(self->room_mutex_);
                 if (!self->IsSignalGenerationCurrentLocked(event_generation)) {
@@ -5084,7 +5494,7 @@ void Room::HandleOfferSignal(
             self->Log("SIGNAL", "OFFER_APPLIED", "Server Offer applied. Generating SDP Answer...");
             self->ReconcileRemoteReceivers(pc, event_generation);
             WebRTCManager::Instance().CreateAnswer(pc, self->executor_,
-                [self, client, pc, event_generation, trace](
+                [self, client, pc, event_generation, expected_sub_epoch, trace](
                     const std::string& sdp,
                     const std::string& create_ans_err) {
                     {
@@ -5103,7 +5513,7 @@ void Room::HandleOfferSignal(
                     }
 
                     WebRTCManager::Instance().SetLocalDescription(pc, "answer", sdp, self->executor_,
-                        [self, client, pc, sdp, event_generation, trace](
+                        [self, client, pc, sdp, event_generation, expected_sub_epoch, trace](
                             const std::string& set_local_err) {
                             {
                                 std::lock_guard lock(self->room_mutex_);
@@ -5120,19 +5530,6 @@ void Room::HandleOfferSignal(
                                 return;
                             }
 
-                            std::vector<PendingIceCandidate> pending_cands;
-                            {
-                                std::lock_guard lock(self->room_mutex_);
-                                if (!self->IsSignalGenerationCurrentLocked(event_generation)) {
-                                    trace->Record(diagnostic::SdpAction::Callback, diagnostic::SdpPhase::Rejected,
-                                        diagnostic::SdpState::Unknown, diagnostic::SdpState::Unknown, diagnostic::SdpReason::GenerationExpired);
-                                    trace->Finish(diagnostic::Outcome::Cancelled, diagnostic::SdpReason::GenerationExpired);
-                                    return;
-                                }
-                                pending_cands =
-                                    std::move(self->pending_sub_ice_candidates_);
-                            }
-
                             proto::SignalRequest req;
                             auto* answer_msg = req.mutable_answer();
                             answer_msg->set_type("answer");
@@ -5142,26 +5539,9 @@ void Room::HandleOfferSignal(
                                 *self, "SDP_ANSWER_DETAIL", "subscriber_answer_prepared", sdp);
 
                             // Replay buffered early Subscriber ICE candidates
-                            if (!pending_cands.empty()) {
-                                self->Log("SIGNAL", "ICE_FLUSH", "Replaying " + std::to_string(pending_cands.size()) + " buffered early Subscriber candidates...");
-                                std::vector<std::pair<std::string, bool>> results;
-                                WebRTCManager::Instance().signaling_thread()->BlockingCall([pc, &pending_cands, &results]() {
-                                    for (const auto& pcand : pending_cands) {
-                                        webrtc::SdpParseError p_err;
-                                        std::unique_ptr<webrtc::IceCandidateInterface> cand(webrtc::CreateIceCandidate(pcand.sdp_mid, pcand.sdp_mline_index, pcand.sdp, &p_err));
-                                        bool ok = false;
-                                        if (cand && pc) {
-                                            ok = pc->AddIceCandidate(cand.get());
-                                        }
-                                        results.push_back({pcand.sdp_mid, ok});
-                                    }
-                                });
-                                for (const auto& res : results) {
-                                self->Log("SIGNAL", "ICE_SUB_REPLAY",
-                                          std::string("Early candidate replay result=") +
-                                              (res.second ? "success" : "failure"));
-                                }
-                            }
+                            self->ReplayPendingIceCandidates(
+                                pc, /*is_publisher=*/false, expected_sub_epoch,
+                                event_generation, "ICE_SUB_REPLAY");
 
                             // Scan Receiver Tracks on Subscriber Transceivers so late-joining participant tracks are attached promptly;
                             // do not unconditionally call set_enabled(true) here, as track enablement is governed uniformly by Room/Track mute and speaker mute states.
@@ -5220,15 +5600,17 @@ void Room::HandleAnswerSignal(
         Log("SIGNAL", "SDP_ANS_ROUTING", "Single PC mode: routing Answer to publisher_pc_");
         auto self = shared_from_this();
         std::shared_ptr<diagnostic::SdpNegotiationTrace> trace;
+        uint64_t expected_pub_epoch = 0;
         {
             std::lock_guard lock(room_mutex_);
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             trace = SdpTraceLocked(diagnostic::SdpRole::Publisher, event_generation);
             trace->Record(diagnostic::SdpAction::ReceiveAnswer, diagnostic::SdpPhase::Completed);
+            expected_pub_epoch = pub_ice_epoch_;
         }
         TracePublisherSdpFormats(answer.sdp(), true, event_generation, trace);
         WebRTCManager::Instance().SetRemoteDescription(pub_pc, "answer", answer.sdp(), executor_,
-            [self, pub_pc, event_generation, trace](const std::string& err) {
+            [self, pub_pc, event_generation, expected_pub_epoch, trace](const std::string& err) {
                 {
                     std::lock_guard lock(self->room_mutex_);
                     if (!self->IsSignalGenerationCurrentLocked(event_generation)) {
@@ -5247,7 +5629,23 @@ void Room::HandleAnswerSignal(
                     self->TracePublisherSenderFormats(pub_pc, event_generation, trace);
                     self->Log("SIGNAL", "PUB_STABLE", "Publisher PC negotiation completed (Answer applied)");
                     self->ReconcileRemoteReceivers(pub_pc, event_generation);
-                    std::vector<PendingIceCandidate> pending_cands;
+
+                    // In single-PC mode, locally initiated recvonly transceivers do not fire OnTrack and must be extracted manually
+                    auto transceivers = pub_pc->GetTransceivers();
+                    self->Log("SIGNAL", "TRANS_SCAN", "Single PC Answer negotiation completed; scanning " + std::to_string(transceivers.size()) + " transceivers");
+                    for (const auto& t : transceivers) {
+                        if (t && (t->direction() == webrtc::RtpTransceiverDirection::kRecvOnly ||
+                            (t->current_direction().has_value() && *t->current_direction() == webrtc::RtpTransceiverDirection::kRecvOnly))) {
+                            if (t->receiver() && t->receiver()->track()) {
+                                self->PostRemoteTrack(t->receiver(), t->receiver()->track(), event_generation);
+                            }
+                        }
+                    }
+
+                    self->ReplayPendingIceCandidates(
+                        pub_pc, /*is_publisher=*/true, expected_pub_epoch,
+                        event_generation, "ICE_PUB_REPLAY");
+
                     bool need_retry = false;
                     bool defer_for_mutation = false;
                     {
@@ -5267,46 +5665,12 @@ void Room::HandleAnswerSignal(
                                 defer_for_mutation = true;
                             }
                         }
-                        pending_cands = std::move(self->pending_pub_ice_candidates_);
                     }
                     if (need_retry) {
                         self->Log("SIGNAL", "NEG_RETRY", "Pending negotiation detected; starting another attempt");
                         self->ExecuteNegotiatePublisher(event_generation);
                     } else if (!defer_for_mutation) {
                         self->CompleteNegotiation("", event_generation);
-                    }
-                    
-                    // In single-PC mode, locally initiated recvonly transceivers do not fire OnTrack and must be extracted manually
-                    auto transceivers = pub_pc->GetTransceivers();
-                    self->Log("SIGNAL", "TRANS_SCAN", "Single PC Answer negotiation completed; scanning " + std::to_string(transceivers.size()) + " transceivers");
-                    for (const auto& t : transceivers) {
-                        if (t && (t->direction() == webrtc::RtpTransceiverDirection::kRecvOnly ||
-                            (t->current_direction().has_value() && *t->current_direction() == webrtc::RtpTransceiverDirection::kRecvOnly))) {
-                            if (t->receiver() && t->receiver()->track()) {
-                                self->PostRemoteTrack(t->receiver(), t->receiver()->track(), event_generation);
-                            }
-                        }
-                    }
-
-                    if (!pending_cands.empty()) {
-                        self->Log("SIGNAL", "ICE_FLUSH", "Replaying " + std::to_string(pending_cands.size()) + " buffered early Publisher candidates...");
-                        std::vector<std::pair<std::string, bool>> results;
-                        WebRTCManager::Instance().signaling_thread()->BlockingCall([pub_pc, &pending_cands, &results]() {
-                            for (const auto& pcand : pending_cands) {
-                                webrtc::SdpParseError p_err;
-                                std::unique_ptr<webrtc::IceCandidateInterface> cand(webrtc::CreateIceCandidate(pcand.sdp_mid, pcand.sdp_mline_index, pcand.sdp, &p_err));
-                                bool ok = false;
-                                if (cand && pub_pc) {
-                                    ok = pub_pc->AddIceCandidate(cand.get());
-                                }
-                                results.push_back({pcand.sdp_mid, ok});
-                            }
-                        });
-                        for (const auto& res : results) {
-                            self->Log("SIGNAL", "ICE_PUB_REPLAY",
-                                      std::string("Early candidate replay result=") +
-                                          (res.second ? "success" : "failure"));
-                        }
                     }
                 }
             }, callback_gate_, trace);
@@ -5373,15 +5737,16 @@ void Room::HandleAnswerSignal(
         Log("SIGNAL", "SUB_ANS_RECV", "Subscriber SDP Answer received (" + std::to_string(answer.sdp().length()) + " bytes, m-lines=" + std::to_string(answer_mlines.size()) + "); applying to Subscriber PC...");
         auto self = shared_from_this();
         std::shared_ptr<diagnostic::SdpNegotiationTrace> trace;
+        uint64_t expected_sub_epoch = 0;
         {
             std::lock_guard lock(room_mutex_);
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             trace = SdpTraceLocked(diagnostic::SdpRole::Subscriber, event_generation);
             trace->Record(diagnostic::SdpAction::ReceiveAnswer, diagnostic::SdpPhase::Completed);
+            expected_sub_epoch = sub_ice_epoch_;
         }
         WebRTCManager::Instance().SetRemoteDescription(sub_pc, answer.type(), answer.sdp(), executor_,
-            [self, sub_pc, answer_sdp = answer.sdp(), event_generation, trace](const std::string& err) {
-                std::vector<PendingIceCandidate> pending_cands;
+            [self, sub_pc, answer_sdp = answer.sdp(), event_generation, expected_sub_epoch, trace](const std::string& err) {
                 {
                     std::lock_guard lock(self->room_mutex_);
                     if (!self->IsSignalGenerationCurrentLocked(event_generation)) {
@@ -5392,9 +5757,6 @@ void Room::HandleAnswerSignal(
                     }
                     if (err.empty()) trace->Finish(diagnostic::Outcome::Success);
                     self->subscriber_negotiating_ = false;
-                    if (err.empty()) {
-                        pending_cands = std::move(self->pending_sub_ice_candidates_);
-                    }
                 }
 
                 if (!err.empty()) {
@@ -5407,26 +5769,9 @@ void Room::HandleAnswerSignal(
                     self->ReconcileRemoteReceivers(sub_pc, event_generation);
 
                     // Safely replay early candidates outside the lock to prevent deadlocks
-                    if (!pending_cands.empty()) {
-                        self->Log("SIGNAL", "ICE_FLUSH", "Replaying " + std::to_string(pending_cands.size()) + " buffered early Subscriber candidates...");
-                        std::vector<std::pair<std::string, bool>> results;
-                        WebRTCManager::Instance().signaling_thread()->BlockingCall([sub_pc, &pending_cands, &results]() {
-                            for (const auto& pcand : pending_cands) {
-                                webrtc::SdpParseError p_err;
-                                std::unique_ptr<webrtc::IceCandidateInterface> cand(webrtc::CreateIceCandidate(pcand.sdp_mid, pcand.sdp_mline_index, pcand.sdp, &p_err));
-                                bool ok = false;
-                                if (cand && sub_pc) {
-                                    ok = sub_pc->AddIceCandidate(cand.get());
-                                }
-                                results.push_back({pcand.sdp_mid, ok});
-                            }
-                        });
-                        for (const auto& res : results) {
-                                self->Log("SIGNAL", "ICE_SUB_REPLAY",
-                                          std::string("Early candidate replay result=") +
-                                              (res.second ? "success" : "failure"));
-                        }
-                    }
+                    self->ReplayPendingIceCandidates(
+                        sub_pc, /*is_publisher=*/false, expected_sub_epoch,
+                        event_generation, "ICE_SUB_REPLAY");
                 }
             }, callback_gate_, trace);
         return;
@@ -5436,16 +5781,17 @@ void Room::HandleAnswerSignal(
     Log("SIGNAL", "SDP_ANSWER_RECV", "Remote Publisher SDP Answer received (" + std::to_string(answer.sdp().length()) + " bytes, m-lines=" + std::to_string(answer_mlines.size()) + ")");
     auto self = shared_from_this();
     std::shared_ptr<diagnostic::SdpNegotiationTrace> trace;
+    uint64_t expected_pub_epoch = 0;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsSignalGenerationCurrentLocked(event_generation)) return;
         trace = SdpTraceLocked(diagnostic::SdpRole::Publisher, event_generation);
         trace->Record(diagnostic::SdpAction::ReceiveAnswer, diagnostic::SdpPhase::Completed);
+        expected_pub_epoch = pub_ice_epoch_;
     }
     TracePublisherSdpFormats(answer.sdp(), true, event_generation, trace);
     WebRTCManager::Instance().SetRemoteDescription(pub_pc, answer.type(), answer.sdp(), executor_,
-        [self, pub_pc, event_generation, trace](const std::string& err) {
-            std::vector<PendingIceCandidate> pending_cands;
+        [self, pub_pc, event_generation, expected_pub_epoch, trace](const std::string& err) {
             {
                 std::lock_guard lock(self->room_mutex_);
                 if (!self->IsSignalGenerationCurrentLocked(event_generation)) {
@@ -5456,7 +5802,6 @@ void Room::HandleAnswerSignal(
                 }
                 if (err.empty()) {
                     trace->Finish(diagnostic::Outcome::Success);
-                    pending_cands = std::move(self->pending_pub_ice_candidates_);
                 }
             }
 
@@ -5471,17 +5816,9 @@ void Room::HandleAnswerSignal(
             self->Log("WEBRTC", "PUB_STABLE", "Publisher RemoteDescription applied; signaling state is STABLE");
 
             // Safely replay early candidates outside the lock
-            if (!pending_cands.empty()) {
-                WebRTCManager::Instance().signaling_thread()->BlockingCall([pub_pc, &pending_cands]() {
-                    for (const auto& pcand : pending_cands) {
-                        webrtc::SdpParseError p_err;
-                        std::unique_ptr<webrtc::IceCandidateInterface> cand(webrtc::CreateIceCandidate(pcand.sdp_mid, pcand.sdp_mline_index, pcand.sdp, &p_err));
-                        if (cand && pub_pc) {
-                            pub_pc->AddIceCandidate(cand.get());
-                        }
-                    }
-                });
-            }
+            self->ReplayPendingIceCandidates(
+                pub_pc, /*is_publisher=*/true, expected_pub_epoch,
+                event_generation, "ICE_PUB_REPLAY");
 
             bool need_retry = false;
             bool defer_for_mutation = false;
@@ -5514,11 +5851,15 @@ void Room::HandleTrickleSignal(
     uint64_t event_generation) {
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> sub_pc;
+    uint64_t pub_epoch = 0;
+    uint64_t sub_epoch = 0;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsSignalGenerationCurrentLocked(event_generation)) return;
         pub_pc = publisher_pc_;
         sub_pc = subscriber_pc_;
+        pub_epoch = pub_ice_epoch_;
+        sub_epoch = sub_ice_epoch_;
     }
 
     try {
@@ -5533,7 +5874,7 @@ void Room::HandleTrickleSignal(
             ", detail=[omitted]");
 
         auto self = shared_from_this();
-        WebRTCManager::Instance().signaling_thread()->BlockingCall([self, pub_pc, sub_pc, trickle_target = trickle.target(), sdp_mid, sdp_mline_index, sdp, event_generation]() {
+        WebRTCManager::Instance().signaling_thread()->BlockingCall([self, pub_pc, sub_pc, pub_epoch, sub_epoch, trickle_target = trickle.target(), sdp_mid, sdp_mline_index, sdp, event_generation]() {
             webrtc::SdpParseError err;
             std::unique_ptr<webrtc::IceCandidateInterface> cand(webrtc::CreateIceCandidate(sdp_mid, sdp_mline_index, sdp, &err));
             if (!cand) {
@@ -5553,11 +5894,23 @@ void Room::HandleTrickleSignal(
                 if (pub_pc) {
                     bool ok = pub_pc->AddIceCandidate(cand.get());
                     if (!ok) {
-                        std::lock_guard lock(self->room_mutex_);
-                        if (!self->IsSignalGenerationCurrentLocked(event_generation)) return;
-                        self->pending_pub_ice_candidates_.push_back({sdp_mid, sdp_mline_index, sdp});
-                        self->Log("SIGNAL", "ICE_PUB_QUEUE",
-                                  "Publisher PC not ready; early ICE candidate buffered: detail=[omitted]");
+                        bool buffered = false;
+                        {
+                            std::lock_guard lock(self->room_mutex_);
+                            if (!self->IsSignalGenerationCurrentLocked(event_generation) ||
+                                self->publisher_pc_ != pub_pc) {
+                                return;
+                            }
+                            buffered = self->EnqueuePendingIceCandidateLocked(
+                                /*is_publisher=*/true, pub_epoch, sdp_mid, sdp_mline_index, sdp);
+                        }
+                        if (buffered) {
+                            self->Log("SIGNAL", "ICE_PUB_QUEUE",
+                                      "Publisher PC not ready; early ICE candidate buffered: detail=[omitted]");
+                        } else {
+                            self->Log("WARNING", "ICE_PUB_DROP",
+                                      "Early Publisher ICE candidate dropped (epoch mismatch or size limit)");
+                        }
                     } else {
                         self->Log("SIGNAL", "ICE_PUB_ADD",
                                   "Added ICE candidate to Publisher PC: success (Single PC)");
@@ -5570,11 +5923,23 @@ void Room::HandleTrickleSignal(
                 if (sub_pc) {
                     bool ok = sub_pc->AddIceCandidate(cand.get());
                     if (!ok) {
-                        std::lock_guard lock(self->room_mutex_);
-                        if (!self->IsSignalGenerationCurrentLocked(event_generation)) return;
-                        self->pending_sub_ice_candidates_.push_back({sdp_mid, sdp_mline_index, sdp});
-                        self->Log("SIGNAL", "ICE_SUB_QUEUE",
-                                  "Subscriber PC not ready; early ICE candidate buffered: detail=[omitted]");
+                        bool buffered = false;
+                        {
+                            std::lock_guard lock(self->room_mutex_);
+                            if (!self->IsSignalGenerationCurrentLocked(event_generation) ||
+                                self->subscriber_pc_ != sub_pc) {
+                                return;
+                            }
+                            buffered = self->EnqueuePendingIceCandidateLocked(
+                                /*is_publisher=*/false, sub_epoch, sdp_mid, sdp_mline_index, sdp);
+                        }
+                        if (buffered) {
+                            self->Log("SIGNAL", "ICE_SUB_QUEUE",
+                                      "Subscriber PC not ready; early ICE candidate buffered: detail=[omitted]");
+                        } else {
+                            self->Log("WARNING", "ICE_SUB_DROP",
+                                      "Early Subscriber ICE candidate dropped (epoch mismatch or size limit)");
+                        }
                     } else {
                         self->Log("SIGNAL", "ICE_SUB_ADD",
                                   "Added ICE candidate to Subscriber PC: success");
@@ -5585,19 +5950,32 @@ void Room::HandleTrickleSignal(
                     bool ok = pub_pc->AddIceCandidate(cand.get());
                     if (!ok) {
                         std::lock_guard lock(self->room_mutex_);
-                        if (!self->IsSignalGenerationCurrentLocked(event_generation)) return;
-                        self->pending_pub_ice_candidates_.push_back({sdp_mid, sdp_mline_index, sdp});
+                        if (!self->IsSignalGenerationCurrentLocked(event_generation) ||
+                            self->publisher_pc_ != pub_pc) {
+                            return;
+                        }
+                        (void)self->EnqueuePendingIceCandidateLocked(
+                            /*is_publisher=*/true, pub_epoch, sdp_mid, sdp_mline_index, sdp);
                     }
                 }
                 // Also try adding to sub_pc in case the server leaves target defaulted to 0 and Subscriber misses candidates
                 if (sub_pc) {
                     bool ok = sub_pc->AddIceCandidate(cand.get());
                     if (!ok) {
-                        std::lock_guard lock(self->room_mutex_);
-                        if (!self->IsSignalGenerationCurrentLocked(event_generation)) return;
-                        self->pending_sub_ice_candidates_.push_back({sdp_mid, sdp_mline_index, sdp});
-                        self->Log("SIGNAL", "ICE_SUB_QUEUE",
-                                  "Subscriber PC not ready; early ICE candidate buffered: detail=[omitted]");
+                        bool buffered = false;
+                        {
+                            std::lock_guard lock(self->room_mutex_);
+                            if (!self->IsSignalGenerationCurrentLocked(event_generation) ||
+                                self->subscriber_pc_ != sub_pc) {
+                                return;
+                            }
+                            buffered = self->EnqueuePendingIceCandidateLocked(
+                                /*is_publisher=*/false, sub_epoch, sdp_mid, sdp_mline_index, sdp);
+                        }
+                        if (buffered) {
+                            self->Log("SIGNAL", "ICE_SUB_QUEUE",
+                                      "Subscriber PC not ready; early ICE candidate buffered: detail=[omitted]");
+                        }
                     } else {
                         self->Log("SIGNAL", "ICE_SUB_ADD",
                                   "Attempted to add ICE candidate to Subscriber PC: success");
@@ -6169,6 +6547,13 @@ asio::awaitable<void> Room::AttemptReconnect(
                     }
                 }
                 co_await signal->SendAsync(sync_request);
+                {
+                    std::lock_guard lock(room_mutex_);
+                    if (IsSignalGenerationCurrentLocked(reconnect_generation) &&
+                        installed_session_generation_ == reconnect_generation) {
+                        ResetIceCandidateStateLocked(true, true);
+                    }
+                }
                 signal->SetReconnected();
                 signal->SetEventReady();
                 const auto media_budget = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -6287,6 +6672,17 @@ asio::awaitable<void> Room::AttemptReconnect(
                     old_subscriber = std::move(subscriber_pc_);
                     old_publisher_observer = std::move(publisher_observer_);
                     old_subscriber_observer = std::move(subscriber_observer_);
+                    ResetIceCandidateStateLocked(true, true);
+                    auto old_e2ee = e2ee_manager_;
+                    std::vector<std::string> old_identities;
+                    if (local_participant_ && !local_participant_->identity().empty()) {
+                        old_identities.push_back(local_participant_->identity());
+                    }
+                    for (const auto& [_, remote] : remote_participants_) {
+                        if (remote && !remote->identity().empty()) {
+                            old_identities.push_back(remote->identity());
+                        }
+                    }
                     PrepareDataTracksForFullRestartLocked();
                     RetireAllMembershipsLocked(retired_events);
                     local_participant_.reset();
@@ -6321,6 +6717,12 @@ asio::awaitable<void> Room::AttemptReconnect(
                     reconnect_generation =
                         session_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
                     old_pending = TakePendingOperationsLocked();
+                    if (old_e2ee) {
+                        for (const auto& id : old_identities) {
+                            old_e2ee->RetireParticipantControls(id, reconnect_generation);
+                        }
+                        old_e2ee->RetireStaleGenerationControls(reconnect_generation);
+                    }
                 }
                 retired_events.clear();
                 FailPendingOperations(std::move(old_pending),
@@ -6338,6 +6740,16 @@ asio::awaitable<void> Room::AttemptReconnect(
                 if (old_publisher) old_publisher->Close();
                 if (old_subscriber && old_subscriber != old_publisher) old_subscriber->Close();
                 DetachRemoteTrackSinks(std::move(old_track_sinks));
+                {
+                    std::shared_ptr<E2eeManager> post_detach_e2ee;
+                    {
+                        std::lock_guard lock(room_mutex_);
+                        post_detach_e2ee = e2ee_manager_;
+                    }
+                    if (post_detach_e2ee) {
+                        post_detach_e2ee->RetireStaleGenerationControls(reconnect_generation);
+                    }
+                }
                 old_publisher = nullptr;
                 old_subscriber = nullptr;
                 old_publisher_observer.reset();
@@ -6505,6 +6917,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                     !reconnect_disabled_ && reconnect_active_) {
                     reconnect_generation = restart_connect_generation;
                     connection_state_ = ConnectionState::Reconnecting;
+                    InvalidatePipelineSamplingLocked();
                 } else if (restart_connect_generation != 0 &&
                     current_generation == failed_connect_cleanup_generation &&
                     connection_state_ == ConnectionState::Disconnected &&
@@ -6552,6 +6965,8 @@ asio::awaitable<void> Room::AttemptReconnect(
     std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
     std::deque<QueuedParticipantEvent> retired_events;
     PendingOperationCleanup pending;
+    std::shared_ptr<E2eeManager> exhausted_e2ee;
+    std::vector<std::string> exhausted_identities;
     uint64_t disconnected_generation = 0;
     {
         std::lock_guard lock(room_mutex_);
@@ -6560,12 +6975,22 @@ asio::awaitable<void> Room::AttemptReconnect(
              installed_session_generation_ != reconnect_generation)) {
             co_return;
         }
+        exhausted_e2ee = e2ee_manager_;
+        if (local_participant_ && !local_participant_->identity().empty()) {
+            exhausted_identities.push_back(local_participant_->identity());
+        }
+        for (const auto& [_, remote] : remote_participants_) {
+            if (remote && !remote->identity().empty()) {
+                exhausted_identities.push_back(remote->identity());
+            }
+        }
         signal = std::move(signal_client_);
         installed_session_generation_ = 0;
         publisher = std::move(publisher_pc_);
         subscriber = std::move(subscriber_pc_);
         publisher_observer = std::move(publisher_observer_);
         subscriber_observer = std::move(subscriber_observer_);
+        ResetIceCandidateStateLocked(true, true);
         disconnect_reason_ = RoomDisconnectReason::NetworkError;
         if (local_participant_) {
             local_participant_->set_disconnect_reason(RoomDisconnectReason::NetworkError);
@@ -6622,6 +7047,12 @@ asio::awaitable<void> Room::AttemptReconnect(
     if (publisher) publisher->Close();
     if (subscriber && subscriber != publisher) subscriber->Close();
     DetachRemoteTrackSinks(std::move(track_sinks));
+    if (exhausted_e2ee) {
+        for (const auto& id : exhausted_identities) {
+            exhausted_e2ee->RetireParticipantControls(id, disconnected_generation);
+        }
+        exhausted_e2ee->RetireStaleGenerationControls(disconnected_generation);
+    }
     publisher = nullptr;
     subscriber = nullptr;
     publisher_observer.reset();
@@ -6955,6 +7386,7 @@ asio::awaitable<void> Room::RestartIceConnections(
         generation = session_generation_.load(std::memory_order_acquire);
         user_cfg = session_rtc_config_;
         disable_ice_tcp = disable_ice_tcp_for_inspection_;
+        ResetIceCandidateStateLocked(/*bump_pub=*/true, /*bump_sub=*/false);
     }
 
     auto new_config = BuildRtcConfiguration(
@@ -7032,6 +7464,9 @@ void AppendStatsReport(RoomStatsReport& room_report,
         room_report.total_bytes_received += inbound.bytes_received;
     }
     room_report.reports.push_back(stats);
+    room_report.reports.back().peer_role = publisher_role
+        ? (subscriber_role ? StatsReport::PeerRole::Shared : StatsReport::PeerRole::Publisher)
+        : StatsReport::PeerRole::Subscriber;
 }
 
 void CountStatsResult(RoomStatsReport& room_report,
@@ -7150,15 +7585,21 @@ Track::StatsProvider Room::MakeTrackStatsProvider(
 }
 
 RoomStatsReport Room::GetStatsSync() {
+    const auto generation = session_generation_.load(std::memory_order_acquire);
     RoomStatsReport room_report;
     room_report.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> sub_pc;
+    std::chrono::steady_clock::time_point requested_at{};
 
     {
         std::lock_guard lock(room_mutex_);
+        if (connection_state_ != ConnectionState::Connected) {
+            return room_report;
+        }
+        requested_at = std::chrono::steady_clock::now();
         pub_pc = publisher_pc_;
         sub_pc = subscriber_pc_;
     }
@@ -7200,11 +7641,16 @@ RoomStatsReport Room::GetStatsSync() {
         collect(sub_pc, false, true);
     }
 
+    if (room_report.successful_peer_connection_count != room_report.actual_peer_connection_count ||
+        !SamplePipelineLatency(room_report, generation, requested_at)) {
+        room_report.reports.clear();
+    }
     return room_report;
 }
 
 asio::awaitable<RoomStatsReport> Room::GetStats(
     std::function<void()> late_completion) {
+    const auto generation = session_generation_.load(std::memory_order_acquire);
     RoomStatsReport room_report;
     auto operation_admission = callback_gate_->Enter();
     if (!operation_admission) co_return room_report;
@@ -7213,8 +7659,12 @@ asio::awaitable<RoomStatsReport> Room::GetStats(
 
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> publisher;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> subscriber;
+    std::chrono::steady_clock::time_point requested_at{};
     {
         std::lock_guard lock(room_mutex_);
+        if (connection_state_ == ConnectionState::Connected) {
+            requested_at = std::chrono::steady_clock::now();
+        }
         publisher = publisher_pc_;
         subscriber = subscriber_pc_;
     }
@@ -7258,6 +7708,7 @@ asio::awaitable<RoomStatsReport> Room::GetStats(
                    std::move(late_completion), executor_lifetime_),
                false, true);
     }
+    SamplePipelineLatency(room_report, generation, requested_at);
     co_return room_report;
 }
 

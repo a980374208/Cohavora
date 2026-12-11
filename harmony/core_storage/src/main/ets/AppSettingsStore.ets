@@ -1,4 +1,4 @@
-import { CredentialStore } from './CredentialStore';
+import { CohavoraLogger } from 'core_kernel';
 import { preferences } from '@kit.ArkData';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -48,7 +48,8 @@ import {
 
 const SETTINGS_PREFS_NAME: string = 'cohavora_app_settings';
 const SETTINGS_PREFS_GSKV_NAME: string = 'cohavora_app_settings_gskv';
-const GSKV_MIGRATED_FLAG: string = '__gskv_migrated';
+// Version 2 starts with the HUD enabled. Subsequent choices live under the new key.
+const NETWORK_HUD_PREF_V2: string = 'showNetworkHudV2';
 
 const KEY_AI_PROFILES_JSON: string = 'ai_profiles_json';
 const KEY_ACTIVE_AI_PROFILE_ID: string = 'active_ai_profile_id';
@@ -64,9 +65,6 @@ const KEY_TRANSLATION_MODEL_OVERRIDE: string = 'translation_model_override';
 const KEY_TRANSLATION_SYSTEM_PROMPT: string = 'translation_system_prompt';
 const KEY_AI_PREFER_ROOM_AGENT_TRANSLATION: string = 'ai_prefer_room_agent_translation';
 const KEY_AI_VOICE_INPUT_MODE: string = 'ai_voice_input_mode';
-const KEY_AI_VOICE_INPUT_MODEL: string = 'ai_voice_input_model';
-const KEY_AI_VOICE_INPUT_LANGUAGE: string = 'ai_voice_input_language';
-const KEY_AI_VOICE_INPUT_PROMPT: string = 'ai_voice_input_prompt';
 const KEY_AI_VAD_AUTO_SEGMENT: string = 'ai_vad_auto_segment';
 const KEY_AI_VAD_THRESHOLD_DB: string = 'ai_vad_threshold_db';
 const KEY_AI_VAD_SILENCE_COMMIT_MS: string = 'ai_vad_silence_commit_ms';
@@ -86,9 +84,8 @@ const MAX_VAD_SILENCE_COMMIT_MS: number = 3000;
  */
 export class AppSettingsStore {
   private static sharedInstance: AppSettingsStore | null = null;
-  private readonly secrets: CredentialStore;
-  private readonly serviceKeys: Map<string, string> = new Map<string, string>();
   private readonly prefs: preferences.Preferences;
+  private memoryPresetE2eeKey: string = '';
   private lastLoadedOrSaved: UserSettings | null = null;
   private lastSavedPrefsDigest: string = '';
 
@@ -100,7 +97,8 @@ export class AppSettingsStore {
         if (appCtx !== undefined && appCtx !== null) {
           storeCtx = appCtx;
         }
-      } catch (_ctxErr) {
+      } catch (ctxErr) {
+        CohavoraLogger.warn('AppSettingsStore', 'getApplicationContext', ctxErr as Object);
       }
       AppSettingsStore.sharedInstance = new AppSettingsStore(storeCtx);
     }
@@ -108,7 +106,6 @@ export class AppSettingsStore {
   }
 
   constructor(context: common.Context) {
-    this.secrets = new CredentialStore(context);
     this.prefs = AppSettingsStore.openPreferencesStore(context);
   }
 
@@ -116,34 +113,13 @@ export class AppSettingsStore {
     if (deviceInfo.sdkApiVersion >= 18) {
       try {
         if (preferences.isStorageTypeSupported(preferences.StorageType.GSKV)) {
-          const gskvStore: preferences.Preferences = preferences.getPreferencesSync(context, {
+          return preferences.getPreferencesSync(context, {
             name: SETTINGS_PREFS_GSKV_NAME,
             storageType: preferences.StorageType.GSKV
           });
-          if (!gskvStore.hasSync(GSKV_MIGRATED_FLAG)) {
-            try {
-              const legacyStore: preferences.Preferences = preferences.getPreferencesSync(context, {
-                name: SETTINGS_PREFS_NAME
-              });
-              const allEntries: Object = legacyStore.getAllSync();
-              if (allEntries !== null && typeof allEntries === 'object') {
-                const rec = allEntries as Record<string, preferences.ValueType>;
-                const keys: Array<string> = Object.keys(rec);
-                for (let i: number = 0; i < keys.length; i++) {
-                  const k: string = keys[i];
-                  const val: preferences.ValueType | undefined = rec[k];
-                  if (val !== undefined) {
-                    gskvStore.putSync(k, val);
-                  }
-                }
-              }
-            } catch (_migErr) {
-            }
-            gskvStore.putSync(GSKV_MIGRATED_FLAG, true);
-          }
-          return gskvStore;
         }
-      } catch (_gskvErr) {
+      } catch (gskvErr) {
+        CohavoraLogger.warn('AppSettingsStore', 'openGskvPreferences', gskvErr as Object);
       }
     }
     return preferences.getPreferencesSync(context, { name: SETTINGS_PREFS_NAME });
@@ -157,59 +133,31 @@ export class AppSettingsStore {
     const rawEncoder: number = Number(this.prefs.getSync('videoEncoderMode', d.videoEncoderMode));
     const rawCodecPref: string = String(this.prefs.getSync('videoCodecPreference', d.videoCodecPreference));
 
-    const legacyEndpoint: string = String(this.prefs.getSync('assistantEndpointUrl', d.assistantEndpointUrl));
-    const legacyModel: string = String(this.prefs.getSync('assistantModel', d.assistantModel));
     const rawProfilesJson: string = String(this.prefs.getSync(KEY_AI_PROFILES_JSON, ''));
     const parsedProfiles: Array<AiAgentProfile> = this.parseAiProfilesJson(rawProfilesJson);
-    let aiProfiles: Array<AiAgentProfile>;
-    if (parsedProfiles.length > 0) {
-      aiProfiles = parsedProfiles;
-    } else {
-      const migratedAgent: AiAgentProfile = createDefaultAiAgentProfile(DEFAULT_AI_AGENT_PROFILE_ID);
-      migratedAgent.endpointUrl = legacyEndpoint;
-      migratedAgent.model = legacyModel;
-      aiProfiles = [migratedAgent];
-    }
+    const aiProfiles: Array<AiAgentProfile> =
+      parsedProfiles.length > 0 ? parsedProfiles : [createDefaultAiAgentProfile(DEFAULT_AI_AGENT_PROFILE_ID)];
 
     const rawActiveProfileId: string = String(
       this.prefs.getSync(KEY_ACTIVE_AI_PROFILE_ID, DEFAULT_AI_AGENT_PROFILE_ID)
     ).trim();
     const activeAgent: AiAgentProfile = this.findAgentProfile(aiProfiles, rawActiveProfileId);
 
-    const legacyWhisperUrl: string = String(this.prefs.getSync('whisperFallbackUrl', d.whisperFallbackUrl));
-    const legacyVoiceModel: string = String(this.prefs.getSync(KEY_AI_VOICE_INPUT_MODEL, d.aiVoiceInputModel));
-    const rawVoiceLanguage: string = String(
-      this.prefs.getSync(KEY_AI_VOICE_INPUT_LANGUAGE, d.aiVoiceInputLanguage)
-    ).trim();
-    const cleanVoiceLanguage: string = rawVoiceLanguage.length > 0 ? rawVoiceLanguage : 'auto';
-    const legacyVoicePrompt: string = String(this.prefs.getSync(KEY_AI_VOICE_INPUT_PROMPT, d.aiVoiceInputPrompt));
     const rawSpeechProfilesJson: string = String(this.prefs.getSync(KEY_AI_SPEECH_PROFILES_JSON, ''));
     const parsedSpeechProfiles: Array<AiSpeechProfile> = this.parseAiSpeechProfilesJson(rawSpeechProfilesJson);
-    let aiSpeechProfiles: Array<AiSpeechProfile>;
-    if (parsedSpeechProfiles.length > 0) {
-      aiSpeechProfiles = parsedSpeechProfiles;
-    } else {
-      const migratedSpeech: AiSpeechProfile = createDefaultAiSpeechProfile(DEFAULT_AI_SPEECH_PROFILE_ID);
-      migratedSpeech.endpointUrl = legacyWhisperUrl;
-      migratedSpeech.model = legacyVoiceModel;
-      migratedSpeech.language = cleanVoiceLanguage;
-      migratedSpeech.prompt = legacyVoicePrompt;
-      aiSpeechProfiles = [migratedSpeech];
-    }
+    const aiSpeechProfiles: Array<AiSpeechProfile> =
+      parsedSpeechProfiles.length > 0
+        ? parsedSpeechProfiles
+        : [createDefaultAiSpeechProfile(DEFAULT_AI_SPEECH_PROFILE_ID)];
 
     const rawActiveSpeechId: string = String(
       this.prefs.getSync(KEY_ACTIVE_AI_SPEECH_PROFILE_ID, DEFAULT_AI_SPEECH_PROFILE_ID)
     ).trim();
     const activeSpeech: AiSpeechProfile = this.findSpeechProfile(aiSpeechProfiles, rawActiveSpeechId);
 
-    let speechSourceMode: AiSpeechSourceMode = d.aiSpeechSourceMode;
-    if (this.prefs.hasSync(KEY_AI_SPEECH_SOURCE_MODE)) {
-      speechSourceMode = aiSpeechSourceModeFromWire(
-        String(this.prefs.getSync(KEY_AI_SPEECH_SOURCE_MODE, d.aiSpeechSourceMode))
-      );
-    } else if (legacyWhisperUrl.trim().length > 0) {
-      speechSourceMode = AiSpeechSourceMode.CUSTOM_PROFILE;
-    }
+    const speechSourceMode: AiSpeechSourceMode = aiSpeechSourceModeFromWire(
+      String(this.prefs.getSync(KEY_AI_SPEECH_SOURCE_MODE, d.aiSpeechSourceMode))
+    );
 
     const rawTranslationProfileId: string = String(
       this.prefs.getSync(KEY_TRANSLATION_PROFILE_ID, d.translationProfileId)
@@ -244,15 +192,15 @@ export class AppSettingsStore {
       noiseSuppression: Boolean(this.prefs.getSync('noiseSuppression', d.noiseSuppression)),
       autoGainControl: Boolean(this.prefs.getSync('autoGainControl', d.autoGainControl)),
       echoCancellation: Boolean(this.prefs.getSync('echoCancellation', d.echoCancellation)),
-      showNetworkHud: Boolean(this.prefs.getSync('showNetworkHud', d.showNetworkHud)),
+      showNetworkHud: Boolean(this.prefs.getSync(NETWORK_HUD_PREF_V2, d.showNetworkHud)),
       whisperFallbackUrl: activeSpeech.endpointUrl,
-      whisperFallbackApiKey: this.serviceKeys.get('whisperFallbackApiKey') ?? '',
+      whisperFallbackApiKey: '',
       assistantEndpointUrl: activeAgent.endpointUrl,
-      assistantApiKey: this.serviceKeys.get('assistantApiKey') ?? '',
+      assistantApiKey: '',
       assistantModel: activeAgent.model,
       keepScreenOnInMeeting: Boolean(this.prefs.getSync('keepScreenOnInMeeting', d.keepScreenOnInMeeting)),
       preferFrontCamera: Boolean(this.prefs.getSync('preferFrontCamera', d.preferFrontCamera)),
-      presetE2eeKey: this.serviceKeys.get('presetE2eeKey') ?? '',
+      presetE2eeKey: this.memoryPresetE2eeKey,
       copilotAutoCaptions: Boolean(this.prefs.getSync('copilotAutoCaptions', d.copilotAutoCaptions)),
       copilotTranslateEnabled: Boolean(this.prefs.getSync('copilotTranslateEnabled', d.copilotTranslateEnabled)),
       copilotTranslateTargetLang: resolvedTranslateTargetLang,
@@ -587,64 +535,19 @@ export class AppSettingsStore {
     return AppSettingsStore.removeChatProfileAndCleanRefs(settings, profileId);
   }
 
-  public async loadServiceKeys(): Promise<void> {
-    const keyNames: Array<string> = ['whisperFallbackApiKey', 'assistantApiKey', 'presetE2eeKey'];
-    let prefsDirty: boolean = false;
-    for (let i: number = 0; i < keyNames.length; i++) {
-      const key: string = keyNames[i];
-      const legacy: string = String(this.prefs.getSync(key, ''));
-      let value: string = await this.secrets.getServiceKey(key);
-      if (value.length === 0 && legacy.length > 0) {
-        await this.secrets.putServiceKey(key, legacy);
-        value = legacy;
-      }
-      this.serviceKeys.set(key, value);
-      if (this.prefs.hasSync(key)) {
-        this.prefs.deleteSync(key);
-        prefsDirty = true;
-      }
-    }
-    if (prefsDirty) {
-      await this.prefs.flush();
-    }
-  }
-
-  private async saveServiceKey(key: string, value: string): Promise<boolean> {
-    const legacyPresent: boolean = this.prefs.hasSync(key);
-    if ((this.serviceKeys.get(key) ?? '') === value && !legacyPresent) {
-      return false;
-    }
-    await this.secrets.putServiceKey(key, value);
-    this.serviceKeys.set(key, value);
-    if (legacyPresent) {
-      this.prefs.deleteSync(key);
-    }
-    return true;
-  }
-
   public async save(next: UserSettings): Promise<boolean> {
     const reconciled: UserSettings = this.reconcileAiProfileConsistency(next);
-    // Never persist legacy AI keys via CredentialStore so AiSecretStore MemoryOnly policy cannot be bypassed.
+    // Keep secrets and presetE2eeKey out of AppSettingsStore preferences.
     reconciled.whisperFallbackApiKey = '';
     reconciled.assistantApiKey = '';
-
-    const hadLegacySecretPrefs: boolean =
-      this.prefs.hasSync('whisperFallbackApiKey') || this.prefs.hasSync('assistantApiKey');
-
-    let secretDirty: boolean = false;
-    secretDirty = (await this.saveServiceKey('whisperFallbackApiKey', '')) || secretDirty;
-    secretDirty = (await this.saveServiceKey('assistantApiKey', '')) || secretDirty;
-    secretDirty = (await this.saveServiceKey('presetE2eeKey', reconciled.presetE2eeKey)) || secretDirty;
+    this.memoryPresetE2eeKey = reconciled.presetE2eeKey;
 
     const profilesJson: string = this.serializeAiProfilesJson(reconciled.aiProfiles);
     const speechProfilesJson: string = this.serializeAiSpeechProfilesJson(reconciled.aiSpeechProfiles);
     const nextDigest: string = this.buildPrefsSnapshotDigest(reconciled, profilesJson, speechProfilesJson);
     if (this.lastSavedPrefsDigest.length > 0 && this.lastSavedPrefsDigest === nextDigest) {
-      if (hadLegacySecretPrefs) {
-        await this.prefs.flush();
-      }
       this.lastLoadedOrSaved = copyUserSettings(reconciled);
-      return secretDirty;
+      return false;
     }
 
     let prefsDirty: boolean = false;
@@ -664,10 +567,7 @@ export class AppSettingsStore {
     prefsDirty = this.putBoolIfChanged('noiseSuppression', reconciled.noiseSuppression) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('autoGainControl', reconciled.autoGainControl) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('echoCancellation', reconciled.echoCancellation) || prefsDirty;
-    prefsDirty = this.putBoolIfChanged('showNetworkHud', reconciled.showNetworkHud) || prefsDirty;
-    prefsDirty = this.putStringIfChanged('whisperFallbackUrl', reconciled.whisperFallbackUrl) || prefsDirty;
-    prefsDirty = this.putStringIfChanged('assistantEndpointUrl', reconciled.assistantEndpointUrl) || prefsDirty;
-    prefsDirty = this.putStringIfChanged('assistantModel', reconciled.assistantModel) || prefsDirty;
+    prefsDirty = this.putBoolIfChanged(NETWORK_HUD_PREF_V2, reconciled.showNetworkHud) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('keepScreenOnInMeeting', reconciled.keepScreenOnInMeeting) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('preferFrontCamera', reconciled.preferFrontCamera) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('copilotAutoCaptions', reconciled.copilotAutoCaptions) || prefsDirty;
@@ -700,19 +600,16 @@ export class AppSettingsStore {
       this.putBoolIfChanged(KEY_AI_PREFER_ROOM_AGENT_TRANSLATION, reconciled.aiPreferRoomAgentTranslation) ||
       prefsDirty;
     prefsDirty = this.putStringIfChanged(KEY_AI_VOICE_INPUT_MODE, reconciled.aiVoiceInputMode) || prefsDirty;
-    prefsDirty = this.putStringIfChanged(KEY_AI_VOICE_INPUT_MODEL, reconciled.aiVoiceInputModel) || prefsDirty;
-    prefsDirty = this.putStringIfChanged(KEY_AI_VOICE_INPUT_LANGUAGE, reconciled.aiVoiceInputLanguage) || prefsDirty;
-    prefsDirty = this.putStringIfChanged(KEY_AI_VOICE_INPUT_PROMPT, reconciled.aiVoiceInputPrompt) || prefsDirty;
     prefsDirty = this.putBoolIfChanged(KEY_AI_VAD_AUTO_SEGMENT, reconciled.aiVadAutoSegment) || prefsDirty;
     prefsDirty = this.putNumberIfChanged(KEY_AI_VAD_THRESHOLD_DB, reconciled.aiVadThresholdDb) || prefsDirty;
     prefsDirty = this.putNumberIfChanged(KEY_AI_VAD_SILENCE_COMMIT_MS, reconciled.aiVadSilenceCommitMs) || prefsDirty;
 
-    if (prefsDirty || hadLegacySecretPrefs) {
+    if (prefsDirty) {
       await this.prefs.flush();
     }
     this.lastSavedPrefsDigest = nextDigest;
     this.lastLoadedOrSaved = copyUserSettings(reconciled);
-    return prefsDirty || secretDirty;
+    return prefsDirty;
   }
 
   public async setAppearanceMode(mode: AppearanceMode): Promise<void> {
@@ -758,9 +655,6 @@ export class AppSettingsStore {
     snap['autoGainControl'] = s.autoGainControl;
     snap['echoCancellation'] = s.echoCancellation;
     snap['showNetworkHud'] = s.showNetworkHud;
-    snap['whisperFallbackUrl'] = s.whisperFallbackUrl;
-    snap['assistantEndpointUrl'] = s.assistantEndpointUrl;
-    snap['assistantModel'] = s.assistantModel;
     snap['keepScreenOnInMeeting'] = s.keepScreenOnInMeeting;
     snap['preferFrontCamera'] = s.preferFrontCamera;
     snap['copilotAutoCaptions'] = s.copilotAutoCaptions;
@@ -784,9 +678,6 @@ export class AppSettingsStore {
     snap[KEY_TRANSLATION_SYSTEM_PROMPT] = s.translationSystemPrompt;
     snap[KEY_AI_PREFER_ROOM_AGENT_TRANSLATION] = s.aiPreferRoomAgentTranslation;
     snap[KEY_AI_VOICE_INPUT_MODE] = s.aiVoiceInputMode;
-    snap[KEY_AI_VOICE_INPUT_MODEL] = s.aiVoiceInputModel;
-    snap[KEY_AI_VOICE_INPUT_LANGUAGE] = s.aiVoiceInputLanguage;
-    snap[KEY_AI_VOICE_INPUT_PROMPT] = s.aiVoiceInputPrompt;
     snap[KEY_AI_VAD_AUTO_SEGMENT] = s.aiVadAutoSegment;
     snap[KEY_AI_VAD_THRESHOLD_DB] = s.aiVadThresholdDb;
     snap[KEY_AI_VAD_SILENCE_COMMIT_MS] = s.aiVadSilenceCommitMs;
@@ -998,7 +889,8 @@ export class AppSettingsStore {
         }
       }
       return out;
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('AppSettingsStore', 'parseAiProfilesJson', err as Object);
       return [];
     }
   }
@@ -1083,7 +975,8 @@ export class AppSettingsStore {
         }
       }
       return out;
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('AppSettingsStore', 'parseAiSpeechProfilesJson', err as Object);
       return [];
     }
   }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <deque>
 #include <mutex>
@@ -19,8 +21,10 @@ struct AudioFrameEvent {
 
 class AudioStream {
 public:
+    static constexpr std::size_t kDefaultCapacity = 64;
+
     struct Options {
-        std::size_t capacity{0}; // 0 = unbounded queue, non-zero = ring-buffer overwrite
+        std::size_t capacity{kDefaultCapacity}; // 0 = unbounded queue, non-zero = ring-buffer overwrite
         std::string noise_cancellation_module;
         std::string noise_cancellation_options_json;
     };
@@ -51,6 +55,9 @@ public:
     bool read(AudioFrameEvent& event);
     void pushFrame(const AudioFrame& frame);
     void close();
+    std::uint64_t droppedFrameCount() const noexcept {
+        return dropped_frames_.load(std::memory_order_relaxed);
+    }
 
 private:
     AudioFrame maybeApplyNoiseCancellation(const AudioFrame& frame);
@@ -70,6 +77,7 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<AudioFrameEvent> queue_;
+    std::atomic<std::uint64_t> dropped_frames_{0};
     bool closed_{false};
 };
 

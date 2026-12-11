@@ -26,9 +26,7 @@ asio::awaitable<SignalStream::ConnectResult> SignalStream::Connect(
                     std::chrono::milliseconds timeout,
                     CredentialUrlPolicy policy) {
     auto executor = co_await asio::this_coro::executor;
-    auto& io_ctx = static_cast<asio::io_context&>(executor.context());
-    
-    auto ws_client = std::make_shared<WebSocketClient>(io_ctx, ssl_ctx);
+    auto ws_client = std::make_shared<WebSocketClient>(executor, ssl_ctx);
     auto ec = co_await ws_client->Connect(url_str, token, timeout, policy);
     
     if (ec) {

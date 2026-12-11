@@ -306,11 +306,97 @@ def check_i18n(repo_root: Path, errors: List[str]) -> str:
     return f"i18n(android={android_pairs} modules, harmony={ohos_mods} modules)"
 
 
+def check_acceptance_directory(repo_root: Path, errors: List[str]) -> str:
+    acc_root = repo_root / "samples" / "acceptance"
+    if not acc_root.is_dir():
+        return "acceptance(skipped)"
+    val_path = acc_root / "validation.json"
+    if not val_path.is_file():
+        errors.append("[acceptance] Missing samples/acceptance/validation.json")
+        return "acceptance(missing validation.json)"
+
+    try:
+        val_data = json.loads(val_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        errors.append(f"[acceptance] Invalid JSON in samples/acceptance/validation.json: {exc}")
+        return "acceptance(invalid json)"
+
+    actual_files = sorted(
+        p.relative_to(acc_root).as_posix()
+        for p in acc_root.rglob("*")
+        if p.is_file() and p.name != ".git" and ".git" not in p.parts
+    )
+    recorded_files = sorted(str(x) for x in val_data.get("files", []))
+    missing_from_manifest = sorted(set(actual_files) - set(recorded_files))
+    stale_in_manifest = sorted(set(recorded_files) - set(actual_files))
+    if missing_from_manifest:
+        errors.append(f"[acceptance] validation.json missing files: {', '.join(missing_from_manifest)}")
+    if stale_in_manifest:
+        errors.append(f"[acceptance] validation.json lists non-existent files: {', '.join(stale_in_manifest)}")
+
+    broken_count = 0
+    for html_path in sorted(acc_root.rglob("*.html")):
+        raw_html = html_path.read_text(encoding="utf-8")
+        no_script = re.sub(r"<script\b[^>]*>.*?</script>", "", raw_html, flags=re.S | re.I)
+        for m in re.finditer(r'(?:href|src)="([^"]+)"', no_script):
+            target_url = m.group(1).strip()
+            if target_url.startswith(("#", "http://", "https://", "mailto:", "data:", "javascript:")):
+                continue
+            rel_part = target_url.split("#", 1)[0].split("?", 1)[0]
+            if not rel_part:
+                continue
+            resolved = (html_path.parent / rel_part).resolve()
+            if not resolved.exists():
+                broken_count += 1
+                errors.append(
+                    f"[acceptance] Broken link in {html_path.relative_to(repo_root).as_posix()}: '{target_url}'"
+                )
+
+    for md_path in sorted(acc_root.rglob("*.md")):
+        raw_md = md_path.read_text(encoding="utf-8")
+        for m in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", raw_md):
+            target_url = m.group(1).strip()
+            if target_url.startswith(("#", "http://", "https://", "mailto:")):
+                continue
+            rel_part = target_url.split("#", 1)[0]
+            if not rel_part:
+                continue
+            resolved = (md_path.parent / rel_part).resolve()
+            if not resolved.exists():
+                broken_count += 1
+                errors.append(
+                    f"[acceptance] Broken markdown link in {md_path.relative_to(repo_root).as_posix()}: '{target_url}'"
+                )
+
+    if val_data.get("broken_links") != broken_count:
+        errors.append(
+            f"[acceptance] validation.json broken_links={val_data.get('broken_links')} != actual {broken_count}"
+        )
+
+    reports_index = acc_root / "reports" / "index.html"
+    if reports_index.is_file():
+        idx_html = reports_index.read_text(encoding="utf-8")
+        for html_path in sorted(acc_root.rglob("*.html")):
+            if html_path.name == "index.html":
+                continue
+            expected_href = Path(
+                re.sub(r"^reports/", "", html_path.relative_to(acc_root).as_posix())
+                if html_path.is_relative_to(acc_root / "reports")
+                else f"../{html_path.relative_to(acc_root).as_posix()}"
+            ).as_posix()
+            if f'href="{expected_href}"' not in idx_html:
+                errors.append(
+                    f"[acceptance] reports/index.html missing link to '{expected_href}'"
+                )
+
+    return f"acceptance({len(actual_files)} files, {broken_count} broken links)"
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify client ABI boundaries, OHOS contracts, and i18n parity.")
     parser.add_argument(
         "--check",
-        choices=["all", "jni-abi", "napi-abi", "ohos-gates", "i18n"],
+        choices=["all", "jni-abi", "napi-abi", "ohos-gates", "i18n", "acceptance"],
         default="all",
         help="Check scope to run (default: all)",
     )
@@ -328,6 +414,8 @@ def main(argv: List[str] | None = None) -> int:
         summaries.append(check_ohos_gates(repo_root, errors))
     if args.check in ("all", "i18n"):
         summaries.append(check_i18n(repo_root, errors))
+    if args.check in ("all", "acceptance"):
+        summaries.append(check_acceptance_directory(repo_root, errors))
 
     if errors:
         print(f"CLIENT CONTRACT CHECK FAILED ({len(errors)} issue(s)):", file=sys.stderr)

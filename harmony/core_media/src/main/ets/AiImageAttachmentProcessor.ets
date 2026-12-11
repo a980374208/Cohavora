@@ -2,7 +2,10 @@ import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import { CopilotImageAttachment, MAX_COPILOT_IMAGES_PER_MESSAGE } from 'core_model';
+
+const LOG_TAG: string = 'AiImageAttachment';
 
 export const MAX_IMAGES_PER_MESSAGE: number = MAX_COPILOT_IMAGES_PER_MESSAGE;
 export const MAX_RAW_IMAGE_BYTES: number = 10 * 1024 * 1024;
@@ -33,7 +36,8 @@ function readBoundedUriBytes(uri: string): Uint8Array | 'oversize' | null {
     try {
       const statInfo: fileIo.Stat = fileIo.statSync(fileHandle.fd);
       declaredSize = statInfo.size;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'readBoundedUriBytes.stat', CohavoraLogger.formatSafeError(err as Object));
       declaredSize = 0;
     }
     if (declaredSize > MAX_RAW_IMAGE_BYTES) {
@@ -66,13 +70,15 @@ function readBoundedUriBytes(uri: string): Uint8Array | 'oversize' | null {
       offset += chunk.length;
     }
     return merged;
-  } catch (_) {
+  } catch (err) {
+    CohavoraLogger.warn(LOG_TAG, 'readBoundedUriBytes', err as Object);
     return null;
   } finally {
     if (fileHandle !== null) {
       try {
         fileIo.closeSync(fileHandle.fd);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'readBoundedUriBytes.close', CohavoraLogger.formatSafeError(err as Object));
       }
     }
   }
@@ -173,7 +179,8 @@ function buildDisplayJpegFileName(uri: string, indexHint: number): string {
   let rawName: string = slashIdx >= 0 ? cleanUri.substring(slashIdx + 1) : cleanUri;
   try {
     rawName = decodeURIComponent(rawName);
-  } catch (_) {
+  } catch (err) {
+    CohavoraLogger.debug(LOG_TAG, 'buildDisplayJpegFileName.decode', CohavoraLogger.formatSafeError(err as Object));
   }
   rawName = rawName.replace(/[\\/:*?"<>|]/g, '_').trim();
   if (rawName.length === 0) {
@@ -226,7 +233,8 @@ async function processImageUriInternal(uri: string, indexHint: number): Promise<
         index: 0,
         defaultValue: '1'
       });
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'processImageUri.orientation', CohavoraLogger.formatSafeError(err as Object));
       orientation = '1';
     }
 
@@ -286,25 +294,29 @@ async function processImageUriInternal(uri: string, indexHint: number): Promise<
       originalSizeBytes: originalSizeBytes
     };
     return { attachment: attachment, oversize: false };
-  } catch (_) {
+  } catch (err) {
+    CohavoraLogger.warn(LOG_TAG, 'processImageUri', err as Object);
     return { attachment: null, oversize: false };
   } finally {
     if (imagePacker !== null) {
       try {
         await imagePacker.release();
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'processImageUri.releasePacker', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     if (pixelMap !== null) {
       try {
         await pixelMap.release();
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'processImageUri.releasePixelMap', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     if (imageSource !== null) {
       try {
         await imageSource.release();
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'processImageUri.releaseSource', CohavoraLogger.formatSafeError(err as Object));
       }
     }
   }
@@ -339,7 +351,8 @@ export async function pickAndProcessImages(remainingSlots: number): Promise<Imag
     selectOptions.maxSelectNumber = clampedSlots;
     const pickResult: photoAccessHelper.PhotoSelectResult = await picker.select(selectOptions);
     selectedUris = pickResult.photoUris;
-  } catch (_) {
+  } catch (err) {
+    CohavoraLogger.debug(LOG_TAG, 'pickAndProcessImages.pick', CohavoraLogger.formatSafeError(err as Object));
     return {
       images: [],
       skippedOversizeCount: 0,

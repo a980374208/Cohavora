@@ -132,6 +132,31 @@ napi_value NapiRedactLogText(napi_env env, napi_callback_info info) {
     return out.empty() ? MakeString(env, "") : MakeStringView(env, out);
 }
 
+napi_value NapiAccountValidatePasswordUpdate(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string current_pwd;
+    std::string new_pwd;
+    std::string confirm_pwd;
+    if (argc >= 1) GetUtf8(env, argv[0], &current_pwd);
+    if (argc >= 2) GetUtf8(env, argv[1], &new_pwd);
+    if (argc >= 3) GetUtf8(env, argv[2], &confirm_pwd);
+    const int32_t rc = cohavora_account_validate_password_update(
+        current_pwd.c_str(), new_pwd.c_str(), confirm_pwd.c_str());
+    auto cleanse = [](std::string& s) {
+        volatile char* p = s.empty() ? nullptr : s.data();
+        for (size_t i = 0; i < s.size(); ++i) {
+            p[i] = '\0';
+        }
+        s.clear();
+    };
+    cleanse(current_pwd);
+    cleanse(new_pwd);
+    cleanse(confirm_pwd);
+    return MakeInt32(env, rc);
+}
+
 napi_value NapiOmClassifyError(napi_env env, napi_callback_info info) {
     size_t argc = 5;
     napi_value argv[5]{};
@@ -209,7 +234,6 @@ napi_value NapiAnnotationPacketEncodeJson(napi_env env, napi_callback_info info)
     input.point_count = pts.size();
     input.in_video = obj.value("inVideo", false) ? 1u : 0u;
     input.has_stroke = obj.value("hasStroke", false) ? 1u : 0u;
-    input.scoped = obj.value("scoped", false) ? 1u : 0u;
 
     if (obj.value("hasStart", false) && obj.contains("start") && obj["start"].is_array() &&
         obj["start"].size() >= 2 && obj["start"][0].is_number() && obj["start"][1].is_number()) {
@@ -246,16 +270,14 @@ napi_value NapiAnnotationPacketEncodeJson(napi_env env, napi_callback_info info)
 }
 
 napi_value NapiAnnotationPacketDecodeJson(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3]{};
+    size_t argc = 2;
+    napi_value argv[2]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     std::string sender;
     std::string raw_json;
-    bool scoped = false;
     if (argc < 2 || !GetUtf8(env, argv[0], &sender) || !GetUtf8(env, argv[1], &raw_json)) {
         return MakeString(env, "");
     }
-    if (argc >= 3) GetBool(env, argv[2], &scoped);
     if (raw_json.empty() || raw_json.find('\0') != std::string::npos) {
         return MakeString(env, "");
     }
@@ -264,7 +286,6 @@ napi_value NapiAnnotationPacketDecodeJson(napi_env env, napi_callback_info info)
     const cohavora_business_status st = cohavora_annotation_packet_decode_json(
         sender.c_str(),
         raw_json.c_str(),
-        scoped ? 1u : 0u,
         [](const cohavora_annotation_packet_view* view, void* ud) {
             if (!view || !ud) return;
             nlohmann::json obj = {
@@ -450,6 +471,41 @@ napi_value NapiModerationDecodeStreamOperateLocal(napi_env env, napi_callback_in
     return MakeStringView(env, obj.dump());
 }
 
+napi_value NapiModerationEncodeHandJson(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    bool raised = false;
+    if (argc < 1 || !GetBool(env, argv[0], &raised)) {
+        return MakeString(env, "");
+    }
+    std::string encoded;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_moderation_encode_hand_json(raised ? 1u : 0u, buf, cap, out_len);
+        }, encoded)) {
+        return MakeString(env, "");
+    }
+    return encoded.empty() ? MakeString(env, "") : MakeStringView(env, encoded);
+}
+
+napi_value NapiModerationDecodeHandJson(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string raw_json;
+    if (argc < 1 || !GetUtf8(env, argv[0], &raw_json) ||
+        raw_json.empty() || raw_json.find('\0') != std::string::npos) {
+        return MakeInt32(env, -1);
+    }
+    uint8_t raised = 0;
+    const cohavora_business_status st = cohavora_moderation_decode_hand_json(
+        raw_json.c_str(), &raised);
+    if (st != COHAVORA_BIZ_STATUS_OK) {
+        return MakeInt32(env, -1);
+    }
+    return MakeInt32(env, raised != 0 ? 1 : 0);
+}
+
 napi_value NapiTranscriptAggregatorCreate(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1]{};
@@ -602,6 +658,7 @@ void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& ou
     out.push_back(MakeMethod("endpointBuildWsUrl", &NapiEndpointBuildWsUrl));
     out.push_back(MakeMethod("redactUrl", &NapiRedactUrl));
     out.push_back(MakeMethod("redactLogText", &NapiRedactLogText));
+    out.push_back(MakeMethod("accountValidatePasswordUpdate", &NapiAccountValidatePasswordUpdate));
     out.push_back(MakeMethod("omClassifyError", &NapiOmClassifyError));
     out.push_back(MakeMethod("annotationPacketEncodeJson", &NapiAnnotationPacketEncodeJson));
     out.push_back(MakeMethod("annotationPacketDecodeJson", &NapiAnnotationPacketDecodeJson));
@@ -609,6 +666,8 @@ void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& ou
     out.push_back(MakeMethod("moderationDecodeJson", &NapiModerationDecodeJson));
     out.push_back(MakeMethod("moderationEncodeStreamOperate", &NapiModerationEncodeStreamOperate));
     out.push_back(MakeMethod("moderationDecodeStreamOperateLocal", &NapiModerationDecodeStreamOperateLocal));
+    out.push_back(MakeMethod("moderationEncodeHandJson", &NapiModerationEncodeHandJson));
+    out.push_back(MakeMethod("moderationDecodeHandJson", &NapiModerationDecodeHandJson));
     out.push_back(MakeMethod("transcriptAggregatorCreate", &NapiTranscriptAggregatorCreate));
     out.push_back(MakeMethod("transcriptAggregatorDestroy", &NapiTranscriptAggregatorDestroy));
     out.push_back(MakeMethod("transcriptAggregatorClear", &NapiTranscriptAggregatorClear));

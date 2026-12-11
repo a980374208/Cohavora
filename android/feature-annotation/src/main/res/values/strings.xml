@@ -30,6 +30,8 @@
     <string name="anno_color_purple">Purple</string>
     <string name="anno_overlay_mode_passthrough">Pass</string>
     <string name="anno_overlay_mode_draw">Draw</string>
+    <string name="anno_overlay_mode_viewers">Viewers only</string>
+    <string name="anno_viewer_only_hint">Only viewers can see strokes and the laser pointer.</string>
     <string name="anno_overlay_undo">Undo</string>
     <string name="anno_overlay_clear">Clear</string>
     <string name="anno_overlay_collapse">Hide</string>

@@ -1369,8 +1369,7 @@ void MeetingToolRegistry::registerContactTools() {
 				}
 
 				if (!q.isEmpty()) {
-					const bool hit = uid.toLower().contains(q) ||
-						profile.nickname.toLower().contains(q) ||
+					const bool hit = profile.nickname.toLower().contains(q) ||
 						profile.account.toLower().contains(q) ||
 						profile.employeeNo.toLower().contains(q) ||
 						profile.email.toLower().contains(q) ||

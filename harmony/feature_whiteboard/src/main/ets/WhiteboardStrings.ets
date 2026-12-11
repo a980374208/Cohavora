@@ -81,6 +81,10 @@ export class WhiteboardStrings {
     return WhiteboardStrings.isEn() ? 'Locked' : '仅主讲可写';
   }
 
+  public static hostLockedEditable(): string {
+    return WhiteboardStrings.isEn() ? 'Locked · Only the host can edit or unlock' : '已锁定 · 仅主持人可编辑或解锁';
+  }
+
   public static hostLockOff(): string {
     return WhiteboardStrings.isEn() ? 'Co-draw' : '全员可写';
   }
@@ -125,7 +129,50 @@ export class WhiteboardStrings {
     return WhiteboardStrings.isEn() ? 'Export PNG' : '导出 PNG';
   }
 
+  public static exportShort(): string {
+    return WhiteboardStrings.isEn() ? 'Export' : '导出';
+  }
+
+  public static landscapeToggle(isLandscape: boolean): string {
+    if (isLandscape) {
+      return WhiteboardStrings.isEn() ? 'Portrait' : '竖屏';
+    }
+    return WhiteboardStrings.isEn() ? 'Landscape' : '横屏';
+  }
+
   public static exportPngSaved(): string {
     return WhiteboardStrings.isEn() ? 'Whiteboard saved as PNG' : '白板已导出为 PNG 图片';
+  }
+
+  public static syncWaitingHost(): string {
+    return WhiteboardStrings.isEn() ? 'Confirming host…' : '等待主持人确认…';
+  }
+
+  public static syncing(): string {
+    return WhiteboardStrings.isEn() ? 'Syncing…' : '同步中…';
+  }
+
+  public static syncedRevision(rev: number): string {
+    return WhiteboardStrings.isEn() ? `Synced · v${rev}` : `已同步 · 版本 ${rev}`;
+  }
+
+  public static readOnlyBrowse(): string {
+    return WhiteboardStrings.isEn() ? 'Read-only' : '只读浏览';
+  }
+
+  public static hostLeftFrozen(): string {
+    return WhiteboardStrings.isEn() ? 'Host left · Frozen' : '主持人离开 · 已冻结';
+  }
+
+  public static onlyHostSwitchPage(): string {
+    return WhiteboardStrings.isEn() ? 'Only the host can switch pages' : '仅主持人可切换白板页面';
+  }
+
+  public static onlyHostAddPage(): string {
+    return WhiteboardStrings.isEn() ? 'Only the host can add pages' : '仅主持人可新增白板页';
+  }
+
+  public static onlyHostClearPage(): string {
+    return WhiteboardStrings.isEn() ? 'Only the host can clear this page' : '仅主持人可清空当前页';
   }
 }

@@ -208,7 +208,12 @@ fun ContactsScreen(
     val filtered = remember(contacts, q) {
         if (q.isEmpty()) contacts
         else contacts.filter {
-            it.name.lowercase().contains(q) || it.department.lowercase().contains(q) || it.title.lowercase().contains(q)
+            it.name.lowercase().contains(q) ||
+                it.department.lowercase().contains(q) ||
+                it.title.lowercase().contains(q) ||
+                it.account.lowercase().contains(q) ||
+                it.email.lowercase().contains(q) ||
+                it.employeeNo.lowercase().contains(q)
         }
     }
     val pendingReqCount = contactRequests.count { !it.accepted }
@@ -866,14 +871,17 @@ private fun ColumnScope.ContactDetailContent(
     }
 
     CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+        val displayAccount = latest.account.trim()
+            .ifEmpty { latest.personalMeetingCode.trim().takeIf { it.isNotEmpty() && it != latest.userId }.orEmpty() }
+            .ifEmpty { "—" }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(tr(S.contacts_detail_user_meeting_id), color = p.textSub, fontSize = 12.sp)
-            Text(latest.personalMeetingCode, color = p.text, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            Text(displayAccount, color = p.text, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
         }
         Spacer(Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(tr(S.contacts_detail_email), color = p.textSub, fontSize = 12.sp)
-            Text(latest.email, color = p.text, fontSize = 12.sp)
+            Text(latest.email.trim().ifEmpty { "—" }, color = p.text, fontSize = 12.sp)
         }
         if (latest.phone.isNotBlank()) {
             Spacer(Modifier.height(6.dp))

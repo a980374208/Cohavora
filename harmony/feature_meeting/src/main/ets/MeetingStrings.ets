@@ -1,4 +1,43 @@
 import { AppStrings } from 'core_model';
+import { DanmakuOverlayStrings } from './danmaku/DanmakuStageOverlay';
+import { PollUiStrings } from './mvd/PollOptionRowDelegate';
+import { VideoEffectsSheetStrings } from './effects/VideoEffectsSheet';
+
+const QOS_METRIC_LABELS_ZH: Record<string, string> = {
+  'Jitter': '抖动',
+  'Up / Down': '上行 / 下行',
+  'Video pipeline latency': '视频流水线耗时',
+  'Waiting for video samples': '等待视频采样',
+  'Capture preprocessing': '采集前处理',
+  'Encode': '编码',
+  'Send queue (ms/packet)': '发送排队（毫秒/包）',
+  'Network (RTT estimate)': '网络（RTT 估算）',
+  'Publisher link RTT': '发端链路 RTT',
+  'Receive: assembly / jitter buffer': '接收：组帧 / 抖动缓冲',
+  'Decode': '解码',
+  'Render: decode to submit': '渲染：解码至提交',
+  'Draw and submit': '绘制与提交',
+  'Room audio playout': '房间音频播放缓冲',
+  'RTT / Jitter': '往返延迟 / 抖动',
+  'Packet Loss': '丢包率',
+  'Bitrate (Up / Down)': '码率（上行 / 下行）',
+  'Available BWE': '可用上行带宽',
+  'Transport / Samples': '传输协议 / 采样点',
+  'Send Video': '发送视频',
+  'Recv Video': '接收视频',
+  'Encoder': '编码器',
+  'Decoder': '解码器',
+  'Freezes / Dropped': '卡顿 / 丢帧',
+  'Quality Limit': '画质限制',
+  'Audio Codec': '音频编解码器',
+  'Audio Route': '音频路由',
+  'Jitter Buffer': '抖动缓冲',
+  'Concealed / Total': '丢包补偿 / 总采样',
+  'Rx / Tx Packets': '收包 / 发包',
+  'Peer Connections': '活跃连接 / 总连接',
+  'Crash / Fault Records': '崩溃 / 故障记录',
+  'Meeting ID': '会议 ID',
+};
 
 export class MeetingStrings {
   private static isEn(): boolean {
@@ -61,6 +100,14 @@ export class MeetingStrings {
     return MeetingStrings.isEn() ? `Reconnecting (${attempt})...` : `网络重连中 (${attempt})...`;
   }
 
+  public static meetingConnecting(): string {
+    return MeetingStrings.isEn() ? 'Connecting' : '正在连接';
+  }
+
+  public static audioOutputChanged(label: string): string {
+    return MeetingStrings.isEn() ? `Audio output: ${label}` : `音频输出：${label}`;
+  }
+
   public static e2eeActive(): string {
     return MeetingStrings.isEn() ? 'E2EE On' : '端到端加密';
   }
@@ -91,7 +138,139 @@ export class MeetingStrings {
   }
 
   public static moreSheetTitle(): string {
-    return MeetingStrings.isEn() ? 'Meeting Controls' : '更多会议功能';
+    return MeetingStrings.isEn() ? 'More Meeting Actions' : '更多会中操作';
+  }
+
+  public static moreRendererSummary(activeSurfaces: number): string {
+    return MeetingStrings.isEn()
+      ? `GLES2 Zero-Copy Ready · ${activeSurfaces} bound surfaces`
+      : `GLES2 零拷贝就绪 · 绑定画面 ${activeSurfaces} 路`;
+  }
+
+  public static moreRendererFrames(hwFrames: number, cpuFrames: number, droppedFrames: number): string {
+    return MeetingStrings.isEn()
+      ? `Zero-copy ${hwFrames} frames · GPU I420 ${cpuFrames} frames · Dropped ${droppedFrames}`
+      : `零拷贝 ${hwFrames} 帧 · GPU I420 ${cpuFrames} 帧 · 丢弃 ${droppedFrames} 帧`;
+  }
+
+  public static moreParticipantsTile(count: number): string {
+    return MeetingStrings.isEn() ? `Participants (${count})` : `参会人 (${count})`;
+  }
+
+  public static moreCaptionsTile(visible: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return visible ? 'Hide Captions' : 'Show Captions';
+    }
+    return visible ? '隐藏字幕条' : '显示字幕条';
+  }
+
+  public static captionBarToast(visible: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return visible ? 'Caption bar shown' : 'Caption bar hidden';
+    }
+    return visible ? '已显示字幕条' : '已隐藏字幕条';
+  }
+
+  public static moreCopilotTile(): string {
+    return MeetingStrings.isEn() ? 'AI Copilot & Minutes' : 'AI 助手与纪要';
+  }
+
+  public static moreAnnotationTile(): string {
+    return MeetingStrings.isEn() ? 'Screen Annotation' : '屏幕批注';
+  }
+
+  public static moreRecordingTile(active: boolean, elapsedText: string): string {
+    if (MeetingStrings.isEn()) {
+      return active ? `Stop Rec ${elapsedText}` : 'Local Recording';
+    }
+    return active ? `停止录制 ${elapsedText}` : '本地录制';
+  }
+
+  public static moreRecordingStatusSummary(paused: boolean, elapsedText: string): string {
+    if (MeetingStrings.isEn()) {
+      return paused ? `Local recording paused · ${elapsedText}` : `Recording locally · ${elapsedText}`;
+    }
+    return paused ? `本地录制已暂停 · ${elapsedText}` : `正在本地录制 · ${elapsedText}`;
+  }
+
+  public static moreRecordingReadySummary(): string {
+    return MeetingStrings.isEn() ? 'Local recording ready to export (.wav)' : '已完成本地录音，可导出保存 (.wav)';
+  }
+
+  public static moreAudioOutputTile(routeLabel: string): string {
+    return MeetingStrings.isEn() ? `Audio: ${routeLabel}` : `播放：${routeLabel}`;
+  }
+
+  public static moreTelemetryTile(): string {
+    return MeetingStrings.isEn() ? 'A/V Statistics' : '音视频统计';
+  }
+
+  public static moreShareProtectionTile(sharingActive: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return sharingActive ? 'Share Control' : 'Share Protection';
+    }
+    return sharingActive ? '共享管理' : '共享保护';
+  }
+
+  public static moreVoiceModeTile(active: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return active ? 'Voice Mode: On' : 'Voice Mode: Off';
+    }
+    return active ? '语音模式：开' : '语音模式：关';
+  }
+
+  public static voiceModeToast(active: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return active ? 'Voice mode enabled: paused remote camera video' : 'Voice mode disabled: video restored';
+    }
+    return active
+      ? '已开启语音模式：停收他人摄像头流，保留共享屏幕'
+      : '已关闭语音模式：恢复参会者视频画面';
+  }
+
+  public static moreShareConsoleTile(): string {
+    return MeetingStrings.isEn() ? 'Share Console' : '共享观看台';
+  }
+
+  public static morePipTile(): string {
+    return MeetingStrings.isEn() ? 'Picture-in-Picture' : '画中画';
+  }
+
+  public static moreSwitchCameraTile(): string {
+    return MeetingStrings.isEn() ? 'Flip Camera' : '切换镜头';
+  }
+
+  public static moreDtmfTile(): string {
+    return MeetingStrings.isEn() ? 'SIP Dialpad' : 'SIP 拨号';
+  }
+
+  public static moreE2eeRecoverTile(): string {
+    return MeetingStrings.isEn() ? 'Recover Key' : '重输共享密钥';
+  }
+
+  public static moreSettingsTile(): string {
+    return MeetingStrings.isEn() ? 'Meeting Settings' : '会中设置';
+  }
+
+  public static remoteHandRaised(name: string, count: number): string {
+    if (count === 1) return MeetingStrings.isEn() ? `${name} raised a hand · View participants` : `${name} 举手请求发言 · 查看成员`;
+    return MeetingStrings.isEn() ? `${count} participants raised a hand · View participants` :
+      `${name} 等 ${count} 人举手 · 查看成员`;
+  }
+
+  public static handRaisedToast(raised: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return raised ? 'Hand raised' : 'Hand lowered';
+    }
+    return raised ? '已举手发言' : '已放下举手';
+  }
+
+  public static raisedHandCount(count: number): string {
+    return MeetingStrings.isEn() ? `Hands raised: ${count}` : `${count} 人举手`;
+  }
+
+  public static handRaisedTopBadge(): string {
+    return MeetingStrings.isEn() ? 'Hand Up' : '已举手';
   }
 
   public static participantsTile(): string {
@@ -239,6 +418,14 @@ export class MeetingStrings {
     return MeetingStrings.isEn() ? 'Meeting Chat' : '会议群聊';
   }
 
+  public static chatCountBadge(count: number): string {
+    return MeetingStrings.isEn() ? `${count}` : `${count} 条`;
+  }
+
+  public static chatCloseBtn(): string {
+    return MeetingStrings.isEn() ? 'Close' : '关闭';
+  }
+
   public static chatEmpty(): string {
     return MeetingStrings.isEn() ? 'No messages yet' : '暂无聊天消息，发一条打个招呼吧';
   }
@@ -382,7 +569,7 @@ export class MeetingStrings {
   }
 
   public static qosTabOverview(): string {
-    return MeetingStrings.isEn() ? 'Overview' : '网络概览';
+    return MeetingStrings.isEn() ? 'Network' : '网络';
   }
 
   public static qosTabVideo(): string {
@@ -394,7 +581,7 @@ export class MeetingStrings {
   }
 
   public static qosTabDiagnostics(): string {
-    return MeetingStrings.isEn() ? 'Diagnostics' : '诊断日志';
+    return MeetingStrings.isEn() ? 'Render / Diagnostics' : '渲染与诊断';
   }
 
   public static qosExportDiagnosticsBtn(): string {
@@ -406,7 +593,48 @@ export class MeetingStrings {
   }
 
   public static qosTrendHeader(): string {
-    return MeetingStrings.isEn() ? '60s Throughput & Latency Trend (Up/Down kbps)' : '近 60 秒上下行码率与往返延迟曲线';
+    return MeetingStrings.isEn() ? '60-second bitrate trend (kbps)' : '近 60 秒上下行码率趋势（kbps）';
+  }
+
+  public static qosRttTrendHeader(): string {
+    return MeetingStrings.isEn() ? '60-second round-trip time trend (ms)' : '近 60 秒 RTT 往返延迟趋势（ms）';
+  }
+
+  public static qosWaitingForSamples(): string {
+    return MeetingStrings.isEn() ? 'Waiting for at least two samples' : '采样积累中（至少需要 2 个点）';
+  }
+
+  public static qosTrendPeak(value: number, unit: string): string {
+    return MeetingStrings.isEn() ? `Peak: ${value} ${unit}` : `峰值 ${value} ${unit}`;
+  }
+
+  public static qosSamplingHint(): string {
+    return MeetingStrings.isEn() ? 'Live samples · up to 60 seconds of history' : '实时采样 · 保留最近 60 秒趋势';
+  }
+
+  public static qosSamples(count: number): string {
+    return MeetingStrings.isEn() ? `${count} samples` : `${count} 个采样点`;
+  }
+
+  public static qosQualityLabel(tier: number): string {
+    const labels: Array<string> = MeetingStrings.isEn() ? ['Excellent', 'Good', 'Fair', 'Poor', 'Critical'] :
+      ['极佳', '良好', '一般', '较差', '很差'];
+    return labels[tier] ?? '—';
+  }
+
+  public static qosBitrateLegend(up: number, down: number): string {
+    return MeetingStrings.isEn() ? `Green: up ${up} kbps · Blue: down ${down} kbps` :
+      `绿线：上行 ${up} kbps · 蓝线：下行 ${down} kbps`;
+  }
+
+  public static pipelineTrackLabel(local: boolean, sid: string): string {
+    const title: string = MeetingStrings.isEn() ? (local ? 'Local video' : 'Remote video') :
+      (local ? '本端视频' : '远端视频');
+    return `${title} · ${sid}`;
+  }
+
+  public static qosMetricLabel(label: string): string {
+    return MeetingStrings.isEn() ? label : (QOS_METRIC_LABELS_ZH[label] ?? label);
   }
 
   public static qosHardwareBadge(isHw: boolean): string {
@@ -565,5 +793,373 @@ export class MeetingStrings {
 
   public static copilotExportedToast(): string {
     return MeetingStrings.isEn() ? 'Copilot conversation copied as Markdown' : 'AI 对话已复制为 Markdown';
+  }
+
+  public static dtmfTileTitle(): string {
+    return MeetingStrings.isEn() ? 'SIP Dialpad (DTMF)' : 'SIP 拨号盘 (DTMF)';
+  }
+
+  public static dtmfSheetTitle(): string {
+    return MeetingStrings.isEn() ? 'SIP DTMF Keypad' : 'SIP DTMF 拨号盘';
+  }
+
+  public static dtmfE2eeBlocked(): string {
+    return MeetingStrings.isEn()
+      ? 'DTMF signaling is disabled in end-to-end encrypted meetings.'
+      : '端到端加密会议中不支持发送 DTMF 拨号信号。';
+  }
+
+  public static dtmfNoSipParticipant(): string {
+    return MeetingStrings.isEn()
+      ? 'No remote SIP phone participant in this meeting. Keypad is disabled.'
+      : '当前会议暂无远端 SIP 电话参会端，拨号按键已禁用。';
+  }
+
+  public static dtmfBoundTargetLabel(name: string): string {
+    return MeetingStrings.isEn() ? `Target SIP endpoint: ${name}` : `目标 SIP 参会端：${name}`;
+  }
+
+  public static dtmfSelectTargetLabel(): string {
+    return MeetingStrings.isEn() ? 'Select Target SIP Endpoint' : '选择目标 SIP 参会端';
+  }
+
+  public static dtmfSentToast(): string {
+    return MeetingStrings.isEn() ? 'DTMF tone sent' : '已发送 DTMF 按键音';
+  }
+
+  public static dtmfFailedToast(): string {
+    return MeetingStrings.isEn() ? 'Failed to send DTMF tone' : '发送 DTMF 按键失败';
+  }
+
+  public static dtmfExtendedToggle(shown: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return shown ? 'Hide A–D Keys' : 'Show A–D Keys';
+    }
+    return shown ? '收起 A–D 键' : '展开 A–D 键';
+  }
+
+  public static dtmfClearBtn(): string {
+    return MeetingStrings.isEn() ? 'Clear' : '清空';
+  }
+
+  public static dtmfEmptyHistory(): string {
+    return MeetingStrings.isEn() ? 'Tap keypad digits to send RFC 4733 DTMF' : '点击数字按键发送 RFC 4733 DTMF 音频信号';
+  }
+
+  public static dtmfCloseBtn(): string {
+    return MeetingStrings.isEn() ? 'Done' : '完成';
+  }
+
+  public static moreDanmakuTile(): string {
+    return MeetingStrings.isEn() ? 'Danmaku' : '弹幕互动';
+  }
+
+  public static moreDanmakuToggleTile(visible: boolean): string {
+    if (MeetingStrings.isEn()) {
+      return visible ? 'Hide Danmaku' : 'Show Danmaku';
+    }
+    return visible ? '隐藏弹幕' : '显示弹幕';
+  }
+
+  public static morePollsTile(): string {
+    return MeetingStrings.isEn() ? 'Polls' : '会议投票';
+  }
+
+  public static moreVideoEffectsTile(): string {
+    return MeetingStrings.isEn() ? 'Effects' : '视频特效';
+  }
+
+  public static danmakuSendFailedToast(reasonCode: string): string {
+    if (MeetingStrings.isEn()) {
+      if (reasonCode === 'rate_limited') {
+        return 'Sending too fast — please wait for cooldown';
+      }
+      if (reasonCode === 'policy_disabled') {
+        return 'Danmaku is currently disabled by host';
+      }
+      if (reasonCode === 'host_only') {
+        return 'Only host or co-host can send danmaku now';
+      }
+      return 'Failed to send danmaku';
+    }
+    if (reasonCode === 'rate_limited') {
+      return '弹幕发送过快，请等待冷却后重试';
+    }
+    if (reasonCode === 'policy_disabled') {
+      return '主持人已关闭全房弹幕';
+    }
+    if (reasonCode === 'host_only') {
+      return '当前仅主持人或联席主持人可发送弹幕';
+    }
+    return '发送弹幕失败';
+  }
+
+  public static pollActionFailedToast(detail: string): string {
+    const clean: string = detail.trim();
+    if (MeetingStrings.isEn()) {
+      return clean.length > 0 ? `Poll action failed: ${clean}` : 'Poll action failed';
+    }
+    return clean.length > 0 ? `投票操作失败：${clean}` : '投票操作失败';
+  }
+
+  public static danmakuOverlayStrings(): DanmakuOverlayStrings {
+    if (MeetingStrings.isEn()) {
+      return {
+        composerTitle: 'Live Danmaku',
+        inputPlaceholder: 'Send a live danmaku (up to 80 chars)…',
+        sendLabel: 'Send',
+        cooldownFormat: 'Wait {sec}s',
+        sizeNormalLabel: 'Normal 20vp',
+        sizeLargeLabel: 'Large 24vp',
+        styleScrollLabel: 'Scroll',
+        styleTopPinnedLabel: 'Top Pin',
+        visibleOnLabel: 'Danmaku: On',
+        visibleOffLabel: 'Danmaku: Off',
+        policyEnabledLabel: 'Room Open',
+        policyHostOnlyLabel: 'Host Only',
+        disabledBannerLabel: 'Danmaku has been disabled by the host',
+        hostOnlyBannerLabel: 'Only host / co-host can send danmaku',
+        closeLabel: 'Hide'
+      };
+    }
+    return {
+      composerTitle: '弹幕互动',
+      inputPlaceholder: '发送实时弹幕（最多 80 字）...',
+      sendLabel: '发送',
+      cooldownFormat: '冷却 {sec}s',
+      sizeNormalLabel: '标准 20vp',
+      sizeLargeLabel: '大字 24vp',
+      styleScrollLabel: '滚动',
+      styleTopPinnedLabel: '置顶',
+      visibleOnLabel: '弹幕：开',
+      visibleOffLabel: '弹幕：隐',
+      policyEnabledLabel: '全员弹幕',
+      policyHostOnlyLabel: '仅主持人',
+      disabledBannerLabel: '主持人已关闭全房弹幕',
+      hostOnlyBannerLabel: '当前仅主持人/联席主持人可发弹幕',
+      closeLabel: '收起'
+    };
+  }
+
+  public static pollUiStrings(): PollUiStrings {
+    if (MeetingStrings.isEn()) {
+      return {
+        sheetTitle: 'Meeting Polls',
+        newPollBtn: '+ New Poll',
+        closeBtn: 'Close',
+        emptyTitle: 'No Polls Yet',
+        emptySubtitle: 'Polls launched by the host or co-host will appear here in real time',
+        statusOpen: 'Open',
+        statusClosed: 'Closed',
+        statusPublished: 'Published',
+        statusCancelled: 'Cancelled',
+        statusArchived: 'Archived',
+        singleChoiceBadge: 'Single',
+        multipleChoiceBadge: 'Multiple',
+        anonymousBadge: 'Anonymous',
+        namedBadge: 'Named',
+        visibilityLivePublic: 'Live Public',
+        visibilityAfterVote: 'After Vote',
+        visibilityHostUntilPublished: 'Host Until Published',
+        votesUnit: 'votes',
+        votersUnit: 'voters',
+        creatorLabel: 'Created by ',
+        hiddenCountsHint: 'Vote counts remain hidden until visibility conditions are met',
+        myVoteBadge: 'Picked',
+        submitVoteBtn: 'Vote',
+        updateVoteBtn: 'Update Vote',
+        votedBadge: 'Voted',
+        actionCloseBtn: 'Close Poll',
+        actionPublishBtn: 'Publish',
+        actionUnpublishBtn: 'Unpublish',
+        actionCancelBtn: 'Cancel',
+        actionArchiveBtn: 'Archive',
+        viewVotersBtn: 'Voters',
+        backToPollsBtn: 'Back to polls',
+        retryDetailBtn: 'Retry',
+        loadMoreVotersBtn: 'Load more voters',
+        loadingVotersLabel: 'Loading voters…',
+        noVotersLabel: 'No voters recorded yet',
+        exportJsonBtn: 'Export JSON',
+        exportCsvBtn: 'Export CSV',
+        exportSuccessPrefix: 'Exported to ',
+        exportEmptyError: 'Nothing to export for this poll',
+        exportFailedError: 'Failed to export poll results',
+        createFormTitle: 'Create Poll',
+        questionPlaceholder: 'Enter poll question…',
+        optionPlaceholderPrefix: 'Option ',
+        addOptionBtn: '+ Add Option',
+        removeOptionBtn: 'Remove',
+        choiceSingleLabel: 'Single Choice',
+        choiceMultiLabel: 'Multiple Choice',
+        anonymousToggleLabel: 'Anonymous Voting',
+        minChoicesLabel: 'Minimum choices',
+        maxChoicesLabel: 'Maximum choices',
+        allowChangeToggleLabel: 'Allow Vote Change',
+        publishOnCloseToggleLabel: 'Auto-Publish on Close',
+        durationLabel: 'Duration',
+        durationManualLabel: 'Manual',
+        visibilitySectionLabel: 'Results Visibility',
+        launchPollBtn: 'Launch Poll',
+        cancelCreateBtn: 'Cancel',
+        deadlinePrefix: 'Ends at '
+      };
+    }
+    return {
+      sheetTitle: '会议投票',
+      newPollBtn: '+ 发起投票',
+      closeBtn: '关闭',
+      emptyTitle: '暂无会议投票',
+      emptySubtitle: '主持人或联席主持人发起投票后，参会人可在此实时参与',
+      statusOpen: '进行中',
+      statusClosed: '已截止',
+      statusPublished: '已公示',
+      statusCancelled: '已作废',
+      statusArchived: '已归档',
+      singleChoiceBadge: '单选',
+      multipleChoiceBadge: '多选',
+      anonymousBadge: '匿名',
+      namedBadge: '实名',
+      visibilityLivePublic: '实时公开',
+      visibilityAfterVote: '投票后可见',
+      visibilityHostUntilPublished: '公示前仅主持人可见',
+      votesUnit: '票',
+      votersUnit: '人参与',
+      creatorLabel: '发起人：',
+      hiddenCountsHint: '票数暂不公开，待满足条件后展示',
+      myVoteBadge: '已选',
+      submitVoteBtn: '提交投票',
+      updateVoteBtn: '修改投票',
+      votedBadge: '已投票',
+      actionCloseBtn: '结束投票',
+      actionPublishBtn: '公布结果',
+      actionUnpublishBtn: '停止公示',
+      actionCancelBtn: '作废',
+      actionArchiveBtn: '归档',
+      viewVotersBtn: '实名明细',
+      backToPollsBtn: '返回投票',
+      retryDetailBtn: '重试',
+      loadMoreVotersBtn: '加载更多投票人',
+      loadingVotersLabel: '正在加载投票名单…',
+      noVotersLabel: '暂无投票明细',
+      exportJsonBtn: '导出 JSON',
+      exportCsvBtn: '导出 CSV',
+      exportSuccessPrefix: '已导出至 ',
+      exportEmptyError: '当前投票暂无可导出内容',
+      exportFailedError: '导出投票结果失败',
+      createFormTitle: '发起新投票',
+      questionPlaceholder: '输入投票主题或问题…',
+      optionPlaceholderPrefix: '选项 ',
+      addOptionBtn: '+ 添加选项',
+      removeOptionBtn: '删除',
+      choiceSingleLabel: '单选模式',
+      choiceMultiLabel: '多选模式',
+      anonymousToggleLabel: '匿名投票',
+      minChoicesLabel: '最少选择项数',
+      maxChoicesLabel: '最多选择项数',
+      allowChangeToggleLabel: '允许修改投票',
+      publishOnCloseToggleLabel: '结束时自动公示结果',
+      durationLabel: '投票时长',
+      durationManualLabel: '手动结束',
+      visibilitySectionLabel: '结果可见范围',
+      launchPollBtn: '发布投票',
+      cancelCreateBtn: '取消',
+      deadlinePrefix: '截止时间 '
+    };
+  }
+
+  public static videoEffectsSheetStrings(): VideoEffectsSheetStrings {
+    if (MeetingStrings.isEn()) {
+      return {
+        title: 'Video Effects & Plugins',
+        closeBtn: 'Done',
+        resetAllBtn: 'Reset All',
+        tabBackground: 'Background',
+        tabBeauty: 'Beauty',
+        tabReshape: 'Reshape',
+        tabPlugins: 'Plugins',
+        addCustomImageBtn: '+ Photo',
+        removeCustomBtn: 'Remove',
+        blurStrengthLabel: 'Background Blur',
+        edgeFeatherLabel: 'Edge Feather',
+        beautyEnableLabel: 'Skin Beauty',
+        beautyResetBtn: 'Reset Beauty',
+        beautySmooth: 'Skin Smooth',
+        beautyWhiten: 'Brighten / Whiten',
+        beautyRosiness: 'Rosiness',
+        beautySharpen: 'Clarity Sharpen',
+        beautyLutStrength: 'Color Filter (LUT)',
+        reshapeEnableLabel: 'Facial Reshape (8-Dim)',
+        reshapeResetBtn: 'Reset Reshape',
+        reshapeSingleFaceHint: 'Primary speaker single-face lock (max_faces = 1)',
+        reshapeSlimFace: 'Face Slim',
+        reshapeJawSlim: 'V-Face Jaw',
+        reshapeChinLength: 'Chin Length',
+        reshapeEyeEnlarge: 'Eye Enlarge',
+        reshapeNoseSlim: 'Nose Slim',
+        reshapeMouthWidth: 'Mouth Shape',
+        reshapeForehead: 'Forehead',
+        reshapeBrowLift: 'Brow Lift',
+        pluginsEmptyHint: 'No external video plugins loaded. Built-in pipeline active.',
+        e2eeActiveBanner: 'E2EE Required: unsigned external plugins are blocked automatically.',
+        e2eeBlockedBannerPrefix: 'Blocked in E2EE room: ',
+        badgeBuiltin: 'Built-in',
+        badgeSigned: 'Ed25519 Signed',
+        badgeUnsigned: 'Unsigned',
+        badgeE2eeBlocked: 'E2EE Blocked',
+        badgeActive: 'Active',
+        activateBtn: 'Enable',
+        deactivateBtn: 'Disable',
+        inspectSchemaBtn: 'Params',
+        schemaSectionTitle: 'Dynamic Schema Controls',
+        schemaEmptyHint: 'Select a plugin or tap Params to inspect schema properties.',
+        pickImageFailed: 'Unable to import selected background image'
+      };
+    }
+    return {
+      title: '视频特效与动态插件',
+      closeBtn: '完成',
+      resetAllBtn: '全部重置',
+      tabBackground: '虚拟背景',
+      tabBeauty: '肤质美颜',
+      tabReshape: '五官微调',
+      tabPlugins: '插件列表',
+      addCustomImageBtn: '+ 自定义图',
+      removeCustomBtn: '移除',
+      blurStrengthLabel: '背景虚化强度',
+      edgeFeatherLabel: '边缘引导羽化',
+      beautyEnableLabel: '启用肤质美颜',
+      beautyResetBtn: '重置美颜',
+      beautySmooth: '精细磨皮',
+      beautyWhiten: '自然美白',
+      beautyRosiness: '气色红润',
+      beautySharpen: '清晰锐化',
+      beautyLutStrength: '滤镜调色 (LUT)',
+      reshapeEnableLabel: '启用五官微调（8 维）',
+      reshapeResetBtn: '重置微调',
+      reshapeSingleFaceHint: '主讲人单脸锁定防路人误形变（max_faces = 1）',
+      reshapeSlimFace: '瘦脸',
+      reshapeJawSlim: 'V 脸窄颌',
+      reshapeChinLength: '下巴调节',
+      reshapeEyeEnlarge: '自然大眼',
+      reshapeNoseSlim: '鼻翼收窄',
+      reshapeMouthWidth: '唇形微调',
+      reshapeForehead: '额头高度',
+      reshapeBrowLift: '眉眼提升',
+      pluginsEmptyHint: '暂无外部视频插件，当前运行内置开源零拷贝特效管线。',
+      e2eeActiveBanner: '当前为强制 E2EE 会议，未签名外部插件已自动阻断。',
+      e2eeBlockedBannerPrefix: '强制 E2EE 会议已拦截未签名插件：',
+      badgeBuiltin: '内置',
+      badgeSigned: 'Ed25519 已签名',
+      badgeUnsigned: '未签名',
+      badgeE2eeBlocked: 'E2EE 已阻断',
+      badgeActive: '已启用',
+      activateBtn: '启用',
+      deactivateBtn: '停用',
+      inspectSchemaBtn: '参数',
+      schemaSectionTitle: '动态 Schema 参数面板',
+      schemaEmptyHint: '点击插件右侧“参数”查看或调整声明式属性。',
+      pickImageFailed: '导入自定义背景图失败'
+    };
   }
 }

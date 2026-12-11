@@ -3,6 +3,11 @@ include_guard(GLOBAL)
 add_library(cohavora_kernel_c STATIC
     ${PROJECT_SOURCE_DIR}/src/kernel_c/cohavora_kernel_c.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_c/cohavora_kernel_c.h
+    ${PROJECT_SOURCE_DIR}/src/kernel_c/kernel_c_internal.h
+    ${PROJECT_SOURCE_DIR}/src/kernel_c/cohavora_danmaku_poll_c.h
+    ${PROJECT_SOURCE_DIR}/src/kernel_c/cohavora_media_effect_c.h
+    ${PROJECT_SOURCE_DIR}/src/kernel_c/danmaku_poll_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_c/media_plugin_c.cpp
 )
 
 target_include_directories(cohavora_kernel_c PUBLIC

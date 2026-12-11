@@ -111,6 +111,20 @@ enum class ScheduleStatus {
     Scheduled
 }
 
+enum class E2eePolicyState {
+    ENABLED,
+    DISABLED,
+    UNKNOWN;
+
+    companion object {
+        fun fromConfirmedBoolean(value: Boolean?): E2eePolicyState = when (value) {
+            true -> ENABLED
+            false -> DISABLED
+            null -> UNKNOWN
+        }
+    }
+}
+
 enum class MeetingRepeatOption(val wire: String) {
     None("None"),
     Daily("Daily"),
@@ -142,7 +156,7 @@ data class MeetingScheduleItem(
     val hostName: String,
     val participantCount: Int,
     val status: ScheduleStatus,
-    val e2eeEnabled: Boolean,
+    val e2eeEnabled: Boolean = false,
     val creatorUserId: String = "",
     val hostUserId: String = "",
     val scheduledTimeSeconds: Long = 0L,
@@ -154,8 +168,19 @@ data class MeetingScheduleItem(
     val canParticipantsEnableCamera: Boolean = true,
     val canParticipantsUnmuteMicrophone: Boolean = true,
     val canParticipantsShareScreen: Boolean = true,
-    val displayStartTimeSeconds: Long = scheduledTimeSeconds
-)
+    val displayStartTimeSeconds: Long = scheduledTimeSeconds,
+    val e2eeState: E2eePolicyState = if (e2eeEnabled) E2eePolicyState.ENABLED else E2eePolicyState.DISABLED
+) {
+    val e2eeConfirmed: Boolean?
+        get() = when (e2eeState) {
+            E2eePolicyState.ENABLED -> true
+            E2eePolicyState.DISABLED -> false
+            E2eePolicyState.UNKNOWN -> null
+        }
+
+    fun withE2eeState(state: E2eePolicyState): MeetingScheduleItem =
+        copy(e2eeEnabled = state == E2eePolicyState.ENABLED, e2eeState = state)
+}
 
 data class VideoFrameSize(
     val width: Int,
@@ -188,6 +213,24 @@ data class StageSafeInsets(
     val rightPx: Float = 0f
 )
 
+enum class ParticipantKind(val nativeValue: Int) {
+    Standard(0),
+    Ingress(1),
+    Egress(2),
+    Sip(3),
+    Agent(4),
+    Connector(7),
+    Bridge(8);
+
+    val isSip: Boolean
+        get() = this == Sip
+
+    companion object {
+        fun fromNative(raw: Int): ParticipantKind =
+            entries.firstOrNull { it.nativeValue == raw } ?: Standard
+    }
+}
+
 data class ParticipantUi(
     val identity: String,
     val displayName: String,
@@ -205,8 +248,30 @@ data class ParticipantUi(
     val screenShareActive: Boolean = false,
     val cameraEnabled: Boolean = videoEnabled && !screenShareActive,
     val cameraTrackKey: String? = if (cameraEnabled) videoTrackKey else null,
-    val screenShareTrackKey: String? = if (screenShareActive) videoTrackKey else null
+    val screenShareTrackKey: String? = if (screenShareActive) videoTrackKey else null,
+    val participantKind: ParticipantKind = ParticipantKind.Standard,
+    val isSip: Boolean = participantKind == ParticipantKind.Sip
 )
+
+fun remoteSipParticipants(participants: List<ParticipantUi>): List<ParticipantUi> =
+    participants.filter {
+        !it.isLocal &&
+            (it.isSip || it.participantKind == ParticipantKind.Sip) &&
+            it.identity.isNotBlank()
+    }
+
+fun resolveSipDtmfTargetIdentity(
+    sipParticipants: List<ParticipantUi>,
+    selectedIdentity: String?
+): String? = when (sipParticipants.size) {
+    0 -> null
+    1 -> sipParticipants.single().identity.trim().takeIf { it.isNotEmpty() }
+    else -> {
+        val cleanSelected = selectedIdentity?.trim().orEmpty()
+        sipParticipants.firstOrNull { it.identity == cleanSelected }?.identity
+            ?: sipParticipants.first().identity.trim().takeIf { it.isNotEmpty() }
+    }
+}
 
 enum class RoomConnectionBannerState {
     Idle,
@@ -250,7 +315,7 @@ data class MeetingCaptionEntry(
 )
 
 data class ViewportIntentUi(
-    val layoutMode: MeetingLayoutMode = MeetingLayoutMode.ImmersivePip,
+    val layoutMode: MeetingLayoutMode = MeetingLayoutMode.SpeakerFocus,
     val page: Int = 0,
     val pageSize: Int = 4,
     val stageWidthDp: Int = 360,
@@ -506,7 +571,8 @@ data class ChatMessageUi(
     val failureReason: String = "",
     val isPrivate: Boolean = false,
     val senderIdentity: String = "",
-    val attachmentSequence: Long = 0L
+    val attachmentSequence: Long = 0L,
+    val displayOrder: Long = 0L
 )
 
 data class CopilotActionItemUi(
@@ -645,6 +711,35 @@ object MeetingStageSelector {
     fun nextLayoutMode(current: MeetingLayoutMode): MeetingLayoutMode {
         val all = MeetingLayoutMode.entries
         return all[(all.indexOf(current) + 1) % all.size]
+    }
+
+    const val TABLET_SHORTEST_WIDTH_DP = 600
+
+    fun isTabletFormFactor(shortestWidthDp: Int): Boolean =
+        shortestWidthDp >= TABLET_SHORTEST_WIDTH_DP
+
+    fun resolveGridPageSize(shortestWidthDp: Int): Int =
+        if (isTabletFormFactor(shortestWidthDp)) 9 else 4
+
+    fun resolveVideoBudget(shortestWidthDp: Int): Int =
+        if (isTabletFormFactor(shortestWidthDp)) 9 else 4
+
+    fun resolveSidebarLimit(shortestWidthDp: Int): Int =
+        if (isTabletFormFactor(shortestWidthDp)) 4 else 3
+
+    fun resolveStagePagerPageCount(
+        hasRemoteShare: Boolean,
+        layoutMode: MeetingLayoutMode,
+        gridPageCount: Int
+    ): Int {
+        if (hasRemoteShare) {
+            return resolveSharePagerPageCount(true, layoutMode, gridPageCount)
+        }
+        return if (layoutMode == MeetingLayoutMode.Grid2x2) {
+            gridPageCount.coerceAtLeast(1)
+        } else {
+            1
+        }
     }
 
     fun resolveSharePagerPageCount(

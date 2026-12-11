@@ -10,6 +10,9 @@
 #include "libyuv/convert_from_argb.h"
 #include "libyuv/planar_functions.h"
 #include "rtc_base/time_utils.h"
+#if defined(__ANDROID__)
+#include "encoded_video_source.h"
+#endif
 #include <cstring>
 #include <iostream>
 #include <atomic>
@@ -30,7 +33,12 @@ webrtc::scoped_refptr<RtcVideoSource> RtcVideoSource::Create(std::shared_ptr<Vid
 }
 
 RtcVideoSource::RtcVideoSource(std::shared_ptr<VideoSource> source, bool screencast)
-    : lk_source_(source), screencast_(screencast) {
+    : lk_source_(source), screencast_(screencast)
+#if defined(__ANDROID__)
+    , refresh_static_screen_(screencast && source &&
+                             !dynamic_cast<const EncodedVideoSource*>(source.get()))
+#endif
+{
     if (lk_source_) {
         worker_thread_ = std::thread([this] { WorkerLoop(); });
         subscription_ = lk_source_->subscribe([this](const VideoFrame& frame, const VideoCaptureOptions& options) {
@@ -58,6 +66,11 @@ void RtcVideoSource::SetTelemetryProbe(
     auto previous = std::atomic_exchange_explicit(
         &telemetry_probe_, std::move(probe), std::memory_order_acq_rel);
     if (previous) previous->active.store(false, std::memory_order_release);
+}
+
+void RtcVideoSource::SetFrameMetadataObserver(FrameMetadataObserver observer) {
+    std::lock_guard<std::mutex> lock(metadata_observer_mutex_);
+    metadata_observer_ = std::move(observer);
 }
 
 VideoFrameDiagnostics RtcVideoSource::frame_diagnostics() const noexcept {
@@ -101,9 +114,24 @@ void RtcVideoSource::WorkerLoop() {
         std::optional<PendingFrame> next;
         {
             std::unique_lock<std::mutex> lock(mailbox_mutex_);
-            mailbox_cv_.wait(lock, [this] {
+            const auto ready = [this] {
                 return stopping_ || pending_frame_.has_value();
-            });
+            };
+#if defined(__ANDROID__)
+            if (static_screen_frame_) {
+                // MediaProjection may stop delivering frames when the shared app is static.
+                if (!mailbox_cv_.wait_for(lock, std::chrono::milliseconds(500), ready)) {
+                    lock.unlock();
+                    static_screen_frame_->set_timestamp_us(webrtc::TimeMicros());
+                    output_frames_.fetch_add(1, std::memory_order_relaxed);
+                    OnFrame(*static_screen_frame_);
+                    continue;
+                }
+            } else
+#endif
+            {
+                mailbox_cv_.wait(lock, ready);
+            }
             if (stopping_) break;
             next = std::move(pending_frame_);
             pending_frame_.reset();
@@ -132,8 +160,13 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
         ? arrival_system_us : webrtc::TimeMicros();
     const int64_t capture_timestamp_us = options.timestamp_us > 0
         ? options.timestamp_us : system_timestamp_us;
-    const int64_t timestamp_us = timestamp_aligner_.TranslateTimestamp(
+    int64_t timestamp_us = timestamp_aligner_.TranslateTimestamp(
         capture_timestamp_us, system_timestamp_us);
+#if defined(__ANDROID__)
+    if (static_screen_frame_) {
+        timestamp_us = std::max(timestamp_us, static_screen_frame_->timestamp_us() + 1'000);
+    }
+#endif
 
     int target_w = width;
     int target_h = height;
@@ -167,7 +200,9 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
     if (frame.hasNativeBuffer()) {
         auto native_buf = frame.videoFrameBuffer();
         if (native_buf) {
-            if (target_w != width || target_h != height) {
+            const bool is_pre_encoded =
+                native_buf->storage_representation() == "cohavora-pre-encoded";
+            if (!is_pre_encoded && (target_w != width || target_h != height)) {
                 frame_buffer = native_buf->Scale(target_w, target_h);
             } else {
                 frame_buffer = std::move(native_buf);
@@ -334,6 +369,19 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
     else if (options.rotation == VideoRotation::VIDEO_ROTATION_180) rtc_rotation = webrtc::kVideoRotation_180;
     else if (options.rotation == VideoRotation::VIDEO_ROTATION_270) rtc_rotation = webrtc::kVideoRotation_270;
 
+#if defined(__OHOS__)
+    if (apply_rotation() && rtc_rotation != webrtc::kVideoRotation_0 &&
+        frame_buffer && frame_buffer->type() != webrtc::VideoFrameBuffer::Type::kI420) {
+        auto i420 = frame_buffer->ToI420();
+        if (!i420) {
+            dropped_frames_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        frame_buffer = webrtc::I420Buffer::Rotate(*i420, rtc_rotation);
+        rtc_rotation = webrtc::kVideoRotation_0;
+    }
+#endif
+
     webrtc::VideoFrame rtc_frame = webrtc::VideoFrame::Builder()
                                        .set_video_frame_buffer(frame_buffer)
                                        .set_rotation(rtc_rotation)
@@ -384,6 +432,20 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
             }
         }
     }
+    if (options.metadata.has_value() && !options.metadata->empty()) {
+        FrameMetadataObserver observer;
+        {
+            std::lock_guard<std::mutex> lock(metadata_observer_mutex_);
+            observer = metadata_observer_;
+        }
+        if (observer) {
+            observer(timestamp_us, *options.metadata);
+        }
+    }
+    capture_preprocess_.Add(std::chrono::microseconds(webrtc::TimeMicros() - arrival_system_us));
+#if defined(__ANDROID__)
+    if (refresh_static_screen_) static_screen_frame_ = rtc_frame;
+#endif
     OnFrame(rtc_frame);
 }
 

@@ -121,4 +121,25 @@
     <string name="home_wireless_share_quick_section_subtitle">立即创建新会议室，连接就绪后自动弹出屏幕采集选择框。</string>
     <string name="home_wireless_share_quick_e2ee_hint">当前已开启默认端到端加密但尚未保存共享密钥，请先前往设置配置密钥后再发起即时加密投屏。</string>
     <string name="home_wireless_share_quick_btn">发起即时共享会议</string>
+    <string name="home_schedule_e2ee_title">本场会议启用端到端加密 (E2EE)</string>
+    <string name="home_schedule_e2ee_sub">仅作用于本场预约会议，创建后不可更改。</string>
+    <string name="home_schedule_e2ee_locked_sub">会议加密策略创建后不可更改。</string>
+    <string name="home_schedule_e2ee_unknown_sub">服务端未返回加密状态，会议加密策略创建后不可更改。</string>
+    <string name="home_detail_e2ee_label">端到端加密</string>
+    <string name="home_detail_e2ee_enabled">已启用端到端加密</string>
+    <string name="home_detail_e2ee_disabled">已关闭</string>
+    <string name="home_detail_e2ee_unknown">未知 / 未指定</string>
+    <string name="home_multi_device_banner">当前已有 %d 台设备同时在线 · 查看</string>
+    <string name="home_sessions_sheet_title">已登录设备管理</string>
+    <string name="home_sessions_sheet_subtitle">可查看已登录设备在线状态，并支持远程踢出指定设备</string>
+    <string name="home_sessions_refresh">刷新列表</string>
+    <string name="home_sessions_current_badge">当前设备</string>
+    <string name="home_sessions_sign_out_btn">踢出下线</string>
+    <string name="home_sessions_empty">暂无其他在线设备记录。</string>
+    <string name="home_sessions_loading">正在加载在线设备…</string>
+    <string name="home_sessions_status_online">在线</string>
+    <string name="home_sessions_status_offline">离线</string>
+    <string name="home_sessions_meta">%1$s · %2$s · 最近活跃 %3$s</string>
+    <string name="home_sessions_unknown_device">未知设备</string>
+    <string name="home_combo_custom">自定义</string>
 </resources>

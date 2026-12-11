@@ -1,5 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { JSON, util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import {
   AiAgentProfile,
   AiProtocolDialect,
@@ -13,6 +14,8 @@ import { JsonFieldReader, SafeLogRedactor } from 'core_network';
 import { AiModelCapabilitiesResolver, AppliedCustomHeaderFlags } from './AiModelCapabilities';
 import { SafeAiHttpHelper } from './SafeAiHttpHelper';
 import { VoiceSpeechSupport } from './StreamingSpeechClient';
+
+const TRANSPORT_LOG_TAG: string = 'AiStreamingTransport';
 
 export enum TurnRole {
   USER = 'user',
@@ -227,7 +230,8 @@ export class AiEndpointResolver {
     try {
       AiEndpointResolver.parseAllowedAiUrl(rawUrl, false);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(TRANSPORT_LOG_TAG, 'isAllowedAiEndpointUri', CohavoraLogger.formatSafeError(err as Object));
       return false;
     }
   }
@@ -696,7 +700,8 @@ export class AiStreamingTransport {
       );
       AiEndpointResolver.validateApiKeyOrBlankOnLoopback(apiKey, isLoopback);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(TRANSPORT_LOG_TAG, 'isValidProfileConfig', CohavoraLogger.formatSafeError(err as Object));
       return false;
     }
   }
@@ -1058,7 +1063,9 @@ export class AiStreamingTransport {
       if (activeReq !== null) {
         try {
           activeReq.destroy();
-        } catch (_) {}
+        } catch (err) {
+          CohavoraLogger.debug(TRANSPORT_LOG_TAG, 'executeStream.cancelDestroy', CohavoraLogger.formatSafeError(err as Object));
+        }
         activeReq = null;
       }
     };
@@ -1090,7 +1097,9 @@ export class AiStreamingTransport {
       if (activeReq !== null) {
         try {
           activeReq.destroy();
-        } catch (_) {}
+        } catch (err) {
+          CohavoraLogger.debug(TRANSPORT_LOG_TAG, 'executeStream.abortDestroy', CohavoraLogger.formatSafeError(err as Object));
+        }
       }
     };
 
@@ -1338,7 +1347,9 @@ export class AiStreamingTransport {
           if (activeReq !== null) {
             try {
               activeReq.destroy();
-            } catch (_) {}
+            } catch (err) {
+              CohavoraLogger.debug(TRANSPORT_LOG_TAG, 'executeStream.doneDestroy', CohavoraLogger.formatSafeError(err as Object));
+            }
           }
         }
       },
@@ -1348,7 +1359,9 @@ export class AiStreamingTransport {
         if (cancelledByCaller && req !== null) {
           try {
             req.destroy();
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.debug(TRANSPORT_LOG_TAG, 'executeStream.earlyCancelDestroy', CohavoraLogger.formatSafeError(err as Object));
+          }
         }
       },
       (statusCode: number, respHeaders: Record<string, Object>): void => {
@@ -2084,7 +2097,8 @@ export class AiStreamingTransport {
             } else {
               respObj['result'] = turn.content;
             }
-          } catch (_) {
+          } catch (err) {
+            CohavoraLogger.debug(TRANSPORT_LOG_TAG, 'buildGeminiBody.parseResultJson', CohavoraLogger.formatSafeError(err as Object));
             respObj['result'] = turn.content;
           }
         }

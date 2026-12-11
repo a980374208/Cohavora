@@ -27,7 +27,9 @@ add_library(cohavora_ohos_napi SHARED
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/automation_ws_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/business_c_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/cohavora_ohos_napi_entry.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/danmaku_poll_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/kernel_c_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/media_plugin_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/napi_common.h
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/offline_asr_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/protocol_bridge_napi.cpp
@@ -54,6 +56,10 @@ target_link_libraries(cohavora_ohos_napi PRIVATE
 target_compile_options(cohavora_ohos_napi PRIVATE
     -Werror=unguarded-availability
     -Werror=deprecated-declarations
+)
+
+target_link_options(cohavora_ohos_napi PRIVATE
+    -Wl,--wrap=clock_gettime
 )
 
 if(COHAVORA_ENABLE_AUTOMATION_WS)

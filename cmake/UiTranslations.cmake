@@ -13,21 +13,6 @@ mark_as_advanced(
     COHAVORA_LRELEASE_EXECUTABLE
     COHAVORA_QT_ZH_CN_TRANSLATION)
 
-# Clear outputs left by the old cached find calls. They cannot be distinguished
-# from explicit values and may point at a different Qt SDK found through PATH.
-foreach(legacy_variable IN ITEMS
-        LIVEKIT_LUPDATE_EXECUTABLE
-        LIVEKIT_LRELEASE_EXECUTABLE
-        LIVEKIT_QT_ZH_CN_TRANSLATION)
-    set(legacy_value "${${legacy_variable}}")
-    if(legacy_value)
-        message(DEPRECATION
-            "Ignoring deprecated cached ${legacy_variable}=${legacy_value}. "
-            "Use the corresponding COHAVORA_* override if it is intentional.")
-    endif()
-    unset(${legacy_variable} CACHE)
-endforeach()
-
 function(cohavora_resolve_qt_linguist_tool output override_variable)
     set(multi_value_args NAMES)
     cmake_parse_arguments(TOOL "" "" "${multi_value_args}" ${ARGN})

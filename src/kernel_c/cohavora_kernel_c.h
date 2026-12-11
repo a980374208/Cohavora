@@ -45,6 +45,8 @@ typedef struct cohavora_video_source cohavora_video_source;
 typedef struct cohavora_audio_source cohavora_audio_source;
 typedef struct cohavora_video_frame cohavora_video_frame;
 typedef struct cohavora_local_data_track cohavora_local_data_track;
+typedef struct cohavora_remote_data_track_stream cohavora_remote_data_track_stream;
+typedef struct cohavora_token_source cohavora_token_source;
 typedef struct cohavora_automation_ws_server cohavora_automation_ws_server;
 typedef struct cohavora_automation_ws_request cohavora_automation_ws_request;
 struct cohavora_recorder;
@@ -353,8 +355,37 @@ typedef void (*cohavora_completion_fn)(
     void* user_data);
 
 /* Participant strings are borrowed for the duration of the callback. */
-typedef void (*cohavora_participant_visitor_fn)(
-    const char* identity, const char* name, uint8_t is_local, void* user_data);
+typedef void (*cohavora_participant_visitor_v2_fn)(
+    const char* identity, const char* name, uint8_t is_local, int32_t kind, void* user_data);
+
+typedef enum cohavora_ice_transport_type {
+    COHAVORA_ICE_TRANSPORT_ALL = 0,
+    COHAVORA_ICE_TRANSPORT_RELAY = 1,
+    COHAVORA_ICE_TRANSPORT_NO_HOST = 2
+} cohavora_ice_transport_type;
+
+typedef enum cohavora_continual_gathering_policy {
+    COHAVORA_GATHER_ONCE = 0,
+    COHAVORA_GATHER_CONTINUALLY = 1
+} cohavora_continual_gathering_policy;
+
+typedef struct cohavora_ice_server {
+    uint32_t struct_size;
+    uint32_t url_count;
+    const char* const* urls;
+    const char* username;
+    const char* credential;
+} cohavora_ice_server;
+
+typedef struct cohavora_rtc_config {
+    uint32_t struct_size;
+    uint32_t ice_server_count;
+    const cohavora_ice_server* ice_servers;
+    int32_t ice_transport_type;        /* cohavora_ice_transport_type */
+    int32_t continual_gathering_policy; /* cohavora_continual_gathering_policy */
+    uint8_t force_relay;
+    uint8_t reserved[7];
+} cohavora_rtc_config;
 
 typedef struct cohavora_connect_options {
     uint32_t struct_size;
@@ -364,6 +395,17 @@ typedef struct cohavora_connect_options {
     uint8_t auto_subscribe;
     uint8_t allow_insecure_transport;
     uint8_t signaling_only;
+    uint8_t reserved_v1_pad; /* Explicit 4-byte alignment padding before extended flags */
+    /* Extended fields (offset >= 32) */
+    uint8_t adaptive_stream;
+    uint8_t auto_subscribe_data_track;
+    uint8_t has_extended_options;
+    uint8_t enable_packet_trailer;
+    uint8_t has_adaptive_stream;
+    uint8_t has_auto_subscribe_data_track;
+    uint8_t has_enable_packet_trailer;
+    uint8_t reserved_ext[1];
+    const cohavora_rtc_config* rtc_config;
 } cohavora_connect_options;
 
 typedef struct cohavora_room_callbacks {
@@ -415,6 +457,8 @@ typedef struct cohavora_whiteboard_projection {
     uint64_t interaction_epoch;
     const char* snapshot_json;
     size_t snapshot_json_len;
+    uint8_t locked;
+    uint8_t writers_open;
 } cohavora_whiteboard_projection;
 
 typedef struct cohavora_whiteboard_config {
@@ -528,13 +572,62 @@ typedef struct cohavora_audio_frame_view {
     int32_t num_channels;
 } cohavora_audio_frame_view;
 
+enum {
+    COHAVORA_FRAME_META_USER_TIMESTAMP = 1u << 0,
+    COHAVORA_FRAME_META_FRAME_ID = 1u << 1,
+    COHAVORA_FRAME_META_USER_DATA = 1u << 2
+};
+
+typedef enum cohavora_video_encoder_backend {
+    COHAVORA_VIDEO_ENCODER_BACKEND_DEFAULT = 0,
+    COHAVORA_VIDEO_ENCODER_BACKEND_PRE_ENCODED = 1
+} cohavora_video_encoder_backend;
+
+typedef struct cohavora_video_frame_metadata {
+    uint32_t struct_size;
+    uint8_t has_user_timestamp_us;
+    uint8_t has_frame_id;
+    uint8_t reserved[2];
+    uint64_t user_timestamp_us;
+    uint32_t frame_id;
+    uint32_t user_data_len; /* <= 232 bytes */
+    const uint8_t* user_data;
+} cohavora_video_frame_metadata;
+
+typedef struct cohavora_encoded_video_packet {
+    uint32_t struct_size;
+    uint32_t rtp_timestamp; /* 90kHz; 0 derives from timestamp_us */
+    const uint8_t* data;
+    uint32_t data_len;
+    int32_t encoded_width;  /* 0 reuses source width */
+    int64_t timestamp_us;
+    int32_t encoded_height; /* 0 reuses source height */
+    uint32_t rotation_degrees;
+    uint8_t is_key_frame;
+    uint8_t reserved[7];
+    const cohavora_video_frame_metadata* metadata;
+} cohavora_encoded_video_packet;
+
+typedef struct cohavora_encoded_video_feedback {
+    uint32_t struct_size;
+    uint8_t request_key_frame;
+    uint8_t has_target_bitrate_bps;
+    uint8_t has_target_fps;
+    uint8_t reserved;
+    uint32_t target_bitrate_bps;
+    uint32_t reserved2;
+    double target_fps;
+} cohavora_encoded_video_feedback;
+
 typedef struct cohavora_video_publish_options {
     uint32_t struct_size;
     int32_t source; /* cohavora_track_source */
     const char* track_name;
     const char* video_codec; /* NULL or empty selects "vp8" default */
     uint8_t simulcast;
-    uint8_t reserved[3];
+    uint8_t frame_metadata_flags; /* Bitmask of COHAVORA_FRAME_META_* */
+    uint8_t encoder_backend;      /* cohavora_video_encoder_backend */
+    uint8_t reserved;
 } cohavora_video_publish_options;
 
 typedef struct cohavora_audio_publish_options {
@@ -609,6 +702,36 @@ typedef void (*cohavora_data_track_publish_fn)(
     const char* safe_detail,
     void* user_data);
 
+typedef struct cohavora_data_track_subscribe_options {
+    uint32_t struct_size;
+    uint32_t buffer_size;        /* 0 uses kernel default (16) */
+    uint8_t has_target_fps;
+    uint8_t reserved[3];
+    uint32_t max_partial_frames; /* 0 keeps track default */
+    double target_fps;
+} cohavora_data_track_subscribe_options;
+
+typedef void (*cohavora_remote_data_track_subscribe_fn)(
+    cohavora_status status,
+    cohavora_remote_data_track_stream* stream,
+    const char* safe_detail,
+    void* user_data);
+
+typedef void (*cohavora_remote_data_track_frame_fn)(
+    const char* participant_identity,
+    const char* track_sid,
+    const uint8_t* payload,
+    size_t payload_len,
+    uint8_t has_user_timestamp,
+    uint64_t user_timestamp,
+    void* user_data);
+
+typedef void (*cohavora_remote_data_track_closed_fn)(
+    const char* track_sid,
+    cohavora_status status,
+    const char* safe_detail,
+    void* user_data);
+
 typedef struct cohavora_room_data_callbacks {
     uint32_t struct_size;
     void* user_data;
@@ -645,6 +768,11 @@ typedef struct cohavora_room_data_callbacks {
         uint8_t is_final,
         uint8_t is_translated,
         void* user_data);
+    void (*on_sip_dtmf_received)(
+        const char* participant_identity,
+        uint32_t code,
+        const char* digit,
+        void* user_data);
 } cohavora_room_data_callbacks;
 
 /* LiveKit RPC */
@@ -659,26 +787,32 @@ typedef struct cohavora_rpc_invocation {
     uint32_t reserved;
 } cohavora_rpc_invocation;
 
-typedef struct cohavora_rpc_handler_result {
+typedef struct cohavora_rpc_handler_result_v2 {
+    uint32_t struct_size;
     int32_t rpc_error_code; /* 0 on success; nonzero for application error */
     char* out_payload_buf;
     size_t out_payload_cap;
     size_t out_payload_len;
     char* out_error_buf;
     size_t out_error_cap;
-} cohavora_rpc_handler_result;
+    char* out_error_data_buf;
+    size_t out_error_data_cap;
+    size_t out_error_data_len;
+} cohavora_rpc_handler_result_v2;
 
-typedef cohavora_status (*cohavora_rpc_handler_fn)(
+typedef cohavora_status (*cohavora_rpc_handler_v2_fn)(
     const cohavora_rpc_invocation* invocation,
-    cohavora_rpc_handler_result* result,
+    cohavora_rpc_handler_result_v2* result,
     void* user_data);
 
-typedef void (*cohavora_rpc_response_fn)(
+typedef void (*cohavora_rpc_response_v2_fn)(
     cohavora_status status,
     int32_t rpc_error_code,
     const char* payload,
     size_t payload_len,
     const char* safe_detail,
+    const char* error_data,
+    size_t error_data_len,
     void* user_data);
 
 /* End-to-End Encryption (E2EE) */
@@ -787,9 +921,6 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_create(
     const cohavora_room_callbacks* callbacks,
     cohavora_room** out_room);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_prepare_caption_agent(cohavora_room* room);
-COHAVORA_KERNEL_C_API cohavora_status cohavora_room_publish_agent_caption(
-    cohavora_room* room, const char* speaker, const char* track, const char* segment,
-    const char* text, const char* language, uint8_t is_final);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_publish_agent_caption_ex(
     cohavora_room* room, const char* speaker, const char* track, const char* segment,
     const char* text, const char* language, uint8_t is_final,
@@ -805,9 +936,13 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_disconnect_async(
     void* user_data);
 COHAVORA_KERNEL_C_API cohavora_connection_state cohavora_room_connection_state(
     const cohavora_room* room);
-COHAVORA_KERNEL_C_API cohavora_status cohavora_room_visit_participants(
-    const cohavora_room* room, cohavora_participant_visitor_fn visit, void* user_data);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_visit_participants_v2(
+    const cohavora_room* room, cohavora_participant_visitor_v2_fn visit, void* user_data);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_sid(
+    const cohavora_room* room,
+    char* out_buf,
+    size_t out_cap);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_metadata(
     const cohavora_room* room,
     char* out_buf,
     size_t out_cap);
@@ -849,6 +984,10 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_whiteboard_set_locked(
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_whiteboard_set_writers_open(
     cohavora_room* room,
     int32_t open);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_whiteboard_get_policy(
+    const cohavora_room* room,
+    uint8_t* out_locked,
+    uint8_t* out_writers_open);
 COHAVORA_KERNEL_C_API void cohavora_room_whiteboard_retire(
     cohavora_room* room);
 
@@ -869,9 +1008,24 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_stats_snapshot(
     cohavora_room_stats_snapshot* out_stats);
 
 /* Video frame ref-counting & explicit ownership release */
+/* Cached v1 pipeline samples as a UTF-8 JSON array. Use the normal room stats
+ * sampler before reading. Negative measurements indicate unavailable stages.
+ * With no video tracks, a room_audio entry carries audioPlayoutMs without a trackSid. */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_pipeline_latency_snapshot_v1(
+    const cohavora_room* room, char* out_json, size_t out_capacity);
+
+/* Submit timing on a live retained frame, after a successful renderer submit. */
+COHAVORA_KERNEL_C_API void cohavora_video_frame_notify_rendered_v1(
+    const cohavora_video_frame* frame, int64_t draw_us);
+
 COHAVORA_KERNEL_C_API cohavora_status cohavora_video_frame_get_view(
     const cohavora_video_frame* frame,
     cohavora_video_frame_view* out_view);
+/* Returns COHAVORA_STATUS_NOT_FOUND when frame carries no RTP trailer metadata.
+ * out_metadata->user_data borrows storage inside the frame handle until release(). */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_video_frame_get_metadata(
+    const cohavora_video_frame* frame,
+    cohavora_video_frame_metadata* out_metadata);
 /* Returns an owned CPU frame reference, or NULL on conversion failure. */
 COHAVORA_KERNEL_C_API cohavora_video_frame* cohavora_video_frame_copy_i420(cohavora_video_frame* frame);
 COHAVORA_KERNEL_C_API cohavora_video_frame* cohavora_video_frame_retain(
@@ -891,6 +1045,23 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_video_source_create(
 COHAVORA_KERNEL_C_API cohavora_status cohavora_video_source_push_frame(
     cohavora_video_source* source,
     const cohavora_video_frame_view* frame);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_video_source_push_frame_with_metadata(
+    cohavora_video_source* source,
+    const cohavora_video_frame_view* frame,
+    const cohavora_video_frame_metadata* metadata);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_encoded_video_source_create(
+    cohavora_kernel_runtime* runtime,
+    int32_t width,
+    int32_t height,
+    const char* codec,
+    cohavora_video_source** out_source);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_encoded_video_source_push(
+    cohavora_video_source* source,
+    const cohavora_encoded_video_packet* packet);
+/* Returns COHAVORA_STATUS_NOT_FOUND when no feedback item is queued. */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_encoded_video_source_take_feedback(
+    cohavora_video_source* source,
+    cohavora_encoded_video_feedback* out_feedback);
 COHAVORA_KERNEL_C_API void cohavora_video_source_destroy(
     cohavora_video_source* source);
 
@@ -965,6 +1136,12 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_send_text(
     const char* topic,
     const char* text,
     size_t text_len);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_publish_dtmf(
+    cohavora_room* room,
+    uint32_t code,
+    const char* digit,
+    const char* const* destination_identities,
+    size_t destination_count);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_publish_data_track_async(
     cohavora_room* room,
     const cohavora_data_track_publish_options* options,
@@ -984,24 +1161,40 @@ COHAVORA_KERNEL_C_API void cohavora_data_track_unpublish(
     cohavora_local_data_track* track);
 COHAVORA_KERNEL_C_API void cohavora_data_track_destroy(
     cohavora_local_data_track* track);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_subscribe_data_track_async(
+    cohavora_room* room,
+    const char* track_sid,
+    const cohavora_data_track_subscribe_options* options,
+    cohavora_remote_data_track_frame_fn on_frame,
+    cohavora_remote_data_track_closed_fn on_closed,
+    void* stream_user_data,
+    cohavora_remote_data_track_subscribe_fn on_complete,
+    void* complete_user_data);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_remote_data_track_set_pipeline_options(
+    cohavora_remote_data_track_stream* stream,
+    uint32_t max_partial_frames);
+COHAVORA_KERNEL_C_API void cohavora_remote_data_track_close(
+    cohavora_remote_data_track_stream* stream);
+COHAVORA_KERNEL_C_API void cohavora_remote_data_track_destroy(
+    cohavora_remote_data_track_stream* stream);
 
 /* LiveKit RPC */
-COHAVORA_KERNEL_C_API cohavora_status cohavora_room_register_rpc_method(
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_register_rpc_method_v2(
     cohavora_room* room,
     const char* method_name,
-    cohavora_rpc_handler_fn handler,
+    cohavora_rpc_handler_v2_fn handler,
     void* user_data);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_unregister_rpc_method(
     cohavora_room* room,
     const char* method_name);
-COHAVORA_KERNEL_C_API cohavora_status cohavora_room_perform_rpc_async(
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_perform_rpc_v2_async(
     cohavora_room* room,
     const char* destination_identity,
     const char* method_name,
     const char* payload,
     size_t payload_len,
     uint32_t timeout_ms,
-    cohavora_rpc_response_fn on_complete,
+    cohavora_rpc_response_v2_fn on_complete,
     void* user_data);
 
 /* End-to-End Encryption (E2EE) */
@@ -1031,6 +1224,42 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_e2ee_recover_shared_key(
     const uint8_t* key,
     size_t key_len,
     uint64_t expected_generation);
+
+/* Standardized TokenSource (EndpointTokenSource + optional CachingTokenSource) */
+typedef struct cohavora_token_endpoint_options {
+    uint32_t struct_size;
+    uint32_t timeout_ms;
+    const char* url;
+    const char* method;       /* NULL or empty defaults to "POST" */
+    const char* headers_json; /* Optional JSON object of header string pairs */
+    uint32_t cache_refresh_margin_s; /* 0 disables caching; >0 wraps CachingTokenSource */
+    uint8_t allow_insecure_transport;
+    uint8_t reserved[3];
+} cohavora_token_endpoint_options;
+
+typedef void (*cohavora_token_fetch_fn)(
+    cohavora_status status,
+    int32_t http_status,
+    const char* server_url,
+    const char* participant_token,
+    const char* participant_name,
+    const char* room_name,
+    const char* safe_detail,
+    void* user_data);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_token_source_create_endpoint(
+    cohavora_kernel_runtime* runtime,
+    const cohavora_token_endpoint_options* options,
+    cohavora_token_source** out_source);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_token_source_fetch_async(
+    cohavora_token_source* source,
+    const char* request_options_json,
+    cohavora_token_fetch_fn on_complete,
+    void* user_data);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_token_source_invalidate(
+    cohavora_token_source* source);
+COHAVORA_KERNEL_C_API void cohavora_token_source_destroy(
+    cohavora_token_source* source);
 
 /* Optional loopback Automation WebSocket server (compiled in only when COHAVORA_ENABLE_AUTOMATION_WS=ON). */
 typedef void (*cohavora_automation_ws_request_fn)(

@@ -144,6 +144,33 @@ Java_com_cohavora_kernel_ProtocolNative_redactLogText(
 }
 
 JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_ProtocolNative_validatePasswordUpdate(
+    JNIEnv* env,
+    jclass,
+    jstring currentPassword,
+    jstring newPassword,
+    jstring confirmPassword) {
+    return JniBoundary<jint>(env, 2, [&]() -> jint {
+        std::string current = JStringToUtf8(env, currentPassword);
+        std::string next = JStringToUtf8(env, newPassword);
+        std::string confirm = JStringToUtf8(env, confirmPassword);
+        const int32_t rc = cohavora_account_validate_password_update(
+            current.c_str(), next.c_str(), confirm.c_str());
+        auto cleanse = [](std::string& s) {
+            volatile char* p = s.empty() ? nullptr : s.data();
+            for (size_t i = 0; i < s.size(); ++i) {
+                p[i] = '\0';
+            }
+            s.clear();
+        };
+        cleanse(current);
+        cleanse(next);
+        cleanse(confirm);
+        return static_cast<jint>(rc);
+    });
+}
+
+JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_ProtocolNative_classifyOpenMeetingError(
     JNIEnv* env,
     jclass,
@@ -172,7 +199,6 @@ Java_com_cohavora_kernel_ProtocolNative_annotationEncodeJson(
     jstring shareTrackSid,
     jlong revision,
     jboolean inVideo,
-    jboolean scoped,
     jstring authorId,
     jboolean hasStroke,
     jstring strokeId,
@@ -241,7 +267,6 @@ Java_com_cohavora_kernel_ProtocolNative_annotationEncodeJson(
         input.has_start = hasStart == JNI_TRUE ? 1u : 0u;
         input.has_end = hasEnd == JNI_TRUE ? 1u : 0u;
         input.has_laser_point = hasLaser == JNI_TRUE ? 1u : 0u;
-        input.scoped = scoped == JNI_TRUE ? 1u : 0u;
 
         std::string encoded;
         if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
@@ -255,7 +280,7 @@ Java_com_cohavora_kernel_ProtocolNative_annotationEncodeJson(
 
 JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_ProtocolNative_annotationDecodeJson(
-    JNIEnv* env, jclass, jstring senderIdentity, jbyteArray payload, jboolean scoped) {
+    JNIEnv* env, jclass, jstring senderIdentity, jbyteArray payload) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
         const std::string sender = JStringToUtf8(env, senderIdentity);
         const auto bytes = JByteArrayToBytes(env, payload);
@@ -268,7 +293,6 @@ Java_com_cohavora_kernel_ProtocolNative_annotationDecodeJson(
         const cohavora_business_status st = cohavora_annotation_packet_decode_json(
             sender.c_str(),
             raw_json.c_str(),
-            scoped == JNI_TRUE ? 1u : 0u,
             [](const cohavora_annotation_packet_view* view, void* ud) {
                 if (!view || !ud) return;
                 nlohmann::json obj = {
@@ -399,6 +423,49 @@ Java_com_cohavora_kernel_ProtocolNative_moderationDecodeStreamOperateLocalJson(
             {"microphoneOnEntry", ev.microphone_on_entry != 0},
         };
         return SafeNewStringUtf(env, obj.dump());
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_moderationEncodeLocalHand(
+    JNIEnv* env, jclass, jstring identity, jboolean raised, jlong nowMs) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const auto id = JStringToUtf8(env, identity);
+        cohavora_moderation_json_packet packet{};
+        packet.struct_size = sizeof(packet);
+        packet.command = raised == JNI_TRUE ? COHAVORA_MODERATION_CMD_RAISE_HAND : COHAVORA_MODERATION_CMD_LOWER_HAND;
+        packet.sender_identity = id.c_str();
+        packet.target_identity = id.c_str();
+        packet.value_bool = raised == JNI_TRUE ? 1u : 0u;
+        packet.timestamp_ms = nowMs;
+        char output[2048]{};
+        size_t output_len = 0;
+        if (cohavora_moderation_encode_json(&packet, output, sizeof(output), &output_len) != COHAVORA_BIZ_STATUS_OK)
+            return nullptr;
+        return SafeNewStringUtf(env, output);
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_moderationDecodeHandCommand(
+    JNIEnv* env, jclass, jbyteArray payload, jlong nowMs) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        if (!payload || env->GetArrayLength(payload) > COHAVORA_MODERATION_MAX_BYTES) return nullptr;
+        const auto bytes = JByteArrayToBytes(env, payload);
+        if (bytes.empty() || std::find(bytes.begin(), bytes.end(), 0) != bytes.end()) return nullptr;
+        const std::string raw(bytes.begin(), bytes.end());
+        std::string result;
+        const auto status = cohavora_moderation_decode_json(
+            raw.c_str(), nowMs, [](const cohavora_moderation_json_packet* packet, void* user) {
+                if (packet->command != COHAVORA_MODERATION_CMD_RAISE_HAND &&
+                    packet->command != COHAVORA_MODERATION_CMD_LOWER_HAND) return;
+                *static_cast<std::string*>(user) = nlohmann::json{
+                    {"raise", packet->command == COHAVORA_MODERATION_CMD_RAISE_HAND},
+                    {"raised", packet->value_bool != 0},
+                    {"target", packet->target_identity ? packet->target_identity : ""}
+                }.dump();
+            }, &result);
+        return status == COHAVORA_BIZ_STATUS_OK && !result.empty() ? SafeNewStringUtf(env, result) : nullptr;
     });
 }
 

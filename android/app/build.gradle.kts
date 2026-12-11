@@ -197,7 +197,6 @@ dependencies {
     implementation(project(":feature-home"))
     implementation(project(":feature-meeting"))
     implementation(project(":feature-contacts"))
-    implementation(project(":feature-share"))
     implementation(project(":feature-whiteboard"))
     implementation(project(":feature-annotation"))
     implementation(project(":feature-settings"))

@@ -154,6 +154,21 @@ export class MeetingModerationCodec {
     };
   }
 
+  public static encodeHandControl(raised: boolean): string {
+    return BusinessNativeBridge.moderationEncodeHandJson(raised);
+  }
+
+  public static decodeHandControl(rawText: string): boolean | null {
+    const res: number = BusinessNativeBridge.moderationDecodeHandJson(rawText);
+    if (res === 1) {
+      return true;
+    }
+    if (res === 0) {
+      return false;
+    }
+    return null;
+  }
+
   private static commandToInt(cmd: ModerationCommandType): number {
     switch (cmd) {
       case ModerationCommandType.MUTE_ALL:

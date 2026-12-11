@@ -1,5 +1,6 @@
 #include <QtCore/QCoreApplication>
 #include "src/core/meeting_chat_store.h"
+#include "src/core/danmaku/danmaku_session_controller.h"
 #include "src/core/detail/meeting_coordinator_internal.h"
 #include "src/ui/meeting_log_console.h"
 #include "src/telemetry/log_redaction.h"
@@ -144,6 +145,11 @@ void MeetingCoordinator::sendChatMessage(
             : livekit::diagnostic::Outcome::Failure,
             static_cast<std::uint64_t>(content.toUtf8().size()));
         if (ok) {
+            if (targetUtf8.empty() && _danmakuController) {
+                _danmakuController->OnLocalPublicChat(
+                    messageId.toStdString(),
+                    content.toStdString());
+            }
             if (!messageId.isEmpty()) {
                 _sessionUiGate->Post([messageId](MeetingCoordinator* self) {
                     emit self->chatMessageSendProgress(messageId, 100);
@@ -528,7 +534,7 @@ void MeetingCoordinator::cancelChatMediaReceiving(const QString &uiTransferId) {
     if (uiTransferId.isEmpty()) return;
     const auto session = _sessionRuntime;
     if (!session || !_sessionRunning.load(std::memory_order_acquire)) return;
-    session->post([gate = _sessionUiGate, session, uiTransferId] {
+    const bool posted = session->post([gate = _sessionUiGate, session, uiTransferId] {
         if (!session->acceptsDataOnStrand()) return;
         const auto now = QDateTime::currentMSecsSinceEpoch();
         const auto cancelled = session->inboundAssemblerOnStrand().CancelTransfer(
@@ -544,6 +550,18 @@ void MeetingCoordinator::cancelChatMediaReceiving(const QString &uiTransferId) {
             cancelled.total_size,
             InboundFailureReason(cancelled.failure_code));
     });
+    if (!posted) {
+        const auto ledger = _inboundTransferLedger.find(uiTransferId);
+        if (ledger != _inboundTransferLedger.end() && !ledger->second.second) {
+            _inboundTransferLedger.erase(ledger);
+            EmitTransferTerminal(diagnosticContext(), {},
+                livekit::diagnostic::TransferDirection::Receive,
+                livekit::diagnostic::Outcome::Cancelled, 0);
+            emit chatMediaReceivingFailed(
+                uiTransferId,
+                QCoreApplication::translate("MeetingUI", "The transfer was cancelled"));
+        }
+    }
 }
 
 void MeetingCoordinator::restoreInboundTransfersForParticipant(
@@ -777,6 +795,17 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
             return;
         }
         case Kind::ChatText: {
+            if (!session->inboundTextDedupOnStrand().tryAdmit(
+                    sessionGeneration,
+                    sender.key.native_room_generation,
+                    sender.key.incarnation,
+                    sender.encryption_revision,
+                    std::string_view{},
+                    participantIdentity,
+                    packet.message_id,
+                    QDateTime::currentMSecsSinceEpoch())) {
+                return;
+            }
             const QString msgId = QString::fromStdString(packet.message_id);
             const QString text = QString::fromStdString(packet.text);
             const QString toIdentity = QString::fromStdString(packet.to_identity);
@@ -976,7 +1005,7 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                 if (!valid(false)) { retryDelivery(); return; }
                 owner->_inboundTransferLedger.at(uiTransferId).second = true;
                 if (auto runtime = weakSession.lock()) {
-                    runtime->post([gate, runtime, transferKey, uiTransferId] {
+                    const bool committed = runtime->post([gate, runtime, transferKey, uiTransferId] {
                         if (!runtime->acceptsDataOnStrand()) return;
                         runtime->inboundTransferTicketsOnStrand().erase(transferKey);
                         runtime->inboundAssemblerOnStrand().CommitCompletedTransfer(
@@ -989,6 +1018,13 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                                 current->_inboundTransferLedger.erase(ledger);
                         });
                     });
+                    if (!committed) {
+                        const auto ledger = owner->_inboundTransferLedger.find(uiTransferId);
+                        if (ledger != owner->_inboundTransferLedger.end() && ledger->second.second &&
+                            !(ledger->second.first < transferKey) && !(transferKey < ledger->second.first)) {
+                            owner->_inboundTransferLedger.erase(ledger);
+                        }
+                    }
                 }
                 EmitTransferTerminal(owner->diagnosticContext(), mType,
                     livekit::diagnostic::TransferDirection::Receive, livekit::diagnostic::Outcome::Success,

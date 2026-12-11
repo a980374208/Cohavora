@@ -2,6 +2,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { JSON, util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import {
   CopilotContextChipKind,
   CopilotFollowupUi,
@@ -47,8 +48,6 @@ export interface PersistedCopilotHistory {
 export class AiSessionHistoryStore {
   private static sharedInstance: AiSessionHistoryStore | null = null;
   private readonly baseDir: string;
-  private readonly legacyBaseDir: string;
-  private migrationChecked: boolean = false;
   private readonly encoder: util.TextEncoder = new util.TextEncoder('utf-8');
   private readonly decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
 
@@ -60,7 +59,8 @@ export class AiSessionHistoryStore {
         if (appCtx !== undefined && appCtx !== null) {
           storeCtx = appCtx;
         }
-      } catch (_ctxErr) {
+      } catch (ctxErr) {
+        CohavoraLogger.warn('AiSessionHistoryStore', 'getApplicationContext', ctxErr as Object);
       }
       AiSessionHistoryStore.sharedInstance = new AiSessionHistoryStore(storeCtx);
     }
@@ -68,7 +68,6 @@ export class AiSessionHistoryStore {
   }
 
   constructor(context: common.Context) {
-    this.legacyBaseDir = `${context.filesDir}/${AI_SESSIONS_DIR_NAME}`;
     this.baseDir = `${context.filesDir}/${NO_BACKUP_DIR_NAME}/${AI_SESSIONS_DIR_NAME}`;
   }
 
@@ -90,18 +89,28 @@ export class AiSessionHistoryStore {
   }
 
   public load(scopeKey: string): PersistedCopilotHistory {
-    this.migrateLegacyDirIfNeeded();
     const targetPath: string = this.sessionFilePath(scopeKey);
+    const bakPath: string = `${targetPath}.bak`;
     try {
+      let readPath: string = targetPath;
       if (!fileIo.accessSync(targetPath)) {
-        return { activeSessionId: '', sessions: [] };
+        if (fileIo.accessSync(bakPath)) {
+          try {
+            fileIo.renameSync(bakPath, targetPath);
+            readPath = targetPath;
+          } catch (_restoreErr) {
+            readPath = bakPath;
+          }
+        } else {
+          return { activeSessionId: '', sessions: [] };
+        }
       }
-      const stat: fileIo.Stat = fileIo.statSync(targetPath);
+      const stat: fileIo.Stat = fileIo.statSync(readPath);
       if (stat.size <= 0 || stat.size > MAX_AI_SESSION_FILE_BYTES) {
         return { activeSessionId: '', sessions: [] };
       }
 
-      const file: fileIo.File = fileIo.openSync(targetPath, fileIo.OpenMode.READ_ONLY);
+      const file: fileIo.File = fileIo.openSync(readPath, fileIo.OpenMode.READ_ONLY);
       let rawText: string = '';
       try {
         const buf: ArrayBuffer = new ArrayBuffer(stat.size);
@@ -176,13 +185,13 @@ export class AiSessionHistoryStore {
         activeSessionId: resolvedActiveId,
         sessions: sessions
       };
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('AiSessionHistoryStore', 'loadHistory', err as Object);
       return { activeSessionId: '', sessions: [] };
     }
   }
 
   public save(scopeKey: string, data: PersistedCopilotHistory): boolean {
-    this.migrateLegacyDirIfNeeded();
     if (!this.ensureBaseDirExists()) {
       return false;
     }
@@ -203,11 +212,13 @@ export class AiSessionHistoryStore {
       );
       fileIo.writeSync(tmpFile.fd, outBuf);
       fileIo.fsyncSync(tmpFile.fd);
-    } catch (_writeErr) {
+    } catch (writeErr) {
+      CohavoraLogger.error('AiSessionHistoryStore', 'writeTempHistory', writeErr as Object);
       if (tmpFile !== null) {
         try {
           fileIo.closeSync(tmpFile);
-        } catch (_cErr) {
+        } catch (cErr) {
+          CohavoraLogger.warn('AiSessionHistoryStore', 'closeTempFileOnError', cErr as Object);
         }
         tmpFile = null;
       }
@@ -217,22 +228,54 @@ export class AiSessionHistoryStore {
 
     try {
       fileIo.closeSync(tmpFile);
-    } catch (_closeErr) {
+    } catch (closeErr) {
+      CohavoraLogger.error('AiSessionHistoryStore', 'closeTempHistory', closeErr as Object);
       this.tryUnlink(tmpPath);
       return false;
     }
 
+    const bakPath: string = `${targetPath}.bak`;
     try {
       fileIo.renameSync(tmpPath, targetPath);
+      this.tryUnlink(bakPath);
       return true;
-    } catch (_renErr) {
+    } catch (renErr) {
+      CohavoraLogger.debug(
+        'AiSessionHistoryStore',
+        'renameRetry',
+        CohavoraLogger.formatSafeError(renErr as Object)
+      );
+      let hadTarget: boolean = false;
       try {
-        if (fileIo.accessSync(targetPath)) {
-          fileIo.unlinkSync(targetPath);
+        hadTarget = fileIo.accessSync(targetPath);
+      } catch (_accErr) {
+        hadTarget = false;
+      }
+      if (hadTarget) {
+        this.tryUnlink(bakPath);
+        try {
+          fileIo.renameSync(targetPath, bakPath);
+        } catch (bakErr) {
+          CohavoraLogger.error('AiSessionHistoryStore', 'backupHistoryFile', bakErr as Object);
+          this.tryUnlink(tmpPath);
+          return false;
         }
+      }
+      try {
         fileIo.renameSync(tmpPath, targetPath);
+        if (hadTarget) {
+          this.tryUnlink(bakPath);
+        }
         return true;
-      } catch (_retryErr) {
+      } catch (retryErr) {
+        CohavoraLogger.error('AiSessionHistoryStore', 'renameHistoryFile', retryErr as Object);
+        if (hadTarget) {
+          try {
+            fileIo.renameSync(bakPath, targetPath);
+          } catch (restoreErr) {
+            CohavoraLogger.error('AiSessionHistoryStore', 'restoreHistoryBackup', restoreErr as Object);
+          }
+        }
         this.tryUnlink(tmpPath);
         return false;
       }
@@ -240,16 +283,18 @@ export class AiSessionHistoryStore {
   }
 
   public clear(scopeKey: string): boolean {
-    this.migrateLegacyDirIfNeeded();
     const targetPath: string = this.sessionFilePath(scopeKey);
     const tmpPath: string = `${targetPath}.tmp`;
+    const bakPath: string = `${targetPath}.bak`;
     this.tryUnlink(tmpPath);
+    this.tryUnlink(bakPath);
     try {
       if (fileIo.accessSync(targetPath)) {
         fileIo.unlinkSync(targetPath);
       }
       return true;
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('AiSessionHistoryStore', 'clearHistory', err as Object);
       return false;
     }
   }
@@ -341,90 +386,6 @@ export class AiSessionHistoryStore {
     return lines.join('\n').trimEnd() + '\n';
   }
 
-  private pathExists(path: string): boolean {
-    try {
-      return fileIo.accessSync(path);
-    } catch (_err) {
-      return false;
-    }
-  }
-
-  private migrateLegacyDirIfNeeded(): void {
-    if (this.migrationChecked) {
-      return;
-    }
-    this.migrationChecked = true;
-    try {
-      if (this.pathExists(this.baseDir)) {
-        return;
-      }
-      if (!this.pathExists(this.legacyBaseDir)) {
-        return;
-      }
-      const legacyStat: fileIo.Stat = fileIo.statSync(this.legacyBaseDir);
-      if (!legacyStat.isDirectory()) {
-        return;
-      }
-      const entries: Array<string> = fileIo.listFileSync(this.legacyBaseDir);
-      const filesToMigrate: Array<string> = [];
-      for (let i: number = 0; i < entries.length; i++) {
-        const name: string = entries[i];
-        if (name === '.' || name === '..') {
-          continue;
-        }
-        const srcPath: string = `${this.legacyBaseDir}/${name}`;
-        try {
-          const st: fileIo.Stat = fileIo.statSync(srcPath);
-          if (!st.isFile()) {
-            continue;
-          }
-          if (name.endsWith('.tmp')) {
-            this.tryUnlink(srcPath);
-            continue;
-          }
-          filesToMigrate.push(name);
-        } catch (_statErr) {
-        }
-      }
-      if (filesToMigrate.length === 0) {
-        return;
-      }
-      if (!this.ensureBaseDirExists()) {
-        return;
-      }
-      for (let i: number = 0; i < filesToMigrate.length; i++) {
-        const fileName: string = filesToMigrate[i];
-        this.moveLegacyFile(`${this.legacyBaseDir}/${fileName}`, `${this.baseDir}/${fileName}`);
-      }
-      try {
-        const remaining: Array<string> = fileIo.listFileSync(this.legacyBaseDir);
-        if (remaining.length === 0) {
-          fileIo.rmdirSync(this.legacyBaseDir);
-        }
-      } catch (_rmDirErr) {
-      }
-    } catch (_migErr) {
-    }
-  }
-
-  private moveLegacyFile(srcPath: string, dstPath: string): void {
-    try {
-      fileIo.renameSync(srcPath, dstPath);
-      return;
-    } catch (_renErr) {
-    }
-    try {
-      fileIo.moveFileSync(srcPath, dstPath);
-      return;
-    } catch (_mvErr) {
-    }
-    try {
-      fileIo.copyFileSync(srcPath, dstPath);
-      this.tryUnlink(srcPath);
-    } catch (_cpErr) {
-    }
-  }
-
   private deriveFallbackTitle(messages: Array<CopilotMessageUi>): string {
     for (let i: number = 0; i < messages.length; i++) {
       const m: CopilotMessageUi = messages[i];
@@ -460,15 +421,22 @@ export class AiSessionHistoryStore {
       if (fileIo.accessSync(this.baseDir)) {
         return true;
       }
-    } catch (_accErr) {
+    } catch (accErr) {
+      CohavoraLogger.debug(
+        'AiSessionHistoryStore',
+        'accessBaseDir',
+        CohavoraLogger.formatSafeError(accErr as Object)
+      );
     }
     try {
       fileIo.mkdirSync(this.baseDir, true);
       return true;
-    } catch (_mkErr) {
+    } catch (mkErr) {
+      CohavoraLogger.warn('AiSessionHistoryStore', 'mkdirBaseDir', mkErr as Object);
       try {
         return fileIo.accessSync(this.baseDir);
-      } catch (_reErr) {
+      } catch (reErr) {
+        CohavoraLogger.warn('AiSessionHistoryStore', 'recheckBaseDir', reErr as Object);
         return false;
       }
     }
@@ -479,7 +447,8 @@ export class AiSessionHistoryStore {
       if (fileIo.accessSync(filePath)) {
         fileIo.unlinkSync(filePath);
       }
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('AiSessionHistoryStore', 'unlinkFile', err as Object);
     }
   }
 
@@ -1145,7 +1114,8 @@ export class AiSessionHistoryStore {
       if (hex.length > 0) {
         return hex;
       }
-    } catch (_hashErr) {
+    } catch (hashErr) {
+      CohavoraLogger.warn('AiSessionHistoryStore', 'sha256ScopeKey', hashErr as Object);
     }
     // Deterministic alphanumeric fallback if crypto Md is unavailable in a test stub.
     let fallback: string = '';

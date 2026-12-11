@@ -107,8 +107,7 @@ CatalogApplyResult PublicationCatalog::Apply(const ParticipantEvent& event) {
         PublicationCatalogParticipant projected;
         projected.key = event.participant.key;
         projected.ticket = event.participant.ticket;
-        projected.display_name = event.participant.state.name.empty()
-            ? event.participant.key.identity : event.participant.state.name;
+        projected.display_name = ResolveParticipantDisplayName(event.participant.state);
         projected.speaking = event.participant.state.speaking;
         projected.audio_level = event.participant.state.audio_level;
         projected.is_agent = IsRoomAgentParticipant(event.participant.state);

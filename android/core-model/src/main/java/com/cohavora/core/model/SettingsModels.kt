@@ -18,6 +18,15 @@ enum class AudioRoute {
         get() = AppStrings.get(labelRef)
 }
 
+enum class CameraVideoPreset(val width: Int, val height: Int) {
+    Low(640, 360),
+    Medium(960, 540),
+    Hd(1280, 720),
+    FullHd(1920, 1080);
+
+    val label: String get() = "${height}p"
+}
+
 enum class VideoCodecPreference {
     H264Hardware,
     HevcPowerSave,
@@ -69,10 +78,11 @@ data class AppSettingsState(
     val appLanguage: AppLanguage = AppLanguage.System,
     val autoMicOnJoin: Boolean = false,
     val autoCamOnJoin: Boolean = true,
+    val showNetworkHud: Boolean = true,
     val keepScreenOn: Boolean = true,
     val camMirror: Boolean = true,
     val preferFrontCamera: Boolean = true,
-    val videoSpecLabel: String = "1080p 30fps",
+    val cameraVideoPreset: CameraVideoPreset = CameraVideoPreset.Hd,
     val codecPreference: VideoCodecPreference = VideoCodecPreference.H264Hardware,
     val audioRoute: AudioRoute = AudioRoute.SystemDefault,
     val e2eeDefault: Boolean = false,

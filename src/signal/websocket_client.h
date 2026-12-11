@@ -59,6 +59,7 @@ public:
     using ErrorCallback = std::function<void(const std::error_code& ec)>;
     using HeaderList = std::vector<std::pair<std::string, std::string>>;
 
+    WebSocketClient(asio::any_io_executor executor, asio::ssl::context& ssl_ctx);
     WebSocketClient(asio::io_context& io_ctx, asio::ssl::context& ssl_ctx);
     ~WebSocketClient();
 
@@ -140,9 +141,8 @@ private:
     void handle_error(const std::error_code& ec);
 
 private:
-    asio::io_context& io_ctx_;
     asio::ssl::context& ssl_ctx_;
-    asio::strand<asio::io_context::executor_type> strand_;
+    asio::strand<asio::any_io_executor> strand_;
     
     // Stream variant
     using SocketPtr = std::unique_ptr<asio::ip::tcp::socket>;

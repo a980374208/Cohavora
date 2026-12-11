@@ -170,6 +170,129 @@ bool DecodeBase64Strict(std::string_view input, std::vector<std::uint8_t> &out) 
     return true;
 }
 
+std::string MakeRemoteChatUiId(
+    std::string_view sender_identity,
+    std::string_view wire_msg_id,
+    std::int64_t seq,
+    std::uint64_t local_counter) {
+    if (!wire_msg_id.empty()) {
+        std::string out;
+        out.reserve(16 + sender_identity.size() + wire_msg_id.size());
+        out.append("remote:");
+        out.append(std::to_string(sender_identity.size()));
+        out.push_back(':');
+        out.append(sender_identity);
+        out.push_back(':');
+        out.append(wire_msg_id);
+        return out;
+    }
+    std::string out;
+    out.reserve(32);
+    out.append("recv:");
+    out.append(std::to_string(seq));
+    out.push_back(':');
+    out.append(std::to_string(local_counter));
+    return out;
+}
+
+namespace {
+
+std::size_t SafeUtf8PrefixLength(std::string_view sv, std::size_t max_bytes) noexcept {
+    if (sv.size() <= max_bytes) {
+        return sv.size();
+    }
+    std::size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(sv[cut]) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    return cut;
+}
+
+std::string SanitizeAttachmentBaseName(std::string_view raw_file_name) {
+    std::size_t last_sep = std::string_view::npos;
+    for (std::size_t i = 0; i < raw_file_name.size(); ++i) {
+        if (raw_file_name[i] == '/' || raw_file_name[i] == '\\') {
+            last_sep = i;
+        }
+    }
+    const std::string_view base = (last_sep == std::string_view::npos)
+        ? raw_file_name
+        : raw_file_name.substr(last_sep + 1u);
+
+    std::string cleaned;
+    cleaned.reserve(base.size());
+    for (char ch : base) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (u <= 0x1Fu || u == 0x7Fu ||
+            ch == '<' || ch == '>' || ch == ':' || ch == '"' ||
+            ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*') {
+            cleaned.push_back('_');
+        } else {
+            cleaned.push_back(ch);
+        }
+    }
+
+    std::size_t start = 0;
+    while (start < cleaned.size() && (cleaned[start] == '.' || cleaned[start] == ' ')) {
+        ++start;
+    }
+    std::size_t end = cleaned.size();
+    while (end > start && (cleaned[end - 1u] == '.' || cleaned[end - 1u] == ' ')) {
+        --end;
+    }
+    cleaned = cleaned.substr(start, end - start);
+    if (cleaned.empty()) {
+        return "attachment.bin";
+    }
+
+    constexpr std::size_t kMaxSanitizedBytes = 96u;
+    if (cleaned.size() > kMaxSanitizedBytes) {
+        const std::size_t dot = cleaned.rfind('.');
+        if (dot != std::string::npos && dot > 0 && (cleaned.size() - dot) <= 16u) {
+            const std::string ext = cleaned.substr(dot);
+            const std::size_t stem_budget = kMaxSanitizedBytes - ext.size();
+            const std::size_t stem_len = SafeUtf8PrefixLength(
+                std::string_view(cleaned).substr(0, dot), stem_budget);
+            cleaned = cleaned.substr(0, stem_len) + ext;
+        } else {
+            cleaned.resize(SafeUtf8PrefixLength(cleaned, kMaxSanitizedBytes));
+        }
+        if (cleaned.empty()) {
+            return "attachment.bin";
+        }
+    }
+    return cleaned;
+}
+
+} // namespace
+
+std::string BuildAttachmentCacheFileName(
+    std::string_view scope_id,
+    std::string_view raw_file_name) {
+    const std::string_view effective_scope = scope_id.empty() ? std::string_view("item") : scope_id;
+    const Sha256Digest digest = ComputeSha256Bytes(
+        reinterpret_cast<const std::uint8_t*>(effective_scope.data()),
+        effective_scope.size());
+    const std::string hex = FormatSha256HexLower(digest);
+    const std::string safe_name = SanitizeAttachmentBaseName(raw_file_name);
+
+    std::string out;
+    out.reserve(32u + 1u + safe_name.size());
+    out.append(hex.data(), 32u);
+    out.push_back('_');
+    out.append(safe_name);
+    return out;
+}
+
+bool CanRemoteRecall(
+    std::string_view actor_identity,
+    bool entry_is_mine,
+    std::string_view entry_sender_identity) noexcept {
+    return !entry_is_mine &&
+        !actor_identity.empty() &&
+        actor_identity == entry_sender_identity;
+}
+
 ParsedChatPacket ParseChatPacket(
     std::string_view raw_bytes,
     std::string_view local_identity) {
@@ -388,6 +511,45 @@ void InboundAttachmentAssembler::releaseTransferBuffers(InboundTransferState &st
     std::map<std::int32_t, std::string>{}.swap(state.received_chunks);
 }
 
+std::size_t InboundAttachmentAssembler::activeIncomingBytes() const noexcept {
+    std::size_t total = 0;
+    for (const auto &[_, s] : transfers_) {
+        total += s.received_bytes;
+    }
+    return total;
+}
+
+std::size_t InboundAttachmentAssembler::peakDecodeAccountedBytes() const noexcept {
+    std::size_t total = 0;
+    for (const auto &[_, s] : transfers_) {
+        total += s.received_bytes;
+        if (s.completion_queued && s.total_size > 0) {
+            total += static_cast<std::size_t>(s.total_size);
+        }
+    }
+    return total;
+}
+
+std::size_t InboundAttachmentAssembler::senderActiveCount(std::string_view sender_identity) const noexcept {
+    std::size_t count = 0;
+    for (const auto &[_, s] : transfers_) {
+        if (s.sender_key.identity == sender_identity) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t InboundAttachmentAssembler::senderActiveBytes(std::string_view sender_identity) const noexcept {
+    std::size_t total = 0;
+    for (const auto &[_, s] : transfers_) {
+        if (s.sender_key.identity == sender_identity) {
+            total += s.received_bytes;
+        }
+    }
+    return total;
+}
+
 std::optional<InboundTransferKey> InboundAttachmentAssembler::FindActiveKeyByUiId(std::string_view ui_id) const {
     for (const auto &[key, state] : transfers_) {
         if (state.ui_transfer_id == ui_id || key.UiTransferId() == ui_id) {
@@ -506,10 +668,12 @@ InboundStepResult InboundAttachmentAssembler::OnMediaPacket(
         completed_terminals_.erase(term);
     }
 
-    const auto compute_active_bytes = [&]() noexcept -> std::size_t {
+    const auto compute_pending_decoded_bytes = [&]() noexcept -> std::size_t {
         std::size_t total = 0;
         for (const auto &[_, s] : transfers_) {
-            total += s.received_bytes;
+            if (s.completion_queued && s.total_size > 0) {
+                total += static_cast<std::size_t>(s.total_size);
+            }
         }
         return total;
     };
@@ -523,9 +687,26 @@ InboundStepResult InboundAttachmentAssembler::OnMediaPacket(
     auto existing = transfers_.find(transfer_key);
     bool started_now = false;
     if (existing == transfers_.end()) {
+        const std::size_t active_bytes = activeIncomingBytes();
+        const std::size_t pending_decoded = compute_pending_decoded_bytes();
+        const std::size_t sender_tasks = senderActiveCount(sender.identity);
+        const std::size_t sender_bytes = senderActiveBytes(sender.identity);
         if (transfers_.size() >= kMaxInboundTransfers ||
-            compute_active_bytes() >= kMaxInboundTotalBytes) {
+            active_bytes >= kMaxInboundTotalBytes ||
+            active_bytes + pending_decoded >= kMaxInboundDecodePeakBytes ||
+            sender_tasks >= kMaxInboundTransfersPerSender ||
+            sender_bytes >= kMaxInboundBytesPerSender) {
             return result;
+        }
+        if (is_chunk) {
+            const std::size_t chunk_sz = packet.chunk_data.size();
+            if (chunk_sz > kMaxInboundTotalBytes ||
+                active_bytes + chunk_sz > kMaxInboundTotalBytes ||
+                chunk_sz > kMaxInboundBytesPerSender ||
+                sender_bytes + chunk_sz > kMaxInboundBytesPerSender ||
+                active_bytes + pending_decoded + chunk_sz > kMaxInboundDecodePeakBytes) {
+                return result;
+            }
         }
         InboundTransferState state;
         state.ui_transfer_id = transfer_key.UiTransferId();
@@ -576,10 +757,37 @@ InboundStepResult InboundAttachmentAssembler::OnMediaPacket(
         return result;
     }
 
-    if (!transfer.received_chunks.count(packet.chunk_index)) {
-        const std::size_t active_bytes = compute_active_bytes();
-        if (packet.chunk_data.size() > kMaxInboundTotalBytes ||
-            active_bytes + packet.chunk_data.size() > kMaxInboundTotalBytes) {
+    if (defer_completion_commit_ && transfer.completion_queued) {
+        result.status = InboundStatus::Progress;
+        result.progress = 99;
+        return result;
+    }
+
+    if (const auto existing_chunk = transfer.received_chunks.find(packet.chunk_index);
+        existing_chunk != transfer.received_chunks.end()) {
+        if (existing_chunk->second != packet.chunk_data) {
+            rememberTerminal(transfer.sender_key, transfer_key.encryption_revision,
+                transfer_key.wire_transfer_id, now_ms);
+            releaseTransferBuffers(transfer);
+            transfers_.erase(existing);
+            result.status = InboundStatus::Failed;
+            result.failure_code = InboundFailureCode::HashMismatch;
+            return result;
+        }
+    } else {
+        const std::size_t active_bytes = activeIncomingBytes();
+        const std::size_t pending_decoded = compute_pending_decoded_bytes();
+        const std::size_t sender_bytes = senderActiveBytes(sender.identity);
+        const std::size_t chunk_sz = packet.chunk_data.size();
+        if (chunk_sz > kMaxInboundTotalBytes ||
+            active_bytes + chunk_sz > kMaxInboundTotalBytes ||
+            chunk_sz > kMaxInboundBytesPerSender ||
+            sender_bytes + chunk_sz > kMaxInboundBytesPerSender ||
+            active_bytes + pending_decoded + chunk_sz > kMaxInboundDecodePeakBytes) {
+            if (started_now) {
+                releaseTransferBuffers(transfer);
+                transfers_.erase(existing);
+            }
             return InboundStepResult{};
         }
         auto [inserted_it, inserted] =
@@ -600,29 +808,77 @@ InboundStepResult InboundAttachmentAssembler::OnMediaPacket(
         return result;
     }
 
-    if (defer_completion_commit_ && transfer.completion_queued) {
+    // All chunks received: stream-decode base64 strictly (zero full_base64 allocation)
+    // within the 96 MiB decode peak budget, and verify byte size + SHA-256 digest.
+    for (std::int32_t idx = 0; idx < transfer.total_chunks; ++idx) {
+        if (transfer.received_chunks.find(idx) == transfer.received_chunks.end()) {
+            result.status = InboundStatus::Progress;
+            result.progress = 99;
+            return result;
+        }
+    }
+
+    const std::size_t active_bytes = activeIncomingBytes();
+    const std::size_t pending_decoded = compute_pending_decoded_bytes();
+    const std::size_t estimated_decoded = (transfer.received_bytes / 4u) * 3u;
+    const std::size_t decode_budget_need = (std::max)(
+        estimated_decoded,
+        transfer.total_size > 0 ? static_cast<std::size_t>(transfer.total_size) : std::size_t{0});
+    if (active_bytes + pending_decoded + decode_budget_need > kMaxInboundDecodePeakBytes) {
         result.status = InboundStatus::Progress;
         result.progress = 99;
         return result;
     }
 
-    // All chunks received: assemble base64 strictly and verify byte size + SHA-256 digest.
-    std::string full_base64;
-    full_base64.reserve(static_cast<std::size_t>(transfer.total_chunks) * kChunkSizeChars);
-    for (std::int32_t idx = 0; idx < transfer.total_chunks; ++idx) {
-        const auto chunk_it = transfer.received_chunks.find(idx);
-        if (chunk_it == transfer.received_chunks.end()) {
-            std::string{}.swap(full_base64);
-            result.status = InboundStatus::Progress;
-            result.progress = 99;
-            return result;
-        }
-        full_base64.append(chunk_it->second);
-    }
-
     std::vector<std::uint8_t> decoded;
-    const bool decoded_ok = DecodeBase64Strict(full_base64, decoded);
-    std::string{}.swap(full_base64);
+    bool decoded_ok = (transfer.received_bytes > 0) && ((transfer.received_bytes % 4u) == 0u);
+    if (decoded_ok) {
+        decoded.reserve(estimated_decoded);
+        unsigned char quad[4]{};
+        std::size_t qlen = 0;
+        bool saw_padding = false;
+        for (std::int32_t idx = 0; idx < transfer.total_chunks && decoded_ok; ++idx) {
+            const auto &chunk = transfer.received_chunks.at(idx);
+            for (const unsigned char ch : chunk) {
+                if (saw_padding) {
+                    decoded_ok = false;
+                    break;
+                }
+                quad[qlen++] = ch;
+                if (qlen == 4u) {
+                    const int v0 = decodeBase64Char(quad[0]);
+                    const int v1 = decodeBase64Char(quad[1]);
+                    const bool pad2 = (quad[2] == '=');
+                    const bool pad3 = (quad[3] == '=');
+                    if (v0 < 0 || v1 < 0 || (pad2 && !pad3)) {
+                        decoded_ok = false;
+                        break;
+                    }
+                    const int v2 = pad2 ? 0 : decodeBase64Char(quad[2]);
+                    const int v3 = pad3 ? 0 : decodeBase64Char(quad[3]);
+                    if (v2 < 0 || v3 < 0) {
+                        decoded_ok = false;
+                        break;
+                    }
+                    if (pad2 || pad3) {
+                        saw_padding = true;
+                    }
+                    const std::uint32_t triple =
+                        (static_cast<std::uint32_t>(v0) << 18) |
+                        (static_cast<std::uint32_t>(v1) << 12) |
+                        (static_cast<std::uint32_t>(v2) << 6) |
+                        static_cast<std::uint32_t>(v3);
+                    decoded.push_back(static_cast<std::uint8_t>((triple >> 16) & 0xff));
+                    if (!pad2) decoded.push_back(static_cast<std::uint8_t>((triple >> 8) & 0xff));
+                    if (!pad3) decoded.push_back(static_cast<std::uint8_t>(triple & 0xff));
+                    qlen = 0;
+                }
+            }
+        }
+        if (qlen != 0) {
+            decoded_ok = false;
+        }
+    }
 
     if (!decoded_ok) {
         std::vector<std::uint8_t>{}.swap(decoded);

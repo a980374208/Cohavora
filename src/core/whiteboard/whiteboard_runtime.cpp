@@ -143,8 +143,14 @@ void Runtime::start(std::uint64_t nowMs) {
         discover.authorityIdentity = config_.authorityIdentity;
         discover.sequence = sequence_;
         discover.baseSequence = sequence_;
-        send(discover, {config_.authorityIdentity});
-        lastSyncRequest_ = nowMs;
+        if (send(discover, {config_.authorityIdentity})) {
+            PeerInstance targetPeer{config_.authorityIdentity, 0, 0};
+            if (const auto it = peers_.find(config_.authorityIdentity); it != peers_.end()) {
+                targetPeer = it->second;
+            }
+            lastSyncRequestByPeer_[targetPeer] = nowMs;
+            lastSyncRequest_ = nowMs;
+        }
     }
     publish(config_.localIsAuthority ? "ready" : "synchronizing");
 }
@@ -171,6 +177,7 @@ void Runtime::setAuthority(std::string identity, std::uint64_t nowMs) {
     assetAssemblies_.clear();
     requestedAssets_.clear();
     outboundAssets_.clear();
+    lastSyncRequestByPeer_.clear();
     departedAuthority_.reset();
     // Offering a former snapshot does not prove it is still current: the
     // successor may have committed edits while its acknowledgement was lost.
@@ -183,7 +190,10 @@ void Runtime::setAuthority(std::string identity, std::uint64_t nowMs) {
     publish("host changed; synchronizing");
     if (!transportReady_) return;
     if (offeringAuthorityTransfer_) sendSnapshot({config_.authorityIdentity});
-    requestSync();
+    requestSync(nowMs, true);
+    // Handoff sync may be ignored until the new authority finishes receiving the
+    // final snapshot and announces readiness with its first Descriptor.
+    lastSyncRequestByPeer_.clear();
 }
 
 void Runtime::finishAuthorityTransfer(std::uint64_t nowMs) {
@@ -451,7 +461,7 @@ void Runtime::observePeer(const PeerInstance &peer) {
         requestedAssets_.clear();
         pendingProposals_.clear();
         state_ = transportReady_ ? CollaborationState::Synchronizing : CollaborationState::ReadOnly;
-        if (transportReady_) requestSync();
+        if (transportReady_) requestSync(lastAuthoritySeen_, true);
         else publish("authority returned; waiting for connection");
     }
 }
@@ -466,6 +476,7 @@ void Runtime::peerLeft(const PeerInstance &peer) {
           peer.incarnation <= departedAuthority_->incarnation))) return;
     peers_.erase(peer.identity);
     rateEvents_.erase(peer.identity);
+    lastSyncRequestByPeer_.erase(peer);
     if ((!config_.localIsAuthority && peer.identity == config_.authorityIdentity) ||
         peer.identity == authorityTransferSource_) {
         departedAuthority_ = peer;
@@ -558,7 +569,7 @@ void Runtime::receive(std::string_view topic, std::string_view payload,
             state_ = CollaborationState::Ready;
             requestMissingAssets(nowMs);
             publish("ready");
-        } else requestSync();
+        } else requestSync(nowMs, false);
         break;
     case MessageKind::Commit:
         if (message.entry.sequence <= sequence_) {
@@ -569,7 +580,7 @@ void Runtime::receive(std::string_view topic, std::string_view payload,
         }
         if (!applyEntry(message.entry)) {
             state_ = CollaborationState::Synchronizing;
-            requestSync();
+            requestSync(nowMs, false);
         } else {
             state_ = CollaborationState::Ready;
             requestMissingAssets(nowMs);
@@ -577,9 +588,10 @@ void Runtime::receive(std::string_view topic, std::string_view payload,
         }
         break;
     case MessageKind::Delta:
-        if (message.baseSequence != sequence_) { requestSync(); return; }
+        if (message.sequence <= sequence_) return;
+        if (message.baseSequence != sequence_) { requestSync(nowMs, false); return; }
         for (const auto &entry : message.entries) {
-            if (!applyEntry(entry)) { requestSync(); return; }
+            if (!applyEntry(entry)) { requestSync(nowMs, false); return; }
         }
         state_ = CollaborationState::Ready;
         requestMissingAssets(nowMs);
@@ -593,7 +605,7 @@ void Runtime::receive(std::string_view topic, std::string_view payload,
         break;
     case MessageKind::Heartbeat:
         if (message.sequence > sequence_ || state_ == CollaborationState::ReadOnly ||
-            state_ == CollaborationState::Synchronizing) requestSync();
+            state_ == CollaborationState::Synchronizing) requestSync(nowMs, false);
         break;
     case MessageKind::Reject:
         pendingProposals_.erase(message.requestId);
@@ -603,19 +615,43 @@ void Runtime::receive(std::string_view topic, std::string_view payload,
     }
 }
 
-void Runtime::requestSync() {
+void Runtime::requestSync(std::uint64_t nowMs, bool force) {
     if ((config_.localIsAuthority && authorityTransferSource_.empty()) ||
         !transportReady_ || state_ == CollaborationState::Retired ||
         state_ == CollaborationState::Frozen) return;
     state_ = CollaborationState::Synchronizing;
+    const std::string &targetIdentity = authorityTransferSource_.empty()
+        ? config_.authorityIdentity
+        : authorityTransferSource_;
+    PeerInstance targetPeer{targetIdentity, 0, 0};
+    if (const auto it = peers_.find(targetIdentity); it != peers_.end()) {
+        targetPeer = it->second;
+    }
+    if (!force) {
+        if (const auto it = lastSyncRequestByPeer_.find(targetPeer);
+            it != lastSyncRequestByPeer_.end() &&
+            nowMs >= it->second &&
+            (nowMs - it->second) < SyncRequestThrottleMs) {
+            return;
+        }
+    }
     Message request;
     request.kind = started_ ? MessageKind::SyncRequest : MessageKind::Discover;
     request.documentId = config_.documentId;
     request.authorityIdentity = config_.authorityIdentity;
     request.sequence = sequence_;
     request.baseSequence = sequence_;
-    send(request, {authorityTransferSource_.empty()
-        ? config_.authorityIdentity : authorityTransferSource_});
+    if (send(request, {targetIdentity})) {
+        for (auto it = lastSyncRequestByPeer_.begin(); it != lastSyncRequestByPeer_.end();) {
+            if (it->first.identity == targetIdentity && !(it->first == targetPeer)) {
+                it = lastSyncRequestByPeer_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        lastSyncRequestByPeer_[targetPeer] = nowMs;
+        lastSyncRequest_ = nowMs;
+    }
     publish("synchronizing");
 }
 
@@ -713,12 +749,12 @@ void Runtime::receiveSnapshot(const Message &message, std::uint64_t nowMs) {
     std::string bytes;
     bytes.reserve(snapshot_.bytes);
     for (const auto &chunk : snapshot_.chunks) bytes += chunk;
-    if (contentHash(bytes) != snapshot_.hash) { snapshot_ = {}; requestSync(); return; }
+    if (contentHash(bytes) != snapshot_.hash) { snapshot_ = {}; requestSync(nowMs, false); return; }
     auto restored = Document::fromJson(bytes);
     if (!restored || restored->id() != config_.documentId ||
         restored->owner() != actorId(config_.authorityIdentity)) {
         snapshot_ = {};
-        requestSync();
+        requestSync(nowMs, false);
         return;
     }
     document_ = std::move(*restored);
@@ -867,13 +903,14 @@ void Runtime::encryptionChanged(std::uint64_t nowMs) {
     requestedAssets_.clear();
     outboundAssets_.clear();
     pendingProposals_.clear();
+    lastSyncRequestByPeer_.clear();
     // Keep committed document/history; only unfinished work is cancelled.
     // Existing sync/asset requests can recover committed content in the new epoch.
     publish("encryption changed; unfinished transfers cancelled");
     if (!transportReady_ || state_ == CollaborationState::Frozen) return;
     lastAuthoritySeen_ = nowMs;
     if (config_.localIsAuthority && authorityTransferSource_.empty()) sendDescriptor({});
-    else requestSync();
+    else requestSync(nowMs, true);
 }
 
 void Runtime::setTransportReady(bool ready, std::uint64_t nowMs) {
@@ -893,7 +930,7 @@ void Runtime::setTransportReady(bool ready, std::uint64_t nowMs) {
         state_ = CollaborationState::Ready;
         sendDescriptor({});
         publish("ready");
-    } else requestSync();
+    } else requestSync(nowMs, true);
 }
 
 void Runtime::tick(std::uint64_t nowMs) {
@@ -928,7 +965,7 @@ void Runtime::tick(std::uint64_t nowMs) {
                     (!authorityTransferSource_.empty() && state_ == CollaborationState::ReadOnly)) &&
                    nowMs - lastSyncRequest_ >= HeartbeatIntervalMs) {
             lastSyncRequest_ = nowMs;
-            requestSync();
+            requestSync(nowMs, false);
         }
         if (state_ != CollaborationState::Frozen &&
             nowMs - lastAuthoritySeen_ >= AuthorityTimeoutMs) {
@@ -956,6 +993,7 @@ void Runtime::retire() {
     assetAssemblies_.clear();
     requestedAssets_.clear();
     outboundAssets_.clear();
+    lastSyncRequestByPeer_.clear();
 }
 
 std::vector<std::string> Runtime::writersVector() const {

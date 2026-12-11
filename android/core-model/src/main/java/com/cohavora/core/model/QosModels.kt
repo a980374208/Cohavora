@@ -28,6 +28,22 @@ data class QosHistorySample(
     val lossPercent: Double
 )
 
+data class PipelineLatencySample(
+    val trackSid: String,
+    val local: Boolean,
+    val captureMs: Double,
+    val encodeMs: Double,
+    val sendQueueMs: Double,
+    val linkRttMs: Double,
+    val networkRttEstimateMs: Double,
+    val assemblyMs: Double,
+    val jitterBufferMs: Double,
+    val decodeMs: Double,
+    val renderMs: Double,
+    val renderDrawMs: Double,
+    val audioPlayoutMs: Double,
+)
+
 data class MeetingQosMetrics(
     val available: Boolean = false,
     val qualityTier: NetworkQualityTier = NetworkQualityTier.Unknown,
@@ -56,5 +72,7 @@ data class MeetingQosMetrics(
     val transportProtocol: String = "",
     val retransmittedPacketsSent: Long = 0L,
     val peerConnectionCount: Int = 0,
-    val history: List<QosHistorySample> = emptyList()
+    val history: List<QosHistorySample> = emptyList(),
+    val pipelineLatency: List<PipelineLatencySample> = emptyList(),
+    val audioPlayoutMs: Double = -1.0,
 )

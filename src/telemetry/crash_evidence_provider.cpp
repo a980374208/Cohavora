@@ -1,15 +1,18 @@
 #include "crash_evidence_provider.h"
 #include "../core/sensitive_memory_policy.h"
+#include "../plugin/plugin_host.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
-#include <cstring>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <string_view>
@@ -31,6 +34,8 @@ namespace {
 
 constexpr std::string_view kPrefix = "crash-v1-";
 constexpr std::string_view kSuffix = ".bin";
+constexpr std::string_view kPluginRvaPrefix = "plugin-rva-v1-";
+constexpr std::string_view kPluginRvaSuffix = ".json";
 constexpr std::array<char, 8> kMagic{'C', 'O', 'H', 'C', 'R', 'S', 'H', '1'};
 constexpr std::uint32_t kVersion = 1;
 constexpr std::uint32_t kAbortCode = 0xe0000001;
@@ -58,6 +63,24 @@ bool HexId(std::string_view value, std::size_t length) {
             (ch >= 'a' && ch <= 'f'); });
 }
 
+std::string SanitizePluginModuleLabel(std::string_view raw) {
+    // Strip any directory separators just in case, then whitelist basename chars.
+    const std::size_t slash = raw.find_last_of("/\\");
+    if (slash != std::string_view::npos) {
+        raw = raw.substr(slash + 1);
+    }
+    std::string out;
+    out.reserve((std::min)(raw.size(), std::size_t{63}));
+    for (char ch : raw) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (std::isalnum(u) || ch == '.' || ch == '_' || ch == '-') {
+            out.push_back(ch);
+            if (out.size() >= 63) break;
+        }
+    }
+    return out.empty() ? std::string("unknown-plugin") : out;
+}
+
 std::uint32_t Checksum(const CrashRecord& record) noexcept {
     std::uint32_t hash = 2166136261u;
     const auto* bytes = reinterpret_cast<const unsigned char*>(&record);
@@ -70,6 +93,12 @@ bool OwnedName(std::string_view name) {
     return name.starts_with(kPrefix) && name.ends_with(kSuffix) &&
         HexId(name.substr(kPrefix.size(), 32), 32) &&
         name.size() == kPrefix.size() + 32 + kSuffix.size();
+}
+
+bool OwnedPluginRvaName(std::string_view name) {
+    return name.starts_with(kPluginRvaPrefix) && name.ends_with(kPluginRvaSuffix) &&
+        HexId(name.substr(kPluginRvaPrefix.size(), 32), 32) &&
+        name.size() == kPluginRvaPrefix.size() + 32 + kPluginRvaSuffix.size();
 }
 
 bool SafeDirectory(const std::filesystem::path& root) {
@@ -99,6 +128,42 @@ bool ReadRecord(const std::filesystem::path& path, CrashRecord& record) {
         HexId(std::string_view(record.build_id.data(), record.build_id.size()), 64);
 }
 
+std::string ReadSanitizedPluginRvaSource(
+    const std::filesystem::path& root,
+    std::string_view run_id,
+    std::string_view build_id) {
+    std::error_code error;
+    const auto path = root / (std::string(kPluginRvaPrefix) + std::string(run_id) +
+                              std::string(kPluginRvaSuffix));
+    if (!std::filesystem::exists(path, error) || error ||
+        std::filesystem::is_symlink(path, error) || error ||
+        !std::filesystem::is_regular_file(path, error) || error ||
+        std::filesystem::file_size(path, error) > 1024 || error) {
+        return {};
+    }
+    try {
+        std::ifstream input(path, std::ios::binary);
+        const auto doc = nlohmann::json::parse(input);
+        if (!doc.is_object() || doc.value("schema", 0u) != 1u ||
+            doc.value("run_id", std::string{}) != run_id ||
+            doc.value("build_id", std::string{}) != build_id) {
+            return {};
+        }
+        const std::string raw_mod = doc.value("plugin_module", std::string{});
+        if (raw_mod.empty() || !doc.contains("plugin_rva") ||
+            !doc["plugin_rva"].is_number_unsigned()) {
+            return {};
+        }
+        const std::string safe_mod = SanitizePluginModuleLabel(raw_mod);
+        const std::uint64_t rva = doc["plugin_rva"].get<std::uint64_t>();
+        char rva_hex[32]{};
+        std::snprintf(rva_hex, sizeof(rva_hex), "0x%llx", static_cast<unsigned long long>(rva));
+        return "windows_seh_plugin_rva:" + safe_mod + "+" + rva_hex;
+    } catch (...) {
+        return {};
+    }
+}
+
 bool PruneOwnedEvidence(const std::filesystem::path& root) {
     struct Artifact {
         std::filesystem::path path;
@@ -112,18 +177,26 @@ bool PruneOwnedEvidence(const std::filesystem::path& root) {
     for (std::filesystem::directory_iterator it(root, error), end;
          !error && it != end; it.increment(error)) {
         const auto name = it->path().filename().string();
-        if (!OwnedName(name)) continue;
+        const bool is_crash = OwnedName(name);
+        const bool is_plugin_rva = OwnedPluginRvaName(name);
+        if (!is_crash && !is_plugin_rva) continue;
         if (files.size() >= 4096 || it->is_symlink(error) || error ||
             !it->is_regular_file(error) || error) return false;
         const auto bytes = it->file_size(error);
         const auto modified = it->last_write_time(error);
         if (error || bytes > (std::numeric_limits<std::uint64_t>::max)() -
                 total_bytes) return false;
-        CrashRecord record{};
-        const bool valid = ReadRecord(it->path(), record) &&
-            std::string_view(record.run_id.data(), record.run_id.size()) ==
-                std::string_view(name.data() + kPrefix.size(), 32);
-        files.push_back({it->path(), modified, bytes, valid || bytes == 0});
+        bool removable = false;
+        if (is_crash) {
+            CrashRecord record{};
+            const bool valid = ReadRecord(it->path(), record) &&
+                std::string_view(record.run_id.data(), record.run_id.size()) ==
+                    std::string_view(name.data() + kPrefix.size(), 32);
+            removable = valid || bytes == 0;
+        } else {
+            removable = bytes <= 1024;
+        }
+        files.push_back({it->path(), modified, bytes, removable});
         total_bytes += bytes;
     }
     if (error) return false;
@@ -154,6 +227,7 @@ bool PruneOwnedEvidence(const std::filesystem::path& root) {
 struct HandlerState {
     HANDLE file = INVALID_HANDLE_VALUE;
     std::filesystem::path path;
+    std::filesystem::path plugin_rva_path;
 #if COHAVORA_ENABLE_MINIDUMP
     std::filesystem::path dump_path;
 #endif
@@ -178,6 +252,36 @@ void Capture(HandlerState* state, std::uint32_t code,
         address - state->main_base < state->main_size) {
         record.main_module_address = 1;
         record.main_module_rva = address - state->main_base;
+    } else if (address != 0 && !state->plugin_rva_path.empty()) {
+        std::array<char, 64> plugin_label{};
+        std::uint64_t plugin_rva = 0;
+        if (cohavora::plugin::PluginHost::TryAttributeModuleAddressStatic(
+                address, plugin_label.data(), plugin_label.size(), &plugin_rva)) {
+            char run_buf[33]{};
+            char build_buf[65]{};
+            std::memcpy(run_buf, record.run_id.data(), 32);
+            std::memcpy(build_buf, record.build_id.data(), 64);
+            char json_buf[512]{};
+            const int n = std::snprintf(
+                json_buf,
+                sizeof(json_buf),
+                "{\"schema\":1,\"run_id\":\"%s\",\"build_id\":\"%s\",\"code\":%u,\"plugin_module\":\"%s\",\"plugin_rva\":%llu}",
+                run_buf,
+                build_buf,
+                static_cast<unsigned>(code),
+                plugin_label.data(),
+                static_cast<unsigned long long>(plugin_rva));
+            if (n > 0 && static_cast<std::size_t>(n) < sizeof(json_buf)) {
+                const HANDLE rva_file = CreateFileW(
+                    state->plugin_rva_path.c_str(), GENERIC_WRITE, 0,
+                    nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (rva_file != INVALID_HANDLE_VALUE) {
+                    DWORD rva_written = 0;
+                    WriteFile(rva_file, json_buf, static_cast<DWORD>(n), &rva_written, nullptr);
+                    CloseHandle(rva_file);
+                }
+            }
+        }
     }
     record.checksum = Checksum(record);
     DWORD written = 0;
@@ -335,8 +439,16 @@ CrashEvidenceScan CrashEvidenceProvider::Scan(
         metadata.code = record.code;
         metadata.main_module_address = record.main_module_address != 0;
         metadata.main_module_rva = record.main_module_rva;
+        std::string source = "windows_seh_metadata";
+        if (!metadata.main_module_address) {
+            const std::string plugin_src = ReadSanitizedPluginRvaSource(
+                root, metadata.process_run_id, metadata.build_id);
+            if (!plugin_src.empty()) {
+                source = plugin_src;
+            }
+        }
         result.recovery.confirmed_crashes.push_back({
-            metadata.process_run_id, "windows_seh_metadata", metadata.build_id});
+            metadata.process_run_id, std::move(source), metadata.build_id});
         result.records.push_back(std::move(metadata));
     }
     if (error) result.recovery.provider_configured = false;
@@ -371,6 +483,8 @@ std::unique_ptr<CrashEvidenceProvider> CrashEvidenceProvider::Install(
     auto& state = impl->state;
     state.path = root / (std::string(kPrefix) + process_run_id +
         std::string(kSuffix));
+    state.plugin_rva_path = root / (std::string(kPluginRvaPrefix) + process_run_id +
+        std::string(kPluginRvaSuffix));
 #if COHAVORA_ENABLE_MINIDUMP
     state.dump_path = root / (std::string(kPrefix) + process_run_id + ".dmp");
 #endif
@@ -431,6 +545,7 @@ CrashEvidenceProvider::~CrashEvidenceProvider() {
     if (!state.captured.load(std::memory_order_acquire)) {
         std::error_code error;
         std::filesystem::remove(state.path, error);
+        std::filesystem::remove(state.plugin_rva_path, error);
     }
 #endif
 }

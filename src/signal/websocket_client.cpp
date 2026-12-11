@@ -1025,9 +1025,13 @@ void EnsureSystemCertificatesLoaded(asio::ssl::context& ssl_ctx,
     SSL_CTX_set_ex_data(native, ex_index, reinterpret_cast<void*>(1));
 }
 
-WebSocketClient::WebSocketClient(asio::io_context& io_ctx, asio::ssl::context& ssl_ctx)
-    : io_ctx_(io_ctx), ssl_ctx_(ssl_ctx), strand_(asio::make_strand(io_ctx)) {
+WebSocketClient::WebSocketClient(asio::any_io_executor executor, asio::ssl::context& ssl_ctx)
+    : ssl_ctx_(ssl_ctx), strand_(asio::make_strand(std::move(executor))) {
     EnsureSystemCertificatesLoaded(ssl_ctx_);
+}
+
+WebSocketClient::WebSocketClient(asio::io_context& io_ctx, asio::ssl::context& ssl_ctx)
+    : WebSocketClient(asio::any_io_executor(io_ctx.get_executor()), ssl_ctx) {
 }
 
 WebSocketClient::~WebSocketClient() {

@@ -35,6 +35,7 @@ public:
     void setAnnotationActive(bool active);
     void setRemoteControlActive(bool active, const QString &status = {});
     void setParticipantCount(int count);
+    void setRaisedHandCount(int count);
     void setChatUnreadCount(int count);
     void setActiveSidebar(int sidebarId); // 0=None, 1=Participants, 2=Chat, 3=Copilot
     void setSystemAudioState(bool available, bool active, bool muted, const QString &outputName);
@@ -148,6 +149,7 @@ private:
     bool _remoteControlActive = false;
     QString _remoteControlStatus;
     int _participantCount = 0;
+    int _raisedHandCount = 0;
     int _chatUnreadCount = 0;
     int _activeSidebar = 0;
 

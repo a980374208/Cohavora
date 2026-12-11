@@ -1,4 +1,5 @@
 import { AppStrings } from 'core_model';
+import { MediaEffectsSettingsStrings } from './effects/MediaEffectsSettingsSection';
 
 const SETTINGS_ZH: Map<string, string> = new Map<string, string>();
 const SETTINGS_EN: Map<string, string> = new Map<string, string>();
@@ -55,6 +56,7 @@ addSetStr('auto_cam_title', '入会默认开启摄像头', 'Camera On at Join');
 addSetStr('auto_cam_sub', '加入会议室后自动开启前置视频采集', 'Publish front camera video upon joining');
 addSetStr('auto_speaker_title', '默认使用扬声器外放', 'Speakerphone by Default');
 addSetStr('auto_speaker_sub', '未连接蓝牙/有线耳机时优先外放', 'Use speaker when no headset is connected');
+addSetStr('combo_custom', '自定义', 'Custom');
 addSetStr('network_hud_title', '显示网络 QoS 悬浮指标', 'Show Network QoS HUD');
 addSetStr('network_hud_sub', '会中展示 RTT、丢包与实时码率统计', 'Display live RTT, packet loss, and bitrate overlay');
 
@@ -90,6 +92,10 @@ addSetStr('codec_vp9_desc', '适合桌面/屏幕共享高清画质，支持 SVC 
 addSetStr('codec_av1_title', 'AV1 · 新一代高压缩 (libaom)', 'AV1 · Software (libaom)');
 addSetStr('codec_av1_desc', '低带宽下提供更佳清晰度（CPU 占用较高）', 'Higher compression efficiency via libaom (higher CPU load).');
 addSetStr('audio_route_section', '通信音频路由', 'Audio Output Route');
+addSetStr('audio_route_system_desc', '由系统自动选择扬声器、听筒或已连接外设', 'Automatically follow system output device');
+addSetStr('audio_route_speaker_desc', '使用设备扬声器外放', 'Route audio through device speaker');
+addSetStr('audio_route_earpiece_desc', '使用听筒私密通话', 'Route audio through earpiece');
+addSetStr('audio_route_external_desc', '使用已连接的外部音频设备', 'Route audio through connected external device');
 addSetStr('mic_test_title', '麦克风实时电平测试', 'Microphone Live Level Test');
 addSetStr('mic_test_start', '开始测试', 'Start Mic Test');
 addSetStr('mic_test_stop', '停止测试', 'Stop Mic Test');
@@ -150,11 +156,42 @@ addSetStr('profile_sig_label', '个性签名', 'Signature');
 addSetStr('profile_save_btn', '保存资料到服务端', 'Save Profile');
 addSetStr('profile_saved_toast', '个人资料已保存并同步', 'Profile updated');
 addSetStr('profile_save_failed_toast', '个人资料保存失败', 'Failed to update profile');
+addSetStr('profile_pwd_section', '账号安全 / 修改登录密码', 'Account Security / Change Login Password');
+addSetStr('profile_pwd_current', '当前密码', 'Current password');
+addSetStr('profile_pwd_new', '新密码（6~16 位）', 'New password (6-16 chars)');
+addSetStr('profile_pwd_confirm', '确认新密码', 'Confirm new password');
+addSetStr('profile_pwd_submit', '确认修改密码', 'Update Password');
+addSetStr('profile_pwd_saving', '正在修改密码…', 'Updating password...');
+addSetStr('profile_pwd_success', '登录密码已修改，当前会话保持在线', 'Password updated. Current session remains signed in.');
+addSetStr('profile_pwd_failed', '修改登录密码失败', 'Failed to update password');
+addSetStr('profile_pwd_err_current', '请输入当前登录密码', 'Please enter your current password');
+addSetStr('profile_pwd_err_length', '新密码长度需为 6~16 个字符', 'New password must be 6-16 characters');
+addSetStr('profile_pwd_err_mismatch', '两次输入的新密码不一致', 'New passwords do not match');
+addSetStr('profile_pwd_err_same', '新密码不能与当前密码相同', 'New password must differ from the current password');
+addSetStr('profile_pwd_guest_disabled', '访客会话或未登录状态下不支持修改登录密码', 'Password changes are unavailable for guest or signed-out sessions');
+addSetStr('sec_account_card_title', '账号登录密码', 'Login Password');
+addSetStr('sec_account_pwd_sub', '验证当前密码后更新登录密码，不影响当前在线会话', 'Verify current password and update login password cleanly');
+addSetStr('sec_account_pwd_btn', '前往修改登录密码', 'Change Login Password');
+addSetStr('sec_biometric_title', '指纹 / 面容快捷登录', 'Fingerprint / Face Quick Sign-In');
+addSetStr('sec_biometric_sub_ready', '开启后可通过本机指纹或面容快速解锁已保存的登录会话', 'Unlock your saved session quickly with device fingerprint or face');
+addSetStr('sec_biometric_sub_unavail', '当前设备尚未录入指纹或面容，请先在系统设置中录入', 'No fingerprint or face enrolled. Please enroll in system settings first.');
+addSetStr('sec_biometric_sub_guest', '访客或未登录状态不支持开启生物识别快捷登录', 'Biometric quick sign-in is unavailable for guest or signed-out sessions');
+addSetStr('sec_biometric_badge_on', '已开启', 'Enabled');
+addSetStr('sec_biometric_badge_off', '未开启', 'Off');
+addSetStr('logout_sheet_title', '选择退出方式', 'Choose Sign-Out Option');
+addSetStr('logout_sheet_desc', '当前账号已开启指纹 / 面容快捷登录。你可以仅锁定当前会话并保留指纹登录，或彻底注销并抹除本机凭据。', 'Biometric quick sign-in is enabled. You can lock this session to keep biometric sign-in, or sign out completely and clear local credentials.');
+addSetStr('logout_keep_biometric_btn', '退出并保留指纹 / 面容登录（推荐）', 'Sign Out & Keep Biometric Sign-In (Recommended)');
+addSetStr('logout_wipe_all_btn', '彻底退出并清除本机凭据', 'Sign Out & Clear Local Credentials');
+addSetStr('search_sec_biometric_title', '指纹 / 面容快捷登录', 'Fingerprint / Face Quick Sign-In');
+addSetStr('search_sec_biometric_sub', '在安全设置中管理生物识别解锁与本地凭据保护', 'Manage biometric unlock and local credential protection');
+addSetStr('search_profile_pwd_title', '修改登录密码', 'Change Login Password');
+addSetStr('search_profile_pwd_sub', '验证当前密码并设置新的 6~16 位登录密码', 'Verify current password and set a new 6-16 character password');
 addSetStr('keep_screen_on_title', '会中保持屏幕常亮', 'Keep Screen On in Meeting');
 addSetStr('keep_screen_on_sub', '视频会议或共享期间禁止系统自动息屏', 'Prevent auto sleep during active meetings');
 addSetStr('prefer_front_cam_title', '默认优先使用前置摄像头', 'Prefer Front Camera by Default');
 addSetStr('prefer_front_cam_sub', '开启视频通话或预览时的默认镜头方向', 'Use front camera initially when enabling video');
 addSetStr('camera_flip_preview_btn', '翻转镜头', 'Flip Camera');
+addSetStr('camera_beauty_btn', '美颜', 'Beauty');
 addSetStr('loopback_test_title', '3 秒麦克风回环测试', '3s Mic Loopback Self-Test');
 addSetStr('loopback_start_btn', '录音 3s 并回放', 'Record 3s & Play');
 addSetStr('loopback_stop_btn', '停止回环', 'Stop Loopback');
@@ -399,6 +436,7 @@ addSetStr('ai_translation_profile_label', '翻译专用配置档', 'Translation 
 addSetStr('ai_translation_profile_picker_title', '选择翻译专用配置档', 'Select Translation Profile');
 addSetStr('ai_translation_follow_chat', '跟随当前对话配置档', 'Follow Active Chat Profile');
 addSetStr('ai_translation_model_override_label', '翻译模型覆盖（留空则继承配置档模型）', 'Translation Model Override (blank = inherit)');
+addSetStr('ai_translation_model_inherit', '继承配置档模型', 'Use profile model');
 addSetStr('ai_translation_suggested_label', '推荐模型（复用已拉取聊天模型或默认）', 'Suggested Models (fetched or default)');
 addSetStr('ai_translation_prompt_label', '自定义翻译系统提示词', 'Custom Translation System Prompt');
 addSetStr('ai_translation_prompt_placeholder', '可选：例如「保留英文技术术语，采用简洁商务口译风格」', 'Optional style or terminology prompt for translation');
@@ -482,6 +520,52 @@ addSetStr('search_ai_actions_sub', '控制 AI Copilot 是否可执行静音、�
 addSetStr('search_ai_account_tools_title', 'AI 账号日程与通讯录权限', 'Copilot Schedule & Contacts Tools');
 addSetStr('search_ai_account_tools_sub', '授权 AI 读取或检索当前账号的日程安排与联系人工具', 'Allow Copilot access to schedule and directory tools');
 
+addSetStr('fx_section_title', 'AI 降噪、插件与媒体管线', 'AI Denoise, Plugins & Media Effects');
+addSetStr('fx_denoise_group', '音频降噪引擎', 'Audio Denoise Engine');
+addSetStr('fx_mode_off_title', '关闭 AI 降噪', 'AI Denoise Off');
+addSetStr('fx_mode_off_sub', '使用平台默认 3A 语音前处理', 'Use platform default 3A audio preprocessing');
+addSetStr('fx_mode_rnnoise_title', 'RNNoise 轻量降噪', 'RNNoise Lightweight');
+addSetStr('fx_mode_rnnoise_sub', '低功耗实时人声稳态降噪', 'Low-power real-time stationary noise suppression');
+addSetStr('fx_mode_gtcrn_title', 'GTCRN 深度 AI 降噪', 'GTCRN Deep AI Denoise');
+addSetStr('fx_mode_gtcrn_sub', '推荐：抑制键盘、风噪与突发性背景噪声', 'Recommended: suppresses keyboard, wind & transient noise');
+addSetStr('fx_mode_plugin_title', '外部音频插件', 'External Audio Plugin');
+addSetStr('fx_mode_plugin_sub', '使用已导入的签名 C-ABI 降噪插件', 'Use imported signed C-ABI denoise plugin');
+addSetStr('fx_hw3a_prefix', '硬件 3A 协同策略：', 'Hardware 3A Strategy: ');
+addSetStr('fx_hw3a_keep_aec', '保留平台 AEC', 'Keep Platform AEC');
+addSetStr('fx_hw3a_disable_os_ns', '关闭系统 NS 防双压', 'Disable OS NS (avoid double NS)');
+addSetStr('fx_hw3a_keep_os_ns', '保留系统 NS', 'Keep OS NS');
+addSetStr('fx_hw3a_keep_agc', '保留平台 AGC', 'Keep Platform AGC');
+addSetStr('fx_plugin_catalog_title', '插件目录 (.chvpack)', 'Plugin Catalog (.chvpack)');
+addSetStr('fx_import_chvpack_btn', '+ 导入 .chvpack', '+ Import .chvpack');
+addSetStr('fx_refresh_catalog_btn', '刷新', 'Refresh');
+addSetStr('fx_last_imported_prefix', '最近导入：', 'Last imported: ');
+addSetStr('fx_e2ee_blocked_prefix', 'E2EE 已阻断未签名插件：', 'Blocked in E2EE room: ');
+addSetStr('fx_plugins_empty_hint', '暂无已加载的外部插件，内置管线稳定运行中。', 'No external plugins loaded; built-in pipeline active.');
+addSetStr('fx_badge_builtin', '内置', 'Built-in');
+addSetStr('fx_badge_signed', 'Ed25519 已签名', 'Ed25519 Signed');
+addSetStr('fx_badge_unsigned', '未签名', 'Unsigned');
+addSetStr('fx_badge_e2ee_blocked', 'E2EE 已阻断', 'E2EE Blocked');
+addSetStr('fx_badge_active', '已启用', 'Active');
+addSetStr('fx_activate_btn', '启用', 'Enable');
+addSetStr('fx_deactivate_btn', '停用', 'Disable');
+addSetStr('fx_diag_group_title', '音频上行管线实时诊断', 'Audio Uplink Diagnostics');
+addSetStr('fx_refresh_diag_btn', '刷新诊断', 'Refresh');
+addSetStr('fx_diag_no_audio', '当前未进入会议音轨；加入会议后将展示真实帧耗时与后端指标。', 'Not in active audio uplink yet; join a meeting for live metrics.');
+addSetStr('fx_diag_backend', '降噪后端', 'NS Backend');
+addSetStr('fx_diag_frames', '处理 / 旁路 / 失败', 'Frames (OK / Bypass / Fail)');
+addSetStr('fx_diag_lock_wait', '锁等待 (P50/P99/Max)', 'Lock Wait (P50/P99/Max)');
+addSetStr('fx_diag_frame_time', '帧耗时 (P50/P99/Max)', 'Frame Time (P50/P99/Max)');
+addSetStr('fx_diag_aux_sink', '辅助槽位 (P50/P99/Max)', 'Aux Sink (P50/P99/Max)');
+addSetStr('fx_diag_plugin_errors', '插件异常计数', 'Plugin Errors');
+addSetStr('fx_diag_faulted', '已熔断旁路', 'Faulted Bypass');
+addSetStr('fx_diag_healthy', '运行正常', 'Healthy');
+addSetStr('fx_video_summary_title', '视频特效管线状态', 'Video Effects Pipeline');
+addSetStr('fx_video_bound', 'C++ 特效运行时已就绪', 'Native Effects Runtime Bound');
+addSetStr('fx_video_unbound', '尚未绑定运行时', 'Runtime Unbound');
+addSetStr('fx_video_src_attached', '已挂载相机源', 'Camera Source Attached');
+addSetStr('fx_video_src_detached', '未挂载相机源', 'No Camera Source');
+addSetStr('fx_import_failed', '导入 .chvpack 模型包失败', 'Failed to import .chvpack package');
+
 export class SettingsStrings {
   public static tr(key: string, langCode: string = AppStrings.currentLanguageCode()): string {
     const dict: Map<string, string> = langCode === 'en' ? SETTINGS_EN : SETTINGS_ZH;
@@ -504,5 +588,57 @@ export class SettingsStrings {
       text = text.split(placeholder).join(args[i].toString());
     }
     return text;
+  }
+
+  public static mediaEffectsSettingsStrings(
+    langCode: string = AppStrings.currentLanguageCode()
+  ): MediaEffectsSettingsStrings {
+    return {
+      sectionTitle: SettingsStrings.tr('fx_section_title', langCode),
+      denoiseGroupTitle: SettingsStrings.tr('fx_denoise_group', langCode),
+      modeOffTitle: SettingsStrings.tr('fx_mode_off_title', langCode),
+      modeOffSub: SettingsStrings.tr('fx_mode_off_sub', langCode),
+      modeRnnoiseTitle: SettingsStrings.tr('fx_mode_rnnoise_title', langCode),
+      modeRnnoiseSub: SettingsStrings.tr('fx_mode_rnnoise_sub', langCode),
+      modeGtcrnTitle: SettingsStrings.tr('fx_mode_gtcrn_title', langCode),
+      modeGtcrnSub: SettingsStrings.tr('fx_mode_gtcrn_sub', langCode),
+      modePluginTitle: SettingsStrings.tr('fx_mode_plugin_title', langCode),
+      modePluginSub: SettingsStrings.tr('fx_mode_plugin_sub', langCode),
+      hw3aSummaryPrefix: SettingsStrings.tr('fx_hw3a_prefix', langCode),
+      hw3aKeepAec: SettingsStrings.tr('fx_hw3a_keep_aec', langCode),
+      hw3aDisableOsNs: SettingsStrings.tr('fx_hw3a_disable_os_ns', langCode),
+      hw3aKeepOsNs: SettingsStrings.tr('fx_hw3a_keep_os_ns', langCode),
+      hw3aKeepAgc: SettingsStrings.tr('fx_hw3a_keep_agc', langCode),
+      pluginCatalogTitle: SettingsStrings.tr('fx_plugin_catalog_title', langCode),
+      importChvpackBtn: SettingsStrings.tr('fx_import_chvpack_btn', langCode),
+      refreshCatalogBtn: SettingsStrings.tr('fx_refresh_catalog_btn', langCode),
+      lastImportedPrefix: SettingsStrings.tr('fx_last_imported_prefix', langCode),
+      e2eeBlockedBannerPrefix: SettingsStrings.tr('fx_e2ee_blocked_prefix', langCode),
+      pluginsEmptyHint: SettingsStrings.tr('fx_plugins_empty_hint', langCode),
+      badgeBuiltin: SettingsStrings.tr('fx_badge_builtin', langCode),
+      badgeSigned: SettingsStrings.tr('fx_badge_signed', langCode),
+      badgeUnsigned: SettingsStrings.tr('fx_badge_unsigned', langCode),
+      badgeE2eeBlocked: SettingsStrings.tr('fx_badge_e2ee_blocked', langCode),
+      badgeActive: SettingsStrings.tr('fx_badge_active', langCode),
+      activateBtn: SettingsStrings.tr('fx_activate_btn', langCode),
+      deactivateBtn: SettingsStrings.tr('fx_deactivate_btn', langCode),
+      diagGroupTitle: SettingsStrings.tr('fx_diag_group_title', langCode),
+      refreshDiagBtn: SettingsStrings.tr('fx_refresh_diag_btn', langCode),
+      diagNoAudioBound: SettingsStrings.tr('fx_diag_no_audio', langCode),
+      diagBackendLabel: SettingsStrings.tr('fx_diag_backend', langCode),
+      diagFramesLabel: SettingsStrings.tr('fx_diag_frames', langCode),
+      diagLockWaitLabel: SettingsStrings.tr('fx_diag_lock_wait', langCode),
+      diagFrameTimeLabel: SettingsStrings.tr('fx_diag_frame_time', langCode),
+      diagAuxSinkLabel: SettingsStrings.tr('fx_diag_aux_sink', langCode),
+      diagPluginErrorsLabel: SettingsStrings.tr('fx_diag_plugin_errors', langCode),
+      diagFaultedBadge: SettingsStrings.tr('fx_diag_faulted', langCode),
+      diagHealthyBadge: SettingsStrings.tr('fx_diag_healthy', langCode),
+      videoSummaryTitle: SettingsStrings.tr('fx_video_summary_title', langCode),
+      videoBoundLabel: SettingsStrings.tr('fx_video_bound', langCode),
+      videoUnboundLabel: SettingsStrings.tr('fx_video_unbound', langCode),
+      videoSourceAttachedLabel: SettingsStrings.tr('fx_video_src_attached', langCode),
+      videoSourceDetachedLabel: SettingsStrings.tr('fx_video_src_detached', langCode),
+      importFailedMessage: SettingsStrings.tr('fx_import_failed', langCode)
+    };
   }
 }

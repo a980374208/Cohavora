@@ -65,6 +65,12 @@ enum class ShareQualityStatus : std::uint8_t {
     Rejected = 4,
 };
 
+enum class PrepAttemptState : std::uint8_t {
+    NotStarted = 0,
+    SkippedByIntent = 1,
+    Attempted = 2,
+};
+
 struct MediaIntentSnapshot {
     std::uint64_t session_generation = 0;
     cohavora::session::ReconnectMediaPolicy reconnect_policy =
@@ -74,10 +80,16 @@ struct MediaIntentSnapshot {
     bool mic_effective = false;
     bool mic_suspended_by_system = false;
     bool mic_auto_resume_permitted = false;
+    PrepAttemptState mic_prep_state = PrepAttemptState::NotStarted;
+    std::uint64_t mic_mute_revision = 0;
+    std::uint64_t applied_mic_mute_revision = 0;
     bool cam_desired = false;
     bool cam_effective = false;
     bool cam_suspended_by_system = false;
     bool cam_auto_resume_permitted = false;
+    PrepAttemptState cam_prep_state = PrepAttemptState::NotStarted;
+    std::uint64_t cam_mute_revision = 0;
+    std::uint64_t applied_cam_mute_revision = 0;
     bool share_active = false;
     bool share_user_paused = false;
     bool share_system_paused = false;
@@ -164,6 +176,26 @@ public:
     MediaIntentTransition OnReconnectStarted(std::uint64_t session_generation);
     MediaIntentTransition OnReconnected(std::uint64_t session_generation);
     MediaIntentTransition EndSession(std::uint64_t session_generation);
+
+    MediaIntentTransition MarkMicPrepState(
+        std::uint64_t session_generation,
+        PrepAttemptState state);
+    MediaIntentTransition MarkCamPrepState(
+        std::uint64_t session_generation,
+        PrepAttemptState state);
+    MediaIntentTransition OnMicMuteApplied(
+        std::uint64_t session_generation,
+        std::uint64_t revision);
+    MediaIntentTransition OnCamMuteApplied(
+        std::uint64_t session_generation,
+        std::uint64_t revision);
+
+    [[nodiscard]] bool isMicMuteRevisionCurrent(std::uint64_t revision) const noexcept {
+        return _snapshot.session_generation != 0 && revision == _snapshot.mic_mute_revision;
+    }
+    [[nodiscard]] bool isCamMuteRevisionCurrent(std::uint64_t revision) const noexcept {
+        return _snapshot.session_generation != 0 && revision == _snapshot.cam_mute_revision;
+    }
 
     const MediaIntentSnapshot& snapshot() const { return _snapshot; }
 

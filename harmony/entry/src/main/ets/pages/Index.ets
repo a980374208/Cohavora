@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { curves } from '@kit.ArkUI';
+import { componentUtils, curves } from '@kit.ArkUI';
 import {
   APP_LANGUAGE_STORAGE_KEY,
   AiAgentProfile,
@@ -10,20 +10,18 @@ import {
   AppUpdateCheckPhase,
   AppearanceMode,
   CallPhase,
-  ContactUser,
   CopilotContextChipKind,
   CopilotSlashCommand,
   FriendRequestStatus,
-  MediaIntentOutcome,
   VoiceInputTarget
 } from 'core_model';
+import { CohavoraLogger } from 'core_kernel';
 import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_IS_EXPANDED_LAYOUT_KEY,
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
-  CohavoraHeroCard,
   CohavoraLogoMark,
   CohavoraNavigationRail,
   CohavoraOutlineButton,
@@ -38,9 +36,36 @@ import { LoginScreen } from 'feature_auth';
 import { HomeScreen } from 'feature_home';
 import { ContactsScreen } from 'feature_contacts';
 import { SettingsScreen, AiSettingsProfileScope } from 'feature_settings';
-import { MeetingScreen } from 'feature_meeting';
-import { StructuredMeetingMinutes } from 'core_media';
-import { ShareScreen } from 'feature_share';
+import {
+  MeetingScreen,
+  MeetingStrings,
+  VideoEffectsConfigState,
+  VideoEffectsSheet,
+  VideoPluginCatalogItem,
+  VideoSchemaControlItem,
+  VideoSchemaOptionItem,
+  VirtualBgPresetItem,
+  createDefaultVideoEffectsConfigState
+} from 'feature_meeting';
+import {
+  BUILTIN_VIDEO_EFFECT_SCHEMA_ID,
+  EffectSchemaGroupUi,
+  MediaEffectsController,
+  MediaEffectsControllerListener,
+  MediaEffectsUiState,
+  PluginCatalogItemUi,
+  StructuredMeetingMinutes,
+  VideoEffectConfigUi,
+  VirtualBackgroundModeUi,
+  VirtualBackgroundPresetKind,
+  VirtualBackgroundPresetUi,
+  createDefaultVideoEffectConfig,
+  defaultVirtualBgPresets,
+  parseEffectSchemaGroups,
+  parseVirtualBackgroundModeWire,
+  videoEffectConfigToJson
+} from 'core_media';
+import { ShareProtectionOptions } from 'feature_share';
 import { WhiteboardScreen } from 'feature_whiteboard';
 import { AnnotationScreen } from 'feature_annotation';
 import { CallOverlay } from '../CallOverlay';
@@ -52,6 +77,8 @@ import {
   SessionUiSnapshot
 } from '../AppSessionController';
 import { PIP_SURFACE_COMPONENT_ID } from '../PipAndSubWindowController';
+
+const LOG_TAG: string = 'IndexPage';
 
 @Entry
 @Component
@@ -77,16 +104,423 @@ struct Index {
   @State animToTabIdx: number = -1;
   @State fromTabOpacity: number = 1.0;
   @State toTabOpacity: number = 1.0;
+  @State settingsEffectsSheetVisible: boolean = false;
+  @State settingsEffectsSheetHeight: Length = '58%';
+  @State settingsEffectsConfig: VideoEffectsConfigState = createDefaultVideoEffectsConfigState();
+  @State settingsEffectsPresets: Array<VirtualBgPresetItem> = [];
+  @State settingsEffectsPlugins: Array<VideoPluginCatalogItem> = [];
+  @State settingsEffectsSchemaControls: Array<VideoSchemaControlItem> = [];
+  @State settingsEffectsE2eeRequired: boolean = false;
+  @State settingsEffectsE2eeBlockedId: string = '';
+  @State settingsEffectsStatusMessage: string = '';
 
   private mainTabsController: TabsController = new TabsController();
   private tabTransitionSeq: number = 0;
 
   private controller: AppSessionController | null = null;
   private listener: ((snap: SessionUiSnapshot) => void) | null = null;
+  private settingsEffectsLatestState: MediaEffectsUiState | null = null;
+  private settingsEffectsListener: MediaEffectsControllerListener | null = null;
   private splashHoldTimerId: number = -1;
   private splashFadeTimerId: number = -1;
   private shareTimerId: number = -1;
   private shareStartedAtMs: number = 0;
+
+  // Hoisted cached callbacks to avoid per-build closure allocations
+  private readonly handleCancelUpdate = (): void => {
+    this.controller?.cancelUpdateDownload();
+  };
+  private readonly handleDismissUpdate = (): void => {
+    this.controller?.dismissUpdateDialog();
+  };
+  private readonly handleTriggerUpdate = (): void => {
+    this.controller?.triggerUpdateAction().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'triggerUpdateAction', err);
+    });
+  };
+  private readonly handleDismissBiometricEnroll = (): void => {
+    this.controller?.dismissBiometricEnrollPrompt().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'dismissBiometricEnrollPrompt', err);
+    });
+  };
+  private readonly handleConfirmBiometricEnroll = (): void => {
+    this.controller?.confirmBiometricEnrollment().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'confirmBiometricEnrollment', err);
+    });
+  };
+  private readonly handleDismissDisconnectNotice = (): void => {
+    this.controller?.dismissDisconnectNotice();
+  };
+  private readonly handleKeyDraftChange = (value: string): void => {
+    this.keyDraft = value;
+  };
+  private readonly handleKeyPromptConfirm = (): void => {
+    if (this.keyDraft.trim()) {
+      this.finishKeyPrompt(this.keyDraft.trim());
+    }
+  };
+  private readonly handleKeyPromptCancel = (): void => {
+    this.finishKeyPrompt('');
+  };
+  private readonly handleKeyPromptDisappear = (): void => {
+    if (this.completeKeyPrompt !== null) {
+      this.finishKeyPrompt('');
+    }
+    if (!this.keyPromptVisible) {
+      this.keyPromptLabel = '';
+    }
+  };
+  private readonly handleJoinMeetingAndShare = (
+    code: string,
+    password: string,
+    micOn: boolean,
+    e2eeEnabled: boolean,
+    e2eeKey: string
+  ): void => {
+    this.controller?.joinMeetingAndWirelessShare(code, password, micOn, e2eeEnabled, e2eeKey).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'joinMeetingAndWirelessShare', err);
+    });
+  };
+  private readonly handleStartInstantShareMeeting = (
+    micOn: boolean,
+    e2eeEnabled: boolean,
+    e2eeKey: string
+  ): void => {
+    this.controller?.startWirelessShareQuickMeeting(micOn, e2eeEnabled, e2eeKey).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'startWirelessShareQuickMeeting', err);
+    });
+  };
+  private readonly handleSendCopilotPrompt = (text: string, chips: Array<CopilotContextChipKind>): void => {
+    this.controller?.sendCopilotPrompt(text, chips);
+  };
+  private readonly handleChangeCopilotChatMode = (mode: AiChatMode): void => {
+    this.controller?.changeCopilotChatMode(mode);
+  };
+  private readonly handleToggleCopilotE2eeAuth = (authorized: boolean): void => {
+    this.controller?.toggleCopilotE2eeAuth(authorized);
+  };
+  private readonly handleCreateCopilotSession = (): void => {
+    this.controller?.createCopilotSession();
+  };
+  private readonly handleSwitchCopilotSession = (sessionId: string): void => {
+    this.controller?.switchCopilotSession(sessionId);
+  };
+  private readonly handleRenameCopilotSession = (sessionId: string, newTitle: string): void => {
+    this.controller?.renameCopilotSession(sessionId, newTitle);
+  };
+  private readonly handleDeleteCopilotSession = (sessionId: string): void => {
+    this.controller?.deleteCopilotSession(sessionId);
+  };
+  private readonly handleExportCopilotMarkdown = (): void => {
+    this.controller?.exportCopilotMarkdown();
+  };
+  private readonly handleRetryCopilotLastTurn = (): void => {
+    this.controller?.retryCopilotLastTurn();
+  };
+  private readonly handleRegenerateCopilotMessage = (messageId: string): void => {
+    this.controller?.regenerateCopilotMessage(messageId);
+  };
+  private readonly handleEditAndResendCopilotMessage = (
+    messageId: string,
+    newText: string,
+    chips: Array<CopilotContextChipKind>
+  ): void => {
+    this.controller?.editAndResendCopilotMessage(messageId, newText, chips);
+  };
+  private readonly handleToggleCopilotChip = (chip: CopilotContextChipKind): void => {
+    this.controller?.toggleCopilotChip(chip);
+  };
+  private readonly handleCopilotSlashCommand = (command: CopilotSlashCommand): void => {
+    this.controller?.handleCopilotSlashCommand(command);
+  };
+  private readonly handleOpenLobbyAiSettings = (subTab?: 'config' | 'speech' | 'copilot', highlightId?: string): void => {
+    this.controller?.navigateToAiSettingsFromCopilot(
+      'lobby',
+      subTab !== undefined ? subTab : 'config',
+      highlightId
+    );
+  };
+  private readonly handleOpenMeetingAiSettings = (
+    subTab?: 'config' | 'speech' | 'copilot',
+    highlightId?: string
+  ): void => {
+    this.controller?.navigateToAiSettingsFromCopilot(
+      'meeting',
+      subTab !== undefined ? subTab : 'config',
+      highlightId
+    );
+  };
+  private readonly handlePickCopilotImages = (): void => {
+    this.controller?.pickCopilotImages().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'pickCopilotImages', err);
+    });
+  };
+  private readonly handleRemovePendingCopilotImage = (id: string): void => {
+    this.controller?.removePendingCopilotImage(id);
+  };
+  private readonly handleToggleLobbyVoiceInput = (): void => {
+    this.controller?.toggleCopilotVoiceInput(VoiceInputTarget.LOBBY);
+  };
+  private readonly handleToggleMeetingVoiceInput = (): void => {
+    this.controller?.toggleCopilotVoiceInput(VoiceInputTarget.MEETING);
+  };
+  private readonly handleCancelCopilotVoiceInput = (): void => {
+    this.controller?.cancelCopilotVoiceInput();
+  };
+  private readonly handleClearCopilotVoiceInputError = (): void => {
+    this.controller?.clearCopilotVoiceInputError();
+  };
+  private readonly handleToggleBiometric = (enabled: boolean): void => {
+    this.controller?.toggleBiometricProtection(enabled).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'toggleBiometricProtection', err);
+    });
+  };
+  private readonly handleLogoutWithChoice = (choice: number): void => {
+    this.controller?.logoutWithChoice(choice).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'logoutWithChoice', err);
+    });
+  };
+  private readonly handleSelectDenoiseMode = (mode: string): void => {
+    this.controller?.selectAudioDenoiseMode(mode);
+  };
+  private readonly handleImportChvpack = (sandboxPath: string, requireE2eeSignature: boolean): void => {
+    this.controller?.importMediaChvpack(sandboxPath, requireE2eeSignature);
+  };
+  private readonly handleRefreshMediaPluginCatalog = (): void => {
+    this.controller?.refreshMediaPluginCatalog();
+  };
+  private readonly handleSetMediaPluginActive = (pluginId: string, active: boolean): void => {
+    this.controller?.setMediaPluginActive(pluginId, active);
+  };
+  private readonly handleRefreshAudioDiagnostics = (): void => {
+    this.controller?.refreshAudioDiagnostics();
+  };
+  private readonly handleConsumeNavRequest = (): void => {
+    this.controller?.consumeSettingsNavRequest();
+  };
+  private readonly handleSaveProfileSecret = (
+    scope: AiSettingsProfileScope,
+    profileId: string,
+    secret: string,
+    policy: AiSecretStoragePolicy
+  ): void => {
+    this.controller?.saveProfileSecret(scope, profileId, secret, policy).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'saveProfileSecret', err);
+    });
+  };
+  private readonly handleClearProfileSecret = (scope: AiSettingsProfileScope, profileId: string): void => {
+    this.controller?.clearProfileSecret(scope, profileId).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'clearProfileSecret', err);
+    });
+  };
+  private readonly handleChangeSecretPolicy = (
+    scope: AiSettingsProfileScope,
+    profileId: string,
+    policy: AiSecretStoragePolicy
+  ): void => {
+    this.controller?.changeSecretPolicy(scope, profileId, policy).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'changeSecretPolicy', err);
+    });
+  };
+  private readonly handleSelectProfile = (scope: AiSettingsProfileScope, id: string): void => {
+    this.controller?.selectProfile(scope, id).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'selectProfile', err);
+    });
+  };
+  private readonly handleCreateProfile = (scope: AiSettingsProfileScope): void => {
+    this.controller?.createProfile(scope).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'createProfile', err);
+    });
+  };
+  private readonly handleDuplicateProfile = (scope: AiSettingsProfileScope, id: string): void => {
+    this.controller?.duplicateProfile(scope, id).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'duplicateProfile', err);
+    });
+  };
+  private readonly handleDeleteProfile = (scope: AiSettingsProfileScope, id: string): void => {
+    this.controller?.deleteProfile(scope, id).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'deleteProfile', err);
+    });
+  };
+  private readonly handleProbeChat = (profile: AiAgentProfile, draftKey?: string): void => {
+    this.controller?.probeChatProfile(profile, draftKey).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'probeChatProfile', err);
+    });
+  };
+  private readonly handleProbeSpeech = (endpointUrl: string, model: string, draftKey?: string): void => {
+    this.controller?.probeSpeechProfile(endpointUrl, model, draftKey).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'probeSpeechProfile', err);
+    });
+  };
+  private readonly handleClearAiHistory = (): void => {
+    this.controller?.clearCurrentAccountAiHistory();
+  };
+  private readonly handleNavigateBackToCaller = (): void => {
+    this.controller?.returnFromAiSettingsToCaller();
+  };
+  private readonly handleBackHandlerRegister = (fn: () => boolean): void => {
+    this.controller?.registerSettingsBackHandler(fn);
+  };
+  private readonly handleSubPageChanged = (inSubPage: boolean): void => {
+    this.controller?.setSettingsInSubPage(inSubPage);
+  };
+  private readonly handleClearSavedCredentials = (): void => {
+    this.controller?.clearSavedCredentialsFromLogin().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'clearSavedCredentialsFromLogin', err);
+    });
+  };
+  private readonly handleBiometricAutoPromptConsumed = (): void => {
+    this.controller?.consumeBiometricAutoPrompt();
+  };
+  private readonly handleOpenWhiteboardRoute = (): void => {
+    this.controller?.openSecondaryRoute(AppSecondaryRoute.WHITEBOARD);
+  };
+  private readonly handleDismissSecondaryRoute = (): void => {
+    this.controller?.dismissSecondaryRoute();
+  };
+  private readonly handleSwitchShareSource = (): void => {
+    this.controller?.switchShareSource();
+  };
+  private readonly handleUpdateShareOptionsInMeeting = (nextOpts: ShareProtectionOptions): void => {
+    if (this.controller !== null) {
+      this.controller.updateShareOptions(nextOpts);
+      if (this.snapshot !== null && this.snapshot.meetingState.screenShareEnabled) {
+        this.controller.getMeetingEngine().setShareSystemAudioEnabled(nextOpts.captureSystemAudio);
+        this.controller.getMeetingEngine().setShareHighClarityEnabled(nextOpts.highClarity);
+      }
+    }
+  };
+  private readonly handleToggleShareOrientation = (): void => {
+    this.controller?.toggleShareOrientation();
+  };
+  private readonly handleSetLandscapeLocked = (locked: boolean): void => {
+    this.controller?.setLandscapeLocked(locked);
+  };
+  private readonly handleCancelAiMinutes = (): void => {
+    this.controller?.cancelAiMeetingMinutes();
+  };
+  private readonly handleChangeCaptionDisplayMode = (mode: AiCaptionDisplayMode): void => {
+    this.controller?.changeCaptionDisplayMode(mode);
+  };
+  private readonly handleAskCopilot = (prompt: string): void => {
+    this.controller?.askCopilot(prompt);
+  };
+  private readonly handleCancelCopilot = (): void => {
+    this.controller?.cancelCopilot();
+  };
+  private readonly handleConfirmCopilotAction = (actionId: string): void => {
+    this.controller?.confirmCopilotAction(actionId);
+  };
+  private readonly handleRejectCopilotAction = (actionId: string): void => {
+    this.controller?.rejectCopilotAction(actionId);
+  };
+  private readonly handleClearCopilot = (): void => {
+    this.controller?.clearCopilot();
+  };
+  private readonly handleSaveGeneratedMinutes = (minutes: StructuredMeetingMinutes): void => {
+    this.controller?.saveGeneratedMinutes(minutes);
+  };
+  private readonly handleLeaveCompleted = (endAll: boolean): void => {
+    this.controller?.leaveOrEndMeeting(endAll).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'leaveOrEndMeeting', err);
+    });
+  };
+  private readonly handleOpenSubWindowAnnotation = (): void => {
+    this.controller?.openSubWindowAnnotation().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'openSubWindowAnnotation', err);
+    });
+  };
+  private readonly handlePrivacyShieldActiveChanged = (active: boolean): void => {
+    this.controller?.updatePrivacyShieldWindow(active);
+  };
+  private readonly handleRequestManualPip = (): void => {
+    this.controller?.requestManualPip();
+  };
+  private readonly handleOpenMeetingSettings = (): void => {
+    this.controller?.openMeetingSettings();
+  };
+  private readonly handleRemoveParticipantRest = (targetId: string): void => {
+    this.controller?.removeMeetingParticipant(targetId).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'removeMeetingParticipant', err);
+    });
+  };
+  private readonly handleTransferHostRest = (targetId: string): void => {
+    this.controller?.transferMeetingHost(targetId).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'transferMeetingHost', err);
+    });
+  };
+  private readonly handleSelectNavTab = (tabId: string): void => {
+    this.selectMainTabWithMotion(tabId);
+  };
+  private readonly handleOpenSettingsVideoEffects = (): void => {
+    this.openSettingsVideoEffectsSheet();
+  };
+  private readonly handleSettingsEffectsSheetDisappear = (): void => {
+    this.closeSettingsVideoEffectsSheet();
+  };
+  private readonly handleAcceptIncomingCall = (callId: string): void => {
+    this.controller?.acceptIncomingCall(callId).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'acceptIncomingCall', err);
+    });
+  };
+  private readonly handleDeclineIncomingCall = (callId: string): void => {
+    this.controller?.declineIncomingCall(callId).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'declineIncomingCall', err);
+    });
+  };
+  private readonly handleHangupCall = (): void => {
+    this.controller?.hangupCall().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'hangupCall', err);
+    });
+  };
+  private readonly handleToggleCallMic = (): void => {
+    this.controller?.toggleCallMic();
+  };
+  private readonly handleToggleCallSpeaker = (): void => {
+    this.controller?.toggleCallSpeaker();
+  };
+  private readonly handleToggleCallCamera = (): void => {
+    this.controller?.toggleCallCamera();
+  };
+  private readonly handleCustomTabTransition = (from: number, to: number): TabContentAnimatedTransition => {
+    return {
+      timeout: 180,
+      transition: (proxy: TabContentTransitionProxy): void => {
+        const seq: number = ++this.tabTransitionSeq;
+        if (from === to) {
+          this.animFromTabIdx = -1;
+          this.animToTabIdx = -1;
+          this.fromTabOpacity = 1.0;
+          this.toTabOpacity = 1.0;
+          proxy.finishTransition();
+          return;
+        }
+        this.animFromTabIdx = proxy.from;
+        this.animToTabIdx = proxy.to;
+        this.fromTabOpacity = 1.0;
+        this.toTabOpacity = 0.0;
+        this.getUIContext().animateTo(
+          {
+            duration: 120,
+            curve: Curve.EaseOut,
+            onFinish: () => {
+              if (seq === this.tabTransitionSeq) {
+                this.animFromTabIdx = -1;
+                this.animToTabIdx = -1;
+                this.fromTabOpacity = 1.0;
+                this.toTabOpacity = 1.0;
+              }
+              proxy.finishTransition();
+            }
+          },
+          () => {
+            this.fromTabOpacity = 0.0;
+            this.toTabOpacity = 1.0;
+          }
+        );
+      }
+    };
+  };
 
   aboutToAppear(): void {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -97,14 +531,23 @@ struct Index {
       if (this.completeKeyPrompt !== null) return Promise.resolve('');
       return new Promise<string>((resolve) => {
         this.completeKeyPrompt = resolve;
+        this.keyDraft = '';
         this.keyPromptLabel = label || AppStrings.get('meeting_shared_key');
         this.keyPromptVisible = true;
       });
     };
     const listener = (snap: SessionUiSnapshot) => {
       if (this.snapshot !== null && this.snapshot.session !== snap.session) this.finishKeyPrompt('');
-      if (snap.statusBannerText && snap.statusBannerText !== this.snapshot?.statusBannerText) {
-        this.getUIContext().getPromptAction().showToast({ message: snap.statusBannerText });
+      if (
+        snap.statusBannerText.length > 0 &&
+        (this.snapshot === null ||
+          snap.statusBannerNonce !== this.snapshot.statusBannerNonce ||
+          snap.statusBannerText !== this.snapshot.statusBannerText)
+      ) {
+        this.getUIContext().getPromptAction().showToast({
+          message: snap.statusBannerText,
+          duration: 2500
+        });
       }
       this.snapshot = snap;
       if (!snap.inMeeting && snap.activeTab === 'meeting') {
@@ -115,7 +558,9 @@ struct Index {
     };
     this.listener = listener;
     ctrl.addListener(listener);
-    ctrl.bootstrap();
+    ctrl.bootstrap().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'bootstrap', err);
+    });
 
     // Enforce bounded <= 350ms splash display even when initialization resolves earlier or later
     this.splashHoldTimerId = setTimeout(() => {
@@ -134,6 +579,7 @@ struct Index {
       this.splashFadeTimerId = -1;
     }
     this.stopShareElapsedTimer();
+    this.detachSettingsEffectsListener();
     if (this.controller !== null && this.listener !== null) {
       this.controller.removeListener(this.listener);
       this.controller.requestRoomKey = null;
@@ -147,15 +593,22 @@ struct Index {
       this.finishKeyPrompt('');
       return true;
     }
+    if (this.settingsEffectsSheetVisible) {
+      this.closeSettingsVideoEffectsSheet();
+      return true;
+    }
     if (this.controller !== null && this.controller.onBackPressed()) {
       return true;
     }
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
       if (ctx !== undefined) {
-        ctx.moveAbilityToBackground().catch(() => {});
+        ctx.moveAbilityToBackground().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'moveAbilityToBackground', err);
+        });
       }
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'onBackPress', err as Object);
     }
     return true;
   }
@@ -253,24 +706,32 @@ struct Index {
     return snap.session !== null ? snap.session.userId : '';
   }
 
+  private resolveUserAccount(snap: SessionUiSnapshot): string {
+    if (snap.profile !== null && snap.profile.account !== undefined && snap.profile.account.trim().length > 0) {
+      return snap.profile.account.trim();
+    }
+    if (snap.session !== null && snap.session.account !== undefined && snap.session.account.trim().length > 0) {
+      return snap.session.account.trim();
+    }
+    if (snap.savedAccount.trim().length > 0) {
+      return snap.savedAccount.trim();
+    }
+    return snap.session !== null ? snap.session.userId : '';
+  }
+
   private resolveAccountEmail(snap: SessionUiSnapshot): string {
     if (snap.profile !== null && snap.profile.email.trim().length > 0) {
       return snap.profile.email;
     }
-    return snap.savedAccount.length > 0
-      ? snap.savedAccount
-      : (snap.session !== null ? snap.session.userId : '');
+    return this.resolveUserAccount(snap);
   }
 
   private resolveTabIndex(activeTab: string): number {
     if (activeTab === 'contacts') {
       return 1;
     }
-    if (activeTab === 'meeting') {
-      return 2;
-    }
     if (activeTab === 'settings') {
-      return 3;
+      return 2;
     }
     return 0;
   }
@@ -316,76 +777,8 @@ struct Index {
     if (snap.session === null) {
       return false;
     }
-    return snap.meetingState.hostIdentity.length === 0 ||
+    return snap.meetingState.hostIdentity.length > 0 &&
       snap.meetingState.hostIdentity === snap.session.userId;
-  }
-
-  private findShareParticipantName(snap: SessionUiSnapshot): string {
-    const id: string = snap.meetingState.activeShareParticipantId;
-    const list = snap.meetingState.participants;
-    for (let i: number = 0; i < list.length; i++) {
-      if (list[i].identity === id) {
-        return list[i].displayName;
-      }
-    }
-    return id;
-  }
-
-  @Builder
-  private renderMeetingLobby() {
-    Column({ space: 18 }) {
-      CohavoraHeroCard({ cardPadding: 22 }) {
-        Column({ space: 12 }) {
-          CohavoraLogoMark({ sizeVp: 48 })
-          Text(EntryStrings.meetingLobbyTitle())
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(paletteForMode(this.themeMode).text)
-          Text(EntryStrings.meetingLobbyDesc())
-            .fontSize(13)
-            .fontColor(paletteForMode(this.themeMode).textSub)
-
-          CohavoraPrimaryButton({
-            label: EntryStrings.startQuickMeeting(),
-            onAction: () => {
-              if (this.controller !== null) {
-                this.controller.createImmediateMeeting();
-              }
-            }
-          })
-
-          CohavoraOutlineButton({
-            label: EntryStrings.openShareConsole(),
-            onAction: () => {
-              if (this.controller !== null) {
-                this.controller.openSecondaryRoute(AppSecondaryRoute.SHARE_CONSOLE);
-              }
-            }
-          })
-
-          CohavoraOutlineButton({
-            label: EntryStrings.goToHomeJoin(),
-            onAction: () => {
-              if (this.controller !== null) {
-                this.controller.selectTab('home');
-              }
-            }
-          })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .width('100%')
-      }
-    }
-    .width('100%')
-    .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .padding({
-      left: 20,
-      right: 20,
-      top: Math.max(16, this.topAvoidInsetVp + 8),
-      bottom: 96
-    })
-    .backgroundColor(paletteForMode(this.themeMode).bg)
   }
 
   @Builder
@@ -439,11 +832,7 @@ struct Index {
 
                 CohavoraOutlineButton({
                   label: EntryStrings.updateCancel(),
-                  onAction: () => {
-                    if (this.controller !== null) {
-                      this.controller.cancelUpdateDownload();
-                    }
-                  }
+                  onAction: this.handleCancelUpdate
                 })
                 .width('100%')
               } else {
@@ -451,11 +840,7 @@ struct Index {
                   if (this.snapshot.updateState.info === null || !this.snapshot.updateState.info.forceUpdate) {
                     CohavoraOutlineButton({
                       label: EntryStrings.updateLater(),
-                      onAction: () => {
-                        if (this.controller !== null) {
-                          this.controller.dismissUpdateDialog();
-                        }
-                      }
+                      onAction: this.handleDismissUpdate
                     })
                     .layoutWeight(1)
                   }
@@ -463,11 +848,7 @@ struct Index {
                     label: this.snapshot.updateState.phase === AppUpdateCheckPhase.READY_TO_INSTALL
                       ? EntryStrings.updateReadyInstall()
                       : EntryStrings.updateDownload(),
-                    onAction: () => {
-                      if (this.controller !== null) {
-                        this.controller.triggerUpdateAction();
-                      }
-                    }
+                    onAction: this.handleTriggerUpdate
                   })
                   .layoutWeight(1)
                 }
@@ -479,6 +860,66 @@ struct Index {
         }
         .width('90%')
         .constraintSize({ maxWidth: 420 })
+        .transition(
+          TransitionEffect.OPACITY
+            .combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }))
+            .animation({ curve: curves.springMotion(0.28, 0.86) })
+        )
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor('#88000000')
+      .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Curve.EaseOut }))
+    }
+  }
+
+  @Builder
+  private renderBiometricEnrollModal() {
+    if (
+      this.snapshot !== null &&
+      this.controller !== null &&
+      this.snapshot.session !== null &&
+      this.snapshot.biometricEnrollPromptVisible
+    ) {
+      Column() {
+        Column() {
+          CohavoraCard({ cardPadding: 18 }) {
+            Column({ space: 12 }) {
+              Text(EntryStrings.biometricEnrollTitle())
+                .fontSize(17)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(paletteForMode(this.themeMode).text)
+                .width('100%')
+
+              Text(EntryStrings.biometricEnrollBody())
+                .fontSize(13)
+                .lineHeight(19)
+                .fontColor(paletteForMode(this.themeMode).textSub)
+                .width('100%')
+
+              Row({ space: 10 }) {
+                CohavoraOutlineButton({
+                  label: EntryStrings.biometricEnrollLater(),
+                  btnTag: 'cohavora_biometric_enroll_later_btn',
+                  onAction: this.handleDismissBiometricEnroll
+                })
+                .layoutWeight(1)
+
+                CohavoraPrimaryButton({
+                  label: EntryStrings.biometricEnrollConfirm(),
+                  btnTag: 'cohavora_biometric_enroll_confirm_btn',
+                  onAction: this.handleConfirmBiometricEnroll
+                })
+                .layoutWeight(1)
+              }
+              .width('100%')
+            }
+            .width('100%')
+          }
+        }
+        .width('90%')
+        .constraintSize({ maxWidth: 400 })
         .transition(
           TransitionEffect.OPACITY
             .combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }))
@@ -517,11 +958,7 @@ struct Index {
 
               CohavoraPrimaryButton({
                 label: EntryStrings.disconnectNoticeConfirm(),
-                onAction: () => {
-                  if (this.controller !== null) {
-                    this.controller.dismissDisconnectNotice();
-                  }
-                }
+                onAction: this.handleDismissDisconnectNotice
               })
             }
             .width('100%')
@@ -559,16 +996,417 @@ struct Index {
         .type(InputType.Password)
         .enableAutoFill(false)
         .maxLength(4096)
-        .onChange((value: string) => { this.keyDraft = value; })
+        .onChange(this.handleKeyDraftChange)
       CohavoraPrimaryButton({
         label: AppStrings.get('action_confirm'),
-        onAction: () => { if (this.keyDraft.trim()) this.finishKeyPrompt(this.keyDraft.trim()); }
+        onAction: this.handleKeyPromptConfirm
       })
       CohavoraOutlineButton({
         label: AppStrings.get('action_cancel'),
-        onAction: () => { this.finishKeyPrompt(''); }
+        onAction: this.handleKeyPromptCancel
       })
     }.width('100%').padding(20)
+  }
+
+  private detachSettingsEffectsListener(): void {
+    if (this.controller !== null && this.settingsEffectsListener !== null) {
+      this.controller.getMeetingEngine().getMediaEffectsController().removeListener(
+        this.settingsEffectsListener
+      );
+    }
+    this.settingsEffectsListener = null;
+  }
+
+  private resolveSettingsEffectsSheetHeight(): Length {
+    try {
+      const uiCtx = this.getUIContext();
+      const compUtils = uiCtx.getComponentUtils();
+      const hostRect: componentUtils.ComponentInfo = compUtils.getRectangleById('cohavora_settings_effects_host');
+      const previewRect: componentUtils.ComponentInfo = compUtils.getRectangleById('cohavora_settings_camera_preview');
+      if (hostRect.size.height > 0 && previewRect.size.height > 0) {
+        const hostBottomPx: number = hostRect.windowOffset.y + hostRect.size.height;
+        const previewBottomPx: number = previewRect.windowOffset.y + previewRect.size.height;
+        const hostHeightVp: number = uiCtx.px2vp(hostRect.size.height);
+        const remainingVp: number = Math.floor(uiCtx.px2vp(hostBottomPx - previewBottomPx));
+        const targetVp: number = remainingVp - 4;
+        const maxVp: number = Math.floor(hostHeightVp * 0.78);
+        if (previewBottomPx > hostRect.windowOffset.y && targetVp >= 260) {
+          return Math.min(targetVp, maxVp);
+        }
+      }
+    } catch (err) {
+      CohavoraLogger.debug(
+        LOG_TAG,
+        'resolveSettingsEffectsSheetHeight',
+        CohavoraLogger.formatSafeError(err as Object)
+      );
+    }
+    return '58%';
+  }
+
+  private openSettingsVideoEffectsSheet(): void {
+    if (this.controller === null) {
+      return;
+    }
+    const engine = this.controller.getMeetingEngine();
+    engine.ensureMediaEffectsRuntimeBound();
+    const fxCtrl: MediaEffectsController = engine.getMediaEffectsController();
+    this.detachSettingsEffectsListener();
+    this.syncSettingsEffectsFromState(fxCtrl.getState());
+    const fxListener: MediaEffectsControllerListener = {
+      onStateChanged: (nextState: MediaEffectsUiState) => {
+        this.syncSettingsEffectsFromState(nextState);
+      }
+    };
+    this.settingsEffectsListener = fxListener;
+    fxCtrl.addListener(fxListener);
+    this.settingsEffectsSheetHeight = this.resolveSettingsEffectsSheetHeight();
+    this.settingsEffectsSheetVisible = true;
+  }
+
+  private closeSettingsVideoEffectsSheet(): void {
+    this.settingsEffectsSheetVisible = false;
+    this.detachSettingsEffectsListener();
+  }
+
+  private resolveSettingsSchemaControlValue(
+    path: string,
+    defaultValue: string,
+    state: MediaEffectsUiState
+  ): string {
+    const targetPlugin: string = state.selectedSchemaPluginId.trim();
+    const isBuiltin: boolean = targetPlugin.length === 0 || targetPlugin === BUILTIN_VIDEO_EFFECT_SCHEMA_ID;
+    const rawJson: string = isBuiltin
+      ? videoEffectConfigToJson(state.videoConfig)
+      : state.videoConfig.externalPlugin.pluginParamsJson;
+    if (rawJson.trim().length === 0) {
+      return defaultValue;
+    }
+    try {
+      const parsed: Object | null = JSON.parse(rawJson) as Object | null;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return defaultValue;
+      }
+      const segments: Array<string> = path.split('.');
+      let cursor: Object = parsed;
+      for (let i: number = 0; i < segments.length; i++) {
+        if (cursor === null || typeof cursor !== 'object' || Array.isArray(cursor)) {
+          return defaultValue;
+        }
+        const rec: Record<string, Object> = cursor as Record<string, Object>;
+        const nextVal: Object | undefined = rec[segments[i]];
+        if (nextVal === undefined) {
+          return defaultValue;
+        }
+        cursor = nextVal;
+      }
+      if (cursor !== null && typeof cursor !== 'object') {
+        return String(cursor);
+      }
+    } catch (_) {
+    }
+    return defaultValue;
+  }
+
+  private syncSettingsEffectsFromState(state: MediaEffectsUiState): void {
+    this.settingsEffectsLatestState = state;
+    const cfg: VideoEffectConfigUi = state.videoConfig;
+    this.settingsEffectsConfig = {
+      schemaVersion: cfg.schemaVersion,
+      virtualBackground: {
+        mode: cfg.virtualBackground.mode,
+        blurStrength: cfg.virtualBackground.blurStrength,
+        imagePath: cfg.virtualBackground.imagePath,
+        edgeFeather: cfg.virtualBackground.edgeFeather
+      },
+      beauty: {
+        enabled: cfg.beauty.enabled,
+        smooth: cfg.beauty.smooth,
+        whiten: cfg.beauty.whiten,
+        rosiness: cfg.beauty.rosiness,
+        sharpen: cfg.beauty.sharpen,
+        lutStrength: cfg.beauty.lutStrength,
+        lutId: cfg.beauty.lutId
+      },
+      reshape: {
+        enabled: cfg.reshape.enabled,
+        maxFaces: cfg.reshape.maxFaces,
+        slimFace: cfg.reshape.slimFace,
+        jawSlim: cfg.reshape.jawSlim,
+        chinLength: cfg.reshape.chinLength,
+        eyeEnlarge: cfg.reshape.eyeEnlarge,
+        noseSlim: cfg.reshape.noseSlim,
+        mouthWidth: cfg.reshape.mouthWidth,
+        forehead: cfg.reshape.forehead,
+        browLift: cfg.reshape.browLift
+      },
+      externalPlugin: {
+        activePluginId: cfg.externalPlugin.activePluginId,
+        active: cfg.externalPlugin.active,
+        pluginParamsJson: cfg.externalPlugin.pluginParamsJson
+      }
+    };
+
+    const presets: Array<VirtualBgPresetItem> = [];
+    for (let i: number = 0; i < state.virtualBgPresets.length; i++) {
+      const p: VirtualBackgroundPresetUi = state.virtualBgPresets[i];
+      presets.push({
+        id: p.id,
+        title: p.title,
+        kind: p.kind,
+        imagePath: p.imagePath,
+        pluginId: p.pluginId,
+        swatchStartHex: p.swatchStartHex,
+        swatchEndHex: p.swatchEndHex,
+        isCustom: p.isCustom,
+        available: p.available
+      });
+    }
+    this.settingsEffectsPresets = presets;
+
+    const plugins: Array<VideoPluginCatalogItem> = [];
+    for (let i: number = 0; i < state.catalog.length; i++) {
+      const c: PluginCatalogItemUi = state.catalog[i];
+      if (!c.supportsVideo && c.supportsAudio) {
+        continue;
+      }
+      plugins.push({
+        pluginId: c.pluginId,
+        version: c.version,
+        moduleLabel: c.moduleLabel,
+        capabilitiesMask: c.capabilitiesMask,
+        isBuiltin: c.isBuiltin,
+        isSignedVerified: c.isSignedVerified,
+        active: c.active,
+        e2eeBlocked: c.e2eeBlocked,
+        supportsAudio: c.supportsAudio,
+        supportsVideo: c.supportsVideo,
+        supportsInference: c.supportsInference,
+        isTrustedForE2ee: c.isTrustedForE2ee
+      });
+    }
+    this.settingsEffectsPlugins = plugins;
+
+    const schemaGroups: Array<EffectSchemaGroupUi> = parseEffectSchemaGroups(state.selectedSchemaJson);
+    const controls: Array<VideoSchemaControlItem> = [];
+    for (let g: number = 0; g < schemaGroups.length; g++) {
+      const grp: EffectSchemaGroupUi = schemaGroups[g];
+      for (let p: number = 0; p < grp.properties.length; p++) {
+        const prop = grp.properties[p];
+        const opts: Array<VideoSchemaOptionItem> = [];
+        for (let o: number = 0; o < prop.options.length; o++) {
+          opts.push({ value: prop.options[o].value, label: prop.options[o].label });
+        }
+        controls.push({
+          key: prop.key,
+          path: prop.path,
+          type: prop.type,
+          label: prop.label,
+          currentValue: this.resolveSettingsSchemaControlValue(prop.path, prop.defaultValue, state),
+          minValue: prop.minValue,
+          maxValue: prop.maxValue,
+          stepValue: prop.stepValue,
+          options: opts
+        });
+      }
+    }
+    this.settingsEffectsSchemaControls = controls;
+    this.settingsEffectsE2eeRequired = state.e2eeRequired;
+    this.settingsEffectsE2eeBlockedId = state.e2eeBlockedPluginId;
+    this.settingsEffectsStatusMessage = state.lastActionError ? state.lastActionMessage : '';
+  }
+
+  private toNativeSettingsVideoConfig(src: VideoEffectsConfigState): VideoEffectConfigUi {
+    const modeEnum: VirtualBackgroundModeUi = parseVirtualBackgroundModeWire(src.virtualBackground.mode);
+    const base: VideoEffectConfigUi = createDefaultVideoEffectConfig();
+    base.schemaVersion = src.schemaVersion;
+    base.virtualBackground = {
+      mode: modeEnum,
+      blurStrength: src.virtualBackground.blurStrength,
+      imagePath: src.virtualBackground.imagePath,
+      edgeFeather: src.virtualBackground.edgeFeather
+    };
+    base.beauty = {
+      enabled: src.beauty.enabled,
+      smooth: src.beauty.smooth,
+      whiten: src.beauty.whiten,
+      rosiness: src.beauty.rosiness,
+      sharpen: src.beauty.sharpen,
+      lutStrength: src.beauty.lutStrength,
+      lutId: src.beauty.lutId
+    };
+    base.reshape = {
+      enabled: src.reshape.enabled,
+      maxFaces: src.reshape.maxFaces,
+      slimFace: src.reshape.slimFace,
+      jawSlim: src.reshape.jawSlim,
+      chinLength: src.reshape.chinLength,
+      eyeEnlarge: src.reshape.eyeEnlarge,
+      noseSlim: src.reshape.noseSlim,
+      mouthWidth: src.reshape.mouthWidth,
+      forehead: src.reshape.forehead,
+      browLift: src.reshape.browLift
+    };
+    base.externalPlugin = {
+      activePluginId: src.externalPlugin.activePluginId,
+      active: src.externalPlugin.active,
+      pluginParamsJson: src.externalPlugin.pluginParamsJson
+    };
+    return base;
+  }
+
+  private handleSelectSettingsVirtualBgPreset(preset: VirtualBgPresetItem): void {
+    if (this.controller === null) {
+      return;
+    }
+    const ctrl: MediaEffectsController = this.controller.getMeetingEngine().getMediaEffectsController();
+    const currentPresets: Array<VirtualBackgroundPresetUi> =
+      this.settingsEffectsLatestState !== null
+        ? this.settingsEffectsLatestState.virtualBgPresets
+        : defaultVirtualBgPresets();
+    for (let i: number = 0; i < currentPresets.length; i++) {
+      if (currentPresets[i].id === preset.id) {
+        ctrl.selectVirtualBackgroundPreset(currentPresets[i]);
+        return;
+      }
+    }
+    const fallbackKind: VirtualBackgroundPresetKind =
+      preset.kind === 'blur'
+        ? VirtualBackgroundPresetKind.BLUR
+        : (preset.kind === 'image'
+          ? VirtualBackgroundPresetKind.IMAGE
+          : (preset.kind === 'plugin' ? VirtualBackgroundPresetKind.PLUGIN : VirtualBackgroundPresetKind.OFF));
+    ctrl.selectVirtualBackgroundPreset({
+      id: preset.id,
+      title: preset.title,
+      kind: fallbackKind,
+      imagePath: preset.imagePath,
+      pluginId: preset.pluginId,
+      swatchStartHex: preset.swatchStartHex,
+      swatchEndHex: preset.swatchEndHex,
+      isCustom: preset.isCustom,
+      available: preset.available
+    });
+  }
+
+  private handleUpdateSettingsVideoSchemaValue(path: string, rawValue: string): void {
+    if (this.controller === null) {
+      return;
+    }
+    const ctrl: MediaEffectsController = this.controller.getMeetingEngine().getMediaEffectsController();
+    const state: MediaEffectsUiState = ctrl.getState();
+    const targetPlugin: string = state.selectedSchemaPluginId.trim().length > 0
+      ? state.selectedSchemaPluginId.trim()
+      : BUILTIN_VIDEO_EFFECT_SCHEMA_ID;
+
+    let ctrlType: string = 'string';
+    for (let i: number = 0; i < this.settingsEffectsSchemaControls.length; i++) {
+      if (this.settingsEffectsSchemaControls[i].path === path) {
+        ctrlType = this.settingsEffectsSchemaControls[i].type;
+        break;
+      }
+    }
+    let typedVal: Object = rawValue;
+    if (ctrlType === 'bool') {
+      typedVal = rawValue.trim().toLowerCase() === 'true';
+    } else if (ctrlType === 'int') {
+      const parsedInt: number = Number(rawValue);
+      typedVal = Number.isFinite(parsedInt) ? Math.round(parsedInt) : 0;
+    } else if (ctrlType === 'float') {
+      const parsedFloat: number = Number(rawValue);
+      typedVal = Number.isFinite(parsedFloat) ? parsedFloat : 0;
+    }
+
+    const baseJson: string = targetPlugin === BUILTIN_VIDEO_EFFECT_SCHEMA_ID
+      ? videoEffectConfigToJson(state.videoConfig)
+      : state.videoConfig.externalPlugin.pluginParamsJson;
+    let root: Record<string, Object> = {};
+    try {
+      const parsed: Object | null = JSON.parse(baseJson) as Object | null;
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        root = parsed as Record<string, Object>;
+      }
+    } catch (_) {
+      root = {};
+    }
+
+    const segments: Array<string> = path.split('.');
+    if (segments.length <= 1) {
+      root[path] = typedVal;
+    } else {
+      let cursor: Record<string, Object> = root;
+      for (let i: number = 0; i < segments.length - 1; i++) {
+        const seg: string = segments[i];
+        const existing: Object | undefined = cursor[seg];
+        if (existing !== undefined && existing !== null && typeof existing === 'object' && !Array.isArray(existing)) {
+          cursor = existing as Record<string, Object>;
+        } else {
+          const child: Record<string, Object> = {};
+          cursor[seg] = child;
+          cursor = child;
+        }
+      }
+      cursor[segments[segments.length - 1]] = typedVal;
+    }
+    ctrl.updateExternalPluginParamsJson(targetPlugin, JSON.stringify(root));
+  }
+
+  @Builder
+  private renderSettingsVideoEffectsSheet() {
+    VideoEffectsSheet({
+      themeMode: this.themeMode,
+      config: this.settingsEffectsConfig,
+      virtualBgPresets: this.settingsEffectsPresets,
+      pluginCatalog: this.settingsEffectsPlugins,
+      schemaControls: this.settingsEffectsSchemaControls,
+      e2eeRequired: this.settingsEffectsE2eeRequired,
+      e2eeBlockedPluginId: this.settingsEffectsE2eeBlockedId,
+      statusMessage: this.settingsEffectsStatusMessage,
+      strings: MeetingStrings.videoEffectsSheetStrings(),
+      onSelectVirtualBgPreset: (preset: VirtualBgPresetItem) => {
+        this.handleSelectSettingsVirtualBgPreset(preset);
+      },
+      onAddCustomVirtualBg: (sandboxPath: string, title: string) => {
+        if (this.controller !== null) {
+          const fxCtrl: MediaEffectsController = this.controller.getMeetingEngine().getMediaEffectsController();
+          const added: VirtualBackgroundPresetUi | null = fxCtrl.addCustomVirtualBackground(sandboxPath, title);
+          if (added !== null) {
+            fxCtrl.selectVirtualBackgroundPreset(added);
+          }
+        }
+      },
+      onRemoveCustomVirtualBg: (presetId: string) => {
+        this.controller?.getMeetingEngine().getMediaEffectsController().removeCustomVirtualBackground(presetId);
+      },
+      onUpdateConfig: (nextConfig: VideoEffectsConfigState) => {
+        if (this.controller !== null) {
+          this.controller.getMeetingEngine().getMediaEffectsController().setVideoEffectConfig(
+            this.toNativeSettingsVideoConfig(nextConfig)
+          );
+        }
+      },
+      onResetBeauty: () => {
+        this.controller?.getMeetingEngine().getMediaEffectsController().resetBeauty();
+      },
+      onResetReshape: () => {
+        this.controller?.getMeetingEngine().getMediaEffectsController().resetReshape();
+      },
+      onResetAll: () => {
+        this.controller?.getMeetingEngine().getMediaEffectsController().resetAllVideoEffects();
+      },
+      onSetPluginActive: (pluginId: string, active: boolean) => {
+        this.controller?.getMeetingEngine().getMediaEffectsController().setPluginActive(pluginId, active);
+      },
+      onInspectPluginSchema: (pluginId: string) => {
+        this.controller?.getMeetingEngine().getMediaEffectsController().loadSchema(pluginId);
+      },
+      onUpdateSchemaValue: (path: string, rawValue: string) => {
+        this.handleUpdateSettingsVideoSchemaValue(path, rawValue);
+      },
+      onClose: () => {
+        this.closeSettingsVideoEffectsSheet();
+      }
+    })
   }
 
   private resolveTabOpacity(idx: number): number {
@@ -596,9 +1434,12 @@ struct Index {
     if (this.controller !== null) {
       this.controller.selectTab(safeTab);
     }
-    try {
-      this.mainTabsController.changeIndex(nextIdx);
-    } catch (_err) {
+    if (safeTab !== 'meeting') {
+      try {
+        this.mainTabsController.changeIndex(nextIdx);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'mainTabs.changeIndex', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 
@@ -616,7 +1457,7 @@ struct Index {
             profileEmail: this.snapshot.profile !== null ? this.snapshot.profile.email : '',
             profilePhone: this.snapshot.profile !== null ? this.snapshot.profile.phoneNumber : '',
             profileSignature: this.snapshot.profile !== null ? (this.snapshot.profile.signature ?? '') : '',
-            userMeetingCode: this.snapshot.session !== null ? this.snapshot.session.userId : '',
+            userMeetingCode: this.resolveUserAccount(this.snapshot),
             serverUrl: this.snapshot.settings.serverUrl,
             catalog: this.snapshot.catalog,
             scheduleDataSource: this.controller.scheduleDataSource,
@@ -643,88 +1484,31 @@ struct Index {
             reopenCopilotNonce: this.snapshot.reopenLobbyCopilotNonce,
             savedMinutesList: this.snapshot.savedMinutesList,
             openMinutesHistorySignal: this.snapshot.openMinutesHistorySignal,
+            activeSessions: this.snapshot.activeSessions,
+            activeSessionsLoading: this.snapshot.activeSessionsLoading,
+            revokingSessionId: this.snapshot.revokingSessionId,
             callbacks: this.controller.getHomeCallbacks(),
-            onJoinMeetingAndShare: (
-              code: string,
-              password: string,
-              micOn: boolean,
-              e2eeEnabled: boolean,
-              e2eeKey: string
-            ) => {
-              this.controller?.joinMeetingAndWirelessShare(code, password, micOn, e2eeEnabled, e2eeKey);
-            },
-            onStartInstantShareMeeting: (
-              micOn: boolean,
-              e2eeEnabled: boolean,
-              e2eeKey: string
-            ) => {
-              this.controller?.startWirelessShareQuickMeeting(micOn, e2eeEnabled, e2eeKey);
-            },
-            onSendCopilotPrompt: (text: string, chips: Array<CopilotContextChipKind>) => {
-              this.controller?.sendCopilotPrompt(text, chips);
-            },
-            onChangeCopilotChatMode: (mode: AiChatMode) => {
-              this.controller?.changeCopilotChatMode(mode);
-            },
-            onToggleCopilotE2eeAuth: (authorized: boolean) => {
-              this.controller?.toggleCopilotE2eeAuth(authorized);
-            },
-            onCreateCopilotSession: () => {
-              this.controller?.createCopilotSession();
-            },
-            onSwitchCopilotSession: (sessionId: string) => {
-              this.controller?.switchCopilotSession(sessionId);
-            },
-            onRenameCopilotSession: (sessionId: string, newTitle: string) => {
-              this.controller?.renameCopilotSession(sessionId, newTitle);
-            },
-            onDeleteCopilotSession: (sessionId: string) => {
-              this.controller?.deleteCopilotSession(sessionId);
-            },
-            onExportCopilotMarkdown: () => {
-              this.controller?.exportCopilotMarkdown();
-            },
-            onRetryCopilotLastTurn: () => {
-              this.controller?.retryCopilotLastTurn();
-            },
-            onRegenerateCopilotMessage: (messageId: string) => {
-              this.controller?.regenerateCopilotMessage(messageId);
-            },
-            onEditAndResendCopilotMessage: (
-              messageId: string,
-              newText: string,
-              chips: Array<CopilotContextChipKind>
-            ) => {
-              this.controller?.editAndResendCopilotMessage(messageId, newText, chips);
-            },
-            onToggleCopilotChip: (chip: CopilotContextChipKind) => {
-              this.controller?.toggleCopilotChip(chip);
-            },
-            onCopilotSlashCommand: (command: CopilotSlashCommand) => {
-              this.controller?.handleCopilotSlashCommand(command);
-            },
-            onOpenAiSettings: (subTab?: 'config' | 'speech' | 'copilot', highlightId?: string) => {
-              this.controller?.navigateToAiSettingsFromCopilot(
-                'lobby',
-                subTab !== undefined ? subTab : 'config',
-                highlightId
-              );
-            },
-            onPickCopilotImages: () => {
-              this.controller?.pickCopilotImages().catch(() => {});
-            },
-            onRemovePendingCopilotImage: (id: string) => {
-              this.controller?.removePendingCopilotImage(id);
-            },
-            onToggleCopilotVoiceInput: () => {
-              this.controller?.toggleCopilotVoiceInput(VoiceInputTarget.LOBBY);
-            },
-            onCancelCopilotVoiceInput: () => {
-              this.controller?.cancelCopilotVoiceInput();
-            },
-            onClearCopilotVoiceInputError: () => {
-              this.controller?.clearCopilotVoiceInputError();
-            }
+            onJoinMeetingAndShare: this.handleJoinMeetingAndShare,
+            onStartInstantShareMeeting: this.handleStartInstantShareMeeting,
+            onSendCopilotPrompt: this.handleSendCopilotPrompt,
+            onChangeCopilotChatMode: this.handleChangeCopilotChatMode,
+            onToggleCopilotE2eeAuth: this.handleToggleCopilotE2eeAuth,
+            onCreateCopilotSession: this.handleCreateCopilotSession,
+            onSwitchCopilotSession: this.handleSwitchCopilotSession,
+            onRenameCopilotSession: this.handleRenameCopilotSession,
+            onDeleteCopilotSession: this.handleDeleteCopilotSession,
+            onExportCopilotMarkdown: this.handleExportCopilotMarkdown,
+            onRetryCopilotLastTurn: this.handleRetryCopilotLastTurn,
+            onRegenerateCopilotMessage: this.handleRegenerateCopilotMessage,
+            onEditAndResendCopilotMessage: this.handleEditAndResendCopilotMessage,
+            onToggleCopilotChip: this.handleToggleCopilotChip,
+            onCopilotSlashCommand: this.handleCopilotSlashCommand,
+            onOpenAiSettings: this.handleOpenLobbyAiSettings,
+            onPickCopilotImages: this.handlePickCopilotImages,
+            onRemovePendingCopilotImage: this.handleRemovePendingCopilotImage,
+            onToggleCopilotVoiceInput: this.handleToggleLobbyVoiceInput,
+            onCancelCopilotVoiceInput: this.handleCancelCopilotVoiceInput,
+            onClearCopilotVoiceInputError: this.handleClearCopilotVoiceInputError
           })
           .width('100%')
           .height('100%')
@@ -756,144 +1540,83 @@ struct Index {
         .zIndex(this.resolveTabZIndex(1))
 
         TabContent() {
-          this.renderMeetingLobby()
+          Column() {
+            SettingsScreen({
+              settings: this.snapshot.settings,
+              displayName: this.resolveDisplayName(this.snapshot),
+              accountEmail: this.resolveAccountEmail(this.snapshot),
+              accountPhone: this.snapshot.profile !== null ? this.snapshot.profile.phoneNumber : '',
+              accountSignature:
+                this.snapshot.profile !== null && this.snapshot.profile.signature !== undefined
+                  ? this.snapshot.profile.signature
+                  : '',
+              userId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
+              canChangePassword: this.snapshot.session !== null && this.snapshot.session.imToken.length > 0,
+              meetingEngine: this.controller.getMeetingEngine(),
+              navRequest: this.snapshot.settingsNavRequest ?? undefined,
+              resetToRootNonce: this.snapshot.settingsResetToRootNonce,
+              bottomNavInsetVp: this.snapshot.settingsInSubPage ? 0 : navBottomInsetVp,
+              appVersion: this.snapshot.appVersion,
+              shareConfig: this.snapshot.shareOptions,
+              updateState: this.snapshot.updateState,
+              hasChatSecret: this.snapshot.hasChatSecret,
+              hasSpeechSecret: this.snapshot.hasSpeechSecret,
+              savedChatKeyMismatch: this.snapshot.savedChatKeyMismatch,
+              chatProbeResult: this.snapshot.chatProbeResult,
+              speechProbeResult: this.snapshot.speechProbeResult,
+              returnToCallerOnBack: this.snapshot.settingsNavRequest?.returnToCallerOnBack === true,
+              biometricAvailable: this.snapshot.biometricAvailable,
+              biometricProtected: this.snapshot.biometricProtected,
+              biometricBusy: this.snapshot.biometricToggleBusy,
+              callbacks: this.controller.getSettingsCallbacks(),
+              onToggleBiometric: this.handleToggleBiometric,
+              onLogoutWithChoice: this.handleLogoutWithChoice,
+              onSelectDenoiseMode: this.handleSelectDenoiseMode,
+              onImportChvpack: this.handleImportChvpack,
+              onRefreshMediaPluginCatalog: this.handleRefreshMediaPluginCatalog,
+              onSetMediaPluginActive: this.handleSetMediaPluginActive,
+              onRefreshAudioDiagnostics: this.handleRefreshAudioDiagnostics,
+              onOpenVideoEffects: this.handleOpenSettingsVideoEffects,
+              onConsumeNavRequest: this.handleConsumeNavRequest,
+              onSaveProfileSecret: this.handleSaveProfileSecret,
+              onClearProfileSecret: this.handleClearProfileSecret,
+              onChangeSecretPolicy: this.handleChangeSecretPolicy,
+              onSelectProfile: this.handleSelectProfile,
+              onCreateProfile: this.handleCreateProfile,
+              onDuplicateProfile: this.handleDuplicateProfile,
+              onDeleteProfile: this.handleDeleteProfile,
+              onProbeChat: this.handleProbeChat,
+              onProbeSpeech: this.handleProbeSpeech,
+              onClearAiHistory: this.handleClearAiHistory,
+              onNavigateBackToCaller: this.handleNavigateBackToCaller,
+              onBackHandlerRegister: this.handleBackHandlerRegister,
+              onSubPageChanged: this.handleSubPageChanged
+            })
+            .width('100%')
+            .height('100%')
+          }
+          .id('cohavora_settings_effects_host')
+          .width('100%')
+          .height('100%')
+          .bindSheet($$this.settingsEffectsSheetVisible, this.renderSettingsVideoEffectsSheet(), {
+            height: this.settingsEffectsSheetHeight,
+            dragBar: false,
+            showClose: false,
+            maskColor: '#1A000000',
+            preferType: SheetType.BOTTOM,
+            backgroundColor: paletteForMode(this.themeMode).surface,
+            onDisappear: this.handleSettingsEffectsSheetDisappear
+          })
         }
         .width('100%')
         .height('100%')
         .opacity(this.resolveTabOpacity(2))
         .zIndex(this.resolveTabZIndex(2))
-
-        TabContent() {
-          SettingsScreen({
-            settings: this.snapshot.settings,
-            displayName: this.resolveDisplayName(this.snapshot),
-            accountEmail: this.resolveAccountEmail(this.snapshot),
-            accountPhone: this.snapshot.profile !== null ? this.snapshot.profile.phoneNumber : '',
-            accountSignature:
-              this.snapshot.profile !== null && this.snapshot.profile.signature !== undefined
-                ? this.snapshot.profile.signature
-                : '',
-            userId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
-            meetingEngine: this.controller.getMeetingEngine(),
-            navRequest: this.snapshot.settingsNavRequest ?? undefined,
-            resetToRootNonce: this.snapshot.settingsResetToRootNonce,
-            bottomNavInsetVp: this.snapshot.settingsInSubPage ? 0 : navBottomInsetVp,
-            appVersion: this.snapshot.appVersion,
-            shareConfig: this.snapshot.shareOptions,
-            updateState: this.snapshot.updateState,
-            hasChatSecret: this.snapshot.hasChatSecret,
-            hasSpeechSecret: this.snapshot.hasSpeechSecret,
-            savedChatKeyMismatch: this.snapshot.savedChatKeyMismatch,
-            chatProbeResult: this.snapshot.chatProbeResult,
-            speechProbeResult: this.snapshot.speechProbeResult,
-            returnToCallerOnBack: this.snapshot.settingsNavRequest?.returnToCallerOnBack === true,
-            callbacks: this.controller.getSettingsCallbacks(),
-            onConsumeNavRequest: () => {
-              this.controller?.consumeSettingsNavRequest();
-            },
-            onSaveProfileSecret: (
-              scope: AiSettingsProfileScope,
-              profileId: string,
-              secret: string,
-              policy: AiSecretStoragePolicy
-            ) => {
-              this.controller?.saveProfileSecret(scope, profileId, secret, policy).catch(() => {});
-            },
-            onClearProfileSecret: (scope: AiSettingsProfileScope, profileId: string) => {
-              this.controller?.clearProfileSecret(scope, profileId).catch(() => {});
-            },
-            onChangeSecretPolicy: (
-              scope: AiSettingsProfileScope,
-              profileId: string,
-              policy: AiSecretStoragePolicy
-            ) => {
-              this.controller?.changeSecretPolicy(scope, profileId, policy).catch(() => {});
-            },
-            onSelectProfile: (scope: AiSettingsProfileScope, id: string) => {
-              this.controller?.selectProfile(scope, id).catch(() => {});
-            },
-            onCreateProfile: (scope: AiSettingsProfileScope) => {
-              this.controller?.createProfile(scope).catch(() => {});
-            },
-            onDuplicateProfile: (scope: AiSettingsProfileScope, id: string) => {
-              this.controller?.duplicateProfile(scope, id).catch(() => {});
-            },
-            onDeleteProfile: (scope: AiSettingsProfileScope, id: string) => {
-              this.controller?.deleteProfile(scope, id).catch(() => {});
-            },
-            onProbeChat: (profile: AiAgentProfile, draftKey?: string) => {
-              this.controller?.probeChatProfile(profile, draftKey).catch(() => {});
-            },
-            onProbeSpeech: (endpointUrl: string, model: string, draftKey?: string) => {
-              this.controller?.probeSpeechProfile(endpointUrl, model, draftKey).catch(() => {});
-            },
-            onClearAiHistory: () => {
-              this.controller?.clearCurrentAccountAiHistory();
-            },
-            onNavigateBackToCaller: () => {
-              this.controller?.returnFromAiSettingsToCaller();
-            },
-            onBackHandlerRegister: (fn: () => boolean) => {
-              if (this.controller !== null) {
-                this.controller.registerSettingsBackHandler(fn);
-              }
-            },
-            onSubPageChanged: (inSubPage: boolean) => {
-              if (this.controller !== null) {
-                this.controller.setSettingsInSubPage(inSubPage);
-              }
-            }
-          })
-          .width('100%')
-          .height('100%')
-        }
-        .width('100%')
-        .height('100%')
-        .opacity(this.resolveTabOpacity(3))
-        .zIndex(this.resolveTabZIndex(3))
       }
       .barHeight(0)
       .scrollable(false)
       .animationDuration(0)
-      .customContentTransition((from: number, to: number): TabContentAnimatedTransition => {
-        return {
-          timeout: 180,
-          transition: (proxy: TabContentTransitionProxy): void => {
-            const seq: number = ++this.tabTransitionSeq;
-            if (from === to) {
-              this.animFromTabIdx = -1;
-              this.animToTabIdx = -1;
-              this.fromTabOpacity = 1.0;
-              this.toTabOpacity = 1.0;
-              proxy.finishTransition();
-              return;
-            }
-            this.animFromTabIdx = proxy.from;
-            this.animToTabIdx = proxy.to;
-            this.fromTabOpacity = 1.0;
-            this.toTabOpacity = 0.0;
-            this.getUIContext().animateTo(
-              {
-                duration: 120,
-                curve: Curve.EaseOut,
-                onFinish: () => {
-                  if (seq === this.tabTransitionSeq) {
-                    this.animFromTabIdx = -1;
-                    this.animToTabIdx = -1;
-                    this.fromTabOpacity = 1.0;
-                    this.toTabOpacity = 1.0;
-                  }
-                  proxy.finishTransition();
-                }
-              },
-              () => {
-                this.fromTabOpacity = 0.0;
-                this.toTabOpacity = 1.0;
-              }
-            );
-          }
-        };
-      })
+      .customContentTransition(this.handleCustomTabTransition)
       .width('100%')
       .height('100%')
     }
@@ -908,6 +1631,9 @@ struct Index {
             hasSavedToken: this.snapshot.hasSavedToken,
             biometricAvailable: this.snapshot.biometricAvailable,
             biometricProtected: this.snapshot.biometricProtected,
+            shouldAutoPromptBiometric: this.snapshot.shouldAutoPromptBiometric,
+            shouldHideUnprotectedResume: this.snapshot.shouldHideUnprotectedResume,
+            showBiometricCardOnly: this.snapshot.showBiometricCardOnly,
             rememberAccount: this.snapshot.rememberAccount,
             autoLogin: this.snapshot.autoLogin,
             serverUrl: this.snapshot.settings.serverUrl,
@@ -916,7 +1642,9 @@ struct Index {
             busy: this.snapshot.authBusy,
             errorText: this.snapshot.authError,
             infoText: this.snapshot.authInfo,
-            callbacks: this.controller.getLoginCallbacks()
+            callbacks: this.controller.getLoginCallbacks(),
+            onClearSavedCredentials: this.handleClearSavedCredentials,
+            onBiometricAutoPromptConsumed: this.handleBiometricAutoPromptConsumed
           })
           .width('100%')
           .height('100%')
@@ -926,127 +1654,15 @@ struct Index {
               .animation({ curve: curves.springMotion(0.32, 0.88) })
           )
         } else {
-          if (this.snapshot.activeRoute === AppSecondaryRoute.SHARE_CONSOLE) {
-            ShareScreen({
-              roomHandle: this.controller.getMeetingEngine().getRoomHandle(),
-              meetingTitle: this.snapshot.meetingState.title,
-              inMeeting: this.snapshot.inMeeting,
-              roomConnected: this.snapshot.meetingState.connected,
-              canParticipantsShare: this.snapshot.meetingState.canParticipantsShareScreen,
-              isHost: this.isCurrentRoomHost(this.snapshot),
-              isLocalSharing: this.snapshot.meetingState.screenShareEnabled,
-              isPaused: this.controller.getMeetingEngine().getScreenShareManager().isPaused(),
-              capturedContentVisible: this.snapshot.meetingState.screenShareCapturedContentVisible,
-              elapsedMs: this.shareElapsedMs,
-              remoteSharerId: this.snapshot.meetingState.activeShareParticipantId,
-              remoteSharerName: this.findShareParticipantName(this.snapshot),
-              remoteShareTrackSid: this.snapshot.meetingState.activeShareTrackSid,
-              landscapeRequested: this.snapshot.landscapeShareRequested,
-              autoLaunchNonce: this.snapshot.shareAutoLaunchNonce,
-              options: this.snapshot.shareOptions,
-              remoteControlState: this.controller.getRemoteControlState(),
-              qosStats: this.controller.getMeetingEngine().getLatestQos(),
-              onOpenWhiteboard: () => {
-                if (this.controller !== null) {
-                  this.controller.openSecondaryRoute(AppSecondaryRoute.WHITEBOARD);
-                }
-              },
-              onBack: () => {
-                if (this.controller !== null) {
-                  this.controller.dismissSecondaryRoute();
-                }
-              },
-              onStartShare: (nextOpts) => {
-                if (this.controller !== null && this.snapshot !== null) {
-                  if (!this.snapshot.inMeeting) {
-                    this.getUIContext().getPromptAction().showToast({
-                      message: AppStrings.get('error_share_requires_meeting'),
-                      duration: 3000
-                    });
-                    return;
-                  }
-                  if (!this.snapshot.meetingState.screenShareEnabled) {
-                    this.controller.startLocalScreenShare(nextOpts).then((outcome: MediaIntentOutcome) => {
-                      if (!outcome.allowed && outcome.reasonMessage.trim().length > 0) {
-                        this.getUIContext().getPromptAction().showToast({
-                          message: outcome.reasonMessage,
-                          duration: 4000
-                        });
-                      }
-                    }).catch(() => {});
-                  } else {
-                    this.controller.updateShareOptions(nextOpts);
-                  }
-                }
-              },
-              onStopShare: () => {
-                if (this.controller !== null && this.snapshot !== null && this.snapshot.meetingState.screenShareEnabled) {
-                  this.controller.getMeetingEngine().toggleScreenShare(false);
-                }
-              },
-              onTogglePause: () => {
-                if (this.controller !== null) {
-                  this.controller.toggleScreenSharePaused();
-                }
-              },
-              onSwitchShareSource: () => {
-                if (this.controller !== null) {
-                  this.controller.switchShareSource();
-                }
-              },
-              onOptionsChange: (nextOpts) => {
-                if (this.controller !== null) {
-                  this.controller.updateShareOptions(nextOpts);
-                  if (this.snapshot !== null && this.snapshot.meetingState.screenShareEnabled) {
-                    this.controller.getMeetingEngine().setShareSystemAudioEnabled(nextOpts.captureSystemAudio);
-                    this.controller.getMeetingEngine().setShareHighClarityEnabled(nextOpts.highClarity);
-                  }
-                }
-              },
-              onToggleRotate: () => {
-                if (this.controller !== null) {
-                  this.controller.toggleShareOrientation();
-                }
-              },
-              onRequestRemoteControl: () => {
-                if (this.controller !== null) {
-                  this.controller.requestRemoteControl();
-                }
-              },
-              onReleaseRemoteControl: () => {
-                if (this.controller !== null) {
-                  this.controller.releaseRemoteControl();
-                }
-              },
-              onSendRemoteControlPayload: (payload: ArrayBuffer) => {
-                if (this.controller !== null) {
-                  this.controller.sendRemoteControlPayload(payload);
-                }
-              }
-            })
-            .width('100%')
-            .height('100%')
-            .transition(
-              TransitionEffect.asymmetric(
-                TransitionEffect.OPACITY
-                  .combine(TransitionEffect.translate({ y: 24 }))
-                  .animation({ duration: 200, curve: Curve.FastOutSlowIn }),
-                TransitionEffect.OPACITY
-                  .combine(TransitionEffect.translate({ y: 16 }))
-                  .animation({ duration: 160, curve: Curve.FastOutSlowIn })
-              )
-            )
-          } else if (this.snapshot.activeRoute === AppSecondaryRoute.WHITEBOARD) {
+          if (this.snapshot.activeRoute === AppSecondaryRoute.WHITEBOARD) {
             WhiteboardScreen({
               roomHandle: this.controller.getMeetingEngine().getRoomHandle(),
               localIdentity: this.snapshot.meetingState.localIdentity,
               isHost: this.isCurrentRoomHost(this.snapshot),
+              isLandscape: this.snapshot.landscapeShareRequested,
               meetingEngine: this.controller.getMeetingEngine(),
-              onClose: () => {
-                if (this.controller !== null) {
-                  this.controller.dismissSecondaryRoute();
-                }
-              }
+              onToggleLandscape: this.handleSetLandscapeLocked,
+              onClose: this.handleDismissSecondaryRoute
             })
             .width('100%')
             .height('100%')
@@ -1070,11 +1686,7 @@ struct Index {
               isSubWindowMode: false,
               annotationBus: this.controller.getMeetingEngine().getAnnotationBus(),
               subWindowController: this.controller.getSubWindowController(),
-              onExit: () => {
-                if (this.controller !== null) {
-                  this.controller.dismissSecondaryRoute();
-                }
-              }
+              onExit: this.handleDismissSecondaryRoute
             })
             .width('100%')
             .height('100%')
@@ -1111,169 +1723,52 @@ struct Index {
               pipComponentController: this.controller.getPipComponentController(),
               pipSurfaceId: PIP_SURFACE_COMPONENT_ID,
               pipActive: this.snapshot.pipActive,
-              onSendCopilotPrompt: (text: string, chips: Array<CopilotContextChipKind>) => {
-                this.controller?.sendCopilotPrompt(text, chips);
-              },
-              onChangeCopilotChatMode: (mode: AiChatMode) => {
-                this.controller?.changeCopilotChatMode(mode);
-              },
-              onToggleCopilotE2eeAuth: (authorized: boolean) => {
-                this.controller?.toggleCopilotE2eeAuth(authorized);
-              },
-              onCreateCopilotSession: () => {
-                this.controller?.createCopilotSession();
-              },
-              onSwitchCopilotSession: (sessionId: string) => {
-                this.controller?.switchCopilotSession(sessionId);
-              },
-              onRenameCopilotSession: (sessionId: string, newTitle: string) => {
-                this.controller?.renameCopilotSession(sessionId, newTitle);
-              },
-              onDeleteCopilotSession: (sessionId: string) => {
-                this.controller?.deleteCopilotSession(sessionId);
-              },
-              onExportCopilotMarkdown: () => {
-                this.controller?.exportCopilotMarkdown();
-              },
-              onRetryCopilotLastTurn: () => {
-                this.controller?.retryCopilotLastTurn();
-              },
-              onRegenerateCopilotMessage: (messageId: string) => {
-                this.controller?.regenerateCopilotMessage(messageId);
-              },
-              onEditAndResendCopilotMessage: (
-                messageId: string,
-                newText: string,
-                chips: Array<CopilotContextChipKind>
-              ) => {
-                this.controller?.editAndResendCopilotMessage(messageId, newText, chips);
-              },
-              onToggleCopilotChip: (chip: CopilotContextChipKind) => {
-                this.controller?.toggleCopilotChip(chip);
-              },
-              onCopilotSlashCommand: (command: CopilotSlashCommand) => {
-                this.controller?.handleCopilotSlashCommand(command);
-              },
-              onOpenAiSettings: (subTab?: 'config' | 'speech' | 'copilot', highlightId?: string) => {
-                this.controller?.navigateToAiSettingsFromCopilot(
-                  'meeting',
-                  subTab !== undefined ? subTab : 'config',
-                  highlightId
-                );
-              },
-              onCancelAiMinutes: () => {
-                this.controller?.cancelAiMeetingMinutes();
-              },
-              onPickCopilotImages: () => {
-                this.controller?.pickCopilotImages().catch(() => {});
-              },
-              onRemovePendingCopilotImage: (id: string) => {
-                this.controller?.removePendingCopilotImage(id);
-              },
-              onToggleCopilotVoiceInput: () => {
-                this.controller?.toggleCopilotVoiceInput(VoiceInputTarget.MEETING);
-              },
-              onCancelCopilotVoiceInput: () => {
-                this.controller?.cancelCopilotVoiceInput();
-              },
-              onClearCopilotVoiceInputError: () => {
-                this.controller?.clearCopilotVoiceInputError();
-              },
-              onSwitchShareSource: () => {
-                this.controller?.switchShareSource();
-              },
-              onChangeCaptionDisplayMode: (mode: AiCaptionDisplayMode) => {
-                this.controller?.changeCaptionDisplayMode(mode);
-              },
-              onAskCopilot: (prompt: string) => {
-                if (this.controller !== null) {
-                  this.controller.askCopilot(prompt);
-                }
-              },
-              onCancelCopilot: () => {
-                if (this.controller !== null) {
-                  this.controller.cancelCopilot();
-                }
-              },
-              onConfirmCopilotAction: (actionId: string) => {
-                if (this.controller !== null) {
-                  this.controller.confirmCopilotAction(actionId);
-                }
-              },
-              onRejectCopilotAction: (actionId: string) => {
-                if (this.controller !== null) {
-                  this.controller.rejectCopilotAction(actionId);
-                }
-              },
-              onClearCopilot: () => {
-                if (this.controller !== null) {
-                  this.controller.clearCopilot();
-                }
-              },
-              onSaveGeneratedMinutes: (minutes: StructuredMeetingMinutes) => {
-                if (this.controller !== null) {
-                  this.controller.saveGeneratedMinutes(minutes);
-                }
-              },
-              onLeaveCompleted: (endAll: boolean) => {
-                if (this.controller !== null) {
-                  this.controller.leaveOrEndMeeting(endAll);
-                }
-              },
-              onOpenShareConsole: () => {
-                if (this.controller !== null) {
-                  this.controller.openSecondaryRoute(AppSecondaryRoute.SHARE_CONSOLE);
-                }
-              },
-              onOpenWhiteboardScreen: () => {
-                if (this.controller !== null) {
-                  this.controller.openSecondaryRoute(AppSecondaryRoute.WHITEBOARD);
-                }
-              },
-              onOpenSubWindowAnnotation: () => {
-                if (this.controller !== null) {
-                  this.controller.openSubWindowAnnotation();
-                }
-              },
-              onShareOptionsChanged: (nextOpts) => {
-                if (this.controller !== null) {
-                  this.controller.updateShareOptions(nextOpts);
-                  if (this.snapshot !== null && this.snapshot.meetingState.screenShareEnabled) {
-                    this.controller.getMeetingEngine().setShareSystemAudioEnabled(nextOpts.captureSystemAudio);
-                    this.controller.getMeetingEngine().setShareHighClarityEnabled(nextOpts.highClarity);
-                  }
-                }
-              },
-              onPrivacyShieldActiveChanged: (active: boolean) => {
-                if (this.controller !== null) {
-                  this.controller.updatePrivacyShieldWindow(active);
-                }
-              },
-              onToggleShareOrientation: () => {
-                if (this.controller !== null) {
-                  this.controller.toggleShareOrientation();
-                }
-              },
-              onLandscapeLockChanged: (locked: boolean) => {
-                if (this.controller !== null) {
-                  this.controller.setLandscapeLocked(locked);
-                }
-              },
-              onRequestManualPip: () => {
-                if (this.controller !== null) {
-                  this.controller.requestManualPip();
-                }
-              },
-              onRemoveParticipantRest: (targetId: string) => {
-                if (this.controller !== null) {
-                  this.controller.removeMeetingParticipant(targetId);
-                }
-              },
-              onTransferHostRest: (targetId: string) => {
-                if (this.controller !== null) {
-                  this.controller.transferMeetingHost(targetId);
-                }
-              }
+              viewportPageSyncPage: this.snapshot.viewportPageSyncPage,
+              viewportPageSyncPageSize: this.snapshot.viewportPageSyncPageSize,
+              viewportPageSyncLayoutMode: this.snapshot.viewportPageSyncLayoutMode,
+              viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce,
+              onSendCopilotPrompt: this.handleSendCopilotPrompt,
+              onChangeCopilotChatMode: this.handleChangeCopilotChatMode,
+              onToggleCopilotE2eeAuth: this.handleToggleCopilotE2eeAuth,
+              onCreateCopilotSession: this.handleCreateCopilotSession,
+              onSwitchCopilotSession: this.handleSwitchCopilotSession,
+              onRenameCopilotSession: this.handleRenameCopilotSession,
+              onDeleteCopilotSession: this.handleDeleteCopilotSession,
+              onExportCopilotMarkdown: this.handleExportCopilotMarkdown,
+              onRetryCopilotLastTurn: this.handleRetryCopilotLastTurn,
+              onRegenerateCopilotMessage: this.handleRegenerateCopilotMessage,
+              onEditAndResendCopilotMessage: this.handleEditAndResendCopilotMessage,
+              onToggleCopilotChip: this.handleToggleCopilotChip,
+              onCopilotSlashCommand: this.handleCopilotSlashCommand,
+              onOpenAiSettings: this.handleOpenMeetingAiSettings,
+              onCancelAiMinutes: this.handleCancelAiMinutes,
+              onPickCopilotImages: this.handlePickCopilotImages,
+              onRemovePendingCopilotImage: this.handleRemovePendingCopilotImage,
+              onToggleCopilotVoiceInput: this.handleToggleMeetingVoiceInput,
+              onCancelCopilotVoiceInput: this.handleCancelCopilotVoiceInput,
+              onClearCopilotVoiceInputError: this.handleClearCopilotVoiceInputError,
+              onSwitchShareSource: this.handleSwitchShareSource,
+              onChangeCaptionDisplayMode: this.handleChangeCaptionDisplayMode,
+              onAskCopilot: this.handleAskCopilot,
+              onCancelCopilot: this.handleCancelCopilot,
+              onConfirmCopilotAction: this.handleConfirmCopilotAction,
+              onRejectCopilotAction: this.handleRejectCopilotAction,
+              onClearCopilot: this.handleClearCopilot,
+              onSaveGeneratedMinutes: this.handleSaveGeneratedMinutes,
+              onLeaveCompleted: this.handleLeaveCompleted,
+              shareAutoLaunchNonce: this.snapshot.shareAutoLaunchNonce,
+              onConsumeWirelessShare: (nonce: number): void => { this.controller?.consumeWirelessShareLaunch(nonce); },
+              onStartScreenShare: (opts: ShareProtectionOptions) => this.controller?.startLocalScreenShare(opts),
+              onOpenWhiteboardScreen: this.handleOpenWhiteboardRoute,
+              onOpenSubWindowAnnotation: this.handleOpenSubWindowAnnotation,
+              onShareOptionsChanged: this.handleUpdateShareOptionsInMeeting,
+              onPrivacyShieldActiveChanged: this.handlePrivacyShieldActiveChanged,
+              onToggleShareOrientation: this.handleToggleShareOrientation,
+              onLandscapeLockChanged: this.handleSetLandscapeLocked,
+              onRequestManualPip: this.handleRequestManualPip,
+              onOpenMeetingSettings: this.handleOpenMeetingSettings,
+              onRemoveParticipantRest: this.handleRemoveParticipantRest,
+              onTransferHostRest: this.handleTransferHostRest
             })
             .width('100%')
             .height('100%')
@@ -1298,9 +1793,7 @@ struct Index {
                   meetingLabel: EntryStrings.tabMeeting(),
                   settingsLabel: EntryStrings.tabSettings(),
                   contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
-                  onSelectTab: (tabId: string) => {
-                    this.selectMainTabWithMotion(tabId);
-                  }
+                  onSelectTab: this.handleSelectNavTab
                 })
               }
               Column() {
@@ -1338,9 +1831,7 @@ struct Index {
               meetingLabel: EntryStrings.tabMeeting(),
               settingsLabel: EntryStrings.tabSettings(),
               contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
-              onSelectTab: (tabId: string) => {
-                this.selectMainTabWithMotion(tabId);
-              }
+              onSelectTab: this.handleSelectNavTab
             })
           }
         }
@@ -1359,36 +1850,12 @@ struct Index {
           suppressedByShareProtection:
             this.snapshot.meetingState.screenShareEnabled &&
             this.snapshot.shareOptions.callProtection,
-          onAcceptIncoming: (callId: string) => {
-            if (this.controller !== null) {
-              this.controller.acceptIncomingCall(callId);
-            }
-          },
-          onDeclineIncoming: (callId: string) => {
-            if (this.controller !== null) {
-              this.controller.declineIncomingCall(callId);
-            }
-          },
-          onHangupCall: () => {
-            if (this.controller !== null) {
-              this.controller.hangupCall();
-            }
-          },
-          onToggleCallMic: () => {
-            if (this.controller !== null) {
-              this.controller.toggleCallMic();
-            }
-          },
-          onToggleCallSpeaker: () => {
-            if (this.controller !== null) {
-              this.controller.toggleCallSpeaker();
-            }
-          },
-          onToggleCallCamera: () => {
-            if (this.controller !== null) {
-              this.controller.toggleCallCamera();
-            }
-          }
+          onAcceptIncoming: this.handleAcceptIncomingCall,
+          onDeclineIncoming: this.handleDeclineIncomingCall,
+          onHangupCall: this.handleHangupCall,
+          onToggleCallMic: this.handleToggleCallMic,
+          onToggleCallSpeaker: this.handleToggleCallSpeaker,
+          onToggleCallCamera: this.handleToggleCallCamera
         })
         .width('100%')
         .height('100%')
@@ -1396,12 +1863,20 @@ struct Index {
 
         this.renderUpdatePrompt()
         this.renderDisconnectNoticeModal()
+        this.renderBiometricEnrollModal()
       }
 
       // Cold-start Obsidian splash (<=350ms hold + 140ms smooth opacity fade)
       if (!this.splashDismissed) {
         Column({ space: 14 }) {
-          CohavoraLogoMark({ sizeVp: 68 })
+          Stack({ alignContent: Alignment.Center }) {
+            Column()
+              .width(68)
+              .height(68)
+              .borderRadius(18)
+              .backgroundColor('#FFF1F7F6')
+            CohavoraLogoMark({ sizeVp: 46, accessibilityLabel: '' })
+          }
           Text(EntryStrings.appName())
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
@@ -1425,14 +1900,7 @@ struct Index {
     .bindSheet($$this.keyPromptVisible, this.renderKeyPrompt(), {
       height: SheetSize.FIT_CONTENT,
       backgroundColor: paletteForMode(this.themeMode).surface,
-      onDisappear: () => {
-        if (this.completeKeyPrompt !== null) {
-          this.finishKeyPrompt('');
-        }
-        if (!this.keyPromptVisible) {
-          this.keyPromptLabel = '';
-        }
-      }
+      onDisappear: this.handleKeyPromptDisappear
     })
   }
 }

@@ -60,6 +60,16 @@ BusinessErrorKey ErrorKeyForBusinessCode(int32_t code) noexcept {
         return BusinessErrorKey::AccountNotFound;
     case 100010:
         return BusinessErrorKey::SessionReplaced;
+    case 100012:
+        return BusinessErrorKey::AccountDisabled;
+    case 100013:
+        return BusinessErrorKey::PasswordChanged;
+    case 100011:
+    case 100014:
+    case 100016:
+        return BusinessErrorKey::SessionRevoked;
+    case 100015:
+        return BusinessErrorKey::RefreshTokenExpired;
     case 100004:
     case 1501:
     case 1502:
@@ -114,13 +124,17 @@ BusinessErrorKey ErrorKeyForBusinessCode(int32_t code) noexcept {
     }
 }
 
-constexpr std::array<HttpRouteSpec, 34> kRoutes = {{
+constexpr std::array<HttpRouteSpec, 38> kRoutes = {{
     // Auth / User
     {"/user/login", false, false, false, false},
+    {"/user/refresh_token", false, false, false, false},
+    {"/user/sessions", true, true, false, false},
+    {"/user/revoke_session", true, false, false, false},
     {"/admin/user/register", false, false, true, false},
     {"/user/logout", true, false, false, true},
     {"/user/get_profile", true, true, false, false},
     {"/user/update_profile", true, false, false, false},
+    {"/user/update_user_password", true, false, false, false},
     {"/user/register_push_token", true, true, false, false},
     {"/user/unregister_push_token", true, true, false, true},
     // Meeting
@@ -248,6 +262,18 @@ BusinessErrorKey ClassifyOpenMeetingError(
     }
     if (ContainsInsensitive(trimmed, "KickOffMeetingError")) {
         return BusinessErrorKey::SessionReplaced;
+    }
+    if (ContainsInsensitive(trimmed, "AccountDisabledError")) {
+        return BusinessErrorKey::AccountDisabled;
+    }
+    if (ContainsInsensitive(trimmed, "PasswordChangedError")) {
+        return BusinessErrorKey::PasswordChanged;
+    }
+    if (ContainsAnyInsensitive(trimmed, {"SessionRevokedError", "RefreshTokenReuseError", "RefreshTokenInvalidError"})) {
+        return BusinessErrorKey::SessionRevoked;
+    }
+    if (ContainsInsensitive(trimmed, "RefreshTokenExpiredError")) {
+        return BusinessErrorKey::RefreshTokenExpired;
     }
 
     if (ContainsInsensitive(trimmed, "ContactBlockedError")) {

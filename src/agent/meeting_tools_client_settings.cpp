@@ -193,7 +193,12 @@ QJsonObject serializeClientPreferences(
 	payload.insert(QStringLiteral("pushToTalkWhenMuted"), prefs.pushToTalkWhenMuted);
 	payload.insert(QStringLiteral("echoCancellation"), prefs.echoCancellation);
 	payload.insert(QStringLiteral("noiseSuppression"), prefs.noiseSuppression);
+	payload.insert(QStringLiteral("audioNoiseSuppressionMode"),
+		QString::fromLatin1(livekit::ToString(prefs.noiseSuppressionMode)));
+	payload.insert(QStringLiteral("audioDenoisePluginId"), prefs.audioDenoisePluginId);
 	payload.insert(QStringLiteral("autoGainControl"), prefs.autoGainControl);
+	payload.insert(QStringLiteral("videoEffectConfigJson"), prefs.videoEffectConfigJson);
+	payload.insert(QStringLiteral("showDanmaku"), prefs.showDanmaku);
 	payload.insert(QStringLiteral("cameraDeviceId"), prefs.cameraDeviceId);
 	payload.insert(QStringLiteral("microphoneDeviceId"), prefs.microphoneDeviceId);
 	payload.insert(QStringLiteral("speakerDeviceId"), prefs.speakerDeviceId);
@@ -423,34 +428,6 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 		registerTool(std::move(t));
 	}
 
-	// get_join_media_preferences (hidden legacy alias)
-	{
-		RegisteredTool t;
-		t.definition = {
-			QStringLiteral("get_join_media_preferences"),
-			QStringLiteral("Read the user's local client Settings -> Audio / Video join preferences."),
-			makeObjectSchema({}),
-			AgentToolRisk::ReadOnly,
-			AgentToolScope::ClientGlobal,
-		};
-		t.exposedInToolDefinitions = false;
-		t.executeReadOnly = [](const QJsonObject &, const AgentToolViewContext &ctx) {
-			const QString name = QStringLiteral("get_join_media_preferences");
-			if (!ctx.sessionManager) {
-				return makeErrorResult(name, QStringLiteral("Session preferences are unavailable."));
-			}
-			const auto &prefs = ctx.sessionManager->mediaPreferences();
-			QJsonObject payload;
-			payload.insert(QStringLiteral("enableMicrophoneOnJoin"), prefs.enableMicrophone);
-			payload.insert(QStringLiteral("defaultMutedOnJoin"), !prefs.enableMicrophone);
-			payload.insert(QStringLiteral("enableCameraOnJoin"), prefs.enableVideo);
-			payload.insert(QStringLiteral("enableSpeakerOnJoin"), prefs.enableSpeaker);
-			payload.insert(QStringLiteral("pushToTalkWhenMuted"), prefs.pushToTalkWhenMuted);
-			return makeOkResult(name, payload);
-		};
-		registerTool(std::move(t));
-	}
-
 	// update_client_preferences (comprehensive settings update tool)
 	{
 		RegisteredTool t;
@@ -509,6 +486,9 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 		props.insert(QStringLiteral("show_active_speaker"), makeProp(
 			QStringLiteral("boolean"),
 			QStringLiteral("Highlight the active speaker in meeting layouts.")));
+		props.insert(QStringLiteral("show_danmaku"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Show floating room danmaku overlays in meetings.")));
 		props.insert(QStringLiteral("participant_name_display"), makeProp(
 			QStringLiteral("string"),
 			QStringLiteral("Participant name overlay display mode: 'auto', 'always', or 'on_hover'.")));
@@ -635,6 +615,9 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			if (!addBool(QStringLiteral("show_active_speaker"),
 					QCoreApplication::translate("MeetingUI", "Show the active speaker"),
 					curMedia ? std::optional<bool>(curMedia->showActiveSpeaker) : std::nullopt)) return false;
+			if (!addBool(QStringLiteral("show_danmaku"),
+					QCoreApplication::translate("MeetingUI", "Show room danmaku"),
+					curMedia ? std::optional<bool>(curMedia->showDanmaku) : std::nullopt)) return false;
 			if (!addBool(QStringLiteral("stay_in_meeting_when_locked"),
 					QCoreApplication::translate("MeetingUI", "Stay in the meeting when the screen is locked"),
 					curMedia ? std::optional<bool>(curMedia->stayInMeetingWhenLocked) : std::nullopt)) return false;
@@ -963,6 +946,7 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			applyBool(QStringLiteral("auto_gain_control"), prefs.autoGainControl);
 			applyBool(QStringLiteral("push_to_talk_when_muted"), prefs.pushToTalkWhenMuted);
 			applyBool(QStringLiteral("show_active_speaker"), prefs.showActiveSpeaker);
+			applyBool(QStringLiteral("show_danmaku"), prefs.showDanmaku);
 			applyBool(QStringLiteral("stay_in_meeting_when_locked"), prefs.stayInMeetingWhenLocked);
 			applyBool(QStringLiteral("quit_on_main_window_close"), prefs.quitOnMainWindowClose);
 			applyBool(QStringLiteral("screen_share_exclude_self_windows"), prefs.screenShareExcludeSelfWindows);
@@ -1115,133 +1099,188 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 		registerTool(std::move(t));
 	}
 
-	// set_join_media_preferences (hidden legacy alias)
+	// get_media_effects_state (Domain A read-only)
 	{
 		RegisteredTool t;
-		QJsonObject joinPrefProps;
-		joinPrefProps.insert(QStringLiteral("enable_microphone_on_join"), makeProp(
-			QStringLiteral("boolean"),
-			QStringLiteral("Set local client setting 'Enable microphone when joining a meeting'.")));
-		joinPrefProps.insert(QStringLiteral("enable_camera_on_join"), makeProp(
-			QStringLiteral("boolean"),
-			QStringLiteral("Optional: set local client setting 'Enable camera when joining a meeting'.")));
-		joinPrefProps.insert(QStringLiteral("enable_speaker_on_join"), makeProp(
-			QStringLiteral("boolean"),
-			QStringLiteral("Optional: set local client setting 'Use computer audio when joining a meeting'.")));
 		t.definition = {
-			QStringLiteral("set_join_media_preferences"),
-			QStringLiteral("Update the user's local client Settings -> Audio / Video join preferences."),
-			makeObjectSchema(joinPrefProps),
+			QStringLiteral("get_media_effects_state"),
+			QStringLiteral("Read current audio AI denoise mode/plugin, video effects JSON config (beauty, face reshape, virtual background), installed media plugins, and active audio diagnostics."),
+			makeObjectSchema({}),
+			AgentToolRisk::ReadOnly,
+			AgentToolScope::ClientGlobal,
+		};
+		t.legacyToolDefinitions = false;
+		t.isAvailable = [](const AgentToolViewContext &ctx) {
+			return ctx.sessionManager != nullptr || ctx.meeting != nullptr;
+		};
+		t.executeReadOnly = [](const QJsonObject &, const AgentToolViewContext &ctx) {
+			const QString name = QStringLiteral("get_media_effects_state");
+			if (!ctx.sessionManager && !ctx.meeting) {
+				return makeErrorResult(name, QStringLiteral("Media preferences and meeting state are unavailable."));
+			}
+			QJsonObject payload;
+			if (ctx.sessionManager) {
+				const auto &prefs = ctx.sessionManager->mediaPreferences();
+				payload.insert(QStringLiteral("noiseSuppressionEnabled"), prefs.noiseSuppression);
+				payload.insert(QStringLiteral("noiseSuppressionMode"),
+					QString::fromLatin1(livekit::ToString(prefs.noiseSuppressionMode)));
+				payload.insert(QStringLiteral("audioDenoisePluginId"), prefs.audioDenoisePluginId);
+				payload.insert(QStringLiteral("videoEffectConfigJson"), prefs.videoEffectConfigJson);
+			}
+			if (ctx.meeting) {
+				payload.insert(QStringLiteral("liveVideoEffectConfigJson"), ctx.meeting->videoEffectConfigJson());
+				const QJsonDocument pluginsDoc = QJsonDocument::fromJson(ctx.meeting->listMediaPluginsJson().toUtf8());
+				if (pluginsDoc.isArray()) {
+					payload.insert(QStringLiteral("plugins"), pluginsDoc.array());
+				} else if (pluginsDoc.isObject()) {
+					payload.insert(QStringLiteral("plugins"), pluginsDoc.object());
+				}
+				payload.insert(QStringLiteral("audioDiagnostics"), ctx.meeting->audioSourceDiagnosticsSummary());
+			}
+			return makeOkResult(name, payload);
+		};
+		registerTool(std::move(t));
+	}
+
+	// set_media_effects (Domain A confirmation-gated)
+	{
+		RegisteredTool t;
+		QJsonObject props;
+		props.insert(QStringLiteral("noise_suppression_mode"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Audio uplink noise suppression mode: 'off', 'standard', or 'ai_enhanced'.")));
+		props.insert(QStringLiteral("audio_denoise_plugin_id"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Optional audio denoise plugin module ID (empty for built-in GTCRN/RNNoise).")));
+		props.insert(QStringLiteral("video_effect_config_json"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Serialized VideoEffectPipelineConfig JSON string for beauty, reshape, or virtual background.")));
+		props.insert(QStringLiteral("plugin_id"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Optional media plugin ID to activate or deactivate.")));
+		props.insert(QStringLiteral("plugin_active"), makeProp(
+			QStringLiteral("boolean"),
+			QStringLiteral("Whether to enable or disable the specified 'plugin_id'.")));
+		t.definition = {
+			QStringLiteral("set_media_effects"),
+			QStringLiteral("Update AI audio noise suppression, video effects (beauty, reshape, virtual background), or activate/deactivate a media plugin (requires user confirmation)."),
+			makeObjectSchema(props),
 			AgentToolRisk::RequiresConfirmation,
 			AgentToolScope::ClientGlobal,
 		};
-		t.exposedInToolDefinitions = false;
-		t.prepareAction = [](const QJsonObject &args, const AgentToolViewContext &ctx,
+		t.legacyToolDefinitions = false;
+		t.isAvailable = [](const AgentToolViewContext &ctx) {
+			return ctx.sessionManager != nullptr || ctx.meeting != nullptr;
+		};
+		t.prepareAction = [](const QJsonObject &args, const AgentToolViewContext &,
 				PreparedPendingAction &out, QString &outError) {
-			const bool hasMic = args.contains(QStringLiteral("enable_microphone_on_join")) &&
-				args.value(QStringLiteral("enable_microphone_on_join")).isBool();
-			const bool hasCam = args.contains(QStringLiteral("enable_camera_on_join")) &&
-				args.value(QStringLiteral("enable_camera_on_join")).isBool();
-			const bool hasSpk = args.contains(QStringLiteral("enable_speaker_on_join")) &&
-				args.value(QStringLiteral("enable_speaker_on_join")).isBool();
-			if (!hasMic && !hasCam && !hasSpk) {
-				outError = QStringLiteral(
-					"At least one boolean preference ('enable_microphone_on_join', 'enable_camera_on_join', "
-					"or 'enable_speaker_on_join') must be specified.");
+			QStringList lines;
+			if (args.contains(QStringLiteral("noise_suppression_mode"))) {
+				const QString raw = args.value(QStringLiteral("noise_suppression_mode")).toString().trimmed();
+				if (raw.isEmpty()) {
+					outError = QStringLiteral("noise_suppression_mode must not be empty.");
+					return false;
+				}
+				const auto mode = livekit::ParseNoiseSuppressionMode(raw.toStdString());
+				out.normalizedArgs.insert(QStringLiteral("noise_suppression_mode"),
+					QString::fromLatin1(livekit::ToString(mode)));
+				lines.push_back(QCoreApplication::translate("MeetingUI", "Audio denoise mode -> %1")
+					.arg(QString::fromLatin1(livekit::ToString(mode))));
+			}
+			if (args.contains(QStringLiteral("audio_denoise_plugin_id"))) {
+				const QString pid = args.value(QStringLiteral("audio_denoise_plugin_id")).toString().trimmed();
+				out.normalizedArgs.insert(QStringLiteral("audio_denoise_plugin_id"), pid);
+				lines.push_back(QCoreApplication::translate("MeetingUI", "Audio denoise plugin -> %1")
+					.arg(pid.isEmpty() ? QCoreApplication::translate("MeetingUI", "Built-in") : pid));
+			}
+			if (args.contains(QStringLiteral("video_effect_config_json"))) {
+				const QString cfg = args.value(QStringLiteral("video_effect_config_json")).toString().trimmed();
+				QJsonParseError err{};
+				const QJsonDocument doc = QJsonDocument::fromJson(cfg.toUtf8(), &err);
+				if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+					outError = QStringLiteral("video_effect_config_json must be a valid JSON object.");
+					return false;
+				}
+				out.normalizedArgs.insert(QStringLiteral("video_effect_config_json"),
+					QString::fromUtf8(doc.toJson(QJsonDocument::Compact)));
+				lines.push_back(QCoreApplication::translate("MeetingUI", "Update video beauty and background effects"));
+			}
+			if (args.contains(QStringLiteral("plugin_id"))) {
+				const QString pid = args.value(QStringLiteral("plugin_id")).toString().trimmed();
+				if (pid.isEmpty() || !args.value(QStringLiteral("plugin_active")).isBool()) {
+					outError = QStringLiteral("Both non-empty 'plugin_id' and boolean 'plugin_active' are required.");
+					return false;
+				}
+				const bool active = args.value(QStringLiteral("plugin_active")).toBool();
+				out.normalizedArgs.insert(QStringLiteral("plugin_id"), pid);
+				out.normalizedArgs.insert(QStringLiteral("plugin_active"), active);
+				lines.push_back(QCoreApplication::translate("MeetingUI", "Plugin %1 -> %2")
+					.arg(pid, boolDisplayLabel(active)));
+			}
+			if (lines.isEmpty()) {
+				outError = QStringLiteral("At least one media effect setting must be specified.");
 				return false;
 			}
-
-			const auto stateLabel = [](bool enabled) {
-				return enabled
-					? QCoreApplication::translate("MeetingUI", "Enabled")
-					: QCoreApplication::translate("MeetingUI", "Disabled (Muted on Join)");
-			};
-
-			QStringList lines;
-			if (hasMic) {
-				const bool targetMic = args.value(QStringLiteral("enable_microphone_on_join")).toBool();
-				if (ctx.sessionManager) {
-					const bool curMic = ctx.sessionManager->mediaPreferences().enableMicrophone;
-					lines.push_back(QCoreApplication::translate(
-						"MeetingUI",
-						"Enable microphone when joining a meeting: %1 -> %2")
-						.arg(stateLabel(curMic), stateLabel(targetMic)));
-				} else {
-					lines.push_back(QCoreApplication::translate(
-						"MeetingUI",
-						"Enable microphone when joining a meeting -> %1")
-						.arg(stateLabel(targetMic)));
-				}
-			}
-			if (hasCam) {
-				const bool targetCam = args.value(QStringLiteral("enable_camera_on_join")).toBool();
-				if (ctx.sessionManager) {
-					const bool curCam = ctx.sessionManager->mediaPreferences().enableVideo;
-					lines.push_back(QCoreApplication::translate(
-						"MeetingUI",
-						"Enable camera when joining a meeting: %1 -> %2")
-						.arg(boolDisplayLabel(curCam), boolDisplayLabel(targetCam)));
-				} else {
-					lines.push_back(QCoreApplication::translate(
-						"MeetingUI",
-						"Enable camera when joining a meeting -> %1")
-						.arg(boolDisplayLabel(targetCam)));
-				}
-			}
-			if (hasSpk) {
-				const bool targetSpk = args.value(QStringLiteral("enable_speaker_on_join")).toBool();
-				if (ctx.sessionManager) {
-					const bool curSpk = ctx.sessionManager->mediaPreferences().enableSpeaker;
-					lines.push_back(QCoreApplication::translate(
-						"MeetingUI",
-						"Use computer audio when joining a meeting: %1 -> %2")
-						.arg(boolDisplayLabel(curSpk), boolDisplayLabel(targetSpk)));
-				} else {
-					lines.push_back(QCoreApplication::translate(
-						"MeetingUI",
-						"Use computer audio when joining a meeting -> %1")
-						.arg(boolDisplayLabel(targetSpk)));
-				}
-			}
-
-			out.title = QCoreApplication::translate("MeetingUI", "Update Join Media Settings");
+			out.title = QCoreApplication::translate("MeetingUI", "Update Media Effects");
 			out.summary = lines.join(QStringLiteral("\n"));
-			out.normalizedArgs = args;
 			return true;
 		};
 		t.executeConfirmed = [](const QJsonObject &args, const AgentToolExecuteContext &ctx) {
-			const QString name = QStringLiteral("set_join_media_preferences");
-			if (!ctx.sessionManager) {
-				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Session preferences are unavailable.")));
+			const QString name = QStringLiteral("set_media_effects");
+			if (!ctx.sessionManager && !ctx.meeting) {
+				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Media preferences and meeting state are unavailable.")));
 			}
-			const bool hasMic = args.contains(QStringLiteral("enable_microphone_on_join")) &&
-				args.value(QStringLiteral("enable_microphone_on_join")).isBool();
-			const bool hasCam = args.contains(QStringLiteral("enable_camera_on_join")) &&
-				args.value(QStringLiteral("enable_camera_on_join")).isBool();
-			const bool hasSpk = args.contains(QStringLiteral("enable_speaker_on_join")) &&
-				args.value(QStringLiteral("enable_speaker_on_join")).isBool();
-			if (!hasMic && !hasCam && !hasSpk) {
-				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("No valid join media preference specified.")));
-			}
-			if (hasMic) {
-				ctx.sessionManager->setEnableMicrophone(args.value(QStringLiteral("enable_microphone_on_join")).toBool());
-			}
-			if (hasCam) {
-				ctx.sessionManager->setEnableVideo(args.value(QStringLiteral("enable_camera_on_join")).toBool());
-			}
-			if (hasSpk) {
-				ctx.sessionManager->setEnableSpeaker(args.value(QStringLiteral("enable_speaker_on_join")).toBool());
-			}
-			const auto &prefs = ctx.sessionManager->mediaPreferences();
 			QJsonObject payload;
-			payload.insert(QStringLiteral("enableMicrophoneOnJoin"), prefs.enableMicrophone);
-			payload.insert(QStringLiteral("defaultMutedOnJoin"), !prefs.enableMicrophone);
-			payload.insert(QStringLiteral("enableCameraOnJoin"), prefs.enableVideo);
-			payload.insert(QStringLiteral("enableSpeakerOnJoin"), prefs.enableSpeaker);
+			if (args.contains(QStringLiteral("noise_suppression_mode")) ||
+				args.contains(QStringLiteral("audio_denoise_plugin_id"))) {
+				livekit::NoiseSuppressionMode mode = ctx.sessionManager
+					? ctx.sessionManager->mediaPreferences().noiseSuppressionMode
+					: livekit::NoiseSuppressionMode::AiEnhanced;
+				if (args.contains(QStringLiteral("noise_suppression_mode"))) {
+					mode = livekit::ParseNoiseSuppressionMode(
+						args.value(QStringLiteral("noise_suppression_mode")).toString().toStdString());
+				}
+				const QString pid = args.contains(QStringLiteral("audio_denoise_plugin_id"))
+					? args.value(QStringLiteral("audio_denoise_plugin_id")).toString()
+					: (ctx.sessionManager ? ctx.sessionManager->mediaPreferences().audioDenoisePluginId : QString());
+				if (ctx.sessionManager) {
+					ctx.sessionManager->setAudioDenoiseSelection(mode, pid);
+				}
+				if (ctx.meeting) {
+					ctx.meeting->applyAudioDenoiseMode(mode, pid);
+				}
+				payload.insert(QStringLiteral("noiseSuppressionMode"), QString::fromLatin1(livekit::ToString(mode)));
+				payload.insert(QStringLiteral("audioDenoisePluginId"), pid);
+			}
+			if (args.contains(QStringLiteral("video_effect_config_json"))) {
+				const QString cfg = args.value(QStringLiteral("video_effect_config_json")).toString();
+				if (ctx.sessionManager) {
+					ctx.sessionManager->setVideoEffectConfigJson(cfg);
+				}
+				if (ctx.meeting) {
+					QString err;
+					if (!ctx.meeting->setVideoEffectConfigJson(cfg, &err)) {
+						return makeSimpleOutcome(makeErrorResult(name, err));
+					}
+				}
+				payload.insert(QStringLiteral("videoEffectConfigJson"), cfg);
+			}
+			if (args.contains(QStringLiteral("plugin_id"))) {
+				if (!ctx.meeting) {
+					return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Active meeting session is required to toggle media plugins.")));
+				}
+				const QString pid = args.value(QStringLiteral("plugin_id")).toString();
+				const bool active = args.value(QStringLiteral("plugin_active")).toBool();
+				QString err;
+				if (!ctx.meeting->setMediaPluginActive(pid, active, &err)) {
+					return makeSimpleOutcome(makeErrorResult(name, err));
+				}
+				payload.insert(QStringLiteral("pluginId"), pid);
+				payload.insert(QStringLiteral("pluginActive"), active);
+			}
 			return makeSimpleOutcome(
 				makeOkResult(name, payload),
-				QCoreApplication::translate("MeetingUI", "Settings updated."),
-				MeetingToolRegistry::formatJoinMediaPreferencesCompletionSummary(args));
+				QCoreApplication::translate("MeetingUI", "Executed."));
 		};
 		registerTool(std::move(t));
 	}

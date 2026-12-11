@@ -9,6 +9,7 @@ import com.cohavora.core.model.CopilotMessageUi
 import com.cohavora.core.model.CopilotSessionData
 import com.cohavora.core.model.CopilotToolStepState
 import com.cohavora.core.model.CopilotToolStepUi
+import com.cohavora.kernel.runCatchingLogged
 import java.io.File
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -42,16 +43,24 @@ class AiSessionHistoryStore internal constructor(
 
     fun loadSessions(scopeKey: String): Pair<String, List<CopilotSessionData>> {
         synchronized(lock) {
-            val file = sessionFile(scopeKey)
-            if (!file.isFile) return "" to emptyList()
+            val safeScope = sanitizeScopeKey(scopeKey)
+            val target = File(baseDir, "$safeScope.json")
+            val backup = File(baseDir, "$safeScope.json.bak")
+            val file = if (target.isFile) {
+                target
+            } else if (backup.isFile) {
+                if (backup.renameTo(target) && target.isFile) target else backup
+            } else {
+                return "" to emptyList()
+            }
             val len = file.length()
             if (len <= 0L || len > MAX_SESSION_FILE_BYTES) return "" to emptyList()
-            return runCatching<Pair<String, List<CopilotSessionData>>> {
+            return runCatchingLogged<Pair<String, List<CopilotSessionData>>>(LOG_TAG, "loadSessions") {
                 val root = JSONObject(file.readText(StandardCharsets.UTF_8))
                 if (root.optInt("version", 0) != STORAGE_SCHEMA_VERSION) {
-                    return@runCatching "" to emptyList()
+                    return@runCatchingLogged "" to emptyList()
                 }
-                val sessionsArray = root.optJSONArray("sessions") ?: return@runCatching "" to emptyList()
+                val sessionsArray = root.optJSONArray("sessions") ?: return@runCatchingLogged "" to emptyList()
                 val activeSessionId = root.safeString("activeSessionId")
                 val sessions = ArrayList<CopilotSessionData>(
                     sessionsArray.length().coerceAtMost(MAX_PERSISTED_SESSIONS)
@@ -137,23 +146,35 @@ class AiSessionHistoryStore internal constructor(
 
             val target = File(baseDir, "$safeScope.json")
             val tmp = File(baseDir, "$safeScope.json.tmp")
-            return runCatching {
-                tmp.writeBytes(payloadBytes)
+            return runCatchingLogged(LOG_TAG, "saveSessions") {
+                java.io.FileOutputStream(tmp).use { fos ->
+                    fos.write(payloadBytes)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                }
                 if (!tmp.renameTo(target)) {
                     // Windows File.renameTo refuses to overwrite an existing destination file.
+                    // Never delete the previous target unless its backup has been safely committed.
                     val backup = File(baseDir, "$safeScope.json.bak")
-                    if (backup.exists()) backup.delete()
+                    if (backup.exists() && !backup.delete()) {
+                        tmp.delete()
+                        return@runCatchingLogged false
+                    }
                     val hadTarget = target.exists()
-                    val backedUp = hadTarget && target.renameTo(backup)
-                    if (hadTarget && !backedUp) {
-                        target.delete()
+                    if (hadTarget && !target.renameTo(backup)) {
+                        tmp.delete()
+                        return@runCatchingLogged false
                     }
                     if (!tmp.renameTo(target)) {
-                        if (backedUp) backup.renameTo(target)
+                        if (hadTarget) {
+                            backup.renameTo(target)
+                        }
                         tmp.delete()
-                        return@runCatching false
+                        return@runCatchingLogged false
                     }
-                    if (backedUp) backup.delete()
+                    if (hadTarget) {
+                        backup.delete()
+                    }
                 }
                 true
             }.getOrElse {
@@ -445,7 +466,7 @@ class AiSessionHistoryStore internal constructor(
     private fun normalizeServerUrl(serverUrl: String): String {
         val trimmed = serverUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
-        return runCatching {
+        return runCatchingLogged(LOG_TAG, "normalizeServerUrl") {
             val uri = URI(trimmed)
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
             val host = uri.host?.lowercase(Locale.ROOT)
@@ -475,6 +496,7 @@ class AiSessionHistoryStore internal constructor(
         if (isNull(key)) fallback else optString(key, fallback)
 
     companion object {
+        private const val LOG_TAG = "AiSessionHistoryStore"
         const val MAX_PERSISTED_SESSIONS = 20
         const val MAX_MESSAGES_PER_SESSION = 100
         private const val SESSIONS_DIR_NAME = "ai-sessions"
@@ -485,7 +507,8 @@ class AiSessionHistoryStore internal constructor(
 
         private fun resolveDefaultBaseDir(context: Context): File {
             val appCtx = context.applicationContext
-            val root = runCatching { appCtx.noBackupFilesDir }.getOrNull() ?: appCtx.filesDir
+            val root = runCatchingLogged(LOG_TAG, "resolveDefaultBaseDir") { appCtx.noBackupFilesDir }
+                .getOrNull() ?: appCtx.filesDir
             return File(root, SESSIONS_DIR_NAME)
         }
     }

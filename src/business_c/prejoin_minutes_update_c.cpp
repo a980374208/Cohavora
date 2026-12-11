@@ -17,16 +17,20 @@ int32_t cohavora_prejoin_evaluate_device_check(
     int64_t age_ms,
     uint8_t same_device,
     uint8_t available) {
-    return static_cast<int32_t>(cohavora::media::EvaluateDeviceCheck(
-        static_cast<cohavora::media::DeviceCheckStatus>(observed_status),
-        age_ms,
-        same_device != 0,
-        available != 0));
+    return GuardValue<int32_t>(COHAVORA_DEVICE_CHECK_UNAVAILABLE, [&]() -> int32_t {
+        return static_cast<int32_t>(cohavora::media::EvaluateDeviceCheck(
+            static_cast<cohavora::media::DeviceCheckStatus>(observed_status),
+            age_ms,
+            same_device != 0,
+            available != 0));
+    });
 }
 
 const char* cohavora_prejoin_device_check_status_name(int32_t status) {
-    return cohavora::media::DeviceCheckStatusName(
-        static_cast<cohavora::media::DeviceCheckStatus>(status));
+    return GuardValue<const char*>("unavailable", [&]() -> const char* {
+        return cohavora::media::DeviceCheckStatusName(
+            static_cast<cohavora::media::DeviceCheckStatus>(status));
+    });
 }
 
 cohavora_business_status cohavora_minutes_extract(
@@ -36,7 +40,7 @@ cohavora_business_status cohavora_minutes_extract(
     size_t max_tasks,
     cohavora_minutes_selection_visitor_fn visitor,
     void* user_data) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!visitor || (line_count > 0 && !lines)) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -60,9 +64,7 @@ cohavora_business_status cohavora_minutes_extract(
             selection.tasks.size(),
             user_data);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_ed25519_verify(
@@ -72,7 +74,7 @@ cohavora_business_status cohavora_ed25519_verify(
     size_t signature_len,
     const uint8_t* public_key,
     size_t public_key_len) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!signature || !public_key || (payload_len > 0 && !payload)) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -86,7 +88,5 @@ cohavora_business_status cohavora_ed25519_verify(
         return Cohavora::Update::VerifyEd25519(payload_view, sig_view, pk_view)
             ? COHAVORA_BIZ_STATUS_OK
             : COHAVORA_BIZ_STATUS_VERIFY_FAILED;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }

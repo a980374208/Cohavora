@@ -7,6 +7,8 @@ export {
   KernelVideoEncoderPreference,
   KernelTrackKind,
   KernelTrackSource,
+  KernelVideoLayoutMode,
+  KernelLocalVideoTarget,
   KernelConnectionState,
   KernelVideoFormat,
   KernelNetworkPathKind,
@@ -18,9 +20,18 @@ export {
   NativeRoomCallbacks,
   NativeConnectOptions,
   NativeCpuVideoPlane,
+  NativeDataTrackSubscribeOptions,
   NativeE2eeRatchetResult,
+  NativeIceServer,
+  NativeRtcConfig,
   NativePublishAudioOptions,
   NativePublishVideoOptions,
+  NativeVideoFrameMetadata,
+  NativeVideoFrameMetadataInput,
+  NativeEncodedVideoPacket,
+  NativeEncodedVideoFeedback,
+  NativeTokenEndpointOptions,
+  NativeTokenFetchResult,
   NativeVideoSourceConfig,
   NativeAudioSourceConfig,
   NativeOfflineAsrCallback,
@@ -31,6 +42,7 @@ export {
   NativeXComponentMetrics,
   NativeWhiteboardPoint,
   NativeWhiteboardStrokeInput,
+  NativeWhiteboardProjection,
   NativeRecorderConfig,
   NativeRecorderStats,
   NativeRecorderStateSnapshot,
@@ -95,8 +107,44 @@ export {
 } from './src/main/ets/NativeAbiContract';
 
 export { KernelNativeBridge } from './src/main/ets/KernelNativeBridge';
-export { BusinessNativeBridge } from './src/main/ets/BusinessNativeBridge';
+export {
+  BusinessNativeBridge,
+  NativeBiometricPolicyInput,
+  NativeBiometricPolicyDecision,
+  NativeBiometricLogoutEffect
+} from './src/main/ets/BusinessNativeBridge';
+export {
+  MediaEffectNativeBridge,
+  AudioNsMode,
+  AudioNsBackend,
+  NativePlatform3aDirective,
+  NativeAudioUplinkDiagnostics
+} from './src/main/ets/MediaEffectNativeBridge';
+export {
+  DanmakuPollNativeBridge,
+  DANMAKU_STYLE_SCROLL,
+  DANMAKU_STYLE_TOP_PINNED,
+  DANMAKU_SIZE_NORMAL,
+  DANMAKU_SIZE_LARGE,
+  POLL_EXPORT_JSON,
+  POLL_EXPORT_CSV,
+  POLL_ACTION_CLOSE,
+  POLL_ACTION_PUBLISH,
+  POLL_ACTION_UNPUBLISH,
+  POLL_ACTION_CANCEL,
+  POLL_ACTION_ARCHIVE,
+  NativeDanmakuConfig,
+  NativeDanmakuViewport,
+  NativeDanmakuSendInput,
+  NativeDanmakuSendResult,
+  NativeDanmakuLaunchedItem,
+  NativeDanmakuCallbacks,
+  NativePollConfig,
+  NativePollCallbacks,
+  NativePollExportResult
+} from './src/main/ets/DanmakuPollNativeBridge';
 export { KernelInfoProvider } from './src/main/ets/KernelInfoProvider';
+export { CohavoraLogger } from './src/main/ets/CohavoraLogger';
 export {
   AutomationWsBridge,
   AutomationWsCommandHandler

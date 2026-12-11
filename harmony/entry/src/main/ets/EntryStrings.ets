@@ -29,26 +29,12 @@ export class EntryStrings {
     return EntryStrings.isEn() ? 'Settings' : '设置';
   }
 
-  public static meetingLobbyTitle(): string {
-    return EntryStrings.isEn() ? 'Ready to Collaborate' : '随时开启高效会议';
-  }
-
-  public static meetingLobbyDesc(): string {
-    return EntryStrings.isEn()
-      ? 'Start an instant room, join by meeting number, or share your screen wirelessly.'
-      : '发起即时会议、输入会议号入会，或快速进入无线屏幕共享。';
-  }
-
   public static startQuickMeeting(): string {
     return EntryStrings.isEn() ? 'Start Quick Meeting' : '发起快速会议';
   }
 
-  public static goToHomeJoin(): string {
-    return EntryStrings.isEn() ? 'Join or Schedule' : '前往首页加入或预约';
-  }
-
-  public static openShareConsole(): string {
-    return EntryStrings.isEn() ? 'Wireless Share Console' : '无线屏幕共享';
+  public static passwordUpdateFailed(): string {
+    return EntryStrings.isEn() ? 'Failed to update login password' : '修改登录密码失败';
   }
 
   public static incomingCallTitle(isVideo: boolean): string {
@@ -87,6 +73,44 @@ export class EntryStrings {
 
   public static cancelCall(): string {
     return EntryStrings.isEn() ? 'Cancel' : '取消呼叫';
+  }
+
+  public static callRejectedByPeer(): string {
+    return EntryStrings.isEn() ? 'Call declined by peer' : '对方已拒绝通话';
+  }
+
+  public static callPeerBusy(): string {
+    return EntryStrings.isEn() ? 'Peer is busy' : '对方正在通话中';
+  }
+
+  public static callCancelled(): string {
+    return EntryStrings.isEn() ? 'Call cancelled' : '通话已取消';
+  }
+
+  public static callTimeoutNoAnswer(): string {
+    return EntryStrings.isEn() ? 'No answer' : '对方暂时无人接听';
+  }
+
+  public static callIncomingTimeout(): string {
+    return EntryStrings.isEn() ? 'Missed incoming call' : '来电已超时未接';
+  }
+
+  public static callBlockedInMeeting(): string {
+    return EntryStrings.isEn()
+      ? 'Already in a meeting, please leave first'
+      : '当前已在会议中，请先结束当前会议';
+  }
+
+  public static callBlockedBusy(): string {
+    return EntryStrings.isEn() ? 'Another call is in progress' : '当前有进行中的呼叫，请先结束';
+  }
+
+  public static callStartFailed(): string {
+    return EntryStrings.isEn() ? 'Failed to start call' : '发起呼叫失败';
+  }
+
+  public static callAcceptFailed(): string {
+    return EntryStrings.isEn() ? 'Failed to accept call' : '接听通话失败';
   }
 
   public static callMic(): string {
@@ -160,6 +184,54 @@ export class EntryStrings {
 
   public static biometricPromptTitle(): string {
     return EntryStrings.isEn() ? 'Unlock Saved Session' : '生物识别解锁登录';
+  }
+
+  public static biometricEnrollTitle(): string {
+    return EntryStrings.isEn() ? 'Enable Biometric Quick Sign-In?' : '开启指纹 / 面容快捷登录？';
+  }
+
+  public static biometricEnrollBody(): string {
+    return EntryStrings.isEn()
+      ? 'Unlock your account quickly using device biometrics. Credentials stay protected by the hardware keystore, and you can toggle this anytime in Security Settings.'
+      : '开启后可通过本机生物识别快速解锁账号，凭证受硬件密钥库保护；你也可以随时在安全设置中开关。';
+  }
+
+  public static biometricEnrollConfirm(): string {
+    return EntryStrings.isEn() ? 'Enable Now' : '立即开启';
+  }
+
+  public static biometricEnrollLater(): string {
+    return EntryStrings.isEn() ? 'Not Now' : '暂不开启';
+  }
+
+  public static biometricEnabledToast(): string {
+    return EntryStrings.isEn() ? 'Biometric quick sign-in enabled' : '已开启指纹 / 面容登录';
+  }
+
+  public static biometricDisabledToast(): string {
+    return EntryStrings.isEn() ? 'Biometric quick sign-in disabled' : '已关闭指纹 / 面容登录';
+  }
+
+  public static biometricEnableVerifyTitle(): string {
+    return EntryStrings.isEn() ? 'Verify identity to enable biometric sign-in' : '验证身份以开启指纹 / 面容登录';
+  }
+
+  public static biometricUnavailableToast(): string {
+    return EntryStrings.isEn()
+      ? 'No fingerprint or face enrolled on this device.'
+      : '当前设备尚未录入指纹或面容，请先在系统设置中录入';
+  }
+
+  public static biometricInvalidatedBanner(): string {
+    return EntryStrings.isEn()
+      ? 'No system fingerprint or face detected. Quick sign-in has been disabled; please sign in with your password.'
+      : '未检测到系统指纹或面容，已停用快捷登录，请输入密码登录';
+  }
+
+  public static biometricLockedKeepInfo(): string {
+    return EntryStrings.isEn()
+      ? 'Signed out and kept biometric quick sign-in'
+      : '已锁定退出并保留指纹 / 面容快捷登录';
   }
 
   public static shareNotificationTitle(): string {

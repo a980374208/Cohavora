@@ -1,6 +1,7 @@
 package com.cohavora.android.push
 
 import android.content.Context
+import java.util.Locale
 import org.json.JSONObject
 
 enum class PushProviderId(val wire: String) {
@@ -14,8 +15,26 @@ enum class PushProviderId(val wire: String) {
 
     companion object {
         fun fromWire(value: String?): PushProviderId? {
-            val norm = value?.trim()?.lowercase().orEmpty()
+            val norm = value?.trim()?.lowercase(Locale.ROOT).orEmpty()
             return entries.firstOrNull { it.wire == norm }
+        }
+    }
+}
+
+enum class PushWakeEventKind {
+    INCOMING,
+    CANCELLED,
+    TIMEOUT,
+    ENDED,
+    UNKNOWN;
+
+    companion object {
+        fun fromWireType(type: String?): PushWakeEventKind = when (type?.trim()) {
+            PushWakeSignal.TYPE_CALL_INCOMING -> INCOMING
+            PushWakeSignal.TYPE_CALL_CANCELLED -> CANCELLED
+            PushWakeSignal.TYPE_CALL_TIMEOUT -> TIMEOUT
+            PushWakeSignal.TYPE_CALL_ENDED -> ENDED
+            else -> UNKNOWN
         }
     }
 }
@@ -29,8 +48,14 @@ data class PushWakeSignal(
     val callId: String,
     val expiresAtMs: Long = 0L
 ) {
+    val eventKind: PushWakeEventKind
+        get() = PushWakeEventKind.fromWireType(type)
+
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
-        type == TYPE_CALL_INCOMING && expiresAtMs > 0L && nowMs >= expiresAtMs
+        eventKind == PushWakeEventKind.INCOMING && expiresAtMs > 0L && nowMs >= expiresAtMs
+
+    override fun toString(): String =
+        "PushWakeSignal(event=$eventKind, hasCallId=${callId.isNotBlank()}, hasExpiry=${expiresAtMs > 0L})"
 
     companion object {
         const val TYPE_CALL_INCOMING = "call.incoming"

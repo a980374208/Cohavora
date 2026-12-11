@@ -12,11 +12,14 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 struct cohavora_audio_source;
+struct cohavora_video_source;
 struct cohavora_recorder;
+struct cohavora_room;
 
 namespace cohavora::ohos_napi {
 
@@ -26,6 +29,7 @@ enum class HandleMagic : uint32_t {
     kVideoSource = 0x43565352u,
     kAudioSource = 0x43415352u,
     kDataTrack = 0x43445452u,
+    kRemoteDataTrackStream = 0x43524454u,
     kVideoFrame = 0x43564652u,
     kAutomationWsServer = 0x43415753u,
     kAutomationWsRequest = 0x43415752u,
@@ -44,6 +48,8 @@ enum class HandleMagic : uint32_t {
     kOfflineAsr = 0x434F4153u,
     kAnnotationTracker = 0x43414E54u,
     kTranscriptAggregator = 0x43545241u,
+    kTokenSource = 0x43544B53u,
+    kInviteKey = 0x43494E56u,
 };
 
 struct TaggedBox {
@@ -503,9 +509,16 @@ inline bool GetInt32Array(napi_env env, napi_value arr, std::vector<int32_t>* ou
     return true;
 }
 
-inline std::atomic<bool>& EnvDestroyingFlag() noexcept {
-    static std::atomic<bool> flag{false};
-    return flag;
+struct EnvLifecycleState {
+    std::mutex mutex;
+    std::unordered_set<napi_env> active_envs;
+    std::unordered_set<napi_env> destroying_envs;
+    bool legacy_destroying = false;
+};
+
+inline EnvLifecycleState& GetEnvLifecycleState() noexcept {
+    static auto* const state = new EnvLifecycleState();
+    return *state;
 }
 
 inline std::mutex& JsMainThreadIdMutex() noexcept {
@@ -529,17 +542,62 @@ inline bool IsJsMainThread() noexcept {
     return main_id != std::thread::id{} && std::this_thread::get_id() == main_id;
 }
 
+inline void MarkEnvInitialized(napi_env env) noexcept {
+    auto& state = GetEnvLifecycleState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (env) {
+        state.destroying_envs.erase(env);
+        state.active_envs.insert(env);
+    }
+    state.legacy_destroying = false;
+}
+
+inline void MarkEnvDestroying(napi_env env) noexcept {
+    auto& state = GetEnvLifecycleState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (env) {
+        state.active_envs.erase(env);
+        state.destroying_envs.insert(env);
+    } else {
+        state.legacy_destroying = true;
+    }
+}
+
 inline void SetEnvDestroying(bool destroying) noexcept {
-    EnvDestroyingFlag().store(destroying, std::memory_order_release);
+    auto& state = GetEnvLifecycleState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.legacy_destroying = destroying;
 }
 
 inline bool IsEnvDestroying() noexcept {
-    return EnvDestroyingFlag().load(std::memory_order_acquire);
+    auto& state = GetEnvLifecycleState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (!state.active_envs.empty()) {
+        return false;
+    }
+    return state.legacy_destroying || !state.destroying_envs.empty();
+}
+
+inline bool IsEnvDestroying(napi_env env) noexcept {
+    auto& state = GetEnvLifecycleState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (env && state.destroying_envs.count(env) != 0) {
+        return true;
+    }
+    if (!state.active_envs.empty()) {
+        return false;
+    }
+    return state.legacy_destroying || !state.destroying_envs.empty();
 }
 
 struct SafeAudioSourceBox {
     std::mutex mutex;
     cohavora_audio_source* source = nullptr;
+};
+
+struct SafeVideoSourceBox {
+    std::mutex mutex;
+    cohavora_video_source* source = nullptr;
 };
 
 struct SafeRecorderBox {
@@ -588,8 +646,12 @@ inline napi_property_descriptor MakeMethod(const char* name, napi_callback cb) {
 }
 
 // Shared cross-TU safe handle bridges.
+void CleanupDanmakuPollForRoom(cohavora_room* room);
 std::shared_ptr<SafeAudioSourceBox> ExtractAudioSourceBox(napi_env env, napi_value val);
 cohavora_audio_source* ExtractAudioSourceFromNapiArg(napi_env env, napi_value val);
+std::shared_ptr<SafeVideoSourceBox> ExtractVideoSourceBox(napi_env env, napi_value val);
+cohavora_video_source* ExtractVideoSourceFromNapiArg(napi_env env, napi_value val);
+void NotifyCameraPreviewVideoSourceDestroyed(cohavora_video_source* c_source);
 std::shared_ptr<SafeRecorderBox> ExtractRecorderSafeBoxFromNapiArg(napi_env env, napi_value val);
 bool CreateOfflineAsrNativeSink(
     napi_env env,
@@ -612,5 +674,7 @@ void RegisterAutomationWsNapiMethods(std::vector<napi_property_descriptor>& out)
 void RegisterXComponentRenderNapiMethods(std::vector<napi_property_descriptor>& out);
 void RegisterOfflineAsrNapiMethods(std::vector<napi_property_descriptor>& out);
 void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& out);
+void RegisterDanmakuPollNapiMethods(std::vector<napi_property_descriptor>& out);
+void RegisterMediaPluginNapiMethods(std::vector<napi_property_descriptor>& out);
 
 } // namespace cohavora::ohos_napi

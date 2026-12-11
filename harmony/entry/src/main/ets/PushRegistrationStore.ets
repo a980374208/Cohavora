@@ -218,7 +218,7 @@ export class PushRegistrationStore {
 
   public static bindForegroundVoipPush(
     ability: Ability,
-    onVoipWake?: (callId: string, callerName: string, callType: CallType) => void
+    onVoipWake?: (callId: string, callerUserId: string, callerName: string, callType: CallType) => void
   ): void {
     try {
       pushService.receiveMessage('VoIP', ability, (payload: pushCommon.PushPayload) => {
@@ -233,13 +233,16 @@ export class PushRegistrationStore {
           !isPushWakeSignalExpired(signal)
         ) {
           const parsed: Record<string, Object> | null = JsonFieldReader.parseRecord(payload.data);
+          const callerUserId: string = parsed !== null
+            ? JsonFieldReader.str(parsed, 'callerUserID', JsonFieldReader.str(parsed, 'callerUserId')).trim()
+            : '';
           const callerName: string = parsed !== null
-            ? JsonFieldReader.str(parsed, 'callerNickname', JsonFieldReader.str(parsed, 'callerUserID'))
+            ? JsonFieldReader.str(parsed, 'callerNickname', callerUserId)
             : '';
           const mediaRaw: string = parsed !== null
             ? JsonFieldReader.str(parsed, 'mediaType', 'video')
             : 'video';
-          onVoipWake(signal.callId, callerName, mediaRaw === 'audio' ? CallType.AUDIO : CallType.VIDEO);
+          onVoipWake(signal.callId, callerUserId, callerName, mediaRaw === 'audio' ? CallType.AUDIO : CallType.VIDEO);
         }
       });
     } catch (_err) {
@@ -252,6 +255,12 @@ export class PushRegistrationStore {
   ): void {
     PushRegistrationStore.unbindVoipCallUiEvents();
     const cb: Callback<voipCall.VoipCallUiEventInfo> = (info: voipCall.VoipCallUiEventInfo) => {
+      if (PushRegistrationStore.voipUiEventCallback !== cb) {
+        return;
+      }
+      if (info === undefined || info === null || info.voipCallUiEvent === undefined) {
+        return;
+      }
       onUiEvent(info);
     };
     PushRegistrationStore.voipUiEventCallback = cb;
@@ -263,11 +272,11 @@ export class PushRegistrationStore {
   }
 
   public static unbindVoipCallUiEvents(): void {
-    const cb: Callback<voipCall.VoipCallUiEventInfo> | null = PushRegistrationStore.voipUiEventCallback;
+    const wasBound: boolean = PushRegistrationStore.voipUiEventCallback !== null;
     PushRegistrationStore.voipUiEventCallback = null;
-    if (cb !== null) {
+    if (wasBound) {
       try {
-        voipCall.off('voipCallUiEvent', cb);
+        voipCall.off('voipCallUiEvent');
       } catch (_err) {
       }
     }
@@ -282,7 +291,10 @@ export class PushRegistrationStore {
     }
     PushRegistrationStore.unbindTokenUpdate();
     const cb: Callback<string> = (token: string) => {
-      if (token.length > 0) {
+      if (PushRegistrationStore.tokenUpdateCallback !== cb) {
+        return;
+      }
+      if (typeof token === 'string' && token.length > 0) {
         onTokenUpdated(token);
       }
     };

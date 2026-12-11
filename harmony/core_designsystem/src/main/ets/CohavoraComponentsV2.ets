@@ -1,4 +1,4 @@
-import { AppearanceMode, UserPresenceStatus } from 'core_model';
+import { AppearanceMode, AppStrings, UserPresenceStatus } from 'core_model';
 import {
   CohavoraPalette,
   paletteForMode
@@ -14,6 +14,7 @@ export struct StatusBadgePillV2 {
   @Param text: string = '';
   @Param tone: StatusBadgeTone = StatusBadgeTone.NEUTRAL;
   @Param pillTag: string = '';
+  @Param accessibilityLabel: string = '';
 
   private bgColor(p: CohavoraPalette): string {
     switch (this.tone) {
@@ -49,6 +50,7 @@ export struct StatusBadgePillV2 {
     Row({ space: 6 }) {
       Circle({ width: 6, height: 6 })
         .fill(this.fgColor(paletteForMode(this.themeMode)))
+        .accessibilityLevel('no')
       Text(this.text)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
@@ -59,6 +61,7 @@ export struct StatusBadgePillV2 {
     .padding({ left: 10, right: 10, top: 5, bottom: 5 })
     .borderRadius(999)
     .backgroundColor(this.bgColor(paletteForMode(this.themeMode)))
+    .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel : this.text)
     .renderGroup(true)
   }
 }
@@ -71,6 +74,18 @@ export struct AvatarCircleV2 {
   @Param sizeVp: number = 42;
   @Param highlighted: boolean = false;
   @Param presenceStatus: UserPresenceStatus | string = '';
+  @Param accessibilityLabel: string = '';
+
+  private resolvedAccessibilityText(): string {
+    if (this.accessibilityLabel.length > 0) {
+      return this.accessibilityLabel;
+    }
+    const trimmed: string = this.displayName.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+    return AppStrings.get('a11y_avatar_badge');
+  }
 
   private monogram(): string {
     const trimmed: string = this.displayName.trim();
@@ -107,6 +122,7 @@ export struct AvatarCircleV2 {
             .borderRadius(this.sizeVp * 0.5)
             .objectFit(ImageFit.Cover)
             .autoResize(true)
+            .accessibilityLevel('no')
         } else {
           Column()
             .width(this.sizeVp)
@@ -117,6 +133,7 @@ export struct AvatarCircleV2 {
             .fontSize(this.sizeVp * 0.42)
             .fontWeight(600)
             .fontColor(paletteForMode(this.themeMode).accent)
+            .accessibilityLevel('no')
         }
       }
       .width(this.sizeVp)
@@ -132,9 +149,11 @@ export struct AvatarCircleV2 {
           .fill(this.presenceDotColor())
           .stroke(paletteForMode(this.themeMode).surface)
           .strokeWidth(1.5)
+          .accessibilityLevel('no')
       }
     }
     .width(this.sizeVp)
     .height(this.sizeVp)
+    .accessibilityText(this.resolvedAccessibilityText())
   }
 }

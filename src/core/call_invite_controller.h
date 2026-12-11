@@ -14,8 +14,11 @@
 #include <optional>
 #include <variant>
 
+namespace livekit { class Room; class MeetingSecretHandle; }
+
 namespace OpenMeeting {
 
+struct MediaPreferences;
 class SessionManager;
 class UserEventStreamClient;
 
@@ -41,8 +44,12 @@ struct CallJoinHandoff {
     CallSession session;
     LiveKitAuthInfo liveKit;
     std::unique_ptr<QObject> entryReservation;
+    std::shared_ptr<livekit::MeetingSecretHandle> confirmedKey;
     bool audioOnly = false;
 };
+
+MediaPreferences resolveCallJoinMediaPreferences(const MediaPreferences &userDefaults,
+                                                 const CallJoinHandoff &handoff);
 
 // Coordinates 1v1 direct calls and in-meeting invitations with MeetingEntryGuard
 // and active meeting state, ensuring zero orphan rooms or double-entry races.
@@ -80,6 +87,9 @@ public:
         std::function<QString()> activeMeetingId,
         std::function<bool()> isActiveMeetingE2ee,
         std::function<void(CallJoinHandoff &&)> joinCallMeeting);
+    void setInviteRoomProvider(std::function<std::shared_ptr<livekit::Room>()> source) {
+        _inviteRoomProvider = std::move(source);
+    }
 
     CallControllerState state() const { return _state; }
     std::optional<CallSession> activeCall() const { return _activeCall; }
@@ -102,6 +112,8 @@ signals:
     void errorMessage(const QString &message);
 
 private:
+    struct InviteHandshake;
+    void pollInviteKey(const std::shared_ptr<InviteHandshake>& handshake);
     using TerminalEvent = std::variant<std::monostate, CallEndReason, CallAcceptedEvent>;
 
     static Backend defaultBackend(SessionManager &session);
@@ -110,6 +122,9 @@ private:
     void handleCallRejectedEvent(const CallSession &session);
     void handleCallCancelledEvent(const CallSession &session);
     void handleCallTimeoutEvent(const CallSession &session);
+    void handleCallHandledElsewhereEvent(const QString &callId,
+                                         const QString &action,
+                                         const QString &handledSessionId);
     void finishOutgoingCancellation(const QString &callId, quint64 authGen, quint64 callGen);
     void rememberEarlyTerminalEvent(const CallSession &session, TerminalEvent event);
     void handleCallEndedEvent(const CallSession &session, CallEndReason reason);
@@ -133,6 +148,7 @@ private:
     quint64 _callGeneration = 0;
     qint64 _countdownDeadlineMs = 0;
     QTimer _countdownTimer;
+    std::function<std::shared_ptr<livekit::Room>()> _inviteRoomProvider;
 };
 
 } // namespace OpenMeeting

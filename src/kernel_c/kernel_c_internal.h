@@ -1,0 +1,354 @@
+#pragma once
+
+#include "cohavora_kernel_c.h"
+
+#include "core/data_track.h"
+#include "core/detail/bounded_idle_worker_pool.h"
+#include "core/local_audio_track.h"
+#include "core/local_video_track.h"
+#include "core/room.h"
+#include "core/whiteboard/whiteboard_session_controller.h"
+#include "kernel/kernel_runtime.h"
+#include "rtc/audio_source.h"
+#include "rtc/video_source.h"
+
+#include <asio.hpp>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace cohavora::media {
+class LocalMeetingRecorder;
+}
+
+namespace cohavora::kernel_c_detail {
+
+namespace wb = livekit::whiteboard;
+
+inline constexpr std::size_t kMaxTextReaderWorkers = 8;
+
+inline bool KernelIsNullOrEmpty(const char* value) noexcept {
+    return value == nullptr || value[0] == '\0';
+}
+
+template <typename T>
+inline bool KernelHasValidStructSize(const T* ptr) noexcept {
+    return ptr != nullptr && ptr->struct_size == sizeof(T);
+}
+
+struct TlsCallbackState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool active = true;
+    std::size_t in_flight = 0;
+    cohavora_tls_verify_fn verify_fn = nullptr;
+    void* user_data = nullptr;
+
+    void ShutdownAndDrain() {
+        std::unique_lock lock(mutex);
+        active = false;
+        cv.wait(lock, [this] { return in_flight == 0; });
+        verify_fn = nullptr;
+        user_data = nullptr;
+    }
+};
+
+class AbiCallbackGate final {
+public:
+    class Ticket final {
+    public:
+        Ticket() = default;
+        explicit Ticket(AbiCallbackGate* gate) : gate_(gate), previous_(current_) { current_ = this; }
+        Ticket(Ticket&&) = delete;
+        Ticket& operator=(Ticket&&) = delete;
+        Ticket(const Ticket&) = delete;
+        ~Ticket() {
+            if (gate_) {
+                current_ = previous_;
+                gate_->Leave();
+            }
+        }
+        explicit operator bool() const noexcept { return gate_ != nullptr; }
+
+    private:
+        friend class AbiCallbackGate;
+        inline static thread_local Ticket* current_ = nullptr;
+        Ticket* previous_ = nullptr;
+        AbiCallbackGate* gate_ = nullptr;
+    };
+
+    Ticket TryEnter(std::uint64_t expected_epoch = 0, bool check_epoch = false) {
+        std::lock_guard lock(mutex_);
+        if (closed_) return {};
+        if (check_epoch && wb_epoch_ != expected_epoch) return {};
+        ++in_flight_;
+        return Ticket(this);
+    }
+
+    Ticket TryEnterMediaPlan(std::uint64_t expected_epoch) {
+        std::lock_guard lock(mutex_);
+        if (closed_ || media_plan_epoch_ != expected_epoch) return {};
+        ++in_flight_;
+        return Ticket(this);
+    }
+
+    std::uint64_t BeginWhiteboardEpoch() {
+        std::lock_guard lock(mutex_);
+        return ++wb_epoch_;
+    }
+
+    void CloseWhiteboardEpoch() {
+        std::lock_guard lock(mutex_);
+        ++wb_epoch_;
+    }
+
+    std::uint64_t BeginMediaPlanEpoch() {
+        std::lock_guard lock(mutex_);
+        return ++media_plan_epoch_;
+    }
+
+    void CloseMediaPlanEpoch() {
+        std::lock_guard lock(mutex_);
+        ++media_plan_epoch_;
+    }
+
+    bool InCallbackOnThisThread() const {
+        for (auto* ticket = Ticket::current_; ticket; ticket = ticket->previous_) {
+            if (ticket->gate_ == this) return true;
+        }
+        return false;
+    }
+
+    void CloseAndDrain() {
+        std::unique_lock lock(mutex_);
+        closed_ = true;
+        ++wb_epoch_;
+        ++media_plan_epoch_;
+        cv_.wait(lock, [this] { return in_flight_ == 0; });
+    }
+
+    void CloseWithoutDrain() {
+        std::lock_guard lock(mutex_);
+        closed_ = true;
+        ++wb_epoch_;
+        ++media_plan_epoch_;
+    }
+
+private:
+    void Leave() {
+        std::lock_guard lock(mutex_);
+        if (in_flight_ > 0) {
+            --in_flight_;
+        }
+        cv_.notify_all();
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool closed_ = false;
+    std::uint64_t wb_epoch_ = 0;
+    std::uint64_t media_plan_epoch_ = 0;
+    std::size_t in_flight_ = 0;
+};
+
+struct MediaTrackSubscription {
+    livekit::Track::I420VideoFrameSubscription video_sub;
+    livekit::Track::AudioFrameSubscription audio_sub;
+};
+
+struct RegisteredRpcBinding {
+    cohavora_rpc_handler_v2_fn handler_v2 = nullptr;
+    void* user_data = nullptr;
+};
+
+struct RoomState;
+
+struct RemoteDataTrackStreamState final {
+    std::weak_ptr<RoomState> room_state;
+    std::shared_ptr<AbiCallbackGate> stream_gate = std::make_shared<AbiCallbackGate>();
+    std::shared_ptr<livekit::RemoteDataTrack> track;
+    std::shared_ptr<livekit::DataTrackStream> stream;
+    std::string participant_identity;
+    std::string track_sid;
+    cohavora_remote_data_track_frame_fn on_frame = nullptr;
+    cohavora_remote_data_track_closed_fn on_closed = nullptr;
+    void* user_data = nullptr;
+    std::atomic<bool> closed{false};
+    std::atomic<bool> closed_notified{false};
+
+    void Close(bool drain_gate) {
+        const bool first_close = !closed.exchange(true, std::memory_order_acq_rel);
+        closed_notified.store(true, std::memory_order_release);
+        if (first_close && stream) {
+            stream->SetFrameCallback(nullptr);
+            stream->SetEosCallback(nullptr);
+            stream->Close();
+        }
+        if (drain_gate && !stream_gate->InCallbackOnThisThread()) {
+            stream_gate->CloseAndDrain();
+        } else {
+            stream_gate->CloseWithoutDrain();
+        }
+    }
+};
+
+class RemoteMediaPlanController;
+
+struct AsyncTeardownTracker final : public std::enable_shared_from_this<AsyncTeardownTracker> {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<std::thread> threads;
+    std::size_t active = 0;
+
+    void Spawn(std::function<void()> fn) {
+        std::lock_guard lock(mutex);
+        ++active;
+        try {
+            threads.emplace_back([self = shared_from_this(), fn = std::move(fn)]() mutable {
+                try {
+                    fn();
+                } catch (...) {
+                }
+                std::lock_guard done_lock(self->mutex);
+                if (self->active > 0) --self->active;
+                if (self->active == 0) self->cv.notify_all();
+            });
+        } catch (...) {
+            if (active > 0) --active;
+            if (active == 0) cv.notify_all();
+            throw;
+        }
+    }
+
+    void JoinAll() {
+        for (;;) {
+            std::vector<std::thread> batch;
+            {
+                std::unique_lock lock(mutex);
+                cv.wait(lock, [this]() { return active == 0; });
+                batch.swap(threads);
+            }
+            if (batch.empty()) break;
+            for (auto& t : batch) {
+                if (t.joinable()) {
+                    if (t.get_id() == std::this_thread::get_id()) {
+                        t.detach();
+                    } else {
+                        t.join();
+                    }
+                }
+            }
+        }
+    }
+};
+
+struct RoomState final : public std::enable_shared_from_this<RoomState> {
+    explicit RoomState(std::shared_ptr<livekit::KernelRuntime> lease)
+        : runtime_lease(std::move(lease)),
+          io_ctx(std::make_shared<asio::io_context>()),
+          work_guard(asio::make_work_guard(*io_ctx)),
+          gate(std::make_shared<AbiCallbackGate>()),
+          text_reader_pool(
+              std::make_unique<livekit::detail::BoundedIdleWorkerPool>(kMaxTextReaderWorkers)) {}
+
+    void StartIoThread() {
+        io_thread = std::thread([ctx = io_ctx] { ctx->run(); });
+    }
+
+    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
+    std::shared_ptr<AsyncTeardownTracker> teardown_tracker;
+    std::shared_ptr<asio::io_context> io_ctx;
+    asio::executor_work_guard<asio::io_context::executor_type> work_guard;
+    std::thread io_thread;
+
+    std::shared_ptr<livekit::Room> native_room;
+    std::shared_ptr<livekit::RoomListener> room_listener;
+    std::shared_ptr<AbiCallbackGate> gate;
+
+    std::mutex state_mutex;
+    bool destroyed = false;
+    bool connect_in_flight = false;
+    bool caption_agent = false;
+    bool disconnect_in_flight = false;
+    std::vector<std::weak_ptr<livekit::LocalAudioTrack>> mute_on_reconnect_tracks;
+    std::vector<std::weak_ptr<livekit::LocalVideoTrack>> mute_on_reconnect_video_tracks;
+    std::unordered_map<std::string, std::string> republished_track_sids;
+
+    cohavora_room_callbacks room_callbacks{};
+
+    std::mutex wb_mutex;
+    std::shared_ptr<wb::SessionController> wb_controller;
+    std::shared_ptr<wb::RoomWhiteboardListener> wb_listener;
+    std::optional<asio::any_io_executor> wb_strand;
+    std::string wb_document_id;
+    std::string wb_local_identity;
+    std::atomic<uint8_t> wb_locked{0};
+    std::atomic<uint8_t> wb_writers_open{1};
+
+    std::mutex media_plan_mutex;
+    std::shared_ptr<RemoteMediaPlanController> media_plan_controller;
+    std::shared_ptr<livekit::RoomListener> media_plan_listener;
+    std::optional<asio::any_io_executor> media_plan_strand;
+
+    std::mutex media_mutex;
+    cohavora_room_media_callbacks media_callbacks{};
+    std::weak_ptr<cohavora::media::LocalMeetingRecorder> attached_recorder;
+    std::unordered_map<const livekit::Track*, MediaTrackSubscription> media_subs;
+
+    std::mutex data_mutex;
+    cohavora_room_data_callbacks data_callbacks{};
+    std::vector<std::shared_ptr<livekit::TextStreamReader>> active_text_readers;
+    std::unique_ptr<livekit::detail::BoundedIdleWorkerPool> text_reader_pool;
+    std::unordered_map<std::string, std::shared_ptr<livekit::RemoteDataTrack>> remote_data_tracks;
+    std::vector<std::weak_ptr<RemoteDataTrackStreamState>> active_remote_data_streams;
+
+    std::mutex e2ee_mutex;
+    cohavora_room_e2ee_callbacks e2ee_callbacks{};
+
+    std::mutex rpc_mutex;
+    std::unordered_map<std::string, RegisteredRpcBinding> registered_rpcs;
+};
+
+} // namespace cohavora::kernel_c_detail
+
+struct cohavora_kernel_runtime {
+    std::shared_ptr<livekit::KernelRuntime> lease;
+    std::shared_ptr<cohavora::kernel_c_detail::TlsCallbackState> tls_callback_state;
+    std::shared_ptr<cohavora::kernel_c_detail::AsyncTeardownTracker> teardown_tracker;
+};
+
+struct cohavora_room {
+    std::shared_ptr<cohavora::kernel_c_detail::RoomState> state;
+};
+
+struct cohavora_video_source {
+    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
+    std::shared_ptr<livekit::VideoSource> source;
+    std::atomic<bool> mute_on_reconnect{false};
+};
+
+struct cohavora_audio_source {
+    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
+    std::shared_ptr<livekit::AudioSource> source;
+    std::atomic<bool> mute_on_reconnect{false};
+};
+
+struct cohavora_local_data_track {
+    std::shared_ptr<livekit::LocalDataTrack> track;
+};
+
+struct cohavora_remote_data_track_stream {
+    std::shared_ptr<cohavora::kernel_c_detail::RemoteDataTrackStreamState> state;
+};

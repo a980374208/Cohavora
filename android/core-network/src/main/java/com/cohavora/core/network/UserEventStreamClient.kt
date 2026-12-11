@@ -1,5 +1,6 @@
 package com.cohavora.core.network
 
+import com.cohavora.core.model.ActiveSessionInfo
 import com.cohavora.core.model.CallAcceptedPayload
 import com.cohavora.core.model.CallSessionUi
 import com.cohavora.core.model.EventStreamConnectionState
@@ -9,7 +10,9 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
+import com.cohavora.kernel.CohavoraLog
 import com.cohavora.kernel.UserEventRetryNative
+import com.cohavora.kernel.runCatchingLogged
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,12 +41,15 @@ sealed class UserStreamEvent {
         val latestSeq: Long,
         val syncResetRequired: Boolean,
         val selfPresence: UserPresenceItem?,
-        val activeIncomingCall: CallSessionUi?
+        val activeIncomingCall: CallSessionUi?,
+        val activeSessions: List<ActiveSessionInfo> = emptyList(),
+        val hasActiveSessions: Boolean = false
     ) : UserStreamEvent()
 
     data class SyncSeqAdvanced(val seq: Long) : UserStreamEvent()
     data class SessionKicked(val reason: String) : UserStreamEvent()
     data class SessionAuthRejected(val reason: String) : UserStreamEvent()
+    data class SessionDevicesChanged(val sessions: List<ActiveSessionInfo>) : UserStreamEvent()
     data object ContactRelationUpdated : UserStreamEvent()
     data object ContactRequestReceived : UserStreamEvent()
     data object ContactRequestHandled : UserStreamEvent()
@@ -55,6 +61,11 @@ sealed class UserStreamEvent {
     data class CallRejected(val session: CallSessionUi) : UserStreamEvent()
     data class CallCancelled(val session: CallSessionUi) : UserStreamEvent()
     data class CallTimeout(val session: CallSessionUi) : UserStreamEvent()
+    data class CallHandledElsewhere(
+        val callId: String,
+        val action: String,
+        val handledSessionId: String
+    ) : UserStreamEvent()
 }
 
 /**
@@ -173,6 +184,7 @@ class UserEventStreamClient internal constructor(
                     }
                 } catch (failure: Exception) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    CohavoraLog.w(LOG_TAG, "eventDispatchFailure", failure)
                     synchronized(this@UserEventStreamClient) {
                         if (item.serial == connectionSerial.get() && item.authGen == activeAuthGen &&
                             mutableState.value != EventStreamConnectionState.Disconnected) {
@@ -219,6 +231,16 @@ class UserEventStreamClient internal constructor(
 
     @Volatile
     private var cachedViewportWatch: List<String>? = null
+
+    @Volatile
+    var onRecoverableAccessExpired: (suspend (failedToken: String) -> TokenRefreshOutcome)? = null
+
+    @Synchronized
+    fun updateToken(newToken: String) {
+        if (newToken.isNotBlank()) {
+            activeToken = newToken
+        }
+    }
 
     fun setInitialSinceSeq(seq: Long) {
         if (seq >= 0L) mutableLastSeq.value = seq
@@ -318,7 +340,7 @@ class UserEventStreamClient internal constructor(
 
     fun ingestFrameForTesting(jsonText: String, expectedAuthGen: Long) {
         if (expectedAuthGen != activeAuthGen || activeToken.isEmpty()) return
-        val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return
+        val obj = runCatchingLogged(LOG_TAG, "parseTestFrame") { JSONObject(jsonText) }.getOrNull() ?: return
         dispatchSingleFrame(obj, connectionSerial.get(), expectedAuthGen)
     }
 
@@ -356,7 +378,7 @@ class UserEventStreamClient internal constructor(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (serial != connectionSerial.get() || authGen != activeAuthGen || activeWs !== webSocket) return
-                val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+                val obj = runCatchingLogged(LOG_TAG, "parseWsFrame") { JSONObject(text) }.getOrNull() ?: return
                 dispatchSingleFrame(obj, serial, authGen)
             }
 
@@ -373,7 +395,8 @@ class UserEventStreamClient internal constructor(
                     wakeEnqueueWaiters()
                     mutableState.value = EventStreamConnectionState.Disconnected
                     if (authGen == activeAuthGen) {
-                        deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked("duplicated_login"))
+                        val kickReason = reason.trim().ifEmpty { "duplicated_login" }
+                        deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked(kickReason))
                     }
                     return
                 }
@@ -384,17 +407,69 @@ class UserEventStreamClient internal constructor(
                 if (serial != connectionSerial.get() || activeWs !== webSocket) return
                 activeWs = null
                 heartbeatJob?.cancel()
-                val httpStatus = response?.code
-                if (httpStatus == 401 || httpStatus == 403) {
-                    val detail = (response.message + " " + runCatching { response.peekBody(4096L).string() }.getOrDefault("")).lowercase()
+                val httpStatus = response?.code ?: 0
+                if (httpStatus == 401 || httpStatus == 403 ||
+                    httpStatus == 502 || httpStatus == 503 || httpStatus == 504
+                ) {
+                    val detail = (response?.message.orEmpty() + " " +
+                        runCatchingLogged(LOG_TAG, "readFailureBody") {
+                            response?.peekBody(4096L)?.string().orEmpty()
+                        }.getOrDefault(""))
+                    val rejection = AuthRequestPolicy.classifyV2(httpStatus, 0, detail)
+                    if (rejection == CredentialRejectionV2.TransientBackendUnavailable ||
+                        (rejection == CredentialRejectionV2.None && httpStatus != 401 && httpStatus != 403)
+                    ) {
+                        scheduleReconnect(serial, authGen)
+                        return
+                    }
+                    if (rejection == CredentialRejectionV2.RecoverableAccessExpired) {
+                        val refreshHandler = onRecoverableAccessExpired
+                        val usedToken = activeToken
+                        if (refreshHandler != null) {
+                            scope.launch {
+                                val outcome = runCatchingLogged(LOG_TAG, "refreshAccessToken") {
+                                    refreshHandler.invoke(usedToken)
+                                }.getOrDefault(TokenRefreshOutcome.TransientFailure)
+                                synchronized(this@UserEventStreamClient) {
+                                    if (authGen != activeAuthGen || serial != connectionSerial.get()) return@synchronized
+                                    when (outcome) {
+                                        is TokenRefreshOutcome.Refreshed -> {
+                                            if (outcome.newToken.isNotBlank()) {
+                                                activeToken = outcome.newToken
+                                                retryAttempt = 0
+                                                val nextSerial = connectionSerial.incrementAndGet()
+                                                openConnection(nextSerial, authGen, initial = false)
+                                            }
+                                        }
+                                        TokenRefreshOutcome.TransientFailure -> scheduleReconnect(serial, authGen)
+                                        TokenRefreshOutcome.TerminalFailure -> {
+                                            mutableState.value = EventStreamConnectionState.Disconnected
+                                        }
+                                    }
+                                }
+                            }
+                            return
+                        }
+                    }
                     val terminalSerial = connectionSerial.incrementAndGet()
                     wakeEnqueueWaiters()
                     mutableState.value = EventStreamConnectionState.Disconnected
                     if (authGen == activeAuthGen) {
-                        if ("duplicated_login" in detail || "session_kicked" in detail || "kickoffmeeting" in detail) {
-                            deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked("duplicated_login"))
-                        } else {
-                            deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionAuthRejected("token_invalid"))
+                        when (rejection) {
+                            CredentialRejectionV2.TerminalDuplicatedLogin ->
+                                deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked("duplicated_login"))
+                            CredentialRejectionV2.TerminalPasswordChanged ->
+                                deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked("password_changed"))
+                            CredentialRejectionV2.TerminalAccountDisabled ->
+                                deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked("account_disabled"))
+                            CredentialRejectionV2.TerminalRefreshExpired ->
+                                deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked("refresh_expired"))
+                            CredentialRejectionV2.RecoverableAccessExpired ->
+                                deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionAuthRejected("token_expired"))
+                            CredentialRejectionV2.None ->
+                                deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionAuthRejected("token_invalid"))
+                            else ->
+                                deliverTerminal(terminalSerial, authGen, UserStreamEvent.SessionKicked("token_revoked"))
                         }
                     }
                     return
@@ -496,7 +571,9 @@ class UserEventStreamClient internal constructor(
                 val syncReset = payload.optBoolean("syncResetRequired", false)
                 val selfPresence = payload.optJSONObject("selfPresence")?.let { OpenMeetingJsonParsers.parseUserPresence(it) }
                 val activeCall = payload.optJSONObject("activeIncomingCall")?.let { OpenMeetingJsonParsers.parseCallSession(it) }
-                deliver(serial, authGen, UserStreamEvent.Hello(latestSeq, syncReset, selfPresence, activeCall))
+                val hasActiveSessions = payload.has("activeSessions")
+                val activeSessions = OpenMeetingJsonParsers.parseActiveSessionArray(payload.optJSONArray("activeSessions"))
+                deliver(serial, authGen, UserStreamEvent.Hello(latestSeq, syncReset, selfPresence, activeCall, activeSessions, hasActiveSessions))
                 selfPresence?.let { deliver(serial, authGen, UserStreamEvent.PresenceBatch(listOf(it))) }
                 activeCall?.let { deliver(serial, authGen, UserStreamEvent.CallIncoming(it)) }
 
@@ -536,6 +613,11 @@ class UserEventStreamClient internal constructor(
                 return
             }
 
+            "session.devices_changed" -> {
+                val arr = payload.optJSONArray("sessions") ?: payload.optJSONArray("activeSessions")
+                deliverFrame(UserStreamEvent.SessionDevicesChanged(OpenMeetingJsonParsers.parseActiveSessionArray(arr)))
+            }
+
             "contact.relation_updated" -> deliverFrame(UserStreamEvent.ContactRelationUpdated)
             "contact.request_received" -> deliverFrame(UserStreamEvent.ContactRequestReceived)
             "contact.request_handled" -> deliverFrame(UserStreamEvent.ContactRequestHandled)
@@ -555,6 +637,13 @@ class UserEventStreamClient internal constructor(
             "call.rejected" -> deliverFrame(UserStreamEvent.CallRejected(OpenMeetingJsonParsers.parseCallSession(payload)))
             "call.cancelled" -> deliverFrame(UserStreamEvent.CallCancelled(OpenMeetingJsonParsers.parseCallSession(payload)))
             "call.timeout" -> deliverFrame(UserStreamEvent.CallTimeout(OpenMeetingJsonParsers.parseCallSession(payload)))
+            "call.handled_elsewhere" -> deliverFrame(
+                UserStreamEvent.CallHandledElsewhere(
+                    callId = payload.safeString("callID"),
+                    action = payload.safeString("action"),
+                    handledSessionId = payload.safeString("handledSessionID")
+                )
+            )
         }
         if (!frameDelivered && serial == connectionSerial.get() && authGen == activeAuthGen && seq > 0L) {
             deliver(serial, authGen, UserStreamEvent.SyncSeqAdvanced(seq))
@@ -562,6 +651,7 @@ class UserEventStreamClient internal constructor(
     }
 
     companion object {
+        private const val LOG_TAG = "UserEventStreamClient"
         const val WS_CLOSE_SESSION_KICKED = 4001
     }
 }

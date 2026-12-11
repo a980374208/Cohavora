@@ -71,6 +71,8 @@ export interface AnnotationStroke {
   widthNormalized: number;
   points: Array<AnnotationPoint>;
   targetStreamId: string;
+  shapeTool?: string;
+  text?: string;
 }
 
 export interface AnnotationSessionState {

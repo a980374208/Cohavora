@@ -1,3 +1,4 @@
+import { BusinessError } from '@kit.BasicServicesKit';
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { AuthStrings } from './AuthStrings';
@@ -32,13 +33,6 @@ export class AuthBiometricHelper {
         userAuth.getAvailableStatus(candidate, level);
         types.push(candidate);
       } catch (_err) {
-      }
-    }
-    if (types.length === 0) {
-      try {
-        userAuth.getAvailableStatus(userAuth.UserAuthType.PIN, level);
-        types.push(userAuth.UserAuthType.PIN);
-      } catch (_pinErr) {
       }
     }
     return types;
@@ -122,6 +116,28 @@ export class AuthBiometricHelper {
                 token: null,
                 errorMessage: ''
               });
+            } else if (result.result === userAuth.UserAuthResultCode.LOCKED) {
+              resolve({
+                status: 'error',
+                token: null,
+                errorMessage: AuthStrings.tr('biometric_locked_out', langCode)
+              });
+            } else if (result.result === userAuth.UserAuthResultCode.TIMEOUT) {
+              resolve({
+                status: 'error',
+                token: null,
+                errorMessage: AuthStrings.tr('biometric_timeout', langCode)
+              });
+            } else if (
+              result.result === userAuth.UserAuthResultCode.NOT_ENROLLED ||
+              result.result === userAuth.UserAuthResultCode.TYPE_NOT_SUPPORT ||
+              result.result === userAuth.UserAuthResultCode.TRUST_LEVEL_NOT_SUPPORT
+            ) {
+              resolve({
+                status: 'error',
+                token: null,
+                errorMessage: AuthStrings.tr('biometric_unavailable', langCode)
+              });
             } else {
               resolve({
                 status: 'error',
@@ -133,12 +149,33 @@ export class AuthBiometricHelper {
         };
         authInstance.on('result', listener);
         authInstance.start();
-      } catch (_err) {
-        resolve({
-          status: 'error',
-          token: null,
-          errorMessage: AuthStrings.tr('biometric_unavailable', langCode)
-        });
+      } catch (err) {
+        const code: number = (err as BusinessError).code ?? 0;
+        if (code === userAuth.UserAuthResultCode.CANCELED || code === userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET) {
+          resolve({
+            status: 'canceled',
+            token: null,
+            errorMessage: ''
+          });
+        } else if (code === userAuth.UserAuthResultCode.LOCKED) {
+          resolve({
+            status: 'error',
+            token: null,
+            errorMessage: AuthStrings.tr('biometric_locked_out', langCode)
+          });
+        } else if (code === userAuth.UserAuthResultCode.TIMEOUT) {
+          resolve({
+            status: 'error',
+            token: null,
+            errorMessage: AuthStrings.tr('biometric_timeout', langCode)
+          });
+        } else {
+          resolve({
+            status: 'error',
+            token: null,
+            errorMessage: AuthStrings.tr('biometric_unavailable', langCode)
+          });
+        }
       }
     });
   }

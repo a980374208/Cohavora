@@ -4,6 +4,7 @@
 
 #include "base/basic_types.h"
 #include "ui/integration.h"
+#include "ui/effects/animations.h"
 #include <QtCore/QObject>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QDir>
@@ -101,6 +102,7 @@ public:
 private:
 	const QString _emojiCache;
 	int _touchCounter = 0;
+	Ui::Animations::Manager _animationsManager;
 };
 
 } // namespace MeetingUI

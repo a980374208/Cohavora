@@ -317,6 +317,12 @@ void ScreenShareToolbarWindow::setParticipantCount(int count) {
     refreshControlsUi();
 }
 
+void ScreenShareToolbarWindow::setRaisedHandCount(int count) {
+    if (_raisedHandCount == count) return;
+    _raisedHandCount = count;
+    refreshControlsUi();
+}
+
 void ScreenShareToolbarWindow::setChatUnreadCount(int count) {
     _chatUnreadCount = std::max(0, count);
     refreshControlsUi();
@@ -492,7 +498,9 @@ void ScreenShareToolbarWindow::refreshControlsUi() {
     if (_participantsButton) {
         _participantsButton->setChecked(_activeSidebar == 1);
         _participantsButton->setIcon(AppTheme::icon(AppTheme::Icon::Details));
-        _participantsButton->setText(_participantCount > 0
+        _participantsButton->setText(_raisedHandCount > 0
+            ? QCoreApplication::translate("MeetingUI", "Hands raised: %1").arg(_raisedHandCount)
+            : _participantCount > 0
             ? QStringLiteral("%1 (%2)").arg(shareUiText("Participants")).arg(_participantCount)
             : shareUiText("Participants"));
     }

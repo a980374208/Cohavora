@@ -13,6 +13,15 @@ HarmonyOS NEXT / OpenHarmony (API 12+) shares the **pure C++20 kernel + dual C11
 
 Both presets chainload `$env{OHOS_SDK_NATIVE}/build/cmake/ohos.toolchain.cmake` through vcpkg (`$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake`) and search `${DEPS_DIR}/webrtc-ohos-arm64` or `${DEPS_DIR}/webrtc-ohos-x86_64` when `WEBRTC_ROOT` is not overridden.
 
+To fetch and verify the prebuilt HarmonyOS NEXT WebRTC SDKs from the pinned Release (`webrtc-m144-cohavora-bssl-dual-v5`, metadata in `webrtc-ohos-arm64-package.json` and `webrtc-ohos-x86_64-package.json`):
+
+```powershell
+python build/prepare/prepare.py --ohos-webrtc-only
+# Or per-architecture:
+python build/prepare/prepare.py --ohos-arm64-webrtc-only
+python build/prepare/prepare.py --ohos-x86_64-webrtc-only
+```
+
 Qt desktop meeting app builds are explicitly unsupported and fail closed on HarmonyOS (`COHAVORA_BUILD_MEETING_APP=OFF` by default; forcing `ON` emits `FATAL_ERROR`).
 
 ## 2. Reviewed WebRTC SDK Profile Contract (`ohos-arm64` / `ohos-x86_64`)

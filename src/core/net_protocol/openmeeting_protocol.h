@@ -74,6 +74,10 @@ enum class BusinessErrorKey : int32_t {
     ParseFailed = 27,
     PolicyBlocked = 28,
     Unknown = 29,
+    AccountDisabled = 30,
+    PasswordChanged = 31,
+    SessionRevoked = 32,
+    RefreshTokenExpired = 33,
 };
 
 enum class HttpTransportErrorKind : int32_t {
@@ -93,7 +97,7 @@ struct HttpRouteSpec {
     bool allow_stale_response = false;
 };
 
-// Looks up one of the 34 canonical OpenMeeting POST routes.
+// Looks up one of the 35 canonical OpenMeeting POST routes (+ /call/active = 36 total).
 std::optional<HttpRouteSpec> FindHttpRouteSpec(std::string_view path) noexcept;
 
 // Aligns 100% with Desktop server_error_messages.h + openmeeting-server error table.

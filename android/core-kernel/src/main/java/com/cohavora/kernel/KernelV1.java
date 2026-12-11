@@ -38,6 +38,18 @@ public final class KernelV1 {
     public static final int LOCAL_VIDEO_NONE = 0;
     public static final int LOCAL_VIDEO_CAMERA = 1;
     public static final int LOCAL_VIDEO_SCREEN_SHARE = 2;
+
+    public static final int ICE_TRANSPORT_ALL = 0;
+    public static final int ICE_TRANSPORT_RELAY = 1;
+    public static final int ICE_TRANSPORT_NO_HOST = 2;
+    public static final int GATHER_ONCE = 0;
+    public static final int GATHER_CONTINUALLY = 1;
+
+    public static final int FRAME_META_USER_TIMESTAMP = 1;
+    public static final int FRAME_META_FRAME_ID = 2;
+    public static final int FRAME_META_USER_DATA = 4;
+    public static final int VIDEO_ENCODER_BACKEND_DEFAULT = 0;
+    public static final int VIDEO_ENCODER_BACKEND_PRE_ENCODED = 1;
     static {
         if (!"v1".equals(CohavoraKernelBridge.nativeAbiTag())) {
             throw new UnsatisfiedLinkError("Kernel ABI v1 required");
@@ -55,8 +67,12 @@ public final class KernelV1 {
         void onText(String participant, String topic, String streamId, byte[] utf8);
         default void onTranscription(String speaker, String segmentId, String text, String sourceText,
                                      String language, long timestampMs, boolean isFinal, boolean translated) {}
+        default void onSipDtmf(String participant, int code, String digit) {}
         void onDataTrack(String participant, String sid, String name, boolean encrypted);
         void onDataTrackRemoved(String participant, String sid);
+        default void onDataTrackFrame(String participant, String sid, byte[] payload,
+                                      boolean hasTimestamp, long timestamp) {}
+        default void onDataTrackClosed(String sid, int status, String detail) {}
         void onEncryption(String participant, String sid, int state);
         RpcReply onRpc(String requestId, String caller, String method, byte[] payload, long timeoutMs);
         default void onRemoteCatalogChanged(
@@ -179,27 +195,101 @@ public final class KernelV1 {
             this.selectedAudioCount = selectedAudioCount;
         }
     }
+    public static final class IceServer {
+        public final String[] urls;
+        public final String username;
+        public final String credential;
+
+        public IceServer(String[] urls, String username, String credential) {
+            this.urls = urls;
+            this.username = username;
+            this.credential = credential;
+        }
+    }
+
+    public static final class RtcConfig {
+        public final IceServer[] iceServers;
+        public final int iceTransportType;
+        public final int continualGatheringPolicy;
+        public final boolean forceRelay;
+
+        public RtcConfig(IceServer[] iceServers, int iceTransportType,
+                         int continualGatheringPolicy, boolean forceRelay) {
+            this.iceServers = iceServers;
+            this.iceTransportType = iceTransportType;
+            this.continualGatheringPolicy = continualGatheringPolicy;
+            this.forceRelay = forceRelay;
+        }
+    }
+
     public static final class RpcReply {
         public final int errorCode;
         public final String errorMessage;
         public final byte[] payload;
+        public final byte[] errorData;
 
-        private RpcReply(int code, String message, byte[] data) {
+        private RpcReply(int code, String message, byte[] data, byte[] errData) {
             errorCode = code;
             errorMessage = message;
             payload = data;
+            errorData = errData;
         }
         public static RpcReply success(byte[] payload) {
-            return new RpcReply(0, null, payload);
+            return new RpcReply(0, null, payload, null);
         }
         public static RpcReply failure(int code, String message) {
-            if (code == 0) throw new IllegalArgumentException("RPC error code must be nonzero");
-            return new RpcReply(code, message, null);
+            return failure(code, message, null);
         }
+        public static RpcReply failure(int code, String message, byte[] errorData) {
+            if (code == 0) throw new IllegalArgumentException("RPC error code must be nonzero");
+            return new RpcReply(code, message, null, errorData);
+        }
+    }
+
+    public static final class VideoFrameMetadata {
+        public final boolean hasUserTimestampUs;
+        public final long userTimestampUs;
+        public final boolean hasFrameId;
+        public final int frameId;
+        public final byte[] userData;
+
+        public VideoFrameMetadata(boolean hasUserTimestampUs, long userTimestampUs,
+                                  boolean hasFrameId, int frameId, byte[] userData) {
+            this.hasUserTimestampUs = hasUserTimestampUs;
+            this.userTimestampUs = userTimestampUs;
+            this.hasFrameId = hasFrameId;
+            this.frameId = frameId;
+            this.userData = userData;
+        }
+    }
+
+    public static final class EncodedVideoFeedback {
+        public final boolean requestKeyFrame;
+        public final boolean hasTargetBitrateBps;
+        public final int targetBitrateBps;
+        public final boolean hasTargetFps;
+        public final double targetFps;
+
+        public EncodedVideoFeedback(boolean requestKeyFrame, boolean hasTargetBitrateBps,
+                                    int targetBitrateBps, boolean hasTargetFps, double targetFps) {
+            this.requestKeyFrame = requestKeyFrame;
+            this.hasTargetBitrateBps = hasTargetBitrateBps;
+            this.targetBitrateBps = targetBitrateBps;
+            this.hasTargetFps = hasTargetFps;
+            this.targetFps = targetFps;
+        }
+    }
+
+    public interface TokenFetchResult {
+        void onTokenResult(int status, int httpStatus, String serverUrl, String participantToken,
+                           String participantName, String roomName, String detail);
     }
     /** track is owned by the receiver on successful DataTrack publication. */
     public interface Result {
         void onResult(int status, int rpcError, String sid, long track, byte[] payload, String detail);
+    }
+    public interface RpcResult {
+        void onRpcResult(int status, int rpcError, byte[] payload, byte[] errorData, String detail);
     }
     public static long createRoom(long runtime, Events events) {
         if (events == null) throw new IllegalArgumentException("events");
@@ -216,20 +306,34 @@ public final class KernelV1 {
         public final String identity;
         public final String name;
         public final boolean isLocal;
+        public final int kind;
 
         public RoomParticipant(String identity, String name, boolean isLocal) {
+            this(identity, name, isLocal, 0);
+        }
+
+        public RoomParticipant(String identity, String name, boolean isLocal, int kind) {
             this.identity = identity;
             this.name = name;
             this.isLocal = isLocal;
+            this.kind = kind;
         }
     }
     /** Snapshot includes participants who have no subscribed tracks. */
     public static native RoomParticipant[] roomParticipants(long room);
     public static native String roomSid(long room);
+    public static native long createInviteKey(long room, byte[] localKey);
+    public static native void destroyInviteKey(long exchange);
+    public static native String inviteKeyRoomSid(long exchange);
+    public static native byte[] inviteKeyMessage(long exchange);
+    public static native byte[] inviteKeyRespond(long exchange, String[] fields, byte[] peer, byte[] peerProof);
+    public static native boolean inviteKeyVerify(long exchange, String[] fields, byte[] confirmation);
+    public static native String roomMetadata(long room);
     public static native long roomSessionGeneration(long room);
     public static native String resolveLocalTrackSid(long room, String sid);
     public static native long reliableBufferedAmount(long room);
     public static native String roomStatsJson(long room);
+    public static native void videoFrameNotifyRendered(long frame, long drawUs);
     public static native int setEncoder(String preference);
     public static native String getEncoder();
     public static native boolean hasE2ee();
@@ -252,9 +356,22 @@ public final class KernelV1 {
     /** Each plane must be a direct buffer sliced at its first pixel. Strides are in bytes. */
     public static native int pushVideo(long source, int format, int width, int height, int rotation,
                                        long timestampUs, ByteBuffer[] planes, int[] strides);
+    public static native int pushVideoWithMetadata(
+        long source, int format, int width, int height, int rotation,
+        long timestampUs, ByteBuffer[] planes, int[] strides,
+        boolean hasUserTimestampUs, long userTimestampUs, boolean hasFrameId, int frameId, byte[] userData);
+    public static native long createEncodedVideo(long runtime, int width, int height, String codec);
+    public static native int pushEncodedVideo(
+        long source, byte[] data, long timestampUs, int rtpTimestamp, boolean isKeyFrame,
+        int encodedWidth, int encodedHeight, int rotation,
+        boolean hasUserTimestampUs, long userTimestampUs, boolean hasFrameId, int frameId, byte[] userData);
+    public static native EncodedVideoFeedback takeEncodedVideoFeedback(long source);
     public static native int pushAudio(long source, short[] samples, int rate, int channels, int timeoutMs);
     public static native int publishVideo(long room, long source, int kind, String name, String codec,
                                           boolean simulcast, Result result);
+    public static native int publishVideoEx(long room, long source, int kind, String name, String codec,
+                                            boolean simulcast, int frameMetadataFlags, int encoderBackend,
+                                            Result result);
     public static native int publishAudio(long room, long source, int kind, String name, String codec,
                                           int bitrate, boolean dtx, boolean red, Result result);
     public static native int unpublish(long room, String sid, Result result);
@@ -272,11 +389,11 @@ public final class KernelV1 {
     public static native byte[] copyPlane(long frame, int index);
     /** Copies a CPU plane directly into a caller-provided direct ByteBuffer; returns byte count or -1. */
     public static native int copyPlaneInto(long frame, int index, ByteBuffer destination);
+    public static native VideoFrameMetadata frameMetadata(long frame);
     public static native int sendPacket(long room, String topic, byte[] payload, boolean reliable, String[] destinations);
     public static native int sendText(long room, String topic, byte[] utf8);
+    public static native int publishDtmf(long room, int code, String digit, String[] destinations);
     public static native int prepareCaptionAgent(long room);
-    public static native int publishAgentCaption(long room, String speaker, String track,
-        String segment, String text, String language, boolean isFinal);
     public static native int publishTranslatedAgentCaption(long room, String speaker, String track,
         String segment, String text, String language, boolean isFinal,
         boolean translated, String sourceText, String sourceLanguage);
@@ -285,9 +402,15 @@ public final class KernelV1 {
     public static native String dataTrackSid(long track);
     public static native void unpublishDataTrack(long track);
     public static native void destroyDataTrack(long track);
+    public static native int subscribeDataTrack(long room, String sid, int bufferSize,
+                                              boolean hasTargetFps, double targetFps,
+                                              int maxPartialFrames, Result result);
+    public static native int setRemoteDataTrackPipelineOptions(long stream, int maxPartialFrames);
+    public static native void closeRemoteDataTrack(long stream);
+    public static native void destroyRemoteDataTrack(long stream);
     public static native int registerRpc(long room, String method);
     public static native int unregisterRpc(long room, String method);
-    public static native int performRpc(long room, String destination, String method, byte[] payload, int timeoutMs, Result result);
+    public static native int performRpcV2(long room, String destination, String method, byte[] payload, int timeoutMs, RpcResult result);
     public static native long capabilities();
     public static native int connectAsync(
         long room,
@@ -298,6 +421,45 @@ public final class KernelV1 {
         boolean allowInsecure,
         boolean signalingOnly,
         CohavoraKernelBridge.CompletionCallback completion);
+    public static native int connectAsyncWithConfig(
+        long room,
+        String url,
+        String token,
+        int timeoutMs,
+        boolean autoSubscribe,
+        boolean allowInsecure,
+        boolean signalingOnly,
+        boolean adaptiveStream,
+        boolean autoSubscribeDataTrack,
+        RtcConfig rtcConfig,
+        CohavoraKernelBridge.CompletionCallback completion);
+    public static native int connectAsyncV2(
+        long room,
+        String url,
+        String token,
+        int timeoutMs,
+        boolean autoSubscribe,
+        boolean allowInsecure,
+        boolean signalingOnly,
+        boolean adaptiveStream,
+        boolean autoSubscribeDataTrack,
+        boolean enablePacketTrailer,
+        RtcConfig rtcConfig,
+        CohavoraKernelBridge.CompletionCallback completion);
+    public static native long createEndpointTokenSource(
+        long runtime,
+        String url,
+        String method,
+        String headersJson,
+        int timeoutMs,
+        int cacheRefreshMarginS,
+        boolean allowInsecureTransport);
+    public static native int fetchTokenAsync(
+        long tokenSource,
+        String requestOptionsJson,
+        TokenFetchResult callback);
+    public static native int invalidateTokenSource(long tokenSource);
+    public static native void destroyTokenSource(long tokenSource);
     public static native int configureRemoteMediaPlan(
         long room,
         int videoBudget,

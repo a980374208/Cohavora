@@ -346,8 +346,9 @@ std::string RedactJwtAndUrls(std::string_view in) {
 }
 
 std::string RedactApiKeysAndAssignments(std::string_view in) {
-    static constexpr std::array<std::string_view, 6> kApiPrefixes = {
+    static constexpr std::array<std::string_view, 7> kApiPrefixes = {
         "sutkn_",
+        "rt_",
         "AIza",
         "gsk_",
         "xai-",

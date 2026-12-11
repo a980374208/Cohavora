@@ -12,7 +12,6 @@ enum class VideoEncoderPreferenceReason { None, UnsupportedOnPlatform, InvalidVa
 struct VideoEncoderPreferenceSelection {
     std::string value = "auto";
     VideoEncoderPreferenceReason reason = VideoEncoderPreferenceReason::None;
-    bool migrate_to_platform = false;
 };
 
 inline std::string_view VideoEncoderPreferenceStorageKey(VideoEncoderPreferencePlatform platform) noexcept {
@@ -29,22 +28,17 @@ inline VideoEncoderPreferenceSelection NormalizeVideoEncoderPreference(
     if (normalized == "auto" || normalized == "software" || normalized == "nvenc" || normalized == "qsv" ||
         (normalized == "amf" && platform == VideoEncoderPreferencePlatform::Windows) ||
         (normalized == "vaapi" && platform == VideoEncoderPreferencePlatform::Linux)) {
-        return {std::move(normalized), VideoEncoderPreferenceReason::None, false};
+        return {std::move(normalized), VideoEncoderPreferenceReason::None};
     }
     return {"auto", normalized == "amf" || normalized == "vaapi"
-        ? VideoEncoderPreferenceReason::UnsupportedOnPlatform : VideoEncoderPreferenceReason::InvalidValue, false};
+        ? VideoEncoderPreferenceReason::UnsupportedOnPlatform : VideoEncoderPreferenceReason::InvalidValue};
 }
 
 inline VideoEncoderPreferenceSelection RestoreVideoEncoderPreference(
-        const std::optional<std::string>& platform_value, const std::optional<std::string>& legacy_value,
+        const std::optional<std::string>& platform_value,
         VideoEncoderPreferencePlatform platform) {
-    if (platform_value) return NormalizeVideoEncoderPreference(*platform_value, platform);
-    if (!legacy_value) return {};
-    auto result = NormalizeVideoEncoderPreference(*legacy_value, platform);
-    // Never migrate a foreign platform's valid preference as a fabricated Auto
-    // value, and never rewrite the shared legacy or another platform namespace.
-    result.migrate_to_platform = result.reason == VideoEncoderPreferenceReason::None;
-    return result;
+    if (!platform_value) return {};
+    return NormalizeVideoEncoderPreference(*platform_value, platform);
 }
 
 } // namespace OpenMeeting

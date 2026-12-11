@@ -25,7 +25,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 if (sys.platform.startswith("linux") and __name__ == "__main__"
-        and "--android-webrtc-only" not in sys.argv):
+        and not any(flag in sys.argv for flag in (
+            "--android-webrtc-only",
+            "--ohos-webrtc-only",
+            "--ohos-arm64-webrtc-only",
+            "--ohos-x86_64-webrtc-only"))):
     from prepare_linux import main as prepare_linux_main
 
     prepare_linux_main()
@@ -39,6 +43,8 @@ cache_keys_dir = root_dir / ".cache_keys"
 
 WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-package.json"
 ANDROID_WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-android-arm64-package.json"
+OHOS_ARM64_WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-ohos-arm64-package.json"
+OHOS_X86_64_WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-ohos-x86_64-package.json"
 
 
 def load_webrtc_package_metadata(path: Path):
@@ -806,6 +812,29 @@ def prepare_android_webrtc(package_archive_path: Path = None,
             _bind_webrtc_metadata(saved)
 
 
+def prepare_ohos_webrtc(arch: str,
+                        package_archive_path: Path = None,
+                        target_deps_dir: Path = None,
+                        no_repair: bool = False) -> Path:
+    if arch == "arm64":
+        metadata_path = OHOS_ARM64_WEBRTC_PACKAGE_METADATA_PATH
+    elif arch == "x86_64":
+        metadata_path = OHOS_X86_64_WEBRTC_PACKAGE_METADATA_PATH
+    else:
+        raise ValueError(f"Unsupported HarmonyOS WebRTC architecture: {arch}")
+    saved = globals().get("WEBRTC_PACKAGE_METADATA")
+    try:
+        _bind_webrtc_metadata(load_webrtc_package_metadata(metadata_path))
+        if package_archive_path:
+            validate_webrtc_archive(package_archive_path)
+        return prepare_webrtc(
+            package_archive_path, target_deps_dir, no_repair,
+            stage_name=f"webrtc-ohos-{arch}", subdir_name=f"webrtc-ohos-{arch}")
+    finally:
+        if saved is not None:
+            _bind_webrtc_metadata(saved)
+
+
 def ensure_zlib_alias(libraries_root: Path):
     zlib_dir = libraries_root / "zlib"
     for config in ("Release", "Debug"):
@@ -1000,6 +1029,36 @@ def main():
         help="Path to a local pinned Android arm64 WebRTC archive",
     )
     parser.add_argument(
+        "--ohos-webrtc",
+        action="store_true",
+        help="Also prepare both pinned HarmonyOS NEXT (arm64 and x86_64) WebRTC SDKs into deps/webrtc-ohos-*",
+    )
+    parser.add_argument(
+        "--ohos-webrtc-only",
+        action="store_true",
+        help="Prepare only both pinned HarmonyOS NEXT (arm64 and x86_64) WebRTC SDKs into deps/webrtc-ohos-*",
+    )
+    parser.add_argument(
+        "--ohos-arm64-webrtc-only",
+        action="store_true",
+        help="Prepare only the pinned HarmonyOS NEXT arm64 WebRTC SDK into deps/webrtc-ohos-arm64",
+    )
+    parser.add_argument(
+        "--ohos-x86_64-webrtc-only",
+        action="store_true",
+        help="Prepare only the pinned HarmonyOS NEXT x86_64 WebRTC SDK into deps/webrtc-ohos-x86_64",
+    )
+    parser.add_argument(
+        "--ohos-arm64-webrtc-archive",
+        type=str,
+        help="Path to a local pinned HarmonyOS NEXT arm64 WebRTC archive",
+    )
+    parser.add_argument(
+        "--ohos-x86_64-webrtc-archive",
+        type=str,
+        help="Path to a local pinned HarmonyOS NEXT x86_64 WebRTC archive",
+    )
+    parser.add_argument(
         "--deps-dir",
         type=Path,
         default=root_dir / "deps",
@@ -1012,7 +1071,13 @@ def main():
     args = parser.parse_args()
     global VERIFY_FULL
     VERIFY_FULL = args.verify_full
-    if not args.android_webrtc_only:
+    mobile_only = (
+        args.android_webrtc_only
+        or args.ohos_webrtc_only
+        or args.ohos_arm64_webrtc_only
+        or args.ohos_x86_64_webrtc_only
+    )
+    if not mobile_only:
         initialize_metadata()
     cache_keys_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1049,6 +1114,16 @@ def main():
         if args.android_webrtc_archive
         else None
     )
+    ohos_arm64_webrtc_archive = (
+        Path(args.ohos_arm64_webrtc_archive).expanduser().resolve()
+        if args.ohos_arm64_webrtc_archive
+        else None
+    )
+    ohos_x86_64_webrtc_archive = (
+        Path(args.ohos_x86_64_webrtc_archive).expanduser().resolve()
+        if args.ohos_x86_64_webrtc_archive
+        else None
+    )
     if qt_archive and not qt_archive.is_file():
         error(f"Qt archive does not exist: {qt_archive}")
     if libraries_source and not libraries_source.is_dir():
@@ -1057,10 +1132,19 @@ def main():
         error(f"WebRTC package does not exist: {webrtc_archive}")
     if android_webrtc_archive and not android_webrtc_archive.is_file():
         error(f"Android WebRTC package does not exist: {android_webrtc_archive}")
+    if ohos_arm64_webrtc_archive and not ohos_arm64_webrtc_archive.is_file():
+        error(f"HarmonyOS arm64 WebRTC package does not exist: {ohos_arm64_webrtc_archive}")
+    if ohos_x86_64_webrtc_archive and not ohos_x86_64_webrtc_archive.is_file():
+        error(f"HarmonyOS x86_64 WebRTC package does not exist: {ohos_x86_64_webrtc_archive}")
 
     target_deps_dir.mkdir(parents=True, exist_ok=True)
-    if args.android_webrtc_only:
-        prepare_android_webrtc(android_webrtc_archive, target_deps_dir, args.no_repair)
+    if mobile_only:
+        if args.android_webrtc_only or args.android_webrtc:
+            prepare_android_webrtc(android_webrtc_archive, target_deps_dir, args.no_repair)
+        if args.ohos_webrtc_only or args.ohos_arm64_webrtc_only or args.ohos_webrtc:
+            prepare_ohos_webrtc("arm64", ohos_arm64_webrtc_archive, target_deps_dir, args.no_repair)
+        if args.ohos_webrtc_only or args.ohos_x86_64_webrtc_only or args.ohos_webrtc:
+            prepare_ohos_webrtc("x86_64", ohos_x86_64_webrtc_archive, target_deps_dir, args.no_repair)
     else:
         if args.webrtc_only:
             if webrtc_archive:
@@ -1072,6 +1156,10 @@ def main():
             prepare_libraries(qt_archive, libraries_source, target_deps_dir, args.no_repair)
         if args.android_webrtc or android_webrtc_archive:
             prepare_android_webrtc(android_webrtc_archive, target_deps_dir, args.no_repair)
+        if args.ohos_webrtc or ohos_arm64_webrtc_archive:
+            prepare_ohos_webrtc("arm64", ohos_arm64_webrtc_archive, target_deps_dir, args.no_repair)
+        if args.ohos_webrtc or ohos_x86_64_webrtc_archive:
+            prepare_ohos_webrtc("x86_64", ohos_x86_64_webrtc_archive, target_deps_dir, args.no_repair)
 
     print("\n==================================================")
     print(f"[SUCCESS] All project dependencies are ready in {target_deps_dir}!")

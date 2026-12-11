@@ -223,8 +223,8 @@ export class AnnotationSubWindowController {
       this.subWindow = canvasWin;
 
       const marginPx: number = Math.round(16 * bounds.density);
-      const maxBarW: number = Math.max(240, bounds.widthPx - marginPx * 2);
-      const barW: number = Math.min(Math.round(360 * bounds.density), Math.floor(bounds.widthPx * 0.86), maxBarW);
+      const maxBarW: number = Math.max(1, bounds.widthPx - marginPx);
+      const barW: number = Math.min(Math.round(420 * bounds.density), maxBarW);
       const barH: number = Math.min(Math.max(120, Math.round(58 * bounds.density)), Math.max(120, bounds.heightPx - marginPx * 2));
       const barX: number = bounds.leftPx + Math.max(0, Math.floor((bounds.widthPx - barW) * 0.5));
       const barY: number = bounds.topPx + Math.max(0, bounds.heightPx - barH - Math.round(32 * bounds.density));

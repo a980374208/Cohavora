@@ -1,5 +1,10 @@
 # Telegram Desktop UI Core Framework (Native CMake Subproject)
 # Self-contained pure C++ implementation for LiveKit Client UI
+#
+# The upstream submodule sources stay untouched. Each library below compiles an
+# explicit whitelist: the symbol-reachable closure of what Cohavora's product
+# targets and Qt UI tests actually link. When product code starts using a new
+# toolkit symbol, add the providing translation unit here.
 
 if(APPLE)
     message(FATAL_ERROR
@@ -27,8 +32,6 @@ endif()
 # --- 1. desktop_lz4 (lz4 & xxHash) ---
 add_library(desktop_lz4 STATIC
     ThirdParty/lz4/lib/lz4.c
-    ThirdParty/lz4/lib/lz4frame.c
-    ThirdParty/lz4/lib/lz4hc.c
     ThirdParty/xxHash/xxhash.c
 )
 target_include_directories(desktop_lz4 PUBLIC
@@ -37,62 +40,69 @@ target_include_directories(desktop_lz4 PUBLIC
 )
 
 # --- 2. desktop_lib_crl (Concurrency Runtime Library) ---
-file(GLOB_RECURSE CRL_COMMON_SOURCES CONFIGURE_DEPENDS
-    "lib_crl/crl/common/*.cpp")
-file(GLOB_RECURSE CRL_DISPATCH_SOURCES CONFIGURE_DEPENDS
-    "lib_crl/crl/dispatch/*.cpp")
+set(CRL_SOURCES
+    lib_crl/crl/common/crl_common_on_main.cpp
+    lib_crl/crl/common/crl_common_queue.cpp
+    lib_crl/crl/crl_time.cpp)
 if(WIN32)
-    file(GLOB_RECURSE CRL_PLATFORM_SOURCES CONFIGURE_DEPENDS
-        "lib_crl/crl/winapi/*.cpp")
+    list(APPEND CRL_SOURCES
+        lib_crl/crl/winapi/crl_winapi_async.cpp
+        lib_crl/crl/winapi/crl_winapi_list.cpp
+        lib_crl/crl/winapi/crl_winapi_time.cpp)
 else()
-    set(CRL_PLATFORM_SOURCES lib_crl/crl/linux/crl_linux_time.cpp)
+    # CRL_USE_QT builds use the generic lock-free list and the POSIX clock.
+    list(APPEND CRL_SOURCES
+        lib_crl/crl/common/crl_common_list.cpp
+        lib_crl/crl/linux/crl_linux_time.cpp)
 endif()
 
-add_library(desktop_lib_crl STATIC
-    ${CRL_COMMON_SOURCES}
-    ${CRL_DISPATCH_SOURCES}
-    ${CRL_PLATFORM_SOURCES}
-    lib_crl/crl/crl_object_on_thread.cpp
-    lib_crl/crl/crl_time.cpp
-)
+add_library(desktop_lib_crl STATIC ${CRL_SOURCES})
 
 target_include_directories(desktop_lib_crl PUBLIC
     ${TDESKTOP_SRC_DIR}/lib_crl
     ${TDESKTOP_SRC_DIR}/lib_rpl
     ${TDESKTOP_SRC_DIR}/lib_base
+)
+target_include_directories(desktop_lib_crl SYSTEM BEFORE PUBLIC
     ${TDESKTOP_SRC_DIR}/ThirdParty/GSL/include
 )
 
 target_compile_definitions(desktop_lib_crl PUBLIC ${TDESKTOP_PLATFORM_DEFINITIONS})
 target_link_libraries(desktop_lib_crl PUBLIC Qt5::Core)
 
-# --- 3. desktop_lib_base (Base Utilities & Win Platform) ---
-file(GLOB BASE_SOURCES CONFIGURE_DEPENDS "lib_base/base/*.cpp")
-list(FILTER BASE_SOURCES EXCLUDE REGEX "crash_report_.*\\.cpp$")
-list(FILTER BASE_SOURCES EXCLUDE REGEX "_tests?\\.cpp$")
-list(FILTER BASE_SOURCES EXCLUDE REGEX "tests_.*\\.cpp$")
+# --- 3. desktop_lib_base (Base Utilities & Platform) ---
+set(BASE_SOURCES
+    lib_base/base/algorithm.cpp
+    lib_base/base/assertion.cpp
+    lib_base/base/bytes.cpp
+    lib_base/base/call_delayed.cpp
+    lib_base/base/concurrent_timer.cpp
+    lib_base/base/crc32hash.cpp
+    lib_base/base/debug_log.cpp
+    lib_base/base/integration.cpp
+    lib_base/base/options.cpp
+    lib_base/base/parse_helper.cpp
+    lib_base/base/qthelp_url.cpp
+    lib_base/base/random.cpp
+    lib_base/base/screen_reader_state.cpp
+    lib_base/base/timer.cpp
+    lib_base/base/unixtime.cpp)
 if(WIN32)
-    list(FILTER BASE_SOURCES EXCLUDE REGEX ".*_posix\\.cpp$")
-    file(GLOB BASE_PLATFORM_SOURCES CONFIGURE_DEPENDS
-        "lib_base/base/platform/win/*.cpp")
+    set(BASE_PLATFORM_SOURCES
+        lib_base/base/platform/win/base_file_utilities_win.cpp
+        lib_base/base/platform/win/base_screen_reader_state_win.cpp
+        lib_base/base/platform/win/base_windows_safe_library.cpp
+        lib_base/base/platform/win/base_windows_winrt.cpp)
 else()
-    list(FILTER BASE_SOURCES EXCLUDE REGEX ".*_win\\.cpp$")
     # These toolkit Linux files only use Qt 5 or public system APIs. The other
     # Linux files require the upstream GI C++ generator / Qt 6 integration;
     # product adapters below implement the subset consumed by the shared UI.
     set(BASE_PLATFORM_SOURCES
-        lib_base/base/platform/linux/base_battery_saving_linux.cpp
-        lib_base/base/platform/linux/base_global_shortcuts_linux.cpp
+        lib_base/base/platform/base_platform_info.cpp
         lib_base/base/platform/linux/base_info_linux.cpp
-        lib_base/base/platform/linux/base_layout_switch_linux.cpp
-        lib_base/base/platform/linux/base_linux_allocation_tracer.cpp
         lib_base/base/platform/linux/base_linux_library.cpp
         lib_base/base/platform/linux/base_linux_xcb_library.cpp
         lib_base/base/platform/linux/base_linux_xcb_utilities.cpp
-        lib_base/base/platform/linux/base_linux_xsettings.cpp
-        lib_base/base/platform/linux/base_network_reachability_linux.cpp
-        lib_base/base/platform/linux/base_process_linux.cpp
-        lib_base/base/platform/linux/base_system_unlock_linux.cpp
         linux/qt5_platform.cpp
         linux/qt5_screen_reader.cpp)
 endif()
@@ -100,7 +110,6 @@ endif()
 add_library(desktop_lib_base STATIC
     ${BASE_SOURCES}
     ${BASE_PLATFORM_SOURCES}
-    lib_base/base/platform/base_platform_info.cpp
 )
 
 target_precompile_headers(desktop_lib_base PRIVATE ${TDESKTOP_SRC_DIR}/lib_base/base/base_pch.h)
@@ -109,6 +118,8 @@ target_include_directories(desktop_lib_base PUBLIC
     ${TDESKTOP_SRC_DIR}/lib_base
     ${TDESKTOP_SRC_DIR}/lib_crl
     ${TDESKTOP_SRC_DIR}/lib_rpl
+)
+target_include_directories(desktop_lib_base SYSTEM BEFORE PUBLIC
     ${TDESKTOP_SRC_DIR}/ThirdParty/GSL/include
     ${TDESKTOP_SRC_DIR}/ThirdParty/range-v3/include
     ${TDESKTOP_SRC_DIR}/ThirdParty/expected/include
@@ -132,20 +143,86 @@ endif()
 target_compile_definitions(desktop_lib_base PUBLIC ${TDESKTOP_PLATFORM_DEFINITIONS})
 
 # --- 4. desktop_lib_ui (UI Widgets, Styles & Palette) ---
-file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS "lib_ui/ui/*.cpp")
-file(GLOB_RECURSE UI_EMOJI_SOURCES CONFIGURE_DEPENDS
-    "lib_ui/emoji_suggestions/*.cpp")
-list(FILTER UI_SOURCES EXCLUDE REGEX "tests_.*\\.cpp$")
-list(FILTER UI_SOURCES EXCLUDE REGEX "ui/platform/mac/.*")
-if(WIN32)
-    list(FILTER UI_SOURCES EXCLUDE REGEX "ui/platform/linux/.*")
-else()
-    list(FILTER UI_SOURCES EXCLUDE REGEX "ui/platform/win/.*")
-    list(FILTER UI_SOURCES EXCLUDE REGEX "ui/platform/linux/ui_window_title_linux\\.cpp$")
-    list(APPEND UI_SOURCES linux/qt5_window_title.cpp)
+set(UI_SOURCES
+    # Generated style / emoji data.
+    gen/emoji.cpp
+    gen/emoji_suggestions_data.cpp
+    gen/styles/palette.cpp
+    gen/styles/style_basic.cpp
+    gen/styles/style_widgets.cpp
+    # Emoji configuration and suggestions.
+    lib_ui/emoji_suggestions/emoji_suggestions.cpp
+    lib_ui/ui/emoji_config.cpp
+    # Core widgets, accessibility, integration and utilities.
+    lib_ui/ui/abstract_button.cpp
+    lib_ui/ui/accessible/ui_accessible_item.cpp
+    lib_ui/ui/accessible/ui_accessible_widget.cpp
+    lib_ui/ui/basic_click_handlers.cpp
+    lib_ui/ui/click_handler.cpp
+    lib_ui/ui/delayed_activation.cpp
+    lib_ui/ui/inactive_press.cpp
+    lib_ui/ui/integration.cpp
+    lib_ui/ui/round_rect.cpp
+    lib_ui/ui/rp_widget.cpp
+    lib_ui/ui/screen_reader_mode.cpp
+    lib_ui/ui/ui_utility.cpp
+    # Animations, images and GL detection.
+    lib_ui/ui/effects/animation_value.cpp
+    overrides/animations.cpp
+    lib_ui/ui/effects/cross_animation.cpp
+    lib_ui/ui/effects/numbers_animation.cpp
+    lib_ui/ui/effects/panel_animation.cpp
+    lib_ui/ui/effects/ripple_animation.cpp
+    lib_ui/ui/effects/spoiler_mess.cpp
+    lib_ui/ui/gl/gl_detection.cpp
+    lib_ui/ui/gl/gl_shader.cpp
+    lib_ui/ui/image/image_prepare.cpp
+    # Style core.
+    lib_ui/ui/style/style_core.cpp
+    lib_ui/ui/style/style_core_color.cpp
+    lib_ui/ui/style/style_core_direction.cpp
+    lib_ui/ui/style/style_core_font.cpp
+    lib_ui/ui/style/style_core_icon.cpp
+    lib_ui/ui/style/style_core_palette.cpp
+    lib_ui/ui/style/style_core_scale.cpp
+    lib_ui/ui/style/style_palette_colorizer.cpp
+    # Rich text layout engine.
+    lib_ui/ui/text/custom_emoji_instance.cpp
+    lib_ui/ui/text/text.cpp
+    lib_ui/ui/text/text_block.cpp
+    lib_ui/ui/text/text_block_parser.cpp
+    lib_ui/ui/text/text_custom_emoji.cpp
+    lib_ui/ui/text/text_entity.cpp
+    lib_ui/ui/text/text_extended_data.cpp
+    lib_ui/ui/text/text_html_tags.cpp
+    lib_ui/ui/text/text_renderer.cpp
+    lib_ui/ui/text/text_stack_engine.cpp
+    lib_ui/ui/text/text_utilities.cpp
+    lib_ui/ui/text/text_word_parser.cpp
+    # Toasts and widgets pulled in transitively by text / integration.
+    lib_ui/ui/toast/toast.cpp
+    lib_ui/ui/toast/toast_manager.cpp
+    lib_ui/ui/toast/toast_widget.cpp
+    lib_ui/ui/widgets/box_content_divider.cpp
+    lib_ui/ui/widgets/buttons.cpp
+    lib_ui/ui/widgets/checkbox.cpp
+    lib_ui/ui/widgets/fields/custom_field_object.cpp
+    lib_ui/ui/widgets/fields/input_field.cpp
+    lib_ui/ui/widgets/labels.cpp
+    lib_ui/ui/widgets/menu/menu.cpp
+    lib_ui/ui/widgets/menu/menu_action.cpp
+    lib_ui/ui/widgets/menu/menu_common.cpp
+    lib_ui/ui/widgets/menu/menu_item_base.cpp
+    lib_ui/ui/widgets/menu/menu_separator.cpp
+    lib_ui/ui/widgets/popup_menu.cpp
+    lib_ui/ui/widgets/scroll_area.cpp
+    lib_ui/ui/widgets/shadow.cpp
+    lib_ui/ui/widgets/tooltip.cpp
+    lib_ui/ui/wrap/padding_wrap.cpp)
+if(UNIX AND NOT APPLE)
+    list(APPEND UI_SOURCES
+        lib_ui/ui/platform/linux/ui_utility_linux.cpp)
 endif()
-
-file(GLOB_RECURSE UI_GEN_SOURCES CONFIGURE_DEPENDS "gen/*.cpp")
 
 # Qt Resources (fonts and windows theme icons)
 set(UI_RESOURCES lib_ui/fonts/fonts.qrc)
@@ -157,14 +234,12 @@ qt5_add_resources(UI_QRC_SOURCES ${UI_RESOURCES})
 
 add_library(desktop_lib_ui STATIC
     ${UI_SOURCES}
-    ${UI_EMOJI_SOURCES}
-    ${UI_GEN_SOURCES}
     ${UI_QRC_SOURCES}
 )
 
 target_precompile_headers(desktop_lib_ui PRIVATE ${TDESKTOP_SRC_DIR}/lib_ui/ui/ui_pch.h)
 if(MSVC)
-    target_compile_options(desktop_lib_ui PRIVATE /FI${TDESKTOP_SRC_DIR}/qt5_compat.h)
+    target_compile_options(desktop_lib_ui PRIVATE /utf-8 /FI${TDESKTOP_SRC_DIR}/qt5_compat.h)
 else()
     target_compile_options(desktop_lib_ui PRIVATE -include ${TDESKTOP_SRC_DIR}/qt5_compat.h)
     target_include_directories(desktop_lib_ui BEFORE PRIVATE ${TDESKTOP_SRC_DIR}/linux/include)
@@ -178,11 +253,12 @@ target_include_directories(desktop_lib_ui PUBLIC
     ${TDESKTOP_SRC_DIR}/lib_base
     ${TDESKTOP_SRC_DIR}/lib_crl
     ${TDESKTOP_SRC_DIR}/lib_rpl
+)
+target_include_directories(desktop_lib_ui SYSTEM BEFORE PUBLIC
     ${TDESKTOP_SRC_DIR}/ThirdParty/GSL/include
     ${TDESKTOP_SRC_DIR}/ThirdParty/range-v3/include
     ${TDESKTOP_SRC_DIR}/ThirdParty/expected/include
     ${TDESKTOP_SRC_DIR}/ThirdParty/xxHash
-
 )
 
 if(WIN32)
@@ -218,6 +294,7 @@ target_link_libraries(desktop_lib_ui PUBLIC
     ${TDESKTOP_PLATFORM_LIBRARIES}
 )
 if(WIN32)
+    target_compile_definitions(desktop_lib_ui PUBLIC KHRONOS_STATIC)
     target_link_libraries(desktop_lib_ui PUBLIC d3d9 dxgi d3d11 dxguid)
 else()
     target_link_libraries(desktop_lib_ui PUBLIC Qt5::CorePrivate Qt5::GuiPrivate Qt5::WidgetsPrivate)

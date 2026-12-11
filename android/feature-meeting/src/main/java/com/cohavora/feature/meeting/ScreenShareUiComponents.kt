@@ -47,6 +47,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.material3.TextButton
@@ -75,6 +76,7 @@ import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.DraggableFloatingContainer
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.tr
+import com.cohavora.core.media.AnnotationSyncBus
 import com.cohavora.core.model.FloatingDockState
 import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.ShareQualityMode
@@ -92,11 +94,14 @@ fun ScreenShareFloatingControlBar(
     stageSize: IntSize,
     onStopShare: () -> Unit,
     onToggleShareAudio: (Boolean) -> Unit,
+    onToggleAnnotation: () -> Unit,
+    annotationRunning: Boolean,
     dockState: FloatingDockState? = null,
     safeInsets: StageSafeInsets = StageSafeInsets(),
     onDockStateChanged: ((FloatingDockState) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val vectorOnlyShare by AnnotationSyncBus.vectorOnlyShare.collectAsState()
     var localCollapsed by rememberSaveable { mutableStateOf(false) }
     var localDockRight by rememberSaveable { mutableStateOf(false) }
     var localYRatio by rememberSaveable { mutableFloatStateOf(0.04f) }
@@ -285,6 +290,19 @@ fun ScreenShareFloatingControlBar(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1
                         )
+                    }
+
+                    androidx.compose.material3.TextButton(onClick = onToggleAnnotation) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                tr(if (annotationRunning) S.meeting_share_annotation_close else S.meeting_more_annotation),
+                                color = if (annotationRunning) Color(0xFF2DD4BF) else Color.White,
+                                maxLines = 1,
+                            )
+                            if (vectorOnlyShare) {
+                                Text(tr(S.meeting_share_annotation_viewers_only), color = Color.White, fontSize = 11.sp)
+                            }
+                        }
                     }
 
                     if (!dockRight) {
@@ -702,7 +720,6 @@ fun ActiveShareSettingsSheetContent(
     onToggleFloatingBar: (Boolean) -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onToggleCrossAppAnnotation: () -> Unit,
-    onOpenShareConsole: () -> Unit,
     onStopShare: () -> Unit,
     shareDndProtection: Boolean = false,
     dndPermissionGranted: Boolean = false,
@@ -712,6 +729,7 @@ fun ActiveShareSettingsSheetContent(
     onToggleStatusBarMask: (Boolean) -> Unit = {}
 ) {
     val p = CohavoraThemeTokens.palette
+    val vectorOnlyShare by AnnotationSyncBus.vectorOnlyShare.collectAsState()
     val duration = "%02d:%02d".format(shareState.elapsedSeconds / 60L, shareState.elapsedSeconds % 60L)
     val contentHidden = !shareState.capturedContentVisible && !shareState.paused
     Column(
@@ -798,6 +816,9 @@ fun ActiveShareSettingsSheetContent(
                     .weight(1f)
                     .testTag(CohavoraTestTags.SHARE_ACTIVE_ANNOTATION_BTN)
             )
+        }
+        if (vectorOnlyShare) {
+            Text(tr(S.meeting_share_annotation_viewers_only_hint), color = p.textSub, fontSize = 12.sp)
         }
 
         CohavoraCard(
@@ -957,15 +978,6 @@ fun ActiveShareSettingsSheetContent(
             }
         }
         }
-
-        CohavoraOutlineButton(
-            text = tr(S.meeting_share_open_console),
-            icon = Icons.Rounded.OpenInFull,
-            onClick = onOpenShareConsole,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(CohavoraTestTags.SHARE_ACTIVE_CONSOLE_BTN)
-        )
 
         Button(
             onClick = onStopShare,

@@ -1,12 +1,15 @@
 import { webSocket } from '@kit.NetworkKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { JSON, util } from '@kit.ArkTS';
-import { BusinessNativeBridge, NativeRetrySchedule } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger, NativeRetrySchedule } from 'core_kernel';
 import {
+  ActiveSessionInfo,
   CallInviteMessage,
   ContactPresenceEntry,
   UserPresenceStatus
 } from 'core_model';
+import { AuthRequestPolicy, CredentialRejectionV2 } from './AuthRequestPolicy';
+import { TokenRefreshOutcome, TokenRefreshStatus } from './OpenMeetingHttpClient';
 import { OpenMeetingEndpoints } from './OpenMeetingEndpoints';
 import { JsonFieldReader, OpenMeetingJsonParsers } from './OpenMeetingJsonParsers';
 
@@ -22,6 +25,7 @@ export enum UserStreamEventKind {
   SYNC_SEQ_ADVANCED = 'sync_seq_advanced',
   SESSION_KICKED = 'session_kicked',
   SESSION_AUTH_REJECTED = 'session_auth_rejected',
+  SESSION_DEVICES_CHANGED = 'session_devices_changed',
   CONTACT_RELATION_UPDATED = 'contact_relation_updated',
   CONTACT_REQUEST_RECEIVED = 'contact_request_received',
   CONTACT_REQUEST_HANDLED = 'contact_request_handled',
@@ -32,7 +36,8 @@ export enum UserStreamEventKind {
   CALL_ACCEPTED = 'call_accepted',
   CALL_REJECTED = 'call_rejected',
   CALL_CANCELLED = 'call_cancelled',
-  CALL_TIMEOUT = 'call_timeout'
+  CALL_TIMEOUT = 'call_timeout',
+  CALL_HANDLED_ELSEWHERE = 'call_handled_elsewhere'
 }
 
 export interface UserStreamEvent {
@@ -45,10 +50,15 @@ export interface UserStreamEvent {
   presenceItems: Array<ContactPresenceEntry>;
   callInvite: CallInviteMessage | null;
   rawPayloadJson: string;
+  activeSessions?: Array<ActiveSessionInfo>;
+  handledCallId?: string;
+  handledAction?: string;
+  handledSessionId?: string;
 }
 
 export type UserStreamEventListener = (event: UserStreamEvent) => void;
 export type EventStreamStateListener = (state: EventStreamConnectionState) => void;
+export type WsTokenRefreshNeededHandler = (failedToken: string) => Promise<TokenRefreshOutcome>;
 
 const WS_CLOSE_SESSION_KICKED: number = 4001;
 const HEARTBEAT_INTERVAL_MS: number = 20000;
@@ -75,9 +85,20 @@ export class UserEventStreamClient {
   private lastWsActivityMs: number = 0;
   private fixedWatchIds: Array<string> = [];
   private viewportWatchIds: Array<string> = [];
+  private onRecoverableAccessExpired: WsTokenRefreshNeededHandler | null = null;
 
   private eventListeners: Array<UserStreamEventListener> = [];
   private stateListeners: Array<EventStreamStateListener> = [];
+
+  public setRecoverableAccessExpiredHandler(handler: WsTokenRefreshNeededHandler | null): void {
+    this.onRecoverableAccessExpired = handler;
+  }
+
+  public updateToken(nextToken: string): void {
+    if (nextToken.trim().length > 0) {
+      this.activeToken = nextToken;
+    }
+  }
 
   public addEventListener(listener: UserStreamEventListener): void {
     if (this.eventListeners.indexOf(listener) < 0) {
@@ -145,10 +166,12 @@ export class UserEventStreamClient {
         if (!sent) {
           this.handleProbeFailure(serial, authGen, targetWs);
         }
-      }).catch(() => {
+      }).catch((sendErr: Object) => {
+        CohavoraLogger.warn('UserEventStream', 'probeSendReject', sendErr);
         this.handleProbeFailure(serial, authGen, targetWs);
       });
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('UserEventStream', 'probeSendThrow', err as Object);
       this.handleProbeFailure(serial, authGen, targetWs);
     }
   }
@@ -174,9 +197,19 @@ export class UserEventStreamClient {
     this.ws = null;
     if (currentWs !== null) {
       try {
-        currentWs.close({ code: 1000, reason: reason }).catch(() => {});
-      } catch (_) {
-        // Ignore socket already closed.
+        currentWs.close({ code: 1000, reason: reason }).catch((closeErr: Object) => {
+          CohavoraLogger.debug(
+            'UserEventStream',
+            'closeSocketAsync',
+            CohavoraLogger.formatSafeError(closeErr)
+          );
+        });
+      } catch (closeSyncErr) {
+        CohavoraLogger.debug(
+          'UserEventStream',
+          'closeSocketSync',
+          CohavoraLogger.formatSafeError(closeSyncErr as Object)
+        );
       }
     }
   }
@@ -298,7 +331,84 @@ export class UserEventStreamClient {
       }
       this.ws = null;
       this.clearTimers();
-      if (err.code === 401 || err.code === 403) {
+      const rejV2: CredentialRejectionV2 = AuthRequestPolicy.classifyRejectionV2(
+        err.code,
+        err.code,
+        err.message
+      );
+      if (rejV2 === CredentialRejectionV2.TRANSIENT_BACKEND_UNAVAILABLE) {
+        this.scheduleReconnect(serial, authGen, err.code, err.message);
+        return;
+      }
+      if (
+        rejV2 === CredentialRejectionV2.TERMINAL_DUPLICATED_LOGIN ||
+        rejV2 === CredentialRejectionV2.TERMINAL_PASSWORD_CHANGED ||
+        rejV2 === CredentialRejectionV2.TERMINAL_ACCOUNT_DISABLED ||
+        rejV2 === CredentialRejectionV2.TERMINAL_SESSION_REVOKED ||
+        rejV2 === CredentialRejectionV2.TERMINAL_REFRESH_EXPIRED
+      ) {
+        this.connectionSerial += 1;
+        this.setState(EventStreamConnectionState.DISCONNECTED);
+        const mappedReason: string = rejV2 === CredentialRejectionV2.TERMINAL_DUPLICATED_LOGIN
+          ? 'duplicated_login'
+          : (rejV2 === CredentialRejectionV2.TERMINAL_PASSWORD_CHANGED
+              ? 'password_changed'
+              : (rejV2 === CredentialRejectionV2.TERMINAL_ACCOUNT_DISABLED
+                  ? 'account_disabled'
+                  : (rejV2 === CredentialRejectionV2.TERMINAL_REFRESH_EXPIRED
+                      ? 'refresh_expired'
+                      : 'token_revoked')));
+        this.emitEvent({
+          kind: UserStreamEventKind.SESSION_KICKED,
+          seq: 0,
+          latestSeq: this.lastSeq,
+          syncResetRequired: false,
+          reason: err.message.length > 0 ? err.message : mappedReason,
+          treeVersion: 0,
+          presenceItems: [],
+          callInvite: null,
+          rawPayloadJson: '{}'
+        });
+        return;
+      }
+      if (rejV2 === CredentialRejectionV2.RECOVERABLE_ACCESS_EXPIRED || err.code === 401 || err.code === 403) {
+        const failedToken: string = this.activeToken;
+        const refreshHandler: WsTokenRefreshNeededHandler | null = this.onRecoverableAccessExpired;
+        if (refreshHandler !== null && failedToken.length > 0) {
+          refreshHandler(failedToken).then((outcome: TokenRefreshOutcome) => {
+            if (serial !== this.connectionSerial || authGen !== this.activeAuthGen) {
+              return;
+            }
+            if (outcome.status === TokenRefreshStatus.REFRESHED && outcome.newToken.length > 0) {
+              this.activeToken = outcome.newToken;
+              this.retryAttempt = 0;
+              this.connectionSerial += 1;
+              this.openConnection(this.connectionSerial, this.activeAuthGen, false);
+              return;
+            }
+            if (outcome.status === TokenRefreshStatus.TERMINAL_FAILURE) {
+              this.connectionSerial += 1;
+              this.setState(EventStreamConnectionState.DISCONNECTED);
+              this.emitEvent({
+                kind: UserStreamEventKind.SESSION_AUTH_REJECTED,
+                seq: 0,
+                latestSeq: this.lastSeq,
+                syncResetRequired: false,
+                reason: err.message.length > 0 ? err.message : 'token_expired',
+                treeVersion: 0,
+                presenceItems: [],
+                callInvite: null,
+                rawPayloadJson: '{}'
+              });
+              return;
+            }
+            this.scheduleReconnect(serial, authGen, err.code, err.message);
+          }).catch((refreshErr: Object) => {
+            CohavoraLogger.warn('UserEventStream', 'wsTokenRefresh', refreshErr);
+            this.scheduleReconnect(serial, authGen, err.code, err.message);
+          });
+          return;
+        }
         this.connectionSerial += 1;
         this.setState(EventStreamConnectionState.DISCONNECTED);
         this.emitEvent({
@@ -427,7 +537,9 @@ export class UserEventStreamClient {
     const pingMap: Record<string, string> = {};
     pingMap['type'] = 'ping';
     pingMap['manualStatus'] = this.manualStatusWire;
-    this.ws.send(JSON.stringify(pingMap)).catch(() => {});
+    this.ws.send(JSON.stringify(pingMap)).catch((err: Object) => {
+      CohavoraLogger.warn('UserEventStream', 'sendPing', err);
+    });
   }
 
   private writePresenceWatch(socket: webSocket.WebSocket): void {
@@ -435,7 +547,9 @@ export class UserEventStreamClient {
     payload['type'] = 'presence.watch';
     payload['fixedUserIDs'] = this.fixedWatchIds;
     payload['userIDs'] = this.viewportWatchIds;
-    socket.send(JSON.stringify(payload)).catch(() => {});
+    socket.send(JSON.stringify(payload)).catch((err: Object) => {
+      CohavoraLogger.warn('UserEventStream', 'sendPresenceWatch', err);
+    });
   }
 
   private dispatchFrame(root: Record<string, Object>, serial: number, authGen: number): void {
@@ -467,6 +581,13 @@ export class UserEventStreamClient {
         ? OpenMeetingJsonParsers.parseCallInviteMessage(activeCallRec)
         : null;
 
+      const hasActiveSessions: boolean = payload['activeSessions'] !== undefined;
+      const activeSessions: Array<ActiveSessionInfo> | undefined = hasActiveSessions
+        ? OpenMeetingJsonParsers.parseActiveSessionArray(
+            JsonFieldReader.arr(payload, 'activeSessions')
+          )
+        : undefined;
+
       this.emitEvent({
         kind: UserStreamEventKind.HELLO,
         seq: seq,
@@ -476,7 +597,10 @@ export class UserEventStreamClient {
         treeVersion: 0,
         presenceItems: presenceItems,
         callInvite: activeCall,
-        rawPayloadJson: activeCall !== null ? JSON.stringify(payload) : ''
+        rawPayloadJson: (activeCall !== null && activeCallRec !== null)
+          ? this.buildCallFrameJson('call.incoming', activeCallRec)
+          : '',
+        activeSessions: activeSessions
       });
 
       if (!syncReset) {
@@ -506,6 +630,44 @@ export class UserEventStreamClient {
           rawPayloadJson: ''
         });
       }
+      return;
+    }
+
+    if (frameType === 'session.devices_changed') {
+      const rawArr: Array<Object> = payload['sessions'] !== undefined
+        ? JsonFieldReader.arr(payload, 'sessions')
+        : JsonFieldReader.arr(payload, 'activeSessions');
+      const sessions: Array<ActiveSessionInfo> = OpenMeetingJsonParsers.parseActiveSessionArray(rawArr);
+      this.emitEvent({
+        kind: UserStreamEventKind.SESSION_DEVICES_CHANGED,
+        seq: seq,
+        latestSeq: this.lastSeq,
+        syncResetRequired: false,
+        reason: '',
+        treeVersion: 0,
+        presenceItems: [],
+        callInvite: null,
+        rawPayloadJson: '',
+        activeSessions: sessions
+      });
+      return;
+    }
+
+    if (frameType === 'call.handled_elsewhere') {
+      this.emitEvent({
+        kind: UserStreamEventKind.CALL_HANDLED_ELSEWHERE,
+        seq: seq,
+        latestSeq: this.lastSeq,
+        syncResetRequired: false,
+        reason: '',
+        treeVersion: 0,
+        presenceItems: [],
+        callInvite: null,
+        rawPayloadJson: '',
+        handledCallId: JsonFieldReader.str(payload, 'callID', JsonFieldReader.str(payload, 'callId')),
+        handledAction: JsonFieldReader.str(payload, 'action'),
+        handledSessionId: JsonFieldReader.str(payload, 'handledSessionID', JsonFieldReader.str(payload, 'handledSessionId'))
+      });
       return;
     }
 
@@ -566,16 +728,26 @@ export class UserEventStreamClient {
       } else if (frameType === 'call.timeout') {
         kind = UserStreamEventKind.CALL_TIMEOUT;
       }
+      const sessRec: Record<string, Object> | null = JsonFieldReader.obj(payload, 'session');
+      const callReason: string = JsonFieldReader.str(
+        payload,
+        'reason',
+        JsonFieldReader.str(
+          payload,
+          'state',
+          sessRec !== null ? JsonFieldReader.str(sessRec, 'reason', JsonFieldReader.str(sessRec, 'state')) : ''
+        )
+      );
       this.emitEvent({
         kind: kind,
         seq: seq,
         latestSeq: this.lastSeq,
         syncResetRequired: false,
-        reason: JsonFieldReader.str(payload, 'reason'),
+        reason: callReason,
         treeVersion: 0,
         presenceItems: [],
         callInvite: OpenMeetingJsonParsers.parseCallInviteMessage(payload),
-        rawPayloadJson: JSON.stringify(payload)
+        rawPayloadJson: this.buildCallFrameJson(frameType, payload)
       });
       return;
     }
@@ -604,6 +776,17 @@ export class UserEventStreamClient {
       callInvite: null,
       rawPayloadJson: ''
     });
+  }
+
+  private buildCallFrameJson(frameType: string, payloadObj: Record<string, Object>): string {
+    const out: Record<string, Object> = {};
+    const keys: Array<string> = Object.keys(payloadObj);
+    for (let i: number = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      out[k] = payloadObj[k];
+    }
+    out['type'] = frameType;
+    return JSON.stringify(out);
   }
 
   private setState(next: EventStreamConnectionState): void {

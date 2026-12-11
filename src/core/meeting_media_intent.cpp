@@ -103,8 +103,14 @@ MediaIntentTransition MeetingMediaIntentController::BeginSession(
     _snapshot.reconnect_policy = reconnect_policy;
     _snapshot.mic_desired = initial_mic_desired;
     _snapshot.mic_effective = initial_mic_desired;
+    _snapshot.mic_prep_state = PrepAttemptState::NotStarted;
+    _snapshot.mic_mute_revision = 1;
+    _snapshot.applied_mic_mute_revision = 0;
     _snapshot.cam_desired = initial_cam_desired;
     _snapshot.cam_effective = initial_cam_desired;
+    _snapshot.cam_prep_state = PrepAttemptState::NotStarted;
+    _snapshot.cam_mute_revision = 1;
+    _snapshot.applied_cam_mute_revision = 0;
     _snapshot.preferred_camera_id = preferred_camera_id;
     _snapshot.selected_camera_id = std::move(preferred_camera_id);
     return Accept(kMediaActionNone);
@@ -116,6 +122,7 @@ MediaIntentTransition MeetingMediaIntentController::SetUserMicDesired(
     if (!IsCurrentGeneration(session_generation)) {
         return RejectStale();
     }
+    ++_snapshot.mic_mute_revision;
     if (!desired) {
         // Explicit user mute cancels any pending interruption auto-resume.
         _snapshot.mic_desired = false;
@@ -155,6 +162,7 @@ MediaIntentTransition MeetingMediaIntentController::SetUserCamDesired(
     if (!IsCurrentGeneration(session_generation)) {
         return RejectStale();
     }
+    ++_snapshot.cam_mute_revision;
     if (preferred_camera_id.has_value()) {
         _snapshot.preferred_camera_id = *preferred_camera_id;
         if (!preferred_camera_id->empty()) {
@@ -193,11 +201,13 @@ MediaIntentTransition MeetingMediaIntentController::OnPermissionDenied(
         _snapshot.cam_effective = false;
         _snapshot.cam_suspended_by_system = false;
         _snapshot.cam_auto_resume_permitted = false;
+        ++_snapshot.cam_mute_revision;
     } else {
         _snapshot.mic_desired = false;
         _snapshot.mic_effective = false;
         _snapshot.mic_suspended_by_system = false;
         _snapshot.mic_auto_resume_permitted = false;
+        ++_snapshot.mic_mute_revision;
     }
     return Accept(kMediaActionNone);
 }
@@ -221,6 +231,10 @@ MediaIntentTransition MeetingMediaIntentController::OnSystemInterrupt(
             actions |= kMediaActionSuspendMic;
         }
         // Permanent audio focus loss revokes desired mic so focus regain won't unmute.
+        if (_snapshot.mic_desired || _snapshot.mic_effective ||
+            _snapshot.mic_suspended_by_system || _snapshot.mic_auto_resume_permitted) {
+            ++_snapshot.mic_mute_revision;
+        }
         _snapshot.mic_desired = false;
         _snapshot.mic_effective = false;
         _snapshot.mic_suspended_by_system = false;
@@ -229,6 +243,7 @@ MediaIntentTransition MeetingMediaIntentController::OnSystemInterrupt(
         if (_snapshot.mic_effective || (_snapshot.mic_desired && !_snapshot.mic_suspended_by_system)) {
             if (_snapshot.mic_effective) {
                 actions |= kMediaActionSuspendMic;
+                ++_snapshot.mic_mute_revision;
             }
             _snapshot.mic_effective = false;
             _snapshot.mic_suspended_by_system = true;
@@ -242,6 +257,7 @@ MediaIntentTransition MeetingMediaIntentController::OnSystemInterrupt(
         if (_snapshot.cam_effective || (_snapshot.cam_desired && !_snapshot.cam_suspended_by_system)) {
             if (_snapshot.cam_effective) {
                 actions |= kMediaActionSuspendCam;
+                ++_snapshot.cam_mute_revision;
             }
             _snapshot.cam_effective = false;
             _snapshot.cam_suspended_by_system = true;
@@ -292,6 +308,7 @@ MediaIntentTransition MeetingMediaIntentController::OnSystemResume(
         _snapshot.mic_auto_resume_permitted = false;
         if (canResumeMic) {
             _snapshot.mic_effective = true;
+            ++_snapshot.mic_mute_revision;
             actions |= kMediaActionResumeMic;
         }
     }
@@ -303,6 +320,7 @@ MediaIntentTransition MeetingMediaIntentController::OnSystemResume(
         _snapshot.cam_auto_resume_permitted = false;
         if (canResumeCam) {
             _snapshot.cam_effective = true;
+            ++_snapshot.cam_mute_revision;
             actions |= ((reasons & kInterruptCameraUnavailable) != 0)
                 ? kMediaActionRecoverCamera
                 : kMediaActionResumeCam;
@@ -343,6 +361,7 @@ MediaIntentTransition MeetingMediaIntentController::OnCameraDevicesChanged(
         if (!_snapshot.cam_desired) {
             if (_snapshot.cam_effective) {
                 actions |= kMediaActionSuspendCam;
+                ++_snapshot.cam_mute_revision;
             }
             _snapshot.cam_effective = false;
             _snapshot.cam_suspended_by_system = false;
@@ -353,6 +372,7 @@ MediaIntentTransition MeetingMediaIntentController::OnCameraDevicesChanged(
 
         actions |= kMediaActionSuspendCam;
         _snapshot.cam_effective = false;
+        ++_snapshot.cam_mute_revision;
         const std::string replacement =
             SelectCameraId(available_camera_ids, _snapshot.preferred_camera_id);
         const bool hardOtherBlocker =
@@ -388,6 +408,7 @@ MediaIntentTransition MeetingMediaIntentController::OnCameraDevicesChanged(
                 _snapshot.cam_effective = true;
                 _snapshot.cam_suspended_by_system = false;
                 _snapshot.cam_auto_resume_permitted = false;
+                ++_snapshot.cam_mute_revision;
                 actions |= kMediaActionRecoverCamera;
             }
         }
@@ -505,8 +526,16 @@ MediaIntentTransition MeetingMediaIntentController::OnReconnectStarted(
         if (_snapshot.mic_effective) {
             actions |= kMediaActionSuspendMic;
         }
+        if (_snapshot.mic_desired || _snapshot.mic_effective ||
+            _snapshot.mic_suspended_by_system || _snapshot.mic_auto_resume_permitted) {
+            ++_snapshot.mic_mute_revision;
+        }
         if (_snapshot.cam_effective) {
             actions |= kMediaActionSuspendCam;
+        }
+        if (_snapshot.cam_desired || _snapshot.cam_effective ||
+            _snapshot.cam_suspended_by_system || _snapshot.cam_auto_resume_permitted) {
+            ++_snapshot.cam_mute_revision;
         }
         _snapshot.mic_desired = false;
         _snapshot.mic_effective = false;
@@ -520,6 +549,7 @@ MediaIntentTransition MeetingMediaIntentController::OnReconnectStarted(
         if (_snapshot.mic_effective || (_snapshot.mic_desired && !_snapshot.mic_suspended_by_system)) {
             if (_snapshot.mic_effective) {
                 actions |= kMediaActionSuspendMic;
+                ++_snapshot.mic_mute_revision;
             }
             _snapshot.mic_effective = false;
             _snapshot.mic_suspended_by_system = true;
@@ -530,6 +560,7 @@ MediaIntentTransition MeetingMediaIntentController::OnReconnectStarted(
         if (_snapshot.cam_effective || (_snapshot.cam_desired && !_snapshot.cam_suspended_by_system)) {
             if (_snapshot.cam_effective) {
                 actions |= kMediaActionSuspendCam;
+                ++_snapshot.cam_mute_revision;
             }
             _snapshot.cam_effective = false;
             _snapshot.cam_suspended_by_system = true;
@@ -551,6 +582,50 @@ MediaIntentTransition MeetingMediaIntentController::EndSession(
         return RejectStale();
     }
     Reset();
+    return Accept(kMediaActionNone);
+}
+
+MediaIntentTransition MeetingMediaIntentController::MarkMicPrepState(
+    std::uint64_t session_generation,
+    PrepAttemptState state) {
+    if (!IsCurrentGeneration(session_generation)) {
+        return RejectStale();
+    }
+    _snapshot.mic_prep_state = state;
+    return Accept(kMediaActionNone);
+}
+
+MediaIntentTransition MeetingMediaIntentController::MarkCamPrepState(
+    std::uint64_t session_generation,
+    PrepAttemptState state) {
+    if (!IsCurrentGeneration(session_generation)) {
+        return RejectStale();
+    }
+    _snapshot.cam_prep_state = state;
+    return Accept(kMediaActionNone);
+}
+
+MediaIntentTransition MeetingMediaIntentController::OnMicMuteApplied(
+    std::uint64_t session_generation,
+    std::uint64_t revision) {
+    if (!IsCurrentGeneration(session_generation) ||
+        revision == 0 ||
+        revision != _snapshot.mic_mute_revision) {
+        return RejectStale();
+    }
+    _snapshot.applied_mic_mute_revision = revision;
+    return Accept(kMediaActionNone);
+}
+
+MediaIntentTransition MeetingMediaIntentController::OnCamMuteApplied(
+    std::uint64_t session_generation,
+    std::uint64_t revision) {
+    if (!IsCurrentGeneration(session_generation) ||
+        revision == 0 ||
+        revision != _snapshot.cam_mute_revision) {
+        return RejectStale();
+    }
+    _snapshot.applied_cam_mute_revision = revision;
     return Accept(kMediaActionNone);
 }
 

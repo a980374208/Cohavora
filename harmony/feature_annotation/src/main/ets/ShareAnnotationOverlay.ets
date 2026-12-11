@@ -186,10 +186,11 @@ export struct ShareAnnotationCanvasStage {
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @Prop roomHandle: number = 0;
   @Prop localIdentity: string = 'local';
-  @Prop targetStreamId: string = 'screen_share';
+  @Prop @Watch('onTargetStreamChanged') targetStreamId: string = 'screen_share';
   @Prop @Watch('onDrawModePropChanged') drawMode: boolean = true;
   @Prop showGlowingToggleBall: boolean = false;
   @Prop hideBottomToolbar: boolean = false;
+  @Prop readOnly: boolean = false;
   @Prop modeStatusLabel: string = '';
   @StorageProp(ANN_STORAGE_ACTION_SEQ) @Watch('onExternalActionChanged') externalActionSeq: number = 0;
 
@@ -223,12 +224,23 @@ export struct ShareAnnotationCanvasStage {
   onDrawModePropChanged(): void {
     if (!this.drawMode) {
       this.activeDraft = null;
-      this.laserPoint = null;
+      this.stopLocalLaser();
     }
     this.redraw();
   }
 
+  onTargetStreamChanged(): void {
+    this.activeDraft = null;
+    this.laserPoint = null;
+    this.showTextDialog = false;
+    this.lastLaserSentAtMs = 0;
+    this.syncFromBus(this.annotationBus?.getStrokes() ?? []);
+  }
+
   onExternalActionChanged(): void {
+    if (this.readOnly) {
+      return;
+    }
     const cmd: string = AppStorage.get<string>(ANN_STORAGE_ACTION_CMD) ?? '';
     if (cmd === 'undo') {
       this.performUndo();
@@ -249,6 +261,7 @@ export struct ShareAnnotationCanvasStage {
   }
 
   aboutToDisappear(): void {
+    this.stopLocalLaser();
     this.releaseCommittedLayer();
     if (this.annotationBus !== null && this.busListener !== null) {
       this.annotationBus.removeListener(this.busListener);
@@ -272,34 +285,37 @@ export struct ShareAnnotationCanvasStage {
   }
 
   private syncFromBus(busStrokes: Array<AnnotationStroke>): void {
-    const preservedShapes: Array<AnnotationOverlayItem> = [];
-    for (let i = 0; i < this.items.length; i++) {
-      const existing = this.items[i];
-      if (
-        existing.tool === AnnotationUiTool.LINE ||
-        existing.tool === AnnotationUiTool.RECTANGLE ||
-        existing.tool === AnnotationUiTool.ELLIPSE ||
-        existing.tool === AnnotationUiTool.TEXT
-      ) {
-        preservedShapes.push(existing);
-      }
-    }
     const next: Array<AnnotationOverlayItem> = [];
     for (let i = 0; i < busStrokes.length; i++) {
       const st = busStrokes[i];
+      if (st.targetStreamId !== this.targetStreamId) {
+        continue;
+      }
+      let tool: AnnotationUiTool = mapCoreAnnotationTool(st.tool);
+      switch (st.shapeTool) {
+        case AnnotationUiTool.LINE:
+          tool = AnnotationUiTool.LINE;
+          break;
+        case AnnotationUiTool.RECTANGLE:
+          tool = AnnotationUiTool.RECTANGLE;
+          break;
+        case AnnotationUiTool.ELLIPSE:
+          tool = AnnotationUiTool.ELLIPSE;
+          break;
+        case AnnotationUiTool.TEXT:
+          tool = AnnotationUiTool.TEXT;
+          break;
+      }
       next.push({
         id: st.strokeId,
         authorId: st.authorId,
-        tool: mapCoreAnnotationTool(st.tool),
+        tool: tool,
         colorArgb: st.colorArgb,
         widthNormalized: st.widthNormalized,
         points: copyAnnotationPoints(st.points),
-        text: '',
+        text: st.text ?? '',
         targetStreamId: st.targetStreamId
       });
-    }
-    for (let j = 0; j < preservedShapes.length; j++) {
-      next.push(preservedShapes[j]);
     }
     this.items = next;
     this.committedDirty = true;
@@ -358,29 +374,29 @@ export struct ShareAnnotationCanvasStage {
   }
 
   private performUndo(): void {
-    if (this.items.length === 0) {
-      return;
-    }
-    this.items.pop();
-    this.committedDirty = true;
     if (this.annotationBus !== null && this.roomHandle > 0) {
       try {
         this.annotationBus.undoByAuthor(this.roomHandle, this.localIdentity, this.targetStreamId);
       } catch (_err) {
       }
+      return;
     }
+    this.items.pop();
+    this.committedDirty = true;
     this.redraw();
   }
 
   private performClear(): void {
-    this.items = [];
     this.activeDraft = null;
+    this.stopLocalLaser();
     this.committedDirty = true;
     if (this.annotationBus !== null && this.roomHandle > 0) {
       try {
-        this.annotationBus.clearAll(this.roomHandle, this.localIdentity, this.targetStreamId);
+        this.annotationBus.clearOwnStrokes(this.roomHandle, this.localIdentity, this.targetStreamId);
       } catch (_err) {
       }
+    } else {
+      this.items = [];
     }
     this.redraw();
   }
@@ -395,11 +411,21 @@ export struct ShareAnnotationCanvasStage {
   }
 
   private handleCanvasTouch(event: TouchEvent): void {
-    if (!this.drawMode || event.touches.length === 0) {
+    if (this.readOnly || !this.drawMode) {
       return;
     }
-    const pt: AnnotationPoint = this.toNorm(event.touches[0]);
-    if (event.type === TouchType.Down) {
+    if ((event.type === TouchType.Up || event.type === TouchType.Cancel) && this.laserPoint !== null) {
+      this.stopLocalLaser();
+      this.redraw();
+      return;
+    }
+    if (event.type === TouchType.Cancel) {
+      this.activeDraft = null;
+      this.redraw();
+      return;
+    }
+    if (event.type === TouchType.Down && event.touches.length > 0) {
+      const pt: AnnotationPoint = this.toNorm(event.touches[0]);
       if (this.selectedTool === AnnotationUiTool.TEXT) {
         this.pendingTextPoint = pt;
         this.pendingText = '';
@@ -433,7 +459,8 @@ export struct ShareAnnotationCanvasStage {
         targetStreamId: this.targetStreamId
       };
       this.redraw();
-    } else if (event.type === TouchType.Move) {
+    } else if (event.type === TouchType.Move && event.touches.length > 0) {
+      const pt: AnnotationPoint = this.toNorm(event.touches[0]);
       if (this.selectedTool === AnnotationUiTool.ERASER) {
         this.eraseNear(pt.x, pt.y);
         return;
@@ -475,12 +502,7 @@ export struct ShareAnnotationCanvasStage {
         }
         this.redraw();
       }
-    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-      if (this.selectedTool === AnnotationUiTool.LASER) {
-        this.laserPoint = null;
-        this.redraw();
-        return;
-      }
+    } else if (event.type === TouchType.Up) {
       if (this.activeDraft !== null) {
         const done: AnnotationOverlayItem = {
           id: this.activeDraft.id,
@@ -535,13 +557,29 @@ export struct ShareAnnotationCanvasStage {
     this.committedDirty = false;
   }
 
+  private stopLocalLaser(): void {
+    if (this.laserPoint === null) {
+      return;
+    }
+    this.laserPoint = null;
+    this.lastLaserSentAtMs = 0;
+    try {
+      this.annotationBus?.publishLaser(this.roomHandle, this.localIdentity, null, this.targetStreamId);
+    } catch (_err) {
+    }
+  }
+
   private redraw(): void {
     const w: number = this.canvasWidth;
     const h: number = this.canvasHeight;
     if (w <= 1 || h <= 1) {
       return;
     }
-    if (
+    if (this.items.length === 0) {
+      if (this.committedBitmap !== null) {
+        this.releaseCommittedLayer();
+      }
+    } else if (
       this.committedDirty ||
       this.committedBitmap === null ||
       this.committedW !== w ||
@@ -556,9 +594,11 @@ export struct ShareAnnotationCanvasStage {
     if (this.activeDraft !== null) {
       drawAnnotationItem(this.ctx, this.activeDraft, w, h);
     }
-    if (this.laserPoint !== null) {
-      const lx: number = this.laserPoint.x * w;
-      const ly: number = this.laserPoint.y * h;
+    const laserPoint: AnnotationPoint | null =
+      this.laserPoint ?? this.annotationBus?.getLaserPoint(this.targetStreamId) ?? null;
+    if (laserPoint !== null) {
+      const lx: number = laserPoint.x * w;
+      const ly: number = laserPoint.y * h;
       this.ctx.save();
       this.ctx.fillStyle = 'rgba(239, 68, 68, 0.30)';
       this.ctx.beginPath();
@@ -870,6 +910,7 @@ export struct ShareAnnotationOverlay {
   @Prop localIdentity: string = 'local';
   @Prop targetStreamId: string = 'screen_share';
   @Prop drawMode: boolean = true;
+  @Prop hideBottomToolbar: boolean = false;
   annotationBus: AnnotationSyncBus | null = null;
   onToggleDrawMode: (nextDrawMode: boolean) => void = (_m: boolean) => {};
   onExit: () => void = () => {};
@@ -880,6 +921,8 @@ export struct ShareAnnotationOverlay {
       localIdentity: this.localIdentity,
       targetStreamId: this.targetStreamId,
       drawMode: this.drawMode,
+      hideBottomToolbar: this.hideBottomToolbar,
+      readOnly: this.hideBottomToolbar,
       showGlowingToggleBall: false,
       annotationBus: this.annotationBus,
       onToggleDrawMode: this.onToggleDrawMode,

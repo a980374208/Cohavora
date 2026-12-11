@@ -63,16 +63,14 @@ const char* cohavora_business_abi_tag(void) {
 }
 
 cohavora_recorder* cohavora_recorder_create(void) {
-    try {
+    return GuardValue<cohavora_recorder*>(nullptr, []() {
         return new cohavora_recorder();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_recorder_destroy(cohavora_recorder* recorder) {
     if (!recorder) return;
-    try {
+    GuardVoid([&]() {
         if (recorder->cb_state) {
             std::lock_guard lock(recorder->cb_state->mutex);
             recorder->cb_state->callback = nullptr;
@@ -82,17 +80,17 @@ void cohavora_recorder_destroy(cohavora_recorder* recorder) {
             recorder->impl->SetStateCallback({});
             recorder->impl->Stop();
         }
+    });
+    GuardVoid([&]() {
         delete recorder;
-    } catch (...) {
-        delete recorder;
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_set_state_callback(
     cohavora_recorder* recorder,
     cohavora_recorder_state_fn callback,
     void* user_data) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!recorder || !recorder->impl || !recorder->cb_state) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -121,16 +119,14 @@ cohavora_business_status cohavora_recorder_set_state_callback(
             });
         }
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_start(
     cohavora_recorder* recorder,
     const char* output_path,
     const cohavora_recorder_options* options) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!recorder || !recorder->impl || IsNullOrEmpty(output_path)) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -150,27 +146,21 @@ cohavora_business_status cohavora_recorder_start(
         }
         const bool ok = recorder->impl->Start(PathFromUtf8(output_path), cpp_opts);
         return ok ? COHAVORA_BIZ_STATUS_OK : COHAVORA_BIZ_STATUS_INIT_FAILED;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_pause(cohavora_recorder* recorder) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!recorder || !recorder->impl) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         return recorder->impl->Pause() ? COHAVORA_BIZ_STATUS_OK : COHAVORA_BIZ_STATUS_INVALID_STATE;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_resume(cohavora_recorder* recorder) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!recorder || !recorder->impl) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         return recorder->impl->Resume() ? COHAVORA_BIZ_STATUS_OK : COHAVORA_BIZ_STATUS_INVALID_STATE;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_stop(
@@ -178,20 +168,26 @@ cohavora_business_status cohavora_recorder_stop(
     cohavora_recorder_snapshot* out_snapshot,
     char* out_error_buf,
     size_t out_error_cap) {
-    try {
-        if (!recorder || !recorder->impl) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!recorder || !recorder->impl) {
+            CopyStringTruncated(out_error_buf, out_error_cap, "Invalid recorder handle.");
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
         if (out_snapshot && !HasValidStructSize(out_snapshot)) {
+            CopyStringTruncated(out_error_buf, out_error_cap, "Invalid snapshot struct_size.");
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         const auto snap = recorder->impl->Stop();
         if (out_snapshot) FillSnapshot(snap, out_snapshot);
         if (out_error_buf && out_error_cap > 0) {
-            CopyStringTruncated(out_error_buf, out_error_cap, snap.last_error);
+            if (snap.last_error.empty()) {
+                CopyStringTruncated(out_error_buf, out_error_cap, "");
+            } else {
+                WriteSafeErrorSummary(out_error_buf, out_error_cap, snap.last_error);
+            }
         }
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    }, out_error_buf, out_error_cap);
 }
 
 void cohavora_recorder_feed_local_pcm(
@@ -200,11 +196,10 @@ void cohavora_recorder_feed_local_pcm(
     size_t frames_per_channel,
     int32_t sample_rate,
     int32_t channels) {
-    if (!recorder || !recorder->impl) return;
-    try {
+    GuardVoid([&]() {
+        if (!recorder || !recorder->impl) return;
         recorder->impl->FeedLocalPcm(interleaved_pcm, frames_per_channel, sample_rate, channels);
-    } catch (...) {
-    }
+    });
 }
 
 void cohavora_recorder_feed_remote_pcm(
@@ -214,48 +209,41 @@ void cohavora_recorder_feed_remote_pcm(
     size_t frames_per_channel,
     int32_t sample_rate,
     int32_t channels) {
-    if (!recorder || !recorder->impl || !source_key) return;
-    try {
+    GuardVoid([&]() {
+        if (!recorder || !recorder->impl || !source_key) return;
         recorder->impl->FeedRemotePcm(
             std::string_view(source_key),
             interleaved_pcm,
             frames_per_channel,
             sample_rate,
             channels);
-    } catch (...) {
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_flush_pending_frames(
     cohavora_recorder* recorder,
     size_t max_frames,
     size_t* out_flushed_frames) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!recorder || !recorder->impl) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         const size_t flushed = recorder->impl->FlushPendingFrames(max_frames);
         if (out_flushed_frames) *out_flushed_frames = flushed;
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 int32_t cohavora_recorder_state(const cohavora_recorder* recorder) {
-    if (!recorder || !recorder->impl) return COHAVORA_RECORDING_IDLE;
-    try {
+    return GuardValue<int32_t>(COHAVORA_RECORDING_ERROR, [&]() -> int32_t {
+        if (!recorder || !recorder->impl) return COHAVORA_RECORDING_IDLE;
         return static_cast<int32_t>(recorder->impl->state());
-    } catch (...) {
-        return COHAVORA_RECORDING_ERROR;
-    }
+    });
 }
 
 uint8_t cohavora_recorder_is_active(const cohavora_recorder* recorder) {
-    if (!recorder || !recorder->impl) return 0;
-    try {
-        return recorder->impl->is_active() ? 1 : 0;
-    } catch (...) {
-        return 0;
-    }
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!recorder || !recorder->impl) return 0u;
+        return recorder->impl->is_active() ? 1u : 0u;
+    });
 }
 
 cohavora_business_status cohavora_recorder_get_snapshot(
@@ -265,8 +253,9 @@ cohavora_business_status cohavora_recorder_get_snapshot(
     size_t out_path_cap,
     char* out_error_buf,
     size_t out_error_cap) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!recorder || !recorder->impl || !HasValidStructSize(out_snapshot)) {
+            CopyStringTruncated(out_error_buf, out_error_cap, "Invalid recorder or snapshot argument.");
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         const auto snap = recorder->impl->Snapshot();
@@ -275,25 +264,25 @@ cohavora_business_status cohavora_recorder_get_snapshot(
             CopyStringTruncated(out_path_buf, out_path_cap, PathToUtf8(snap.file_path));
         }
         if (out_error_buf && out_error_cap > 0) {
-            CopyStringTruncated(out_error_buf, out_error_cap, snap.last_error);
+            if (snap.last_error.empty()) {
+                CopyStringTruncated(out_error_buf, out_error_cap, "");
+            } else {
+                WriteSafeErrorSummary(out_error_buf, out_error_cap, snap.last_error);
+            }
         }
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    }, out_error_buf, out_error_cap);
 }
 
 cohavora_business_status cohavora_recorder_build_wav_header(
     uint64_t data_bytes,
     uint8_t out_header[44]) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!out_header) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         const auto header = Recorder::BuildWavHeader(data_bytes);
         std::memcpy(out_header, header.data(), header.size());
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_sanitize_meeting_id(
@@ -301,12 +290,10 @@ cohavora_business_status cohavora_recorder_sanitize_meeting_id(
     char* out_buf,
     size_t out_cap,
     size_t* out_len) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         const auto sanitized = Recorder::SanitizeMeetingId(SafeStringView(meeting_id));
         return WriteStringBuffer(sanitized, out_buf, out_cap, out_len);
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_recorder_build_default_filename(
@@ -315,11 +302,9 @@ cohavora_business_status cohavora_recorder_build_default_filename(
     char* out_buf,
     size_t out_cap,
     size_t* out_len) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         const auto name = Recorder::BuildDefaultFileName(
             SafeStringView(meeting_id), SafeStringView(timestamp_token));
         return WriteStringBuffer(name, out_buf, out_cap, out_len);
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }

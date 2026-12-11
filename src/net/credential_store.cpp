@@ -98,7 +98,8 @@ void CredentialStore::shutdownAsync(QObject *context, std::function<void()> comp
 #endif
 
 namespace {
-constexpr auto kRecord = "auth/protectedSessionV2";
+constexpr auto kRecord = "auth/protectedSessionV3";
+constexpr auto kLegacyRecordV2 = "auth/protectedSessionV2";
 constexpr auto kDisabled = "auth/restoreDisabled";
 constexpr int kMaxPlaintext = 64 * 1024;
 constexpr int kMaxCiphertext = 128 * 1024;
@@ -118,7 +119,7 @@ bool protect(const QByteArray &input, QByteArray &output, bool encrypt) {
                      reinterpret_cast<BYTE *>(const_cast<char *>(input.constData()))};
     DATA_BLOB result{};
     const BOOL ok = encrypt
-        ? CryptProtectData(&source, L"OpenMeeting session v2", nullptr, nullptr, nullptr,
+        ? CryptProtectData(&source, L"Cohavora session v3", nullptr, nullptr, nullptr,
                            CRYPTPROTECT_UI_FORBIDDEN, &result)
         : CryptUnprotectData(&source, nullptr, nullptr, nullptr, nullptr,
                              CRYPTPROTECT_UI_FORBIDDEN, &result);
@@ -152,6 +153,7 @@ public:
         settings_.sync();
         const bool disabled = settings_.status() == QSettings::NoError;
         settings_.remove(kRecord);
+        settings_.remove(kLegacyRecordV2);
         settings_.remove("auth/password");
         settings_.remove("auth/rememberPassword");
         settings_.remove("auth/autoLogin");
@@ -175,8 +177,18 @@ public:
             // SessionManager gates activation and a later --debug launch may resume it.
             return {CredentialStatus::Empty, {}};
         }
+        const bool hasRecord = settings_.contains(kRecord);
+        const bool hasLegacyV2 = settings_.contains(kLegacyRecordV2);
         if (settings_.value(kDisabled, true).toBool()) {
-            return {settings_.contains(kRecord) ? clear() : CredentialStatus::Empty, {}};
+            return {(hasRecord || hasLegacyV2) ? clear() : CredentialStatus::Empty, {}};
+        }
+        if (!hasRecord) {
+            if (hasLegacyV2) {
+                return {clear() == CredentialStatus::Empty
+                    ? CredentialStatus::Empty : CredentialStatus::CleanupFailed, {}};
+            }
+            return {clear() == CredentialStatus::Empty
+                ? CredentialStatus::InvalidRecord : CredentialStatus::CleanupFailed, {}};
         }
         auto reject = [this]() -> CredentialLoadResult {
             return {clear() == CredentialStatus::Empty
@@ -186,22 +198,12 @@ public:
         if (cipher.isEmpty() || cipher.size() > kMaxCiphertext) return reject();
         QByteArray plain;
         if (!protect(cipher, plain, false)) return reject();
-        QJsonParseError error;
-        const auto document = QJsonDocument::fromJson(plain, &error);
+        auto parsed = deserializeStoredSessionJson(plain, service, account);
         wipe(plain);
-        if (error.error != QJsonParseError::NoError || !document.isObject()) return reject();
-        const auto object = document.object();
-        StoredSession record;
-        record.service = object.value("service").toString();
-        record.account = object.value("account").toString();
-        record.user = UserInfo::fromJson(object.value("user").toObject());
-        record.autoLogin = object.value("autoLogin").toBool();
-        if (object.value("version").toInt() != 2 || !object.value("autoLogin").isBool() ||
-            service.isEmpty() || record.service != service || record.account != account ||
-            record.account.isEmpty() || record.user.token.isEmpty() || record.user.userId.isEmpty()) {
+        if (parsed.status != CredentialStatus::Ready) {
             return reject();
         }
-        return {CredentialStatus::Ready, std::move(record)};
+        return parsed;
     }
 
     CredentialStatus save(const StoredSession &record) override {
@@ -210,24 +212,47 @@ public:
             record.account.isEmpty() || record.user.token.isEmpty() || record.user.userId.isEmpty()) {
             return CredentialStatus::SaveFailed;
         }
-        if (clear() != CredentialStatus::Empty) return CredentialStatus::CleanupFailed;
-        QJsonObject object;
-        object["version"] = 2;
-        object["service"] = record.service;
-        object["account"] = record.account;
-        object["user"] = record.user.toJson();
-        object["autoLogin"] = record.autoLogin;
-        auto plain = QJsonDocument(object).toJson(QJsonDocument::Compact);
+        // Monotonic guard: never let an older rotated response overwrite a newer V3 record
+        // belonging to the same sessionId.
+        if (!record.sessionId.isEmpty() && !settings_.value(kDisabled, true).toBool() && settings_.contains(kRecord)) {
+            const auto existingCipher = settings_.value(kRecord).toByteArray();
+            if (!existingCipher.isEmpty() && existingCipher.size() <= kMaxCiphertext) {
+                QByteArray existingPlain;
+                if (protect(existingCipher, existingPlain, false)) {
+                    const auto existing = deserializeStoredSessionJson(
+                        existingPlain, record.service, record.account);
+                    wipe(existingPlain);
+                    if (existing.status == CredentialStatus::Ready &&
+                        existing.session.sessionId == record.sessionId &&
+                        existing.session.tokenVersion > record.tokenVersion) {
+                        return CredentialStatus::Ready;
+                    }
+                }
+            }
+        }
+        auto plain = serializeStoredSessionJson(record);
         QByteArray cipher;
-        const bool protectedOk = plain.size() <= kMaxPlaintext && protect(plain, cipher, true);
+        const bool protectedOk = !plain.isEmpty() && plain.size() <= kMaxPlaintext && protect(plain, cipher, true);
         wipe(plain);
         if (!protectedOk) return CredentialStatus::SaveFailed;
+
+        // Atomic overwrite on auth/protectedSessionV3 without pre-clearing:
+        // crash never destroys existing refresh token while writing the first-release record key.
         settings_.setValue(kRecord, cipher);
+        settings_.setValue(kDisabled, false);
         settings_.sync();
         if (settings_.status() == QSettings::NoError) {
-            settings_.setValue(kDisabled, false);
-            settings_.sync();
-            if (settings_.status() == QSettings::NoError) return CredentialStatus::Ready;
+            if (settings_.contains(kLegacyRecordV2) || settings_.contains("auth/password") ||
+                settings_.contains("auth/rememberPassword") || settings_.contains("auth/autoLogin") ||
+                settings_.contains("user")) {
+                settings_.remove(kLegacyRecordV2);
+                settings_.remove("auth/password");
+                settings_.remove("auth/rememberPassword");
+                settings_.remove("auth/autoLogin");
+                settings_.remove("user");
+                settings_.sync();
+            }
+            return CredentialStatus::Ready;
         }
         return clear() == CredentialStatus::Empty
             ? CredentialStatus::SaveFailed : CredentialStatus::CleanupFailed;
@@ -237,8 +262,69 @@ private:
 };
 } // namespace
 
+QByteArray serializeStoredSessionJson(const StoredSession &record) {
+    QJsonObject object;
+    object["version"] = 3;
+    object["service"] = record.service;
+    object["account"] = record.account;
+    object["user"] = record.user.toJson();
+    object["autoLogin"] = record.autoLogin;
+    object["sessionId"] = record.sessionId;
+    object["deviceId"] = record.deviceId;
+    object["refreshToken"] = record.refreshToken;
+    object["tokenVersion"] = static_cast<double>(record.tokenVersion);
+    object["accessIssuedAtMs"] = static_cast<double>(record.accessIssuedAtMs);
+    object["accessTokenExpiresAtMs"] = static_cast<double>(record.accessTokenExpiresAtMs);
+    object["refreshTokenExpiresAtMs"] = static_cast<double>(record.refreshTokenExpiresAtMs);
+    object["serverClockOffsetMs"] = static_cast<double>(record.serverClockOffsetMs);
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+CredentialLoadResult deserializeStoredSessionJson(
+    const QByteArray &plain,
+    const QString &service,
+    const QString &account) {
+    if (plain.isEmpty() || plain.size() > kMaxPlaintext) {
+        return {CredentialStatus::InvalidRecord, {}};
+    }
+    QJsonParseError error;
+    const auto document = QJsonDocument::fromJson(plain, &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject()) {
+        return {CredentialStatus::InvalidRecord, {}};
+    }
+    const auto object = document.object();
+    const int version = object.value("version").toInt(0);
+    if (version != 3 || !object.value("autoLogin").isBool() ||
+        !object.value("user").isObject()) {
+        return {CredentialStatus::InvalidRecord, {}};
+    }
+    StoredSession record;
+    record.service = object.value("service").toString();
+    record.account = object.value("account").toString();
+    record.user = UserInfo::fromJson(object.value("user").toObject());
+    record.autoLogin = object.value("autoLogin").toBool();
+    record.sessionId = object.value("sessionId").toString();
+    record.deviceId = object.value("deviceId").toString();
+    record.refreshToken = object.value("refreshToken").toString();
+    record.tokenVersion = static_cast<qint64>(object.value("tokenVersion").toDouble(0));
+    record.accessIssuedAtMs = static_cast<qint64>(object.value("accessIssuedAtMs").toDouble(0));
+    record.accessTokenExpiresAtMs = static_cast<qint64>(object.value("accessTokenExpiresAtMs").toDouble(0));
+    record.refreshTokenExpiresAtMs = static_cast<qint64>(object.value("refreshTokenExpiresAtMs").toDouble(0));
+    record.serverClockOffsetMs = static_cast<qint64>(object.value("serverClockOffsetMs").toDouble(0));
+    if (record.user.sessionId.isEmpty()) record.user.sessionId = record.sessionId;
+    if (record.user.refreshToken.isEmpty()) record.user.refreshToken = record.refreshToken;
+    if (record.user.tokenVersion <= 0) record.user.tokenVersion = record.tokenVersion;
+    if (record.user.accessTokenExpiresAtMs <= 0) record.user.accessTokenExpiresAtMs = record.accessTokenExpiresAtMs;
+    if (record.user.refreshTokenExpiresAtMs <= 0) record.user.refreshTokenExpiresAtMs = record.refreshTokenExpiresAtMs;
+    if (service.isEmpty() || record.service != service || record.account != account ||
+        record.account.isEmpty() || record.user.token.isEmpty() || record.user.userId.isEmpty()) {
+        return {CredentialStatus::InvalidRecord, {}};
+    }
+    return {CredentialStatus::Ready, std::move(record)};
+}
+
 bool credentialPersistenceSupported() {
-#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
     return true;
 #else
     return false;
@@ -292,6 +378,8 @@ QString credentialStatusMessage(CredentialStatus status) {
 std::unique_ptr<CredentialStore> makeCredentialStore(QSettings &settings) {
 #ifdef Q_OS_LINUX
     return makeLinuxCredentialStore(settings);
+#elif defined(Q_OS_MACOS)
+    return makeMacCredentialStore(settings);
 #else
     return std::make_unique<SettingsCredentialStore>(settings);
 #endif

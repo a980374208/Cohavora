@@ -8,7 +8,3 @@ export {
   ActiveScreenShareSheet,
   ShareFloatingOverlayBar
 } from './src/main/ets/ScreenShareSheets';
-export {
-  TOPIC_REMOTE_CONTROL,
-  ShareScreen
-} from './src/main/ets/ShareScreen';

@@ -91,5 +91,6 @@ public final class CohavoraKernelBridge {
         double[] pointsXY);
     public static native int nativeSetWhiteboardLocked(long roomHandle, boolean locked);
     public static native int nativeSetWhiteboardWritersOpen(long roomHandle, boolean open);
+    public static native int nativeWhiteboardPolicyFlags(long roomHandle);
     public static native void nativeRetireWhiteboard(long roomHandle);
 }

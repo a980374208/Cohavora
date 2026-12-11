@@ -203,10 +203,14 @@ struct BuiltChatRequest {
     std::string error_message;
 };
 
-// Builds provider-ready JSON request body, endpoint URL suffix, and auth headers
+// Builds provider-ready JSON request body, endpoint URL, and auth headers
 // from a dialect-agnostic canonical JSON spec:
 // { dialect, baseUrl, apiKey, model, stream, temperature, reasoningEffort,
 //   systemPrompt, messages:[...], tools:[...] }.
+// Supports multimodal image content parts (image_url / input_image / data:<mime>;base64,<b64>),
+// assistant tool_calls (id/call_id, function.name/name, function.arguments/arguments),
+// tool result turns (role:"tool" with tool_call_id/call_id and content/output),
+// and optional thinking_blocks across OpenAI Chat, OpenAI Responses, Anthropic, and Gemini.
 BuiltChatRequest BuildChatRequestJson(std::string_view canonical_request_json);
 
 } // namespace cohavora::agent_core

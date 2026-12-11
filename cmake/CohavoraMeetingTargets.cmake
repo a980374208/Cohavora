@@ -35,6 +35,13 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${PROJECT_SOURCE_DIR}/src/net/linux_secret_service.h
         ${PROJECT_SOURCE_DIR}/src/net/linux_secret_service_store.cpp)
     target_link_libraries(cohavora_meeting_network PRIVATE PkgConfig::COHAVORA_SECRET_SERVICE)
+elseif(APPLE)
+    enable_language(OBJCXX)
+    target_sources(cohavora_meeting_network PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/net/credential_store_mac.mm)
+    target_link_libraries(cohavora_meeting_network PRIVATE
+        "-framework Security"
+        "-framework Foundation")
 endif()
 set_target_properties(cohavora_meeting_network PROPERTIES
     AUTOMOC ON
@@ -167,6 +174,8 @@ endif()
 set_target_properties(cohavora_agent PROPERTIES
     AUTOMOC ON
     FOLDER "meeting")
+target_compile_definitions(cohavora_agent PRIVATE
+    COHAVORA_SHOW_CONSOLE_BUTTON=$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>,1,0>)
 if(MSVC)
     target_compile_options(cohavora_agent PRIVATE /utf-8)
 endif()

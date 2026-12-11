@@ -201,6 +201,15 @@ void CameraSourceManager::RetireInitialCapture(
 CameraStartResult CameraSourceManager::StartInitialCapture(
         const CameraCaptureConfig& config,
         std::optional<int> first_frame_timeout_ms) {
+    using Clock = std::chrono::steady_clock;
+    const auto elapsedUs = [](Clock::time_point begin, Clock::time_point end) -> uint64_t {
+        return end > begin
+            ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count())
+            : 0ULL;
+    };
+    const auto startBegin = Clock::now();
+    CameraStartStageTimingsUs timings;
+
     auto attempt = std::make_shared<InitialCaptureAttempt>();
     std::shared_ptr<InitialCaptureAttempt> old_initial;
     std::shared_ptr<InitialCaptureAttempt> old_active_initial;
@@ -226,6 +235,7 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
     RetireInitialCapture(old_active_initial);
     if (old_active && !old_active_initial) old_active->Stop();
     if (old_probe) old_probe->Stop();
+    timings.retire_previous_us = elapsedUs(startBegin, Clock::now());
 
     std::weak_ptr<CameraSourceManager> weak_self = shared_from_this();
     std::weak_ptr<InitialCaptureAttempt> weak_attempt = attempt;
@@ -271,16 +281,23 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
                 switch_generation_.load() == generation;
         };
         if (still_owned()) {
+            const auto factoryBegin = Clock::now();
             attempt->capturer = factory_();
+            timings.factory_us = elapsedUs(factoryBegin, Clock::now());
             if (!attempt->capturer) {
                 failure_reason = diagnostic::DeviceSwitchReason::FactoryFailed;
             } else {
+                const auto initBegin = Clock::now();
                 auto source = std::make_shared<VideoSource>(config.width, config.height);
                 source->addSink(relay);
-                if (!attempt->capturer->Init(config, std::move(source))) {
+                const bool inited = attempt->capturer->Init(config, std::move(source));
+                timings.init_us = elapsedUs(initBegin, Clock::now());
+                if (!inited) {
                     failure_reason = diagnostic::DeviceSwitchReason::InitFailed;
                 } else if (still_owned()) {
+                    const auto startStageBegin = Clock::now();
                     graph_started = attempt->capturer->Start();
+                    timings.start_us = elapsedUs(startStageBegin, Clock::now());
                     failure_reason = diagnostic::DeviceSwitchReason::StartFailed;
                 }
             }
@@ -297,12 +314,15 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
                 switch_generation_.load() == generation;
         };
         if (graph_started && owns_attempt() && first_frame_timeout_ms) {
+            const auto waitBegin = Clock::now();
             const bool ready = attempt->ready.wait_for(lock,
                 std::chrono::milliseconds(*first_frame_timeout_ms), [&] {
                     return !owns_attempt() || attempt->first_frame.has_value();
                 });
+            timings.first_frame_wait_us = elapsedUs(waitBegin, Clock::now());
             if (!ready) failure_reason = diagnostic::DeviceSwitchReason::ProbeTimeout;
         }
+        const auto commitBegin = Clock::now();
         if (!owns_attempt()) {
             failure_reason = diagnostic::DeviceSwitchReason::Superseded;
         } else if (graph_started &&
@@ -319,9 +339,11 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
             initial_capture_.reset();
             switch_state_ = CameraSwitchState::Aborted;
         }
+        timings.commit_us += elapsedUs(commitBegin, Clock::now());
     }
     if (!success) RetireInitialCapture(attempt);
     if (success && first_frame) {
+        const auto deliverBegin = Clock::now();
         std::shared_ptr<VideoSource> out;
         {
             std::lock_guard lock(state_mutex_);
@@ -335,6 +357,35 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
             std::lock_guard lock(state_mutex_);
             attempt->first_frame_delivery_pending = false;
         }
+        timings.commit_us += elapsedUs(deliverBegin, Clock::now());
+    }
+    CameraStartResult startResult = CameraStartResult::Cancelled;
+    if (success) {
+        startResult = CameraStartResult::Ready;
+    } else {
+        switch (failure_reason) {
+        case diagnostic::DeviceSwitchReason::FactoryFailed:
+            startResult = CameraStartResult::FactoryFailed;
+            break;
+        case diagnostic::DeviceSwitchReason::InitFailed:
+            startResult = CameraStartResult::InitFailed;
+            break;
+        case diagnostic::DeviceSwitchReason::StartFailed:
+            startResult = CameraStartResult::StartFailed;
+            break;
+        case diagnostic::DeviceSwitchReason::ProbeTimeout:
+            startResult = CameraStartResult::FirstFrameTimeout;
+            break;
+        default:
+            startResult = CameraStartResult::Cancelled;
+            break;
+        }
+    }
+    timings.result = startResult;
+    timings.total_us = elapsedUs(startBegin, Clock::now());
+    {
+        std::lock_guard lock(state_mutex_);
+        last_start_timings_us_ = timings;
     }
     const auto outcome = success ? diagnostic::Outcome::Success
         : failure_reason == diagnostic::DeviceSwitchReason::Superseded
@@ -343,19 +394,7 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
             ? diagnostic::Outcome::Timeout : diagnostic::Outcome::Failure;
     EmitCaptureTerminal(outcome, success
         ? diagnostic::DeviceSwitchReason::Completed : failure_reason);
-    if (success) return CameraStartResult::Ready;
-    switch (failure_reason) {
-    case diagnostic::DeviceSwitchReason::FactoryFailed:
-        return CameraStartResult::FactoryFailed;
-    case diagnostic::DeviceSwitchReason::InitFailed:
-        return CameraStartResult::InitFailed;
-    case diagnostic::DeviceSwitchReason::StartFailed:
-        return CameraStartResult::StartFailed;
-    case diagnostic::DeviceSwitchReason::ProbeTimeout:
-        return CameraStartResult::FirstFrameTimeout;
-    default:
-        return CameraStartResult::Cancelled;
-    }
+    return startResult;
 }
 
 void CameraSourceManager::Stop() {
@@ -643,6 +682,14 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
         return;
     }
 
+#if defined(_WIN32)
+    // DirectShow cameras can hold an exclusive pin. For a format change on
+    // that device, release the old graph before the single replacement start.
+    if (active_to_pause) {
+        active_to_pause->Stop();
+    }
+    const bool probe_started = new_probe->Start();
+#else
     bool probe_started = new_probe->Start();
     if (!probe_started && active_to_pause) {
         // Most physical cameras are exclusive. Retry after releasing the old
@@ -650,6 +697,7 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
         active_to_pause->Stop();
         probe_started = new_probe->Start();
     }
+#endif
 
     bool owns_probe = false;
     bool committed_during_start = false;
@@ -794,6 +842,11 @@ void CameraSourceManager::HandleProbeTimeout(uint64_t generation,
         std::move(callback),
         false,
         "Timeout waiting for first usable frame from target camera");
+}
+
+CameraStartStageTimingsUs CameraSourceManager::GetLastStartTimingsUs() const {
+    std::lock_guard lock(state_mutex_);
+    return last_start_timings_us_;
 }
 
 void CameraSourceManager::DeliverSwitchResult(

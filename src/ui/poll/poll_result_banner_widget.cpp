@@ -1,0 +1,262 @@
+#include "src/ui/poll/poll_result_banner_widget.h"
+
+#include "src/ui/app_icons.h"
+#include "src/ui/app_theme.h"
+#include "src/ui/native_child_geometry.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
+#include <QtCore/QTimer>
+#include <QtGui/QFont>
+#include <QtGui/QFontMetrics>
+#include <QtGui/QGuiApplication>
+#include <QtWidgets/QFrame>
+#include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QToolButton>
+#include <QtWidgets/QVBoxLayout>
+
+#include <algorithm>
+
+namespace MeetingUI {
+namespace Theme = MeetingUI::AppTheme;
+
+namespace {
+
+void setFixedPixelFont(QWidget *w, int px, bool bold = false) {
+    if (!w) {
+        return;
+    }
+    QFont f = w->font();
+    f.setPixelSize(px);
+    f.setBold(bold);
+    w->setFont(f);
+}
+
+} // namespace
+
+PollResultBannerWidget::PollResultBannerWidget(QWidget *parent)
+    : QWidget(parent) {
+    setObjectName(QStringLiteral("pollResultBannerWidget"));
+    // On X11/Windows, use WA_NativeWindow + NativeChildGeometry to float above
+    // native video subsurfaces; on Wayland share the top-level backing store.
+    if (!QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+        new NativeChildGeometry(*this);
+        setAttribute(Qt::WA_NativeWindow);
+    }
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setFocusPolicy(Qt::NoFocus);
+
+    buildUi();
+    retranslateUi();
+    applyThemeVisuals();
+    Theme::observeChanges(*this, [this]() { applyThemeVisuals(); });
+    hide();
+}
+
+void PollResultBannerWidget::buildUi() {
+    auto *outer = new QHBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+
+    _surface = new QFrame(this);
+    _surface->setObjectName(QStringLiteral("pollResultBannerSurface"));
+    outer->addWidget(_surface);
+
+    auto *row = new QHBoxLayout(_surface);
+    row->setContentsMargins(14, 9, 10, 9);
+    row->setSpacing(10);
+
+    auto *textCol = new QVBoxLayout();
+    textCol->setContentsMargins(0, 0, 0, 0);
+    textCol->setSpacing(2);
+
+    _titleLabel = new QLabel(_surface);
+    setFixedPixelFont(_titleLabel, 13, true);
+    _titleLabel->setTextFormat(Qt::PlainText);
+    textCol->addWidget(_titleLabel);
+
+    _summaryLabel = new QLabel(_surface);
+    setFixedPixelFont(_summaryLabel, 12, false);
+    _summaryLabel->setTextFormat(Qt::PlainText);
+    textCol->addWidget(_summaryLabel);
+
+    row->addLayout(textCol, 1);
+
+    _viewBtn = new QPushButton(_surface);
+    setFixedPixelFont(_viewBtn, 12, true);
+    _viewBtn->setFixedHeight(28);
+    _viewBtn->setFocusPolicy(Qt::NoFocus);
+    _viewBtn->setCursor(Qt::PointingHandCursor);
+    connect(_viewBtn, &QPushButton::clicked, this, [this]() {
+        const QString pid = _pollId;
+        clearBanner();
+        if (!pid.isEmpty()) {
+            emit viewPollRequested(pid);
+        }
+    });
+    row->addWidget(_viewBtn);
+
+    _closeBtn = new QToolButton(_surface);
+    _closeBtn->setFixedSize(24, 24);
+    _closeBtn->setIconSize(QSize(13, 13));
+    _closeBtn->setFocusPolicy(Qt::NoFocus);
+    _closeBtn->setCursor(Qt::PointingHandCursor);
+    connect(_closeBtn, &QToolButton::clicked, this, [this]() {
+        const QString pid = _pollId;
+        clearBanner();
+        if (!pid.isEmpty()) {
+            emit dismissed(pid);
+        }
+    });
+    row->addWidget(_closeBtn);
+
+    _autoHideTimer = new QTimer(this);
+    _autoHideTimer->setSingleShot(true);
+    connect(_autoHideTimer, &QTimer::timeout, this, &PollResultBannerWidget::clearBanner);
+}
+
+void PollResultBannerWidget::changeEvent(QEvent *event) {
+    QWidget::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        retranslateUi();
+    }
+}
+
+void PollResultBannerWidget::retranslateUi() {
+    if (_viewBtn) {
+        _viewBtn->setText(QCoreApplication::translate("MeetingUI", "View Results"));
+    }
+    if (_closeBtn) {
+        _closeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Dismiss"));
+    }
+}
+
+void PollResultBannerWidget::applyThemeVisuals() {
+    const bool isDark = Theme::effectiveTheme() == Theme::Theme::Dark;
+    QColor bg = Theme::color(Theme::ColorRole::Surface);
+    bg.setAlpha(isDark ? 236 : 246);
+    const QColor border = Theme::color(Theme::ColorRole::Border);
+    const QColor hover = Theme::color(Theme::ColorRole::Hover);
+    const QColor text = Theme::color(Theme::ColorRole::Text);
+    const QColor textSec = Theme::color(Theme::ColorRole::TextSecondary);
+    const QColor accent = Theme::color(Theme::ColorRole::Accent);
+    const QColor accentHover = Theme::color(Theme::ColorRole::AccentHover);
+    const QColor onAccent = Theme::color(Theme::ColorRole::OnAccent);
+
+    if (_surface) {
+        _surface->setStyleSheet(QStringLiteral(
+            "QFrame#pollResultBannerSurface {"
+            "  background: %1;"
+            "  border: 1px solid %2;"
+            "  border-radius: 10px;"
+            "}")
+            .arg(bg.name(QColor::HexArgb), border.name(QColor::HexArgb)));
+    }
+    if (_titleLabel) {
+        _titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(text.name()));
+    }
+    if (_summaryLabel) {
+        _summaryLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(textSec.name()));
+    }
+    if (_viewBtn) {
+        _viewBtn->setStyleSheet(QStringLiteral(
+            "QPushButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 0 12px; }"
+            "QPushButton:hover { background: %3; }")
+            .arg(accent.name(), onAccent.name(), accentHover.name()));
+    }
+    if (_closeBtn) {
+        _closeBtn->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
+        _closeBtn->setStyleSheet(QStringLiteral(
+            "QToolButton { background: transparent; border: none; border-radius: 6px; }"
+            "QToolButton:hover { background: %1; }")
+            .arg(hover.name(QColor::HexArgb)));
+    }
+}
+
+void PollResultBannerWidget::showPublishedPoll(const PollCardData &poll, int autoHideMs) {
+    if (poll.pollId.isEmpty() || poll.status != cohavora::poll::PollStatus::Published) {
+        clearBanner();
+        return;
+    }
+
+    _pollId = poll.pollId;
+
+    const PollOptionRowData *winner = nullptr;
+    for (const PollOptionRowData &opt : poll.options) {
+        if (!winner || opt.count > winner->count) {
+            winner = &opt;
+        }
+    }
+
+    const QFontMetrics titleFm(_titleLabel->font());
+    const QString titleText = QCoreApplication::translate("MeetingUI", "Poll Result: %1")
+        .arg(titleFm.elidedText(poll.title, Qt::ElideRight, 340));
+    if (_titleLabel->text() != titleText) {
+        _titleLabel->setText(titleText);
+    }
+
+    QString summaryText;
+    if (winner && poll.countsVisible) {
+        const QFontMetrics sumFm(_summaryLabel->font());
+        summaryText = QCoreApplication::translate("MeetingUI", "Leading: %1 (%2%, %3 voted)")
+            .arg(sumFm.elidedText(winner->text, Qt::ElideRight, 200))
+            .arg(QString::number(winner->percentage, 'f', 0))
+            .arg(poll.totalVoters);
+    } else {
+        summaryText = QCoreApplication::translate("MeetingUI", "%1 participants voted")
+            .arg(poll.totalVoters);
+    }
+    if (_summaryLabel->text() != summaryText) {
+        _summaryLabel->setText(summaryText);
+    }
+
+    adjustSize();
+    if (parentWidget()) {
+        repositionInStage(parentWidget());
+    }
+    if (!isVisible()) {
+        show();
+    }
+    raise();
+
+    if (_autoHideTimer) {
+        if (autoHideMs > 0) {
+            _autoHideTimer->start(autoHideMs);
+        } else {
+            _autoHideTimer->stop();
+        }
+    }
+}
+
+void PollResultBannerWidget::clearBanner() {
+    if (_autoHideTimer && _autoHideTimer->isActive()) {
+        _autoHideTimer->stop();
+    }
+    _pollId.clear();
+    if (isVisible()) {
+        hide();
+    }
+}
+
+void PollResultBannerWidget::repositionInStage(QWidget *stage, int topOffsetPx) {
+    if (!stage) {
+        return;
+    }
+    if (parentWidget() != stage) {
+        setParent(stage);
+    }
+    const int maxW = std::clamp(stage->width() - 32, 260, 540);
+    setMaximumWidth(maxW);
+    adjustSize();
+    const QSize sz = sizeHint().boundedTo(QSize(maxW, 120));
+    const int x = std::max(12, (stage->width() - sz.width()) / 2);
+    const int y = std::max(8, topOffsetPx);
+    setGeometry(x, y, sz.width(), sz.height());
+    if (isVisible()) {
+        raise();
+    }
+}
+
+} // namespace MeetingUI

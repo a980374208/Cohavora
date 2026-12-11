@@ -1,9 +1,13 @@
 #include "uplink_noise_suppressor.h"
 
+#include "../plugin/builtin/builtin_audio_denoise_plugin.h"
+#include "../plugin/plugin_host.h"
 #include "modules/audio_processing/audio_buffer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -18,11 +22,14 @@
 #endif
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <TargetConditionals.h>
 #include <mach-o/dyld.h>
 #include <limits.h>
 #else
 #include <unistd.h>
 #endif
+
+#include "../plugin/plugin_safe_mode.h"
 
 namespace livekit {
 namespace {
@@ -129,6 +136,9 @@ bool IsSafeRegularPluginFile(const std::string& raw_path, std::filesystem::path&
         if (!std::filesystem::exists(p, ec) || ec) {
             return false;
         }
+        if (std::filesystem::is_symlink(p, ec) || ec) {
+            return false;
+        }
         if (!std::filesystem::is_regular_file(p, ec) || ec) {
             return false;
         }
@@ -161,31 +171,93 @@ float ClampFloatS16(float value) noexcept {
     return std::clamp(value, -32768.0f, 32767.0f);
 }
 
+bool IsBuiltinAudioModuleAlias(const std::string& module_id) {
+    return module_id == cohavora::plugin::kBuiltinAudioDenoisePluginId ||
+           module_id == "builtin.rnnoise" ||
+           module_id == "builtin.gtcrn";
+}
+
 struct ResolvedPlugin {
-    std::shared_ptr<AudioFilterPlugin> plugin;
+    std::shared_ptr<AudioFilterPlugin> legacy_plugin;
+    const cohavora_audio_effect_descriptor_v1* c11_desc = nullptr;
+    cohavora::plugin::PluginHost::ScopedLease c11_lease;
     std::string plugin_id;
     std::string error_code;
 };
 
+bool IsAudioPluginAdmitted(
+    const std::string& plugin_id,
+    bool is_legacy_unverified,
+    bool e2ee_required) {
+    if (is_legacy_unverified) {
+        return cohavora::plugin::PluginSafeMode::Instance().CheckAdmission(
+                   plugin_id, false, false, e2ee_required) == COHAVORA_PLUGIN_OK;
+    }
+    auto& host = cohavora::plugin::PluginHost::Instance();
+    bool is_builtin = (plugin_id == cohavora::plugin::kBuiltinAudioDenoisePluginId);
+    bool is_signed = false;
+    for (const auto& entry : host.ListCatalog()) {
+        if (entry.plugin_id == plugin_id) {
+            is_builtin = is_builtin || entry.is_builtin;
+            is_signed = entry.is_signed_verified;
+            break;
+        }
+    }
+    return cohavora::plugin::PluginSafeMode::Instance().CheckAdmission(
+               plugin_id, is_builtin, is_signed, e2ee_required) == COHAVORA_PLUGIN_OK;
+}
+
 ResolvedPlugin ResolveOrLoadPlugin(
-    const std::string& explicit_module_id,
-    const std::string& explicit_library_path,
-    const std::string& on_load_options_json) {
+    const UplinkNoiseSuppressionConfig& cfg) {
     ResolvedPlugin resolved;
     auto& registry = AudioFilterPluginRegistry::Instance();
+    auto& host = cohavora::plugin::PluginHost::Instance();
 
-    if (!explicit_module_id.empty()) {
-        if (auto p = registry.get(explicit_module_id)) {
-            resolved.plugin = std::move(p);
-            resolved.plugin_id = explicit_module_id;
+    if (!cfg.plugin_module_id.empty()) {
+        if (auto p = registry.get(cfg.plugin_module_id)) {
+            if (!IsAudioPluginAdmitted(cfg.plugin_module_id, /*is_legacy_unverified=*/true, cfg.e2ee_required)) {
+                resolved.error_code = "e2ee_unsigned_plugin_blocked";
+                return resolved;
+            }
+            resolved.legacy_plugin = std::move(p);
+            resolved.plugin_id = cfg.plugin_module_id;
             return resolved;
         }
+        if (IsBuiltinAudioModuleAlias(cfg.plugin_module_id)) {
+            host.RegisterBuiltinPlugins();
+            auto lease = host.AcquireLease();
+            if (const auto* desc = host.FindAudioProcessor(
+                    cohavora::plugin::kBuiltinAudioDenoisePluginId)) {
+                resolved.c11_desc = desc;
+                resolved.c11_lease = std::move(lease);
+                resolved.plugin_id = cohavora::plugin::kBuiltinAudioDenoisePluginId;
+                return resolved;
+            }
+        }
+        auto lease = host.AcquireLease();
+        if (const auto* desc = host.FindAudioProcessor(cfg.plugin_module_id)) {
+            if (!IsAudioPluginAdmitted(cfg.plugin_module_id, /*is_legacy_unverified=*/false, cfg.e2ee_required)) {
+                resolved.error_code = "e2ee_unsigned_plugin_blocked";
+                return resolved;
+            }
+            resolved.c11_desc = desc;
+            resolved.c11_lease = std::move(lease);
+            resolved.plugin_id = cfg.plugin_module_id;
+            return resolved;
+        }
+        resolved.error_code = "plugin_not_found";
+        return resolved;
     }
 
     auto try_load_path = [&](const std::string& candidate_path, bool report_invalid_as_error) -> bool {
         if (candidate_path.empty()) {
             return false;
         }
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        (void)report_invalid_as_error;
+        resolved.error_code = "ios_external_dlopen_disabled";
+        return false;
+#else
         std::filesystem::path safe_path;
         if (!IsSafeRegularPluginFile(candidate_path, safe_path)) {
             if (report_invalid_as_error && resolved.error_code.empty()) {
@@ -193,20 +265,58 @@ ResolvedPlugin ResolveOrLoadPlugin(
             }
             return false;
         }
-        const std::string key = "path:" + PathToUtf8(safe_path);
+
+        const std::string utf8_safe = PathToUtf8(safe_path);
+        // Prefer pure C11 PluginHost loader first (with anti-hijack & E2EE checks).
+        {
+            std::string loaded_id;
+            std::string load_err;
+            const auto rc = host.LoadExternalPlugin(
+                utf8_safe, cfg.e2ee_required, false, &loaded_id, &load_err);
+            if (rc == COHAVORA_PLUGIN_OK && !loaded_id.empty()) {
+                auto lease = host.AcquireLease();
+                if (const auto* desc = host.FindAudioProcessor(loaded_id)) {
+                    resolved.c11_desc = desc;
+                    resolved.c11_lease = std::move(lease);
+                    resolved.plugin_id = loaded_id;
+                    return true;
+                }
+            }
+            if (rc == COHAVORA_PLUGIN_E2EE_BLOCKED) {
+                resolved.error_code = "e2ee_unsigned_plugin_blocked";
+                return false;
+            }
+        }
+
+        if (cfg.e2ee_required) {
+            if (resolved.error_code.empty()) {
+                resolved.error_code = "e2ee_unsigned_plugin_blocked";
+            }
+            return false;
+        }
+
+        const std::string legacy_label = SafePluginLabelFromPath(safe_path);
+        if (!IsAudioPluginAdmitted(legacy_label, /*is_legacy_unverified=*/true, cfg.e2ee_required)) {
+            if (resolved.error_code.empty()) {
+                resolved.error_code = "plugin_safe_mode_blocked";
+            }
+            return false;
+        }
+
+        const std::string key = "path:" + utf8_safe;
         if (auto cached = registry.get(key)) {
-            resolved.plugin = std::move(cached);
+            resolved.legacy_plugin = std::move(cached);
             resolved.plugin_id = SafePluginLabelFromPath(safe_path);
             return true;
         }
         try {
             auto loaded = AudioFilterPlugin::load(
-                PathToUtf8(safe_path),
+                utf8_safe,
                 {},
-                on_load_options_json.empty() ? std::string("{}") : on_load_options_json);
+                cfg.plugin_options_json.empty() ? std::string("{}") : cfg.plugin_options_json);
             if (loaded) {
                 registry.registerPlugin(key, loaded);
-                resolved.plugin = std::move(loaded);
+                resolved.legacy_plugin = std::move(loaded);
                 resolved.plugin_id = SafePluginLabelFromPath(safe_path);
                 return true;
             }
@@ -220,12 +330,11 @@ ResolvedPlugin ResolveOrLoadPlugin(
             resolved.error_code = "plugin_load_failed";
         }
         return false;
+#endif
     };
 
-    if (!explicit_library_path.empty()) {
-        if (try_load_path(explicit_library_path, true)) {
-            return resolved;
-        }
+    if (!cfg.plugin_library_path.empty()) {
+        try_load_path(cfg.plugin_library_path, true);
         return resolved;
     }
 
@@ -241,20 +350,53 @@ ResolvedPlugin ResolveOrLoadPlugin(
     const std::string first_registered = registry.firstModuleId();
     if (!first_registered.empty()) {
         if (auto p = registry.get(first_registered)) {
-            resolved.plugin = std::move(p);
-            resolved.plugin_id = first_registered;
-            return resolved;
+            if (IsAudioPluginAdmitted(first_registered, /*is_legacy_unverified=*/true, cfg.e2ee_required)) {
+                resolved.legacy_plugin = std::move(p);
+                resolved.plugin_id = first_registered;
+                return resolved;
+            }
+            if (resolved.error_code.empty()) {
+                resolved.error_code = "e2ee_unsigned_plugin_blocked";
+            }
+        }
+    }
+
+    const std::string active_c11_id = host.ActiveAudioProcessorId();
+    if (!active_c11_id.empty()) {
+        auto lease = host.AcquireLease();
+        if (const auto* desc = host.FindAudioProcessor(active_c11_id)) {
+            if (IsAudioPluginAdmitted(active_c11_id, /*is_legacy_unverified=*/false, cfg.e2ee_required)) {
+                resolved.c11_desc = desc;
+                resolved.c11_lease = std::move(lease);
+                resolved.plugin_id = active_c11_id;
+                return resolved;
+            }
+            if (resolved.error_code.empty()) {
+                resolved.error_code = "e2ee_unsigned_plugin_blocked";
+            }
         }
     }
 
     if (discovery_policy.allow_filesystem_scan) {
         const std::string default_path = DiscoverDefaultAudioFilterPluginPath();
-        if (!default_path.empty()) {
-            try_load_path(default_path, false);
+        if (!default_path.empty() && try_load_path(default_path, false)) {
+            return resolved;
         }
     }
 
-    if (!resolved.plugin && resolved.error_code.empty()) {
+    if (cfg.allow_builtin_fallback) {
+        host.RegisterBuiltinPlugins();
+        auto lease = host.AcquireLease();
+        if (const auto* desc = host.FindAudioProcessor(
+                cohavora::plugin::kBuiltinAudioDenoisePluginId)) {
+            resolved.c11_desc = desc;
+            resolved.c11_lease = std::move(lease);
+            resolved.plugin_id = cohavora::plugin::kBuiltinAudioDenoisePluginId;
+            return resolved;
+        }
+    }
+
+    if (!resolved.legacy_plugin && !resolved.c11_desc && resolved.error_code.empty()) {
         resolved.error_code = "plugin_not_found";
     }
     return resolved;
@@ -389,9 +531,28 @@ UplinkNoiseSuppressionStatus ProbeAiNoiseFilterAvailability(
     st.requested_mode = NoiseSuppressionMode::AiEnhanced;
 
     auto& registry = AudioFilterPluginRegistry::Instance();
-    if (!explicit_module_id.empty() && registry.has(explicit_module_id)) {
-        st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
-        st.active_plugin_id = explicit_module_id;
+    auto& host = cohavora::plugin::PluginHost::Instance();
+
+    if (!explicit_module_id.empty()) {
+        if (registry.has(explicit_module_id)) {
+            st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+            st.active_plugin_id = explicit_module_id;
+            return st;
+        }
+        if (IsBuiltinAudioModuleAlias(explicit_module_id)) {
+            host.RegisterBuiltinPlugins();
+        }
+        if (host.FindAudioProcessor(explicit_module_id) ||
+            (IsBuiltinAudioModuleAlias(explicit_module_id) &&
+             host.FindAudioProcessor(cohavora::plugin::kBuiltinAudioDenoisePluginId))) {
+            st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+            st.active_plugin_id = IsBuiltinAudioModuleAlias(explicit_module_id)
+                ? cohavora::plugin::kBuiltinAudioDenoisePluginId
+                : explicit_module_id;
+            return st;
+        }
+        st.active_backend = ActiveNoiseSuppressionBackend::WebRtcApmVeryHighFallback;
+        st.last_error_code = "plugin_not_found";
         return st;
     }
 
@@ -428,6 +589,13 @@ UplinkNoiseSuppressionStatus ProbeAiNoiseFilterAvailability(
         return st;
     }
 
+    const std::string active_c11_id = host.ActiveAudioProcessorId();
+    if (!active_c11_id.empty()) {
+        st.active_backend = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+        st.active_plugin_id = active_c11_id;
+        return st;
+    }
+
     if (discovery_policy.allow_filesystem_scan) {
         const std::string default_path = DiscoverDefaultAudioFilterPluginPath();
         if (!default_path.empty()) {
@@ -443,14 +611,47 @@ UplinkNoiseSuppressionStatus ProbeAiNoiseFilterAvailability(
     return st;
 }
 
+UplinkNoiseSuppressor::~UplinkNoiseSuppressor() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    releaseActiveC11InstanceLocked();
+    sessions_.clear();
+    plugin_.reset();
+    shrinkScratchBuffersLocked();
+}
+
+void UplinkNoiseSuppressor::releaseActiveC11InstanceLocked() {
+    if (c11_instance_ && c11_desc_) {
+        if (c11_desc_->deactivate) {
+            c11_desc_->deactivate(c11_instance_);
+        }
+        if (c11_desc_->destroy_instance) {
+            c11_desc_->destroy_instance(c11_instance_);
+        }
+    }
+    c11_instance_ = nullptr;
+    c11_desc_ = nullptr;
+    c11_host_lease_.Release();
+}
+
+void UplinkNoiseSuppressor::shrinkScratchBuffersLocked() {
+    std::vector<int16_t>{}.swap(mono_in_i16_);
+    std::vector<int16_t>{}.swap(mono_out_i16_);
+    std::vector<int16_t>{}.swap(interleaved_scratch_i16_);
+    std::vector<float>{}.swap(mono_in_f32_);
+    std::vector<float>{}.swap(mono_out_f32_);
+    std::vector<float>{}.swap(deinterleaved_scratch_f32_);
+}
+
 UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::Configure(const UplinkNoiseSuppressionConfig& config) {
     std::lock_guard<std::mutex> lock(mutex_);
+    releaseActiveC11InstanceLocked();
     sessions_.clear();
     plugin_.reset();
     configured_sample_rate_ = 0;
     configured_num_channels_ = 0;
     configured_samples_per_channel_ = 0;
     consecutive_errors_ = 0;
+    consecutive_overruns_ = 0;
     plugin_faulted_ = false;
     last_error_code_.clear();
     active_plugin_id_.clear();
@@ -458,15 +659,19 @@ UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::Configure(const UplinkNoiseS
 
     if (config_.mode == NoiseSuppressionMode::Off) {
         active_backend_ = ActiveNoiseSuppressionBackend::Disabled;
+        shrinkScratchBuffersLocked();
     } else if (config_.mode == NoiseSuppressionMode::Standard) {
         active_backend_ = ActiveNoiseSuppressionBackend::WebRtcApmHigh;
+        shrinkScratchBuffersLocked();
     } else {
-        ResolvedPlugin resolved = ResolveOrLoadPlugin(
-            config_.plugin_module_id,
-            config_.plugin_library_path,
-            config_.plugin_options_json);
-        if (resolved.plugin) {
-            plugin_ = std::move(resolved.plugin);
+        ResolvedPlugin resolved = ResolveOrLoadPlugin(config_);
+        if (resolved.legacy_plugin) {
+            plugin_ = std::move(resolved.legacy_plugin);
+            active_plugin_id_ = std::move(resolved.plugin_id);
+            active_backend_ = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+        } else if (resolved.c11_desc) {
+            c11_desc_ = resolved.c11_desc;
+            c11_host_lease_ = std::move(resolved.c11_lease);
             active_plugin_id_ = std::move(resolved.plugin_id);
             active_backend_ = ActiveNoiseSuppressionBackend::AiFilterPlugin;
         } else {
@@ -489,12 +694,71 @@ UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::Configure(const UplinkNoiseS
     return out;
 }
 
+UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::SetE2eeRequired(bool required) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    config_.e2ee_required = required;
+    if (required && active_backend_ == ActiveNoiseSuppressionBackend::AiFilterPlugin) {
+        const bool is_legacy = static_cast<bool>(plugin_);
+        if (!IsAudioPluginAdmitted(active_plugin_id_, is_legacy, /*e2ee_required=*/true)) {
+            releaseActiveC11InstanceLocked();
+            sessions_.clear();
+            plugin_.reset();
+            configured_sample_rate_ = 0;
+            configured_num_channels_ = 0;
+            configured_samples_per_channel_ = 0;
+            active_plugin_id_.clear();
+
+            bool switched_to_builtin = false;
+            if (config_.allow_builtin_fallback) {
+                auto& host = cohavora::plugin::PluginHost::Instance();
+                host.RegisterBuiltinPlugins();
+                auto lease = host.AcquireLease();
+                if (const auto* desc = host.FindAudioProcessor(
+                        cohavora::plugin::kBuiltinAudioDenoisePluginId)) {
+                    c11_desc_ = desc;
+                    c11_host_lease_ = std::move(lease);
+                    active_plugin_id_ = cohavora::plugin::kBuiltinAudioDenoisePluginId;
+                    active_backend_ = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+                    switched_to_builtin = true;
+                }
+            }
+            if (!switched_to_builtin) {
+                active_backend_ = ActiveNoiseSuppressionBackend::WebRtcApmVeryHighFallback;
+                shrinkScratchBuffersLocked();
+            }
+            last_error_code_ = "e2ee_unsigned_plugin_blocked";
+        }
+    }
+
+    UplinkNoiseSuppressionStatus out;
+    out.requested_mode = config_.mode;
+    out.active_backend = active_backend_;
+    out.active_plugin_id = active_plugin_id_;
+    out.plugin_frames_processed = plugin_frames_processed_;
+    out.fallback_frames_processed = fallback_frames_processed_;
+    out.plugin_errors = plugin_errors_;
+    out.plugin_faulted = plugin_faulted_;
+    out.last_error_code = last_error_code_;
+    return out;
+}
+
 void UplinkNoiseSuppressor::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (c11_instance_ && c11_desc_ && c11_desc_->reset) {
+        c11_desc_->reset(c11_instance_);
+    } else {
+        if (c11_instance_ && c11_desc_) {
+            if (c11_desc_->deactivate) c11_desc_->deactivate(c11_instance_);
+            if (c11_desc_->destroy_instance) c11_desc_->destroy_instance(c11_instance_);
+            c11_instance_ = nullptr;
+        }
+    }
     sessions_.clear();
     configured_sample_rate_ = 0;
     configured_num_channels_ = 0;
     configured_samples_per_channel_ = 0;
+    consecutive_errors_ = 0;
+    consecutive_overruns_ = 0;
 }
 
 UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::status() const {
@@ -511,6 +775,18 @@ UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::status() const {
     return out;
 }
 
+cohavora_platform_3a_directive UplinkNoiseSuppressor::GetPlatform3aDirective() const {
+    cohavora_platform_3a_directive directive{};
+    directive.struct_size = sizeof(directive);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (active_backend_ == ActiveNoiseSuppressionBackend::AiFilterPlugin && !plugin_faulted_) {
+        directive.keep_platform_aec = (c11_desc_ && c11_desc_->has_builtin_aec) ? 0 : 1;
+        directive.disable_platform_ns = 1;
+        directive.keep_platform_agc = (c11_desc_ && c11_desc_->has_builtin_agc) ? 0 : 1;
+    }
+    return directive;
+}
+
 void UplinkNoiseSuppressor::RecordNonPluginFrame() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (active_backend_ != ActiveNoiseSuppressionBackend::Disabled &&
@@ -520,6 +796,7 @@ void UplinkNoiseSuppressor::RecordNonPluginFrame() {
 }
 
 void UplinkNoiseSuppressor::tripCircuitBreakerLocked(const char* error_code, bool* tripped_fallback) {
+    releaseActiveC11InstanceLocked();
     sessions_.clear();
     plugin_.reset();
     plugin_faulted_ = true;
@@ -536,9 +813,54 @@ bool UplinkNoiseSuppressor::ensureSessionsAndScratchLocked(
     size_t num_channels,
     size_t samples_per_channel,
     bool* tripped_fallback) {
-    if (!plugin_) {
+    if (!plugin_ && !c11_desc_) {
         tripCircuitBreakerLocked("plugin_missing", tripped_fallback);
         return false;
+    }
+
+    if (c11_desc_) {
+        if (configured_sample_rate_ == sample_rate_hz &&
+            configured_num_channels_ == num_channels &&
+            configured_samples_per_channel_ == samples_per_channel &&
+            c11_instance_ != nullptr) {
+            return true;
+        }
+        if (c11_instance_) {
+            if (c11_desc_->deactivate) c11_desc_->deactivate(c11_instance_);
+            if (c11_desc_->destroy_instance) c11_desc_->destroy_instance(c11_instance_);
+            c11_instance_ = nullptr;
+        }
+        configured_sample_rate_ = sample_rate_hz;
+        configured_num_channels_ = num_channels;
+        configured_samples_per_channel_ = samples_per_channel;
+        interleaved_scratch_i16_.resize(samples_per_channel * num_channels);
+
+        const std::string& opts = config_.plugin_options_json.empty()
+            ? std::string("{}")
+            : config_.plugin_options_json;
+        void* new_inst = nullptr;
+        const int32_t create_rc = c11_desc_->create_instance(
+            static_cast<uint32_t>(sample_rate_hz),
+            static_cast<uint32_t>(num_channels),
+            opts.c_str(),
+            &new_inst,
+            c11_desc_->descriptor_ctx);
+        if (create_rc != COHAVORA_PLUGIN_OK || !new_inst) {
+            ++plugin_errors_;
+            tripCircuitBreakerLocked("session_create_failed", tripped_fallback);
+            return false;
+        }
+        if (c11_desc_->activate) {
+            const int32_t act_rc = c11_desc_->activate(new_inst);
+            if (act_rc != COHAVORA_PLUGIN_OK) {
+                if (c11_desc_->destroy_instance) c11_desc_->destroy_instance(new_inst);
+                ++plugin_errors_;
+                tripCircuitBreakerLocked("session_activate_failed", tripped_fallback);
+                return false;
+            }
+        }
+        c11_instance_ = new_inst;
+        return true;
     }
 
     if (configured_sample_rate_ == sample_rate_hz &&
@@ -613,9 +935,18 @@ bool UplinkNoiseSuppressor::ProcessInt16InPlace(
         return false;
     }
 
+    const auto proc_start = std::chrono::steady_clock::now();
     bool ok = true;
     try {
-        if (ch_count == 1) {
+        if (c11_desc_ && c11_instance_) {
+            const int32_t rc = c11_desc_->process_int16_inplace(
+                c11_instance_,
+                interleaved_pcm,
+                static_cast<uint32_t>(sample_rate_hz),
+                static_cast<uint32_t>(ch_count),
+                samples_per_channel);
+            ok = (rc == COHAVORA_PLUGIN_OK);
+        } else if (ch_count == 1) {
             std::memcpy(mono_in_i16_.data(), interleaved_pcm, samples_per_channel * sizeof(int16_t));
             ok = sessions_[0]->processInt16(
                 mono_in_i16_.data(),
@@ -653,6 +984,10 @@ bool UplinkNoiseSuppressor::ProcessInt16InPlace(
         ok = false;
     }
 
+    const uint64_t elapsed_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - proc_start).count());
+
     if (!ok) {
         ++plugin_errors_;
         ++consecutive_errors_;
@@ -665,6 +1000,15 @@ bool UplinkNoiseSuppressor::ProcessInt16InPlace(
 
     consecutive_errors_ = 0;
     ++plugin_frames_processed_;
+    if (config_.frame_overrun_budget_us > 0 && elapsed_us > config_.frame_overrun_budget_us) {
+        ++consecutive_overruns_;
+        if (consecutive_overruns_ >= kCircuitBreakerOverrunThreshold) {
+            tripCircuitBreakerLocked("frame_overrun", tripped_fallback);
+            return false;
+        }
+    } else {
+        consecutive_overruns_ = 0;
+    }
     return true;
 }
 
@@ -694,62 +1038,96 @@ bool UplinkNoiseSuppressor::ProcessFloatS16Deinterleaved(
         return false;
     }
 
-    const bool use_float_api = plugin_->hasFloatProcessing();
+    const auto proc_start = std::chrono::steady_clock::now();
     bool ok = true;
     try {
-        for (size_t ch = 0; ch < num_channels; ++ch) {
-            const float* src = channel_ptrs[ch];
-            if (!src) {
-                ok = false;
-                break;
-            }
-            float* dst = deinterleaved_scratch_f32_.data() + ch * samples_per_channel;
-            if (use_float_api) {
-                constexpr float kInvS16 = 1.0f / 32768.0f;
-                for (size_t i = 0; i < samples_per_channel; ++i) {
-                    mono_in_f32_[i] = src[i] * kInvS16;
-                }
-                if (!sessions_[ch]->processFloat(
-                        mono_in_f32_.data(),
-                        samples_per_channel,
-                        mono_out_f32_.data(),
-                        samples_per_channel)) {
-                    ok = false;
-                    break;
-                }
-                for (size_t i = 0; i < samples_per_channel; ++i) {
-                    dst[i] = ClampFloatS16(mono_out_f32_[i] * 32768.0f);
-                }
-            } else {
-                for (size_t i = 0; i < samples_per_channel; ++i) {
-                    mono_in_i16_[i] = FloatS16ToInt16(src[i]);
-                }
-                if (!sessions_[ch]->processInt16(
-                        mono_in_i16_.data(),
-                        samples_per_channel,
-                        mono_out_i16_.data(),
-                        samples_per_channel)) {
-                    ok = false;
-                    break;
-                }
-                for (size_t i = 0; i < samples_per_channel; ++i) {
-                    dst[i] = static_cast<float>(mono_out_i16_[i]);
-                }
-            }
-        }
-        if (ok) {
+        if (c11_desc_ && c11_instance_) {
             for (size_t ch = 0; ch < num_channels; ++ch) {
-                if (channel_ptrs[ch]) {
-                    std::memcpy(
-                        channel_ptrs[ch],
-                        deinterleaved_scratch_f32_.data() + ch * samples_per_channel,
-                        samples_per_channel * sizeof(float));
+                const float* src = channel_ptrs[ch];
+                if (!src) {
+                    ok = false;
+                    break;
+                }
+                for (size_t i = 0; i < samples_per_channel; ++i) {
+                    interleaved_scratch_i16_[i * num_channels + ch] = FloatS16ToInt16(src[i]);
+                }
+            }
+            if (ok) {
+                ok = (c11_desc_->process_int16_inplace(
+                          c11_instance_,
+                          interleaved_scratch_i16_.data(),
+                          static_cast<uint32_t>(sample_rate_hz),
+                          static_cast<uint32_t>(num_channels),
+                          samples_per_channel) == COHAVORA_PLUGIN_OK);
+            }
+            if (ok) {
+                for (size_t ch = 0; ch < num_channels; ++ch) {
+                    float* dst = channel_ptrs[ch];
+                    for (size_t i = 0; i < samples_per_channel; ++i) {
+                        dst[i] = static_cast<float>(interleaved_scratch_i16_[i * num_channels + ch]);
+                    }
+                }
+            }
+        } else {
+            const bool use_float_api = plugin_->hasFloatProcessing();
+            for (size_t ch = 0; ch < num_channels; ++ch) {
+                const float* src = channel_ptrs[ch];
+                if (!src) {
+                    ok = false;
+                    break;
+                }
+                float* dst = deinterleaved_scratch_f32_.data() + ch * samples_per_channel;
+                if (use_float_api) {
+                    constexpr float kInvS16 = 1.0f / 32768.0f;
+                    for (size_t i = 0; i < samples_per_channel; ++i) {
+                        mono_in_f32_[i] = src[i] * kInvS16;
+                    }
+                    if (!sessions_[ch]->processFloat(
+                            mono_in_f32_.data(),
+                            samples_per_channel,
+                            mono_out_f32_.data(),
+                            samples_per_channel)) {
+                        ok = false;
+                        break;
+                    }
+                    for (size_t i = 0; i < samples_per_channel; ++i) {
+                        dst[i] = ClampFloatS16(mono_out_f32_[i] * 32768.0f);
+                    }
+                } else {
+                    for (size_t i = 0; i < samples_per_channel; ++i) {
+                        mono_in_i16_[i] = FloatS16ToInt16(src[i]);
+                    }
+                    if (!sessions_[ch]->processInt16(
+                            mono_in_i16_.data(),
+                            samples_per_channel,
+                            mono_out_i16_.data(),
+                            samples_per_channel)) {
+                        ok = false;
+                        break;
+                    }
+                    for (size_t i = 0; i < samples_per_channel; ++i) {
+                        dst[i] = static_cast<float>(mono_out_i16_[i]);
+                    }
+                }
+            }
+            if (ok) {
+                for (size_t ch = 0; ch < num_channels; ++ch) {
+                    if (channel_ptrs[ch]) {
+                        std::memcpy(
+                            channel_ptrs[ch],
+                            deinterleaved_scratch_f32_.data() + ch * samples_per_channel,
+                            samples_per_channel * sizeof(float));
+                    }
                 }
             }
         }
     } catch (...) {
         ok = false;
     }
+
+    const uint64_t elapsed_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - proc_start).count());
 
     if (!ok) {
         ++plugin_errors_;
@@ -763,6 +1141,15 @@ bool UplinkNoiseSuppressor::ProcessFloatS16Deinterleaved(
 
     consecutive_errors_ = 0;
     ++plugin_frames_processed_;
+    if (config_.frame_overrun_budget_us > 0 && elapsed_us > config_.frame_overrun_budget_us) {
+        ++consecutive_overruns_;
+        if (consecutive_overruns_ >= kCircuitBreakerOverrunThreshold) {
+            tripCircuitBreakerLocked("frame_overrun", tripped_fallback);
+            return false;
+        }
+    } else {
+        consecutive_overruns_ = 0;
+    }
     return true;
 }
 

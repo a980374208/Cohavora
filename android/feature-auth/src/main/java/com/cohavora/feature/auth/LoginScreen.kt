@@ -1,5 +1,8 @@
 package com.cohavora.feature.auth
 
+import android.app.Activity
+import android.os.CancellationSignal
+import android.view.ViewTreeObserver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Checkbox
@@ -37,7 +41,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,8 +56,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -60,6 +69,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cohavora.core.model.AppStrings
 import com.cohavora.core.designsystem.AvatarCircle
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
@@ -86,6 +96,11 @@ fun LoginScreen(
         allowInsecureHttp = false
     ),
     hasSavedToken: Boolean = false,
+    biometricProtected: Boolean = false,
+    biometricLoginLocked: Boolean = biometricProtected,
+    shouldHideUnprotectedResume: Boolean = biometricProtected,
+    shouldAutoPromptBiometric: Boolean = false,
+    biometricPromptActive: Boolean = false,
     authBusy: Boolean = false,
     isAuthenticated: Boolean = false,
     authError: String? = null,
@@ -93,14 +108,86 @@ fun LoginScreen(
     onLogin: (account: String, password: String, serverUrl: String, regUrl: String, allowInsecureHttp: Boolean, remember: Boolean, autoLogin: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
     onRegister: (account: String, password: String, nickname: String, serverUrl: String, regUrl: String, allowInsecureHttp: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onResumeSavedSession: () -> Unit = {},
+    onBiometricLoginVerified: () -> Unit = onResumeSavedSession,
+    onBiometricDeviceAvailabilityChanged: (Boolean) -> Unit = {},
+    onRequestBiometricUnlock: ((activity: Activity, automatic: Boolean) -> Unit)? = null,
+    onClearBiometricCredentials: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
+    val context = LocalContext.current
+    val view = LocalView.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val dismissKeyboard: () -> Unit = {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+    }
+
+    var biometricAvailability by remember {
+        mutableStateOf(AndroidBiometricAuth.checkAvailability(context))
+    }
+    var biometricPending by remember { mutableStateOf(false) }
+    var localBiometricError by remember { mutableStateOf<String?>(null) }
+    var activeBioCancel by remember { mutableStateOf<CancellationSignal?>(null) }
+    var usePasswordInstead by rememberSaveable { mutableStateOf(false) }
+
+    if (!biometricLoginLocked && usePasswordInstead) {
+        usePasswordInstead = false
+    }
+
+    LaunchedEffect(Unit) {
+        onBiometricDeviceAvailabilityChanged(biometricAvailability == BiometricAvailability.Ready)
+    }
+
+    DisposableEffect(view, context) {
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) {
+                val updated = AndroidBiometricAuth.checkAvailability(context)
+                biometricAvailability = updated
+                onBiometricDeviceAvailabilityChanged(updated == BiometricAvailability.Ready)
+            }
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+        onDispose {
+            if (view.viewTreeObserver.isAlive) {
+                view.viewTreeObserver.removeOnWindowFocusChangeListener(listener)
+            }
+        }
+    }
+
+    LaunchedEffect(
+        shouldAutoPromptBiometric,
+        biometricLoginLocked,
+        isAuthenticated,
+        usePasswordInstead,
+        biometricPromptActive
+    ) {
+        if (!isAuthenticated &&
+            biometricLoginLocked &&
+            shouldAutoPromptBiometric &&
+            !usePasswordInstead &&
+            !biometricPromptActive &&
+            !authBusy
+        ) {
+            val activity = context.findActivity()
+            if (activity != null && onRequestBiometricUnlock != null) {
+                onRequestBiometricUnlock(activity, true)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeBioCancel?.cancel()
+            activeBioCancel = null
+        }
+    }
+
+    LaunchedEffect(authError) {
+        if (!authError.isNullOrBlank()) {
+            localBiometricError = null
+        }
     }
 
     // Freeze form state after login triggers exit navigation to avoid button and saved-session banner flicker during fadeOut
@@ -197,6 +284,174 @@ fun LoginScreen(
             }
 
             CohavoraCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
+                val showLockedBiometricCard = biometricLoginLocked &&
+                    stableHasSavedToken &&
+                    biometricAvailability == BiometricAvailability.Ready &&
+                    !usePasswordInstead
+                if (showLockedBiometricCard) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cohavora_login_biometric_card"),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(p.surfaceAlt)
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            AvatarCircle(
+                                stableSavedMeta.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "C",
+                                Color(0xFF0D7A67),
+                                size = 44.dp
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = stableSavedMeta.displayName.ifBlank { stableSavedMeta.accountEmail },
+                                    color = p.text,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = stableSavedMeta.accountEmail,
+                                    color = p.textSub,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                StatusBadgePill(
+                                    text = tr(S.auth_biometric_hardware_protected_badge),
+                                    tone = BadgeTone.Success,
+                                    icon = Icons.Rounded.VerifiedUser
+                                )
+                            }
+                        }
+
+                        if (lockedBusy || biometricPending || biometricPromptActive) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = p.accent,
+                                    modifier = Modifier.size(28.dp),
+                                    strokeWidth = 2.6.dp
+                                )
+                            }
+                        } else {
+                            CohavoraPrimaryButton(
+                                text = tr(S.auth_biometric_login_btn),
+                                icon = Icons.Rounded.Fingerprint,
+                                onClick = {
+                                    if (!lockedBusy && !biometricPending && !biometricPromptActive) {
+                                        dismissKeyboard()
+                                        localBiometricError = null
+                                        val activity = context.findActivity()
+                                        if (activity == null) {
+                                            localBiometricError = AppStrings.get(S.auth_biometric_unavailable)
+                                        } else if (onRequestBiometricUnlock != null) {
+                                            onRequestBiometricUnlock(activity, false)
+                                        } else {
+                                            biometricPending = true
+                                            val accountLabel = stableSavedMeta.accountEmail
+                                                .ifBlank { stableSavedMeta.displayName }
+                                            activeBioCancel?.cancel()
+                                            activeBioCancel = AndroidBiometricAuth.authenticate(
+                                                activity = activity,
+                                                title = AppStrings.get(S.auth_biometric_prompt_title),
+                                                subtitle = AppStrings.get(S.auth_biometric_prompt_subtitle, accountLabel),
+                                                negativeButtonText = AppStrings.get(S.auth_biometric_prompt_cancel),
+                                                notEnrolledMessage = AppStrings.get(S.auth_biometric_not_enrolled),
+                                                unavailableMessage = AppStrings.get(S.auth_biometric_unavailable),
+                                                fallbackErrorMessage = AppStrings.get(S.auth_biometric_failed),
+                                                onSuccess = {
+                                                    activeBioCancel = null
+                                                    biometricPending = false
+                                                    onBiometricLoginVerified()
+                                                },
+                                                onCanceled = {
+                                                    activeBioCancel = null
+                                                    biometricPending = false
+                                                },
+                                                onError = { msg ->
+                                                    activeBioCancel = null
+                                                    biometricPending = false
+                                                    localBiometricError = msg
+                                                }
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cohavora_login_biometric_btn")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    localBiometricError = null
+                                    usePasswordInstead = true
+                                },
+                                enabled = !lockedBusy && !biometricPending && !biometricPromptActive
+                            ) {
+                                Text(tr(S.auth_biometric_use_password), color = p.accent, fontSize = 12.5.sp)
+                            }
+                            TextButton(
+                                onClick = {
+                                    localBiometricError = null
+                                    usePasswordInstead = false
+                                    onClearBiometricCredentials()
+                                },
+                                enabled = !lockedBusy && !biometricPending && !biometricPromptActive
+                            ) {
+                                Text(tr(S.auth_biometric_switch_account_clear), color = p.textSub, fontSize = 12.5.sp)
+                            }
+                        }
+
+                        val effectiveLockedError = localBiometricError?.takeIf { it.isNotBlank() } ?: authError
+                        if (!effectiveLockedError.isNullOrBlank()) {
+                            CohavoraCard(
+                                modifier = Modifier.testTag(CohavoraTestTags.LOGIN_ERROR_BANNER),
+                                containerColor = p.dangerSoft,
+                                borderColor = p.danger,
+                                cornerRadius = 12.dp,
+                                contentPadding = PaddingValues(10.dp)
+                            ) {
+                                Text(effectiveLockedError, color = p.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                } else {
+                    if (biometricLoginLocked && stableHasSavedToken && usePasswordInstead) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    localBiometricError = null
+                                    usePasswordInstead = false
+                                },
+                                enabled = !lockedBusy
+                            ) {
+                                Text(tr(S.auth_biometric_back_to_unlock), color = p.accent, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
                 val activeTab = if (selectedTab == 1) 1 else 0
                 Row(
                     modifier = Modifier
@@ -224,7 +479,10 @@ fun LoginScreen(
                                 .testTag(tabTag)
                                 .semantics { selected = active }
                                 .background(if (active) p.surface else Color.Transparent)
-                                .clickable(enabled = !lockedBusy) { selectedTab = idx },
+                                .clickable(enabled = !lockedBusy && !biometricPending) {
+                                    localBiometricError = null
+                                    selectedTab = idx
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -241,7 +499,7 @@ fun LoginScreen(
 
                 when (activeTab) {
                     0 -> {
-                        if (stableHasSavedToken) {
+                        if (stableHasSavedToken && !biometricProtected && !shouldHideUnprotectedResume) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -377,26 +635,12 @@ fun LoginScreen(
                                 text = tr(S.auth_login_btn),
                                 onClick = {
                                     dismissKeyboard()
+                                    localBiometricError = null
                                     onLogin(account, password, serverUrl, regServerUrl, allowInsecureHttp, rememberPwd, autoLogin)
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag(CohavoraTestTags.LOGIN_SUBMIT_BTN)
-                            )
-                        }
-
-                        if (stableHasSavedToken) {
-                            Spacer(Modifier.height(8.dp))
-                            CohavoraOutlineButton(
-                                text = tr(S.auth_biometric_login_btn),
-                                icon = Icons.Rounded.Fingerprint,
-                                onClick = {
-                                    if (!lockedBusy) {
-                                        dismissKeyboard()
-                                        onResumeSavedSession()
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -446,7 +690,8 @@ fun LoginScreen(
                     }
                 }
 
-                if (!authError.isNullOrBlank()) {
+                val effectiveError = localBiometricError?.takeIf { it.isNotBlank() } ?: authError
+                if (!effectiveError.isNullOrBlank()) {
                     Spacer(Modifier.height(10.dp))
                     CohavoraCard(
                         modifier = Modifier.testTag(CohavoraTestTags.LOGIN_ERROR_BANNER),
@@ -455,7 +700,7 @@ fun LoginScreen(
                         cornerRadius = 12.dp,
                         contentPadding = PaddingValues(10.dp)
                     ) {
-                        Text(authError, color = p.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(effectiveError, color = p.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -512,6 +757,7 @@ fun LoginScreen(
                             switchTag = CohavoraTestTags.LOGIN_ALLOW_HTTP_SWITCH
                         )
                     }
+                }
                 }
             }
 

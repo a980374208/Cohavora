@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import {
+  BusinessNativeBridge,
   KernelCapabilitySummary,
   KernelInfoProvider,
   KernelNativeBridge,
@@ -11,15 +12,22 @@ import {
 } from 'core_kernel';
 import {
   AiModelCapabilitiesResolver,
+  AudioDenoiseModeUi,
   AudioRouteEndpoint,
+  AudioRouteKind,
+  AudioUplinkDiagnosticsUi,
   CrashEvidenceRecord,
   CrashEvidenceStore,
   DeviceCheckReport,
   DiagnosticsSupport,
+  MediaEffectsController,
+  MediaEffectsControllerListener,
+  MediaEffectsUiState,
   NativeVideoXComponent,
   OhosAudioRouteController,
   OhosCameraCapturer,
   OhosFileExporter,
+  PluginCatalogItemUi,
   PrejoinDeviceChecks,
   SpeechModelClass,
   SpeechModelClassification,
@@ -99,7 +107,6 @@ import {
   AiModelItemDelegate,
   AiProfileItemDelegate,
   AiProviderPresetItemDelegate,
-  AudioRouteItemDelegate,
   DiagEventItemDelegate,
   SettingsChoiceItemDelegate,
   SettingsComboBox,
@@ -145,6 +152,15 @@ import {
 import { SettingsMediaTester } from './SettingsMediaTester';
 import { SettingsSearchIndex } from './SettingsSearchIndex';
 import { SettingsStrings } from './SettingsStrings';
+import {
+  MediaEffectsSettingsSection,
+  SettingsAudio3aDirectiveState,
+  SettingsAudioDiagnosticsState,
+  SettingsPluginCatalogItem,
+  SettingsVideoSummaryState,
+  createDefaultAudio3aState,
+  createDefaultVideoSummaryState
+} from './effects/MediaEffectsSettingsSection';
 import {
   AiModelOptionItem,
   AiProfileOptionItem,
@@ -265,35 +281,6 @@ struct SettingsSearchResultsRepeatListV2 {
     .layoutWeight(1)
     .contentEndOffset(this.bottomInsetVp)
     .scrollBar(BarState.Off)
-    .cachedCount(4)
-  }
-}
-
-@ComponentV2
-struct SettingsAudioRoutesRepeatListV2 {
-  @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
-  @Param routes: Array<AudioRouteEndpoint> = [];
-  @Event onSelectRoute: (chosen: AudioRouteEndpoint) => void = (_chosen: AudioRouteEndpoint) => {};
-
-  build() {
-    List({ space: 6 }) {
-      Repeat<AudioRouteEndpoint>(this.routes)
-        .each((ri: RepeatItem<AudioRouteEndpoint>) => {
-          ListItem() {
-            AudioRouteItemDelegate({
-              themeMode: this.themeMode,
-              route: ri.item,
-              onSelectRoute: (chosen: AudioRouteEndpoint) => {
-                this.onSelectRoute(chosen);
-              }
-            })
-          }
-        })
-        .key((route: AudioRouteEndpoint) => `${audioRouteKey(route)}_${route.selected}`)
-        .virtualScroll(buildRepeatVirtualScrollOptions(this.routes.length, true))
-    }
-    .width('100%')
-    .constraintSize({ maxHeight: 200 })
     .cachedCount(4)
   }
 }
@@ -463,6 +450,7 @@ export struct SettingsScreen {
   @Prop @Watch('onProfilePropsChanged') accountPhone: string = '';
   @Prop @Watch('onProfilePropsChanged') accountSignature: string = '';
   @Prop userId: string = '';
+  @Prop canChangePassword: boolean = true;
   meetingEngine?: MeetingRoomEngine;
   @Prop @Watch('onNavRequestChanged') navRequest: SettingsNavRequest | undefined = undefined;
   @Prop @Watch('onResetToRootNonceChanged') resetToRootNonce: number = 0;
@@ -502,6 +490,17 @@ export struct SettingsScreen {
   onClearAiHistory?: () => void;
   @Prop @Watch('onReturnToCallerPropChanged') returnToCallerOnBack: boolean = false;
   onNavigateBackToCaller?: () => void;
+  @Prop biometricAvailable: boolean = false;
+  @Prop biometricProtected: boolean = false;
+  @Prop biometricBusy: boolean = false;
+  onToggleBiometric?: (enabled: boolean) => void;
+  onLogoutWithChoice?: (choice: number) => void;
+  onSelectDenoiseMode?: (mode: string) => void;
+  onImportChvpack?: (sandboxPath: string, requireE2eeSignature: boolean) => void;
+  onRefreshMediaPluginCatalog?: () => void;
+  onSetMediaPluginActive?: (pluginId: string, active: boolean) => void;
+  onRefreshAudioDiagnostics?: () => void;
+  onOpenVideoEffects?: () => void;
 
   @State currentPage: SettingsPage = SettingsPage.Root;
   @State avSubTabIndex: number = 0; // 0: Video, 1: Audio
@@ -560,6 +559,9 @@ export struct SettingsScreen {
   @State aiSpeechModelMessage: string = '';
   @State aiSpeechModelMessageIsError: boolean = false;
   @State showAdvancedAiParams: boolean = false;
+  @State speechLanguageCustom: boolean = false;
+  @State translationLanguageCustom: boolean = false;
+  @State translationModelCustom: boolean = false;
   @State showAdvancedSpeechParams: boolean = false;
   @State showAdvancedTranslationParams: boolean = false;
   @State chatCustomHeadersDraft: string = '';
@@ -585,6 +587,25 @@ export struct SettingsScreen {
   @State encoderCaps: NativeVideoEncoderCapabilities | null = null;
   @State redactedReportText: string = '';
   @State diagEventsCount: number = 0;
+
+  // Media Effects / AI Denoise / Plugin Catalog state
+  @State fxDenoiseMode: string = 'gtcrn';
+  @State fxAudioSourceBound: boolean = false;
+  @State fxDirective3a: SettingsAudio3aDirectiveState = createDefaultAudio3aState();
+  @State fxAudioDiagnostics: SettingsAudioDiagnosticsState | null = null;
+  @State fxVideoSummary: SettingsVideoSummaryState = createDefaultVideoSummaryState();
+  @State fxPluginCatalog: Array<SettingsPluginCatalogItem> = [];
+  @State fxLastImportedPackId: string = '';
+  @State fxE2eeBlockedPluginId: string = '';
+  @State fxStatusMessage: string = '';
+  private mediaEffectsListener: MediaEffectsControllerListener | null = null;
+
+  // Password change drafts
+  @State pwdCurrent: string = '';
+  @State pwdNext: string = '';
+  @State pwdConfirm: string = '';
+  @State pwdSaving: boolean = false;
+  @State pwdErrorText: string = '';
 
   // MVD Lazy data sources
   private searchResultsDataSource: CohavoraLazyDataSource<SettingsSearchEntry> =
@@ -673,6 +694,18 @@ export struct SettingsScreen {
     this.refreshAudioRoutes();
     this.refreshE2eeStatus();
     this.refreshDiagEvidence();
+    if (this.meetingEngine !== undefined) {
+      this.meetingEngine.ensureMediaEffectsRuntimeBound();
+      const fxCtrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+      this.syncMediaEffectsState(fxCtrl.getState());
+      const fxListener: MediaEffectsControllerListener = {
+        onStateChanged: (nextState: MediaEffectsUiState) => {
+          this.syncMediaEffectsState(nextState);
+        }
+      };
+      this.mediaEffectsListener = fxListener;
+      fxCtrl.addListener(fxListener);
+    }
     this.applyIncomingNavRequest();
 
     if (this.onBackHandlerRegister !== undefined) {
@@ -720,6 +753,102 @@ export struct SettingsScreen {
     if (this.diagListener !== null) {
       this.diagEventsDataSource.unregisterDataChangeListener(this.diagListener);
     }
+    if (this.meetingEngine !== undefined && this.mediaEffectsListener !== null) {
+      this.meetingEngine.getMediaEffectsController().removeListener(this.mediaEffectsListener);
+    }
+    this.mediaEffectsListener = null;
+  }
+
+  private resolveDenoiseEnum(mode: string): AudioDenoiseModeUi {
+    const clean: string = mode.trim().toLowerCase();
+    if (clean === 'off') {
+      return AudioDenoiseModeUi.OFF;
+    }
+    if (clean === 'rnnoise') {
+      return AudioDenoiseModeUi.RNNOISE;
+    }
+    if (clean === 'plugin') {
+      return AudioDenoiseModeUi.PLUGIN;
+    }
+    return AudioDenoiseModeUi.GTCRN;
+  }
+
+  private syncMediaEffectsState(state: MediaEffectsUiState): void {
+    this.fxDenoiseMode = state.audioDenoiseMode;
+    this.fxAudioSourceBound = state.audioSourceBound;
+    this.fxDirective3a = {
+      keepPlatformAec: state.last3aDirective.keepPlatformAec,
+      disablePlatformNs: state.last3aDirective.disablePlatformNs,
+      keepPlatformAgc: state.last3aDirective.keepPlatformAgc
+    };
+    const diag: AudioUplinkDiagnosticsUi | null = state.audioDiagnostics;
+    this.fxAudioDiagnostics = diag !== null
+      ? {
+          activeNsBackend: diag.activeNsBackend,
+          framesProcessed: diag.framesProcessed,
+          framesFailed: diag.framesFailed,
+          framesBypassed: diag.framesBypassed,
+          lockWaitP50Us: diag.lockWaitP50Us,
+          lockWaitP99Us: diag.lockWaitP99Us,
+          lockWaitMaxUs: diag.lockWaitMaxUs,
+          frameTimeP50Us: diag.frameTimeP50Us,
+          frameTimeP99Us: diag.frameTimeP99Us,
+          frameTimeMaxUs: diag.frameTimeMaxUs,
+          auxSinkP50Us: diag.auxSinkP50Us,
+          auxSinkP99Us: diag.auxSinkP99Us,
+          auxSinkMaxUs: diag.auxSinkMaxUs,
+          pluginErrors: diag.pluginErrors,
+          pluginFaulted: diag.pluginFaulted
+        }
+      : null;
+    this.fxVideoSummary = {
+      runtimeBound: state.runtimeBound,
+      videoSourceAttached: state.videoSourceAttached,
+      virtualBgMode: state.videoConfig.virtualBackground.mode,
+      beautyActive: state.videoConfig.beauty.enabled && (
+        Math.abs(state.videoConfig.beauty.smooth) > 1e-4 ||
+        Math.abs(state.videoConfig.beauty.whiten) > 1e-4 ||
+        Math.abs(state.videoConfig.beauty.rosiness) > 1e-4 ||
+        Math.abs(state.videoConfig.beauty.sharpen) > 1e-4 ||
+        Math.abs(state.videoConfig.beauty.lutStrength) > 1e-4
+      ),
+      reshapeActive: state.videoConfig.reshape.enabled && (
+        Math.abs(state.videoConfig.reshape.slimFace) > 1e-4 ||
+        Math.abs(state.videoConfig.reshape.jawSlim) > 1e-4 ||
+        Math.abs(state.videoConfig.reshape.chinLength) > 1e-4 ||
+        Math.abs(state.videoConfig.reshape.eyeEnlarge) > 1e-4 ||
+        Math.abs(state.videoConfig.reshape.noseSlim) > 1e-4 ||
+        Math.abs(state.videoConfig.reshape.mouthWidth) > 1e-4 ||
+        Math.abs(state.videoConfig.reshape.forehead) > 1e-4 ||
+        Math.abs(state.videoConfig.reshape.browLift) > 1e-4
+      ),
+      activeExternalPluginId: state.videoConfig.externalPlugin.active
+        ? state.videoConfig.externalPlugin.activePluginId
+        : '',
+      e2eeRequired: state.e2eeRequired
+    };
+    const nextCatalog: Array<SettingsPluginCatalogItem> = [];
+    for (let i: number = 0; i < state.catalog.length; i++) {
+      const c: PluginCatalogItemUi = state.catalog[i];
+      nextCatalog.push({
+        pluginId: c.pluginId,
+        version: c.version,
+        moduleLabel: c.moduleLabel,
+        capabilitiesMask: c.capabilitiesMask,
+        isBuiltin: c.isBuiltin,
+        isSignedVerified: c.isSignedVerified,
+        active: c.active,
+        e2eeBlocked: c.e2eeBlocked,
+        supportsAudio: c.supportsAudio,
+        supportsVideo: c.supportsVideo,
+        supportsInference: c.supportsInference,
+        isTrustedForE2ee: c.isTrustedForE2ee
+      });
+    }
+    this.fxPluginCatalog = nextCatalog;
+    this.fxLastImportedPackId = state.lastImportedPackId;
+    this.fxE2eeBlockedPluginId = state.e2eeBlockedPluginId;
+    this.fxStatusMessage = state.lastActionError ? state.lastActionMessage : '';
   }
 
   onSettingsPropChanged(): void {
@@ -924,6 +1053,12 @@ export struct SettingsScreen {
   ): void {
     if (this.currentPage === SettingsPage.AiAssistant && page !== SettingsPage.AiAssistant) {
       this.commitAllPendingAiApiKeys();
+    }
+    if (this.currentPage === SettingsPage.Profile && page !== SettingsPage.Profile) {
+      this.pwdCurrent = '';
+      this.pwdNext = '';
+      this.pwdConfirm = '';
+      this.pwdErrorText = '';
     }
     this.mediaTester.stopAll().catch(() => {});
     this.camPreviewActive = false;
@@ -2898,12 +3033,109 @@ export struct SettingsScreen {
     return out;
   }
 
+  private parseAudioRouteKind(raw: string): AudioRouteKind {
+    if (raw === AudioRouteKind.SPEAKER) {
+      return AudioRouteKind.SPEAKER;
+    }
+    if (raw === AudioRouteKind.EARPIECE) {
+      return AudioRouteKind.EARPIECE;
+    }
+    if (raw === AudioRouteKind.BLUETOOTH) {
+      return AudioRouteKind.BLUETOOTH;
+    }
+    if (raw === AudioRouteKind.NEARLINK) {
+      return AudioRouteKind.NEARLINK;
+    }
+    if (raw === AudioRouteKind.WIRED_HEADSET) {
+      return AudioRouteKind.WIRED_HEADSET;
+    }
+    if (raw === AudioRouteKind.USB_AUDIO) {
+      return AudioRouteKind.USB_AUDIO;
+    }
+    return AudioRouteKind.SYSTEM_DEFAULT;
+  }
+
+  private audioRouteDesc(kind: AudioRouteKind): string {
+    if (kind === AudioRouteKind.SYSTEM_DEFAULT) {
+      return this.t('audio_route_system_desc');
+    }
+    if (kind === AudioRouteKind.SPEAKER) {
+      return this.t('audio_route_speaker_desc');
+    }
+    if (kind === AudioRouteKind.EARPIECE) {
+      return this.t('audio_route_earpiece_desc');
+    }
+    return this.t('audio_route_external_desc');
+  }
+
+  private selectedAudioRouteEndpoint(): AudioRouteEndpoint | null {
+    for (let i: number = 0; i < this.audioRoutesSnapshot.length; i++) {
+      if (this.audioRoutesSnapshot[i].selected) {
+        return this.audioRoutesSnapshot[i];
+      }
+    }
+    return this.audioRoutesSnapshot.length > 0 ? this.audioRoutesSnapshot[0] : null;
+  }
+
+  private buildAudioRouteChoiceItems(): Array<SettingsChoiceOptionItem> {
+    const routes: Array<AudioRouteEndpoint> = this.audioRoutesSnapshot.length > 0
+      ? this.audioRoutesSnapshot
+      : [
+          {
+            kind: AudioRouteKind.SYSTEM_DEFAULT,
+            label: AppStrings.get('media_route_system_default'),
+            deviceId: 0,
+            selected: true
+          }
+        ];
+    const out: Array<SettingsChoiceOptionItem> = [];
+    for (let i: number = 0; i < routes.length; i++) {
+      const route: AudioRouteEndpoint = routes[i];
+      out.push({
+        id: `${route.kind}`,
+        title: route.label,
+        subtitle: this.audioRouteDesc(route.kind),
+        selected: route.selected,
+        badgeText: '',
+        badgeTone: StatusBadgeTone.NEUTRAL,
+        testTag: `cohavora_settings_audio_route_${route.kind}`
+      });
+    }
+    return out;
+  }
+
+  private selectAudioRouteById(id: string): void {
+    const chosen: AudioRouteKind = this.parseAudioRouteKind(id);
+    if (this.meetingEngine !== undefined) {
+      this.meetingEngine.getAudioRouteController().selectRoute(chosen);
+    } else {
+      if (this.fallbackRouteController === null) {
+        this.fallbackRouteController = new OhosAudioRouteController();
+        this.fallbackRouteController.start(this.settings.speakerDefaultOn);
+      }
+      this.fallbackRouteController.selectRoute(chosen);
+    }
+    this.refreshAudioRoutes();
+  }
+
   private openAiSheet(kind: string): void {
     if (kind === 'chat_model') {
       this.syncAiModelOptions();
     }
     this.aiActiveSheetKind = kind;
     this.aiSheetVisible = true;
+  }
+
+  private requestLogout(): void {
+    if (this.biometricProtected && this.canChangePassword) {
+      this.openAiSheet('logout_choice');
+      return;
+    }
+    if (this.onLogoutWithChoice !== undefined) {
+      this.onLogoutWithChoice(1);
+    } else {
+      this.callbacks.onLogout();
+    }
   }
 
   private closeAiSheet(): void {
@@ -3226,7 +3458,7 @@ export struct SettingsScreen {
               danger: true,
               btnTag: 'cohavora_settings_logout_btn',
               onAction: () => {
-                this.callbacks.onLogout();
+                this.requestLogout();
               }
             })
           }
@@ -3455,6 +3687,140 @@ export struct SettingsScreen {
         }
       }
 
+      CohavoraCard({ cardPadding: 16, cardRadius: 18 }) {
+        Column({ space: 10 }) {
+          Text(this.t('profile_pwd_section'))
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+            .width('100%')
+
+          if (this.canChangePassword) {
+            TextInput({
+              text: this.pwdCurrent,
+              placeholder: this.t('profile_pwd_current')
+            })
+              .id(CohavoraTestTags.SETTINGS_PASSWORD_CURRENT_INPUT)
+              .width('100%')
+              .height(40)
+              .type(InputType.Password)
+              .showPasswordIcon(true)
+              .borderRadius(12)
+              .backgroundColor(this.palette().surfaceAlt)
+              .fontColor(this.palette().text)
+              .onChange((val: string) => {
+                this.pwdCurrent = val;
+                this.pwdErrorText = '';
+              })
+
+            TextInput({
+              text: this.pwdNext,
+              placeholder: this.t('profile_pwd_new')
+            })
+              .id(CohavoraTestTags.SETTINGS_PASSWORD_NEW_INPUT)
+              .width('100%')
+              .height(40)
+              .type(InputType.Password)
+              .showPasswordIcon(true)
+              .borderRadius(12)
+              .backgroundColor(this.palette().surfaceAlt)
+              .fontColor(this.palette().text)
+              .onChange((val: string) => {
+                this.pwdNext = val;
+                this.pwdErrorText = '';
+              })
+
+            TextInput({
+              text: this.pwdConfirm,
+              placeholder: this.t('profile_pwd_confirm')
+            })
+              .id(CohavoraTestTags.SETTINGS_PASSWORD_CONFIRM_INPUT)
+              .width('100%')
+              .height(40)
+              .type(InputType.Password)
+              .showPasswordIcon(true)
+              .borderRadius(12)
+              .backgroundColor(this.palette().surfaceAlt)
+              .fontColor(this.palette().text)
+              .onChange((val: string) => {
+                this.pwdConfirm = val;
+                this.pwdErrorText = '';
+              })
+
+            if (this.pwdErrorText.length > 0) {
+              Text(this.pwdErrorText)
+                .fontSize(12)
+                .fontColor(this.palette().danger)
+                .width('100%')
+            }
+
+            CohavoraPrimaryButton({
+              label: this.pwdSaving ? this.t('profile_pwd_saving') : this.t('profile_pwd_submit'),
+              btnTag: CohavoraTestTags.SETTINGS_PASSWORD_SUBMIT_BTN,
+              loading: this.pwdSaving,
+              enabledState: !this.pwdSaving && this.canChangePassword,
+              onAction: () => {
+                const status: number = BusinessNativeBridge.accountValidatePasswordUpdate(
+                  this.pwdCurrent,
+                  this.pwdNext,
+                  this.pwdConfirm
+                );
+                if (status === BusinessNativeBridge.PASSWORD_UPDATE_CURRENT_REQUIRED) {
+                  this.pwdErrorText = this.t('profile_pwd_err_current');
+                  return;
+                }
+                if (status === BusinessNativeBridge.PASSWORD_UPDATE_NEW_LENGTH) {
+                  this.pwdErrorText = this.t('profile_pwd_err_length');
+                  return;
+                }
+                if (status === BusinessNativeBridge.PASSWORD_UPDATE_CONFIRM_MISMATCH) {
+                  this.pwdErrorText = this.t('profile_pwd_err_mismatch');
+                  return;
+                }
+                if (status === BusinessNativeBridge.PASSWORD_UPDATE_SAME_AS_CURRENT) {
+                  this.pwdErrorText = this.t('profile_pwd_err_same');
+                  return;
+                }
+                const cur: string = this.pwdCurrent;
+                const next: string = this.pwdNext;
+                const handler = this.callbacks.onUpdatePassword;
+                if (handler === undefined) {
+                  this.pwdErrorText = this.t('profile_pwd_failed');
+                  return;
+                }
+                this.pwdSaving = true;
+                this.pwdErrorText = '';
+                handler(cur, next)
+                  .then((err: string) => {
+                    this.pwdSaving = false;
+                    if (err.length === 0) {
+                      this.pwdCurrent = '';
+                      this.pwdNext = '';
+                      this.pwdConfirm = '';
+                      this.pwdErrorText = '';
+                      this.showToastMsg(this.t('profile_pwd_success'));
+                    } else {
+                      this.pwdErrorText = err;
+                    }
+                  })
+                  .catch(() => {
+                    this.pwdSaving = false;
+                    this.pwdErrorText = this.t('profile_pwd_failed');
+                  });
+              }
+            })
+          } else {
+            Text(this.t('profile_pwd_guest_disabled'))
+              .fontSize(12)
+              .fontColor(this.palette().textSub)
+              .width('100%')
+          }
+        }
+        .id(CohavoraTestTags.SETTINGS_PROFILE_PASSWORD_CARD)
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      }
+
       CohavoraOutlineButton({
         label: this.t('profile_minutes_btn'),
         onAction: () => {
@@ -3466,7 +3832,7 @@ export struct SettingsScreen {
         label: this.t('logout_btn'),
         danger: true,
         onAction: () => {
-          this.callbacks.onLogout();
+          this.requestLogout();
         }
       })
     }
@@ -3599,24 +3965,39 @@ export struct SettingsScreen {
     .width('100%')
   }
 
-  @Builder
-  private renderQualityPresetButton(preset: VideoQualityPreset) {
-    Text(preset)
-      .layoutWeight(1)
-      .textAlign(TextAlign.Center)
-      .fontSize(12)
-      .fontWeight(FontWeight.Bold)
-      .fontColor(this.settings.videoQuality === preset ? this.palette().onAccent : this.palette().textSub)
-      .padding({ top: 8, bottom: 8 })
-      .borderRadius(12)
-      .backgroundColor(
-        this.settings.videoQuality === preset ? this.palette().accent : this.palette().surfaceAlt
-      )
-      .onClick(() => {
-        this.patchSettings((d: UserSettings) => {
-          d.videoQuality = preset;
-        });
-      })
+  private settingsChoiceItems(ids: Array<string>, titles: Array<string>,
+    selected: string): Array<SettingsChoiceOptionItem> {
+    return ids.map((id: string, index: number): SettingsChoiceOptionItem => ({
+      id: id,
+      title: titles[index],
+      subtitle: '',
+      selected: id === selected,
+      badgeText: '',
+      badgeTone: StatusBadgeTone.NEUTRAL
+    }));
+  }
+
+  private aiVoiceInputModeChoices(): Array<SettingsChoiceOptionItem> {
+    const ids: Array<string> = [AiVoiceInputMode.AUTO, AiVoiceInputMode.SYSTEM, AiVoiceInputMode.CLOUD];
+    const keys: Array<string> = ['ai_settings_voice_mode_auto', 'ai_settings_voice_mode_system', 'ai_settings_voice_mode_cloud'];
+    return this.settingsChoiceItems(ids, keys.map((key: string): string => this.t(key)), this.settings.aiVoiceInputMode);
+  }
+
+  private asrEngineModeChoices(): Array<SettingsChoiceOptionItem> {
+    const ids: Array<string> = ['offline_auto', 'core_speech', 'whisper'];
+    const keys: Array<string> = ['ai_asr_offline', 'ai_asr_system', 'ai_asr_whisper'];
+    return this.settingsChoiceItems(ids, keys.map((key: string): string => this.t(key)), this.settings.asrEngineMode);
+  }
+
+  private captionDisplayModeChoices(): Array<SettingsChoiceOptionItem> {
+    const ids: Array<string> = [AiCaptionDisplayMode.BILINGUAL,
+      AiCaptionDisplayMode.TRANSLATED_ONLY, AiCaptionDisplayMode.ORIGINAL_ONLY];
+    const keys: Array<string> = ['ai_caption_bilingual', 'ai_caption_translated', 'ai_caption_original'];
+    return this.settingsChoiceItems(ids, keys.map((key: string): string => this.t(key)), this.settings.captionDisplayMode);
+  }
+
+  private settingsChoiceTitle(items: Array<SettingsChoiceOptionItem>): string {
+    return items.find((item: SettingsChoiceOptionItem): boolean => item.selected)?.title ?? items[0]?.title ?? '';
   }
 
   @Builder
@@ -3685,31 +4066,32 @@ export struct SettingsScreen {
                 })
               }
             }
+            .id('cohavora_settings_camera_preview')
             .width('100%')
             .height(170)
             .borderRadius(14)
             .backgroundColor(this.palette().stageBg)
             .clip(true)
 
-            Row({ space: 8 }) {
-              Column({ space: 2 }) {
-                Text(this.t('camera_preview_title'))
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette().text)
-                Text(
-                  this.meetingEngine !== undefined && this.meetingEngine.getRoomHandle() > 0
-                    ? this.t('camera_preview_in_meeting')
-                    : (this.hasPhysicalCamera
-                      ? this.t('camera_preview_hw_ok')
-                      : this.t('camera_preview_hw_missing'))
-                )
-                  .fontSize(11.5)
-                  .fontColor(this.palette().textSub)
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
+            Column({ space: 2 }) {
+              Text(this.t('camera_preview_title'))
+                .fontSize(14)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette().text)
+              Text(
+                this.meetingEngine !== undefined && this.meetingEngine.getRoomHandle() > 0
+                  ? this.t('camera_preview_in_meeting')
+                  : (this.hasPhysicalCamera
+                    ? this.t('camera_preview_hw_ok')
+                    : this.t('camera_preview_hw_missing'))
+              )
+                .fontSize(11.5)
+                .fontColor(this.palette().textSub)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
 
+            Row({ space: 8 }) {
               Button(this.t('camera_flip_preview_btn'))
                 .height(34)
                 .borderRadius(999)
@@ -3720,7 +4102,39 @@ export struct SettingsScreen {
                   this.flipPreviewCamera();
                 })
 
+              if (this.onOpenVideoEffects !== undefined) {
+                Button(this.t('camera_beauty_btn'))
+                  .height(34)
+                  .borderRadius(999)
+                  .fontSize(12)
+                  .fontWeight(
+                    (this.fxVideoSummary.beautyActive ||
+                     this.fxVideoSummary.reshapeActive ||
+                     this.fxVideoSummary.virtualBgMode !== 'off')
+                      ? FontWeight.Bold
+                      : FontWeight.Medium
+                  )
+                  .fontColor(
+                    (this.fxVideoSummary.beautyActive ||
+                     this.fxVideoSummary.reshapeActive ||
+                     this.fxVideoSummary.virtualBgMode !== 'off')
+                      ? this.palette().onAccent
+                      : this.palette().accent
+                  )
+                  .backgroundColor(
+                    (this.fxVideoSummary.beautyActive ||
+                     this.fxVideoSummary.reshapeActive ||
+                     this.fxVideoSummary.virtualBgMode !== 'off')
+                      ? this.palette().accent
+                      : this.palette().accentSoft
+                  )
+                  .onClick(() => {
+                    this.onOpenVideoEffects?.();
+                  })
+              }
+
               Button(this.camPreviewActive ? this.t('camera_preview_stop') : this.t('camera_preview_start'))
+                .layoutWeight(1)
                 .height(34)
                 .borderRadius(999)
                 .fontSize(12)
@@ -3732,6 +4146,7 @@ export struct SettingsScreen {
                 })
             }
             .width('100%')
+            .alignItems(VerticalAlign.Center)
 
             Divider().color(this.palette().border)
 
@@ -3770,13 +4185,17 @@ export struct SettingsScreen {
               .fontColor(this.palette().text)
               .width('100%')
 
-            Row({ space: 6 }) {
-              this.renderQualityPresetButton(VideoQualityPreset.LOW_360P)
-              this.renderQualityPresetButton(VideoQualityPreset.MEDIUM_540P)
-              this.renderQualityPresetButton(VideoQualityPreset.HD_720P)
-              this.renderQualityPresetButton(VideoQualityPreset.FULL_HD_1080P)
-            }
-            .width('100%')
+            SettingsComboBox({
+              themeMode: this.themeMode,
+              selectedTitle: this.settings.videoQuality,
+              items: this.settingsChoiceItems(
+                [VideoQualityPreset.LOW_360P, VideoQualityPreset.MEDIUM_540P,
+                  VideoQualityPreset.HD_720P, VideoQualityPreset.FULL_HD_1080P],
+                ['360p', '540p', '720p', '1080p'], this.settings.videoQuality),
+              onChoose: (id: string) => {
+                this.patchSettings((d: UserSettings) => { d.videoQuality = id as VideoQualityPreset; });
+              }
+            })
 
             Text(
               `${dimensionsForPreset(this.settings.videoQuality).width}×${dimensionsForPreset(this.settings.videoQuality).height} @ ${dimensionsForPreset(this.settings.videoQuality).fps}fps`
@@ -3879,16 +4298,16 @@ export struct SettingsScreen {
               .fontColor(this.palette().text)
               .width('100%')
 
-            SettingsAudioRoutesRepeatListV2({
+            SettingsComboBox({
               themeMode: this.themeMode,
-              routes: this.audioRoutesSnapshot,
-              onSelectRoute: (chosen: AudioRouteEndpoint) => {
-                if (this.meetingEngine !== undefined) {
-                  this.meetingEngine.getAudioRouteController().selectRoute(chosen.kind);
-                } else if (this.fallbackRouteController !== null) {
-                  this.fallbackRouteController.selectRoute(chosen.kind);
-                }
-                this.refreshAudioRoutes();
+              selectedTitle: this.selectedAudioRouteEndpoint()?.label ?? AppStrings.get('media_route_system_default'),
+              selectedSubtitle: this.audioRouteDesc(
+                this.selectedAudioRouteEndpoint()?.kind ?? AudioRouteKind.SYSTEM_DEFAULT
+              ),
+              items: this.buildAudioRouteChoiceItems(),
+              triggerTag: 'cohavora_settings_audio_route_combo',
+              onChoose: (id: string) => {
+                this.selectAudioRouteById(id);
               }
             })
           }
@@ -4127,6 +4546,66 @@ export struct SettingsScreen {
         }
 
         CohavoraCard({ cardPadding: 14, cardRadius: 18 }) {
+          MediaEffectsSettingsSection({
+            themeMode: this.themeMode,
+            audioDenoiseMode: this.fxDenoiseMode,
+            audioSourceBound: this.fxAudioSourceBound,
+            directive3a: this.fxDirective3a,
+            audioDiagnostics: this.fxAudioDiagnostics,
+            videoSummary: this.fxVideoSummary,
+            pluginCatalog: this.fxPluginCatalog,
+            lastImportedPackId: this.fxLastImportedPackId,
+            e2eeBlockedPluginId: this.fxE2eeBlockedPluginId,
+            statusMessage: this.fxStatusMessage,
+            strings: SettingsStrings.mediaEffectsSettingsStrings(this.appLangCode),
+            onSelectDenoiseMode: (mode: string) => {
+              if (this.onSelectDenoiseMode !== undefined) {
+                this.onSelectDenoiseMode(mode);
+              } else if (this.meetingEngine !== undefined) {
+                this.meetingEngine.ensureMediaEffectsRuntimeBound();
+                this.meetingEngine.getMediaEffectsController().setAudioDenoiseMode(
+                  this.resolveDenoiseEnum(mode)
+                );
+              }
+            },
+            onImportChvpack: (sandboxPath: string, requireE2eeSignature: boolean) => {
+              if (this.onImportChvpack !== undefined) {
+                this.onImportChvpack(sandboxPath, requireE2eeSignature);
+              } else if (this.meetingEngine !== undefined) {
+                this.meetingEngine.ensureMediaEffectsRuntimeBound();
+                this.meetingEngine.getMediaEffectsController().importChvpack(
+                  sandboxPath,
+                  requireE2eeSignature
+                );
+              }
+            },
+            onRefreshCatalog: () => {
+              if (this.onRefreshMediaPluginCatalog !== undefined) {
+                this.onRefreshMediaPluginCatalog();
+              } else if (this.meetingEngine !== undefined) {
+                this.meetingEngine.ensureMediaEffectsRuntimeBound();
+                this.meetingEngine.getMediaEffectsController().refreshCatalog();
+              }
+            },
+            onSetPluginActive: (pluginId: string, active: boolean) => {
+              if (this.onSetMediaPluginActive !== undefined) {
+                this.onSetMediaPluginActive(pluginId, active);
+              } else if (this.meetingEngine !== undefined) {
+                this.meetingEngine.ensureMediaEffectsRuntimeBound();
+                this.meetingEngine.getMediaEffectsController().setPluginActive(pluginId, active);
+              }
+            },
+            onRefreshDiagnostics: () => {
+              if (this.onRefreshAudioDiagnostics !== undefined) {
+                this.onRefreshAudioDiagnostics();
+              } else if (this.meetingEngine !== undefined) {
+                this.meetingEngine.getMediaEffectsController().refreshAudioDiagnostics();
+              }
+            }
+          })
+        }
+
+        CohavoraCard({ cardPadding: 14, cardRadius: 18 }) {
           Column({ space: 8 }) {
             Text(this.t('recorder_section'))
               .fontSize(13)
@@ -4351,6 +4830,71 @@ export struct SettingsScreen {
           .width('100%')
           .justifyContent(FlexAlign.SpaceBetween)
         }
+      }
+
+      CohavoraCard({ cardPadding: 14, cardRadius: 18 }) {
+        Column({ space: 8 }) {
+          Row() {
+            Text(this.t('sec_account_card_title'))
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().text)
+              .layoutWeight(1)
+            if (this.canChangePassword) {
+              StatusBadgePill({
+                text: this.biometricProtected ? this.t('sec_biometric_badge_on') : this.t('sec_biometric_badge_off'),
+                tone: this.biometricProtected ? StatusBadgeTone.SUCCESS : StatusBadgeTone.NEUTRAL
+              })
+            }
+          }
+          .width('100%')
+
+          Column() {
+            CohavoraSwitchRow({
+              title: this.t('sec_biometric_title'),
+              subtitle: !this.canChangePassword
+                ? this.t('sec_biometric_sub_guest')
+                : (this.biometricAvailable ? this.t('sec_biometric_sub_ready') : this.t('sec_biometric_sub_unavail')),
+              isOn: this.biometricProtected,
+              switchTag: 'cohavora_settings_biometric_switch',
+              onToggle: (v: boolean) => {
+                if (this.biometricBusy) {
+                  return;
+                }
+                if (!this.canChangePassword) {
+                  this.showToastMsg(this.t('sec_biometric_sub_guest'));
+                  return;
+                }
+                if (v && !this.biometricAvailable) {
+                  this.showToastMsg(this.t('sec_biometric_sub_unavail'));
+                  return;
+                }
+                this.onToggleBiometric?.(v);
+              }
+            })
+          }
+          .width('100%')
+          .padding(this.highlightedEntryId === 'security_biometric' ? 6 : 0)
+          .borderRadius(12)
+          .backgroundColor(this.highlightedEntryId === 'security_biometric' ? this.palette().accentSoft : 'transparent')
+
+          Divider().color(this.palette().border)
+
+          Text(this.canChangePassword ? this.t('sec_account_pwd_sub') : this.t('profile_pwd_guest_disabled'))
+            .fontSize(12)
+            .fontColor(this.palette().textSub)
+            .width('100%')
+          CohavoraOutlineButton({
+            label: this.t('sec_account_pwd_btn'),
+            btnTag: CohavoraTestTags.SETTINGS_SECURITY_PASSWORD_BTN,
+            enabledState: this.canChangePassword,
+            onAction: () => {
+              this.navigateToPage(SettingsPage.Profile, 0, undefined, 'profile_change_password');
+            }
+          })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
       }
 
       CohavoraCard({ cardPadding: 14, cardRadius: 18 }) {
@@ -4614,6 +5158,7 @@ export struct SettingsScreen {
       .backgroundColor(this.palette().accentSoft)
       .borderRadius(999)
       .padding(0)
+      .accessibilityText(SettingsStrings.tr(titleKey, this.appLangCode))
       .onClick(() => {
         this.openAiInfoDialog(titleKey, bodyKey);
       })
@@ -4677,36 +5222,6 @@ export struct SettingsScreen {
   }
 
   @Builder
-  private renderTranslationModelChipAt(idx: number) {
-    if (idx < this.suggestedTranslationOverrideModels().length) {
-      Text(this.suggestedTranslationOverrideModels()[idx])
-        .fontSize(10.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(
-          this.settings.translationModelOverride === this.suggestedTranslationOverrideModels()[idx]
-            ? this.palette().onAccent
-            : this.palette().accent
-        )
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        .margin({ right: 6, bottom: 6 })
-        .borderRadius(999)
-        .backgroundColor(
-          this.settings.translationModelOverride === this.suggestedTranslationOverrideModels()[idx]
-            ? this.palette().accent
-            : this.palette().accentSoft
-        )
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .onClick(() => {
-          const picked: string = this.suggestedTranslationOverrideModels()[idx];
-          this.patchSettings((d: UserSettings) => {
-            d.translationModelOverride = picked;
-          });
-        })
-    }
-  }
-
-  @Builder
   private renderSpeechModelSelector() {
     Column({ space: 6 }) {
       Text(this.t('ai_speech_model_label'))
@@ -4743,6 +5258,7 @@ export struct SettingsScreen {
             .backgroundColor(this.palette().surfaceAlt)
             .borderRadius(999)
             .padding(0)
+            .accessibilityText(AppStrings.get('a11y_btn_close'))
             .onClick(() => {
               this.updateActiveSpeechProfile((p: AiSpeechProfile) => {
                 p.model = '';
@@ -5909,81 +6425,15 @@ export struct SettingsScreen {
             }
             .width('100%')
 
-            Row({ space: 6 }) {
-              Button(this.t('ai_settings_voice_mode_auto'))
-                .layoutWeight(1)
-                .height(36)
-                .fontSize(10.5)
-                .fontWeight(this.settings.aiVoiceInputMode === AiVoiceInputMode.AUTO ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.AUTO
-                    ? this.palette().onAccent
-                    : this.palette().text
-                )
-                .backgroundColor(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.AUTO
-                    ? this.palette().accent
-                    : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.aiVoiceInputMode = AiVoiceInputMode.AUTO;
-                  });
-                  this.refreshSystemSpeechCapability();
-                })
-
-              Button(this.t('ai_settings_voice_mode_system'))
-                .layoutWeight(1)
-                .height(36)
-                .fontSize(10.5)
-                .fontWeight(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.SYSTEM ? FontWeight.Bold : FontWeight.Medium
-                )
-                .fontColor(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.SYSTEM
-                    ? this.palette().onAccent
-                    : this.palette().text
-                )
-                .backgroundColor(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.SYSTEM
-                    ? this.palette().accent
-                    : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.aiVoiceInputMode = AiVoiceInputMode.SYSTEM;
-                  });
-                  this.refreshSystemSpeechCapability();
-                })
-
-              Button(this.t('ai_settings_voice_mode_cloud'))
-                .layoutWeight(1)
-                .height(36)
-                .fontSize(10.5)
-                .fontWeight(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.CLOUD ? FontWeight.Bold : FontWeight.Medium
-                )
-                .fontColor(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.CLOUD
-                    ? this.palette().onAccent
-                    : this.palette().text
-                )
-                .backgroundColor(
-                  this.settings.aiVoiceInputMode === AiVoiceInputMode.CLOUD
-                    ? this.palette().accent
-                    : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.aiVoiceInputMode = AiVoiceInputMode.CLOUD;
-                  });
-                  this.refreshSystemSpeechCapability();
-                })
-            }
-            .width('100%')
+            SettingsComboBox({
+              themeMode: this.themeMode,
+              selectedTitle: this.settingsChoiceTitle(this.aiVoiceInputModeChoices()),
+              items: this.aiVoiceInputModeChoices(),
+              onChoose: (id: string) => {
+                this.patchSettings((d: UserSettings) => { d.aiVoiceInputMode = id as AiVoiceInputMode; });
+                this.refreshSystemSpeechCapability();
+              }
+            })
 
             Row({ space: 8 }) {
               StatusBadgePill({
@@ -6003,6 +6453,7 @@ export struct SettingsScreen {
                 .backgroundColor(this.palette().surfaceAlt)
                 .borderRadius(999)
                 .padding(0)
+                .accessibilityText(AppStrings.get('action_retry'))
                 .onClick(() => {
                   this.refreshSystemSpeechCapability();
                 })
@@ -6028,53 +6479,15 @@ export struct SettingsScreen {
               .fontColor(this.palette().text)
               .width('100%')
 
-            Row({ space: 6 }) {
-              Button(this.t('ai_asr_offline'))
-                .layoutWeight(1)
-                .height(34)
-                .fontSize(11)
-                .fontColor(this.settings.asrEngineMode === 'offline_auto' ? this.palette().onAccent : this.palette().text)
-                .backgroundColor(
-                  this.settings.asrEngineMode === 'offline_auto' ? this.palette().accent : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.asrEngineMode = 'offline_auto';
-                  });
-                })
+            SettingsComboBox({
+              themeMode: this.themeMode,
+              selectedTitle: this.settingsChoiceTitle(this.asrEngineModeChoices()),
+              items: this.asrEngineModeChoices(),
+              onChoose: (id: string) => {
+                this.patchSettings((d: UserSettings) => { d.asrEngineMode = id; });
+              }
+            })
 
-              Button(this.t('ai_asr_system'))
-                .layoutWeight(1)
-                .height(34)
-                .fontSize(11)
-                .fontColor(this.settings.asrEngineMode === 'core_speech' ? this.palette().onAccent : this.palette().text)
-                .backgroundColor(
-                  this.settings.asrEngineMode === 'core_speech' ? this.palette().accent : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.asrEngineMode = 'core_speech';
-                  });
-                })
-
-              Button(this.t('ai_asr_whisper'))
-                .layoutWeight(1)
-                .height(34)
-                .fontSize(11)
-                .fontColor(this.settings.asrEngineMode === 'whisper' ? this.palette().onAccent : this.palette().text)
-                .backgroundColor(
-                  this.settings.asrEngineMode === 'whisper' ? this.palette().accent : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.asrEngineMode = 'whisper';
-                  });
-                })
-            }
-            .width('100%')
           }
           .width('100%')
         }
@@ -6619,26 +7032,31 @@ export struct SettingsScreen {
               Text(this.t('ai_speech_lang_label'))
                 .fontSize(12)
                 .fontColor(this.palette().textSub)
-              Row({ space: 6 }) {
-                this.renderSpeechLangChip('auto', 'ai_speech_lang_auto')
-                this.renderSpeechLangChip('zh', 'ai_speech_lang_zh')
-                this.renderSpeechLangChip('en', 'ai_speech_lang_en')
-                this.renderSpeechLangChip('ja', 'ai_speech_lang_ja')
-                this.renderSpeechLangChip('ko', 'ai_speech_lang_ko')
-              }
-              .width('100%')
-
-              TextInput({ text: this.currentSpeechProfile().language, placeholder: 'auto' })
-                .width('100%')
-                .height(38)
-                .borderRadius(10)
-                .backgroundColor(this.palette().surfaceAlt)
-                .fontColor(this.palette().text)
-                .onChange((val: string) => {
+              SettingsComboBox({
+                themeMode: this.themeMode,
+                selectedTitle: this.selectedSpeechLanguageTitle(),
+                items: this.speechLanguageOptions(),
+                onChoose: (id: string) => {
+                  this.speechLanguageCustom = id.length === 0;
+                  if (id.length > 0) {
+                    this.updateActiveSpeechProfile((p: AiSpeechProfile) => { p.language = id; });
+                  }
+                }
+              })
+              if (this.selectedSpeechLanguageTitle() === this.t('combo_custom')) {
+                TextInput({ text: this.currentSpeechProfile().language, placeholder: 'auto' })
+                  .width('100%')
+                  .height(38)
+                  .borderRadius(10)
+                  .backgroundColor(this.palette().surfaceAlt)
+                  .fontColor(this.palette().text)
+                  .onChange((val: string) => {
+                    this.speechLanguageCustom = true;
                   this.updateActiveSpeechProfile((p: AiSpeechProfile) => {
-                    p.language = val.slice(0, 24);
-                  });
-                })
+                      p.language = val.slice(0, 24);
+                    });
+                  })
+              }
 
               Text(this.t('ai_speech_prompt_label'))
                 .fontSize(12)
@@ -6883,50 +7301,42 @@ export struct SettingsScreen {
     }
   }
 
-  @Builder
-  private renderSpeechLangChip(code: string, labelKey: string) {
-    Button(this.t(labelKey))
-      .layoutWeight(1)
-      .height(30)
-      .fontSize(11)
-      .fontColor(this.currentSpeechProfile().language === code ? this.palette().onAccent : this.palette().text)
-      .backgroundColor(
-        this.currentSpeechProfile().language === code ? this.palette().accent : this.palette().surfaceAlt
-      )
-      .borderRadius(999)
-      .onClick(() => {
-        this.updateActiveSpeechProfile((p: AiSpeechProfile) => {
-          p.language = code;
-        });
-      })
+  private speechLanguageOptions(): Array<SettingsChoiceOptionItem> {
+    const languages: Array<string> = ['auto', 'zh', 'en', 'ja', 'ko'];
+    const language: string = this.currentSpeechProfile().language.trim().toLowerCase();
+    const selected: string = this.speechLanguageCustom || languages.indexOf(language) < 0 ? '' : language;
+    return languages.concat(['']).map((id: string): SettingsChoiceOptionItem => ({
+      id: id,
+      title: this.t(id.length === 0 ? 'combo_custom' : 'ai_speech_lang_' + id),
+      subtitle: '',
+      selected: id === selected,
+      badgeText: '',
+      badgeTone: StatusBadgeTone.NEUTRAL
+    }));
   }
 
-  @Builder
-  private renderTargetLangChip(code: string, label: string) {
-    Button(label)
-      .layoutWeight(1)
-      .height(30)
-      .fontSize(11)
-      .fontColor(
-        (code === 'zh'
-          ? (this.settings.copilotTranslateTargetLang === 'zh' || this.settings.copilotTranslateTargetLang === 'zh-CN')
-          : this.settings.copilotTranslateTargetLang === code)
-          ? this.palette().onAccent
-          : this.palette().text
-      )
-      .backgroundColor(
-        (code === 'zh'
-          ? (this.settings.copilotTranslateTargetLang === 'zh' || this.settings.copilotTranslateTargetLang === 'zh-CN')
-          : this.settings.copilotTranslateTargetLang === code)
-          ? this.palette().accent
-          : this.palette().surfaceAlt
-      )
-      .borderRadius(999)
-      .onClick(() => {
-        this.patchSettings((d: UserSettings) => {
-          d.copilotTranslateTargetLang = code;
-        });
-      })
+  private selectedSpeechLanguageTitle(): string {
+    const selected: SettingsChoiceOptionItem | undefined = this.speechLanguageOptions().find(
+      (item: SettingsChoiceOptionItem): boolean => item.selected);
+    return selected?.title ?? this.t('combo_custom');
+  }
+
+  private translationLanguageChoices(): Array<SettingsChoiceOptionItem> {
+    const ids: Array<string> = ['zh', 'en', 'ja', 'ko'];
+    const current: string = this.settings.copilotTranslateTargetLang;
+    const normalized: string = current === 'zh-CN' ? 'zh' : current;
+    const selected: string = this.translationLanguageCustom || ids.indexOf(normalized) < 0 ? '' : normalized;
+    return this.settingsChoiceItems(ids.concat(['']),
+      ids.map((id: string): string => this.t('ai_speech_lang_' + id)).concat([this.t('combo_custom')]), selected);
+  }
+
+  private translationModelChoices(): Array<SettingsChoiceOptionItem> {
+    const models: Array<string> = this.suggestedTranslationOverrideModels();
+    const current: string = this.settings.translationModelOverride;
+    const selected: string = this.translationModelCustom || (current.length > 0 && models.indexOf(current) < 0)
+      ? '__custom__' : current;
+    return this.settingsChoiceItems([''].concat(models).concat(['__custom__']),
+      [this.t('ai_translation_model_inherit')].concat(models).concat([this.t('combo_custom')]), selected);
   }
 
   @Builder
@@ -7017,71 +7427,15 @@ export struct SettingsScreen {
               .fontColor(this.palette().textSub)
               .width('100%')
 
-            Row({ space: 6 }) {
-              Button(this.t('ai_caption_bilingual'))
-                .layoutWeight(1)
-                .height(34)
-                .fontSize(11)
-                .fontColor(
-                  this.settings.captionDisplayMode === AiCaptionDisplayMode.BILINGUAL
-                    ? this.palette().onAccent
-                    : this.palette().text
-                )
-                .backgroundColor(
-                  this.settings.captionDisplayMode === AiCaptionDisplayMode.BILINGUAL
-                    ? this.palette().accent
-                    : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.captionDisplayMode = AiCaptionDisplayMode.BILINGUAL;
-                  });
-                })
+            SettingsComboBox({
+              themeMode: this.themeMode,
+              selectedTitle: this.settingsChoiceTitle(this.captionDisplayModeChoices()),
+              items: this.captionDisplayModeChoices(),
+              onChoose: (id: string) => {
+                this.patchSettings((d: UserSettings) => { d.captionDisplayMode = id as AiCaptionDisplayMode; });
+              }
+            })
 
-              Button(this.t('ai_caption_translated'))
-                .layoutWeight(1)
-                .height(34)
-                .fontSize(11)
-                .fontColor(
-                  this.settings.captionDisplayMode === AiCaptionDisplayMode.TRANSLATED_ONLY
-                    ? this.palette().onAccent
-                    : this.palette().text
-                )
-                .backgroundColor(
-                  this.settings.captionDisplayMode === AiCaptionDisplayMode.TRANSLATED_ONLY
-                    ? this.palette().accent
-                    : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.captionDisplayMode = AiCaptionDisplayMode.TRANSLATED_ONLY;
-                  });
-                })
-
-              Button(this.t('ai_caption_original'))
-                .layoutWeight(1)
-                .height(34)
-                .fontSize(11)
-                .fontColor(
-                  this.settings.captionDisplayMode === AiCaptionDisplayMode.ORIGINAL_ONLY
-                    ? this.palette().onAccent
-                    : this.palette().text
-                )
-                .backgroundColor(
-                  this.settings.captionDisplayMode === AiCaptionDisplayMode.ORIGINAL_ONLY
-                    ? this.palette().accent
-                    : this.palette().surfaceAlt
-                )
-                .borderRadius(10)
-                .onClick(() => {
-                  this.patchSettings((d: UserSettings) => {
-                    d.captionDisplayMode = AiCaptionDisplayMode.ORIGINAL_ONLY;
-                  });
-                })
-            }
-            .width('100%')
           }
           .width('100%')
           .padding(this.isAnyHighlightedAiItem(['copilot_captions', 'ai_caption_display_mode']) ? 8 : 0)
@@ -7111,28 +7465,34 @@ export struct SettingsScreen {
               }
             })
 
-            Row({ space: 6 }) {
-              this.renderTargetLangChip('zh', '中文')
-              this.renderTargetLangChip('en', 'English')
-              this.renderTargetLangChip('ja', '日本語')
-              this.renderTargetLangChip('ko', '한국어')
-            }
-            .width('100%')
-
-            TextInput({
-              text: this.settings.copilotTranslateTargetLang,
-              placeholder: DEFAULT_TRANSLATION_TARGET_LANGUAGE
+            SettingsComboBox({
+              themeMode: this.themeMode,
+              selectedTitle: this.settingsChoiceTitle(this.translationLanguageChoices()),
+              items: this.translationLanguageChoices(),
+              onChoose: (id: string) => {
+                this.translationLanguageCustom = id.length === 0;
+                if (id.length > 0) {
+                  this.patchSettings((d: UserSettings) => { d.copilotTranslateTargetLang = id; });
+                }
+              }
             })
-              .width('100%')
-              .height(38)
-              .borderRadius(10)
-              .backgroundColor(this.palette().surfaceAlt)
-              .fontColor(this.palette().text)
-              .onChange((val: string) => {
-                this.patchSettings((d: UserSettings) => {
-                  d.copilotTranslateTargetLang = val.slice(0, 16);
-                });
+
+            if (this.translationLanguageChoices().some((item: SettingsChoiceOptionItem): boolean =>
+              item.selected && item.id.length === 0)) {
+              TextInput({
+                text: this.settings.copilotTranslateTargetLang,
+                placeholder: DEFAULT_TRANSLATION_TARGET_LANGUAGE
               })
+                .width('100%')
+                .height(38)
+                .borderRadius(10)
+                .backgroundColor(this.palette().surfaceAlt)
+                .fontColor(this.palette().text)
+                .onChange((val: string) => {
+                  this.translationLanguageCustom = true;
+                  this.patchSettings((d: UserSettings) => { d.copilotTranslateTargetLang = val.slice(0, 16); });
+                })
+            }
           }
           .width('100%')
           .padding(this.isAnyHighlightedAiItem(['copilot_translate', 'ai_translation_config']) ? 8 : 0)
@@ -7308,54 +7668,34 @@ export struct SettingsScreen {
                 Text(this.t('ai_translation_model_override_label'))
                   .fontSize(11.5)
                   .fontColor(this.palette().textSub)
-                Row({ space: 6 }) {
+                SettingsComboBox({
+                  themeMode: this.themeMode,
+                  selectedTitle: this.settingsChoiceTitle(this.translationModelChoices()),
+                  items: this.translationModelChoices(),
+                  onChoose: (id: string) => {
+                    this.translationModelCustom = id === '__custom__';
+                    if (!this.translationModelCustom) {
+                      this.patchSettings((d: UserSettings) => { d.translationModelOverride = id; });
+                    }
+                  }
+                })
+
+                if (this.translationModelChoices().some((item: SettingsChoiceOptionItem): boolean =>
+                  item.selected && item.id === '__custom__')) {
                   TextInput({
                     text: this.settings.translationModelOverride,
                     placeholder: this.currentChatProfile().model
                   })
-                    .layoutWeight(1)
+                    .width('100%')
                     .height(40)
                     .borderRadius(10)
                     .backgroundColor(this.palette().surfaceAlt)
                     .fontColor(this.palette().text)
                     .onChange((val: string) => {
-                      this.patchSettings((d: UserSettings) => {
-                        d.translationModelOverride = val.slice(0, 160);
-                      });
+                      this.translationModelCustom = true;
+                      this.patchSettings((d: UserSettings) => { d.translationModelOverride = val.slice(0, 160); });
                     })
-
-                  if (this.settings.translationModelOverride.trim().length > 0) {
-                    Button('✕')
-                      .width(36)
-                      .height(36)
-                      .fontSize(12)
-                      .fontColor(this.palette().textMuted)
-                      .backgroundColor(this.palette().surfaceAlt)
-                      .borderRadius(999)
-                      .padding(0)
-                      .onClick(() => {
-                        this.patchSettings((d: UserSettings) => {
-                          d.translationModelOverride = '';
-                        });
-                      })
-                  }
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-
-                Text(this.t('ai_translation_suggested_label'))
-                  .fontSize(11)
-                  .fontColor(this.palette().textMuted)
-
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  this.renderTranslationModelChipAt(0)
-                  this.renderTranslationModelChipAt(1)
-                  this.renderTranslationModelChipAt(2)
-                  this.renderTranslationModelChipAt(3)
-                  this.renderTranslationModelChipAt(4)
-                  this.renderTranslationModelChipAt(5)
-                }
-                .width('100%')
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
@@ -7901,6 +8241,44 @@ export struct SettingsScreen {
             })
         }
         .width('100%')
+      } else if (this.aiActiveSheetKind === 'logout_choice') {
+        Text(this.t('logout_sheet_title'))
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+          .width('100%')
+        Text(this.t('logout_sheet_desc'))
+          .fontSize(12.5)
+          .lineHeight(18)
+          .fontColor(this.palette().textSub)
+          .width('100%')
+        CohavoraPrimaryButton({
+          label: this.t('logout_keep_biometric_btn'),
+          btnTag: 'cohavora_settings_logout_keep_bio_btn',
+          onAction: () => {
+            this.closeAiSheet();
+            this.onLogoutWithChoice?.(0);
+          }
+        })
+        CohavoraOutlineButton({
+          label: this.t('logout_wipe_all_btn'),
+          danger: true,
+          btnTag: 'cohavora_settings_logout_wipe_btn',
+          onAction: () => {
+            this.closeAiSheet();
+            if (this.onLogoutWithChoice !== undefined) {
+              this.onLogoutWithChoice(1);
+            } else {
+              this.callbacks.onLogout();
+            }
+          }
+        })
+        CohavoraOutlineButton({
+          label: this.t('common_cancel'),
+          onAction: () => {
+            this.closeAiSheet();
+          }
+        })
       }
     }
     .width('100%')

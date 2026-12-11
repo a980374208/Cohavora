@@ -1,8 +1,8 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
 import { JSON, util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import {
   AiSecretStoragePolicy,
   DEFAULT_AI_AGENT_PROFILE_ID,
@@ -18,7 +18,6 @@ const SPEECH_KEY_PREFIX: string = 'speech:';
 const MAX_SCOPE_KEY_LENGTH: number = 64;
 const MAX_PROFILE_ID_LENGTH: number = 64;
 const MAX_STORAGE_KEY_LENGTH: number = 160;
-const AI_SECRET_LOG_DOMAIN: number = 0xd001;
 const AI_SECRET_LOG_TAG: string = 'AiSecretStore';
 
 /**
@@ -42,7 +41,8 @@ export class AiSecretStore {
         if (appCtx !== undefined && appCtx !== null) {
           storeCtx = appCtx;
         }
-      } catch (_ctxErr) {
+      } catch (ctxErr) {
+        CohavoraLogger.warn(AI_SECRET_LOG_TAG, 'getApplicationContext', ctxErr as Object);
       }
       AiSecretStore.sharedInstance = new AiSecretStore(storeCtx);
     }
@@ -391,7 +391,8 @@ export class AiSecretStore {
         return '';
       }
       return secret;
-    } catch (_parseErr) {
+    } catch (parseErr) {
+      CohavoraLogger.warn(AI_SECRET_LOG_TAG, 'parseDiskSecret', parseErr as Object);
       await this.removeDiskSecret(normKey);
       return '';
     }
@@ -415,16 +416,6 @@ export class AiSecretStore {
 
   private logStorageError(operation: string, code: number, message: string): void {
     const safeMsg: string = message.slice(0, 128);
-    try {
-      hilog.error(
-        AI_SECRET_LOG_DOMAIN,
-        AI_SECRET_LOG_TAG,
-        '%{public}s failed (code=%{public}d, detail=%{public}s)',
-        operation,
-        code,
-        safeMsg
-      );
-    } catch (_logErr) {
-    }
+    CohavoraLogger.error(AI_SECRET_LOG_TAG, operation, `code=${code} detail=${safeMsg}`);
   }
 }

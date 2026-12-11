@@ -36,12 +36,32 @@ export class OpenMeetingErrorFormatter {
         return AppStrings.get('error_server_internal');
       case 25:
         return AppStrings.get('error_server_unreachable');
+      case 30:
+        return AppStrings.get('err_account_disabled');
+      case 31:
+        return AppStrings.get('err_password_changed');
+      case 32:
+        return AppStrings.get('err_session_revoked');
+      case 33:
+        return AppStrings.get('err_refresh_token_expired');
       default:
         return OpenMeetingErrorFormatter.format(statusCode, errCode, rawMessage);
     }
   }
 
   public static format(statusCode: number, errCode: number, rawMessage: string): string {
+    if (errCode === 100012) {
+      return AppStrings.get('err_account_disabled');
+    }
+    if (errCode === 100013) {
+      return AppStrings.get('err_password_changed');
+    }
+    if (errCode === 100015) {
+      return AppStrings.get('err_refresh_token_expired');
+    }
+    if (errCode === 100011 || errCode === 100014 || errCode === 100016) {
+      return AppStrings.get('err_session_revoked');
+    }
     if (
       statusCode === 401 ||
       errCode === 100004 ||

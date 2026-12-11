@@ -1,7 +1,9 @@
 #pragma once
 
 #include "src/media/screen_binding.h"
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -142,6 +144,7 @@ public:
         std::function<void(Projection)> project;
         std::shared_ptr<InputBackend> input;
         std::function<Capabilities()> capabilities;
+        std::function<void(std::optional<Peer>)> onPeerBound;
     };
     explicit Runtime(Hooks);
     ~Runtime();
@@ -172,12 +175,53 @@ private:
     std::shared_ptr<Lease> lease_;
     Message scope_;
     uint64_t deadline_ = 0, nextPing_ = 0, challenge_ = 0, pingSent_ = 0;
-    uint64_t tx_ = 0, rx_ = 0, rateStart_ = 0, lastRequest_ = 0;
+    uint64_t tx_ = 0, rx_ = 0, rateStart_ = 0, lastRequest_ = 0, lastReject_ = 0;
     unsigned rateCount_ = 0;
     bool pingOutstanding_ = false, host_ = false;
     InputStatus inputStatus_;
     uint64_t focusRevision_ = 0;
     bool controllerPaused_ = false;
+};
+
+// Pure C++ 120Hz controller input shaper shared by desktop and mobile C11 ABI.
+// Enforces Move <= 30Hz (>=33ms), Wheel <= 60Hz (>=16ms, slice [-1200, 1200],
+// saturated accumulation [-4800, 4800]), soft backpressure suppression of
+// non-edge deltas, and strict Move -> Wheel -> Edge ordering before edges.
+class ControllerInputShaper final {
+public:
+    static constexpr uint64_t MoveIntervalMs = 33;
+    static constexpr uint64_t WheelIntervalMs = 16;
+    static constexpr int WheelSliceMax = 1200;
+    static constexpr int WheelAccumMax = 4800;
+    static constexpr size_t MaxBatchItems = 3;
+
+    struct Batch {
+        std::array<Input, MaxBatchItems> items{};
+        size_t count = 0;
+    };
+
+    void reset() noexcept;
+    Batch offer(const Input& input, uint64_t nowMs, bool softBackpressure);
+    Batch flush(uint64_t nowMs, bool softBackpressure);
+    Batch flushBeforeEdge(uint64_t nowMs);
+    bool hasPending() const noexcept {
+        return pendingMove_.has_value() || pendingWheel_.has_value();
+    }
+
+private:
+    struct PendingWheel {
+        uint16_t x = 0;
+        uint16_t y = 0;
+        int delta = 0;
+    };
+
+    void emitMove(Batch& batch, uint64_t nowMs);
+    void emitWheelSlice(Batch& batch, uint64_t nowMs);
+
+    std::optional<Input> pendingMove_;
+    std::optional<PendingWheel> pendingWheel_;
+    std::optional<uint64_t> lastMoveMs_;
+    std::optional<uint64_t> lastWheelMs_;
 };
 
 // All arguments use physical pixels. Empty rectangles are rejected. A shared

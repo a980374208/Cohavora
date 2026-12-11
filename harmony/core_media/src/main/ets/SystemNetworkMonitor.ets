@@ -1,6 +1,8 @@
 import { connection } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { KernelNetworkPathKind } from 'core_kernel';
+import { CohavoraLogger, KernelNetworkPathKind } from 'core_kernel';
+
+const LOG_TAG: string = 'SystemNetworkMonitor';
 
 export type NetworkPathListener = (pathKind: KernelNetworkPathKind, available: boolean) => void;
 
@@ -42,11 +44,13 @@ export class SystemNetworkMonitor {
         this.currentPath = KernelNetworkPathKind.NONE;
         this.notify();
       });
-      conn.register((_err: BusinessError) => {
-        // Subscription active.
+      conn.register((err: BusinessError) => {
+        if (err !== undefined && err !== null && err.code !== 0) {
+          CohavoraLogger.warn(LOG_TAG, 'start.register', err as Object);
+        }
       });
-    } catch (_) {
-      // Keep default availability hint if NetManager callback registration fails on restricted targets.
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'start.createNetConnection', err as Object);
     }
   }
 
@@ -55,9 +59,13 @@ export class SystemNetworkMonitor {
     this.netConn = null;
     if (conn !== null) {
       try {
-        conn.unregister((_err: BusinessError) => {});
-      } catch (_) {
-        // Ignore cleanup errors.
+        conn.unregister((err: BusinessError) => {
+          if (err !== undefined && err !== null && err.code !== 0) {
+            CohavoraLogger.debug(LOG_TAG, 'stop.unregister', CohavoraLogger.formatSafeError(err as Object));
+          }
+        });
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.unregisterSync', CohavoraLogger.formatSafeError(err as Object));
       }
     }
   }
@@ -93,8 +101,8 @@ export class SystemNetworkMonitor {
         this.available = false;
         this.currentPath = KernelNetworkPathKind.NONE;
       }
-    } catch (_) {
-      // Keep optimistic initial value.
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'refreshInitialState', CohavoraLogger.formatSafeError(err as Object));
     }
   }
 
@@ -102,7 +110,8 @@ export class SystemNetworkMonitor {
     try {
       const caps: connection.NetCapabilities = connection.getNetCapabilitiesSync(handle);
       this.updateFromCaps(caps);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'queryCapabilitiesForHandle', err as Object);
       this.currentPath = KernelNetworkPathKind.OTHER;
       this.notify();
     }

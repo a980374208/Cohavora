@@ -152,16 +152,18 @@ void IncomingCallWindow::applyThemeStyles() {
         _countdownLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(mutedCol.name()));
     }
     if (_acceptBtn) {
+        const QColor base = Theme::color(Theme::ColorRole::Success);
         _acceptBtn->setStyleSheet(QStringLiteral(
             "QPushButton { background: %1; color: #ffffff; border: none; border-radius: 7px; font-weight: 600; }"
-            "QPushButton:hover { opacity: 0.92; }")
-            .arg(Theme::color(Theme::ColorRole::Success).name()));
+            "QPushButton:hover { background: %2; }")
+            .arg(base.name(), base.darker(110).name()));
     }
     if (_rejectBtn) {
+        const QColor base = Theme::color(Theme::ColorRole::Danger);
         _rejectBtn->setStyleSheet(QStringLiteral(
             "QPushButton { background: %1; color: #ffffff; border: none; border-radius: 7px; font-weight: 600; }"
-            "QPushButton:hover { opacity: 0.92; }")
-            .arg(Theme::color(Theme::ColorRole::Danger).name()));
+            "QPushButton:hover { background: %2; }")
+            .arg(base.name(), base.darker(110).name()));
     }
     if (_avatarLabel && (!_session.callerUserId.isEmpty() || !_session.callerNickname.isEmpty())) {
         const QString callerName = _session.callerNickname.trimmed().isEmpty()

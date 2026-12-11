@@ -60,37 +60,34 @@ struct cohavora_media_intent {
 };
 
 cohavora_media_intent* cohavora_media_intent_create(void) {
-    try {
+    return GuardValue<cohavora_media_intent*>(nullptr, []() {
         return new cohavora_media_intent();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_media_intent_destroy(cohavora_media_intent* controller) {
-    delete controller;
+    GuardVoid([&]() {
+        delete controller;
+    });
 }
 
 void cohavora_media_intent_reset(cohavora_media_intent* controller) {
-    if (!controller) return;
-    try {
+    GuardVoid([&]() {
+        if (!controller) return;
         controller->impl.Reset();
-    } catch (...) {
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_snapshot_get(
     const cohavora_media_intent* controller,
     cohavora_media_intent_snapshot* out_snapshot) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || !HasValidStructSize(out_snapshot)) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         FillSnapshot(controller->impl.snapshot(), out_snapshot);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_begin_session(
@@ -101,7 +98,7 @@ cohavora_business_status cohavora_media_intent_begin_session(
     uint8_t initial_cam_desired,
     const char* preferred_camera_id,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller ||
             reconnect_policy < COHAVORA_RECONNECT_PRESERVE_INTENT ||
             reconnect_policy > COHAVORA_RECONNECT_MUTE_ON_RECONNECT ||
@@ -116,9 +113,7 @@ cohavora_business_status cohavora_media_intent_begin_session(
             SafeString(preferred_camera_id));
         FillTransition(tr, out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_set_user_mic_desired(
@@ -126,7 +121,7 @@ cohavora_business_status cohavora_media_intent_set_user_mic_desired(
     uint64_t session_generation,
     uint8_t desired,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -134,9 +129,7 @@ cohavora_business_status cohavora_media_intent_set_user_mic_desired(
             controller->impl.SetUserMicDesired(session_generation, desired != 0),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_set_user_cam_desired(
@@ -146,7 +139,7 @@ cohavora_business_status cohavora_media_intent_set_user_cam_desired(
     uint8_t has_preferred_camera_id,
     const char* preferred_camera_id,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -158,9 +151,7 @@ cohavora_business_status cohavora_media_intent_set_user_cam_desired(
             controller->impl.SetUserCamDesired(session_generation, desired != 0, std::move(cam_id)),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_permission_denied(
@@ -168,7 +159,7 @@ cohavora_business_status cohavora_media_intent_on_permission_denied(
     uint64_t session_generation,
     uint8_t is_video,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -176,9 +167,7 @@ cohavora_business_status cohavora_media_intent_on_permission_denied(
             controller->impl.OnPermissionDenied(session_generation, is_video != 0),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_system_interrupt(
@@ -187,7 +176,7 @@ cohavora_business_status cohavora_media_intent_on_system_interrupt(
     uint32_t reasons,
     uint8_t pause_share_on_interrupt,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -196,9 +185,7 @@ cohavora_business_status cohavora_media_intent_on_system_interrupt(
                 session_generation, reasons, pause_share_on_interrupt != 0),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_system_resume(
@@ -206,7 +193,7 @@ cohavora_business_status cohavora_media_intent_on_system_resume(
     uint64_t session_generation,
     uint32_t reasons,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -214,9 +201,7 @@ cohavora_business_status cohavora_media_intent_on_system_resume(
             controller->impl.OnSystemResume(session_generation, reasons),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_camera_devices_changed(
@@ -226,7 +211,7 @@ cohavora_business_status cohavora_media_intent_on_camera_devices_changed(
     size_t available_camera_count,
     const char* active_camera_id,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller ||
             (available_camera_count > 0 && !available_camera_ids) ||
             (out_transition && !HasValidStructSize(out_transition))) {
@@ -242,9 +227,7 @@ cohavora_business_status cohavora_media_intent_on_camera_devices_changed(
                 session_generation, ids, SafeString(active_camera_id)),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_share_started(
@@ -252,7 +235,7 @@ cohavora_business_status cohavora_media_intent_on_share_started(
     uint64_t session_generation,
     int32_t initial_quality_code,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -260,16 +243,14 @@ cohavora_business_status cohavora_media_intent_on_share_started(
             controller->impl.OnShareStarted(session_generation, initial_quality_code),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_share_stopped(
     cohavora_media_intent* controller,
     uint64_t session_generation,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -277,9 +258,7 @@ cohavora_business_status cohavora_media_intent_on_share_stopped(
             controller->impl.OnShareStopped(session_generation),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_set_user_share_paused(
@@ -287,7 +266,7 @@ cohavora_business_status cohavora_media_intent_set_user_share_paused(
     uint64_t session_generation,
     uint8_t paused,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -295,9 +274,7 @@ cohavora_business_status cohavora_media_intent_set_user_share_paused(
             controller->impl.SetUserSharePaused(session_generation, paused != 0),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_request_share_quality(
@@ -305,7 +282,7 @@ cohavora_business_status cohavora_media_intent_request_share_quality(
     uint64_t session_generation,
     int32_t quality_code,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -313,9 +290,7 @@ cohavora_business_status cohavora_media_intent_request_share_quality(
             controller->impl.RequestShareQuality(session_generation, quality_code),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_share_quality_result(
@@ -325,7 +300,7 @@ cohavora_business_status cohavora_media_intent_on_share_quality_result(
     int32_t applied_quality_code,
     int32_t quality_status,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller ||
             quality_status < COHAVORA_SHARE_QUALITY_IDLE ||
             quality_status > COHAVORA_SHARE_QUALITY_REJECTED ||
@@ -340,16 +315,14 @@ cohavora_business_status cohavora_media_intent_on_share_quality_result(
                 static_cast<QualityStatus>(quality_status)),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_reconnect_started(
     cohavora_media_intent* controller,
     uint64_t session_generation,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -357,16 +330,14 @@ cohavora_business_status cohavora_media_intent_on_reconnect_started(
             controller->impl.OnReconnectStarted(session_generation),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_on_reconnected(
     cohavora_media_intent* controller,
     uint64_t session_generation,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -374,16 +345,14 @@ cohavora_business_status cohavora_media_intent_on_reconnected(
             controller->impl.OnReconnected(session_generation),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_media_intent_end_session(
     cohavora_media_intent* controller,
     uint64_t session_generation,
     cohavora_media_intent_transition* out_transition) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!controller || (out_transition && !HasValidStructSize(out_transition))) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -391,7 +360,5 @@ cohavora_business_status cohavora_media_intent_end_session(
             controller->impl.EndSession(session_generation),
             out_transition);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }

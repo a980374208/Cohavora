@@ -475,4 +475,7 @@
     <string name="media_voice_err_async_model_unsupported">%1$s 仅支持异步文件转写，无法用于实时听写。请改选 qwen3-asr-flash、qwen3-asr-flash-realtime 或 paraformer-realtime-v2。</string>
     <string name="media_voice_err_tts_model_unsupported">%1$s 是语音合成（TTS）模型，不是语音识别（ASR）模型，请改选 ASR 模型。</string>
     <string name="media_voice_err_realtime_model_unsupported">%1$s 需要使用兼容的实时 WebSocket 语音转写端点，或改选同步转写模型。</string>
+    <string name="media_dtmf_not_ready">当前会议连接未就绪，无法发送 DTMF 拨号音。</string>
+    <string name="media_dtmf_e2ee_unsupported">端到端加密会议中不可使用 DTMF 拨号音。</string>
+    <string name="media_dtmf_send_failed">发送 DTMF 拨号音失败（错误码 %1$d）。</string>
 </resources>

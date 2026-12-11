@@ -72,7 +72,7 @@ QVector<AgentToolDefinition> MeetingToolRegistry::toolDefinitions(
 	QVector<AgentToolDefinition> result;
 	for (const QString &name : _toolOrder) {
 		const auto it = _registry.constFind(name);
-		if (it == _registry.constEnd() || !it->exposedInToolDefinitions) {
+		if (it == _registry.constEnd() || !it->exposedInToolDefinitions || !it->legacyToolDefinitions) {
 			continue;
 		}
 		const auto scope = it->definition.scope;
@@ -131,10 +131,10 @@ bool MeetingToolRegistry::isContactTool(const QString &name) {
 }
 
 bool MeetingToolRegistry::isClientPreferenceTool(const QString &name) {
-	return name == QStringLiteral("get_join_media_preferences") ||
-		name == QStringLiteral("set_join_media_preferences") ||
-		name == QStringLiteral("get_client_preferences") ||
-		name == QStringLiteral("update_client_preferences");
+	return name == QStringLiteral("get_client_preferences") ||
+		name == QStringLiteral("update_client_preferences") ||
+		name == QStringLiteral("get_media_effects_state") ||
+		name == QStringLiteral("set_media_effects");
 }
 
 bool MeetingToolRegistry::parseToolArguments(
@@ -261,33 +261,6 @@ AgentToolResult MeetingToolRegistry::executeConfirmedAction(
 	return executeConfirmedActionWithOutcome(name, args, ctx).toolResult;
 }
 
-QString MeetingToolRegistry::formatJoinMediaPreferencesCompletionSummary(const QJsonObject &args) {
-	QStringList parts;
-	if (args.contains(QStringLiteral("enable_microphone_on_join")) &&
-		args.value(QStringLiteral("enable_microphone_on_join")).isBool()) {
-		const bool en = args.value(QStringLiteral("enable_microphone_on_join")).toBool();
-		parts.push_back(en
-			? QCoreApplication::translate("MeetingUI", "\"Enable microphone when joining a meeting\" is now turned ON")
-			: QCoreApplication::translate("MeetingUI", "\"Enable microphone when joining a meeting\" is now turned OFF (muted by default on join)"));
-	}
-	if (args.contains(QStringLiteral("enable_camera_on_join")) &&
-		args.value(QStringLiteral("enable_camera_on_join")).isBool()) {
-		const bool en = args.value(QStringLiteral("enable_camera_on_join")).toBool();
-		parts.push_back(en
-			? QCoreApplication::translate("MeetingUI", "\"Enable camera when joining a meeting\" is now turned ON")
-			: QCoreApplication::translate("MeetingUI", "\"Enable camera when joining a meeting\" is now turned OFF"));
-	}
-	if (args.contains(QStringLiteral("enable_speaker_on_join")) &&
-		args.value(QStringLiteral("enable_speaker_on_join")).isBool()) {
-		const bool en = args.value(QStringLiteral("enable_speaker_on_join")).toBool();
-		parts.push_back(en
-			? QCoreApplication::translate("MeetingUI", "\"Use computer audio when joining a meeting\" is now turned ON")
-			: QCoreApplication::translate("MeetingUI", "\"Use computer audio when joining a meeting\" is now turned OFF"));
-	}
-	return QCoreApplication::translate("MeetingUI", "Join media settings updated: %1.")
-		.arg(parts.join(QStringLiteral("; ")));
-}
-
 ToolInvocationPresentation MeetingToolRegistry::describeToolInvocation(
 	const QString &name,
 	const QJsonObject &args,
@@ -339,10 +312,6 @@ ToolInvocationPresentation MeetingToolRegistry::describeToolInvocation(
 		  QT_TRANSLATE_NOOP("MeetingUI", "Reading client preferences..."),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Read client preferences"),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to read client preferences") },
-		{ "get_join_media_preferences",
-		  QT_TRANSLATE_NOOP("MeetingUI", "Reading join media preferences..."),
-		  QT_TRANSLATE_NOOP("MeetingUI", "Read join media preferences"),
-		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to read join media preferences") },
 		{ "list_media_devices",
 		  QT_TRANSLATE_NOOP("MeetingUI", "Listing audio/video devices..."),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Listed audio/video devices"),
@@ -363,10 +332,6 @@ ToolInvocationPresentation MeetingToolRegistry::describeToolInvocation(
 		  QT_TRANSLATE_NOOP("MeetingUI", "Updating client preferences..."),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Updated client preferences"),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to update client preferences") },
-		{ "set_join_media_preferences",
-		  QT_TRANSLATE_NOOP("MeetingUI", "Updating join media preferences..."),
-		  QT_TRANSLATE_NOOP("MeetingUI", "Updated join media preferences"),
-		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to update join media preferences") },
 		{ "search_contacts",
 		  QT_TRANSLATE_NOOP("MeetingUI", "Searching contacts..."),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Searched contacts"),
@@ -391,6 +356,30 @@ ToolInvocationPresentation MeetingToolRegistry::describeToolInvocation(
 		  QT_TRANSLATE_NOOP("MeetingUI", "Updating personal profile..."),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Updated personal profile"),
 		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to update personal profile") },
+		{ "get_media_effects_state",
+		  QT_TRANSLATE_NOOP("MeetingUI", "Reading audio/video effects status..."),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Read audio/video effects status"),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to read audio/video effects status") },
+		{ "set_media_effects",
+		  QT_TRANSLATE_NOOP("MeetingUI", "Updating audio/video effects..."),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Updated audio/video effects"),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to update audio/video effects") },
+		{ "send_danmaku",
+		  QT_TRANSLATE_NOOP("MeetingUI", "Sending danmaku..."),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Sent danmaku"),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to send danmaku") },
+		{ "get_poll_state",
+		  QT_TRANSLATE_NOOP("MeetingUI", "Reading meeting polls..."),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Read meeting polls"),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to read meeting polls") },
+		{ "vote_poll",
+		  QT_TRANSLATE_NOOP("MeetingUI", "Submitting poll vote..."),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Submitted poll vote"),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to submit poll vote") },
+		{ "create_poll",
+		  QT_TRANSLATE_NOOP("MeetingUI", "Creating meeting poll..."),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Created meeting poll"),
+		  QT_TRANSLATE_NOOP("MeetingUI", "Failed to create meeting poll") },
 	};
 
 	const auto makePres = [succeeded](const QString &inv, const QString &ok, const QString &fail) {

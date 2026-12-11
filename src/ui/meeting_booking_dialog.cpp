@@ -1,4 +1,5 @@
 #include <QtCore/QCoreApplication>
+#include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/meeting_booking_dialog.h"
 
 #include "src/core/contact_catalog_controller.h"
@@ -169,7 +170,9 @@ void MeetingBookingDialog::initUi() {
 	_durationEdit->setSuffix(QCoreApplication::translate("MeetingUI", " min"));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Duration"), _durationEdit);
 
-	_timeZoneEdit = new QComboBox(this);
+	_timeZoneEdit = createAccessibleComboBox(this);
+	_timeZoneEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Time Zone"));
+	_timeZoneEdit->setObjectName(QStringLiteral("MeetingBookingTimeZoneCombo"));
 	_timeZoneEdit->setEditable(true);
 	_timeZoneEdit->setInsertPolicy(QComboBox::NoInsert);
 	addTimeZone(_timeZoneEdit, systemTimeZoneId());
@@ -179,7 +182,8 @@ void MeetingBookingDialog::initUi() {
 	addTimeZone(_timeZoneEdit, QStringLiteral("Europe/London"));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Time Zone"), _timeZoneEdit);
 
-	_repeatTypeEdit = new QComboBox(this);
+	_repeatTypeEdit = createAccessibleComboBox(this);
+	_repeatTypeEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Recurrence"));
 	_repeatTypeEdit->addItem(QCoreApplication::translate("MeetingUI", "Does Not Repeat"),
 		static_cast<int>(OpenMeeting::MeetingRepeatType::None));
 	_repeatTypeEdit->addItem(QCoreApplication::translate("MeetingUI", "Daily"),
@@ -233,8 +237,11 @@ void MeetingBookingDialog::initUi() {
 	_cameraOnJoin->setObjectName(QStringLiteral("bookingCameraOnJoin"));
 	_microphoneOnJoin = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable microphone on joining"), this);
 	_microphoneOnJoin->setObjectName(QStringLiteral("bookingMicrophoneOnJoin"));
+	_e2eeOnMeeting = new QCheckBox(QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE) for this meeting"), this);
+	_e2eeOnMeeting->setObjectName(QStringLiteral("bookingE2eeOnMeeting"));
 	root->addWidget(_cameraOnJoin);
 	root->addWidget(_microphoneOnJoin);
+	root->addWidget(_e2eeOnMeeting);
 
 	_statusLabel = new QLabel(this);
 	_statusLabel->setWordWrap(true);
@@ -301,6 +308,17 @@ void MeetingBookingDialog::populateCreateDefaults() {
 	const auto &mediaPrefs = _session.mediaPreferences();
 	_cameraOnJoin->setChecked(mediaPrefs.enableVideo);
 	_microphoneOnJoin->setChecked(mediaPrefs.enableMicrophone);
+#ifdef Q_OS_LINUX
+	_e2eeOnMeeting->setChecked(false);
+	_e2eeOnMeeting->setEnabled(false);
+	_e2eeOnMeeting->setToolTip(QCoreApplication::translate(
+		"MeetingUI", "End-to-end encryption is not available on Linux yet."));
+#else
+	_e2eeOnMeeting->setChecked(_session.meetingSecurityPreferences().allMeetingsE2ee);
+	_e2eeOnMeeting->setEnabled(true);
+	_e2eeOnMeeting->setToolTip(QCoreApplication::translate(
+		"MeetingUI", "Applies only to this scheduled meeting. Cannot be changed after creation."));
+#endif
 }
 
 void MeetingBookingDialog::populateEditValues() {
@@ -333,6 +351,22 @@ void MeetingBookingDialog::populateEditValues() {
 	_passwordEdit->setText(_original->password);
 	_cameraOnJoin->setChecked(!record.settings.disableCameraOnJoin);
 	_microphoneOnJoin->setChecked(!record.settings.disableMicrophoneOnJoin);
+	const bool e2eeEnabled = record.e2eeRequired.has_value() && *record.e2eeRequired;
+	_e2eeOnMeeting->setChecked(e2eeEnabled);
+	if (record.e2eeRequired.has_value()) {
+		_e2eeOnMeeting->setText(e2eeEnabled
+			? QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE) for this meeting")
+			: QStringLiteral("%1 (%2)").arg(
+				QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE) for this meeting"),
+				QCoreApplication::translate("MeetingUI", "Standard Transport Encryption")));
+	} else {
+		_e2eeOnMeeting->setText(QStringLiteral("%1 (%2)").arg(
+			QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE) for this meeting"),
+			QCoreApplication::translate("MeetingUI", "Not specified")));
+	}
+	_e2eeOnMeeting->setEnabled(false);
+	_e2eeOnMeeting->setToolTip(QCoreApplication::translate(
+		"MeetingUI", "Meeting encryption policy cannot be changed after creation."));
 	_selectedInviteeIds.clear();
 	for (const auto &uid : record.inviteeUserIds) {
 		if (!uid.trimmed().isEmpty() && !_selectedInviteeIds.contains(uid.trimmed())) {
@@ -478,7 +512,11 @@ OpenMeeting::MeetingBookingRequest MeetingBookingDialog::createRequest(
 	request.settings.disableMicrophoneOnJoin = !_microphoneOnJoin->isChecked();
 	request.repeatRule = repeatRule;
 	request.inviteeUserIds.assign(_selectedInviteeIds.begin(), _selectedInviteeIds.end());
-	request.e2eeRequired = _session.meetingSecurityPreferences().allMeetingsE2ee;
+#ifdef Q_OS_LINUX
+	request.e2eeRequired = false;
+#else
+	request.e2eeRequired = _e2eeOnMeeting && _e2eeOnMeeting->isChecked();
+#endif
 	return request;
 }
 
@@ -599,6 +637,13 @@ void MeetingBookingDialog::setBusy(bool busy) {
 	if (_selectInviteesButton) _selectInviteesButton->setEnabled(!busy);
 	_cameraOnJoin->setEnabled(!busy);
 	_microphoneOnJoin->setEnabled(!busy);
+	if (_e2eeOnMeeting) {
+#ifdef Q_OS_LINUX
+		_e2eeOnMeeting->setEnabled(false);
+#else
+		_e2eeOnMeeting->setEnabled(!busy && !_original);
+#endif
+	}
 	_submitButton->setEnabled(!busy);
 	_submitButton->setText(busy
 		? QCoreApplication::translate("MeetingUI", "Saving...")

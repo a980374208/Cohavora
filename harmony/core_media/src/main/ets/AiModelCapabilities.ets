@@ -1,4 +1,5 @@
 import { JSON } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import {
   AiCapabilitySupport,
   AiKeyEndpointMismatch,
@@ -9,6 +10,8 @@ import {
 } from 'core_model';
 import { JsonFieldReader } from 'core_network';
 import { SafeAiHttpHelper } from './SafeAiHttpHelper';
+
+const CAP_LOG_TAG: string = 'AiModelCapabilities';
 
 export interface AppliedCustomHeaderFlags {
   hasAuthorization: boolean;
@@ -1246,7 +1249,8 @@ export class AiModelCapabilitiesResolver {
       try {
         decodedKey = decodeURIComponent(rawKey);
         decodedVal = decodeURIComponent(rawVal);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(CAP_LOG_TAG, 'isValidSpeechQuery.decode', CohavoraLogger.formatSafeError(err as Object));
         return false;
       }
       const keyLower: string = decodedKey.trim().toLowerCase();

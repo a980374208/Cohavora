@@ -270,6 +270,10 @@ private:
                     self->SendRawHttpAndClose(BuildHttpErrorResponse(400, req.error_reason));
                     return;
                 }
+                if (!IsLoopbackWebSocketRequest(req)) {
+                    self->SendRawHttpAndClose(BuildHttpErrorResponse(403, "Forbidden Host or Origin header."));
+                    return;
+                }
 
                 std::string leftover;
                 if (header_end + 4 < self->http_buffer_.size()) {
@@ -579,71 +583,74 @@ private:
             return;
         }
 
-        auto step_fn = std::make_shared<std::function<void()>>();
-        *step_fn = [weak = std::weak_ptr<ClientSession>(shared_from_this()), state, step_fn]() {
-            auto self = weak.lock();
-            if (!self || self->closed_ || self->closing_) {
-                return;
-            }
-            if (state->index >= state->items.size()) {
-                self->EnqueueFrame(EncodeServerFrame(
-                    0x1u,
-                    MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
-                return;
-            }
-            const auto& item = state->items[state->index];
-            const std::string req_type =
-                (item.is_object() && item.contains("requestType") && item["requestType"].is_string())
-                ? item["requestType"].get<std::string>()
-                : std::string{};
-            const nlohmann::json req_data =
-                (item.is_object() && item.contains("requestData") && item["requestData"].is_object())
-                ? item["requestData"]
-                : nlohmann::json::object();
+        RunBatchStep(std::weak_ptr<ClientSession>(shared_from_this()), std::move(state));
+    }
 
-            auto finish_item = [weak, state, step_fn, req_type](RequestOutcome outcome) {
-                auto s = weak.lock();
-                if (!s) {
+    template <typename BatchStateT>
+    static void RunBatchStep(
+        const std::weak_ptr<ClientSession>& weak,
+        const std::shared_ptr<BatchStateT>& state) {
+        auto self = weak.lock();
+        if (!self || self->closed_ || self->closing_) {
+            return;
+        }
+        if (state->index >= state->items.size()) {
+            self->EnqueueFrame(EncodeServerFrame(
+                0x1u,
+                MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
+            return;
+        }
+        const auto& item = state->items[state->index];
+        const std::string req_type =
+            (item.is_object() && item.contains("requestType") && item["requestType"].is_string())
+            ? item["requestType"].template get<std::string>()
+            : std::string{};
+        const nlohmann::json req_data =
+            (item.is_object() && item.contains("requestData") && item["requestData"].is_object())
+            ? item["requestData"]
+            : nlohmann::json::object();
+
+        auto finish_item = [weak, state, req_type](RequestOutcome outcome) {
+            auto s = weak.lock();
+            if (!s) {
+                return;
+            }
+            asio::post(s->strand_, [weak, state, req_type, outcome = std::move(outcome)]() {
+                auto s2 = weak.lock();
+                if (!s2 || s2->closed_ || s2->closing_) {
                     return;
                 }
-                asio::post(s->strand_, [s, state, step_fn, req_type, outcome = std::move(outcome)] {
-                    if (s->closed_ || s->closing_) {
-                        return;
-                    }
-                    nlohmann::json status{
-                        {"result", outcome.ok},
-                        {"code", static_cast<int>(outcome.code)}
-                    };
-                    if (!outcome.comment.empty()) {
-                        status["comment"] = outcome.comment;
-                    }
-                    nlohmann::json item_result{
-                        {"requestType", req_type},
-                        {"requestStatus", std::move(status)},
-                        {"responseData", outcome.data.is_null() ? nlohmann::json::object() : outcome.data}
-                    };
-                    state->results.push_back(std::move(item_result));
-                    if (!outcome.ok && state->halt_on_failure) {
-                        s->EnqueueFrame(EncodeServerFrame(
-                            0x1u,
-                            MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
-                        return;
-                    }
-                    ++state->index;
-                    (*step_fn)();
-                });
-            };
-
-            if (req_type.empty()) {
-                finish_item(RequestOutcome::Failure(
-                    RequestStatusCode::MissingRequestType,
-                    "Missing requestType."));
-                return;
-            }
-            self->DispatchSingleRequest(req_type, req_data, std::move(finish_item));
+                nlohmann::json status{
+                    {"result", outcome.ok},
+                    {"code", static_cast<int>(outcome.code)}
+                };
+                if (!outcome.comment.empty()) {
+                    status["comment"] = outcome.comment;
+                }
+                nlohmann::json item_result{
+                    {"requestType", req_type},
+                    {"requestStatus", std::move(status)},
+                    {"responseData", outcome.data.is_null() ? nlohmann::json::object() : outcome.data}
+                };
+                state->results.push_back(std::move(item_result));
+                if (!outcome.ok && state->halt_on_failure) {
+                    s2->EnqueueFrame(EncodeServerFrame(
+                        0x1u,
+                        MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
+                    return;
+                }
+                ++state->index;
+                RunBatchStep(weak, state);
+            });
         };
 
-        (*step_fn)();
+        if (req_type.empty()) {
+            finish_item(RequestOutcome::Failure(
+                RequestStatusCode::MissingRequestType,
+                "Missing requestType."));
+            return;
+        }
+        self->DispatchSingleRequest(req_type, req_data, std::move(finish_item));
     }
 
     void DispatchSingleRequest(

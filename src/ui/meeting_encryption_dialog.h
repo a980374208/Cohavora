@@ -143,10 +143,4 @@ private:
     std::optional<livekit::MeetingEncryptionRequest> request_;
 };
 
-inline std::optional<livekit::MeetingEncryptionRequest> PromptMeetingEncryption(QWidget* parent) {
-    MeetingEncryptionDialog dialog(parent);
-    if (dialog.exec() != QDialog::Accepted) return std::nullopt;
-    return dialog.takeRequest();
-}
-
 } // namespace MeetingUI

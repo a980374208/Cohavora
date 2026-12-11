@@ -3,6 +3,7 @@
 #include "src/core/remote_control/usb_hid_keymap.h"
 #include <windows.h>
 #include <array>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <set>
@@ -35,14 +36,25 @@ public:
     ~WindowsInput() override { stop(); quitting_ = true; wake(); if (worker_.joinable()) worker_.join(); }
     bool start(const ScreenBinding& binding, std::shared_ptr<Lease> lease) override {
         std::lock_guard lock(mutex_);
-        if ((worker_.joinable() && !ready_) || !keys_.empty() || !buttons_.empty() || (lease_ && lease_->valid)) return false;
+        if (!lease || (worker_.joinable() && !threadAlive_.load()) || !keys_.empty() || !buttons_.empty() ||
+            (lease_ && lease_->valid)) return false;
         binding_ = binding; lease_ = std::move(lease); queue_.clear();
         arbitration_.reset();
+        sessionReady_ = false;
+        ++activeSessionId_;
+        lastMouseMoveNotifyMs_.store(0, std::memory_order_relaxed);
+        deferredMouseMoveMs_.store(0, std::memory_order_relaxed);
+        updateFastThrottleLocked();
         // Start the native owner only after explicit consent and Ready. The
         // owner installs both hooks before draining any queued input.
         if (!worker_.joinable()) {
+            threadAlive_ = true;
             try { worker_ = std::thread([this] { run(); }); }
-            catch (...) { lease_->valid = false; return false; }
+            catch (...) {
+                threadAlive_ = false;
+                lease_->valid = false;
+                return false;
+            }
         }
         wake();
         return true;
@@ -61,7 +73,10 @@ public:
     }
     void pause(bool value) override {
         std::lock_guard lock(mutex_);
-        arbitration_.pause(value); queue_.clear(); wake();
+        arbitration_.pause(value);
+        updateFastThrottleLocked();
+        queue_.clear();
+        wake();
     }
     InputStatus status() override { std::lock_guard lock(mutex_); return arbitration_.status(); }
     void stop() override {
@@ -104,9 +119,26 @@ private:
         }
         return CallNextHookEx(nullptr,code,w,l);
     }
+    void updateFastThrottleLocked() {
+        fastThrottleEligible_.store(
+            arbitration_.status().paused && keys_.empty() && buttons_.empty(),
+            std::memory_order_release);
+    }
     void localActivity(unsigned token, bool down) {
+        const uint64_t now = NowMs();
+        if (token == 0 && fastThrottleEligible_.load(std::memory_order_acquire)) {
+            const uint64_t last = lastMouseMoveNotifyMs_.load(std::memory_order_relaxed);
+            if (now >= last && (now - last) < 50) {
+                deferredMouseMoveMs_.store(now, std::memory_order_release);
+                return;
+            }
+        }
         std::lock_guard lock(mutex_);
-        arbitration_.localActivity(NowMs(),token,down);
+        arbitration_.localActivity(now,token,down);
+        if (token == 0) {
+            lastMouseMoveNotifyMs_.store(now, std::memory_order_relaxed);
+            deferredMouseMoveMs_.store(0, std::memory_order_relaxed);
+        }
         queue_.clear();
         // Preserve an explicit local emergency exit after ordinary activity
         // changes from revocation to temporary priority.
@@ -116,6 +148,7 @@ private:
             if (lease_) lease_->valid = false;
         }
         release(); // Release remote modifiers before forwarding the local event.
+        updateFastThrottleLocked();
         wake();
     }
     bool execute(const Input& value) {
@@ -153,15 +186,26 @@ private:
                 if (value.kind == InputKind::Wheel) input[1].mi.mouseData = DWORD(value.code);
             }
         }
-        // Conservatively record a requested down before SendInput; a partial
-        // insertion must also be released during teardown.
+        const uint64_t now = NowMs();
+        if (lastDesktopCheckMs_ == 0 || now < lastDesktopCheckMs_ || (now - lastDesktopCheckMs_) >= 20) {
+            if (!InteractiveDesktop()) return false;
+            lastDesktopCheckMs_ = now;
+        }
         const auto key = std::pair(keyCode,keyExtended);
-        if (value.kind == InputKind::Key && value.down) keys_.insert(key);
-        if (value.kind == InputKind::Button && value.down) buttons_.insert(value.code);
-        if (SendInput(count,input,sizeof(INPUT)) != count) return false;
-        if (value.kind == InputKind::Key && !value.down) keys_.erase(key);
-        if (value.kind == InputKind::Button && !value.down) buttons_.erase(value.code);
-        return true;
+        const UINT sent = SendInput(count,input,sizeof(INPUT));
+        if (value.kind == InputKind::Key) {
+            if (sent != 1) return false;
+            if (value.down) keys_.insert(key); else keys_.erase(key);
+            updateFastThrottleLocked();
+            return true;
+        }
+        if (value.kind == InputKind::Button) {
+            if (sent != 2) return false;
+            if (value.down) buttons_.insert(value.code); else buttons_.erase(value.code);
+            updateFastThrottleLocked();
+            return true;
+        }
+        return sent == count;
     }
     void release() {
         if (releasing_) return;
@@ -181,20 +225,28 @@ private:
             if (SendInput(1,&i,sizeof(i)) == 1) it = buttons_.erase(it); else ++it;
         }
         releasing_ = false;
+        updateFastThrottleLocked();
     }
     void run() {
         owner_ = this;
         HHOOK mouse = nullptr;
         HHOOK key = nullptr;
+        uint64_t hookedSessionId = 0;
+        const auto uninstallHooks = [&]() noexcept {
+            if (mouse) { UnhookWindowsHookEx(mouse); mouse = nullptr; }
+            if (key) { UnhookWindowsHookEx(key); key = nullptr; }
+            hookedSessionId = 0;
+        };
         const auto cleanup = [&]() noexcept {
             try {
                 std::lock_guard lock(mutex_);
+                sessionReady_ = false;
                 release();
+                updateFastThrottleLocked();
             } catch (...) {
             }
-            if (mouse) { UnhookWindowsHookEx(mouse); mouse = nullptr; }
-            if (key) { UnhookWindowsHookEx(key); key = nullptr; }
-            ready_ = false;
+            uninstallHooks();
+            threadAlive_ = false;
             owner_ = nullptr;
             threadId_ = 0;
         };
@@ -205,44 +257,127 @@ private:
             // Work in physical coordinates regardless of the calling Qt thread's
             // DPI context. This does not change the process-wide DPI policy.
             const auto dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            mouse = SetWindowsHookExW(WH_MOUSE_LL,MouseHook,GetModuleHandleW(nullptr),0);
-            key = SetWindowsHookExW(WH_KEYBOARD_LL,KeyHook,GetModuleHandleW(nullptr),0);
-            ready_ = dpi && mouse && key && InteractiveDesktop();
-            // Account for a local key/button held before the hooks were installed.
-            // Only physical state is retained, never text or an input history.
-            if (ready_) {
+            if (!dpi) {
                 std::lock_guard lock(mutex_);
-                for (unsigned vk = 8; vk < 256; ++vk) if (vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU &&
-                    (GetAsyncKeyState(int(vk)) & 0x8000)) {
-                    const auto scan = MapVirtualKeyW(vk,MAPVK_VK_TO_VSC_EX);
-                    arbitration_.localActivity(NowMs(),scan ? (scan & 0xff) | ((scan & 0xff00) ? 0x100 : 0)
-                        : 0x20000u + vk,true);
-                }
-                const int mouseKeys[] = {VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2};
-                for (int i = 0; i < 5; ++i) if (GetAsyncKeyState(mouseKeys[i]) & 0x8000)
-                    arbitration_.localActivity(NowMs(),MouseToken(i+1),true);
+                if (lease_) lease_->valid = false;
+                queue_.clear();
+                cleanup();
+                return;
             }
-            if (!ready_) { std::lock_guard lock(mutex_); if (lease_) lease_->valid = false; }
             while (!quitting_) {
-                DWORD waitMs = 250;
                 MSG msg;
                 while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+                if (quitting_) break;
+
+                bool needInstall = false;
+                bool needUninstall = false;
+                uint64_t targetSessionId = 0;
                 {
                     std::lock_guard lock(mutex_);
-                    if (lease_ && (!lease_->permits(NowMs()) || !InteractiveDesktop())) lease_->valid = false;
-                    if (!lease_ || !lease_->valid) { queue_.clear(); release(); }
-                    else {
+                    const bool leaseValid = lease_ && lease_->valid;
+                    const bool wantHooks = leaseValid || !keys_.empty() || !buttons_.empty();
+                    if (!wantHooks && (mouse || key)) {
+                        sessionReady_ = false;
+                        needUninstall = true;
+                    } else if (leaseValid && (!mouse || !key || hookedSessionId != activeSessionId_)) {
+                        sessionReady_ = false;
+                        needInstall = true;
+                        targetSessionId = activeSessionId_;
+                    }
+                }
+
+                if (needUninstall) {
+                    uninstallHooks();
+                    continue;
+                }
+                if (needInstall) {
+                    uninstallHooks();
+                    const bool desktopOk = InteractiveDesktop();
+                    if (desktopOk) {
+                        mouse = SetWindowsHookExW(WH_MOUSE_LL,MouseHook,GetModuleHandleW(nullptr),0);
+                        key = SetWindowsHookExW(WH_KEYBOARD_LL,KeyHook,GetModuleHandleW(nullptr),0);
+                    }
+                    const bool installedOk = desktopOk && mouse && key && InteractiveDesktop();
+                    if (!installedOk) {
+                        uninstallHooks();
+                        std::lock_guard lock(mutex_);
+                        if (lease_ && activeSessionId_ == targetSessionId) lease_->valid = false;
+                        queue_.clear();
+                        sessionReady_ = false;
+                    } else {
+                        std::lock_guard lock(mutex_);
+                        if (lease_ && lease_->valid && activeSessionId_ == targetSessionId) {
+                            // Account for a local key/button held before the hooks were installed.
+                            // Only physical state is retained, never text or an input history.
+                            for (unsigned vk = 8; vk < 256; ++vk) if (vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU &&
+                                (GetAsyncKeyState(int(vk)) & 0x8000)) {
+                                const auto scan = MapVirtualKeyW(vk,MAPVK_VK_TO_VSC_EX);
+                                arbitration_.localActivity(NowMs(),scan ? (scan & 0xff) | ((scan & 0xff00) ? 0x100 : 0)
+                                    : 0x20000u + vk,true);
+                            }
+                            const int mouseKeys[] = {VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2};
+                            for (int i = 0; i < 5; ++i) if (GetAsyncKeyState(mouseKeys[i]) & 0x8000)
+                                arbitration_.localActivity(NowMs(),MouseToken(i+1),true);
+                            lastDesktopCheckMs_ = NowMs();
+                            hookedSessionId = targetSessionId;
+                            sessionReady_ = true;
+                            updateFastThrottleLocked();
+                        } else {
+                            sessionReady_ = false;
+                        }
+                    }
+                    continue;
+                }
+
+                DWORD waitMs = INFINITE;
+                {
+                    std::lock_guard lock(mutex_);
+                    const uint64_t now = NowMs();
+                    if (lease_ && lease_->valid) {
+                        if (!lease_->permits(now)) {
+                            lease_->valid = false;
+                        } else if (lastDesktopCheckMs_ == 0 || now < lastDesktopCheckMs_ ||
+                                   (now - lastDesktopCheckMs_) >= 50) {
+                            if (!InteractiveDesktop()) lease_->valid = false;
+                            else lastDesktopCheckMs_ = now;
+                        }
+                    }
+                    if (!lease_ || !lease_->valid) {
+                        sessionReady_ = false;
+                        queue_.clear();
+                        release();
+                        updateFastThrottleLocked();
+                        if (!keys_.empty() || !buttons_.empty()) {
+                            waitMs = 50;
+                        } else if (mouse || key) {
+                            waitMs = 0;
+                        } else {
+                            waitMs = INFINITE;
+                        }
+                    } else if (sessionReady_) {
+                        const uint64_t deferredMove = deferredMouseMoveMs_.exchange(0, std::memory_order_acq_rel);
+                        if (deferredMove != 0) {
+                            arbitration_.localActivity(deferredMove, 0, false);
+                        }
                         if (arbitration_.status().paused) { queue_.clear(); release(); }
-                        arbitration_.poll(NowMs(),keys_.empty() && buttons_.empty());
+                        arbitration_.poll(now,keys_.empty() && buttons_.empty());
                         if (!queue_.empty()) {
                             const auto value = queue_.front(); queue_.pop_front();
                             if (arbitration_.accepts(value.epoch) && !execute(value.input)) {
-                                lease_->valid = false; queue_.clear(); release();
+                                lease_->valid = false; queue_.clear(); release(); sessionReady_ = false;
                             }
                         }
+                        updateFastThrottleLocked();
+                        if (!lease_->valid) {
+                            waitMs = 0;
+                        } else if (!queue_.empty() && !arbitration_.status().paused) {
+                            waitMs = 0;
+                        } else {
+                            waitMs = 50;
+                        }
                     }
-                    if (lease_ && lease_->valid) waitMs = 5;
                 }
+                if (quitting_) break;
                 MsgWaitForMultipleObjects(0,nullptr,FALSE,waitMs,QS_ALLINPUT);
             }
         } catch (...) {
@@ -250,6 +385,7 @@ private:
                 std::lock_guard lock(mutex_);
                 if (lease_) lease_->valid = false;
                 queue_.clear();
+                sessionReady_ = false;
             } catch (...) {
             }
         }
@@ -261,11 +397,15 @@ private:
     std::deque<PendingInput> queue_;
     InputArbitration arbitration_;
     bool releasing_ = false;
+    bool sessionReady_ = false;
+    uint64_t activeSessionId_ = 0;
+    uint64_t lastDesktopCheckMs_ = 0;
     std::set<std::pair<int,bool>> keys_;
     std::set<int> buttons_;
     ScreenBinding binding_;
     std::shared_ptr<Lease> lease_;
-    std::atomic<bool> ready_{false}, quitting_{false};
+    std::atomic<bool> threadAlive_{false}, quitting_{false}, fastThrottleEligible_{false};
+    std::atomic<uint64_t> lastMouseMoveNotifyMs_{0}, deferredMouseMoveMs_{0};
     std::atomic<DWORD> threadId_{0};
     std::thread worker_;
 };

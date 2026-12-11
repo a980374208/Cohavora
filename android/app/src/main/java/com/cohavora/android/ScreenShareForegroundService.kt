@@ -15,6 +15,8 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import com.cohavora.core.media.AnnotationSyncBus
+import com.cohavora.feature.annotation.OverlayAnnotationService
 import com.cohavora.core.media.MediaOperationCapabilities
 import com.cohavora.core.media.MediaOperationCapability
 import com.cohavora.core.model.AppLanguage
@@ -80,10 +82,22 @@ class ScreenShareForegroundService : Service() {
                 stopSelfCleanly()
             },
             onToggleAudio = { enable -> toggleSystemAudioFromOverlayOrNotif(enable) },
+            onToggleAnnotation = {
+                if (app.meetingEngine.screenShareState.value.active) {
+                    if (AnnotationSyncBus.overlayRunning.value) {
+                        OverlayAnnotationService.stop(this)
+                    } else if (Settings.canDrawOverlays(this)) {
+                        OverlayAnnotationService.start(this, drawImmediately = true)
+                    }
+                }
+            },
             onReturnToMeeting = { openMeetingActivity() },
             onDockStateChanged = { next -> app.updateShareFloatingDockState(next) }
         )
 
+        serviceScope.launch {
+            AnnotationSyncBus.overlayRunning.collect { active -> floatingOverlay.setAnnotationActive(active) }
+        }
         serviceScope.launch {
             combine(
                 app.meetingEngine.screenShareState.distinctUntilChanged(::samePresentation),
@@ -107,6 +121,7 @@ class ScreenShareForegroundService : Service() {
                     sawActiveSession = true
                     updateOngoingNotification(shareState)
                 } else if (sawActiveSession) {
+                    OverlayAnnotationService.stop(this@ScreenShareForegroundService)
                     dndController.restoreIfNeeded()
                     floatingOverlay.hide()
                     stopSelfCleanly()

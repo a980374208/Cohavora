@@ -5,6 +5,7 @@
 #include <QtCore/QMetaType>
 #include <QtCore/QString>
 #include <QtCore/QSettings>
+#include <QtCore/QTimer>
 #include <functional>
 #include <array>
 #include <chrono>
@@ -25,23 +26,6 @@ struct MeetingEncryptionRequest;
 }
 
 namespace OpenMeeting {
-
-enum class SettingsMigrationStatus {
-    Current,
-    Migrated,
-    LegacyFallback,
-};
-
-struct SettingsMigrationSelection {
-    std::unique_ptr<QSettings> settings;
-    SettingsMigrationStatus status = SettingsMigrationStatus::Current;
-};
-
-// Internal startup boundary, exposed for controlled migration with
-// isolated INI stores instead of touching the user's native settings.
-SettingsMigrationSelection migrateCohavoraSettings(
-    std::unique_ptr<QSettings> current,
-    std::unique_ptr<QSettings> legacy);
 
 enum class VideoMirrorMode {
     Off = 0,
@@ -120,7 +104,11 @@ struct MediaPreferences {
     bool noiseSuppression = true;
     livekit::NoiseSuppressionMode noiseSuppressionMode = livekit::NoiseSuppressionMode::AiEnhanced;
     QString aiNoiseFilterPluginPath;
+    QString audioDenoisePluginId;
+    QString audioDenoiseOptionsJson;
     bool autoGainControl = true;
+    QString videoEffectConfigJson;
+    bool showDanmaku = true;
     QString cameraDeviceId;
     QString microphoneDeviceId;
     QString speakerDeviceId;
@@ -135,6 +123,8 @@ struct MediaPreferences {
     int videoCaptureWidth = 0;
     int videoCaptureHeight = 0;
     int videoCaptureFps = 30;
+
+    bool operator==(const MediaPreferences &) const = default;
 };
 
 struct MeetingSecurityPreferences {
@@ -142,6 +132,8 @@ struct MeetingSecurityPreferences {
     bool screenShareE2ee = false;
     bool meetingDetailsE2ee = false;
     bool allMeetingsE2ee = false;
+
+    bool operator==(const MeetingSecurityPreferences &) const = default;
 };
 
 enum class MeetingEncryptionEntry {
@@ -160,6 +152,10 @@ enum class SessionInvalidationReason {
     TokenInvalid,
     ServerLogout,
     UserLogout,
+    PasswordChanged,
+    AccountDisabled,
+    TokenRevoked,
+    RefreshExpired,
 };
 
 class SessionManager : public QObject {
@@ -173,6 +169,20 @@ public:
     QString token() const;
     QString userId() const;
     QString nickname() const;
+    QString deviceId() const { return _deviceId; }
+    QString currentSessionId() const { return _sessionId; }
+    const QList<ActiveSessionInfo> &activeSessions() const { return _activeSessions; }
+    int otherActiveSessionsCount() const;
+    int otherOnlineSessionsCount() const;
+    void setActiveSessions(const QList<ActiveSessionInfo> &sessions);
+    void refreshActiveSessions(
+        std::function<void(bool success, const QList<ActiveSessionInfo> &sessions, const QString &errMsg)> callback = {});
+    void revokeRemoteSession(
+        const QString &sessionId,
+        std::function<void(bool success, const QString &errMsg)> callback = {});
+    void requestAccessTokenRefresh(
+        const QString &failedToken,
+        std::function<void(OpenMeetingHttpClient::TokenRefreshStatus status, const QString &newToken)> callback);
     void updateCurrentUserNickname(const QString &nickname);
 
     // Persisted login and network configuration
@@ -243,6 +253,9 @@ public:
     void setVideoMirroring(bool enable) {
         setVideoMirrorMode(enable ? VideoMirrorMode::LocalOnly : VideoMirrorMode::Off);
     }
+    void setVideoEffectConfigJson(const QString &json);
+    void setShowDanmaku(bool show);
+    void setAudioDenoiseSelection(livekit::NoiseSuppressionMode mode, const QString &pluginId = {});
 
     // All security preferences/key APIs belong to this QObject's UI thread.
     // Only the enable flags are persisted; key bytes remain in session memory.
@@ -274,6 +287,11 @@ public:
                       const QString &nickname,
                       std::function<void(bool success, const QString &errMsg, const UserInfo &user)> callback);
 
+    bool isGuestSession() const;
+    void updateUserPassword(const QString &currentPassword,
+                            const QString &newPassword,
+                            std::function<void(bool success, const QString &errMsg)> callback);
+
     // Guest / offline debug join mode
     void loginAsGuest(const QString &nickname, const QString &customUserId = QString());
 
@@ -296,6 +314,8 @@ signals:
     void loggedIn(const UserInfo &user);
     void currentUserProfileChanged(const UserInfo &user);
     void loggedOut();
+    void accessTokenRefreshed(const QString &newToken);
+    void activeSessionsChanged(const QList<ActiveSessionInfo> &sessions);
     void sessionInvalidated(SessionInvalidationReason reason);
     // Kept for backward compatibility with existing TokenExpired/TokenInvalid UI subscribers; new code should prefer
     // sessionInvalidated to handle business invalidation reasons such as duplicate login.
@@ -319,6 +339,12 @@ private:
 
     void resetAuthentication();
     bool announceLogin(quint64 generation);
+    void ensureDeviceId();
+    void applyAuthenticatedSessionMetadata(const UserInfo &info, qint64 nowMs);
+    StoredSession buildStoredSessionRecord(bool autoLoginFlag) const;
+    void persistUpdatedSessionAfterRefresh(quint64 authGeneration);
+    void scheduleProactiveRefresh(std::optional<qint64> overrideDelayMs = std::nullopt);
+    void finishRefreshWaiters(OpenMeetingHttpClient::TokenRefreshStatus status, const QString &newToken);
 #ifdef Q_OS_LINUX
     void invalidateCredentialOperation();
     void persistSessionAsync(StoredSession record, quint64 authGeneration,
@@ -350,6 +376,31 @@ private:
     CredentialStatus _credentialStatus = CredentialStatus::Empty;
     std::optional<StoredSession> _savedSession;
     QString _serverBaseUrl;
+    QString _deviceId;
+    QString _sessionId;
+    QString _refreshToken;
+    qint64 _tokenVersion = 0;
+    qint64 _accessIssuedAtMs = 0;
+    qint64 _accessTokenExpiresAtMs = 0;
+    qint64 _refreshTokenExpiresAtMs = 0;
+    qint64 _serverClockOffsetMs = 0;
+    QList<ActiveSessionInfo> _activeSessions;
+    QTimer _proactiveRefreshTimer;
+    bool _refreshInFlight = false;
+    quint64 _refreshAuthGeneration = 0;
+    quint64 _refreshRequestId = 0;
+    std::vector<std::function<void(OpenMeetingHttpClient::TokenRefreshStatus, const QString &)>> _refreshWaiters;
+
+    struct PersistedSettingsSnapshot {
+        bool valid = false;
+        QString savedAccount;
+        QString serverBaseUrl;
+        MediaPreferences mediaPrefs;
+        MeetingSecurityPreferences securityPrefs;
+
+        bool operator==(const PersistedSettingsSnapshot &) const = default;
+    };
+    PersistedSettingsSnapshot _lastPersistedSettings;
 
     std::unique_ptr<QSettings> _settings;
     std::unique_ptr<CredentialStore> _credentials;

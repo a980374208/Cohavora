@@ -70,6 +70,8 @@ CallSession parseCallSession(const QJsonObject &obj) {
     s.calleeNickname = obj.value(QStringLiteral("calleeNickname")).toString();
     s.meetingId = obj.value(QStringLiteral("meetingID")).toString();
     s.meetingTitle = obj.value(QStringLiteral("meetingTitle")).toString();
+    s.keyOffer = obj.value(QStringLiteral("keyOffer")).toString();
+    s.keyRoomSid = obj.value(QStringLiteral("keyRoomSID")).toString();
     s.participantCount = obj.value(QStringLiteral("participantCount")).toInt(0);
     s.encryptionPolicyKnown = obj.value(QStringLiteral("e2eeRequired")).isBool();
     s.e2eeRequired = obj.value(QStringLiteral("e2eeRequired")).toBool(false);
@@ -81,6 +83,7 @@ CallSession parseCallSession(const QJsonObject &obj) {
 
 AcceptCallResponse parseAcceptCallResponse(const QJsonObject &obj) {
     AcceptCallResponse resp;
+    resp.keyState = obj.value(QStringLiteral("keyState")).toObject();
     if (obj.value(QStringLiteral("session")).isObject()) {
         resp.session = parseCallSession(obj.value(QStringLiteral("session")).toObject());
     }

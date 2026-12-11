@@ -1,5 +1,6 @@
 export interface ContactUser {
   userId: string;
+  account?: string;
   nickname: string;
   remark: string;
   faceUrl: string;
@@ -55,6 +56,9 @@ export function contactDisplayName(user: ContactUser): string {
   }
   if (user.nickname.trim().length > 0) {
     return user.nickname;
+  }
+  if (user.account !== undefined && user.account.trim().length > 0) {
+    return user.account;
   }
   return user.userId;
 }

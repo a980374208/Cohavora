@@ -2,12 +2,14 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QList>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonArray>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include "http_types.h"
 #include "meeting_types.h"
@@ -16,9 +18,25 @@
 
 namespace OpenMeeting {
 
+struct LoginClientMetadata {
+    QString deviceId;
+    QString platform;
+    QString deviceName;
+    QString appVersion;
+};
+
 class OpenMeetingHttpClient : public QObject {
     Q_OBJECT
 public:
+    enum class TokenRefreshStatus {
+        Refreshed,
+        TransientFailure,
+        TerminalFailure,
+    };
+    using TokenRefreshHandler = std::function<void(
+        const QString &failedToken,
+        std::function<void(TokenRefreshStatus status, const QString &newToken)>)>;
+
     explicit OpenMeetingHttpClient(QObject *parent = nullptr);
     ~OpenMeetingHttpClient() override = default;
 
@@ -30,6 +48,7 @@ public:
     QString baseUrl() const { return _baseUrl; }
 
     void setToken(const QString &token);
+    void setTokenRefreshHandler(TokenRefreshHandler handler);
     QString token() const { return _token; }
 
     void setCurrentUser(const UserInfo &user);
@@ -53,6 +72,14 @@ public:
     // 2. Logout: clears this session when the response arrives (including server failure) and emits userLoggedOut.
     // Does not clear a superseded session; callback always reports the result of this server request.
     void logout(ResultCallback<bool> callback = nullptr);
+
+    // 2.1 Dual-token sliding refresh and active device session governance.
+    void refreshToken(const QString &refreshToken,
+                      const QString &deviceId,
+                      const QString &platform,
+                      ResultCallback<RefreshTokenResult> callback);
+    void listUserSessions(ResultCallback<QList<ActiveSessionInfo>> callback);
+    void revokeSession(const QString &sessionId, ResultCallback<bool> callback);
 
     // 3. Create instant meeting (returns LiveKit url and token)
     void createImmediateMeeting(const QString &title, int durationSeconds, ResultCallback<LiveKitAuthInfo> callback,
@@ -95,6 +122,9 @@ public:
     void endMeeting(const QString &meetingId, ResultCallback<bool> callback,
                     HttpRequestContext context = {});
 
+    void removeMeetingParticipant(const QString &meetingId, const QString &participantId,
+                                  ResultCallback<bool> callback, HttpRequestContext context = {});
+
     void setMeetingHost(const QString &meetingId, const QString &hostUserId,
                         ResultCallback<bool> callback, HttpRequestContext context = {});
 
@@ -105,6 +135,9 @@ public:
                            const std::optional<QString> &email,
                            const std::optional<QString> &phone,
                            ResultCallback<UserProfile> callback);
+    void updateUserPassword(const QString &currentPassword,
+                            const QString &newPassword,
+                            ResultCallback<bool> callback);
     void searchDirectory(const QString &keyword, const QString &deptId,
                          const QString &scope, qint64 offset, qint64 limit,
                          ResultCallback<DirectorySearchResponse> callback);
@@ -126,6 +159,7 @@ public:
     // 11. Call signaling APIs
     void startCall(const StartCallRequest &request, ResultCallback<CallSession> callback);
     void acceptCall(const QString &callId, ResultCallback<AcceptCallResponse> callback);
+    void advanceInviteKey(const QString &callId, QJsonObject step, ResultCallback<AcceptCallResponse> callback);
     void rejectCall(const QString &callId, const QString &reason, ResultCallback<QString> callback);
     void cancelCall(const QString &callId, const QString &reason, ResultCallback<QString> callback);
 
@@ -143,15 +177,25 @@ private:
     // SessionManager owns its state/persistence transaction and notifications.
     // These transport-only operations must not commit client authentication.
     void requestLogin(const QString &account, const QString &password, ResultCallback<UserInfo> callback);
+    void requestLogin(const QString &account,
+                      const QString &password,
+                      const LoginClientMetadata &metadata,
+                      ResultCallback<UserInfo> callback);
     void requestLogout(ResultCallback<bool> callback = nullptr);
     void commitCurrentUser(const UserInfo &user);
+    void updateRefreshedToken(const QString &newToken);
+
+    struct PostAttemptContext;
+    bool tryHandleRecoverableTokenExpiry(const std::shared_ptr<PostAttemptContext> &attemptContext,
+                                         const HttpError &err,
+                                         const QJsonValue &dataVal,
+                                         const std::function<bool()> &isCurrent);
 
     void sendPost(const QString &path,
                   const QJsonObject &body,
                   std::function<void(bool ok, const QJsonValue &data, const HttpError &err)> cb,
                   bool authenticated = true,
                   HttpRequestContext context = {});
-    struct PostAttemptContext;
     void sendPostToEndpoint(const QString &endpointBaseUrl,
                             const QString &path,
                             const QJsonObject &body,
@@ -168,6 +212,7 @@ private:
     quint64 _authStateRevision = 0;
     std::optional<quint64> _lastRejectedStateRevision;
     QString _lastRejectedService;
+    TokenRefreshHandler _tokenRefreshHandler;
     std::unique_ptr<QNetworkAccessManager> _nam;
     int _transferTimeoutMs = 12000;
     int _idleConnectionCacheMaxAgeMs = 25000;

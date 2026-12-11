@@ -31,6 +31,10 @@ enum class EventStreamAuthFailureKind : int32_t {
     None = 0,
     DuplicatedLogin = 1,
     TokenInvalid = 2,
+    PasswordChanged = 3,
+    AccountDisabled = 4,
+    TokenRevoked = 5,
+    ServiceUnavailable = 6,
 };
 
 enum class ManualPresenceStatus : int32_t {
@@ -54,6 +58,8 @@ enum class EventStreamFrameType : int32_t {
     CallRejected = 12,
     CallCancelled = 13,
     CallTimeout = 14,
+    SessionDevicesChanged = 15,
+    CallHandledElsewhere = 16,
 };
 
 struct ParsedEventFrame {
@@ -73,6 +79,8 @@ struct EventStreamHello {
     std::string active_incoming_call_json;
     bool has_self_presence = false;
     std::string self_presence_json;
+    bool has_active_sessions = false;
+    std::string active_sessions_json;
 };
 
 std::optional<ParsedEventFrame> ParseEventStreamFrame(std::string_view json_text);

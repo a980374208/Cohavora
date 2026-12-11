@@ -1,11 +1,13 @@
 #include "src/ui/contacts/user_profile_dialog.h"
 
 #include "src/core/contact_catalog_controller.h"
+#include "src/net/account_credentials_policy.h"
 #include "src/net/server_error_messages.h"
 #include "src/net/session_manager.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/org_history_item_delegate.h"
 #include "src/ui/contacts/org_history_list_model.h"
+#include "src/ui/detail/settings_ui_helpers.h"
 #include "src/ui/frameless_dialog_frame.h"
 
 #include <QtCore/QCoreApplication>
@@ -129,6 +131,105 @@ UserProfileDialog::UserProfileDialog(
     editForm->addRow(QCoreApplication::translate("MeetingUI", "Bio"), _signatureEdit);
     root->addWidget(editCard);
 
+    // 2.5 Account Password Security Card (collapsible; hidden for guest sessions)
+    auto *pwdCard = new QFrame(this);
+    pwdCard->setObjectName(QStringLiteral("profilePasswordCard"));
+    _passwordCard = pwdCard;
+    auto *pwdRoot = new QVBoxLayout(pwdCard);
+    pwdRoot->setContentsMargins(16, 12, 16, 12);
+    pwdRoot->setSpacing(10);
+
+    auto *pwdHeader = new QHBoxLayout();
+    pwdHeader->setSpacing(8);
+    auto *pwdTitle = new QLabel(
+        QCoreApplication::translate("MeetingUI", "Account Security"), pwdCard);
+    pwdTitle->setObjectName(QStringLiteral("profileSectionTitle"));
+    _passwordToggleBtn = new QPushButton(
+        QCoreApplication::translate("MeetingUI", "Change Login Password"), pwdCard);
+    _passwordToggleBtn->setObjectName(QStringLiteral("profileChangePwdToggle"));
+    _passwordToggleBtn->setCheckable(true);
+    _passwordToggleBtn->setCursor(Qt::PointingHandCursor);
+    pwdHeader->addWidget(pwdTitle);
+    pwdHeader->addStretch(1);
+    pwdHeader->addWidget(_passwordToggleBtn);
+    pwdRoot->addLayout(pwdHeader);
+
+    _passwordBody = new QWidget(pwdCard);
+    auto *pwdForm = new QFormLayout(_passwordBody);
+    pwdForm->setContentsMargins(0, 4, 0, 0);
+    pwdForm->setHorizontalSpacing(18);
+    pwdForm->setVerticalSpacing(10);
+
+    const auto makePasswordField = [this](const QString &objName, const QString &placeholder) {
+        auto *edit = new QLineEdit(_passwordBody);
+        edit->setObjectName(objName);
+        edit->setEchoMode(QLineEdit::Password);
+        edit->setInputMethodHints(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
+        edit->setContextMenuPolicy(Qt::NoContextMenu);
+        edit->setMaxLength(OpenMeeting::kMaxPasswordLength);
+        edit->setPlaceholderText(placeholder);
+        return edit;
+    };
+    _currentPasswordEdit = makePasswordField(
+        QStringLiteral("profileCurrentPasswordEdit"),
+        QCoreApplication::translate("MeetingUI", "Enter current password"));
+    _newPasswordEdit = makePasswordField(
+        QStringLiteral("profileNewPasswordEdit"),
+        QCoreApplication::translate("MeetingUI", "Enter new password (%1-%2 characters)")
+            .arg(OpenMeeting::kMinPasswordLength).arg(OpenMeeting::kMaxPasswordLength));
+    _confirmPasswordEdit = makePasswordField(
+        QStringLiteral("profileConfirmPasswordEdit"),
+        QCoreApplication::translate("MeetingUI", "Re-enter new password"));
+
+    pwdForm->addRow(QCoreApplication::translate("MeetingUI", "Current Password"), _currentPasswordEdit);
+    pwdForm->addRow(QCoreApplication::translate("MeetingUI", "New Password"), _newPasswordEdit);
+    pwdForm->addRow(QCoreApplication::translate("MeetingUI", "Confirm Password"), _confirmPasswordEdit);
+
+    _passwordStatusLabel = new QLabel(_passwordBody);
+    _passwordStatusLabel->setObjectName(QStringLiteral("profilePasswordStatusLabel"));
+    _passwordStatusLabel->setWordWrap(true);
+    _passwordStatusLabel->setTextFormat(Qt::PlainText);
+    _passwordStatusLabel->hide();
+    pwdForm->addRow(QString(), _passwordStatusLabel);
+
+    auto *pwdSubmitRow = new QHBoxLayout();
+    pwdSubmitRow->addStretch(1);
+    _passwordSubmitBtn = new QPushButton(
+        QCoreApplication::translate("MeetingUI", "Update Password"), _passwordBody);
+    _passwordSubmitBtn->setObjectName(QStringLiteral("profilePwdSubmitBtn"));
+    _passwordSubmitBtn->setCursor(Qt::PointingHandCursor);
+    pwdSubmitRow->addWidget(_passwordSubmitBtn);
+    pwdForm->addRow(QString(), pwdSubmitRow);
+
+    _passwordBody->hide();
+    pwdRoot->addWidget(_passwordBody);
+    pwdCard->setVisible(!_session.isGuestSession());
+    root->addWidget(pwdCard);
+
+    connect(_passwordToggleBtn, &QPushButton::toggled, this, [this](bool checked) {
+        if (_passwordBody) _passwordBody->setVisible(checked);
+        if (!checked) {
+            wipePasswordInputs();
+            if (_passwordStatusLabel) _passwordStatusLabel->hide();
+        } else if (_currentPasswordEdit) {
+            _currentPasswordEdit->setFocus();
+        }
+    });
+    connect(_passwordSubmitBtn, &QPushButton::clicked, this, [this] { handleChangePassword(); });
+    const auto syncPasswordCard = [this] {
+        if (!_passwordCard) return;
+        const bool visible = !_session.isGuestSession();
+        _passwordCard->setVisible(visible);
+        if (!visible) {
+            wipePasswordInputs();
+        }
+    };
+    connect(&_session, &OpenMeeting::SessionManager::loggedIn, this, syncPasswordCard);
+    connect(&_session, &OpenMeeting::SessionManager::loggedOut, this, syncPasswordCard);
+    connect(&_session, &OpenMeeting::SessionManager::authenticationReset, this, [syncPasswordCard] {
+        syncPasswordCard();
+    });
+
     // 3. Self-only Historical Employee Numbers & Org Removal Records (View + Delegate + Model)
     _historySection = new QWidget(this);
     auto *histLayout = new QVBoxLayout(_historySection);
@@ -212,14 +313,14 @@ void UserProfileDialog::applyThemeStyles() {
 
     setStyleSheet(QStringLiteral(
         "QDialog { background: %1; color: %5; }"
-        "QFrame#profileOrgCard, QFrame#profileEditCard { background: %2; border: 1px solid %4; border-radius: 10px; }"
+        "QFrame#profileOrgCard, QFrame#profileEditCard, QFrame#profilePasswordCard { background: %2; border: 1px solid %4; border-radius: 10px; }"
         "QLabel#profileHintLabel { color: %6; font-size: 12px; }"
         "QLabel#profileSectionTitle { color: %5; font-size: 13px; font-weight: 600; }"
         "QLineEdit { background: %3; color: %5; border: 1px solid %4; border-radius: 7px; padding: 6px 10px; }"
         "QLineEdit:focus { border-color: %7; background: %2; }"
-        "QPushButton#profileSaveBtn { background: %7; color: %8; border: none; border-radius: 8px; padding: 7px 18px; font-weight: 600; }"
-        "QPushButton#profileSaveBtn:disabled { opacity: 0.6; }"
-        "QPushButton#profileCloseBtn { background: %2; color: %5; border: 1px solid %4; border-radius: 8px; padding: 7px 16px; }"
+        "QPushButton#profileSaveBtn, QPushButton#profilePwdSubmitBtn { background: %7; color: %8; border: none; border-radius: 8px; padding: 7px 18px; font-weight: 600; }"
+        "QPushButton#profileSaveBtn:disabled, QPushButton#profilePwdSubmitBtn:disabled { background: %3; color: %6; border: 1px solid %4; }"
+        "QPushButton#profileCloseBtn, QPushButton#profileChangePwdToggle { background: %2; color: %5; border: 1px solid %4; border-radius: 8px; padding: 6px 14px; }"
         "QListView#profileOrgHistoryView { background: transparent; border: none; outline: none; }")
         .arg(windowBg, surface, surfaceAlt, border, text, textSec, accent, onAccent));
 
@@ -300,6 +401,84 @@ void UserProfileDialog::handleSave() {
                 self->_statusLabel->show();
             }
         });
+}
+
+UserProfileDialog::~UserProfileDialog() {
+    wipePasswordInputs();
+}
+
+void UserProfileDialog::done(int r) {
+    wipePasswordInputs();
+    QDialog::done(r);
+}
+
+void UserProfileDialog::wipePasswordInputs() {
+    wipeAndClearLineEdit(_currentPasswordEdit);
+    wipeAndClearLineEdit(_newPasswordEdit);
+    wipeAndClearLineEdit(_confirmPasswordEdit);
+}
+
+void UserProfileDialog::handleChangePassword() {
+    if (_updatingPassword || _session.isGuestSession()) return;
+    if (!_currentPasswordEdit || !_newPasswordEdit || !_confirmPasswordEdit) return;
+
+    QString currentPwd = _currentPasswordEdit->text();
+    QString newPwd = _newPasswordEdit->text();
+    QString confirmPwd = _confirmPasswordEdit->text();
+    const auto validation = OpenMeeting::validatePasswordUpdate(currentPwd, newPwd, confirmPwd);
+    wipeQString(confirmPwd);
+
+    if (validation != OpenMeeting::PasswordUpdateValidationError::None) {
+        wipeQString(currentPwd);
+        wipeQString(newPwd);
+        _passwordStatusLabel->setStyleSheet(QStringLiteral("color: %1;")
+            .arg(Theme::color(Theme::ColorRole::Danger).name()));
+        _passwordStatusLabel->setText(OpenMeeting::passwordUpdateValidationMessage(validation));
+        _passwordStatusLabel->show();
+        return;
+    }
+
+    _updatingPassword = true;
+    _passwordSubmitBtn->setEnabled(false);
+    _currentPasswordEdit->setEnabled(false);
+    _newPasswordEdit->setEnabled(false);
+    _confirmPasswordEdit->setEnabled(false);
+    _passwordStatusLabel->setStyleSheet(QStringLiteral("color: %1;")
+        .arg(Theme::color(Theme::ColorRole::TextSecondary).name()));
+    _passwordStatusLabel->setText(QCoreApplication::translate("MeetingUI", "Updating login password..."));
+    _passwordStatusLabel->show();
+
+    const QPointer<UserProfileDialog> self(this);
+    _session.updateUserPassword(
+        currentPwd,
+        newPwd,
+        [self](bool ok, const QString &errMsg) {
+            if (!self) return;
+            self->_updatingPassword = false;
+            self->wipePasswordInputs();
+            self->_passwordSubmitBtn->setEnabled(true);
+            self->_currentPasswordEdit->setEnabled(true);
+            self->_newPasswordEdit->setEnabled(true);
+            self->_confirmPasswordEdit->setEnabled(true);
+            if (ok) {
+                self->_passwordStatusLabel->setStyleSheet(QStringLiteral("color: %1;")
+                    .arg(Theme::color(Theme::ColorRole::Accent).name()));
+                self->_passwordStatusLabel->setText(QCoreApplication::translate(
+                    "MeetingUI", "Login password updated. Keep your new password safe."));
+                self->_passwordStatusLabel->show();
+                self->accept();
+            } else {
+                self->_passwordStatusLabel->setStyleSheet(QStringLiteral("color: %1;")
+                    .arg(Theme::color(Theme::ColorRole::Danger).name()));
+                self->_passwordStatusLabel->setText(errMsg.isEmpty()
+                    ? QCoreApplication::translate("MeetingUI", "Failed to update password.")
+                    : errMsg);
+                self->_passwordStatusLabel->show();
+                self->_currentPasswordEdit->setFocus();
+            }
+        });
+    wipeQString(currentPwd);
+    wipeQString(newPwd);
 }
 
 } // namespace MeetingUI

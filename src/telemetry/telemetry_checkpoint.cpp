@@ -116,15 +116,32 @@ std::size_t HashValidated(const Validated& key) noexcept {
     return static_cast<std::size_t>(h);
 }
 
+    static std::optional<Sha256Digest> DecodeHexSha256(std::string_view hex) noexcept {
+        if (hex.size() != SHA256_DIGEST_LENGTH * 2) return std::nullopt;
+        const auto nibble = [](char ch) noexcept -> int {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            return -1;
+        };
+        Sha256Digest digest{};
+        for (std::size_t i = 0; i < SHA256_DIGEST_LENGTH; ++i) {
+            const int hi = nibble(hex[i * 2]);
+            const int lo = nibble(hex[i * 2 + 1]);
+            if (hi < 0 || lo < 0) return std::nullopt;
+            digest[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+        }
+        return digest;
+    }
+
 class ValidationCache final {
 public:
     explicit ValidationCache(std::size_t capacity) : capacity_(capacity) {}
     ValidationCache(const ValidationCache&) = delete;
     ValidationCache& operator=(const ValidationCache&) = delete;
     bool Contains(const Validated& key) noexcept {
-        if (nodes_.empty()) return false;
+        if (live_count_ == 0 || buckets_.empty()) return false;
         const std::size_t pos = FindBucketPos(key);
-        const std::size_t idx = buckets_[pos];
+        const std::uint32_t idx = buckets_[pos];
         if (idx == kInvalid) return false;
         MoveToFront(idx);
         return true;
@@ -132,8 +149,8 @@ public:
     void Remember(Validated key) {
         if (capacity_ == 0) return;
         if (Contains(key)) return;
-        if (nodes_.size() == capacity_) {
-            const std::size_t evict = tail_;
+        if (live_count_ == capacity_) {
+            const std::uint32_t evict = tail_;
             const std::size_t old_pos = FindBucketPos(nodes_[evict].value);
             EraseBucketSlot(old_pos);
             nodes_[evict].value = std::move(key);
@@ -144,20 +161,46 @@ public:
         if (nodes_.capacity() == 0) {
             nodes_.reserve(std::min<std::size_t>(capacity_, 16));
         }
-        EnsureBucketsFor(nodes_.size() + 1);
-        const std::size_t idx = nodes_.size();
-        nodes_.push_back(Node{std::move(key), kInvalid, head_});
+        EnsureBucketsFor(live_count_ + 1);
+        std::uint32_t idx = kInvalid;
+        if (free_head_ != kInvalid) {
+            idx = free_head_;
+            free_head_ = nodes_[idx].next;
+            nodes_[idx] = Node{std::move(key), kInvalid, head_};
+        } else {
+            idx = static_cast<std::uint32_t>(nodes_.size());
+            nodes_.push_back(Node{std::move(key), kInvalid, head_});
+        }
         if (head_ != kInvalid) nodes_[head_].prev = idx;
         head_ = idx;
         if (tail_ == kInvalid) tail_ = idx;
         buckets_[FindBucketPos(nodes_[idx].value)] = idx;
+        ++live_count_;
+    }
+    void Forget(const Validated& key) noexcept {
+        if (live_count_ == 0 || buckets_.empty()) return;
+        const std::size_t pos = FindBucketPos(key);
+        const std::uint32_t idx = buckets_[pos];
+        if (idx == kInvalid) return;
+        EraseBucketSlot(pos);
+        const std::uint32_t p = nodes_[idx].prev;
+        const std::uint32_t n = nodes_[idx].next;
+        if (p != kInvalid) nodes_[p].next = n;
+        else head_ = n;
+        if (n != kInvalid) nodes_[n].prev = p;
+        else tail_ = p;
+        nodes_[idx].value = {};
+        nodes_[idx].prev = kInvalid;
+        nodes_[idx].next = free_head_;
+        free_head_ = idx;
+        --live_count_;
     }
 private:
-    static constexpr std::size_t kInvalid = std::numeric_limits<std::size_t>::max();
+    static constexpr std::uint32_t kInvalid = (std::numeric_limits<std::uint32_t>::max)();
     struct Node final {
         Validated value;
-        std::size_t prev = kInvalid;
-        std::size_t next = kInvalid;
+        std::uint32_t prev = kInvalid;
+        std::uint32_t next = kInvalid;
     };
 
     std::size_t FindBucketPos(const Validated& key) const noexcept {
@@ -184,10 +227,10 @@ private:
         buckets_[empty] = kInvalid;
     }
 
-    void MoveToFront(std::size_t idx) noexcept {
+    void MoveToFront(std::uint32_t idx) noexcept {
         if (idx == head_) return;
-        const std::size_t p = nodes_[idx].prev;
-        const std::size_t n = nodes_[idx].next;
+        const std::uint32_t p = nodes_[idx].prev;
+        const std::uint32_t n = nodes_[idx].next;
         if (p != kInvalid) nodes_[p].next = n;
         if (n != kInvalid) nodes_[n].prev = p;
         if (tail_ == idx) tail_ = p;
@@ -203,16 +246,18 @@ private:
         std::size_t next_size = buckets_.empty() ? 16 : buckets_.size();
         while (next_size < needed * 2) next_size *= 2;
         buckets_.assign(next_size, kInvalid);
-        for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        for (std::uint32_t i = head_; i != kInvalid; i = nodes_[i].next) {
             buckets_[FindBucketPos(nodes_[i].value)] = i;
         }
     }
 
     const std::size_t capacity_;
     std::vector<Node> nodes_;
-    std::vector<std::size_t> buckets_;
-    std::size_t head_ = kInvalid;
-    std::size_t tail_ = kInvalid;
+    std::vector<std::uint32_t> buckets_;
+    std::uint32_t head_ = kInvalid;
+    std::uint32_t tail_ = kInvalid;
+    std::uint32_t free_head_ = kInvalid;
+    std::size_t live_count_ = 0;
 };
 
 // Record proofs are short-lived and produced for every revision. Sharing
@@ -1194,6 +1239,7 @@ TelemetryCheckpointResult AppendTelemetryCheckpointCore(
         std::uint64_t added_records = 0;
         bool generated_records = true;
         std::vector<std::string> obsolete_segments;
+        std::vector<Validated> obsolete_validations;
         std::filesystem::path segment_path;
         std::filesystem::path segment_temp;
         for (const auto& record : records) {
@@ -1269,6 +1315,14 @@ TelemetryCheckpointResult AppendTelemetryCheckpointCore(
                     retained_bytes > maximum_report_bytes)) {
                 const auto removed = manifest["segments"].front();
                 obsolete_segments.push_back(removed.at("file").get<std::string>());
+                if (const auto digest = DecodeHexSha256(removed.value("sha256", std::string{}))) {
+                    obsolete_validations.push_back(Validated{
+                        *digest,
+                        removed.value("first_revision", std::uint64_t{0}),
+                        removed.value("last_revision", std::uint64_t{0}),
+                        final.generation,
+                    });
+                }
                 retained_bytes -= removed.at("size_bytes").get<std::uint64_t>();
                 manifest["pruned_records"] =
                     manifest.value("pruned_records", std::uint64_t{0}) +
@@ -1347,6 +1401,9 @@ TelemetryCheckpointResult AppendTelemetryCheckpointCore(
             std::filesystem::remove(directory / name, error);
 #endif
             if (error) obsolete_remove_failed = true;
+        }
+        for (const auto& dead : obsolete_validations) {
+            ValidatedSegments().Forget(dead);
         }
         if (stopped()) return result;
         if (!manifest_existed || verified_state == nullptr ||
@@ -1623,12 +1680,22 @@ bool RemoveTelemetryCheckpoint(const std::filesystem::path& directory) {
         if (!ReadBounded(directory / "manifest.json", kMaximumManifestBytes, content))
             return false;
         const auto manifest = Json::parse(content);
+        const auto generation = manifest.value("session_generation", std::uint64_t{0});
         std::set<std::string> segments;
+        std::vector<Validated> removed_validations;
         for (const auto& segment : manifest.at("segments")) {
             const auto file = segment.at("file").get<std::string>();
             if (file != SegmentName(segment.at("last_revision").get<std::uint64_t>()))
                 return false;
             segments.insert(file);
+            if (const auto digest = DecodeHexSha256(segment.value("sha256", std::string{}))) {
+                removed_validations.push_back(Validated{
+                    *digest,
+                    segment.value("first_revision", std::uint64_t{0}),
+                    segment.value("last_revision", std::uint64_t{0}),
+                    generation,
+                });
+            }
         }
         std::error_code error;
         {
@@ -1653,7 +1720,13 @@ bool RemoveTelemetryCheckpoint(const std::filesystem::path& directory) {
         if (error) return false;
         error.clear();
         std::filesystem::remove(directory, error);
-        return !std::filesystem::exists(directory / "manifest.json");
+        const bool removed = !std::filesystem::exists(directory / "manifest.json");
+        if (removed) {
+            for (const auto& dead : removed_validations) {
+                ValidatedSegments().Forget(dead);
+            }
+        }
+        return removed;
     } catch (...) {
         return false;
     }

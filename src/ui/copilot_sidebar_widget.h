@@ -42,6 +42,7 @@ public:
 
 	void setCoordinator(AgentCoordinator *coordinator);
 	void setLeftEdgeShadowEnabled(bool enabled);
+	void setInnerLeftEdgeShadowEnabled(bool enabled);
 	void setExpanded(bool expanded);
 	[[nodiscard]] bool isExpanded() const { return _expanded; }
 	void focusInput();
@@ -129,15 +130,18 @@ private:
 		const QVector<AgentContextChip> &chips);
 	void cancelEditingMessage();
 	void syncLeftEdgeShadow();
+	void syncInnerLeftEdgeShadow();
 
 	QPointer<AgentCoordinator> _coordinator;
 	QVector<QMetaObject::Connection> _coordinatorConnections;
 	bool _leftEdgeShadowEnabled = false;
+	bool _innerLeftEdgeShadowEnabled = false;
 	bool _expanded = false;
 	bool _historyVisible = false;
 	bool _dictationVisible = false;
 	bool _pendingModelsRefreshMenu = false;
 	QPointer<QWidget> _leftEdgeShadow;
+	QPointer<QWidget> _innerLeftEdgeShadow;
 	std::shared_ptr<QtCallbackGate<CopilotSidebarWidget>> _callbackGate;
 	MeetingUI::AudioDeviceDiscovery::Request _micDiscoveryRequest;
 

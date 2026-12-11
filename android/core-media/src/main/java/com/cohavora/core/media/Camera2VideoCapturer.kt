@@ -19,6 +19,7 @@ import android.view.Display
 import android.view.Surface
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.CameraPreviewGeometry
+import com.cohavora.core.model.CameraVideoPreset
 import com.cohavora.kernel.KernelV1
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,7 +37,8 @@ class Camera2VideoCapturer(
     initialFrontCamera: Boolean = true,
     private val onFailure: (String) -> Unit = {},
     onPreviewAspectChanged: (Float) -> Unit = {},
-    onAvailabilityChanged: ((available: Boolean, reason: String?) -> Unit)? = null
+    onAvailabilityChanged: ((available: Boolean, reason: String?) -> Unit)? = null,
+    private val preset: CameraVideoPreset = CameraVideoPreset.Hd,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -67,6 +69,10 @@ class Camera2VideoCapturer(
     private var captureSession: CameraCaptureSession? = null
     private var captureSessionGeneration: Long = 0L
     private var imageReader: ImageReader? = null
+    private var nativeSessionHandle: Long = 0L
+    private var nativeReaderSurface: Surface? = null
+    private var nativeWidth: Int = 0
+    private var nativeHeight: Int = 0
     private var previewSurface: Surface? = null
     @Volatile
     private var captureWidth: Int = 1280
@@ -115,6 +121,14 @@ class Camera2VideoCapturer(
                     lastDisplayRotationDeg = rot
                     notifyPreviewAspect()
                     notifyPreviewGeometry()
+                    if (nativeSessionHandle != 0L) {
+                        nativeSetFrameTransform(
+                            nativeSessionHandle,
+                            sensorOrientationDeg,
+                            computeFrameRotationDegrees(),
+                            frontCamera
+                        )
+                    }
                 }
             }
         }
@@ -173,7 +187,9 @@ class Camera2VideoCapturer(
                 try {
                     if (previewSurface !== validSurface) {
                         previewSurface = validSurface
-                        if (cameraDevice != null && !closed.get()) {
+                        if (nativeSessionHandle != 0L && !closed.get()) {
+                            nativeSetPreviewSurface(nativeSessionHandle, validSurface)
+                        } else if (cameraDevice != null && !closed.get()) {
                             createSessionOnHandler()
                         }
                     }
@@ -214,18 +230,23 @@ class Camera2VideoCapturer(
         captureHeight = chosen.height
         notifyPreviewAspect()
         notifyPreviewGeometry()
-        ensureDirectI420Buffers(captureWidth, captureHeight)
 
-        imageReader?.close()
-        imageReader = ImageReader.newInstance(captureWidth, captureHeight, ImageFormat.YUV_420_888, 3).apply {
-            setOnImageAvailableListener({ reader ->
-                val img = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-                try {
-                    if (!closed.get()) pushImageToKernel(img)
-                } finally {
-                    img.close()
-                }
-            }, handler)
+        if (!ensureNativeSessionOnHandler(captureWidth, captureHeight)) {
+            ensureDirectI420Buffers(captureWidth, captureHeight)
+            imageReader?.close()
+            imageReader = ImageReader.newInstance(captureWidth, captureHeight, ImageFormat.YUV_420_888, 3).apply {
+                setOnImageAvailableListener({ reader ->
+                    val img = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                    try {
+                        if (!closed.get()) pushImageToKernel(img)
+                    } finally {
+                        img.close()
+                    }
+                }, handler)
+            }
+        } else {
+            runCatching { imageReader?.close() }
+            imageReader = null
         }
 
         runCatching {
@@ -297,14 +318,23 @@ class Camera2VideoCapturer(
     private fun createSessionOnHandler(allowPreviewRetry: Boolean = true) {
         if (closed.get()) return
         val device = cameraDevice ?: return
-        val readerSurface = imageReader?.surface ?: return
+        val usingNativeReader = nativeSessionHandle != 0L
+        val readerSurface = if (usingNativeReader) {
+            nativeReaderSurface?.takeIf { it.isValid }
+        } else {
+            imageReader?.surface
+        } ?: return
         val sessionGen = ++captureSessionGeneration
         runCatching { captureSession?.close() }
         captureSession = null
 
-        val outputs = buildList {
-            add(readerSurface)
-            previewSurface?.takeIf { it.isValid }?.let { add(it) }
+        val outputs = if (usingNativeReader) {
+            listOf(readerSurface)
+        } else {
+            buildList {
+                add(readerSurface)
+                previewSurface?.takeIf { it.isValid }?.let { add(it) }
+            }
         }
 
         runCatching {
@@ -526,10 +556,50 @@ class Camera2VideoCapturer(
         val candidates = intersection.ifEmpty { yuvSizes }
         if (candidates.isEmpty()) return Size(1280, 720)
         return candidates.minByOrNull { size ->
-            val areaPenalty = abs(size.width * size.height - 1280 * 720)
+            val areaPenalty = abs(size.width * size.height - preset.width * preset.height)
             val aspectPenalty = if (abs(size.width * 9 - size.height * 16) <= 16) 0 else 500_000
             areaPenalty + aspectPenalty
         } ?: Size(1280, 720)
+    }
+
+    private fun ensureNativeSessionOnHandler(w: Int, h: Int): Boolean {
+        if (videoSourceHandle == 0L || w <= 0 || h <= 0) return false
+        if (nativeSessionHandle != 0L && (nativeWidth != w || nativeHeight != h)) {
+            destroyNativeSessionOnHandler()
+        }
+        if (nativeSessionHandle == 0L) {
+            val handle = nativeCreateSession(videoSourceHandle, w, h)
+            if (handle == 0L) return false
+            val surface = nativeGetInputSurface(handle)?.takeIf { it.isValid }
+            if (surface == null) {
+                nativeDestroySession(handle)
+                return false
+            }
+            nativeSessionHandle = handle
+            nativeReaderSurface = surface
+            nativeWidth = w
+            nativeHeight = h
+        }
+        nativeSetFrameTransform(
+            nativeSessionHandle,
+            sensorOrientationDeg,
+            computeFrameRotationDegrees(),
+            frontCamera
+        )
+        nativeSetPreviewSurface(nativeSessionHandle, previewSurface?.takeIf { it.isValid })
+        return true
+    }
+
+    private fun destroyNativeSessionOnHandler() {
+        val handle = nativeSessionHandle
+        nativeSessionHandle = 0L
+        nativeWidth = 0
+        nativeHeight = 0
+        if (handle != 0L) {
+            nativeDestroySession(handle)
+        }
+        runCatching { nativeReaderSurface?.release() }
+        nativeReaderSurface = null
     }
 
     private fun closeCameraOnly() {
@@ -539,6 +609,7 @@ class Camera2VideoCapturer(
         runCatching { cameraDevice?.close() }
         cameraDevice = null
         activeCameraId = null
+        destroyNativeSessionOnHandler()
         runCatching { imageReader?.close() }
         imageReader = null
     }
@@ -563,5 +634,30 @@ class Camera2VideoCapturer(
             try { thread.join() } catch (_: InterruptedException) { interrupted = true }
         }
         if (interrupted) Thread.currentThread().interrupt()
+    }
+
+    companion object {
+        @JvmStatic
+        private external fun nativeCreateSession(videoSourceHandle: Long, width: Int, height: Int): Long
+
+        @JvmStatic
+        private external fun nativeGetInputSurface(sessionHandle: Long): Surface?
+
+        @JvmStatic
+        private external fun nativeSetPreviewSurface(sessionHandle: Long, surface: Surface?)
+
+        @JvmStatic
+        private external fun nativeSetFrameTransform(
+            sessionHandle: Long,
+            sensorOrientationDeg: Int,
+            expectedFrameRotationDeg: Int,
+            frontCamera: Boolean
+        )
+
+        @JvmStatic
+        private external fun nativeDestroySession(sessionHandle: Long)
+
+        @JvmStatic
+        private external fun nativeGetReaderHeldCount(sessionHandle: Long): Int
     }
 }
