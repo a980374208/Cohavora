@@ -27,6 +27,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.drawVectorStroke
 import com.cohavora.core.designsystem.tr
+import com.cohavora.core.media.AnnotationSyncBus
 import com.cohavora.core.model.AppStringRef
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.NormalizedPoint
@@ -94,7 +97,9 @@ fun ShareAnnotationCanvas(
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
+    val vectorOnlyShare by AnnotationSyncBus.vectorOnlyShare.collectAsState()
     Canvas(modifier = modifier.fillMaxSize()) {
+        if (vectorOnlyShare || AnnotationSyncBus.vectorOnlyShare.value) return@Canvas
         val w = stageSize.width.toFloat().takeIf { it > 0f } ?: size.width
         val h = stageSize.height.toFloat().takeIf { it > 0f } ?: size.height
         if (w <= 0f || h <= 0f) return@Canvas

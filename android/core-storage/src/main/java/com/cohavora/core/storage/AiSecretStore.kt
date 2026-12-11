@@ -5,6 +5,7 @@ import android.util.Base64
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiKeyStoragePolicy
 import com.cohavora.core.model.AiSpeechProfile
+import com.cohavora.kernel.runCatchingLogged
 import java.nio.charset.StandardCharsets
 import org.json.JSONObject
 
@@ -97,9 +98,7 @@ class AiSecretStore internal constructor(
         val clean = key.trim()
         synchronized(lock) {
             if (clean.isEmpty()) {
-                val cleared = clearApiKeyLocked(storageId)
-                clearLegacySpeechFallbacksLocked(norm)
-                return cleared
+                return clearApiKeyLocked(storageId)
             }
             return saveApiKeyLocked(storageId, clean, policy)
         }
@@ -113,17 +112,7 @@ class AiSecretStore internal constructor(
         val norm = normalizeSpeechProfileId(speechProfileId)
         val storageId = speechStorageId(norm)
         synchronized(lock) {
-            val direct = loadApiKeyLocked(storageId, policy)
-            if (direct.isNotEmpty()) return direct
-            for (legacyId in legacySpeechFallbackKeys(norm)) {
-                val legacyVal = if (policy == AiKeyStoragePolicy.MemoryOnly) {
-                    _memoryKeys[legacyId].orEmpty()
-                } else {
-                    readKeyWithoutSideEffectsLocked(legacyId)
-                }
-                if (legacyVal.isNotEmpty()) return legacyVal
-            }
-            return ""
+            return loadApiKeyLocked(storageId, policy)
         }
     }
 
@@ -132,7 +121,6 @@ class AiSecretStore internal constructor(
         val storageId = speechStorageId(norm)
         synchronized(lock) {
             clearApiKeyLocked(storageId)
-            clearLegacySpeechFallbacksLocked(norm)
         }
     }
 
@@ -144,8 +132,7 @@ class AiSecretStore internal constructor(
         val norm = normalizeSpeechProfileId(speechProfileId)
         val storageId = speechStorageId(norm)
         synchronized(lock) {
-            if (hasApiKeyLocked(storageId, policy)) return true
-            return legacySpeechFallbackKeys(norm).any { hasApiKeyLocked(it, policy) }
+            return hasApiKeyLocked(storageId, policy)
         }
     }
 
@@ -158,13 +145,7 @@ class AiSecretStore internal constructor(
         val toNorm = normalizeSpeechProfileId(toProfileId)
         val toStorageId = speechStorageId(toNorm)
         synchronized(lock) {
-            var sourceKey = readKeyWithoutSideEffectsLocked(speechStorageId(fromNorm))
-            if (sourceKey.isEmpty()) {
-                for (legacyId in legacySpeechFallbackKeys(fromNorm)) {
-                    sourceKey = readKeyWithoutSideEffectsLocked(legacyId)
-                    if (sourceKey.isNotEmpty()) break
-                }
-            }
+            val sourceKey = readKeyWithoutSideEffectsLocked(speechStorageId(fromNorm))
             if (sourceKey.isEmpty()) return false
             return saveApiKeyLocked(toStorageId, sourceKey, targetPolicy)
         }
@@ -246,26 +227,6 @@ class AiSecretStore internal constructor(
         return ""
     }
 
-    private fun legacySpeechFallbackKeys(normalizedSpeechId: String): List<String> {
-        if (normalizedSpeechId == AiSpeechProfile.DEFAULT_SPEECH_PROFILE_ID) {
-            return listOf(LEGACY_VOICE_INPUT_KEY)
-        }
-        val suffix = "_${AiSpeechProfile.DEFAULT_SPEECH_PROFILE_ID}"
-        if (normalizedSpeechId.endsWith(suffix)) {
-            val scopePrefix = normalizedSpeechId.removeSuffix(suffix)
-            if (scopePrefix.isNotEmpty()) {
-                return listOf("${scopePrefix}__voice_stt", LEGACY_VOICE_INPUT_KEY)
-            }
-        }
-        return emptyList()
-    }
-
-    private fun clearLegacySpeechFallbacksLocked(normalizedSpeechId: String) {
-        for (legacyId in legacySpeechFallbackKeys(normalizedSpeechId)) {
-            clearApiKeyLocked(legacyId)
-        }
-    }
-
     private fun speechStorageId(normalizedSpeechId: String): String =
         "$SPEECH_KEY_PREFIX$normalizedSpeechId"
 
@@ -297,32 +258,34 @@ class AiSecretStore internal constructor(
         return backing.editStringsAndBooleans(removeKeys = listOf(key))
     }
 
-    private fun sealRecord(normalizedId: String, apiKey: String): String? = runCatching {
-        val payload = JSONObject()
-            .put("version", RECORD_VERSION)
-            .put("profileId", normalizedId)
-            .put("apiKey", apiKey)
-            .toString()
-        base64Encode(cipher.encrypt(payload.toByteArray(StandardCharsets.UTF_8)))
-    }.getOrNull()
+    private fun sealRecord(normalizedId: String, apiKey: String): String? =
+        runCatchingLogged(LOG_TAG, "sealRecord") {
+            val payload = JSONObject()
+                .put("version", RECORD_VERSION)
+                .put("profileId", normalizedId)
+                .put("apiKey", apiKey)
+                .toString()
+            base64Encode(cipher.encrypt(payload.toByteArray(StandardCharsets.UTF_8)))
+        }.getOrNull()
 
-    private fun decryptRecord(expectedId: String, encoded: String): String? = runCatching {
-        val plain = String(cipher.decrypt(base64Decode(encoded)), StandardCharsets.UTF_8)
-        val obj = JSONObject(plain)
-        val storedId = if (obj.isNull("profileId")) "" else obj.optString("profileId", "")
-        if (storedId != expectedId) return null
-        val key = if (obj.isNull("apiKey")) "" else obj.optString("apiKey", "").trim()
-        key.ifEmpty { null }
-    }.getOrNull()
+    private fun decryptRecord(expectedId: String, encoded: String): String? =
+        runCatchingLogged(LOG_TAG, "decryptRecord") {
+            val plain = String(cipher.decrypt(base64Decode(encoded)), StandardCharsets.UTF_8)
+            val obj = JSONObject(plain)
+            val storedId = if (obj.isNull("profileId")) "" else obj.optString("profileId", "")
+            if (storedId != expectedId) return@runCatchingLogged null
+            val key = if (obj.isNull("apiKey")) "" else obj.optString("apiKey", "").trim()
+            key.ifEmpty { null }
+        }.getOrNull()
 
     private fun prefKey(normalizedId: String): String = "$KEY_PREFIX$normalizedId"
 
     companion object {
+        private const val LOG_TAG = "AiSecretStore"
         private const val PREFS_NAME = "cohavora_ai_agent_secrets"
         private const val KEYSTORE_ALIAS = "cohavora_ai_agent_secret_key"
         private const val KEY_PREFIX = "ai_secret_v1_"
         private const val SPEECH_KEY_PREFIX = "speech__"
-        private const val LEGACY_VOICE_INPUT_KEY = "voice_input"
         private const val RECORD_VERSION = 1
         private const val MAX_PROFILE_ID_LENGTH = 64
 

@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AiChatMode,
   AppearanceMode,
@@ -31,177 +32,191 @@ import { StatusBadgePillV2 } from './CohavoraComponentsV2';
 import { StatusBadgeTone } from './CohavoraComponents';
 import { CopilotMarkdownText } from './CopilotMarkdownText';
 
+const COPILOT_LOG_DOMAIN: number = 0xD001;
+const COPILOT_LOG_TAG: string = 'CohavoraCopilot';
+
+function logCopilotUiWarn(op: string, err?: Object | string): void {
+  let detail: string = 'unknown';
+  if (typeof err === 'string') {
+    detail = 'string';
+  } else if (err instanceof Error) {
+    detail = err.name.length > 0 ? err.name.slice(0, 48) : 'Error';
+  } else if (err !== undefined) {
+    detail = 'object';
+  }
+  hilog.warn(COPILOT_LOG_DOMAIN, COPILOT_LOG_TAG, '%{public}s failed (%{public}s)', op, detail);
+}
+
 function copilotTr(key: string, langCode: string): string {
-  const isEn: boolean = langCode === 'en';
+  if (langCode === '') {
+    return AppStrings.get(key);
+  }
   switch (key) {
     case 'default_title_meeting':
-      return isEn ? 'In-Meeting AI Copilot' : '会中 AI 助手';
+      return AppStrings.get('copilot_default_title_meeting');
     case 'default_title_lobby':
-      return isEn ? 'Lobby AI Copilot' : '大厅 AI 助手';
+      return AppStrings.get('copilot_default_title_lobby');
     case 'status_paused':
-      return isEn ? 'Paused' : '会中暂停';
+      return AppStrings.get('copilot_status_paused');
     case 'status_configured':
-      return isEn ? 'Configured' : '已配置';
+      return AppStrings.get('copilot_status_configured');
     case 'status_unconfigured':
-      return isEn ? 'Not Configured' : '未配置';
+      return AppStrings.get('copilot_status_unconfigured');
     case 'mode_agent':
-      return isEn ? 'Agent' : 'Agent 操作';
+      return AppStrings.get('copilot_mode_agent');
     case 'mode_ask':
-      return isEn ? 'Ask' : 'Ask 问答';
+      return AppStrings.get('copilot_mode_ask');
     case 'history_btn':
-      return isEn ? 'History' : '历史';
+      return AppStrings.get('copilot_history_btn');
     case 'new_chat_btn':
-      return isEn ? 'New' : '新建';
+      return AppStrings.get('copilot_new_chat_btn');
     case 'settings_btn':
-      return isEn ? 'Settings' : '设置';
+      return AppStrings.get('copilot_settings_btn');
     case 'close_btn':
-      return isEn ? 'Close' : '关闭';
+      return AppStrings.get('copilot_close_btn');
     case 'export_btn':
-      return isEn ? 'Export' : '导出';
+      return AppStrings.get('copilot_export_btn');
     case 'clear_btn':
-      return isEn ? 'Clear' : '清空';
+      return AppStrings.get('copilot_clear_btn');
     case 'not_configured_title':
-      return isEn ? 'AI model endpoint not configured' : '尚未配置 AI 模型端点';
+      return AppStrings.get('copilot_not_configured_title');
     case 'not_configured_desc':
-      return isEn
-        ? 'Open AI Settings to configure your API endpoint, model, and key.'
-        : '请前往设置填写大模型接口地址、模型名称与 API 密钥，配置后即可开启智能对话。';
+      return AppStrings.get('copilot_not_configured_desc');
     case 'go_settings_btn':
-      return isEn ? 'Configure in Settings ›' : '前往设置配置 AI 模型 ›';
+      return AppStrings.get('copilot_go_settings_btn');
     case 'e2ee_title':
-      return isEn ? 'End-to-End Encryption Active' : '本场会议已开启端到端加密 (E2EE)';
+      return AppStrings.get('copilot_e2ee_title');
     case 'e2ee_desc_blocked':
-      return isEn
-        ? 'Meeting chat, live transcript, and participant context are withheld until you authorize this session.'
-        : '为保护端到端加密隐私，默认禁止向外部 AI 模型发送本场聊天、字幕与参会人上下文，您可按需临时授权本场使用。';
+      return AppStrings.get('copilot_e2ee_desc_blocked');
     case 'e2ee_desc_authorized':
-      return isEn
-        ? 'Session context sharing is temporarily authorized for this E2EE meeting.'
-        : '已临时授权 AI 助手读取本场 E2EE 会议上下文，退出会议后自动失效，可随时撤销授权。';
+      return AppStrings.get('copilot_e2ee_desc_authorized');
     case 'e2ee_auth_btn':
-      return isEn ? 'Authorize Context' : '授权本场上下文';
+      return AppStrings.get('copilot_e2ee_auth_btn');
     case 'e2ee_revoke_btn':
-      return isEn ? 'Revoke Authorization' : '撤销授权';
+      return AppStrings.get('copilot_e2ee_revoke_btn');
     case 'history_title':
-      return isEn ? 'Conversation History' : '历史会话管理';
+      return AppStrings.get('copilot_history_title');
     case 'history_back':
-      return isEn ? 'Back to Chat' : '返回对话';
+      return AppStrings.get('copilot_history_back');
     case 'history_empty':
-      return isEn ? 'No conversation history yet. Start a chat to save it here.' : '暂无历史会话，发起对话后将自动记录在此处。';
+      return AppStrings.get('copilot_history_empty');
     case 'untitled_session':
-      return isEn ? 'Untitled Conversation' : '未命名会话';
+      return AppStrings.get('copilot_untitled_session');
     case 'session_msgs_fmt':
-      return isEn ? '{0} messages' : '{0} 条消息';
+      return AppStrings.get('copilot_session_msgs_fmt');
     case 'rename_title':
-      return isEn ? 'Rename Session' : '重命名会话';
+      return AppStrings.get('copilot_rename_title');
     case 'rename_placeholder':
-      return isEn ? 'Enter session title' : '请输入会话标题';
+      return AppStrings.get('copilot_rename_placeholder');
     case 'rename_btn':
-      return isEn ? 'Rename' : '重命名';
+      return AppStrings.get('copilot_rename_btn');
     case 'delete_btn':
-      return isEn ? 'Delete' : '删除';
+      return AppStrings.get('copilot_delete_btn');
     case 'confirm_btn':
-      return isEn ? 'Confirm' : '确定';
+      return AppStrings.get('action_confirm');
     case 'cancel_btn':
-      return isEn ? 'Cancel' : '取消';
+      return AppStrings.get('action_cancel');
     case 'empty_in_meeting_title':
-      return isEn ? 'In-Meeting AI Copilot' : '会中 AI 副驾助手';
+      return AppStrings.get('copilot_empty_in_meeting_title');
     case 'empty_in_meeting_desc':
-      return isEn
-        ? '• Summarize meeting chat, live transcript, decisions, and action items\n• Diagnose A/V quality and network telemetry\n• Pick #context chips or type / for quick commands'
-        : '• 总结会议聊天、实时字幕、核心结论与待办行动项\n• 诊断当前音视频质量、渲染与网络遥测状态\n• 支持选择 #上下文胶囊或输入 / 触发快捷指令';
+      return AppStrings.get('copilot_empty_in_meeting_desc');
     case 'empty_lobby_title':
-      return isEn ? 'Lobby AI Copilot' : '会前大厅 AI 助手';
+      return AppStrings.get('copilot_empty_lobby_title');
     case 'empty_lobby_desc':
-      return isEn
-        ? '• Check schedule, contacts, org directory, and client preferences\n• Start quick meetings or join by ID after confirmation\n• Pick #schedule context or type / for quick commands'
-        : '• 查询日程、联系人、组织架构与客户端设置\n• 经确认后发起快速会议或按会议号加入会议\n• 支持选择 #上下文胶囊或输入 / 触发快捷指令';
+      return AppStrings.get('copilot_empty_lobby_desc');
     case 'sender_me':
-      return isEn ? 'Me' : '我';
+      return AppStrings.get('copilot_sender_me');
     case 'sender_assistant':
-      return isEn ? 'AI Copilot' : 'AI 助手';
+      return AppStrings.get('copilot_sender_assistant');
     case 'sender_error':
-      return isEn ? 'Notice' : '提示';
+      return AppStrings.get('copilot_sender_error');
     case 'streaming_badge':
-      return isEn ? 'Generating…' : '生成中…';
+      return AppStrings.get('copilot_streaming_badge');
     case 'canceled_badge':
-      return isEn ? 'Stopped' : '已中断';
+      return AppStrings.get('copilot_canceled_badge');
     case 'thinking_title':
-      return isEn ? 'Thinking Process' : '思考过程';
+      return AppStrings.get('copilot_thinking_title');
     case 'thinking_duration_fmt':
-      return isEn ? 'Thinking Process ({0}s)' : '思考过程（{0} 秒）';
+      return AppStrings.get('copilot_thinking_duration_fmt');
     case 'tool_running':
-      return isEn ? 'Running' : '执行中';
+      return AppStrings.get('copilot_tool_running');
     case 'tool_pending':
-      return isEn ? 'Awaiting Confirm' : '等待确认';
+      return AppStrings.get('copilot_tool_pending');
     case 'tool_done':
-      return isEn ? 'Done' : '已完成';
+      return AppStrings.get('copilot_tool_done');
     case 'tool_rejected':
-      return isEn ? 'Declined' : '已拒绝';
+      return AppStrings.get('copilot_tool_rejected');
     case 'tool_failed':
-      return isEn ? 'Failed' : '失败';
+      return AppStrings.get('copilot_tool_failed');
     case 'pending_title':
-      return isEn ? 'Action Requires Confirmation' : '需确认的写操作';
+      return AppStrings.get('copilot_pending_title');
     case 'action_status_pending':
-      return isEn ? 'Pending' : '待确认';
+      return AppStrings.get('copilot_action_status_pending');
     case 'action_status_confirmed':
-      return isEn ? 'Confirmed' : '已确认';
+      return AppStrings.get('copilot_action_status_confirmed');
     case 'action_status_executed':
-      return isEn ? 'Executed' : '已执行';
+      return AppStrings.get('copilot_action_status_executed');
     case 'action_status_rejected':
-      return isEn ? 'Declined' : '已拒绝';
+      return AppStrings.get('copilot_action_status_rejected');
     case 'action_status_failed':
-      return isEn ? 'Failed' : '失败';
+      return AppStrings.get('copilot_action_status_failed');
     case 'approve_btn':
-      return isEn ? 'Confirm' : '确认执行';
+      return AppStrings.get('copilot_approve_btn');
     case 'reject_btn':
-      return isEn ? 'Cancel' : '取消';
+      return AppStrings.get('copilot_reject_btn');
     case 'copy_btn':
-      return isEn ? 'Copy' : '复制';
+      return AppStrings.get('copilot_copy_btn');
     case 'copied_btn':
-      return isEn ? 'Copied' : '已复制';
+      return AppStrings.get('copilot_copied_btn');
     case 'regenerate_btn':
-      return isEn ? 'Regenerate' : '重新生成';
+      return AppStrings.get('copilot_regenerate_btn');
     case 'retry_btn':
-      return isEn ? 'Retry' : '重试';
+      return AppStrings.get('copilot_retry_btn');
     case 'edit_resend_btn':
-      return isEn ? 'Edit & Resend' : '编辑重发';
+      return AppStrings.get('copilot_edit_resend_btn');
     case 'editing_banner':
-      return isEn ? 'Editing message to resend' : '正在编辑历史消息并重新发送';
+      return AppStrings.get('copilot_editing_banner');
     case 'processing_hint':
-      return isEn ? 'AI Copilot is processing…' : 'AI 助手正在处理请求…';
+      return AppStrings.get('copilot_processing_hint');
     case 'context_btn':
-      return isEn ? '# Context' : '# 上下文';
+      return AppStrings.get('copilot_context_btn');
     case 'slash_title':
-      return isEn ? 'Slash Commands' : '斜杠快捷指令';
+      return AppStrings.get('copilot_slash_title');
     case 'input_placeholder':
-      return isEn
-        ? 'Ask anything, type / for commands, or pick #context…'
-        : '输入问题，键入 / 使用快捷指令，或选择 # 上下文…';
+      return AppStrings.get('copilot_input_placeholder');
     case 'send_btn':
-      return isEn ? 'Send' : '发送';
+      return AppStrings.get('copilot_send_btn');
     case 'stop_btn':
-      return isEn ? 'Stop' : '停止';
+      return AppStrings.get('copilot_stop_btn');
     default:
       return key;
   }
 }
 
+function copilotTrFormat(key: string, langCode: string, arg: string | number): string {
+  if (langCode === '') {
+    return AppStrings.format(key, arg);
+  }
+  return AppStrings.format(key, arg);
+}
+
 function chipLabel(kind: CopilotContextChipKind, langCode: string): string {
-  const isEn: boolean = langCode === 'en';
+  if (langCode === '') {
+    return AppStrings.get('copilot_chip_default');
+  }
   switch (kind) {
     case CopilotContextChipKind.MEETING_CHAT:
-      return isEn ? 'Meeting Chat' : '会议聊天';
+      return AppStrings.get('copilot_chip_meeting_chat');
     case CopilotContextChipKind.TRANSCRIPT:
-      return isEn ? 'Transcript' : '实时字幕';
+      return AppStrings.get('copilot_chip_transcript');
     case CopilotContextChipKind.TELEMETRY:
-      return isEn ? 'Telemetry' : '网络遥测';
+      return AppStrings.get('copilot_chip_telemetry');
     case CopilotContextChipKind.PARTICIPANTS:
-      return isEn ? 'Participants' : '参会人';
+      return AppStrings.get('copilot_chip_participants');
     case CopilotContextChipKind.SCHEDULE:
-      return isEn ? 'Schedule' : '会议日程';
+      return AppStrings.get('copilot_chip_schedule');
     default:
-      return isEn ? 'Context' : '上下文';
+      return AppStrings.get('copilot_chip_default');
   }
 }
 
@@ -298,6 +313,24 @@ function sameSessionSummary(a: CopilotSessionSummaryUi, b: CopilotSessionSummary
     a.messageCount === b.messageCount;
 }
 
+function areSessionSummariesEqual(
+  prev: Array<CopilotSessionSummaryUi>,
+  next: Array<CopilotSessionSummaryUi>
+): boolean {
+  if (prev === next) {
+    return true;
+  }
+  if (prev.length !== next.length) {
+    return false;
+  }
+  for (let i: number = 0; i < prev.length; i++) {
+    if (!sameSessionSummary(prev[i], next[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function writeTextToClipboard(text: string): void {
   if (text.length === 0) {
     return;
@@ -307,8 +340,11 @@ function writeTextToClipboard(text: string): void {
       pasteboard.MIMETYPE_TEXT_PLAIN,
       text
     );
-    pasteboard.getSystemPasteboard().setData(data).catch(() => {});
-  } catch (_) {
+    pasteboard.getSystemPasteboard().setData(data).catch((err: Object) => {
+      logCopilotUiWarn('writeTextToClipboard.setData', err);
+    });
+  } catch (err) {
+    logCopilotUiWarn('writeTextToClipboard.createData', err as Object);
   }
 }
 
@@ -344,10 +380,7 @@ struct CopilotHistorySessionDelegate {
           .width('100%')
 
         Row({ space: 8 }) {
-          Text(
-            copilotTr('session_msgs_fmt', this.appLangCode)
-              .replace('{0}', this.session.messageCount.toString())
-          )
+          Text(copilotTrFormat('copilot_session_msgs_fmt', this.appLangCode, this.session.messageCount))
             .fontSize(11)
             .fontColor(this.palette().textSub)
 
@@ -435,6 +468,7 @@ struct CopilotStreamingPulseBadge {
         .borderRadius(3.5)
         .backgroundColor(this.palette().accent)
         .opacity(this.pulseOpacity)
+        .accessibilityLevel('no')
       Text(this.label)
         .fontSize(10.5)
         .fontWeight(FontWeight.Medium)
@@ -454,7 +488,8 @@ struct CopilotStreamingPulseBadge {
             }
           }
         );
-      } catch (_) {
+      } catch (err) {
+        logCopilotUiWarn('pulseBadge.animateTo', err as Object);
       }
     })
   }
@@ -553,6 +588,7 @@ struct CopilotVoiceStatusBar {
               .width(16)
               .height(16)
               .color(this.palette().accent)
+              .accessibilityLevel('no')
 
             Text(AppStrings.get('copilot_voice_transcribing'))
               .fontSize(12)
@@ -581,6 +617,7 @@ struct CopilotVoiceStatusBar {
               .height(8)
               .borderRadius(4)
               .backgroundColor(this.palette().danger)
+              .accessibilityLevel('no')
 
             Text(this.listeningLabel())
               .fontSize(12)
@@ -715,7 +752,7 @@ export struct CopilotPanelMessageDelegate {
     const durMs: number = this.message.thinkingDurationMs !== undefined ? this.message.thinkingDurationMs : 0;
     if (durMs > 0) {
       const secText: string = (durMs / 1000.0).toFixed(1);
-      return copilotTr('thinking_duration_fmt', this.appLangCode).replace('{0}', secText);
+      return copilotTrFormat('copilot_thinking_duration_fmt', this.appLangCode, secText);
     }
     return copilotTr('thinking_title', this.appLangCode);
   }
@@ -990,6 +1027,7 @@ export struct CopilotPanelMessageDelegate {
                 Text(this.thinkingExpanded ? '▾' : '▸')
                   .fontSize(12)
                   .fontColor(this.palette().textSub)
+                  .accessibilityLevel('no')
               }
               .width('100%')
               .padding({ left: 10, right: 10, top: 7, bottom: 7 })
@@ -1025,6 +1063,7 @@ export struct CopilotPanelMessageDelegate {
                           .width(14)
                           .height(14)
                           .color(this.palette().accent)
+                          .accessibilityLevel('no')
                       } else {
                         Column() {
                           Text(this.stepStatusSymbol(ri.item.status))
@@ -1038,6 +1077,7 @@ export struct CopilotPanelMessageDelegate {
                         .backgroundColor(this.stepStatusBgColor(ri.item.status))
                         .justifyContent(FlexAlign.Center)
                         .alignItems(HorizontalAlign.Center)
+                        .accessibilityLevel('no')
                       }
                       Text(ri.item.label.trim().length > 0 ? ri.item.label : ri.item.toolId)
                         .fontSize(12)
@@ -1371,6 +1411,9 @@ export struct CopilotChatPanel {
   private lastExternalSessionId: string = '';
   private lastExternalChipsSig: string = '';
   private lastHandledVoiceSeq: number = 0;
+  private lastSyncedSessions: Array<CopilotSessionSummaryUi> = [];
+  private hasSyncedSessionsOnce: boolean = false;
+  private sessionsSyncDirty: boolean = false;
 
   aboutToAppear(): void {
     this.lastHandledVoiceSeq = this.voiceInputState.committedSeq;
@@ -1400,6 +1443,13 @@ export struct CopilotChatPanel {
     this.autoScrollIfNeeded();
   }
 
+  @Monitor('showHistoryDrawer')
+  onShowHistoryDrawerChanged(): void {
+    if (this.showHistoryDrawer) {
+      this.syncSessionsDataSourceIfNeeded();
+    }
+  }
+
   private syncDataSources(): void {
     this.messagesDataSource.updateItems(
       this.messages,
@@ -1408,12 +1458,31 @@ export struct CopilotChatPanel {
     );
     this.messagesSnapshot = this.messagesDataSource.getAllSnapshot();
 
+    if (this.hasSyncedSessionsOnce && !this.showHistoryDrawer && this.isStreamingBusy()) {
+      this.sessionsSyncDirty = true;
+      return;
+    }
+    this.syncSessionsDataSourceIfNeeded();
+  }
+
+  private syncSessionsDataSourceIfNeeded(): void {
+    const nextSessions: Array<CopilotSessionSummaryUi> = this.conversationState.sessions;
+    if (
+      this.hasSyncedSessionsOnce &&
+      !this.sessionsSyncDirty &&
+      areSessionSummariesEqual(this.lastSyncedSessions, nextSessions)
+    ) {
+      return;
+    }
     this.sessionsDataSource.updateItems(
-      this.conversationState.sessions,
+      nextSessions,
       sessionKey,
       sameSessionSummary
     );
     this.sessionsSnapshot = this.sessionsDataSource.getAllSnapshot();
+    this.lastSyncedSessions = nextSessions.slice();
+    this.hasSyncedSessionsOnce = true;
+    this.sessionsSyncDirty = false;
   }
 
   private syncSelectedChipsFromState(forceInitial: boolean): void {
@@ -1455,7 +1524,8 @@ export struct CopilotChatPanel {
     if (count > this.prevTotalMessages || (lastMsg.streaming === true && nearBottom)) {
       try {
         this.messageScroller.scrollToIndex(count - 1, count > this.prevTotalMessages, ScrollAlign.END);
-      } catch (_) {
+      } catch (err) {
+        logCopilotUiWarn('autoScroll.scrollToIndex', err as Object);
       }
     }
     this.prevTotalMessages = count;
@@ -1808,6 +1878,7 @@ export struct CopilotChatPanel {
             .fontSize(12)
             .fontColor(this.palette().textSub)
             .backgroundColor(this.palette().surfaceAlt)
+            .accessibilityText(AppStrings.get('copilot_close_btn'))
             .onClick(() => {
               this.onClose?.();
             })
@@ -1823,6 +1894,7 @@ export struct CopilotChatPanel {
             .height(7)
             .borderRadius(3.5)
             .backgroundColor(this.palette().accent)
+            .accessibilityLevel('no')
 
           Text(this.profileSummary)
             .fontSize(11.5)
@@ -1840,6 +1912,7 @@ export struct CopilotChatPanel {
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
+              .accessibilityLevel('no')
           }
           .alignItems(VerticalAlign.Center)
         }
@@ -2389,6 +2462,7 @@ export struct CopilotChatPanel {
                     .width(16)
                     .height(16)
                     .color(this.palette().accent)
+                    .accessibilityLevel('no')
                   Text(copilotTr('processing_hint', this.appLangCode))
                     .fontSize(12.5)
                     .fontColor(this.palette().textSub)
@@ -2455,6 +2529,7 @@ export struct CopilotChatPanel {
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().accent)
                 .padding({ left: 6, right: 4, top: 2, bottom: 2 })
+                .accessibilityText(AppStrings.get('a11y_btn_close'))
                 .onClick(() => {
                   this.editingMessageId = '';
                   this.draftText = '';
@@ -2688,6 +2763,7 @@ export struct CopilotChatPanel {
                               Text('🖼')
                                 .fontSize(16)
                                 .fontColor(this.palette().textMuted)
+                                .accessibilityLevel('no')
                             }
                             .width(54)
                             .height(54)
@@ -2696,6 +2772,7 @@ export struct CopilotChatPanel {
                             .border({ width: 1, color: this.palette().border })
                             .justifyContent(FlexAlign.Center)
                             .alignItems(HorizontalAlign.Center)
+                            .accessibilityLevel('no')
                           }
                         }
                         .width(60)
@@ -2706,6 +2783,7 @@ export struct CopilotChatPanel {
                             .fontSize(10)
                             .fontWeight(FontWeight.Bold)
                             .fontColor('#FFFFFFFF')
+                            .accessibilityLevel('no')
                         }
                         .width(18)
                         .height(18)
@@ -2713,6 +2791,7 @@ export struct CopilotChatPanel {
                         .backgroundColor(this.palette().danger)
                         .justifyContent(FlexAlign.Center)
                         .alignItems(HorizontalAlign.Center)
+                        .accessibilityText(AppStrings.get('a11y_btn_close'))
                         .onClick(() => {
                           if (this.canCompose()) {
                             this.onRemovePendingImage(ri.item.id);
@@ -2774,11 +2853,13 @@ export struct CopilotChatPanel {
                   .height(12)
                   .borderRadius(3)
                   .backgroundColor('#FFFFFFFF')
+                  .accessibilityLevel('no')
               } else if (this.isVoiceTranscribing()) {
                 LoadingProgress()
                   .width(18)
                   .height(18)
                   .color(this.palette().accent)
+                  .accessibilityLevel('no')
               } else {
                 Shape() {
                   Path()
@@ -2814,6 +2895,7 @@ export struct CopilotChatPanel {
                 .viewPort({ x: 0, y: 0, width: 24, height: 24 })
                 .width(20)
                 .height(20)
+                .accessibilityLevel('no')
               }
             }
             .id(CohavoraTestTags.COPILOT_VOICE_BTN)
@@ -2832,6 +2914,11 @@ export struct CopilotChatPanel {
             })
             .enabled(this.canCompose() && !this.isVoiceTranscribing())
             .opacity(this.canCompose() && !this.isVoiceTranscribing() ? 1.0 : 0.55)
+            .accessibilityText(
+              this.isVoiceListening()
+                ? AppStrings.get('copilot_voice_stop_tooltip')
+                : AppStrings.get('copilot_voice_mic_tooltip')
+            )
             .onClick(() => {
               if (this.canCompose() && !this.isVoiceTranscribing()) {
                 this.onToggleVoiceInput();
@@ -2863,6 +2950,7 @@ export struct CopilotChatPanel {
                 .backgroundColor(this.palette().accent)
                 .enabled(this.canSubmitDraft())
                 .opacity(this.canSubmitDraft() ? 1.0 : 0.5)
+                .accessibilityText(AppStrings.get('a11y_btn_send'))
                 .onClick(() => {
                   this.submitDraft();
                 })

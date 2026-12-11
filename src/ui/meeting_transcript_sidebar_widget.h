@@ -61,12 +61,15 @@ signals:
     void archiveDirty();
 
 protected:
+    void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     void setupUi();
     void syncSpeakerCombo();
     void syncThemeVisuals();
+    void syncLeftEdgeShadowStrip();
     void refreshMinutesView();
     void updateTranscriptMeta();
     void onContextMenuRequested(const QPoint &pos);
@@ -95,6 +98,7 @@ private:
     // Page 0: Live Transcript (MVD)
     QLineEdit *_searchEdit = nullptr;
     QComboBox *_speakerCombo = nullptr;
+    QStackedWidget *_transcriptBodyStack = nullptr;
     QLabel *_emptyTranscriptHint = nullptr;
     MeetingTranscriptModel *_model = nullptr;
     MeetingTranscriptFilterProxyModel *_proxyModel = nullptr;
@@ -104,6 +108,7 @@ private:
     QPushButton *_generateMinutesBtn = nullptr;
     QPushButton *_exportTranscriptBtn = nullptr;
     QTimer *_relayoutTimer = nullptr;
+    QWidget *_leftEdgeShadowStrip = nullptr;
 
     // Page 1: Structured Minutes
     QLabel *_minutesMetaLabel = nullptr;

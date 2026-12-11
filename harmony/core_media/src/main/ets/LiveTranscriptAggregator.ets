@@ -1,10 +1,12 @@
-import { BusinessNativeBridge, KernelNativeBridge } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger, KernelNativeBridge } from 'core_kernel';
 import { AppStrings, TranscriptSegment } from 'core_model';
 import { JsonFieldReader } from 'core_network';
 
 export type TranscriptListener = (segments: Array<TranscriptSegment>) => void;
 
+const LOG_TAG: string = 'LiveTranscript';
 const MAX_SEGMENTS: number = 400;
+const PARTIAL_NOTIFY_THROTTLE_MS: number = 80;
 
 /**
  * Aggregates live local & remote captions into an ordered transcript timeline
@@ -14,6 +16,13 @@ export class LiveTranscriptAggregator {
   private readonly nativeHandle: Object = BusinessNativeBridge.transcriptCreate(MAX_SEGMENTS);
   private listeners: Set<TranscriptListener> = new Set<TranscriptListener>();
   private seqCounter: number = 0;
+  private cachedSegments: Array<TranscriptSegment> = [];
+  private cacheDirty: boolean = true;
+  private partialTimerId: number = -1;
+  private lastNotifyMs: number = 0;
+  private hasNotified: boolean = false;
+  private pendingPartialNotify: boolean = false;
+  private destroyed: boolean = false;
 
   public addListener(listener: TranscriptListener): void {
     this.listeners.add(listener);
@@ -25,6 +34,12 @@ export class LiveTranscriptAggregator {
   }
 
   public getSegments(): Array<TranscriptSegment> {
+    if (!this.cacheDirty) {
+      return this.cachedSegments.slice();
+    }
+    if (this.destroyed) {
+      return [];
+    }
     const rawJson: string = BusinessNativeBridge.transcriptEntriesJson(this.nativeHandle);
     const arr: Array<Object> = JsonFieldReader.parseArray(rawJson);
     const out: Array<TranscriptSegment> = [];
@@ -56,7 +71,9 @@ export class LiveTranscriptAggregator {
       };
       out.push(seg);
     }
-    return out;
+    this.cachedSegments = out;
+    this.cacheDirty = false;
+    return this.cachedSegments.slice();
   }
 
   public pushLocalTranscript(
@@ -68,6 +85,9 @@ export class LiveTranscriptAggregator {
     isFinal: boolean,
     publishToRoom: boolean
   ): void {
+    if (this.destroyed) {
+      return;
+    }
     const clean: string = text.trim();
     if (clean.length === 0) {
       return;
@@ -112,7 +132,8 @@ export class LiveTranscriptAggregator {
       false,
       effName
     );
-    this.notifyListeners();
+    this.cacheDirty = true;
+    this.scheduleOrEmitListeners(!isFinal);
 
     if (publishToRoom && roomHandle > 0) {
       try {
@@ -126,7 +147,9 @@ export class LiveTranscriptAggregator {
           startTimeMs: nowMs,
           endTimeMs: nowMs
         });
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'publishAgentCaption', err as Object);
+      }
     }
   }
 
@@ -167,6 +190,9 @@ export class LiveTranscriptAggregator {
       ? segmentId
       : `seg_${effectiveSpeaker}_${timestampMs}`;
     const nowMs: number = timestampMs > 0 ? timestampMs : Date.now();
+    if (this.destroyed) {
+      return false;
+    }
     const changed: boolean = BusinessNativeBridge.transcriptIngestNative(
       this.nativeHandle,
       effectiveSpeaker,
@@ -185,7 +211,8 @@ export class LiveTranscriptAggregator {
       effectiveName
     );
     if (changed) {
-      this.notifyListeners();
+      this.cacheDirty = true;
+      this.scheduleOrEmitListeners(!isFinal);
     }
     return changed;
   }
@@ -197,6 +224,9 @@ export class LiveTranscriptAggregator {
     targetLanguage: string,
     sourceText: string
   ): boolean {
+    if (this.destroyed) {
+      return false;
+    }
     const cleanTrans: string = translatedText.trim();
     if (cleanTrans.length === 0) {
       return false;
@@ -230,7 +260,8 @@ export class LiveTranscriptAggregator {
           seg.speakerName
         );
         if (changed) {
-          this.notifyListeners();
+          this.cacheDirty = true;
+          this.scheduleOrEmitListeners(false);
         }
         return changed;
       }
@@ -256,15 +287,76 @@ export class LiveTranscriptAggregator {
   }
 
   public clear(): void {
+    if (this.destroyed) {
+      return;
+    }
     BusinessNativeBridge.transcriptClear(this.nativeHandle);
-    this.notifyListeners();
+    this.cachedSegments = [];
+    this.cacheDirty = false;
+    this.scheduleOrEmitListeners(false);
   }
 
   public destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.cancelPartialTimer();
+    this.pendingPartialNotify = false;
+    this.listeners.clear();
+    this.cachedSegments = [];
+    this.cacheDirty = true;
     BusinessNativeBridge.transcriptDestroy(this.nativeHandle);
   }
 
+  private cancelPartialTimer(): void {
+    if (this.partialTimerId >= 0) {
+      clearTimeout(this.partialTimerId);
+      this.partialTimerId = -1;
+    }
+  }
+
+  private scheduleOrEmitListeners(isPartial: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (!isPartial) {
+      this.cancelPartialTimer();
+      this.pendingPartialNotify = false;
+      this.notifyListeners();
+      return;
+    }
+    const now: number = Date.now();
+    const elapsed: number = this.hasNotified ? (now - this.lastNotifyMs) : PARTIAL_NOTIFY_THROTTLE_MS;
+    if (elapsed >= PARTIAL_NOTIFY_THROTTLE_MS) {
+      this.cancelPartialTimer();
+      this.pendingPartialNotify = false;
+      this.notifyListeners();
+      return;
+    }
+    this.pendingPartialNotify = true;
+    if (this.partialTimerId < 0) {
+      const waitMs: number = Math.max(1, PARTIAL_NOTIFY_THROTTLE_MS - elapsed);
+      this.partialTimerId = setTimeout((): void => {
+        this.partialTimerId = -1;
+        if (this.destroyed || !this.pendingPartialNotify) {
+          return;
+        }
+        this.pendingPartialNotify = false;
+        this.notifyListeners();
+      }, waitMs);
+    }
+  }
+
   private notifyListeners(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.lastNotifyMs = Date.now();
+    this.hasNotified = true;
+    if (this.listeners.size === 0) {
+      return;
+    }
     const copy: Array<TranscriptSegment> = this.getSegments();
     this.listeners.forEach((cb: TranscriptListener) => {
       cb(copy);

@@ -1,5 +1,7 @@
 #include "src/net/user_event_stream_client.h"
+#include "src/core/auth_request_policy.h"
 #include "src/core/net_protocol/service_endpoint_policy.h"
+#include "src/core/net_protocol/user_event_stream_protocol.h"
 
 #include "src/core/session_shutdown_service.h"
 #include "src/core/user_event_retry_policy.h"
@@ -75,6 +77,13 @@ EventStreamHello parseEventStreamHelloPayload(const QJsonObject &payload) {
     if (payload.value(QStringLiteral("selfPresence")).isObject()) {
         hello.selfPresence = parseUserPresence(payload.value(QStringLiteral("selfPresence")).toObject());
     }
+    const auto sessArr = payload.value(QStringLiteral("activeSessions")).toArray();
+    hello.activeSessions.reserve(sessArr.size());
+    for (const auto &item : sessArr) {
+        if (item.isObject()) {
+            hello.activeSessions.append(ActiveSessionInfo::fromJson(item.toObject()));
+        }
+    }
     return hello;
 }
 
@@ -86,19 +95,16 @@ QString buildUserEventsWebSocketUrl(const QString &httpBaseUrl, qint64 sinceSeq)
 
 EventStreamAuthFailureKind classifyEventStreamAuthFailure(
         unsigned int httpStatus, const std::string &handshakeDetail) {
-    if (httpStatus != 401 && httpStatus != 403) {
-        return EventStreamAuthFailureKind::None;
-    }
-    std::string lower = handshakeDetail;
-    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    if (lower.find("duplicated_login") != std::string::npos ||
-        lower.find("session_kicked") != std::string::npos ||
-        lower.find("kickoffmeeting") != std::string::npos) {
+    const auto coreKind = cohavora::net_protocol::ClassifyEventStreamAuthFailure(
+        httpStatus, handshakeDetail);
+    switch (coreKind) {
+    case cohavora::net_protocol::EventStreamAuthFailureKind::DuplicatedLogin:
         return EventStreamAuthFailureKind::DuplicatedLogin;
+    case cohavora::net_protocol::EventStreamAuthFailureKind::None:
+        return EventStreamAuthFailureKind::None;
+    default:
+        return EventStreamAuthFailureKind::TokenInvalid;
     }
-    return EventStreamAuthFailureKind::TokenInvalid;
 }
 
 struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_this<TransportImpl> {
@@ -207,6 +213,48 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
         });
     }
 
+    void updateToken(std::string nextToken) {
+        if (!threadStarted.load()) return;
+        auto self = shared_from_this();
+        asio::post(strand, [self, nextToken = std::move(nextToken)]() mutable {
+            self->token = std::move(nextToken);
+        });
+    }
+
+    void reconnectWithRefreshedToken(quint64 authGen, std::string nextToken) {
+        ensureThreadStarted();
+        auto self = shared_from_this();
+        const uint64_t nextSerial = ++connectionSerial;
+        asio::post(strand, [self, nextSerial, authGen, nextToken = std::move(nextToken)]() mutable {
+            if (self->stopping.load(std::memory_order_acquire) ||
+                nextSerial != self->connectionSerial.load() ||
+                self->activeAuthGen != authGen) {
+                return;
+            }
+            self->reconnectTimer.cancel();
+            self->heartbeatTimer.cancel();
+            if (self->ws) {
+                self->ws->Abort();
+                self->ws.reset();
+            }
+            self->token = std::move(nextToken);
+            self->retryAttempt = 0;
+            self->spawnConnectAttempt(nextSerial);
+        });
+    }
+
+    void triggerReconnectFromUi(uint64_t expectedSerial) {
+        if (!threadStarted.load()) return;
+        auto self = shared_from_this();
+        asio::post(strand, [self, expectedSerial]() {
+            if (self->stopping.load(std::memory_order_acquire) ||
+                expectedSerial != self->connectionSerial.load()) {
+                return;
+            }
+            self->scheduleReconnect(expectedSerial);
+        });
+    }
+
     void sendText(std::string payload) {
         if (!threadStarted.load()) return;
         auto self = shared_from_this();
@@ -261,10 +309,10 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
                     owner->dispatchFrameOnUiThread(text, authGen);
                 });
             });
-            client->SetOnClose([weakSelf, serial, authGen](uint16_t code, const std::string &) {
+            client->SetOnClose([weakSelf, serial, authGen](uint16_t code, const std::string &reason) {
                 auto outer = weakSelf.lock();
                 if (!outer || outer->stopping.load(std::memory_order_acquire)) return;
-                asio::post(outer->strand, [weakSelf, serial, authGen, code]() {
+                asio::post(outer->strand, [weakSelf, serial, authGen, code, reason]() {
                     auto locked = weakSelf.lock();
                     if (!locked || locked->stopping.load(std::memory_order_acquire) ||
                         serial != locked->connectionSerial.load()) {
@@ -272,9 +320,12 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
                     }
                     locked->heartbeatTimer.cancel();
                     if (code == kWsCloseCodeSessionKicked) {
-                        locked->uiGate->Post([authGen](UserEventStreamClient *owner) {
+                        const QString qReason = reason.empty()
+                            ? QStringLiteral("duplicated_login")
+                            : QString::fromUtf8(reason.data(), static_cast<int>(reason.size())).trimmed();
+                        locked->uiGate->Post([authGen, qReason](UserEventStreamClient *owner) {
                             if (owner->_session.authGeneration() == authGen) {
-                                emit owner->sessionKicked(QStringLiteral("duplicated_login"));
+                                emit owner->sessionKicked(qReason.isEmpty() ? QStringLiteral("duplicated_login") : qReason);
                             }
                         });
                         locked->postState(serial, EventStreamState::Disconnected);
@@ -317,15 +368,37 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
                 const auto httpStatus = livekit::WebSocketHttpStatus(ec);
                 spdlog::warn("[EventStream] connect failed {}",
                              livekit::secure_log::ErrorCodeSummary("ws_connect", httpStatus.value_or(ec.value()), "ws"));
-                if (httpStatus && (*httpStatus == 401 || *httpStatus == 403)) {
-                    const auto failureKind = classifyEventStreamAuthFailure(
-                        *httpStatus, client->LastHandshakeErrorDetail());
-                    self->uiGate->Post([authGen, failureKind](UserEventStreamClient *owner) {
-                        if (owner->_session.authGeneration() != authGen) return;
-                        if (failureKind == EventStreamAuthFailureKind::DuplicatedLogin) {
-                            emit owner->sessionKicked(QStringLiteral("duplicated_login"));
-                        } else if (failureKind == EventStreamAuthFailureKind::TokenInvalid) {
-                            emit owner->sessionAuthRejected(QStringLiteral("token_invalid"));
+                if (httpStatus && (*httpStatus == 401 || *httpStatus == 403 ||
+                                   *httpStatus == 502 || *httpStatus == 503 || *httpStatus == 504)) {
+                    const auto rejection = cohavora::auth::ClassifyCredentialRejectionV2(
+                        static_cast<int>(*httpStatus), 0, client->LastHandshakeErrorDetail());
+                    if (rejection == cohavora::auth::CredentialRejectionV2::TransientBackendUnavailable ||
+                        rejection == cohavora::auth::CredentialRejectionV2::None) {
+                        self->scheduleReconnect(serial);
+                        co_return;
+                    }
+                    if (rejection == cohavora::auth::CredentialRejectionV2::RecoverableAccessExpired) {
+                        std::weak_ptr<TransportImpl> weakTransport = self;
+                        const std::string usedToken = self->token;
+                        self->uiGate->Post([authGen, serial, weakTransport, usedToken](UserEventStreamClient *owner) {
+                            owner->handleRecoverableWsAuthExpired(
+                                authGen, serial, weakTransport, QString::fromStdString(usedToken));
+                        });
+                        co_return;
+                    }
+                    QString kickReason = QStringLiteral("token_revoked");
+                    if (rejection == cohavora::auth::CredentialRejectionV2::TerminalDuplicatedLogin) {
+                        kickReason = QStringLiteral("duplicated_login");
+                    } else if (rejection == cohavora::auth::CredentialRejectionV2::TerminalPasswordChanged) {
+                        kickReason = QStringLiteral("password_changed");
+                    } else if (rejection == cohavora::auth::CredentialRejectionV2::TerminalAccountDisabled) {
+                        kickReason = QStringLiteral("account_disabled");
+                    } else if (rejection == cohavora::auth::CredentialRejectionV2::TerminalRefreshExpired) {
+                        kickReason = QStringLiteral("refresh_expired");
+                    }
+                    self->uiGate->Post([authGen, kickReason](UserEventStreamClient *owner) {
+                        if (owner->_session.authGeneration() == authGen) {
+                            emit owner->sessionKicked(kickReason);
                         }
                     });
                     self->postState(serial, EventStreamState::Disconnected);
@@ -423,6 +496,9 @@ UserEventStreamClient::UserEventStreamClient(SessionManager &session, QObject *p
     });
     connect(&_session, &SessionManager::loggedIn, this, [this](const UserInfo &) {
         handleSessionLoggedIn();
+    });
+    connect(&_session, &SessionManager::accessTokenRefreshed, this, [this](const QString &newToken) {
+        _transport->updateToken(newToken.toStdString());
     });
 }
 
@@ -525,6 +601,40 @@ void UserEventStreamClient::handleSessionLoggedIn() {
     }
 }
 
+void UserEventStreamClient::handleRecoverableWsAuthExpired(
+    quint64 authGen,
+    uint64_t serial,
+    std::weak_ptr<TransportImpl> transport,
+    const QString &usedToken) {
+    if (!_session.isLoggedIn() || _session.authGeneration() != authGen || !_started) {
+        return;
+    }
+    const auto initialLocked = transport.lock();
+    if (!initialLocked || serial != initialLocked->connectionSerial.load()) {
+        return;
+    }
+    const QPointer<UserEventStreamClient> self(this);
+    _session.requestAccessTokenRefresh(
+        usedToken,
+        [self, authGen, serial, transport](OpenMeetingHttpClient::TokenRefreshStatus status, const QString &newToken) {
+            if (!self || self->_session.authGeneration() != authGen || !self->_started) {
+                return;
+            }
+            const auto locked = transport.lock();
+            if (!locked || serial != locked->connectionSerial.load()) {
+                return;
+            }
+            if (status == OpenMeetingHttpClient::TokenRefreshStatus::Refreshed && !newToken.isEmpty()) {
+                self->_startedAuthGen = authGen;
+                locked->reconnectWithRefreshedToken(authGen, newToken.toStdString());
+            } else if (status == OpenMeetingHttpClient::TokenRefreshStatus::TransientFailure) {
+                locked->triggerReconnectFromUi(serial);
+            } else {
+                self->setState(EventStreamState::Disconnected);
+            }
+        });
+}
+
 void UserEventStreamClient::setState(EventStreamState next) {
     if (_state == next) return;
     _state = next;
@@ -564,6 +674,9 @@ void UserEventStreamClient::dispatchSingleEvent(const ParsedEventFrame &frame, q
     };
     if (frame.type == QStringLiteral("hello_ok")) {
         const auto hello = parseEventStreamHelloPayload(frame.payload);
+        if (frame.payload.contains(QStringLiteral("activeSessions"))) {
+            _session.setActiveSessions(hello.activeSessions);
+        }
         if (hello.syncResetRequired) {
             setInitialSinceSeq(0, /*forceReset=*/true);
             emit syncResetRequired();
@@ -610,6 +723,34 @@ void UserEventStreamClient::deliverEvent(const ParsedEventFrame &frame) {
     if (t == QStringLiteral("session.kicked")) {
         const QString reason = frame.payload.value(QStringLiteral("reason")).toString(QStringLiteral("duplicated_login"));
         emit sessionKicked(reason);
+        return;
+    }
+    if (t == QStringLiteral("session.devices_changed")) {
+        const auto arrVal = frame.payload.contains(QStringLiteral("sessions"))
+            ? frame.payload.value(QStringLiteral("sessions"))
+            : frame.payload.value(QStringLiteral("activeSessions"));
+        QList<ActiveSessionInfo> list;
+        const auto arr = arrVal.toArray();
+        list.reserve(arr.size());
+        const QString currentSid = _session.currentSessionId();
+        for (const auto &v : arr) {
+            if (v.isObject()) {
+                auto info = ActiveSessionInfo::fromJson(v.toObject());
+                if (!currentSid.isEmpty() && !info.sessionId.isEmpty()) {
+                    info.isCurrent = (info.sessionId == currentSid);
+                }
+                list.append(std::move(info));
+            }
+        }
+        _session.setActiveSessions(list);
+        emit sessionDevicesChanged(list);
+        return;
+    }
+    if (t == QStringLiteral("call.handled_elsewhere")) {
+        const QString callId = frame.payload.value(QStringLiteral("callID")).toString();
+        const QString action = frame.payload.value(QStringLiteral("action")).toString();
+        const QString handledSessionId = frame.payload.value(QStringLiteral("handledSessionID")).toString();
+        emit callHandledElsewhere(callId, action, handledSessionId);
         return;
     }
     if (t == QStringLiteral("contact.relation_updated")) {

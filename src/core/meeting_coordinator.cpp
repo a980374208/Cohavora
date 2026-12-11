@@ -14,6 +14,16 @@
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/core/whiteboard/whiteboard_protocol.h"
 #include "src/core/whiteboard/whiteboard_session_controller.h"
+#include "src/core/danmaku/danmaku_session_controller.h"
+#include "src/core/poll/poll_session_controller.h"
+#include "src/core/moderation/meeting_moderation_codec.h"
+#include "src/plugin/plugin_host.h"
+#include "src/plugin/plugin_safe_mode.h"
+#include "src/media/video_effect_frame_interceptor.h"
+#include "src/plugin/pack/model_pack_manager.h"
+#include "src/plugin/video/video_effect_pipeline.h"
+#include "src/plugin/gpu/desktop_gpu_effect_renderer_adapter.h"
+#include "api/video/video_frame.h"
 #include "media/desktop_media_providers.h"
 
 #include <QtCore/QCryptographicHash>
@@ -32,6 +42,7 @@
 #include <exception>
 #include <future>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <utility>
 
@@ -76,6 +87,9 @@ livekit::diagnostic::ErrorLayer DiagnosticLayer(HttpFailureLayer layer) noexcept
     default: return Target::None;
     }
 }
+
+using CoordinatorVideoEffectInterceptor = cohavora::media::SharedVideoEffectFrameInterceptor;
+
 }
 
 livekit::SignalOptions ProductionMeetingSignalOptions(
@@ -610,6 +624,52 @@ QVariantMap ProjectTelemetrySnapshot(
                   snapshot.remote_rtcp_window_average_rtt_ms);
     result.insert(QStringLiteral("remoteRtcpFractionLostMax"),
                   snapshot.remote_rtcp_fraction_lost_max);
+    result.insert(QStringLiteral("remoteOutboundRtcpAvailability"), QString::fromLatin1(
+        livekit::telemetry::AvailabilityName(snapshot.remote_outbound_rtcp_availability)));
+    result.insert(QStringLiteral("remoteOutboundRtcpReason"),
+                  QString::fromStdString(snapshot.remote_outbound_rtcp_reason));
+    result.insert(QStringLiteral("remoteOutboundRtcpStreams"),
+                  QVariant::fromValue<qulonglong>(snapshot.remote_outbound_rtcp_streams));
+    result.insert(QStringLiteral("remoteOutboundRtcpReportsSent"),
+                  QVariant::fromValue<qulonglong>(snapshot.remote_outbound_rtcp_reports_sent));
+    result.insert(QStringLiteral("remoteOutboundRtcpRttMaxMs"),
+                  snapshot.remote_outbound_rtcp_rtt_max_ms);
+    result.insert(QStringLiteral("remoteOutboundRtcpWindowAverageRttMs"),
+                  snapshot.remote_outbound_rtcp_window_average_rtt_ms);
+    result.insert(QStringLiteral("dataChannelAvailability"), QString::fromLatin1(
+        livekit::telemetry::AvailabilityName(snapshot.data_channel_availability)));
+    result.insert(QStringLiteral("dataChannelReason"),
+                  QString::fromStdString(snapshot.data_channel_reason));
+    result.insert(QStringLiteral("dataChannelCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.data_channel_count));
+    result.insert(QStringLiteral("dataChannelOpenCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.data_channel_open_count));
+    result.insert(QStringLiteral("dataChannelLabels"),
+                  QString::fromStdString(snapshot.data_channel_labels));
+    result.insert(QStringLiteral("dataChannelStates"),
+                  QString::fromStdString(snapshot.data_channel_states));
+    result.insert(QStringLiteral("dataChannelMessagesSent"),
+                  QVariant::fromValue<qulonglong>(snapshot.data_channel_messages_sent));
+    result.insert(QStringLiteral("dataChannelMessagesReceived"),
+                  QVariant::fromValue<qulonglong>(snapshot.data_channel_messages_received));
+    result.insert(QStringLiteral("dataChannelBytesSent"),
+                  QVariant::fromValue<qulonglong>(snapshot.data_channel_bytes_sent));
+    result.insert(QStringLiteral("dataChannelBytesReceived"),
+                  QVariant::fromValue<qulonglong>(snapshot.data_channel_bytes_received));
+    result.insert(QStringLiteral("windowDataChannelMessagesSent"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_messages_sent));
+    result.insert(QStringLiteral("windowDataChannelMessagesReceived"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_messages_received));
+    result.insert(QStringLiteral("windowDataChannelBytesSent"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_bytes_sent));
+    result.insert(QStringLiteral("windowDataChannelBytesReceived"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_bytes_received));
+    result.insert(QStringLiteral("dataChannelTxBitrateBps"),
+                  snapshot.data_channel_tx_bitrate_bps);
+    result.insert(QStringLiteral("dataChannelRxBitrateBps"),
+                  snapshot.data_channel_rx_bitrate_bps);
+    result.insert(QStringLiteral("dataChannelMessageRate"),
+                  snapshot.data_channel_message_rate);
     result.insert(QStringLiteral("networkRecoveryAvailability"), QString::fromLatin1(
         livekit::telemetry::AvailabilityName(snapshot.network_recovery_availability)));
     result.insert(QStringLiteral("networkRecoveryReason"),
@@ -905,6 +965,21 @@ QVariantMap ProjectTelemetrySnapshot(
     result.insert(QStringLiteral("inboundVideoWidth"), snapshot.inbound_video_width);
     result.insert(QStringLiteral("inboundVideoHeight"), snapshot.inbound_video_height);
     result.insert(QStringLiteral("inboundVideoFps"), snapshot.inbound_video_fps);
+    result.insert(QStringLiteral("videoSourceAvailability"), QString::fromLatin1(
+        livekit::telemetry::AvailabilityName(snapshot.video_source_availability)));
+    result.insert(QStringLiteral("videoSourceReason"),
+                  QString::fromStdString(snapshot.video_source_reason));
+    result.insert(QStringLiteral("videoSourceStreams"),
+                  QVariant::fromValue<qulonglong>(snapshot.video_source_streams));
+    result.insert(QStringLiteral("videoSourceWidth"), snapshot.video_source_width);
+    result.insert(QStringLiteral("videoSourceHeight"), snapshot.video_source_height);
+    result.insert(QStringLiteral("videoSourceFrames"),
+                  QVariant::fromValue<qulonglong>(snapshot.video_source_frames));
+    result.insert(QStringLiteral("videoSourceFps"), snapshot.video_source_fps);
+    result.insert(QStringLiteral("videoSourceVsEncodedFpsDelta"),
+                  snapshot.video_source_vs_encoded_fps_delta_available
+                      ? QVariant(snapshot.video_source_vs_encoded_fps_delta)
+                      : QVariant());
     result.insert(QStringLiteral("videoCodecAvailability"), QString::fromLatin1(
         livekit::telemetry::AvailabilityName(snapshot.video_codec_availability)));
     result.insert(QStringLiteral("videoCodecReason"),
@@ -987,6 +1062,12 @@ QVariantMap ProjectTelemetrySnapshot(
                   QString::fromStdString(snapshot.video_processing_reason));
     result.insert(QStringLiteral("videoDecodeMsPerFrame"),
                   snapshot.video_decode_ms_per_frame);
+    result.insert(QStringLiteral("videoSendQueueMsPerPacket"),
+                  snapshot.video_send_queue_ms_per_packet >= 0.0 ? QVariant(snapshot.video_send_queue_ms_per_packet) : QVariant());
+    result.insert(QStringLiteral("videoAssemblyMsPerFrame"),
+                  snapshot.video_assembly_ms_per_frame >= 0.0 ? QVariant(snapshot.video_assembly_ms_per_frame) : QVariant());
+    result.insert(QStringLiteral("videoJitterBufferMsPerFrame"),
+                  snapshot.video_jitter_buffer_ms_per_frame >= 0.0 ? QVariant(snapshot.video_jitter_buffer_ms_per_frame) : QVariant());
     result.insert(QStringLiteral("videoEncodeMsPerFrame"),
                   snapshot.video_encode_ms_per_frame);
     result.insert(QStringLiteral("reconnectVideoAvailability"), QString::fromLatin1(
@@ -1081,6 +1162,25 @@ QVariantMap ProjectTelemetrySnapshot(
                   QVariant::fromValue<qulonglong>(snapshot.audio_removed_samples));
     result.insert(QStringLiteral("audioInsertedRatio"), snapshot.audio_inserted_ratio);
     result.insert(QStringLiteral("audioRemovedRatio"), snapshot.audio_removed_ratio);
+    result.insert(QStringLiteral("audioSourceAvailability"), QString::fromLatin1(
+        livekit::telemetry::AvailabilityName(snapshot.audio_source_availability)));
+    result.insert(QStringLiteral("audioSourceReason"),
+                  QString::fromStdString(snapshot.audio_source_reason));
+    result.insert(QStringLiteral("audioEchoAvailability"), QString::fromLatin1(
+        livekit::telemetry::AvailabilityName(snapshot.audio_echo_availability)));
+    result.insert(QStringLiteral("audioEchoReason"),
+                  QString::fromStdString(snapshot.audio_echo_reason));
+    result.insert(QStringLiteral("audioSourceStreams"),
+                  QVariant::fromValue<qulonglong>(snapshot.audio_source_streams));
+    result.insert(QStringLiteral("audioSourceLevel"), snapshot.audio_source_level);
+    result.insert(QStringLiteral("audioSourceEchoReturnLossDb"),
+                  snapshot.audio_echo_return_loss_available
+                      ? QVariant(snapshot.audio_echo_return_loss_db)
+                      : QVariant());
+    result.insert(QStringLiteral("audioSourceEchoReturnLossEnhancementDb"),
+                  snapshot.audio_echo_return_loss_enhancement_available
+                      ? QVariant(snapshot.audio_echo_return_loss_enhancement_db)
+                      : QVariant());
     result.insert(QStringLiteral("reconnectAudioAvailability"), QString::fromLatin1(
         livekit::telemetry::AvailabilityName(snapshot.reconnect_audio_availability)));
     result.insert(QStringLiteral("reconnectAudioReason"),
@@ -1626,8 +1726,42 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     qRegisterMetaType<std::shared_ptr<livekit::TextStreamReader>>("std::shared_ptr<livekit::TextStreamReader>");
     qRegisterMetaType<std::shared_ptr<livekit::ByteStreamReader>>("std::shared_ptr<livekit::ByteStreamReader>");
     qRegisterMetaType<std::shared_ptr<livekit::RemoteDataTrack>>("std::shared_ptr<livekit::RemoteDataTrack>");
+    qRegisterMetaType<cohavora::danmaku::DanmakuLaunchedItem>("cohavora::danmaku::DanmakuLaunchedItem");
+    qRegisterMetaType<cohavora::danmaku::DanmakuSendInput>("cohavora::danmaku::DanmakuSendInput");
+    qRegisterMetaType<cohavora::poll::PollManageAction>("cohavora::poll::PollManageAction");
+    qRegisterMetaType<cohavora::poll::PollExportFormat>("cohavora::poll::PollExportFormat");
+
+    cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
+    _videoEffectController = std::make_shared<cohavora::plugin::VideoEffectController>();
+    const auto &initPrefs = _sessionManager.mediaPreferences();
+    if (!initPrefs.videoEffectConfigJson.trimmed().isEmpty()) {
+        std::string err;
+        (void)_videoEffectController->SetConfigJson(
+            initPrefs.videoEffectConfigJson.toStdString(), &err);
+        auto migrated = _videoEffectController->GetConfig();
+        bool changed = false;
+        if (migrated.beauty.enabled && migrated.beauty.IsIdentity()) {
+            migrated.beauty.enabled = false;
+            changed = true;
+        }
+        if (migrated.reshape.enabled && migrated.reshape.IsIdentity()) {
+            migrated.reshape.enabled = false;
+            changed = true;
+        }
+        if (changed) {
+            _videoEffectController->SetConfig(migrated);
+        }
+    }
+    _videoEffectPipeline = std::make_shared<cohavora::plugin::VideoEffectPipeline>(_videoEffectController);
+    _videoEffectPipeline->SetRenderer(std::make_shared<cohavora::plugin::DesktopGpuEffectRendererAdapter>());
+
     _localAudioSource = std::make_shared<livekit::AudioSource>(48000, 2);
+    _lastAppliedNoiseSuppression = initPrefs.noiseSuppression;
+    _lastAppliedNoiseSuppressionMode = initPrefs.noiseSuppressionMode;
+    _lastAppliedAudioDenoisePluginId = initPrefs.audioDenoisePluginId;
+    _lastAppliedAudioDenoiseOptionsJson = initPrefs.audioDenoiseOptionsJson;
     _localVideoSource = std::make_shared<livekit::VideoSource>(1280, 720);
+    ensureVideoEffectPipelineAttached();
 
     _mediaSendTimer = new QTimer(this);
     connect(_mediaSendTimer, &QTimer::timeout, this, &MeetingCoordinator::processNextMediaSendChunk);
@@ -1645,6 +1779,28 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     connect(&_sessionManager, &SessionManager::preferencesChanged,
             this, [this](const MediaPreferences &prefs) {
                 applyContinuousStatsSamplingPreference(prefs.enableContinuousStatsSampling);
+                if (prefs.noiseSuppression != _lastAppliedNoiseSuppression ||
+                    prefs.noiseSuppressionMode != _lastAppliedNoiseSuppressionMode ||
+                    prefs.audioDenoisePluginId != _lastAppliedAudioDenoisePluginId ||
+                    prefs.audioDenoiseOptionsJson != _lastAppliedAudioDenoiseOptionsJson) {
+                    _lastAppliedNoiseSuppression = prefs.noiseSuppression;
+                    _lastAppliedNoiseSuppressionMode = prefs.noiseSuppressionMode;
+                    _lastAppliedAudioDenoisePluginId = prefs.audioDenoisePluginId;
+                    _lastAppliedAudioDenoiseOptionsJson = prefs.audioDenoiseOptionsJson;
+                    if (_localAudioSource) {
+                        const auto nsMode = prefs.noiseSuppression
+                            ? prefs.noiseSuppressionMode
+                            : livekit::NoiseSuppressionMode::Off;
+                        const std::string nsOptions = prefs.audioDenoiseOptionsJson.trimmed().isEmpty()
+                            ? std::string("{}")
+                            : prefs.audioDenoiseOptionsJson.trimmed().toStdString();
+                        _localAudioSource->ConfigureNoiseSuppression(
+                            nsMode,
+                            prefs.audioDenoisePluginId.trimmed().toStdString(),
+                            nsOptions,
+                            requiresEncryption());
+                    }
+                }
             });
     connect(&_sessionManager, &SessionManager::loggedOut, this, [this]() {
         if (!_sessionManager.isSessionInvalidating())
@@ -2047,8 +2203,13 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
     _mediaPrefs = *effectivePrefs;
     _requestedAudioMuted = !prefs.enableMicrophone;
     _requestedVideoEnabled = prefs.enableVideo;
+    ++_requestedAudioMuteRevision;
+    ++_requestedVideoMuteRevision;
+    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
+    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
     _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
     _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
+    _localHandRaised = false;
 
     _participants.clear();
     ensureLocalParticipant();
@@ -2194,8 +2355,13 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
     _mediaPrefs = *effectivePrefs;
     _requestedAudioMuted = !prefs.enableMicrophone;
     _requestedVideoEnabled = prefs.enableVideo;
+    ++_requestedAudioMuteRevision;
+    ++_requestedVideoMuteRevision;
+    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
+    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
     _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
     _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
+    _localHandRaised = false;
 
     _participants.clear();
     ensureLocalParticipant();
@@ -2309,8 +2475,13 @@ void MeetingCoordinator::connectDirectlyAsync(const QString &url,
     _mediaPrefs = *effectivePrefs;
     _requestedAudioMuted = !prefs.enableMicrophone;
     _requestedVideoEnabled = prefs.enableVideo;
+    ++_requestedAudioMuteRevision;
+    ++_requestedVideoMuteRevision;
+    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
+    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
     _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
     _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
+    _localHandRaised = false;
 
     _participants.clear();
     ensureLocalParticipant();
@@ -2413,6 +2584,7 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
             if (auto control = session->remoteControlOnStrand()) control->stop();
             const auto cancelled = session->inboundAssemblerOnStrand().OnEncryptionChanged();
             session->inboundTransferTicketsOnStrand().clear();
+            session->inboundTextDedupOnStrand().clearAndShrink();
             cancelledInbound.reserve(cancelled.size());
             for (const auto& item : cancelled) {
                 cancelledInbound.push_back(QString::fromStdString(item.ui_transfer_id));
@@ -3000,11 +3172,48 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
     _roomListener = std::make_shared<CoordinatorRoomListener>(this, _sessionRuntime);
     _sessionOwner->listener = _roomListener;
     _room->AddListener(_roomListener);
+
+    _danmakuController = std::make_shared<livekit::danmaku::DanmakuSessionController>(
+        _sessionRuntime->strand(), _sessionRuntime->executorLifetime());
+    _danmakuListener = std::make_shared<livekit::danmaku::RoomDanmakuListener>(_danmakuController);
+    _room->AddListener(_danmakuListener);
+
+    _pollController = std::make_shared<livekit::poll::PollSessionController>(
+        _sessionRuntime->strand(), _sessionRuntime->executorLifetime());
+    _pollListener = std::make_shared<livekit::poll::RoomPollListener>(_pollController);
+    _room->AddListener(_pollListener);
+    _danmakuPollConfiguredForRoom = false;
+    _pollConfiguredWithLocalParticipant = false;
+    _configuredPollRoomSid.clear();
+    _configuredDanmakuPollHost.clear();
+    _danmakuPolicyEnabled = true;
+    _danmakuHostOnly = false;
+    _latestPollStateJson.clear();
+    _latestPollStateRevision = 0;
+
     replayLatestViewportIntentForCurrentSession();
 
     // Ensure local audio and video sources are ready (reuse existing instances to avoid recreating them and breaking device capture bindings)
     if (!_localAudioSource) {
         _localAudioSource = std::make_shared<livekit::AudioSource>(48000, 2);
+    }
+    if (_localAudioSource) {
+        const auto &curPrefs = _sessionManager.mediaPreferences();
+        const auto nsMode = curPrefs.noiseSuppression
+            ? curPrefs.noiseSuppressionMode
+            : livekit::NoiseSuppressionMode::Off;
+        const std::string nsOptions = curPrefs.audioDenoiseOptionsJson.trimmed().isEmpty()
+            ? std::string("{}")
+            : curPrefs.audioDenoiseOptionsJson.trimmed().toStdString();
+        _lastAppliedNoiseSuppression = curPrefs.noiseSuppression;
+        _lastAppliedNoiseSuppressionMode = curPrefs.noiseSuppressionMode;
+        _lastAppliedAudioDenoisePluginId = curPrefs.audioDenoisePluginId;
+        _lastAppliedAudioDenoiseOptionsJson = curPrefs.audioDenoiseOptionsJson;
+        _localAudioSource->ConfigureNoiseSuppression(
+            nsMode,
+            curPrefs.audioDenoisePluginId.toStdString(),
+            nsOptions,
+            _admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
     }
     _roomHasLocalTranscription = false;
     _recentTranscripts.clear();
@@ -3046,6 +3255,29 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
     if (!_localVideoSource) {
         _localVideoSource = std::make_shared<livekit::VideoSource>(1280, 720);
     }
+    ensureVideoEffectPipelineAttached();
+    if (_videoEffectPipeline) {
+        const bool e2eeReq = (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
+        _videoEffectPipeline->SetE2eeRequired(e2eeReq);
+        if (e2eeReq && _videoEffectController) {
+            const auto cfg = _videoEffectController->GetConfig();
+            if (cfg.external_plugin.active && !cfg.external_plugin.active_plugin_id.empty()) {
+                bool isSigned = false;
+                for (const auto &entry : cohavora::plugin::PluginHost::Instance().ListCatalog()) {
+                    if (entry.plugin_id == cfg.external_plugin.active_plugin_id) {
+                        isSigned = entry.is_builtin || entry.is_signed_verified;
+                        break;
+                    }
+                }
+                if (!isSigned) {
+                    std::string err;
+                    _videoEffectController->SetActiveExternalPlugin(
+                        cfg.external_plugin.active_plugin_id, false, true, false, &err);
+                    emit videoEffectConfigChanged(QString::fromStdString(_videoEffectController->GetConfigJson()));
+                }
+            }
+        }
+    }
 
     const std::string urlStr = url.toStdString();
     const std::string tokenStr = token.toStdString();
@@ -3057,6 +3289,8 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
     auto videoSource = _localVideoSource;
     const bool audioMuted = _requestedAudioMuted;
     const bool videoEnabled = _requestedVideoEnabled;
+    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
+    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
     const bool audioAvailable = _localAudioAvailable;
     const bool videoAvailable = _localVideoAvailable;
     const std::string cameraVideoCodec =
@@ -3190,6 +3424,11 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                     apmConfig.ns_mode = nativeAudioPreferences.noiseSuppression
                         ? nativeAudioPreferences.noiseSuppressionMode
                         : livekit::NoiseSuppressionMode::Off;
+                    apmConfig.ai_filter_module_id = nativeAudioPreferences.audioDenoisePluginId.toStdString();
+                    apmConfig.ai_filter_options_json =
+                        nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().isEmpty()
+                            ? std::string("{}")
+                            : nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().toStdString();
                     apmConfig.ai_filter_library_path = nativeAudioPreferences.aiNoiseFilterPluginPath.toStdString();
                     manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
                     signaling->BlockingCall([&] {
@@ -3289,11 +3528,19 @@ void MeetingCoordinator::completeRoomStartupOnUiThread(
     syncLifecycleFlagsOnUiThread();
 
     QPointer<MeetingCoordinator> owner(this);
-    if (_requestedAudioMuted == requestedAudioMuted) {
+    if (_requestedAudioMuteRevision == _appliedAudioMuteRevision &&
+        _requestedAudioMuted == requestedAudioMuted) {
         _requestedAudioMuted = effectiveAudioMuted;
+        if (_requestedAudioMuted != requestedAudioMuted) {
+            ++_requestedAudioMuteRevision;
+        }
     }
-    if (_requestedVideoEnabled == requestedVideoEnabled) {
+    if (_requestedVideoMuteRevision == _appliedVideoMuteRevision &&
+        _requestedVideoEnabled == requestedVideoEnabled) {
         _requestedVideoEnabled = effectiveVideoEnabled;
+        if (_requestedVideoEnabled != requestedVideoEnabled) {
+            ++_requestedVideoMuteRevision;
+        }
     }
     // Device readiness is temporary; the join policy and explicit user intent
     // survive a capture restart so recovery cannot undo a requested mute.
@@ -3319,6 +3566,7 @@ void MeetingCoordinator::completeRoomStartupOnUiThread(
             sessionGeneration, QCoreApplication::translate("MeetingUI", "Local audio and video are ready. Connected to the meeting room."))) {
         return;
     }
+    configureDanmakuAndPollOnUiThread();
     updateParticipantListAndNotify();
     if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
         return;
@@ -3376,6 +3624,7 @@ void MeetingCoordinator::completeRoomStartupDegradedOnUiThread(
             sessionGeneration, QCoreApplication::translate("MeetingUI", "Local media is unavailable. Switched to receive-only mode."))) {
         return;
     }
+    configureDanmakuAndPollOnUiThread();
 
     updateParticipantListAndNotify();
     if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
@@ -3515,7 +3764,34 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     auto videoCapture = std::move(_dshowCap);
     auto stability = std::move(_activeStabilityLedger);
     auto stabilityId = std::exchange(_activeStabilitySessionId, {});
-    _stopPending = resources || audioCapture || videoCapture || (stability && !stabilityId.empty());
+    auto retiredVideoSource = _localVideoSource;
+    if (retiredVideoSource) {
+        // Close new-frame admission immediately on UI thread without blocking or freeing
+        // in-use pipeline staging buffers while an active capture callback is mid-flight.
+        retiredVideoSource->DisableFrameInterceptor();
+    }
+    auto retiredEffectPipeline = std::move(_videoEffectPipeline);
+    _videoEffectPipeline = std::make_shared<cohavora::plugin::VideoEffectPipeline>(_videoEffectController);
+    _videoEffectPipeline->SetRenderer(std::make_shared<cohavora::plugin::DesktopGpuEffectRendererAdapter>());
+
+    const bool hasHeavyCleanup =
+        resources || audioCapture || videoCapture || (stability && !stabilityId.empty()) ||
+        (retiredVideoSource && retiredVideoSource->HasInFlightInterceptor()) ||
+        (retiredEffectPipeline && retiredEffectPipeline->NeedsAsyncShutdown());
+    if (!hasHeavyCleanup) {
+        if (retiredVideoSource) {
+            retiredVideoSource->ClearFrameInterceptor();
+            retiredVideoSource->SwapOnStop();
+            retiredVideoSource.reset();
+        }
+        if (retiredEffectPipeline) {
+            retiredEffectPipeline->SetE2eeRequired(false);
+            retiredEffectPipeline->Stop();
+            retiredEffectPipeline.reset();
+        }
+    }
+
+    _stopPending = hasHeavyCleanup;
     if (resources) {
         resources->retiredMedia = {
             _localAudioTrack, _localVideoTrack, _localAudioSource, _localVideoSource};
@@ -3524,11 +3800,15 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
                 resources->retiredMedia.push_back(presentation.track);
     }
     _roomListener.reset();
+    retireDanmakuAndPollOnUiThread();
     if (_localAudioLevelSubscription) {
         _localAudioLevelSubscription->disconnect();
         _localAudioLevelSubscription.reset();
     }
     _localAudioLevel = 0.0f;
+    if (std::exchange(_localHandRaised, false)) {
+        emit localHandRaisedChanged(false);
+    }
     _roomHasLocalTranscription = false;
     _recentTranscripts.clear();
     _ignoredTranscriptionSenderIdentity.clear();
@@ -3633,11 +3913,21 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     };
 
     if (!resources) {
-        if (audioCapture || videoCapture || (stability && !stabilityId.empty())) {
+        if (audioCapture || videoCapture || retiredVideoSource || retiredEffectPipeline ||
+            (stability && !stabilityId.empty())) {
             SessionShutdownService::Instance().SubmitCleanup(
-                [audioCapture, videoCapture, stability, stabilityId] {
+                [audioCapture, videoCapture, retiredVideoSource, retiredEffectPipeline,
+                 stability, stabilityId] {
                     if (audioCapture) audioCapture->Stop();
                     if (videoCapture) videoCapture->Stop();
+                    if (retiredVideoSource) {
+                        retiredVideoSource->ClearFrameInterceptor();
+                        retiredVideoSource->SwapOnStop();
+                    }
+                    if (retiredEffectPipeline) {
+                        retiredEffectPipeline->SetE2eeRequired(false);
+                        retiredEffectPipeline->Stop();
+                    }
                     if (stability && !stabilityId.empty())
                         stability->FinishSession(stabilityId, livekit::telemetry::StabilitySessionTerminal::Stopped);
                 }, completed);
@@ -3652,7 +3942,8 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     }
 
     SessionShutdownService::Instance().SubmitSessionCleanup(
-        [resources, audioCapture, videoCapture, stability, stabilityId] {
+        [resources, audioCapture, videoCapture, retiredVideoSource, retiredEffectPipeline,
+         stability, stabilityId] {
             const auto runtime = resources->runtime;
             // This wait runs only on the cleanup worker. The I/O executor keeps
             // running and no completion below depends on a Qt callback.
@@ -3670,6 +3961,7 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
                 if (auto board = runtime->whiteboardController()) board->RetireOnStrand();
                 runtime->inboundAssemblerOnStrand().ClearAll();
                 runtime->inboundTransferTicketsOnStrand().clear();
+                runtime->inboundTextDedupOnStrand().clearAndShrink();
                 quiesced->set_value(std::move(capture));
                 } catch (...) {
                     quiesced->set_exception(std::current_exception());
@@ -3682,6 +3974,14 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
             captures.system_audio.reset();
             if (audioCapture) audioCapture->Stop();
             if (videoCapture) videoCapture->Stop();
+            if (retiredVideoSource) {
+                retiredVideoSource->ClearFrameInterceptor();
+                retiredVideoSource->SwapOnStop();
+            }
+            if (retiredEffectPipeline) {
+                retiredEffectPipeline->SetE2eeRequired(false);
+                retiredEffectPipeline->Stop();
+            }
             if (resources->room) {
                 if (resources->listener) resources->room->RemoveListener(resources->listener);
                 resources->room->Retire();
@@ -3767,7 +4067,7 @@ void MeetingCoordinator::requestScreenShareSources() {
     _screenShareAudioOutputs.clear();
     auto session = _sessionRuntime;
     const auto generation = session->generation();
-    session->post( [gate = _sessionUiGate, session, generation, request] {
+    const bool posted = session->post( [gate = _sessionUiGate, session, generation, request] {
         if (!session->acceptsDataOnStrand()) return;
         std::vector<livekit::DesktopSource> sources;
         try { sources = livekit::EnumerateDesktopSources(); } catch (...) {}
@@ -3788,6 +4088,10 @@ void MeetingCoordinator::requestScreenShareSources() {
         deliver({});
 #endif
     });
+    if (!posted) {
+        ++_screenSourceRequest;
+        emit screenShareSourcesReady({});
+    }
 }
 
 void MeetingCoordinator::startScreenShare(livekit::DesktopSource source, std::optional<int> fps) {
@@ -3846,7 +4150,7 @@ uint64_t MeetingCoordinator::requestScreenShareAudioOutputs(uint64_t expectedRun
     const auto request = ++_screenAudioOutputRequest;
     auto session = _sessionRuntime;
     const auto generation = session->generation();
-    session->post([gate = _sessionUiGate, session, generation, request, expectedRun, expectedAudioEpoch] {
+    const bool posted = session->post([gate = _sessionUiGate, session, generation, request, expectedRun, expectedAudioEpoch] {
         if (!session->acceptsDataOnStrand()) return;
         const auto share = session->screenShareOnStrand();
         if (!share) return;
@@ -3871,6 +4175,9 @@ uint64_t MeetingCoordinator::requestScreenShareAudioOutputs(uint64_t expectedRun
             });
         });
     });
+    if (!posted) {
+        return 0;
+    }
     return request;
 }
 
@@ -3959,24 +4266,60 @@ void MeetingCoordinator::stopScreenShare() {
     });
 }
 
+uint64_t MeetingCoordinator::nextChatDisplayOrder() {
+    return ++_chatDisplayOrderCounter;
+}
+
 void MeetingCoordinator::publishLocalTrackMute(
     const std::shared_ptr<livekit::Track> &track, bool muted) {
+    const bool isAudio = (track && track == _localAudioTrack);
+    const bool isVideo = (track && track == _localVideoTrack);
     if (!track || !_sessionRuntime || !_sessionRunning || !_room) return;
     auto session = _sessionRuntime;
     auto room = _room;
     auto local = room->local_participant();
     if (!local) return;
-    session->post( [session, room, local, track, muted] {
+    const uint64_t generation = _nextSessionGeneration;
+    const uint64_t revision = isAudio
+        ? _requestedAudioMuteRevision
+        : (isVideo ? _requestedVideoMuteRevision : 0);
+    const bool posted = session->post([gate = _sessionUiGate, session, room, local, track, muted,
+                                       generation, isAudio, isVideo, revision] {
         if (!session->acceptsDataOnStrand() || room->local_participant() != local) return;
         // Resolve the SID from the live publication, never from a track CID or
         // a retired session. SetMuted applies native state and informs the SFU.
+        bool applied = false;
         for (const auto &[sid, publication] : local->tracks()) {
             if (!sid.empty() && publication && publication->track() == track) {
                 local->SetMuted(sid, muted);
-                return;
+                applied = true;
+                break;
             }
         }
+        if (applied && revision != 0 && gate) {
+            gate->Post([generation, isAudio, isVideo, revision](MeetingCoordinator *self) {
+                if (!self->isCurrentSessionGenerationOnUiThread(generation)) return;
+                if (isAudio) {
+                    if (revision > self->_appliedAudioMuteRevision &&
+                        revision <= self->_requestedAudioMuteRevision) {
+                        self->_appliedAudioMuteRevision = revision;
+                    }
+                } else if (isVideo) {
+                    if (revision > self->_appliedVideoMuteRevision &&
+                        revision <= self->_requestedVideoMuteRevision) {
+                        self->_appliedVideoMuteRevision = revision;
+                    }
+                }
+            });
+        }
     });
+    if (!posted && revision != 0) {
+        if (isAudio && revision > _appliedAudioMuteRevision) {
+            _appliedAudioMuteRevision = revision;
+        } else if (isVideo && revision > _appliedVideoMuteRevision) {
+            _appliedVideoMuteRevision = revision;
+        }
+    }
 }
 
 void MeetingCoordinator::setLocalAudioAvailable(bool available) {
@@ -3992,6 +4335,7 @@ void MeetingCoordinator::setLocalVideoAvailable(bool available) {
 }
 
 void MeetingCoordinator::setLocalAudioMuted(bool muted) {
+    ++_requestedAudioMuteRevision;
     _requestedAudioMuted = muted;
     applyLocalAudioState();
 }
@@ -4021,6 +4365,7 @@ void MeetingCoordinator::applyLocalAudioState() {
 }
 
 void MeetingCoordinator::setLocalVideoEnabled(bool enabled) {
+    ++_requestedVideoMuteRevision;
     _requestedVideoEnabled = enabled;
     applyLocalVideoState();
 }
@@ -4146,6 +4491,22 @@ void MeetingCoordinator::applyMeetingHost(const QString &userId, const QString &
 
 void MeetingCoordinator::kickParticipant(const QString &targetUserId, const QString &reason) {
     if (!isHost()) return;
+    if (!_currentMeetingId.isEmpty() && _sessionManager.isLoggedIn()) {
+        if (_state != MeetingState::InMeeting || _sessionInvalidated || targetUserId.isEmpty()) return;
+        const auto admissionGeneration = _admissionGeneration;
+        const auto sessionGeneration = _nextSessionGeneration;
+        QPointer<MeetingCoordinator> owner(this);
+        _sessionManager.httpClient().removeMeetingParticipant(_currentMeetingId, targetUserId,
+            [owner, admissionGeneration, sessionGeneration](bool ok, bool, const HttpError &) {
+                if (ok || !owner || owner->_sessionInvalidated ||
+                    owner->_admissionGeneration != admissionGeneration ||
+                    owner->_nextSessionGeneration != sessionGeneration) return;
+                emit owner->errorOccurred(QCoreApplication::translate("MeetingUI", "Remove from Meeting"),
+                    QCoreApplication::translate("MeetingUI", "Could not remove participant. Please try again."));
+            }, admissionHttpContext());
+        return;
+    }
+
     openmeeting::meeting::NotifyMeetingData notify;
     notify.set_operatoruserid(SessionManager::instance().userId().toStdString());
 
@@ -4155,6 +4516,175 @@ void MeetingCoordinator::kickParticipant(const QString &targetUserId, const QStr
     kick->set_reasoncode(openmeeting::meeting::KickOffReason::Logout);
 
     sendNotifyData(notify, true);
+}
+
+bool MeetingCoordinator::hasSipParticipants() const {
+    for (const auto &[_, info] : _participants) {
+        if (info.kind == livekit::ParticipantKind::Sip) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MeetingCoordinator::setLocalHandRaised(bool raised) {
+    if (!isMeetingReady() || !_sessionRuntime || !_room) return;
+    QString localId = _sessionManager.userId();
+    if (localId.isEmpty() && _room->local_participant()) {
+        localId = QString::fromStdString(_room->local_participant()->identity());
+    }
+    if (localId.isEmpty()) return;
+
+    const bool changed = (_localHandRaised != raised);
+    _localHandRaised = raised;
+    if (const auto it = _participants.find(localId); it != _participants.end()) {
+        it->second.isHandRaised = raised;
+    }
+    updateParticipantListAndNotify();
+    if (changed) {
+        emit localHandRaisedChanged(raised);
+    }
+    emit participantHandRaisedChanged(localId, raised);
+
+    const std::string controlJson = cohavora::moderation::EncodeHandControlJson(raised);
+    cohavora::moderation::ModerationJsonPacket modPkt;
+    modPkt.command = raised
+        ? cohavora::moderation::ModerationJsonCommand::RaiseHand
+        : cohavora::moderation::ModerationJsonCommand::LowerHand;
+    modPkt.sender_identity = localId.toStdString();
+    modPkt.target_identity = modPkt.sender_identity;
+    modPkt.value_bool = raised;
+    modPkt.timestamp_ms = QDateTime::currentMSecsSinceEpoch();
+    const auto modJson = cohavora::moderation::EncodeModerationJson(modPkt);
+
+    auto controlBytes = std::vector<uint8_t>(controlJson.begin(), controlJson.end());
+    std::vector<uint8_t> modBytes;
+    if (modJson) {
+        modBytes.assign(modJson->begin(), modJson->end());
+    }
+    _sessionRuntime->post([session = _sessionRuntime,
+                           room = std::weak_ptr<livekit::Room>(_room),
+                           controlBytes = std::move(controlBytes),
+                           modBytes = std::move(modBytes)] {
+        const auto current = room.lock();
+        if (!current || !session->acceptsDataOnStrand()) return;
+        current->PublishData(
+            controlBytes, true, {}, std::string(cohavora::moderation::TopicHandControl));
+        if (!modBytes.empty()) {
+            current->PublishData(
+                modBytes, true, {}, std::string(cohavora::moderation::TopicModerationJson));
+        }
+    });
+}
+
+void MeetingCoordinator::lowerParticipantHand(const QString &targetUserId) {
+    const QString target = targetUserId.trimmed();
+    if (target.isEmpty() || !isMeetingReady() || !_sessionRuntime || !_room) return;
+    QString localId = _sessionManager.userId();
+    if (localId.isEmpty() && _room->local_participant()) {
+        localId = QString::fromStdString(_room->local_participant()->identity());
+    }
+    if (target == localId) {
+        setLocalHandRaised(false);
+        return;
+    }
+    if (!isHost()) return;
+
+    if (const auto it = _participants.find(target); it != _participants.end()) {
+        it->second.isHandRaised = false;
+    }
+    updateParticipantListAndNotify();
+    emit participantHandRaisedChanged(target, false);
+
+    cohavora::moderation::ModerationJsonPacket modPkt;
+    modPkt.command = cohavora::moderation::ModerationJsonCommand::LowerHand;
+    modPkt.sender_identity = localId.toStdString();
+    modPkt.target_identity = target.toStdString();
+    modPkt.value_bool = false;
+    modPkt.timestamp_ms = QDateTime::currentMSecsSinceEpoch();
+    const auto modJson = cohavora::moderation::EncodeModerationJson(modPkt);
+    if (!modJson) return;
+    auto modBytes = std::vector<uint8_t>(modJson->begin(), modJson->end());
+    _sessionRuntime->post([session = _sessionRuntime,
+                           room = std::weak_ptr<livekit::Room>(_room),
+                           modBytes = std::move(modBytes)] {
+        const auto current = room.lock();
+        if (!current || !session->acceptsDataOnStrand()) return;
+        current->PublishData(
+            modBytes, true, {}, std::string(cohavora::moderation::TopicModerationJson));
+    });
+}
+
+void MeetingCoordinator::lowerAllHands() {
+    if (!isMeetingReady() || !_sessionRuntime || !_room || !isHost()) return;
+    QString localId = _sessionManager.userId();
+    if (localId.isEmpty() && _room->local_participant()) {
+        localId = QString::fromStdString(_room->local_participant()->identity());
+    }
+
+    QStringList changedIds;
+    for (auto &[id, info] : _participants) {
+        if (info.isHandRaised) {
+            info.isHandRaised = false;
+            changedIds.push_back(id);
+        }
+    }
+    const bool localWasRaised = std::exchange(_localHandRaised, false);
+    if (!changedIds.isEmpty() || localWasRaised) {
+        updateParticipantListAndNotify();
+    }
+    if (localWasRaised) {
+        emit localHandRaisedChanged(false);
+    }
+    for (const auto &id : changedIds) {
+        emit participantHandRaisedChanged(id, false);
+    }
+
+    cohavora::moderation::ModerationJsonPacket modPkt;
+    modPkt.command = cohavora::moderation::ModerationJsonCommand::LowerHand;
+    modPkt.sender_identity = localId.toStdString();
+    modPkt.target_identity.clear();
+    modPkt.value_bool = false;
+    modPkt.timestamp_ms = QDateTime::currentMSecsSinceEpoch();
+    const auto modJson = cohavora::moderation::EncodeModerationJson(modPkt);
+    if (!modJson) return;
+    auto modBytes = std::vector<uint8_t>(modJson->begin(), modJson->end());
+    std::vector<uint8_t> localLowerBytes;
+    if (localWasRaised) {
+        const std::string ctrlJson = cohavora::moderation::EncodeHandControlJson(false);
+        localLowerBytes.assign(ctrlJson.begin(), ctrlJson.end());
+    }
+    _sessionRuntime->post([session = _sessionRuntime,
+                           room = std::weak_ptr<livekit::Room>(_room),
+                           modBytes = std::move(modBytes),
+                           localLowerBytes = std::move(localLowerBytes)] {
+        const auto current = room.lock();
+        if (!current || !session->acceptsDataOnStrand()) return;
+        current->PublishData(
+            modBytes, true, {}, std::string(cohavora::moderation::TopicModerationJson));
+        if (!localLowerBytes.empty()) {
+            current->PublishData(
+                localLowerBytes, true, {}, std::string(cohavora::moderation::TopicHandControl));
+        }
+    });
+}
+
+livekit::Room::PublishDtmfStatus MeetingCoordinator::sendSipDtmf(
+        uint32_t code,
+        const QString &digit,
+        const QStringList &destinationIdentities) {
+    if (!isMeetingReady() || !_room) {
+        return livekit::Room::PublishDtmfStatus::Unavailable;
+    }
+    std::vector<std::string> dests;
+    dests.reserve(static_cast<size_t>(destinationIdentities.size()));
+    for (const auto &id : destinationIdentities) {
+        const QString trimmed = id.trimmed();
+        if (!trimmed.isEmpty()) {
+            dests.push_back(trimmed.toStdString());
+        }
+    }
+    return _room->PublishDtmfDetailed(code, digit.toStdString(), dests);
 }
 
 void MeetingCoordinator::ensureLocalParticipant() {
@@ -4183,6 +4713,7 @@ void MeetingCoordinator::ensureLocalParticipant() {
     }
     localInfo.isLocal = true;
     localInfo.isHost = isHost();
+    localInfo.isHandRaised = _localHandRaised;
     localInfo.isAudioMuted = _audioMuted;
     localInfo.isVideoEnabled = _videoEnabled;
     if (_room && _room->local_participant()) {
@@ -4448,7 +4979,10 @@ void MeetingCoordinator::configureWhiteboardRuntimeOnUiThread() {
     QString localIdentity = session->localUserId();
     if (localIdentity.isEmpty() && room->local_participant())
         localIdentity = QString::fromStdString(room->local_participant()->identity());
-    if (authority.isEmpty() || localIdentity.isEmpty()) return;
+    if (authority.isEmpty() || localIdentity.isEmpty() || _roomInfo.sid.isEmpty()) {
+        configureDanmakuAndPollOnUiThread();
+        return;
+    }
     const auto generation = session->generation();
     if (_whiteboardProjectionSession != generation || !_whiteboardProjectionRevision) {
         _whiteboardProjectionSession = generation;
@@ -4516,6 +5050,7 @@ void MeetingCoordinator::configureWhiteboardRuntimeOnUiThread() {
         controller->ConfigureForRoomOnStrand(
             std::move(controllerConfig), room, std::move(project), std::move(onRejected));
     });
+    configureDanmakuAndPollOnUiThread();
 }
 
 void MeetingCoordinator::activateWhiteboard() {
@@ -4890,6 +5425,518 @@ void MeetingCoordinator::setRemoteAudioFrameCallback(RemoteAudioFrameCallback ca
         });
     }
     refreshRemoteAudioTrackSubscriptions();
+}
+
+void MeetingCoordinator::ensureVideoEffectPipelineAttached() {
+    if (!_localVideoSource || !_videoEffectPipeline) {
+        return;
+    }
+    if (!_localVideoSource->HasFrameInterceptor()) {
+        auto renderer = std::make_shared<cohavora::plugin::DesktopGpuEffectRendererAdapter>();
+        _videoEffectPipeline->SetRenderer(renderer);
+        _localVideoSource->SetFrameInterceptor(
+            std::make_shared<CoordinatorVideoEffectInterceptor>(_videoEffectPipeline, renderer));
+    }
+}
+
+std::shared_ptr<livekit::IVideoFrameInterceptor> CreateVideoEffectFrameInterceptor(
+        std::shared_ptr<cohavora::plugin::VideoEffectController> controller,
+        std::shared_ptr<cohavora::plugin::VideoEffectPipeline> *outPipeline) {
+    if (outPipeline) {
+        outPipeline->reset();
+    }
+    if (!controller) {
+        return nullptr;
+    }
+    auto pipeline = std::make_shared<cohavora::plugin::VideoEffectPipeline>(std::move(controller));
+    auto renderer = std::make_shared<cohavora::plugin::DesktopGpuEffectRendererAdapter>();
+    pipeline->SetRenderer(renderer);
+    if (outPipeline) {
+        *outPipeline = pipeline;
+    }
+    return std::make_shared<CoordinatorVideoEffectInterceptor>(std::move(pipeline), std::move(renderer));
+}
+
+bool MeetingCoordinator::setVideoEffectConfigJson(const QString &json, QString *outError) {
+    if (!_videoEffectController) {
+        if (outError) *outError = QStringLiteral("video_effect_controller_unavailable");
+        return false;
+    }
+    cohavora::plugin::VideoEffectController probe;
+    probe.SetConfig(_videoEffectController->GetConfig());
+    std::string err;
+    if (!probe.SetConfigJson(json.toStdString(), &err)) {
+        if (outError) *outError = QString::fromStdString(err);
+        return false;
+    }
+    const auto candidate = probe.GetConfig();
+    if (candidate.IsExternalPluginActive() ||
+        (candidate.virtual_background.mode == cohavora::plugin::VirtualBackgroundMode::Plugin &&
+         !candidate.external_plugin.active_plugin_id.empty())) {
+        auto &host = cohavora::plugin::PluginHost::Instance();
+        host.RegisterBuiltinPlugins();
+        const bool e2eeReq = requiresEncryption();
+        const std::string &pid = candidate.external_plugin.active_plugin_id;
+        bool isBuiltin = false;
+        bool isSigned = false;
+        for (const auto &entry : host.ListCatalog()) {
+            if (entry.plugin_id == pid) {
+                isBuiltin = entry.is_builtin;
+                isSigned = entry.is_signed_verified;
+                break;
+            }
+        }
+        const auto admission = cohavora::plugin::PluginSafeMode::Instance().CheckAdmission(
+            pid, isBuiltin, isSigned, e2eeReq);
+        if (admission != COHAVORA_PLUGIN_OK) {
+            if (outError) {
+                *outError = (admission == COHAVORA_PLUGIN_E2EE_BLOCKED)
+                    ? QStringLiteral("e2ee_blocked_unsigned_plugin")
+                    : QStringLiteral("plugin_activation_failed");
+            }
+            return false;
+        }
+        if (candidate.IsExternalPluginActive() && host.FindVideoProcessor(pid) != nullptr) {
+            const auto rc = host.SetPluginActive(pid, true, e2eeReq);
+            if (rc != COHAVORA_PLUGIN_OK) {
+                if (outError) {
+                    *outError = (rc == COHAVORA_PLUGIN_E2EE_BLOCKED)
+                        ? QStringLiteral("e2ee_blocked_unsigned_plugin")
+                        : QStringLiteral("plugin_activation_failed");
+                }
+                return false;
+            }
+        }
+    }
+    if (!_videoEffectController->SetConfigJson(json.toStdString(), &err)) {
+        if (outError) *outError = QString::fromStdString(err);
+        return false;
+    }
+    const QString canonical = QString::fromStdString(_videoEffectController->GetConfigJson());
+    _sessionManager.setVideoEffectConfigJson(canonical);
+    emit videoEffectConfigChanged(canonical);
+    return true;
+}
+
+QString MeetingCoordinator::videoEffectConfigJson() const {
+    return _videoEffectController
+        ? QString::fromStdString(_videoEffectController->GetConfigJson())
+        : QStringLiteral("{}");
+}
+
+QString MeetingCoordinator::listMediaPluginsJson() const {
+    auto &host = cohavora::plugin::PluginHost::Instance();
+    host.RegisterBuiltinPlugins();
+    return QString::fromStdString(host.ListCatalogJson());
+}
+
+QString MeetingCoordinator::getMediaPluginSchemaJson(const QString &pluginId, QString *outError) const {
+    const std::string pid = pluginId.trimmed().toStdString();
+    if (pid == "builtin.video_effect" && _videoEffectController) {
+        return QString::fromStdString(_videoEffectController->ExportPropertiesSchemaJson());
+    }
+    std::string schema;
+    const auto rc = cohavora::plugin::PluginHost::Instance().GetSchemaJson(pid, schema);
+    if (rc != COHAVORA_PLUGIN_OK) {
+        if (outError) *outError = QStringLiteral("schema_unavailable");
+        return {};
+    }
+    return QString::fromStdString(schema);
+}
+
+bool MeetingCoordinator::setMediaPluginActive(const QString &pluginId, bool active, QString *outError) {
+    auto &host = cohavora::plugin::PluginHost::Instance();
+    host.RegisterBuiltinPlugins();
+    const bool e2eeReq = requiresEncryption();
+    const std::string pid = pluginId.trimmed().toStdString();
+    const auto rc = host.SetPluginActive(pid, active, e2eeReq);
+    if (rc != COHAVORA_PLUGIN_OK) {
+        if (outError) {
+            *outError = (rc == COHAVORA_PLUGIN_E2EE_BLOCKED)
+                ? QStringLiteral("e2ee_blocked_unsigned_plugin")
+                : QStringLiteral("plugin_activation_failed");
+        }
+        return false;
+    }
+    if (host.FindVideoProcessor(pid) != nullptr && _videoEffectController) {
+        bool isSigned = false;
+        for (const auto &entry : host.ListCatalog()) {
+            if (entry.plugin_id == pid) {
+                isSigned = entry.is_builtin || entry.is_signed_verified;
+                break;
+            }
+        }
+        std::string err;
+        _videoEffectController->SetActiveExternalPlugin(pid, active, e2eeReq, isSigned, &err);
+        const QString canonical = QString::fromStdString(_videoEffectController->GetConfigJson());
+        _sessionManager.setVideoEffectConfigJson(canonical);
+        emit videoEffectConfigChanged(canonical);
+    }
+    emit mediaPluginCatalogChanged();
+    return true;
+}
+
+bool MeetingCoordinator::importChvpack(const QString &path, QString *outPackId, QString *outError) {
+    cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
+    std::string packId;
+    std::string errCode;
+    const bool e2eeReq = requiresEncryption();
+    const auto rc = cohavora::plugin::ModelPackManager::Instance().ImportPack(
+        path.toStdString(), e2eeReq, &packId, &errCode);
+    if (rc != COHAVORA_PLUGIN_OK) {
+        if (outError) {
+            *outError = errCode.empty()
+                ? (rc == COHAVORA_PLUGIN_E2EE_BLOCKED
+                    ? QStringLiteral("e2ee_blocked_unsigned_pack")
+                    : QStringLiteral("import_failed"))
+                : QString::fromStdString(errCode);
+        }
+        return false;
+    }
+    if (outPackId) {
+        *outPackId = QString::fromStdString(packId);
+    }
+    emit mediaPluginCatalogChanged();
+    return true;
+}
+
+void MeetingCoordinator::applyAudioDenoiseMode(livekit::NoiseSuppressionMode mode, const QString &pluginId) {
+    _sessionManager.setAudioDenoiseSelection(mode, pluginId);
+    const auto &curPrefs = _sessionManager.mediaPreferences();
+    const std::string nsOptions = curPrefs.audioDenoiseOptionsJson.trimmed().isEmpty()
+        ? std::string("{}")
+        : curPrefs.audioDenoiseOptionsJson.trimmed().toStdString();
+    _lastAppliedNoiseSuppression = curPrefs.noiseSuppression;
+    _lastAppliedNoiseSuppressionMode = curPrefs.noiseSuppressionMode;
+    _lastAppliedAudioDenoisePluginId = curPrefs.audioDenoisePluginId;
+    _lastAppliedAudioDenoiseOptionsJson = curPrefs.audioDenoiseOptionsJson;
+    if (_localAudioSource) {
+        _localAudioSource->ConfigureNoiseSuppression(
+            mode,
+            pluginId.trimmed().toStdString(),
+            nsOptions,
+            requiresEncryption());
+    }
+}
+
+QString MeetingCoordinator::audioSourceDiagnosticsSummary() const {
+    if (!_localAudioSource) {
+        return {};
+    }
+    const auto snap = _localAudioSource->GetDiagnosticsSnapshot();
+    const auto directive = _localAudioSource->GetPlatform3aDirective();
+    return QCoreApplication::translate(
+        "MeetingUI",
+        "Backend: %1 · Frames: %2 (bypassed %3) · P50/P99/Max: %4/%5/%6 us · 3A: AEC=%7 OS_NS=%8")
+        .arg(QString::fromLatin1(livekit::ToString(snap.ns_status.active_backend)))
+        .arg(snap.frames_processed)
+        .arg(snap.frames_bypassed)
+        .arg(snap.frame_time_p50_us)
+        .arg(snap.frame_time_p99_us)
+        .arg(snap.frame_time_max_us)
+        .arg(directive.keep_platform_aec ? QStringLiteral("on") : QStringLiteral("off"))
+        .arg(directive.disable_platform_ns ? QStringLiteral("off") : QStringLiteral("on"));
+}
+
+void MeetingCoordinator::configureDanmakuAndPollOnUiThread() {
+    Q_ASSERT(QThread::currentThread() == thread());
+    auto session = _sessionRuntime;
+    auto room = _room;
+    if (!session || !room || !_sessionRunning.load(std::memory_order_acquire)) {
+        return;
+    }
+    QString localIdentity = session->localUserId();
+    if (localIdentity.isEmpty() && room->local_participant()) {
+        localIdentity = QString::fromStdString(room->local_participant()->identity());
+    }
+    if (localIdentity.isEmpty()) {
+        return;
+    }
+    const QString hostIdentity = _meetingDetail.effectiveHostUserId();
+    QString roomSid = _roomInfo.sid;
+    if (roomSid.isEmpty()) {
+        roomSid = !_businessRoomSid.isEmpty() ? _businessRoomSid : _currentMeetingId;
+    }
+    const bool hasLocalParticipant = static_cast<bool>(room->local_participant());
+    const bool localIsHost = !hostIdentity.isEmpty() && hostIdentity == localIdentity;
+    const auto generation = session->generation();
+    const auto gate = _sessionUiGate;
+
+    if (_danmakuController) {
+        if (!_danmakuPollConfiguredForRoom) {
+            livekit::danmaku::SessionConfig dCfg;
+            dCfg.localIdentity = localIdentity.toStdString();
+            dCfg.localDisplayName = _currentDisplayName.trimmed().isEmpty()
+                ? localIdentity.toStdString()
+                : _currentDisplayName.trimmed().toStdString();
+            dCfg.hostIdentity = hostIdentity.toStdString();
+            dCfg.localIsHost = localIsHost;
+            dCfg.localVisible = _sessionManager.mediaPreferences().showDanmaku;
+            if (_hasLastDanmakuViewport) {
+                dCfg.viewport = _lastDanmakuViewport;
+            }
+            _danmakuController->ConfigureForRoom(
+                std::move(dCfg),
+                room,
+                [gate, generation](const cohavora::danmaku::DanmakuLaunchedItem &item) {
+                    gate->Post([generation, item](MeetingCoordinator *self) {
+                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                            emit self->danmakuItemLaunched(item);
+                        }
+                    });
+                },
+                [gate, generation](const cohavora::danmaku::DanmakuPolicyState &policy) {
+                    gate->Post([generation, enabled = policy.enabled, hostOnly = policy.host_only](MeetingCoordinator *self) {
+                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                            self->_danmakuPolicyEnabled = enabled;
+                            self->_danmakuHostOnly = hostOnly;
+                            emit self->danmakuPolicyChanged(enabled, hostOnly);
+                        }
+                    });
+                });
+        } else if (_configuredDanmakuPollHost != hostIdentity) {
+            _danmakuController->SetAuthority(hostIdentity.toStdString(), false, {});
+        }
+    }
+
+    if (_pollController) {
+        const bool needPollReconfigure = !_danmakuPollConfiguredForRoom ||
+            _configuredPollRoomSid != roomSid ||
+            (hasLocalParticipant && !_pollConfiguredWithLocalParticipant);
+        if (needPollReconfigure) {
+            livekit::poll::SessionConfig pCfg;
+            pCfg.roomSid = roomSid.toStdString();
+            pCfg.localIdentity = localIdentity.toStdString();
+            pCfg.hostIdentity = hostIdentity.toStdString();
+            pCfg.localIsHost = localIsHost;
+            _pollController->ConfigureForRoom(
+                std::move(pCfg),
+                room,
+                [gate, generation](std::string stateJson, std::uint64_t revision) {
+                    gate->Post([generation, json = QString::fromStdString(stateJson), rev = static_cast<quint64>(revision)](MeetingCoordinator *self) {
+                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                            self->_latestPollStateJson = json;
+                            self->_latestPollStateRevision = rev;
+                            emit self->pollStateJsonChanged(json, rev);
+                        }
+                    });
+                },
+                [gate, generation](std::string hostId, bool localIsAuth) {
+                    gate->Post([generation, host = QString::fromStdString(hostId), localIsAuth](MeetingCoordinator *self) {
+                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                            emit self->pollAuthorityChanged(host, localIsAuth);
+                        }
+                    });
+                });
+            _pollConfiguredWithLocalParticipant = hasLocalParticipant;
+        } else if (_configuredDanmakuPollHost != hostIdentity) {
+            _pollController->SetAuthority(hostIdentity.toStdString(), false, {});
+        }
+    }
+
+    _danmakuPollConfiguredForRoom = true;
+    _configuredPollRoomSid = roomSid;
+    _configuredDanmakuPollHost = hostIdentity;
+}
+
+void MeetingCoordinator::retireDanmakuAndPollOnUiThread() {
+    if (_danmakuController) {
+        _danmakuController->Retire();
+        _danmakuController.reset();
+    }
+    _danmakuListener.reset();
+    if (_pollController) {
+        _pollController->Retire();
+        _pollController.reset();
+    }
+    _pollListener.reset();
+    _danmakuPollConfiguredForRoom = false;
+    _pollConfiguredWithLocalParticipant = false;
+    _configuredPollRoomSid.clear();
+    _configuredDanmakuPollHost.clear();
+    _danmakuPolicyEnabled = true;
+    _danmakuHostOnly = false;
+    _latestPollStateJson.clear();
+    _latestPollStateRevision = 0;
+}
+
+void MeetingCoordinator::updateDanmakuViewport(const cohavora::danmaku::DanmakuViewport &viewport) {
+    _lastDanmakuViewport = viewport;
+    _hasLastDanmakuViewport = true;
+    if (_danmakuController) {
+        _danmakuController->UpdateViewport(viewport);
+    }
+}
+
+void MeetingCoordinator::sendDanmaku(const cohavora::danmaku::DanmakuSendInput &input) {
+    if (!_danmakuController) {
+        emit danmakuSendFeedback(static_cast<int>(cohavora::danmaku::DanmakuSendStatus::PolicyDisabled), 0);
+        return;
+    }
+    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
+    const auto gate = _sessionUiGate;
+    _danmakuController->SendWithDetails(
+        input,
+        [gate, generation](cohavora::danmaku::DanmakuSendStatus status,
+                           std::int32_t retryAfterMs,
+                           std::string itemId,
+                           std::string sanitizedText) {
+            if (!gate) return;
+            gate->Post([generation,
+                        st = static_cast<int>(status),
+                        retryAfterMs,
+                        msgId = QString::fromStdString(itemId),
+                        text = QString::fromStdString(sanitizedText)](MeetingCoordinator *self) {
+                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                    if (st == static_cast<int>(cohavora::danmaku::DanmakuSendStatus::Ok) &&
+                        !text.isEmpty()) {
+                        emit self->danmakuSentToChat(msgId, text);
+                    }
+                    emit self->danmakuSendFeedback(st, retryAfterMs);
+                }
+            });
+        });
+}
+
+void MeetingCoordinator::setDanmakuPolicy(bool enabled, bool hostOnly) {
+    if (_danmakuController) {
+        _danmakuController->SetPolicy(enabled, hostOnly);
+    }
+}
+
+void MeetingCoordinator::setDanmakuLocalVisible(bool visible) {
+    _sessionManager.setShowDanmaku(visible);
+    if (_danmakuController) {
+        _danmakuController->SetLocalVisible(visible);
+    }
+}
+
+void MeetingCoordinator::createPoll(const QString &createSpecJson) {
+    if (!_pollController) {
+        emit pollActionResult(false, QStringLiteral("poll_unavailable"), {});
+        return;
+    }
+    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
+    const auto gate = _sessionUiGate;
+    _pollController->CreatePoll(
+        createSpecJson.toStdString(),
+        [gate, generation](livekit::poll::PollActionOutcome out) {
+            if (!gate) return;
+            gate->Post([generation, out = std::move(out)](MeetingCoordinator *self) {
+                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                    emit self->pollActionResult(
+                        out.ok,
+                        QString::fromStdString(out.errorCode),
+                        QString::fromStdString(out.pollId));
+                }
+            });
+        });
+}
+
+void MeetingCoordinator::castPollVote(
+    const QString &pollId,
+    const std::vector<std::int32_t> &optionIndices) {
+    if (!_pollController) {
+        emit pollActionResult(false, QStringLiteral("poll_unavailable"), pollId);
+        return;
+    }
+    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
+    const auto gate = _sessionUiGate;
+    _pollController->CastVote(
+        pollId.toStdString(),
+        optionIndices,
+        [gate, generation](livekit::poll::PollActionOutcome out) {
+            if (!gate) return;
+            gate->Post([generation, out = std::move(out)](MeetingCoordinator *self) {
+                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                    emit self->pollActionResult(
+                        out.ok,
+                        QString::fromStdString(out.errorCode),
+                        QString::fromStdString(out.pollId));
+                }
+            });
+        });
+}
+
+void MeetingCoordinator::managePoll(const QString &pollId, cohavora::poll::PollManageAction action) {
+    if (!_pollController) {
+        emit pollActionResult(false, QStringLiteral("poll_unavailable"), pollId);
+        return;
+    }
+    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
+    const auto gate = _sessionUiGate;
+    _pollController->ManagePoll(
+        pollId.toStdString(),
+        action,
+        [gate, generation](livekit::poll::PollActionOutcome out) {
+            if (!gate) return;
+            gate->Post([generation, out = std::move(out)](MeetingCoordinator *self) {
+                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                    emit self->pollActionResult(
+                        out.ok,
+                        QString::fromStdString(out.errorCode),
+                        QString::fromStdString(out.pollId));
+                }
+            });
+        });
+}
+
+void MeetingCoordinator::requestPollDetail(const QString &pollId, std::uint32_t offset, quint64 requestId) {
+    if (!_pollController) {
+        emit pollDetailResult(requestId, false, pollId, {}, QStringLiteral("poll_unavailable"));
+        return;
+    }
+    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
+    const auto gate = _sessionUiGate;
+    const bool queued = _pollController->RequestDetail(
+        pollId.toStdString(),
+        offset,
+        [gate, generation, requestId](livekit::poll::PollDetailOutcome out) {
+            if (!gate) return;
+            gate->Post([generation, requestId, out = std::move(out)](MeetingCoordinator *self) {
+                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
+                    emit self->pollDetailResult(
+                        requestId,
+                        out.ok,
+                        QString::fromStdString(out.pollId),
+                        QString::fromStdString(out.detailJson),
+                        QString::fromStdString(out.errorCode));
+                }
+            });
+        });
+    if (!queued) {
+        emit pollDetailResult(requestId, false, pollId, {}, QStringLiteral("poll_unavailable"));
+    }
+}
+
+void MeetingCoordinator::exportPollSnapshot(
+    const QString &pollId,
+    cohavora::poll::PollExportFormat format,
+    std::function<void(std::optional<QString>)> onDone) {
+    if (!_pollController) {
+        if (onDone) {
+            onDone(std::nullopt);
+        }
+        return;
+    }
+    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
+    const auto gate = _sessionUiGate;
+    _pollController->ExportSnapshot(
+        pollId.toStdString(),
+        format,
+        [gate, generation, onDone = std::move(onDone)](std::optional<std::string> payload) mutable {
+            if (!gate) return;
+            gate->Post([generation, payload = std::move(payload), onDone = std::move(onDone)](MeetingCoordinator *self) mutable {
+                if (!self->isCurrentSessionGenerationOnUiThread(generation)) {
+                    return;
+                }
+                if (onDone) {
+                    onDone(payload.has_value()
+                        ? std::optional<QString>(QString::fromStdString(*payload))
+                        : std::nullopt);
+                }
+            });
+        });
 }
 
 } // namespace OpenMeeting

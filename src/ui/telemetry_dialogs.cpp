@@ -1,4 +1,3 @@
-#include "src/platform/qt_path.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/telemetry_dialogs.h"
 #include "src/ui/telemetry_mvd_models.h"
@@ -14,23 +13,17 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSettings>
 #include <QtWidgets/QCheckBox>
-#include <QtWidgets/QApplication>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QDialogButtonBox>
-#include <QtWidgets/QFileDialog>
-#include "directory_icon_provider.h"
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QListView>
-#include <QtWidgets/QMessageBox>
-#include <QtWidgets/QProgressDialog>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QTableView>
 #include <QtWidgets/QVBoxLayout>
 
-#include <atomic>
-#include <filesystem>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -303,6 +296,31 @@ QString LocalizeTelemetryDisplayText(const QString &value) {
 		{QStringLiteral("active"), QCoreApplication::translate("TelemetryDisplay", "active")},
 		{QStringLiteral("passive"), QCoreApplication::translate("TelemetryDisplay", "passive")},
 		{QStringLiteral("so"), QCoreApplication::translate("TelemetryDisplay", "so")},
+		{QStringLiteral("rtc_audio_source_stats"), QCoreApplication::translate("TelemetryDisplay", "rtc_audio_source_stats")},
+		{QStringLiteral("rtc_video_source_stats"), QCoreApplication::translate("TelemetryDisplay", "rtc_video_source_stats")},
+		{QStringLiteral("rtc_data_channel_stats_window"), QCoreApplication::translate("TelemetryDisplay", "rtc_data_channel_stats_window")},
+		{QStringLiteral("rtc_remote_outbound_rtcp_sr"), QCoreApplication::translate("TelemetryDisplay", "rtc_remote_outbound_rtcp_sr")},
+		{QStringLiteral("no_audio_source_stats"), QCoreApplication::translate("TelemetryDisplay", "no_audio_source_stats")},
+		{QStringLiteral("audio_source_fields_missing"), QCoreApplication::translate("TelemetryDisplay", "audio_source_fields_missing")},
+		{QStringLiteral("audio_source_valid"), QCoreApplication::translate("TelemetryDisplay", "audio_source_valid")},
+		{QStringLiteral("audio_source_partial_coverage"), QCoreApplication::translate("TelemetryDisplay", "audio_source_partial_coverage")},
+		{QStringLiteral("audio_echo_fields_missing"), QCoreApplication::translate("TelemetryDisplay", "audio_echo_fields_missing")},
+		{QStringLiteral("audio_echo_metrics_valid"), QCoreApplication::translate("TelemetryDisplay", "audio_echo_metrics_valid")},
+		{QStringLiteral("audio_echo_metrics_partial"), QCoreApplication::translate("TelemetryDisplay", "audio_echo_metrics_partial")},
+		{QStringLiteral("no_video_source_stats"), QCoreApplication::translate("TelemetryDisplay", "no_video_source_stats")},
+		{QStringLiteral("video_source_fields_missing"), QCoreApplication::translate("TelemetryDisplay", "video_source_fields_missing")},
+		{QStringLiteral("video_source_valid"), QCoreApplication::translate("TelemetryDisplay", "video_source_valid")},
+		{QStringLiteral("video_source_partial_coverage"), QCoreApplication::translate("TelemetryDisplay", "video_source_partial_coverage")},
+		{QStringLiteral("no_data_channel_stats"), QCoreApplication::translate("TelemetryDisplay", "no_data_channel_stats")},
+		{QStringLiteral("data_channel_fields_missing"), QCoreApplication::translate("TelemetryDisplay", "data_channel_fields_missing")},
+		{QStringLiteral("data_channel_baseline_warming_up"), QCoreApplication::translate("TelemetryDisplay", "data_channel_baseline_warming_up")},
+		{QStringLiteral("data_channel_window_valid"), QCoreApplication::translate("TelemetryDisplay", "data_channel_window_valid")},
+		{QStringLiteral("data_channel_partial_coverage"), QCoreApplication::translate("TelemetryDisplay", "data_channel_partial_coverage")},
+		{QStringLiteral("no_remote_outbound_rtcp_stats"), QCoreApplication::translate("TelemetryDisplay", "no_remote_outbound_rtcp_stats")},
+		{QStringLiteral("remote_outbound_rtcp_fields_missing"), QCoreApplication::translate("TelemetryDisplay", "remote_outbound_rtcp_fields_missing")},
+		{QStringLiteral("remote_outbound_rtcp_baseline_warming_up"), QCoreApplication::translate("TelemetryDisplay", "remote_outbound_rtcp_baseline_warming_up")},
+		{QStringLiteral("remote_outbound_rtcp_valid"), QCoreApplication::translate("TelemetryDisplay", "remote_outbound_rtcp_valid")},
+		{QStringLiteral("remote_outbound_rtcp_partial_coverage"), QCoreApplication::translate("TelemetryDisplay", "remote_outbound_rtcp_partial_coverage")},
 	};
 	const auto found = translations.constFind(value);
 	return found == translations.cend() ? value : *found;
@@ -376,6 +394,9 @@ QString LocalizeTelemetryFieldName(const QString &field) {
 			"unavailable=Unavailable;uncertainty=Uncertainty;unexpected=Unexpected;unique=Unique;unknown=Unknown;"
 			"upload=Upload;us=us;usable=Usable;valid=Valid;version=Version;video=Video;wait=Wait;water=Water;"
 			"width=Width;window=Window;working=Working;write=Write"));
+		add(QCoreApplication::translate("TelemetryFieldLexicon",
+			"channel=Channel;data=Data;db=dB;echo=Echo;enhancement=Enhancement;labels=Labels;"
+			"level=Level;message=Message;messages=Messages;rx=RX;source=Source;tx=TX;vs=vs"));
 		return result;
 	}();
 	static const QRegularExpression tokenPattern(QStringLiteral(
@@ -613,66 +634,7 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 		if (!store) return;
 		const auto *entry = reportsModel->entryAt(0);
 		if (!entry) return;
-		const auto recordId = entry->recordId.toStdString();
-		DirectoryIconProvider icons(*dialog->style());
-		QFileDialog chooser(dialog, QCoreApplication::translate("MeetingUI", "Export telemetry report"));
-		chooser.setObjectName(QStringLiteral("telemetryExportDirectory"));
-		chooser.setOption(QFileDialog::DontUseNativeDialog);
-		chooser.setOption(QFileDialog::ShowDirsOnly);
-		chooser.setFileMode(QFileDialog::Directory);
-		chooser.setIconProvider(&icons);
-		if (auto *controls = chooser.findChild<QDialogButtonBox *>()) {
-			if (auto *accept = controls->button(QDialogButtonBox::Open))
-				accept->setObjectName(QStringLiteral("telemetryExportAccept"));
-			if (auto *cancel = controls->button(QDialogButtonBox::Cancel))
-				cancel->setObjectName(QStringLiteral("telemetryExportCancel"));
-		}
-		AppTheme::setTone(chooser, AppTheme::Tone::Light);
-		AppTheme::setStyleVariant(chooser, "standard-dialog");
-		AppTheme::styleChoiceControls(chooser, AppTheme::Tone::Light);
-		AppTheme::makeDialogAdaptive(chooser, {760, 520});
-		if (chooser.exec() != QDialog::Accepted || chooser.selectedFiles().isEmpty()) return;
-		const auto destination = chooser.selectedFiles().front();
-		const QPointer<QDialog> guard(dialog);
-		auto cancelled = std::make_shared<std::atomic_bool>(false);
-		auto *progress = new QProgressDialog(
-			QCoreApplication::translate("MeetingUI", "Exporting telemetry report..."),
-			QCoreApplication::translate("MeetingUI", "Cancel"), 0, 0, dialog);
-		progress->setAttribute(Qt::WA_DeleteOnClose);
-		progress->setWindowModality(Qt::WindowModal);
-		progress->setMinimumDuration(0);
-		progress->show();
-		const QPointer<QProgressDialog> progressGuard(progress);
-		QObject::connect(progress, &QProgressDialog::canceled, progress,
-			[cancelled] { cancelled->store(true, std::memory_order_release); });
-		const auto dispatcher = OpenMeeting::detail::QtDispatchEndpoint::Create();
-		if (!store->ExportReport(recordId,
-				cohavora::platform::PathFromQString(destination),
-				[dispatcher, guard, progressGuard](livekit::telemetry::TelemetryExportResult result) {
-					if (dispatcher) dispatcher->Post( [guard, progressGuard, result = std::move(result)] {
-						if (progressGuard) progressGuard->close();
-						if (!guard) return;
-						QMessageBox message(guard);
-						message.setObjectName(QStringLiteral("meetingTelemetryExportResult"));
-						message.setWindowTitle(QCoreApplication::translate("MeetingUI", "Telemetry export"));
-						message.setIcon(result.success ? QMessageBox::Information : QMessageBox::Warning);
-						message.setText(result.success
-							? QCoreApplication::translate("MeetingUI", "Report exported to %1")
-								.arg(cohavora::platform::QStringFromPath(result.report_directory))
-							: QCoreApplication::translate("MeetingUI", "Export failed: %1")
-								.arg(QString::fromStdString(result.reason)));
-						message.setStandardButtons(QMessageBox::Ok);
-						if (auto *dismiss = message.button(QMessageBox::Ok))
-							dismiss->setObjectName(QStringLiteral("meetingTelemetryExportDismiss"));
-						message.exec();
-					});
-				}, cancelled)) {
-			progress->close();
-			QMessageBox::warning(
-				dialog,
-				QCoreApplication::translate("MeetingUI", "Telemetry export"),
-				QCoreApplication::translate("MeetingUI", "Export queue is full"));
-		}
+		ShowTelemetryExport(dialog, store, entry->recordId.toStdString());
 	});
 	AppTheme::makeDialogAdaptive(*dialog, QSize(760, 560));
 	dialog->show();

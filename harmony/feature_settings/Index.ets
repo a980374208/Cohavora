@@ -67,3 +67,19 @@ export {
   DiagEventItemDelegate
 } from './src/main/ets/SettingsDelegates';
 export { SettingsScreen } from './src/main/ets/SettingsScreen';
+export {
+  SettingsAudio3aDirectiveState,
+  SettingsAudioDiagnosticsState,
+  SettingsVideoSummaryState,
+  SettingsPluginCatalogItem,
+  DenoiseModeOptionItem,
+  MediaEffectsSettingsStrings,
+  defaultMediaEffectsSettingsStrings,
+  createDefaultAudio3aState,
+  createDefaultVideoSummaryState,
+  createPlaceholderDenoiseOption,
+  createPlaceholderSettingsPlugin,
+  DenoiseModeOptionDelegate,
+  SettingsPluginItemDelegate,
+  MediaEffectsSettingsSection
+} from './src/main/ets/effects/MediaEffectsSettingsSection';

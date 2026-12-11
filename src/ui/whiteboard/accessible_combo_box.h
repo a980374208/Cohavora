@@ -9,5 +9,4 @@ QComboBox *createAccessibleComboBox(QWidget *parent);
 // Bounded selectors keep full model/UIA text and reveal clipped text on hover.
 QComboBox *createElidedAccessibleComboBox(QWidget *parent);
 QComboBox *createAccessibleWhiteboardComboBox(QWidget *parent);
-void configureAccessibleComboBox(QComboBox *combo);
 }

@@ -31,6 +31,8 @@ QVariant ParticipantListModel::data(const QModelIndex &index, int role) const {
             return item.isLocal;
         case IsHostRole:
             return item.isHost;
+        case IsHandRaisedRole:
+            return item.isHandRaised;
         case IsAudioMutedRole:
             return item.isAudioMuted;
         case IsVideoEnabledRole:
@@ -132,6 +134,12 @@ bool ParticipantFilterProxyModel::lessThan(const QModelIndex &source_left, const
     bool rightHost = source_right.data(IsHostRole).toBool();
     if (leftHost != rightHost) {
         return leftHost; // Pin host right below local user
+    }
+
+    bool leftHandRaised = source_left.data(IsHandRaisedRole).toBool();
+    bool rightHandRaised = source_right.data(IsHandRaisedRole).toBool();
+    if (leftHandRaised != rightHandRaised) {
+        return leftHandRaised; // Prioritize raised hands
     }
 
     bool leftSpeaking = source_left.data(IsSpeakingRole).toBool();

@@ -6,7 +6,25 @@ export enum QosTier {
   CRITICAL = 4
 }
 
+export interface PipelineLatencySample {
+  trackSid: string;
+  local: boolean;
+  captureMs: number;
+  encodeMs: number;
+  sendQueueMs: number;
+  linkRttMs: number;
+  networkRttEstimateMs: number;
+  assemblyMs: number;
+  jitterBufferMs: number;
+  decodeMs: number;
+  renderMs: number;
+  renderDrawMs: number;
+  audioPlayoutMs: number;
+}
+
 export interface QosMetricsSnapshot {
+  pipelineLatency?: Array<PipelineLatencySample>;
+  audioPlayoutMs?: number;
   timestampMs: number;
   rttMs: number;
   jitterMs: number;

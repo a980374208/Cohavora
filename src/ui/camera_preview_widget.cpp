@@ -2,9 +2,14 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/camera_preview_widget.h"
 
+#include "src/plugin/video/video_effect_controller.h"
+#include "src/plugin/video/video_effect_pipeline.h"
+#include "src/ui/effects/video_effects_dialog.h"
+
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtGui/QPaintEvent>
 #include <QtWidgets/QApplication>
 
@@ -18,7 +23,6 @@ CameraPreviewWidget::CameraPreviewWidget(QWidget *parent)
 	, _camera(livekit::CameraSourceManager::Create(_source)) {
 	setMinimumHeight(220);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-	_input.Attach(_source);
 	_renderTimer.setInterval(33);
 	connect(&_renderTimer, &QTimer::timeout, this, &CameraPreviewWidget::renderLatestFrame);
 	setStatus(QCoreApplication::translate("MeetingUI", "Select a camera to preview video"), false);
@@ -32,6 +36,46 @@ QSize CameraPreviewWidget::sizeHint() const {
 	return {640, 360};
 }
 
+void CameraPreviewWidget::setVideoEffectController(
+		std::shared_ptr<cohavora::plugin::VideoEffectController> controller) {
+	_effectController = std::move(controller);
+	_effectPipeline.reset();
+	if (!_source) {
+		return;
+	}
+	if (!_effectController) {
+		_source->ClearFrameInterceptor();
+		return;
+	}
+	auto interceptor = createDesktopVideoEffectFrameInterceptor(
+		_effectController, &_effectPipeline);
+	if (interceptor) {
+		_source->SetFrameInterceptor(std::move(interceptor));
+		syncVideoEffectsBackground();
+	} else {
+		_source->ClearFrameInterceptor();
+	}
+}
+
+void CameraPreviewWidget::syncVideoEffectsBackground() {
+	if (_effectPipeline && _effectController) {
+		syncVideoEffectPipelineBackground(_effectPipeline.get(), _effectController->GetConfig());
+	}
+}
+
+bool CameraPreviewWidget::isCapturing() const noexcept {
+	return _camera && _camera->IsRunning();
+}
+
+void CameraPreviewWidget::followMeetingCamera(const std::shared_ptr<livekit::VideoSource> &source) {
+	if (_meetingSource.lock() == source && _renderTimer.isActive()) return;
+	stopPreview();
+	_meetingSource = source;
+	_input.Attach(source);
+	setStatus(QCoreApplication::translate("MeetingUI", "Starting camera preview..."), false);
+	_renderTimer.start();
+}
+
 void CameraPreviewWidget::startPreview(
 		const QString &deviceId,
 		int width,
@@ -43,6 +87,8 @@ void CameraPreviewWidget::startPreview(
 		return;
 	}
 
+	_meetingSource.reset();
+	_input.Attach(_source);
 	livekit::CameraCaptureConfig config;
 	config.device_path = deviceId.toStdString();
 	config.width = width;
@@ -92,7 +138,8 @@ void CameraPreviewWidget::stopPreview() {
 	_renderTimer.stop();
 	_firstFrameWait.invalidate();
 	if (_camera) _camera->Stop();
-	_input.TakeLatest();
+	_input.Detach();
+	_meetingSource.reset();
 	_frame = {};
 	update();
 }
@@ -131,7 +178,11 @@ void CameraPreviewWidget::setStatus(const QString &message, bool error) {
 void CameraPreviewWidget::paintEvent(QPaintEvent *event) {
 	Q_UNUSED(event);
 	QPainter painter(this);
-	painter.setRenderHint(QPainter::SmoothPixmapTransform);
+	painter.setRenderHint(QPainter::Antialiasing, true);
+	painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+	QPainterPath clip;
+	clip.addRoundedRect(QRectF(rect()), 8.0, 8.0);
+	painter.setClipPath(clip);
 	painter.fillRect(rect(), Theme::color(Theme::ColorRole::Letterbox));
 	if (!_frame.isNull()) {
 		const auto target = _frame.size().scaled(size(), Qt::KeepAspectRatio);

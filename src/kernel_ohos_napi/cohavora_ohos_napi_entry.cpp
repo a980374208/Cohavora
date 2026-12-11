@@ -11,6 +11,9 @@
 #include <ace/xcomponent/native_interface_xcomponent.h>
 #include <napi/native_api.h>
 
+#include <atomic>
+#include <cstdint>
+#include <ctime>
 #include <mutex>
 #include <vector>
 
@@ -29,6 +32,7 @@ void EnsureOhosPlatformHooksRegistered() {
         ops.retain = &cohavora_video_frame_retain;
         ops.release_with_sync = &cohavora_video_frame_release_with_sync;
         ops.get_view = &cohavora_video_frame_get_view;
+        ops.notify_rendered = &cohavora_video_frame_notify_rendered_v1;
         livekit::ohos::OhosXComponentRendererRegistry::Instance().SetFrameOps(ops);
 
         COHAVORA_OHOS_LOGI("Cohavora OHOS platform hooks initialized");
@@ -54,14 +58,14 @@ void MaybeRegisterXComponentFromExports(napi_env env, napi_value exports) {
     }
 }
 
-void OnOhosNapiEnvCleanup(void*) {
-    cohavora::ohos_napi::SetEnvDestroying(true);
+void OnOhosNapiEnvCleanup(void* data) {
+    cohavora::ohos_napi::MarkEnvDestroying(static_cast<napi_env>(data));
 }
 
 napi_value NapiInitOhosBridge(napi_env env, napi_value exports) {
     cohavora::ohos_napi::SetJsMainThreadId();
-    cohavora::ohos_napi::SetEnvDestroying(false);
-    napi_add_env_cleanup_hook(env, &OnOhosNapiEnvCleanup, nullptr);
+    cohavora::ohos_napi::MarkEnvInitialized(env);
+    napi_add_env_cleanup_hook(env, &OnOhosNapiEnvCleanup, env);
 
     EnsureOhosPlatformHooksRegistered();
     MaybeRegisterXComponentFromExports(env, exports);
@@ -74,6 +78,8 @@ napi_value NapiInitOhosBridge(napi_env env, napi_value exports) {
     cohavora::ohos_napi::RegisterXComponentRenderNapiMethods(props);
     cohavora::ohos_napi::RegisterOfflineAsrNapiMethods(props);
     cohavora::ohos_napi::RegisterProtocolBridgeNapiMethods(props);
+    cohavora::ohos_napi::RegisterDanmakuPollNapiMethods(props);
+    cohavora::ohos_napi::RegisterMediaPluginNapiMethods(props);
 
     if (!props.empty() && exports) {
         napi_define_properties(env, exports, props.size(), props.data());
@@ -92,6 +98,37 @@ napi_module g_cohavora_ohos_napi_module = {
 };
 
 } // namespace
+
+extern "C" {
+
+int __real_clock_gettime(clockid_t clk_id, struct timespec* tp);
+
+// Clamp CLOCK_MONOTONIC inside libcohavora_ohos_napi.so so direct POSIX clock
+// callers in libwebrtc.a (e.g. webrtc::SystemTimeNanos) never regress.
+int __wrap_clock_gettime(clockid_t clk_id, struct timespec* tp) {
+    const int rc = __real_clock_gettime(clk_id, tp);
+    if (rc == 0 && tp != nullptr && clk_id == CLOCK_MONOTONIC) {
+        constexpr int64_t kNanosPerSec = 1'000'000'000LL;
+        const int64_t raw_ns =
+            static_cast<int64_t>(tp->tv_sec) * kNanosPerSec +
+            static_cast<int64_t>(tp->tv_nsec);
+        static std::atomic<int64_t> last_ns{0};
+        int64_t prev = last_ns.load(std::memory_order_acquire);
+        while (raw_ns > prev) {
+            if (last_ns.compare_exchange_weak(
+                    prev, raw_ns, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                return 0;
+            }
+        }
+        if (prev > 0) {
+            tp->tv_sec = static_cast<time_t>(prev / kNanosPerSec);
+            tp->tv_nsec = static_cast<long>(prev % kNanosPerSec);
+        }
+    }
+    return rc;
+}
+
+} // extern "C"
 
 extern "C" __attribute__((constructor)) void RegisterCohavoraOhosNapiModule(void) {
     napi_module_register(&g_cohavora_ohos_napi_module);

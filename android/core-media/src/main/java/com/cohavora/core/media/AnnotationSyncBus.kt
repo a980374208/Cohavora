@@ -29,20 +29,13 @@ object AnnotationSyncBus {
     private val mutableOverlayPassthrough = MutableStateFlow(true)
     val overlayPassthrough: StateFlow<Boolean> = mutableOverlayPassthrough.asStateFlow()
 
-    private val mutableCaptureDataOnly = MutableStateFlow(false)
-    val captureDataOnly: StateFlow<Boolean> = mutableCaptureDataOnly.asStateFlow()
-    internal fun setCaptureDataOnly(enabled: Boolean) {
-        if (mutableCaptureDataOnly.value == enabled) return
-        resetToDefaultForMeeting(clearStrokes = true)
-        mutableCaptureDataOnly.value = enabled
-    }
+    private val mutableVectorOnlyShare = MutableStateFlow(false)
+    val vectorOnlyShare: StateFlow<Boolean> = mutableVectorOnlyShare.asStateFlow()
 
     private val mutableLaserPoint = MutableStateFlow<NormalizedPoint?>(null)
     val laserPoint: StateFlow<NormalizedPoint?> = mutableLaserPoint.asStateFlow()
     private val mutableCaptureStrokes = MutableStateFlow<List<WhiteboardStrokeUi>>(emptyList())
     val captureStrokes: StateFlow<List<WhiteboardStrokeUi>> = mutableCaptureStrokes.asStateFlow()
-    private val mutableCaptureLaser = MutableStateFlow<NormalizedPoint?>(null)
-    val captureLaser: StateFlow<NormalizedPoint?> = mutableCaptureLaser.asStateFlow()
     private val strokeAuthors = mutableMapOf<String, String>()
     private var laserAuthor: String? = null
 
@@ -60,10 +53,13 @@ object AnnotationSyncBus {
         mutableOverlayPassthrough.value = passthrough
     }
 
+    internal fun setVectorOnlyShare(enabled: Boolean) {
+        mutableVectorOnlyShare.value = enabled
+    }
+
     fun resetToDefaultForMeeting(clearStrokes: Boolean) {
         synchronized(lock) {
             mutableLaserPoint.value = null
-            mutableCaptureLaser.value = null
             laserAuthor = null
             mutableOverlayPassthrough.value = true
             if (clearStrokes) {
@@ -96,7 +92,6 @@ object AnnotationSyncBus {
 
     fun emitLocalLaser(point: NormalizedPoint?, fromCaptureOverlay: Boolean = false) {
         synchronized(lock) {
-            if (fromCaptureOverlay) mutableCaptureLaser.value = point
             if (point != null || laserAuthor == null) {
                 laserAuthor = null
                 mutableLaserPoint.value = point
@@ -127,7 +122,6 @@ object AnnotationSyncBus {
     fun clearLocal() {
         synchronized(lock) {
             if (laserAuthor == null) mutableLaserPoint.value = null
-            mutableCaptureLaser.value = null
             mutableCaptureStrokes.value = emptyList()
             mutableStrokes.value = mutableStrokes.value.filter { it.id in strokeAuthors }
         }

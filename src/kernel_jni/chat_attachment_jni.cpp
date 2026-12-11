@@ -1090,4 +1090,151 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeTickInboundRecovery(
     });
 }
 
+namespace {
+struct ChatTextDedupJniBox {
+    std::mutex mutex;
+    cohavora_chat_text_dedup* dedup = nullptr;
+
+    ChatTextDedupJniBox() : dedup(cohavora_chat_text_dedup_create()) {}
+    ~ChatTextDedupJniBox() {
+        if (dedup) {
+            cohavora_chat_text_dedup_destroy(dedup);
+            dedup = nullptr;
+        }
+    }
+};
+} // namespace
+
+JNIEXPORT jlong JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeTextDedupCreate(JNIEnv* env, jclass) {
+    return JniBoundary<jlong>(env, 0, []() -> jlong {
+        auto* box = new ChatTextDedupJniBox();
+        if (!box->dedup) {
+            delete box;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(box);
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeTextDedupDestroy(
+    JNIEnv* env, jclass, jlong handle) {
+    JniBoundaryVoid(env, [&]() {
+        if (handle != 0) {
+            delete reinterpret_cast<ChatTextDedupJniBox*>(handle);
+        }
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeTextDedupClear(
+    JNIEnv* env, jclass, jlong handle) {
+    JniBoundaryVoid(env, [&]() {
+        if (handle != 0) {
+            auto* box = reinterpret_cast<ChatTextDedupJniBox*>(handle);
+            std::lock_guard<std::mutex> lock(box->mutex);
+            if (box->dedup) {
+                cohavora_chat_text_dedup_clear(box->dedup);
+            }
+        }
+    });
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeTextDedupTryAdmit(
+    JNIEnv* env, jclass, jlong handle,
+    jlong coordinatorSession, jlong nativeRoomGeneration,
+    jlong participantIncarnation, jlong encryptionRevision,
+    jstring roomSid, jstring senderIdentity, jstring wireMsgId, jlong nowMs) {
+    return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+        if (handle == 0 || coordinatorSession < 0 || nativeRoomGeneration < 0 ||
+            participantIncarnation < 0 || encryptionRevision < 0) {
+            return JNI_FALSE;
+        }
+        auto* box = reinterpret_cast<ChatTextDedupJniBox*>(handle);
+        const std::string rSid = JStringToUtf8(env, roomSid);
+        const std::string sId = JStringToUtf8(env, senderIdentity);
+        const std::string wId = JStringToUtf8(env, wireMsgId);
+        uint8_t admitted = 0;
+        {
+            std::lock_guard<std::mutex> lock(box->mutex);
+            if (!box->dedup) return JNI_FALSE;
+            admitted = cohavora_chat_text_dedup_try_admit(
+                box->dedup,
+                static_cast<uint64_t>(coordinatorSession),
+                static_cast<uint64_t>(nativeRoomGeneration),
+                static_cast<uint64_t>(participantIncarnation),
+                static_cast<uint64_t>(encryptionRevision),
+                rSid.c_str(),
+                sId.c_str(),
+                wId.c_str(),
+                static_cast<int64_t>(nowMs));
+        }
+        return admitted != 0 ? JNI_TRUE : JNI_FALSE;
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeFormatRemoteUiId(
+    JNIEnv* env, jclass,
+    jstring senderIdentity, jstring wireMsgId, jlong seq, jlong localCounter) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        if (localCounter < 0) return nullptr;
+        const std::string sId = JStringToUtf8(env, senderIdentity);
+        const std::string wId = JStringToUtf8(env, wireMsgId);
+        std::string uiId;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_chat_format_remote_ui_id(
+                    sId.c_str(),
+                    wId.c_str(),
+                    static_cast<int64_t>(seq),
+                    static_cast<uint64_t>(localCounter),
+                    buf,
+                    cap,
+                    out_len);
+            }, uiId)) {
+            return nullptr;
+        }
+        return SafeNewStringUtf(env, uiId);
+    });
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeCanRemoteRecall(
+    JNIEnv* env, jclass,
+    jstring actorIdentity, jboolean entryIsMine, jstring entrySenderIdentity) {
+    return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+        const std::string actorId = JStringToUtf8(env, actorIdentity);
+        const std::string entrySenderId = JStringToUtf8(env, entrySenderIdentity);
+        const uint8_t allowed = cohavora_chat_can_remote_recall(
+            actorId.c_str(),
+            entryIsMine == JNI_TRUE ? 1u : 0u,
+            entrySenderId.c_str());
+        return allowed != 0 ? JNI_TRUE : JNI_FALSE;
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeBuildAttachmentCacheFileName(
+    JNIEnv* env, jclass,
+    jstring scopeId, jstring rawFileName) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const std::string scope = JStringToUtf8(env, scopeId);
+        const std::string rawName = JStringToUtf8(env, rawFileName);
+        std::string outName;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_chat_build_attachment_cache_filename(
+                    scope.c_str(),
+                    rawName.c_str(),
+                    buf,
+                    cap,
+                    out_len);
+            }, outName)) {
+            return nullptr;
+        }
+        return SafeNewStringUtf(env, outName);
+    });
+}
+
 } // extern "C"

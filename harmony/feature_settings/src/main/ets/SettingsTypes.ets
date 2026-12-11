@@ -1,3 +1,4 @@
+import { CohavoraComboOptionItem } from 'core_designsystem';
 import {
   AiAgentProfile,
   AiCapabilitySupport,
@@ -91,6 +92,7 @@ export interface SettingsCallbacks {
   onExportDiagnostics: () => void;
   onOpenAiMinutesHistory: () => void;
   onUpdateProfile: (nickname: string, email: string, phone: string, signature: string) => Promise<boolean>;
+  onUpdatePassword?: (currentPassword: string, newPassword: string) => Promise<string>;
   onUpdateShareConfig: (next: SettingsShareProtectionConfig) => void;
   onTriggerUpdateAction: () => void;
   onCancelUpdate: () => void;
@@ -128,6 +130,7 @@ export function createDefaultSettingsCallbacks(): SettingsCallbacks {
     onExportDiagnostics: () => {},
     onOpenAiMinutesHistory: () => {},
     onUpdateProfile: async (_n: string, _e: string, _p: string, _s: string): Promise<boolean> => false,
+    onUpdatePassword: async (_c: string, _n: string): Promise<string> => '',
     onUpdateShareConfig: (_next: SettingsShareProtectionConfig) => {},
     onTriggerUpdateAction: () => {},
     onCancelUpdate: () => {}
@@ -180,15 +183,7 @@ export interface AiProfileOptionItem {
   secretBadgeTone: StatusBadgeTone;
 }
 
-export interface SettingsChoiceOptionItem {
-  id: string;
-  title: string;
-  subtitle: string;
-  selected: boolean;
-  badgeText: string;
-  badgeTone: StatusBadgeTone;
-  testTag?: string;
-}
+export type SettingsChoiceOptionItem = CohavoraComboOptionItem;
 
 export function createPlaceholderSearchEntry(): SettingsSearchEntry {
   return {

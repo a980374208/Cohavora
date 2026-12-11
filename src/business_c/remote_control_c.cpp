@@ -253,7 +253,24 @@ rc::Runtime::Current MakePeerCurrent(
     };
 }
 
+bool IsValidShaperInput(const cohavora_rc_input& in, rc::Input& out) noexcept {
+    if (in.kind < static_cast<int32_t>(rc::InputKind::Move) ||
+        in.kind > static_cast<int32_t>(rc::InputKind::Key) ||
+        !IsValidKeyEncodingValue(in.key_encoding)) {
+        return false;
+    }
+    out = ToCppInput(in);
+    if (out.kind == rc::InputKind::Wheel) {
+        return !out.down && !out.extended && out.code != 0;
+    }
+    return out.valid();
+}
+
 } // namespace
+
+struct cohavora_rc_input_shaper {
+    rc::ControllerInputShaper shaper;
+};
 
 struct cohavora_rc_runtime {
     explicit cohavora_rc_runtime(const cohavora_rc_runtime_callbacks& cb)
@@ -264,83 +281,97 @@ struct cohavora_rc_runtime {
 };
 
 uint64_t cohavora_rc_now_ms(void) {
-    return rc::NowMs();
+    return GuardValue<uint64_t>(0u, []() {
+        return rc::NowMs();
+    });
 }
 
 uint8_t cohavora_rc_input_valid(const cohavora_rc_input* input) {
-    if (!HasValidStructSize(input)) return 0;
-    if (input->kind < static_cast<int32_t>(rc::InputKind::Move) ||
-        input->kind > static_cast<int32_t>(rc::InputKind::Key) ||
-        !IsValidKeyEncodingValue(input->key_encoding)) {
-        return 0;
-    }
-    return ToCppInput(*input).valid() ? 1 : 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!HasValidStructSize(input)) return 0u;
+        if (input->kind < static_cast<int32_t>(rc::InputKind::Move) ||
+            input->kind > static_cast<int32_t>(rc::InputKind::Key) ||
+            !IsValidKeyEncodingValue(input->key_encoding)) {
+            return 0u;
+        }
+        return ToCppInput(*input).valid() ? 1u : 0u;
+    });
 }
 
 uint8_t cohavora_rc_is_valid_usb_hid_usage(uint16_t hid_usage) {
-    return rc::IsValidUsbHidUsage(hid_usage) ? 1u : 0u;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        return rc::IsValidUsbHidUsage(hid_usage) ? 1u : 0u;
+    });
 }
 
 uint16_t cohavora_rc_win_set1_to_usb_hid(uint8_t scan_code, uint8_t extended) {
-    return rc::WinSet1ToUsbHid(scan_code, extended != 0);
+    return GuardValue<uint16_t>(0u, [&]() -> uint16_t {
+        return rc::WinSet1ToUsbHid(scan_code, extended != 0);
+    });
 }
 
 uint8_t cohavora_rc_usb_hid_to_win_set1(
     uint16_t hid_usage,
     uint8_t* out_scan_code,
     uint8_t* out_extended) {
-    if (!out_scan_code || !out_extended) {
-        return 0u;
-    }
-    const auto mapped = rc::UsbHidToWinSet1(hid_usage);
-    if (!mapped.valid()) {
-        *out_scan_code = 0u;
-        *out_extended = 0u;
-        return 0u;
-    }
-    *out_scan_code = mapped.scan_code;
-    *out_extended = mapped.extended ? 1u : 0u;
-    return 1u;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!out_scan_code || !out_extended) {
+            return 0u;
+        }
+        const auto mapped = rc::UsbHidToWinSet1(hid_usage);
+        if (!mapped.valid()) {
+            *out_scan_code = 0u;
+            *out_extended = 0u;
+            return 0u;
+        }
+        *out_scan_code = mapped.scan_code;
+        *out_extended = mapped.extended ? 1u : 0u;
+        return 1u;
+    });
 }
 
 uint16_t cohavora_rc_linux_evdev_to_usb_hid(uint32_t evdev_code) {
-    return rc::LinuxEvdevToUsbHid(evdev_code);
+    return GuardValue<uint16_t>(0u, [&]() -> uint16_t {
+        return rc::LinuxEvdevToUsbHid(evdev_code);
+    });
 }
 
 uint32_t cohavora_rc_usb_hid_to_linux_evdev(uint16_t hid_usage) {
-    return rc::UsbHidToLinuxEvdev(hid_usage);
+    return GuardValue<uint32_t>(0u, [&]() -> uint32_t {
+        return rc::UsbHidToLinuxEvdev(hid_usage);
+    });
 }
 
 uint16_t cohavora_rc_macos_cgkeycode_to_usb_hid(uint16_t cg_keycode) {
-    return rc::MacCgKeyCodeToUsbHid(cg_keycode);
+    return GuardValue<uint16_t>(0u, [&]() -> uint16_t {
+        return rc::MacCgKeyCodeToUsbHid(cg_keycode);
+    });
 }
 
 int32_t cohavora_rc_usb_hid_to_macos_cgkeycode(uint16_t hid_usage) {
-    return rc::UsbHidToMacCgKeyCode(hid_usage);
+    return GuardValue<int32_t>(-1, [&]() -> int32_t {
+        return rc::UsbHidToMacCgKeyCode(hid_usage);
+    });
 }
 
 uint8_t cohavora_rc_accepts_grant(const cohavora_rc_message* grant) {
-    try {
-        if (!HasValidStructSize(grant)) return 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!HasValidStructSize(grant)) return 0u;
         rc::Message m;
-        if (!ToCppMessage(*grant, m)) return 0;
-        return rc::AcceptsGrant(m) ? 1 : 0;
-    } catch (...) {
-        return 0;
-    }
+        if (!ToCppMessage(*grant, m)) return 0u;
+        return rc::AcceptsGrant(m) ? 1u : 0u;
+    });
 }
 
 uint8_t cohavora_rc_matches_granted_surface(
     const cohavora_rc_message* scope,
     const cohavora_rc_message* incoming) {
-    try {
-        if (!HasValidStructSize(scope) || !HasValidStructSize(incoming)) return 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!HasValidStructSize(scope) || !HasValidStructSize(incoming)) return 0u;
         rc::Message s, i;
-        if (!ToCppMessage(*scope, s) || !ToCppMessage(*incoming, i)) return 0;
-        return rc::MatchesGrantedSurface(s, i) ? 1 : 0;
-    } catch (...) {
-        return 0;
-    }
+        if (!ToCppMessage(*scope, s) || !ToCppMessage(*incoming, i)) return 0u;
+        return rc::MatchesGrantedSurface(s, i) ? 1u : 0u;
+    });
 }
 
 int32_t cohavora_rc_classify_input_admission(
@@ -348,12 +379,16 @@ int32_t cohavora_rc_classify_input_admission(
     uint64_t incoming_focus,
     uint64_t previous_epoch,
     uint64_t incoming_epoch) {
-    return static_cast<int32_t>(
-        rc::ClassifyInputAdmission(expected_focus, incoming_focus, previous_epoch, incoming_epoch));
+    return GuardValue<int32_t>(COHAVORA_RC_ADMISSION_IGNORE, [&]() -> int32_t {
+        return static_cast<int32_t>(
+            rc::ClassifyInputAdmission(expected_focus, incoming_focus, previous_epoch, incoming_epoch));
+    });
 }
 
 int32_t cohavora_rc_classify_sequence(uint64_t previous, uint64_t incoming) {
-    return static_cast<int32_t>(rc::ClassifySequence(previous, incoming));
+    return GuardValue<int32_t>(COHAVORA_RC_SEQ_IGNORE, [&]() -> int32_t {
+        return static_cast<int32_t>(rc::ClassifySequence(previous, incoming));
+    });
 }
 
 cohavora_business_status cohavora_rc_encode_message(
@@ -374,6 +409,12 @@ cohavora_business_status cohavora_rc_encode_message(
             std::memcpy(out_buf, encoded.data(), encoded.size());
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -392,6 +433,12 @@ cohavora_business_status cohavora_rc_decode_message(
         if (!decoded) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCMessage(*decoded, *out_message);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -413,6 +460,12 @@ cohavora_business_status cohavora_rc_normalize_pointer(
         *out_x = pt->x;
         *out_y = pt->y;
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -438,6 +491,12 @@ cohavora_business_status cohavora_rc_map_absolute(
         *out_x = pt->x;
         *out_y = pt->y;
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -445,21 +504,23 @@ cohavora_business_status cohavora_rc_map_absolute(
 
 cohavora_rc_runtime* cohavora_rc_runtime_create(
     const cohavora_rc_runtime_callbacks* callbacks) {
-    try {
+    return GuardValue<cohavora_rc_runtime*>(nullptr, [&]() -> cohavora_rc_runtime* {
         if (!HasValidStructSize(callbacks)) return nullptr;
         return new cohavora_rc_runtime(*callbacks);
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_rc_runtime_destroy(cohavora_rc_runtime* runtime) {
-    delete runtime;
+    GuardVoid([&]() {
+        delete runtime;
+    });
 }
 
 int32_t cohavora_rc_runtime_state(const cohavora_rc_runtime* runtime) {
-    if (!runtime) return COHAVORA_RC_STATE_IDLE;
-    return static_cast<int32_t>(runtime->runtime.state());
+    return GuardValue<int32_t>(COHAVORA_RC_STATE_IDLE, [&]() -> int32_t {
+        if (!runtime) return COHAVORA_RC_STATE_IDLE;
+        return static_cast<int32_t>(runtime->runtime.state());
+    });
 }
 
 cohavora_business_status cohavora_rc_runtime_request(
@@ -475,6 +536,12 @@ cohavora_business_status cohavora_rc_runtime_request(
         runtime->runtime.request(
             p, MakePeerCurrent(runtime->callbacks, p), SafeString(track), now_ms);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -489,6 +556,12 @@ cohavora_business_status cohavora_rc_runtime_consent(
         if (!runtime || !request_id) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         runtime->runtime.consent(SafeStringView(request_id), allow != 0, now_ms);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -502,6 +575,12 @@ cohavora_business_status cohavora_rc_runtime_activate(
         if (!runtime || !grant_id) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         runtime->runtime.activate(SafeStringView(grant_id), now_ms);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -521,6 +600,12 @@ cohavora_business_status cohavora_rc_runtime_receive(
         rc::Peer p{SafeString(peer->identity), peer->generation, peer->incarnation};
         runtime->runtime.receive(m, p, MakePeerCurrent(runtime->callbacks, p), now_ms);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -542,6 +627,12 @@ cohavora_business_status cohavora_rc_runtime_input(
         }
         runtime->runtime.input(ToCppInput(*input), SafeStringView(grant_id), now_ms, input_epoch);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -556,6 +647,12 @@ cohavora_business_status cohavora_rc_runtime_pause(
         if (!runtime || !grant_id) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         runtime->runtime.pause(paused != 0, SafeStringView(grant_id), now_ms);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -568,6 +665,12 @@ cohavora_business_status cohavora_rc_runtime_tick(
         if (!runtime) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         runtime->runtime.tick(now_ms);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -582,6 +685,12 @@ cohavora_business_status cohavora_rc_runtime_stop(
         }
         runtime->runtime.stop(static_cast<rc::Reason>(reason));
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -593,9 +702,11 @@ uint8_t cohavora_annotation_valid_envelope(
     const char* track,
     uint64_t revision,
     uint8_t in_video) {
-    if (!sender || !owner || !track) return 0;
-    return cohavora::annotation::validEnvelope(
-        sender, owner, track, revision, in_video != 0) ? 1 : 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!sender || !owner || !track) return 0u;
+        return cohavora::annotation::validEnvelope(
+            sender, owner, track, revision, in_video != 0) ? 1u : 0u;
+    });
 }
 
 uint8_t cohavora_annotation_should_project(
@@ -606,7 +717,98 @@ uint8_t cohavora_annotation_should_project(
     uint64_t previous,
     uint64_t revision,
     uint8_t in_video) {
-    if (!selected_owner || !selected_track || !owner || !track) return 0;
-    return cohavora::annotation::shouldProject(
-        selected_owner, selected_track, owner, track, previous, revision, in_video != 0) ? 1 : 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!selected_owner || !selected_track || !owner || !track) return 0u;
+        return cohavora::annotation::shouldProject(
+            selected_owner, selected_track, owner, track, previous, revision, in_video != 0) ? 1u : 0u;
+    });
+}
+
+cohavora_rc_input_shaper* cohavora_rc_input_shaper_create(void) {
+    return GuardValue<cohavora_rc_input_shaper*>(nullptr, []() -> cohavora_rc_input_shaper* {
+        return new cohavora_rc_input_shaper();
+    });
+}
+
+void cohavora_rc_input_shaper_destroy(cohavora_rc_input_shaper* shaper) {
+    GuardVoid([&]() {
+        delete shaper;
+    });
+}
+
+void cohavora_rc_input_shaper_reset(cohavora_rc_input_shaper* shaper) {
+    GuardVoid([&]() {
+        if (shaper) shaper->shaper.reset();
+    });
+}
+
+cohavora_business_status cohavora_rc_input_shaper_offer(
+    cohavora_rc_input_shaper* shaper,
+    const cohavora_rc_input* input,
+    uint64_t now_ms,
+    uint8_t soft_backpressure,
+    cohavora_rc_input* out_batch,
+    size_t out_cap,
+    size_t* out_count) {
+    try {
+        if (!shaper || !HasValidStructSize(input) || !out_count || (out_cap > 0 && !out_batch)) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        rc::Input cpp_input;
+        if (!IsValidShaperInput(*input, cpp_input)) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        rc::ControllerInputShaper trial = shaper->shaper;
+        const auto batch = trial.offer(cpp_input, now_ms, soft_backpressure != 0);
+        *out_count = batch.count;
+        if (batch.count > 0 && (!out_batch || out_cap < batch.count)) {
+            return COHAVORA_BIZ_STATUS_BUFFER_TOO_SMALL;
+        }
+        shaper->shaper = trial;
+        for (size_t i = 0; i < batch.count; ++i) {
+            ToCInput(batch.items[i], out_batch[i]);
+        }
+        return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_business_status cohavora_rc_input_shaper_flush(
+    cohavora_rc_input_shaper* shaper,
+    uint64_t now_ms,
+    uint8_t soft_backpressure,
+    cohavora_rc_input* out_batch,
+    size_t out_cap,
+    size_t* out_count) {
+    try {
+        if (!shaper || !out_count || (out_cap > 0 && !out_batch)) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        rc::ControllerInputShaper trial = shaper->shaper;
+        const auto batch = trial.flush(now_ms, soft_backpressure != 0);
+        *out_count = batch.count;
+        if (batch.count > 0 && (!out_batch || out_cap < batch.count)) {
+            return COHAVORA_BIZ_STATUS_BUFFER_TOO_SMALL;
+        }
+        shaper->shaper = trial;
+        for (size_t i = 0; i < batch.count; ++i) {
+            ToCInput(batch.items[i], out_batch[i]);
+        }
+        return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    }
 }

@@ -34,14 +34,18 @@ bool IsRetryableSignalConnectError(const std::error_code& error) {
 struct JoinWaitState {
     std::mutex mutex;
     std::shared_ptr<proto::JoinResponse> response;
+    std::vector<std::shared_ptr<proto::SignalResponse>> attempt_events;
     std::string close_reason;
+    bool buffer_overflow = false;
 };
 
 struct ReconnectWaitState {
     std::mutex mutex;
     std::shared_ptr<proto::ReconnectResponse> response;
+    std::vector<std::shared_ptr<proto::SignalResponse>> attempt_events;
     std::string close_reason;
     bool got_leave = false;
+    bool buffer_overflow = false;
 };
 
 } // namespace
@@ -154,23 +158,24 @@ static const char* GetLivekitOsName() {
 #endif
 }
 
-static std::string CreateJoinRequestParam(const SignalOptions& options,
-                                          bool reconnect,
-                                          const std::string& participant_sid,
-                                          const std::optional<std::vector<uint8_t>>& publisher_offer_sdp) {
+proto::JoinRequest SignalClient::BuildJoinRequest(
+    const SignalOptions& options,
+    bool reconnect,
+    const std::string& participant_sid,
+    const std::optional<std::vector<uint8_t>>& publisher_offer_sdp) {
     livekit::proto::JoinRequest join_req;
     join_req.set_reconnect(reconnect);
     if (!participant_sid.empty()) {
         join_req.set_participant_sid(participant_sid);
     }
-    
+
     auto* conn_settings = join_req.mutable_connection_settings();
     conn_settings->set_auto_subscribe(options.auto_subscribe);
     conn_settings->set_adaptive_stream(options.adaptive_stream);
     if (options.auto_subscribe_data_track.has_value()) {
         conn_settings->set_auto_subscribe_data_track(*options.auto_subscribe_data_track);
     }
-    
+
     auto* client_info = join_req.mutable_client_info();
     client_info->set_sdk(livekit::proto::ClientInfo::CPP);
     if (options.sdk_options.sdk_version) {
@@ -178,6 +183,9 @@ static std::string CreateJoinRequestParam(const SignalOptions& options,
     }
     client_info->set_protocol(kLiveKitSignalProtocolVersion);
     client_info->set_client_protocol(1);
+    if (options.enable_packet_trailer) {
+        client_info->add_capabilities(livekit::proto::ClientInfo::CAP_PACKET_TRAILER);
+    }
 
     const ClientPlatformIdentity platform_identity = GetClientPlatformIdentity();
     client_info->set_os(
@@ -192,6 +200,15 @@ static std::string CreateJoinRequestParam(const SignalOptions& options,
         auto* desc = join_req.mutable_publisher_offer();
         desc->ParseFromArray(publisher_offer_sdp->data(), static_cast<int>(publisher_offer_sdp->size()));
     }
+    return join_req;
+}
+
+static std::string CreateJoinRequestParam(const SignalOptions& options,
+                                          bool reconnect,
+                                          const std::string& participant_sid,
+                                          const std::optional<std::vector<uint8_t>>& publisher_offer_sdp) {
+    const livekit::proto::JoinRequest join_req = SignalClient::BuildJoinRequest(
+        options, reconnect, participant_sid, publisher_offer_sdp);
 
     std::vector<uint8_t> join_bytes(join_req.ByteSizeLong());
     join_req.SerializeToArray(join_bytes.data(), static_cast<int>(join_bytes.size()));
@@ -365,7 +382,11 @@ SignalClient::~SignalClient() {
 asio::awaitable<RestartResult> SignalClient::Restart(
     std::optional<std::chrono::milliseconds> attempt_timeout) {
     reconnecting_.store(true, std::memory_order_release);
-    event_ready_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(event_buffer_mutex_);
+        event_phase_ = EventDeliveryPhase::Buffering;
+        buffered_events_.clear();
+    }
     StopHeartbeat();
     
     std::shared_ptr<SignalStream> old_stream;
@@ -399,11 +420,64 @@ void SignalClient::SetReconnected() {
 
 void SignalClient::SetEventReady() {
     if (closed_.load(std::memory_order_acquire)) return;
-    std::vector<std::shared_ptr<proto::SignalResponse>> pending;
     {
         std::lock_guard<std::mutex> lock(event_buffer_mutex_);
-        event_ready_.store(true, std::memory_order_release);
-        pending.swap(buffered_events_);
+        if (event_phase_ != EventDeliveryPhase::Buffering) {
+            return;
+        }
+        if (buffered_events_.empty()) {
+            event_phase_ = EventDeliveryPhase::Ready;
+            return;
+        }
+        event_phase_ = EventDeliveryPhase::Draining;
+    }
+
+    for (;;) {
+        std::vector<std::shared_ptr<proto::SignalResponse>> pending;
+        {
+            std::lock_guard<std::mutex> lock(event_buffer_mutex_);
+            if (buffered_events_.empty()) {
+                event_phase_ = EventDeliveryPhase::Ready;
+                return;
+            }
+            pending.swap(buffered_events_);
+        }
+
+        SignalEventHandler handler;
+        {
+            std::lock_guard lock(event_handler_mutex_);
+            handler = event_handler_;
+        }
+        for (const auto& msg : pending) {
+            if (closed_.load(std::memory_order_acquire)) return;
+            SignalEvent event;
+            event.type = SignalEvent::Message;
+            event.message = msg;
+            if (handler) handler(event);
+        }
+    }
+}
+
+bool SignalClient::CommitAttemptEventsOrOverflow(
+    std::vector<std::shared_ptr<proto::SignalResponse>>&& events) {
+    if (events.empty()) {
+        return true;
+    }
+    std::vector<std::shared_ptr<proto::SignalResponse>> immediate_dispatch;
+    {
+        std::lock_guard<std::mutex> lock(event_buffer_mutex_);
+        if (event_phase_ != EventDeliveryPhase::Ready) {
+            if (buffered_events_.size() + events.size() > kMaxPreReadyBufferedEvents) {
+                std::vector<std::shared_ptr<proto::SignalResponse>>{}.swap(buffered_events_);
+                return false;
+            }
+            buffered_events_.insert(
+                buffered_events_.end(),
+                std::make_move_iterator(events.begin()),
+                std::make_move_iterator(events.end()));
+            return true;
+        }
+        immediate_dispatch = std::move(events);
     }
 
     SignalEventHandler handler;
@@ -411,12 +485,48 @@ void SignalClient::SetEventReady() {
         std::lock_guard lock(event_handler_mutex_);
         handler = event_handler_;
     }
-    for (const auto& msg : pending) {
+    for (const auto& msg : immediate_dispatch) {
+        if (closed_.load(std::memory_order_acquire)) break;
         SignalEvent event;
         event.type = SignalEvent::Message;
         event.message = msg;
         if (handler) handler(event);
     }
+    return true;
+}
+
+void SignalClient::EnqueueOrDispatchSignalMessage(std::shared_ptr<proto::SignalResponse> msg) {
+    bool overflow = false;
+    {
+        std::lock_guard<std::mutex> lock(event_buffer_mutex_);
+        if (event_phase_ != EventDeliveryPhase::Ready) {
+            if (!msg->has_pong_resp() && !msg->has_pong()) {
+                if (buffered_events_.size() >= kMaxPreReadyBufferedEvents) {
+                    std::vector<std::shared_ptr<proto::SignalResponse>>{}.swap(buffered_events_);
+                    overflow = true;
+                } else {
+                    buffered_events_.push_back(std::move(msg));
+                }
+            }
+            if (!overflow) {
+                return;
+            }
+        }
+    }
+    if (overflow) {
+        HandleClose("pre-ready signal event buffer overflow");
+        return;
+    }
+
+    SignalEvent event;
+    event.type = SignalEvent::Message;
+    event.message = std::move(msg);
+    SignalEventHandler handler;
+    {
+        std::lock_guard lock(event_handler_mutex_);
+        handler = event_handler_;
+    }
+    if (handler) handler(event);
 }
 
 static bool is_pass_through(const proto::SignalRequest& req) {
@@ -766,23 +876,7 @@ void SignalClient::HandleIncomingMessage(std::shared_ptr<proto::SignalResponse> 
         return;
     }
 
-    if (!event_ready_.load(std::memory_order_acquire)) {
-        if (!msg->has_pong_resp() && !msg->has_pong()) {
-            std::lock_guard<std::mutex> lock(event_buffer_mutex_);
-            buffered_events_.push_back(msg);
-        }
-        return;
-    }
-
-    SignalEvent event;
-    event.type = SignalEvent::Message;
-    event.message = msg;
-    SignalEventHandler handler;
-    {
-        std::lock_guard lock(event_handler_mutex_);
-        handler = event_handler_;
-    }
-    if (handler) handler(event);
+    EnqueueOrDispatchSignalMessage(std::move(msg));
 }
 
 void SignalClient::HandleClose(const std::string& reason) {
@@ -1016,10 +1110,20 @@ asio::awaitable<std::shared_ptr<proto::ReconnectResponse>> SignalClient::Reconne
             if (msg->has_refresh_token()) {
                 UpdateToken(msg->refresh_token());
             }
-            if (!event_ready_.load(std::memory_order_acquire) &&
-                !msg->has_pong_resp() && !msg->has_pong()) {
-                std::lock_guard<std::mutex> lock(event_buffer_mutex_);
-                buffered_events_.push_back(msg);
+            if (!msg->has_pong_resp() && !msg->has_pong()) {
+                bool overflow = false;
+                {
+                    std::lock_guard lock(wait_state->mutex);
+                    if (wait_state->attempt_events.size() >= kMaxPreReadyBufferedEvents) {
+                        wait_state->buffer_overflow = true;
+                        overflow = true;
+                    } else {
+                        wait_state->attempt_events.push_back(msg);
+                    }
+                }
+                if (overflow) {
+                    timer->cancel();
+                }
             }
         }
     });
@@ -1041,15 +1145,31 @@ asio::awaitable<std::shared_ptr<proto::ReconnectResponse>> SignalClient::Reconne
     } catch (const std::system_error& e) {
         if (e.code() == asio::error::operation_aborted) {
             std::shared_ptr<proto::ReconnectResponse> rec_res;
+            std::vector<std::shared_ptr<proto::SignalResponse>> attempt_events;
             std::string close_reason;
             bool got_leave = false;
+            bool overflow = false;
             {
                 std::lock_guard lock(wait_state->mutex);
                 rec_res = wait_state->response;
+                attempt_events = std::move(wait_state->attempt_events);
                 close_reason = wait_state->close_reason;
                 got_leave = wait_state->got_leave;
+                overflow = wait_state->buffer_overflow;
+            }
+            if (overflow) {
+                stream->Abort();
+                throw std::system_error(
+                    std::make_error_code(std::errc::no_buffer_space),
+                    "reconnect signal event buffer overflow");
             }
             if (rec_res) {
+                if (!CommitAttemptEventsOrOverflow(std::move(attempt_events))) {
+                    stream->Abort();
+                    throw std::system_error(
+                        std::make_error_code(std::errc::no_buffer_space),
+                        "reconnect signal event buffer overflow");
+                }
                 {
                     std::unique_lock<std::shared_mutex> lock(stream_mutex_);
                     stream_ = stream;
@@ -1104,10 +1224,20 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::TryConnectIn
             if (msg->has_refresh_token()) {
                 UpdateToken(msg->refresh_token());
             }
-            if (!event_ready_.load(std::memory_order_acquire) &&
-                !msg->has_pong_resp() && !msg->has_pong()) {
-                std::lock_guard<std::mutex> lock(event_buffer_mutex_);
-                buffered_events_.push_back(msg);
+            if (!msg->has_pong_resp() && !msg->has_pong()) {
+                bool overflow = false;
+                {
+                    std::lock_guard lock(wait_state->mutex);
+                    if (wait_state->attempt_events.size() >= kMaxPreReadyBufferedEvents) {
+                        wait_state->buffer_overflow = true;
+                        overflow = true;
+                    } else {
+                        wait_state->attempt_events.push_back(msg);
+                    }
+                }
+                if (overflow) {
+                    timer->cancel();
+                }
             }
         }
     });
@@ -1129,13 +1259,38 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::TryConnectIn
     } catch (const std::system_error& e) {
         if (e.code() == asio::error::operation_aborted) {
             std::shared_ptr<proto::JoinResponse> join_res;
+            std::vector<std::shared_ptr<proto::SignalResponse>> attempt_events;
             std::string close_reason;
+            bool overflow = false;
             {
                 std::lock_guard lock(wait_state->mutex);
                 join_res = wait_state->response;
+                attempt_events = std::move(wait_state->attempt_events);
                 close_reason = wait_state->close_reason;
+                overflow = wait_state->buffer_overflow;
+            }
+            if (overflow) {
+                stream->Abort();
+                throw std::system_error(
+                    std::make_error_code(std::errc::no_buffer_space),
+                    "handshake signal event buffer overflow");
             }
             if (join_res) {
+                if (!join_res->alternative_url().empty()) {
+                    stream->SetOnMessage(nullptr);
+                    stream->SetOnClose(nullptr);
+                    {
+                        std::unique_lock<std::shared_mutex> lock(stream_mutex_);
+                        stream_ = stream;
+                    }
+                    co_return join_res;
+                }
+                if (!CommitAttemptEventsOrOverflow(std::move(attempt_events))) {
+                    stream->Abort();
+                    throw std::system_error(
+                        std::make_error_code(std::errc::no_buffer_space),
+                        "handshake signal event buffer overflow");
+                }
                 {
                     std::unique_lock<std::shared_mutex> lock(stream_mutex_);
                     stream_ = stream;

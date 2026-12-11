@@ -2,16 +2,15 @@
 #include "kernel/kernel_runtime.h"
 #include "telemetry/callback_phase_diagnostic.h"
 #include "webrtc_manager.h"
+#include "rtc/packet_trailer.h"
 #include "render/owned_i420_frame.h"
 #include "render/remote_video_frame_pipeline.h"
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
 #include "api/jsep.h"
+#include "api/make_ref_counted.h"
 #include "api/video/video_sink_interface.h"
 #include "pc/session_description.h"
-#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
-#include "api/make_ref_counted.h"
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -92,6 +91,17 @@ public:
             metadata.binding_epoch != binding_epoch_) {
             return;
         }
+        auto previous = probe_->pipeline_last_token.load(std::memory_order_relaxed);
+        while (metadata.frame_token > previous) {
+            if (probe_->pipeline_last_token.compare_exchange_weak(
+                    previous, metadata.frame_token, std::memory_order_relaxed)) {
+                if (metadata.decoded_at != Clock::time_point{}) {
+                    probe_->pipeline_submit.Add(std::chrono::duration_cast<std::chrono::microseconds>(
+                        source_time - metadata.decoded_at));
+                }
+                break;
+            }
+        }
         if (const auto telemetry = telemetry_.lock()) {
             telemetry->RecordRemoteVideoRenderSubmit(
                 series_key_, room_generation_, binding_epoch_,
@@ -115,6 +125,7 @@ public:
         }
         auto* target = &probe_->draw_submit;
         const std::string_view point(measurement_point);
+        if (point == "draw_submit") probe_->pipeline_draw.Add(duration);
         if (point == "qt_cpu_convert") {
             target = &probe_->cpu_convert;
         } else if (point.find("upload") != std::string_view::npos) {
@@ -684,13 +695,16 @@ public:
     using Clock = std::chrono::steady_clock;
     using MetadataFactory =
         std::function<render::RenderFrameMetadata(Clock::time_point)>;
+    using PacketMetadataLookup =
+        std::function<std::optional<VideoFrameMetadata>(std::uint32_t)>;
 
     explicit NativeVideoTrackSink(
         std::function<Track::I420VideoFrameDelivery(Clock::time_point, int, int, bool)> callback,
         std::shared_ptr<telemetry::VideoActivityProbe> activity_probe,
         MetadataFactory metadata_factory = {},
         std::function<void(std::chrono::nanoseconds)> duration_probe = {},
-        std::function<void(std::chrono::nanoseconds, std::chrono::nanoseconds)> phase_probe = {}
+        std::function<void(std::chrono::nanoseconds, std::chrono::nanoseconds)> phase_probe = {},
+        PacketMetadataLookup packet_metadata_lookup = {}
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         , std::shared_ptr<const E2eeManager::MediaObservation> trace_observation = {}
         , uint64_t trace_binding_serial = 0
@@ -701,6 +715,7 @@ public:
         , metadata_factory_(std::move(metadata_factory))
         , duration_probe_(std::move(duration_probe))
         , phase_probe_(std::move(phase_probe))
+        , packet_metadata_lookup_(std::move(packet_metadata_lookup))
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         , trace_observation_(std::move(trace_observation))
         , trace_binding_serial_(trace_binding_serial)
@@ -732,6 +747,9 @@ public:
         telemetry::callback_diagnostic::Mark(DiagnosticPoint::MetadataBegin);
         auto metadata = metadata_factory_
             ? metadata_factory_(source_time) : render::RenderFrameMetadata{};
+        if (packet_metadata_lookup_) {
+            metadata.packet_metadata = packet_metadata_lookup_(rtc_frame.rtp_timestamp());
+        }
         telemetry::callback_diagnostic::Mark(DiagnosticPoint::MetadataEnd);
         diagnostic_trace.Identity(metadata.room_generation, metadata.binding_epoch,
             metadata.frame_token, rtc_frame.width(), rtc_frame.height());
@@ -739,12 +757,12 @@ public:
         const bool retained = endpoint_ && endpoint_->Offer(rtc_frame, metadata, activity_probe_);
         auto delivery = callback_(source_time, rtc_frame.width(), rtc_frame.height(), retained);
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
-        if (android::GetAndroidImageLease(rtc_frame)) delivery.DeliverNative(rtc_frame);
+        if (android::GetAndroidImageLease(rtc_frame)) delivery.DeliverNative(rtc_frame, metadata);
 #else
         if (HasNativeVideoFrameExtractor() &&
             rtc_frame.video_frame_buffer() &&
             rtc_frame.video_frame_buffer()->type() == webrtc::VideoFrameBuffer::Type::kNative) {
-            delivery.DeliverNative(rtc_frame);
+            delivery.DeliverNative(rtc_frame, metadata);
         }
 #endif
         activity_probe_->admission_rejected_rate.fetch_add(delivery.rejected_rate, std::memory_order_relaxed);
@@ -805,6 +823,7 @@ private:
     MetadataFactory metadata_factory_;
     std::function<void(std::chrono::nanoseconds)> duration_probe_;
     std::function<void(std::chrono::nanoseconds, std::chrono::nanoseconds)> phase_probe_;
+    PacketMetadataLookup packet_metadata_lookup_;
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     std::shared_ptr<const E2eeManager::MediaObservation> trace_observation_;
     uint64_t trace_binding_serial_ = 0;
@@ -1752,6 +1771,36 @@ void Room::DetachRemotePublicationMedia(RemoteTrackPublication* publication,
     // replacement calls idempotent.
     DetachRemoteTrackSinks(TakeRemoteTrackSinkForBindingSerial(binding_serial));
 
+    std::shared_ptr<E2eeManager> retire_e2ee;
+    std::string retire_identity;
+    std::string retire_track_sid;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (e2ee_manager_ && participant && canonical) {
+            const auto current_participant = remote_participants_.find(participant->sid());
+            const bool participant_current =
+                current_participant != remote_participants_.end() &&
+                current_participant->second.get() == participant.get() &&
+                participant->get_remote_publication(canonical->sid()) == canonical;
+            const auto* intent = participant_current
+                ? FindSubscriptionIntentLocked(MakeSubscriptionIntentKeyLocked(
+                      participant->sid(), participant->identity(), canonical->sid()))
+                : nullptr;
+            const bool remain_subscribed = participant_current &&
+                intent && intent->subscribed &&
+                canonical->is_subscribed() &&
+                canonical->subscription_error() == TrackPublication::SubscriptionError::None;
+            if (!remain_subscribed) {
+                retire_e2ee = e2ee_manager_;
+                retire_identity = participant->identity();
+                retire_track_sid = canonical->sid();
+            }
+        }
+    }
+    if (retire_e2ee) {
+        retire_e2ee->RetireTrackControl(retire_identity, retire_track_sid, generation);
+    }
+
     if (notify_listener && track) {
         for (const auto& listener : listeners) {
             DeliverListener({generation}, listener, [&](RoomListener& target) {
@@ -1844,6 +1893,7 @@ void Room::AttachRemoteTrackToParticipant(
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> retired_rtc_track;
     double native_volume = 1.0;
     bool initial_output_muted = false;
+    bool enable_packet_trailer = false;
     uint64_t delivery_generation = 0;
 
     {
@@ -1951,6 +2001,7 @@ void Room::AttachRemoteTrackToParticipant(
         subscription_revision = subscription_intent.revision;
         subscription_accepted_at = subscription_intent.accepted_at;
         initial_output_muted = audio_output_muted_;
+        enable_packet_trailer = session_enable_packet_trailer_;
         receive_e2ee = e2ee_manager_;
         binding_serial = next_remote_track_binding_serial_++;
         media_binding = std::make_shared<MediaBindingState>(
@@ -1989,8 +2040,33 @@ void Room::AttachRemoteTrackToParticipant(
                 diagnostic::EmitBusinessEvent(
                     diagnostic::Event::Issue(diagnostic::IssueCode::NativeCleanupFailed));
             }
+            if (receive_e2ee && participant) {
+                bool should_retire = true;
+                {
+                    std::lock_guard lock(room_mutex_);
+                    const auto current_participant = remote_participants_.find(participant->sid());
+                    if (current_participant != remote_participants_.end() &&
+                        current_participant->second.get() == participant.get() &&
+                        participant->get_publication(track_id) == pub) {
+                        const auto* intent = FindSubscriptionIntentLocked(subscription_key);
+                        if (intent && intent->subscribed &&
+                            (!remote_publication || remote_publication->is_subscribed()) &&
+                            pub->subscription_error() == TrackPublication::SubscriptionError::None) {
+                            should_retire = false;
+                        }
+                    }
+                }
+                if (should_retire) {
+                    receive_e2ee->RetireTrackControl(participant->identity(), track_id, generation);
+                }
+            }
         }
     });
+    webrtc::scoped_refptr<PacketTrailerTransformer> receive_packet_trailer;
+    if (receiver && kind == TrackKind::Video && enable_packet_trailer) {
+        receive_packet_trailer = webrtc::make_ref_counted<PacketTrailerTransformer>(
+            PacketTrailerTransformer::Direction::kReceive);
+    }
     if (receive_e2ee && receive_e2ee->enabled()) {
         if (!receiver) return;
         auto gate = EnsureReceiverCryptoGate(receiver, generation);
@@ -2018,12 +2094,18 @@ void Room::AttachRemoteTrackToParticipant(
             receive_trace_observation->frame_trace->Record(record);
         }
 #endif
-        if (!gate->SetTarget(binding_serial, std::move(cryptor))) return;
+        webrtc::scoped_refptr<webrtc::FrameTransformerInterface> target_transformer = std::move(cryptor);
+        if (receive_packet_trailer) {
+            target_transformer = CreateChainedFrameTransformer(
+                std::move(target_transformer), receive_packet_trailer);
+        }
+        if (!gate->SetTarget(binding_serial, std::move(target_transformer))) return;
     }
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     else if (receiver && kind == TrackKind::Video) {
         std::shared_ptr<MediaReceiverGate> diagnostic_gate;
         bool install_hook = false;
+        bool install_standalone_trailer = false;
         {
             std::lock_guard lock(room_mutex_);
             // Never replace a crypto gate, even when an old encryption owner
@@ -2047,11 +2129,21 @@ void Room::AttachRemoteTrackToParticipant(
                 }
                 received_frame_diagnostic = std::make_shared<telemetry::ReceivedFrameDiagnostic>(
                     std::shared_ptr<const std::atomic<bool>>(media_binding, &media_binding->active));
+            } else if (receive_packet_trailer && !crypto_hook_present &&
+                       e2ee_manager_ == receive_e2ee && (!receive_e2ee || !receive_e2ee->enabled()) &&
+                       pub->encryption() == TrackEncryption::None &&
+                       (generation == 0 || IsNativeGenerationCurrentLocked(generation))) {
+                install_standalone_trailer = true;
             }
         }
         if (diagnostic_gate) {
-            auto passthrough = webrtc::make_ref_counted<telemetry::ReceivedFrameDiagnosticPassthrough>(
-                received_frame_diagnostic);
+            webrtc::scoped_refptr<webrtc::FrameTransformerInterface> passthrough =
+                webrtc::make_ref_counted<telemetry::ReceivedFrameDiagnosticPassthrough>(
+                    received_frame_diagnostic);
+            if (receive_packet_trailer) {
+                passthrough = CreateChainedFrameTransformer(
+                    std::move(passthrough), receive_packet_trailer);
+            }
             if (diagnostic_gate->SetTarget(binding_serial, std::move(passthrough))) {
                 // RtpReceiver dispatches registration to its worker, exactly as
                 // EnsureReceiverCryptoGate does. No Room lock crosses that call.
@@ -2060,6 +2152,29 @@ void Room::AttachRemoteTrackToParticipant(
                 received_frame_diagnostic->Retire();
                 received_frame_diagnostic.reset();
             }
+        } else if (install_standalone_trailer && receive_packet_trailer) {
+            receiver->SetFrameTransformer(receive_packet_trailer);
+        }
+    }
+#else
+    else if (receiver && kind == TrackKind::Video && receive_packet_trailer) {
+        bool install_standalone_trailer = false;
+        {
+            std::lock_guard lock(room_mutex_);
+            const bool crypto_hook_present = std::any_of(
+                receiver_crypto_gates_.begin(), receiver_crypto_gates_.end(),
+                [&](const auto& entry) {
+                    return entry.first.second == receiver.get() && !entry.second.expired();
+                });
+            if (!crypto_hook_present &&
+                e2ee_manager_ == receive_e2ee && (!receive_e2ee || !receive_e2ee->enabled()) &&
+                pub->encryption() == TrackEncryption::None &&
+                (generation == 0 || IsNativeGenerationCurrentLocked(generation))) {
+                install_standalone_trailer = true;
+            }
+        }
+        if (install_standalone_trailer) {
+            receiver->SetFrameTransformer(receive_packet_trailer);
         }
     }
 #endif
@@ -2488,7 +2603,13 @@ void Room::AttachRemoteTrackToParticipant(
                 metadata.decoded_at = decoded_at;
                 metadata.observer = render_telemetry_observer;
                 return metadata;
-            }, std::move(duration_probe), std::move(phase_probe)
+            }, std::move(duration_probe), std::move(phase_probe),
+               receive_packet_trailer
+                   ? NativeVideoTrackSink::PacketMetadataLookup(
+                         [receive_packet_trailer](std::uint32_t rtp_timestamp) {
+                             return receive_packet_trailer->LookupReceiveMetadata(rtp_timestamp);
+                         })
+                   : NativeVideoTrackSink::PacketMetadataLookup{}
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
             , receive_trace_observation, binding_serial
 #endif
@@ -2584,6 +2705,9 @@ void Room::AttachRemoteTrackToParticipant(
                 remote_publication.get(), /*notify_listener=*/false, binding_serial);
         } else {
             DetachRemoteTrackSinks(TakeRemoteTrackSinkForBindingSerial(binding_serial));
+            if (receive_e2ee && participant) {
+                receive_e2ee->RetireTrackControl(participant->identity(), track_id, generation);
+            }
         }
         return;
     }

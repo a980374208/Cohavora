@@ -14,21 +14,25 @@ struct cohavora_offline_asr {
 };
 
 uint8_t cohavora_offline_asr_is_backend_available(void) {
-    return cohavora::speech::GetActiveVoskApi().IsComplete() ? 1u : 0u;
+    return GuardValue<uint8_t>(0u, []() -> uint8_t {
+        return cohavora::speech::GetActiveVoskApi().IsComplete() ? 1u : 0u;
+    });
 }
 
 uint8_t cohavora_offline_asr_is_sherpa_available(void) {
-    return cohavora::speech::ProbeSystemOfflineAsrBackends().sherpa_present ? 1u : 0u;
+    return GuardValue<uint8_t>(0u, []() -> uint8_t {
+        return cohavora::speech::ProbeSystemOfflineAsrBackends().sherpa_present ? 1u : 0u;
+    });
 }
 
 cohavora_offline_asr* cohavora_offline_asr_create(
     const cohavora_offline_asr_options* options,
     cohavora_offline_asr_caption_fn callback,
     void* user_data) {
-    if (!HasValidStructSize(options) || IsNullOrEmpty(options->model_path) || !callback) {
-        return nullptr;
-    }
-    try {
+    return GuardValue<cohavora_offline_asr*>(nullptr, [&]() -> cohavora_offline_asr* {
+        if (!HasValidStructSize(options) || IsNullOrEmpty(options->model_path) || !callback) {
+            return nullptr;
+        }
         cohavora::speech::OfflineAsrOptions core_opts;
         core_opts.model_path = SafeString(options->model_path);
         core_opts.language = IsNullOrEmpty(options->language)
@@ -54,11 +58,8 @@ cohavora_offline_asr* cohavora_offline_asr_create(
         if (!engine->Start()) {
             return nullptr;
         }
-        auto* handle = new (std::nothrow) cohavora_offline_asr{std::move(engine)};
-        return handle;
-    } catch (...) {
-        return nullptr;
-    }
+        return new cohavora_offline_asr{std::move(engine)};
+    });
 }
 
 uint8_t cohavora_offline_asr_offer_pcm(
@@ -69,10 +70,10 @@ uint8_t cohavora_offline_asr_offer_pcm(
     size_t sample_count,
     int32_t sample_rate,
     int32_t channels) {
-    if (!asr || !asr->engine) {
-        return 0u;
-    }
-    try {
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!asr || !asr->engine) {
+            return 0u;
+        }
         return asr->engine->OfferFrame(
                    SafeString(speaker),
                    SafeString(track),
@@ -82,23 +83,27 @@ uint8_t cohavora_offline_asr_offer_pcm(
                    channels)
                    ? 1u
                    : 0u;
-    } catch (...) {
-        return 0u;
-    }
+    });
 }
 
 void cohavora_offline_asr_stop(cohavora_offline_asr* asr) {
-    if (asr && asr->engine) {
-        asr->engine->Stop();
-    }
+    GuardVoid([&]() {
+        if (asr && asr->engine) {
+            asr->engine->Stop();
+        }
+    });
 }
 
 void cohavora_offline_asr_destroy(cohavora_offline_asr* asr) {
     if (!asr) {
         return;
     }
-    if (asr->engine) {
-        asr->engine->Stop();
-    }
-    delete asr;
+    GuardVoid([&]() {
+        if (asr->engine) {
+            asr->engine->Stop();
+        }
+    });
+    GuardVoid([&]() {
+        delete asr;
+    });
 }

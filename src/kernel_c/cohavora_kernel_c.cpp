@@ -1,4 +1,6 @@
 #include "cohavora_kernel_c.h"
+#include "kernel_c_internal.h"
+#include "invite_key_room.h"
 
 #include "src/business_c/business_c_common.h"
 #include "src/core/local_meeting_recorder.h"
@@ -24,10 +26,14 @@
 #include "render/native_video_frame_contract.h"
 #include "render/owned_i420_frame.h"
 #include "rpc/rpc_types.h"
+#include "signal/signal_client.h"
 #include "rtc/audio_source.h"
+#include "rtc/encoded_video_source.h"
 #include "rtc/video_frame.h"
 #include "rtc/video_source.h"
 #include "rtc/webrtc_manager.h"
+#include "signal/token_source.h"
+#include "signal/websocket_client.h"
 #include "api/video/i420_buffer.h"
 #include "api/video/video_frame.h"
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
@@ -37,9 +43,10 @@
 #include "telemetry/stats.h"
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
 #include "src/automation/automation_ws_server.h"
+#endif
+
 #include <new>
 #include <nlohmann/json.hpp>
-#endif
 
 #include <asio.hpp>
 #include <asio/ssl.hpp>
@@ -120,6 +127,7 @@ uint64_t EstimateI420FrameBytes(const livekit::render::OwnedI420Frame& src) noex
 struct cohavora_video_frame {
     std::atomic<uint32_t> ref_count{1};
     livekit::render::OwnedI420Frame::Ptr i420;
+    livekit::render::RenderFrameMetadata native_render_metadata;
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
     std::shared_ptr<livekit::android::NativeImageReader::Frame> android_lease;
 #endif
@@ -196,12 +204,12 @@ struct cohavora_video_frame {
 namespace {
 
 namespace wb = livekit::whiteboard;
+using namespace cohavora::kernel_c_detail;
 
 constexpr std::size_t kMaxTlsChainDepth = 16;
 constexpr std::size_t kMaxTlsDerCertBytes = 64 * 1024;
 constexpr std::size_t kMaxPemBundleBytes = 2 * 1024 * 1024;
 constexpr std::size_t kMaxRpcResponsePayloadBytes = 64 * 1024;
-constexpr std::size_t kMaxTextReaderWorkers = 8;
 constexpr std::size_t kMaxConcurrentTextReaders = 64;
 
 using BioPtr = std::unique_ptr<BIO, decltype(&BIO_free)>;
@@ -808,6 +816,21 @@ cohavora_status MapPublishDataTrackError(livekit::PublishDataTrackErrorCode code
     }
 }
 
+cohavora_status MapSubscribeDataTrackError(livekit::SubscribeDataTrackErrorCode code) noexcept {
+    switch (code) {
+    case livekit::SubscribeDataTrackErrorCode::Timeout:
+        return COHAVORA_STATUS_TIMEOUT;
+    case livekit::SubscribeDataTrackErrorCode::Disconnected:
+        return COHAVORA_STATUS_DISCONNECTED;
+    case livekit::SubscribeDataTrackErrorCode::Unpublished:
+        return COHAVORA_STATUS_NOT_FOUND;
+    case livekit::SubscribeDataTrackErrorCode::InvalidHandle:
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    default:
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
 cohavora_status MapTryPushError(livekit::LocalDataTrackTryPushErrorCode code) noexcept {
     switch (code) {
     case livekit::LocalDataTrackTryPushErrorCode::QueueFull:
@@ -884,23 +907,6 @@ bool SerializeDerCert(X509* cert, std::vector<uint8_t>& out_der) {
     unsigned char* dst = out_der.data();
     return i2d_X509(cert, &dst) == len;
 }
-
-struct TlsCallbackState {
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool active = true;
-    std::size_t in_flight = 0;
-    cohavora_tls_verify_fn verify_fn = nullptr;
-    void* user_data = nullptr;
-
-    void ShutdownAndDrain() {
-        std::unique_lock lock(mutex);
-        active = false;
-        cv.wait(lock, [this] { return in_flight == 0; });
-        verify_fn = nullptr;
-        user_data = nullptr;
-    }
-};
 
 struct InFlightGuard {
     TlsCallbackState* state;
@@ -1017,116 +1023,6 @@ int HostTlsCertVerifyCallback(X509_STORE_CTX* store_ctx, void* arg) {
     return 1;
 }
 
-class AbiCallbackGate final {
-public:
-    class Ticket final {
-    public:
-        Ticket() = default;
-        explicit Ticket(AbiCallbackGate* gate) : gate_(gate), previous_(current_) { current_ = this; }
-        Ticket(Ticket&&) = delete;
-        Ticket& operator=(Ticket&&) = delete;
-        Ticket(const Ticket&) = delete;
-        ~Ticket() {
-            if (gate_) {
-                current_ = previous_;
-                gate_->Leave();
-            }
-        }
-        explicit operator bool() const noexcept { return gate_ != nullptr; }
-
-    private:
-        friend class AbiCallbackGate;
-        inline static thread_local Ticket* current_ = nullptr;
-        Ticket* previous_ = nullptr;
-        AbiCallbackGate* gate_ = nullptr;
-    };
-
-    Ticket TryEnter(std::uint64_t expected_epoch = 0, bool check_epoch = false) {
-        std::lock_guard lock(mutex_);
-        if (closed_) return {};
-        if (check_epoch && wb_epoch_ != expected_epoch) return {};
-        ++in_flight_;
-        return Ticket(this);
-    }
-
-    Ticket TryEnterMediaPlan(std::uint64_t expected_epoch) {
-        std::lock_guard lock(mutex_);
-        if (closed_ || media_plan_epoch_ != expected_epoch) return {};
-        ++in_flight_;
-        return Ticket(this);
-    }
-
-    std::uint64_t BeginWhiteboardEpoch() {
-        std::lock_guard lock(mutex_);
-        return ++wb_epoch_;
-    }
-
-    void CloseWhiteboardEpoch() {
-        std::lock_guard lock(mutex_);
-        ++wb_epoch_;
-    }
-
-    std::uint64_t BeginMediaPlanEpoch() {
-        std::lock_guard lock(mutex_);
-        return ++media_plan_epoch_;
-    }
-
-    void CloseMediaPlanEpoch() {
-        std::lock_guard lock(mutex_);
-        ++media_plan_epoch_;
-    }
-
-    bool InCallbackOnThisThread() const {
-        for (auto* ticket = Ticket::current_; ticket; ticket = ticket->previous_) {
-            if (ticket->gate_ == this) return true;
-        }
-        return false;
-    }
-
-    void CloseAndDrain() {
-        std::unique_lock lock(mutex_);
-        closed_ = true;
-        ++wb_epoch_;
-        ++media_plan_epoch_;
-        cv_.wait(lock, [this] { return in_flight_ == 0; });
-    }
-
-    void CloseWithoutDrain() {
-        std::lock_guard lock(mutex_);
-        closed_ = true;
-        ++wb_epoch_;
-        ++media_plan_epoch_;
-    }
-
-private:
-    void Leave() {
-        std::lock_guard lock(mutex_);
-        if (in_flight_ > 0) {
-            --in_flight_;
-        }
-        cv_.notify_all();
-    }
-
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    bool closed_ = false;
-    std::uint64_t wb_epoch_ = 0;
-    std::uint64_t media_plan_epoch_ = 0;
-    std::size_t in_flight_ = 0;
-};
-
-struct MediaTrackSubscription {
-    livekit::Track::I420VideoFrameSubscription video_sub;
-    livekit::Track::AudioFrameSubscription audio_sub;
-};
-
-struct RegisteredRpcBinding {
-    cohavora_rpc_handler_fn handler = nullptr;
-    void* user_data = nullptr;
-};
-
-class RemoteMediaPlanController;
-
 struct RemoteMediaPlanStatusSummary {
     uint64_t native_room_generation = 0;
     uint64_t catalog_revision = 0;
@@ -1143,121 +1039,10 @@ struct RemoteMediaPlanStatusSummary {
     size_t selected_audio_count = 0;
 };
 
-struct AsyncTeardownTracker final : public std::enable_shared_from_this<AsyncTeardownTracker> {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::vector<std::thread> threads;
-    std::size_t active = 0;
-
-    void Spawn(std::function<void()> fn) {
-        std::lock_guard lock(mutex);
-        ++active;
-        try {
-            threads.emplace_back([self = shared_from_this(), fn = std::move(fn)]() mutable {
-                try {
-                    fn();
-                } catch (...) {
-                }
-                std::lock_guard done_lock(self->mutex);
-                if (self->active > 0) --self->active;
-                if (self->active == 0) self->cv.notify_all();
-            });
-        } catch (...) {
-            if (active > 0) --active;
-            if (active == 0) cv.notify_all();
-            throw;
-        }
-    }
-
-    void JoinAll() {
-        for (;;) {
-            std::vector<std::thread> batch;
-            {
-                std::unique_lock lock(mutex);
-                cv.wait(lock, [this]() { return active == 0; });
-                batch.swap(threads);
-            }
-            if (batch.empty()) break;
-            for (auto& t : batch) {
-                if (t.joinable()) {
-                    if (t.get_id() == std::this_thread::get_id()) {
-                        t.detach();
-                    } else {
-                        t.join();
-                    }
-                }
-            }
-        }
-    }
-};
-
-struct RoomState final : public std::enable_shared_from_this<RoomState> {
-    explicit RoomState(std::shared_ptr<livekit::KernelRuntime> lease)
-        : runtime_lease(std::move(lease)),
-          io_ctx(std::make_shared<asio::io_context>()),
-          work_guard(asio::make_work_guard(*io_ctx)),
-          gate(std::make_shared<AbiCallbackGate>()),
-          text_reader_pool(
-              std::make_unique<livekit::detail::BoundedIdleWorkerPool>(kMaxTextReaderWorkers)) {}
-
-    void StartIoThread() {
-        io_thread = std::thread([ctx = io_ctx] { ctx->run(); });
-    }
-
-    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
-    std::shared_ptr<AsyncTeardownTracker> teardown_tracker;
-    std::shared_ptr<asio::io_context> io_ctx;
-    asio::executor_work_guard<asio::io_context::executor_type> work_guard;
-    std::thread io_thread;
-
-    std::shared_ptr<livekit::Room> native_room;
-    std::shared_ptr<livekit::RoomListener> room_listener;
-    std::shared_ptr<AbiCallbackGate> gate;
-
-    std::mutex state_mutex;
-    bool destroyed = false;
-    bool connect_in_flight = false;
-    bool caption_agent = false;
-    bool disconnect_in_flight = false;
-    std::vector<std::weak_ptr<livekit::LocalAudioTrack>> mute_on_reconnect_tracks;
-    std::vector<std::weak_ptr<livekit::LocalVideoTrack>> mute_on_reconnect_video_tracks;
-    std::unordered_map<std::string, std::string> republished_track_sids;
-
-    cohavora_room_callbacks room_callbacks{};
-
-    std::mutex wb_mutex;
-    std::shared_ptr<wb::SessionController> wb_controller;
-    std::shared_ptr<wb::RoomWhiteboardListener> wb_listener;
-    std::optional<asio::any_io_executor> wb_strand;
-    std::string wb_document_id;
-    std::string wb_local_identity;
-
-    std::mutex media_plan_mutex;
-    std::shared_ptr<RemoteMediaPlanController> media_plan_controller;
-    std::shared_ptr<livekit::RoomListener> media_plan_listener;
-    std::optional<asio::any_io_executor> media_plan_strand;
-
-    std::mutex media_mutex;
-    cohavora_room_media_callbacks media_callbacks{};
-    std::weak_ptr<cohavora::media::LocalMeetingRecorder> attached_recorder;
-    std::unordered_map<const livekit::Track*, MediaTrackSubscription> media_subs;
-
-    std::mutex data_mutex;
-    cohavora_room_data_callbacks data_callbacks{};
-    std::vector<std::shared_ptr<livekit::TextStreamReader>> active_text_readers;
-    std::unique_ptr<livekit::detail::BoundedIdleWorkerPool> text_reader_pool;
-
-    std::mutex e2ee_mutex;
-    cohavora_room_e2ee_callbacks e2ee_callbacks{};
-
-    std::mutex rpc_mutex;
-    std::unordered_map<std::string, RegisteredRpcBinding> registered_rpcs;
-};
-
-livekit::RpcHandler MakeRpcBridgeHandler(
+livekit::RpcHandler MakeRpcBridgeHandlerV2(
     std::weak_ptr<RoomState> weak_state,
     std::string method_name,
-    cohavora_rpc_handler_fn handler,
+    cohavora_rpc_handler_v2_fn handler,
     void* user_data) {
     return [weak_state, method_name = std::move(method_name), handler, user_data](
                const livekit::RpcInvocationData& inv) -> asio::awaitable<std::string> {
@@ -1284,13 +1069,18 @@ livekit::RpcHandler MakeRpcBridgeHandler(
 
         std::string payload_buf(kMaxRpcResponsePayloadBytes, '\0');
         std::string error_buf(512, '\0');
-        cohavora_rpc_handler_result c_res{};
+        std::string error_data_buf(livekit::RpcPacket::kMaxPayloadBytes, '\0');
+        cohavora_rpc_handler_result_v2 c_res{};
+        c_res.struct_size = sizeof(c_res);
         c_res.rpc_error_code = 0;
         c_res.out_payload_buf = payload_buf.data();
         c_res.out_payload_cap = payload_buf.size();
         c_res.out_payload_len = 0;
         c_res.out_error_buf = error_buf.data();
         c_res.out_error_cap = error_buf.size();
+        c_res.out_error_data_buf = error_data_buf.data();
+        c_res.out_error_data_cap = error_data_buf.size();
+        c_res.out_error_data_len = 0;
 
         const cohavora_status status = handler(&c_inv, &c_res, user_data);
         if (status == COHAVORA_STATUS_OK && c_res.rpc_error_code == 0) {
@@ -1307,10 +1097,13 @@ livekit::RpcHandler MakeRpcBridgeHandler(
         const std::string safe_err = error_buf.empty()
             ? std::string("RPC handler rejected call")
             : livekit::secure_log::SanitizeForOutput(error_buf);
+        const size_t clamped_err_data_len =
+            std::min(c_res.out_error_data_len, error_data_buf.size());
+        std::string error_data = error_data_buf.substr(0, clamped_err_data_len);
         const auto code = c_res.rpc_error_code != 0
             ? static_cast<livekit::RpcErrorCode>(c_res.rpc_error_code)
             : livekit::RpcErrorCode::APPLICATION_ERROR;
-        throw livekit::RpcError(code, safe_err);
+        throw livekit::RpcError(code, safe_err, std::move(error_data));
     };
 }
 
@@ -1328,9 +1121,11 @@ void BindPendingRpcsToLocalParticipant(
     }
     std::weak_ptr<RoomState> weak_state = state.weak_from_this();
     for (const auto& [method, binding] : copy) {
-        local->registerRpcMethod(
-            method,
-            MakeRpcBridgeHandler(weak_state, method, binding.handler, binding.user_data));
+        if (binding.handler_v2) {
+            local->registerRpcMethod(
+                method,
+                MakeRpcBridgeHandlerV2(weak_state, method, binding.handler_v2, binding.user_data));
+        }
     }
 }
 
@@ -1396,6 +1191,20 @@ public:
     void OnDisconnected(livekit::RoomDisconnectReason reason, const std::string&) override {
         auto owner = state_.lock();
         if (!owner) return;
+        std::vector<std::shared_ptr<RemoteDataTrackStreamState>> streams_to_close;
+        {
+            std::lock_guard lock(owner->data_mutex);
+            owner->remote_data_tracks.clear();
+            for (const auto& weak_s : owner->active_remote_data_streams) {
+                if (auto s = weak_s.lock()) {
+                    streams_to_close.push_back(std::move(s));
+                }
+            }
+            owner->active_remote_data_streams.clear();
+        }
+        for (auto& s : streams_to_close) {
+            s->Close(false);
+        }
         auto ticket = owner->gate->TryEnter();
         if (!ticket) return;
         const auto cb = owner->room_callbacks.on_disconnected;
@@ -1583,6 +1392,25 @@ public:
         }
     }
 
+    void OnSipDtmfReceived(
+        uint32_t code,
+        const std::string& digit,
+        std::shared_ptr<livekit::RemoteParticipant> participant) override {
+        auto owner = state_.lock();
+        if (!owner) return;
+        auto ticket = owner->gate->TryEnter();
+        if (!ticket) return;
+        cohavora_room_data_callbacks cb{};
+        {
+            std::lock_guard lock(owner->data_mutex);
+            cb = owner->data_callbacks;
+        }
+        if (cb.on_sip_dtmf_received) {
+            const std::string p_id = participant ? participant->identity() : std::string{};
+            cb.on_sip_dtmf_received(p_id.c_str(), code, digit.c_str(), cb.user_data);
+        }
+    }
+
     void OnTextStreamOpened(
         std::shared_ptr<livekit::TextStreamReader> reader,
         std::shared_ptr<livekit::Participant> participant) override {
@@ -1670,6 +1498,7 @@ public:
         cohavora_room_data_callbacks cb{};
         {
             std::lock_guard lock(owner->data_mutex);
+            owner->remote_data_tracks[track->sid()] = track;
             cb = owner->data_callbacks;
         }
         if (cb.on_remote_data_track_published) {
@@ -1693,6 +1522,7 @@ public:
         cohavora_room_data_callbacks cb{};
         {
             std::lock_guard lock(owner->data_mutex);
+            owner->remote_data_tracks.erase(sid);
             cb = owner->data_callbacks;
         }
         if (cb.on_remote_data_track_unpublished) {
@@ -1765,10 +1595,12 @@ void BindRemoteTrackSubscriptions(
                 deliver_video(std::move(handle));
             }
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
-            , {}, {}, {}, [deliver_video](const webrtc::VideoFrame& frame) {
+            , {}, {}, {}, [deliver_video](const webrtc::VideoFrame& frame,
+                                  const livekit::render::RenderFrameMetadata& metadata) {
                 auto lease = livekit::android::GetAndroidImageLease(frame);
                 if (!lease) return;
                 auto handle = std::make_unique<cohavora_video_frame>();
+                handle->native_render_metadata = metadata;
                 handle->native_desc = lease->descriptor();
                 handle->native_desc.timestamp_us = frame.timestamp_us();
                 handle->native_desc.rotation_degrees = static_cast<uint32_t>(frame.rotation());
@@ -1778,7 +1610,8 @@ void BindRemoteTrackSubscriptions(
                 deliver_video(std::move(handle));
             }
 #else
-            , {}, {}, {}, [deliver_video](const webrtc::VideoFrame& frame) {
+            , {}, {}, {}, [deliver_video](const webrtc::VideoFrame& frame,
+                                  const livekit::render::RenderFrameMetadata& metadata) {
                 const auto extractor = livekit::GetNativeVideoFrameExtractor();
                 if (!extractor) return;
                 lk_native_frame_descriptor desc{};
@@ -1790,6 +1623,7 @@ void BindRemoteTrackSubscriptions(
                 desc.timestamp_us = frame.timestamp_us();
                 desc.rotation_degrees = static_cast<uint32_t>(frame.rotation());
                 auto handle = std::make_unique<cohavora_video_frame>();
+                handle->native_render_metadata = metadata;
                 handle->has_native = true;
                 handle->native_desc = desc;
                 handle->native_buffer = frame.video_frame_buffer();
@@ -1877,6 +1711,10 @@ void RetireWhiteboardOnState(RoomState& state) {
         controller = std::move(state.wb_controller);
         listener = std::move(state.wb_listener);
         strand = std::move(state.wb_strand);
+        state.wb_document_id.clear();
+        state.wb_local_identity.clear();
+        state.wb_locked.store(0u, std::memory_order_release);
+        state.wb_writers_open.store(1u, std::memory_order_release);
     }
 
     if (state.native_room && listener) {
@@ -1896,6 +1734,9 @@ void RetireWhiteboardOnState(RoomState& state) {
     }
 }
 
+} // namespace
+
+namespace cohavora::kernel_c_detail {
 class RemoteMediaPlanController final
     : public std::enable_shared_from_this<RemoteMediaPlanController> {
 public:
@@ -2301,6 +2142,9 @@ private:
     uint64_t last_applied_policy_ = 0;
     uint64_t last_applied_view_ = 0;
 };
+} // namespace cohavora::kernel_c_detail
+
+namespace {
 
 class CAbiDemandRoomListener final : public livekit::RoomListener {
 public:
@@ -2409,6 +2253,22 @@ void TeardownRoomState(
     state->gate->CloseAndDrain();
     CloseAndDrainTextReaders(*state);
 
+    std::vector<std::shared_ptr<RemoteDataTrackStreamState>> dt_streams;
+    {
+        std::lock_guard lock(state->data_mutex);
+        state->remote_data_tracks.clear();
+        for (const auto& weak_s : state->active_remote_data_streams) {
+            if (auto s = weak_s.lock()) {
+                dt_streams.push_back(std::move(s));
+            }
+        }
+        state->active_remote_data_streams.clear();
+    }
+    for (auto& s : dt_streams) {
+        s->Close(true);
+    }
+    dt_streams.clear();
+
     std::unordered_map<const livekit::Track*, MediaTrackSubscription> subs;
     {
         std::lock_guard lock(state->media_mutex);
@@ -2515,40 +2375,13 @@ bool ParseRotationDegrees(uint32_t degrees, livekit::VideoRotation& out) noexcep
 
 } // namespace
 
-struct cohavora_kernel_runtime {
-    std::shared_ptr<livekit::KernelRuntime> lease;
-    std::shared_ptr<TlsCallbackState> tls_callback_state;
-    std::shared_ptr<AsyncTeardownTracker> teardown_tracker;
-
-};
-
-struct cohavora_room {
-    std::shared_ptr<RoomState> state;
-};
-
-struct cohavora_video_source {
-    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
-    std::shared_ptr<livekit::VideoSource> source;
-    std::atomic<bool> mute_on_reconnect{false};
-};
-
 void cohavora_video_source_mute_on_reconnect(cohavora_video_source* source) {
     if (source) source->mute_on_reconnect.store(true);
 }
 
-struct cohavora_audio_source {
-    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
-    std::shared_ptr<livekit::AudioSource> source;
-    std::atomic<bool> mute_on_reconnect{false};
-};
-
 void cohavora_audio_source_mute_on_reconnect(cohavora_audio_source* source) {
     if (source) source->mute_on_reconnect.store(true);
 }
-
-struct cohavora_local_data_track {
-    std::shared_ptr<livekit::LocalDataTrack> track;
-};
 
 uint32_t cohavora_kernel_abi_version(void) {
     return COHAVORA_KERNEL_C_ABI_VERSION;
@@ -2957,12 +2790,35 @@ cohavora_status cohavora_room_publish_agent_caption_ex(
     }
 }
 
-cohavora_status cohavora_room_publish_agent_caption(
-    cohavora_room* room, const char* speaker, const char* track, const char* segment,
-    const char* text, const char* language, uint8_t is_final) {
-    return cohavora_room_publish_agent_caption_ex(
-        room, speaker, track, segment, text, language, is_final, 0, "", "");
-}
+namespace {
+
+struct CohavoraConnectOptionsAbiBaseline {
+    uint32_t struct_size;
+    const char* url;
+    const char* token;
+    uint32_t connect_timeout_ms;
+    uint8_t auto_subscribe;
+    uint8_t allow_insecure_transport;
+    uint8_t signaling_only;
+    uint8_t reserved_v1_pad;
+    uint8_t adaptive_stream;
+    uint8_t auto_subscribe_data_track;
+    uint8_t has_extended_options;
+    uint8_t enable_packet_trailer;
+    uint8_t reserved_ext[4];
+    const cohavora_rtc_config* rtc_config;
+};
+
+static_assert(sizeof(cohavora_connect_options) == sizeof(CohavoraConnectOptionsAbiBaseline),
+              "cohavora_connect_options sizeof must remain ABI-frozen");
+static_assert(offsetof(cohavora_connect_options, rtc_config) ==
+                  offsetof(CohavoraConnectOptionsAbiBaseline, rtc_config),
+              "cohavora_connect_options.rtc_config offset must remain ABI-frozen");
+static_assert(offsetof(cohavora_connect_options, rtc_config) ==
+                  offsetof(cohavora_connect_options, adaptive_stream) + 8u,
+              "cohavora_connect_options extended flags block must remain 8 bytes");
+
+} // namespace
 
 cohavora_status cohavora_room_connect_async(
     cohavora_room* room,
@@ -2970,9 +2826,51 @@ cohavora_status cohavora_room_connect_async(
     cohavora_completion_fn on_complete,
     void* user_data) {
     try {
-        if (!room || !room->state || !HasValidStructSize(options) ||
+        if (!room || !room->state || !options ||
+            !HasValidStructSize(options) ||
             IsNullOrEmpty(options->url) || IsNullOrEmpty(options->token)) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+
+        std::optional<livekit::RtcConfig> parsed_rtc_config;
+        if (options->rtc_config != nullptr) {
+            const cohavora_rtc_config* rtc = options->rtc_config;
+            if (!HasValidStructSize(rtc) ||
+                rtc->ice_server_count > 32u ||
+                (rtc->ice_server_count > 0 && rtc->ice_servers == nullptr) ||
+                rtc->ice_transport_type < COHAVORA_ICE_TRANSPORT_ALL ||
+                rtc->ice_transport_type > COHAVORA_ICE_TRANSPORT_NO_HOST ||
+                rtc->continual_gathering_policy < COHAVORA_GATHER_ONCE ||
+                rtc->continual_gathering_policy > COHAVORA_GATHER_CONTINUALLY) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            livekit::RtcConfig cfg;
+            cfg.ice_transport_type = static_cast<livekit::IceTransportType>(rtc->ice_transport_type);
+            cfg.continual_gathering_policy =
+                static_cast<livekit::ContinualGatheringPolicy>(rtc->continual_gathering_policy);
+            cfg.force_relay = (rtc->force_relay != 0);
+            cfg.ice_servers.reserve(rtc->ice_server_count);
+            for (uint32_t i = 0; i < rtc->ice_server_count; ++i) {
+                const cohavora_ice_server& srv = rtc->ice_servers[i];
+                if (!HasValidStructSize(&srv) ||
+                    srv.url_count == 0 ||
+                    srv.url_count > 16u ||
+                    srv.urls == nullptr) {
+                    return COHAVORA_STATUS_INVALID_ARGUMENT;
+                }
+                livekit::IceServer out_srv;
+                out_srv.urls.reserve(srv.url_count);
+                for (uint32_t u = 0; u < srv.url_count; ++u) {
+                    if (IsNullOrEmpty(srv.urls[u]) || std::strlen(srv.urls[u]) > 1024u) {
+                        return COHAVORA_STATUS_INVALID_ARGUMENT;
+                    }
+                    out_srv.urls.emplace_back(srv.urls[u]);
+                }
+                if (srv.username) out_srv.username = srv.username;
+                if (srv.credential) out_srv.password = srv.credential;
+                cfg.ice_servers.push_back(std::move(out_srv));
+            }
+            parsed_rtc_config = std::move(cfg);
         }
 
         auto state = room->state;
@@ -2994,6 +2892,27 @@ cohavora_status cohavora_room_connect_async(
         sig_opts.auto_subscribe = (options->auto_subscribe != 0);
         sig_opts.allow_insecure_transport = (options->allow_insecure_transport != 0);
         sig_opts.create_webrtc_pc = (options->signaling_only == 0);
+        if (options->has_adaptive_stream != 0 ||
+            options->has_auto_subscribe_data_track != 0) {
+            if (options->has_adaptive_stream != 0) {
+                sig_opts.adaptive_stream = (options->adaptive_stream != 0);
+            }
+            if (options->has_auto_subscribe_data_track != 0) {
+                sig_opts.auto_subscribe_data_track =
+                    (options->auto_subscribe_data_track != 0);
+            }
+        } else if (options->has_extended_options != 0) {
+            sig_opts.adaptive_stream = (options->adaptive_stream != 0);
+            sig_opts.auto_subscribe_data_track = (options->auto_subscribe_data_track != 0);
+        }
+        if (options->has_enable_packet_trailer != 0) {
+            sig_opts.enable_packet_trailer = (options->enable_packet_trailer != 0);
+        } else if (options->enable_packet_trailer != 0) {
+            sig_opts.enable_packet_trailer = true;
+        }
+        if (parsed_rtc_config.has_value()) {
+            sig_opts.rtc_config = std::move(parsed_rtc_config);
+        }
         if (caption_agent) {
             sig_opts.auto_subscribe = false;
             sig_opts.auto_subscribe_data_track = false;
@@ -3107,8 +3026,8 @@ cohavora_status cohavora_room_disconnect_async(
     }
 }
 
-cohavora_status cohavora_room_visit_participants(
-    const cohavora_room* room, cohavora_participant_visitor_fn visit, void* user_data) {
+cohavora_status cohavora_room_visit_participants_v2(
+    const cohavora_room* room, cohavora_participant_visitor_v2_fn visit, void* user_data) {
     try {
         if (!room || !room->state || !visit) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const auto state = room->state;
@@ -3124,9 +3043,12 @@ cohavora_status cohavora_room_visit_participants(
         const auto remote = native->remote_participants();
         auto deliver = [&](const auto& participant, bool is_local) {
             if (!participant) return;
-            const auto identity = participant->identity();
-            const auto name = participant->name();
-            if (!identity.empty()) visit(identity.c_str(), name.c_str(), is_local, user_data);
+            const auto snapshot = participant->SnapshotState();
+            const auto name = livekit::ResolveParticipantDisplayName(snapshot);
+            const auto kind = static_cast<int32_t>(snapshot.kind);
+            if (!snapshot.identity.empty()) {
+                visit(snapshot.identity.c_str(), name.c_str(), is_local ? 1u : 0u, kind, user_data);
+            }
         };
         deliver(local, true);
         for (const auto& [sid, participant] : remote) deliver(participant, false);
@@ -3134,6 +3056,39 @@ cohavora_status cohavora_room_visit_participants(
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
     }
+}
+
+bool livekit::RoomInviteKey::usable() const {
+    if (!epoch) return true;
+    const auto room = active_room.lock();
+    return room && room->connection_state() == livekit::ConnectionState::Connected &&
+        epoch->load() == installed && room->room_info().sid == sid;
+}
+
+std::unique_ptr<livekit::RoomInviteKey> livekit::CreateRoomInviteKey(const cohavora_room* handle) {
+    if (!handle || !handle->state) return {};
+    const auto state = handle->state;
+    std::shared_ptr<livekit::Room> native;
+    {
+        std::lock_guard lock(state->state_mutex);
+        if (state->destroyed || state->disconnect_in_flight) return {};
+        native = state->native_room;
+    }
+    const auto ticket = state->gate->TryEnter();
+    const auto manager = native && ticket ? native->e2ee_manager() : nullptr;
+    if (!manager || !manager->enabled() || !manager->key_provider()) return {};
+    auto result = std::make_unique<RoomInviteKey>();
+    result->epoch = manager->key_provider()->MediaInstallEpoch();
+    result->installed = result->epoch->load();
+    result->active_room = native;
+    result->sid = native->room_info().sid;
+    if (result->installed % 2 || result->sid.empty() || !result->usable()) return {};
+    struct WipedKey {
+        std::vector<uint8_t> bytes;
+        ~WipedKey() { if (!bytes.empty()) OPENSSL_cleanse(bytes.data(), bytes.size()); }
+    } key{manager->ExportSharedKey()};
+    result->exchange = InviteKeyConfirmation::Create(true, key.bytes);
+    return result->exchange && result->usable() ? std::move(result) : nullptr;
 }
 
 cohavora_status cohavora_room_get_sid(
@@ -3156,6 +3111,32 @@ cohavora_status cohavora_room_get_sid(
         const std::string sid = native->room_info().sid;
         if (sid.size() + 1 > out_cap) return COHAVORA_STATUS_BUFFER_TOO_SMALL;
         std::memcpy(out_buf, sid.c_str(), sid.size() + 1);
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_room_get_metadata(
+    const cohavora_room* room,
+    char* out_buf,
+    size_t out_cap) {
+    try {
+        if (!room || !room->state || !out_buf || out_cap == 0) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const auto state = room->state;
+        std::shared_ptr<livekit::Room> native;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
+            native = state->native_room;
+        }
+        auto ticket = state->gate->TryEnter();
+        if (!native || !ticket) return COHAVORA_STATUS_INVALID_STATE;
+        const std::string metadata = native->room_info().metadata;
+        if (metadata.size() + 1 > out_cap) return COHAVORA_STATUS_BUFFER_TOO_SMALL;
+        std::memcpy(out_buf, metadata.c_str(), metadata.size() + 1);
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -3350,6 +3331,9 @@ cohavora_status cohavora_room_whiteboard_configure(
                     }
                 }
 
+                owner->wb_locked.store(projection.locked ? 1u : 0u, std::memory_order_release);
+                owner->wb_writers_open.store(projection.writersOpen ? 1u : 0u, std::memory_order_release);
+
                 cohavora_whiteboard_projection c_proj{};
                 c_proj.struct_size = sizeof(c_proj);
                 c_proj.sequence = projection.sequence;
@@ -3365,6 +3349,8 @@ cohavora_status cohavora_room_whiteboard_configure(
                 c_proj.interaction_epoch = interaction_epoch;
                 c_proj.snapshot_json = projection.snapshot.c_str();
                 c_proj.snapshot_json_len = projection.snapshot.size();
+                c_proj.locked = projection.locked ? 1 : 0;
+                c_proj.writers_open = projection.writersOpen ? 1 : 0;
                 cb.on_projection(&c_proj, cb.user_data);
             },
             [weak_state, wb_epoch, cb](const std::string& command_id) {
@@ -3594,6 +3580,32 @@ cohavora_status cohavora_room_whiteboard_set_writers_open(cohavora_room* room, i
     }
 }
 
+cohavora_status cohavora_room_whiteboard_get_policy(
+    const cohavora_room* room,
+    uint8_t* out_locked,
+    uint8_t* out_writers_open) {
+    try {
+        if (!room || !room->state || (!out_locked && !out_writers_open)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        {
+            std::lock_guard lock(room->state->state_mutex);
+            if (room->state->destroyed) {
+                return COHAVORA_STATUS_INVALID_STATE;
+            }
+        }
+        if (out_locked) {
+            *out_locked = room->state->wb_locked.load(std::memory_order_acquire);
+        }
+        if (out_writers_open) {
+            *out_writers_open = room->state->wb_writers_open.load(std::memory_order_acquire);
+        }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
 void cohavora_room_whiteboard_retire(cohavora_room* room) {
     try {
         if (!room || !room->state) return;
@@ -3807,6 +3819,11 @@ cohavora_status cohavora_room_get_stats_snapshot(
         }
 
         const auto report = native->GetStatsSync();
+        if (report.reports.empty() ||
+            report.successful_peer_connection_count != report.actual_peer_connection_count) {
+            return report.timed_out_peer_connection_count > 0
+                ? COHAVORA_STATUS_TIMEOUT : COHAVORA_STATUS_INVALID_STATE;
+        }
 
         std::memset(out_stats, 0, sizeof(*out_stats));
         out_stats->struct_size = sizeof(*out_stats);
@@ -3989,6 +4006,41 @@ cohavora_status cohavora_room_get_stats_snapshot(
     }
 }
 
+cohavora_status cohavora_room_get_pipeline_latency_snapshot_v1(
+    const cohavora_room* room, char* out_json, size_t out_capacity) {
+    try {
+        if (!room || !room->state || !out_json || !out_capacity) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        const auto state = room->state;
+        auto ticket = state->gate->TryEnter();
+        if (!ticket) return COHAVORA_STATUS_INVALID_STATE;
+        std::shared_ptr<livekit::Room> native;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
+            native = state->native_room;
+        }
+        if (!native) return COHAVORA_STATUS_INVALID_STATE;
+        const auto json = native->PipelineLatencySnapshotJson();
+        if (json.size() >= out_capacity) return COHAVORA_STATUS_BUFFER_TOO_SMALL;
+        std::memcpy(out_json, json.c_str(), json.size() + 1);
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+void cohavora_video_frame_notify_rendered_v1(const cohavora_video_frame* frame, int64_t draw_us) {
+    if (!frame) return;
+    try {
+        const auto& metadata = frame->i420 ? frame->i420->render_metadata() : frame->native_render_metadata;
+        const auto now = livekit::render::RenderFrameMetadata::Clock::now();
+        metadata.NotifyRenderStage("draw_submit", std::chrono::microseconds(draw_us), now);
+        metadata.NotifyRendered("mobile_surface_submit", now);
+    } catch (...) {
+        // A telemetry consumer must never interrupt the renderer.
+    }
+}
+
 cohavora_status cohavora_video_frame_get_view(
     const cohavora_video_frame* frame,
     cohavora_video_frame_view* out_view) {
@@ -4066,6 +4118,41 @@ cohavora_status cohavora_video_frame_get_view(
     }
 }
 
+cohavora_status cohavora_video_frame_get_metadata(
+    const cohavora_video_frame* frame,
+    cohavora_video_frame_metadata* out_metadata) {
+    try {
+        if (!frame || !HasValidStructSize(out_metadata)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::memset(out_metadata, 0, sizeof(*out_metadata));
+        out_metadata->struct_size = sizeof(*out_metadata);
+        if (!frame->i420) {
+            return COHAVORA_STATUS_NOT_FOUND;
+        }
+        const auto& opt_meta = frame->i420->render_metadata().packet_metadata;
+        if (!opt_meta.has_value() || opt_meta->empty()) {
+            return COHAVORA_STATUS_NOT_FOUND;
+        }
+        const auto& meta = *opt_meta;
+        if (meta.user_timestamp_us.has_value()) {
+            out_metadata->has_user_timestamp_us = 1u;
+            out_metadata->user_timestamp_us = *meta.user_timestamp_us;
+        }
+        if (meta.frame_id.has_value()) {
+            out_metadata->has_frame_id = 1u;
+            out_metadata->frame_id = *meta.frame_id;
+        }
+        if (meta.user_data.has_value() && !meta.user_data->empty()) {
+            out_metadata->user_data_len = static_cast<uint32_t>(meta.user_data->size());
+            out_metadata->user_data = meta.user_data->data();
+        }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
 cohavora_video_frame* cohavora_video_frame_copy_i420(cohavora_video_frame* frame) {
     if (!frame) return nullptr;
     if (frame->i420) return cohavora_video_frame_retain(frame);
@@ -4078,7 +4165,7 @@ cohavora_video_frame* cohavora_video_frame_copy_i420(cohavora_video_frame* frame
         out->i420 = livekit::render::OwnedI420Frame::CopyFromPlanes(
             buffer->width(), buffer->height(), buffer->DataY(), buffer->StrideY(),
             buffer->DataU(), buffer->StrideU(), buffer->DataV(), buffer->StrideV(),
-            frame->native_desc.timestamp_us, static_cast<livekit::VideoRotation>(frame->native_desc.rotation_degrees));
+            frame->native_desc.timestamp_us, static_cast<livekit::VideoRotation>(frame->native_desc.rotation_degrees), {}, frame->native_render_metadata);
         if (!out->i420) return nullptr;
         out->RecordI420Bytes();
         return out.release();
@@ -4093,7 +4180,7 @@ cohavora_video_frame* cohavora_video_frame_copy_i420(cohavora_video_frame* frame
                 buffer->width(), buffer->height(), buffer->DataY(), buffer->StrideY(),
                 buffer->DataU(), buffer->StrideU(), buffer->DataV(), buffer->StrideV(),
                 frame->native_desc.timestamp_us,
-                static_cast<livekit::VideoRotation>(frame->native_desc.rotation_degrees));
+                static_cast<livekit::VideoRotation>(frame->native_desc.rotation_degrees), {}, frame->native_render_metadata);
             if (!out->i420) return nullptr;
             out->RecordI420Bytes();
             return out.release();
@@ -4157,15 +4244,31 @@ cohavora_status cohavora_video_source_create(
     }
 }
 
-cohavora_status cohavora_video_source_push_frame(
+cohavora_status cohavora_video_source_push_frame_with_metadata(
     cohavora_video_source* source,
-    const cohavora_video_frame_view* frame) {
+    const cohavora_video_frame_view* frame,
+    const cohavora_video_frame_metadata* metadata) {
     try {
         if (!source || !source->source || !HasValidStructSize(frame) ||
             frame->width == 0 || frame->height == 0 ||
             frame->width > static_cast<uint32_t>((std::numeric_limits<int>::max)()) ||
             frame->height > static_cast<uint32_t>((std::numeric_limits<int>::max)())) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::optional<livekit::VideoFrameMetadata> parsed_metadata;
+        if (metadata != nullptr) {
+            if (!HasValidStructSize(metadata) ||
+                metadata->user_data_len > livekit::VideoFrameMetadata::kMaxUserDataBytes ||
+                (metadata->user_data_len > 0 && metadata->user_data == nullptr)) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            livekit::VideoFrameMetadata tmp;
+            if (metadata->has_user_timestamp_us != 0) tmp.user_timestamp_us = metadata->user_timestamp_us;
+            if (metadata->has_frame_id != 0) tmp.frame_id = metadata->frame_id;
+            if (metadata->user_data_len > 0) {
+                tmp.user_data.emplace(metadata->user_data, metadata->user_data + metadata->user_data_len);
+            }
+            if (!tmp.empty()) parsed_metadata = std::move(tmp);
         }
         livekit::VideoRotation rot = livekit::VideoRotation::VIDEO_ROTATION_0;
         if (!ParseRotationDegrees(frame->rotation_degrees, rot)) {
@@ -4250,7 +4353,117 @@ cohavora_status cohavora_video_source_push_frame(
         livekit::VideoCaptureOptions opts{};
         opts.timestamp_us = frame->timestamp_us;
         opts.rotation = rot;
+        opts.metadata = std::move(parsed_metadata);
         source->source->captureFrame(out, opts);
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_video_source_push_frame(
+    cohavora_video_source* source,
+    const cohavora_video_frame_view* frame) {
+    return cohavora_video_source_push_frame_with_metadata(source, frame, nullptr);
+}
+
+cohavora_status cohavora_encoded_video_source_create(
+    cohavora_kernel_runtime* runtime,
+    int32_t width,
+    int32_t height,
+    const char* codec,
+    cohavora_video_source** out_source) {
+    try {
+        if (!runtime || !runtime->lease || !out_source || width <= 0 || height <= 0 ||
+            IsNullOrEmpty(codec)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        *out_source = nullptr;
+        auto enc_src = livekit::EncodedVideoSource::Create(width, height, codec);
+        if (!enc_src) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto handle = std::make_unique<cohavora_video_source>();
+        handle->runtime_lease = runtime->lease;
+        handle->source = std::move(enc_src);
+        *out_source = handle.release();
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_encoded_video_source_push(
+    cohavora_video_source* source,
+    const cohavora_encoded_video_packet* packet) {
+    try {
+        auto enc_src = source
+            ? std::dynamic_pointer_cast<livekit::EncodedVideoSource>(source->source)
+            : nullptr;
+        if (!enc_src || !HasValidStructSize(packet) || !packet->data || packet->data_len == 0 ||
+            packet->encoded_width < 0 || packet->encoded_height < 0) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        livekit::VideoRotation rot = livekit::VideoRotation::VIDEO_ROTATION_0;
+        if (!ParseRotationDegrees(packet->rotation_degrees, rot)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::optional<livekit::VideoFrameMetadata> parsed_meta;
+        if (packet->metadata != nullptr) {
+            const auto* m = packet->metadata;
+            if (!HasValidStructSize(m) ||
+                m->user_data_len > livekit::VideoFrameMetadata::kMaxUserDataBytes ||
+                (m->user_data_len > 0 && m->user_data == nullptr)) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            livekit::VideoFrameMetadata tmp;
+            if (m->has_user_timestamp_us != 0) tmp.user_timestamp_us = m->user_timestamp_us;
+            if (m->has_frame_id != 0) tmp.frame_id = m->frame_id;
+            if (m->user_data_len > 0) tmp.user_data.emplace(m->user_data, m->user_data + m->user_data_len);
+            if (!tmp.empty()) parsed_meta = std::move(tmp);
+        }
+        livekit::EncodedVideoPacket pkt;
+        pkt.data.assign(packet->data, packet->data + packet->data_len);
+        pkt.timestamp_us = packet->timestamp_us;
+        pkt.rtp_timestamp = packet->rtp_timestamp;
+        pkt.is_key_frame = (packet->is_key_frame != 0);
+        pkt.encoded_width = packet->encoded_width;
+        pkt.encoded_height = packet->encoded_height;
+        pkt.rotation = rot;
+        pkt.metadata = std::move(parsed_meta);
+        return enc_src->PushEncodedFrame(std::move(pkt))
+            ? COHAVORA_STATUS_OK
+            : COHAVORA_STATUS_INVALID_ARGUMENT;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_encoded_video_source_take_feedback(
+    cohavora_video_source* source,
+    cohavora_encoded_video_feedback* out_feedback) {
+    try {
+        auto enc_src = source
+            ? std::dynamic_pointer_cast<livekit::EncodedVideoSource>(source->source)
+            : nullptr;
+        if (!enc_src || !HasValidStructSize(out_feedback)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::memset(out_feedback, 0, sizeof(*out_feedback));
+        out_feedback->struct_size = sizeof(*out_feedback);
+        auto fb = enc_src->TakeFeedback();
+        if (!fb.has_value()) {
+            return COHAVORA_STATUS_NOT_FOUND;
+        }
+        out_feedback->request_key_frame = fb->request_key_frame ? 1u : 0u;
+        if (fb->target_bitrate_bps.has_value()) {
+            out_feedback->has_target_bitrate_bps = 1u;
+            out_feedback->target_bitrate_bps = *fb->target_bitrate_bps;
+        }
+        if (fb->target_fps.has_value()) {
+            out_feedback->has_target_fps = 1u;
+            out_feedback->target_fps = *fb->target_fps;
+        }
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -4390,10 +4603,31 @@ cohavora_status cohavora_room_publish_video_track_async(
             }
         }
         livekit::VideoPublishOptions vopts{};
+        if ((options->frame_metadata_flags & ~0x07u) != 0u ||
+            options->encoder_backend > COHAVORA_VIDEO_ENCODER_BACKEND_PRE_ENCODED) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const bool is_encoded_src =
+            (std::dynamic_pointer_cast<livekit::EncodedVideoSource>(source->source) != nullptr);
+        if (options->encoder_backend == COHAVORA_VIDEO_ENCODER_BACKEND_PRE_ENCODED &&
+            !is_encoded_src) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
         vopts.source = *parsed_src == livekit::TrackSource::Unknown
             ? livekit::TrackSource::Camera
             : *parsed_src;
+        vopts.video_encoder_backend =
+            (options->encoder_backend == COHAVORA_VIDEO_ENCODER_BACKEND_PRE_ENCODED || is_encoded_src)
+                ? livekit::VideoEncoderBackend::PreEncoded
+                : livekit::VideoEncoderBackend::Default;
         vopts.simulcast = (options->simulcast != 0);
+        if (options->frame_metadata_flags != 0u) {
+            livekit::FrameMetadataFeatures feat;
+            feat.user_timestamp = (options->frame_metadata_flags & COHAVORA_FRAME_META_USER_TIMESTAMP) != 0u;
+            feat.frame_id = (options->frame_metadata_flags & COHAVORA_FRAME_META_FRAME_ID) != 0u;
+            feat.user_data = (options->frame_metadata_flags & COHAVORA_FRAME_META_USER_DATA) != 0u;
+            vopts.frame_metadata_features = feat;
+        }
         if (vopts.source == livekit::TrackSource::ScreenShareVideo) {
             vopts.screen_share_fps = 30;
             vopts.degradation_preference = livekit::DegradationPreference::MaintainResolution;
@@ -4757,6 +4991,11 @@ cohavora_status cohavora_room_unpublish_track_async(
     }
 }
 
+static_assert(offsetof(cohavora_room_data_callbacks, struct_size) == 0u,
+              "cohavora_room_data_callbacks.struct_size must be first field");
+static_assert(sizeof(void*) != 8u || sizeof(cohavora_room_data_callbacks) == 64u,
+              "cohavora_room_data_callbacks 64-bit sizeof must remain ABI-frozen");
+
 cohavora_status cohavora_room_set_data_callbacks(
     cohavora_room* room,
     const cohavora_room_data_callbacks* callbacks) {
@@ -4764,8 +5003,7 @@ cohavora_status cohavora_room_set_data_callbacks(
         if (!room || !room->state) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
-        constexpr auto legacy_size = offsetof(cohavora_room_data_callbacks, on_transcription_segment);
-        if (callbacks && callbacks->struct_size != legacy_size && !HasValidStructSize(callbacks)) {
+        if (callbacks && !HasValidStructSize(callbacks)) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
         std::lock_guard lock(room->state->state_mutex);
@@ -4773,10 +5011,7 @@ cohavora_status cohavora_room_set_data_callbacks(
             return COHAVORA_STATUS_INVALID_STATE;
         }
         std::lock_guard data_lock(room->state->data_mutex);
-        room->state->data_callbacks = {};
-        if (callbacks) {
-            std::memcpy(&room->state->data_callbacks, callbacks, callbacks->struct_size);
-        }
+        room->state->data_callbacks = callbacks ? *callbacks : cohavora_room_data_callbacks{};
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -4872,6 +5107,55 @@ cohavora_status cohavora_room_send_text(
             return COHAVORA_STATUS_OK;
         } catch (const livekit::OperationError& err) {
             return MapOperationError(err, COHAVORA_STATUS_INTERNAL_ERROR).first;
+        }
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_room_publish_dtmf(
+    cohavora_room* room,
+    uint32_t code,
+    const char* digit,
+    const char* const* destination_identities,
+    size_t destination_count) {
+    try {
+        if (!room || !room->state || (destination_count > 0 && !destination_identities)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const auto canonical = livekit::NormalizeSipDtmfDigit(
+            code, digit ? std::string_view(digit) : std::string_view{});
+        if (!canonical) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::vector<std::string> destinations;
+        destinations.reserve(destination_count);
+        for (size_t i = 0; i < destination_count; ++i) {
+            if (IsNullOrEmpty(destination_identities[i])) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            destinations.emplace_back(destination_identities[i]);
+        }
+        std::shared_ptr<livekit::Room> native_room;
+        {
+            std::lock_guard lock(room->state->state_mutex);
+            if (room->state->destroyed || !room->state->native_room ||
+                room->state->native_room->retired()) {
+                return COHAVORA_STATUS_INVALID_STATE;
+            }
+            native_room = room->state->native_room;
+        }
+        const auto status = native_room->PublishDtmfDetailed(code, *canonical, destinations);
+        switch (status) {
+        case livekit::Room::PublishDtmfStatus::Accepted:
+            return COHAVORA_STATUS_OK;
+        case livekit::Room::PublishDtmfStatus::InvalidArgument:
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        case livekit::Room::PublishDtmfStatus::EncryptionUnsupported:
+            return COHAVORA_STATUS_UNSUPPORTED;
+        case livekit::Room::PublishDtmfStatus::Unavailable:
+        default:
+            return COHAVORA_STATUS_INVALID_STATE;
         }
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -4997,10 +5281,242 @@ void cohavora_data_track_destroy(cohavora_local_data_track* track) {
     delete track;
 }
 
-cohavora_status cohavora_room_register_rpc_method(
+cohavora_status cohavora_room_subscribe_data_track_async(
+    cohavora_room* room,
+    const char* track_sid,
+    const cohavora_data_track_subscribe_options* options,
+    cohavora_remote_data_track_frame_fn on_frame,
+    cohavora_remote_data_track_closed_fn on_closed,
+    void* stream_user_data,
+    cohavora_remote_data_track_subscribe_fn on_complete,
+    void* complete_user_data) {
+    try {
+        if (!room || !room->state || IsNullOrEmpty(track_sid)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        if (options) {
+            if (!HasValidStructSize(options)) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            if (options->has_target_fps &&
+                (!std::isfinite(options->target_fps) ||
+                 options->target_fps <= 0.0 ||
+                 options->target_fps > static_cast<double>(UINT32_MAX))) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+        }
+
+        const auto state = room->state;
+        std::shared_ptr<livekit::Room> native_room;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || !state->native_room || state->native_room->retired()) {
+                return COHAVORA_STATUS_INVALID_STATE;
+            }
+            native_room = state->native_room;
+        }
+
+        const std::string sid(track_sid);
+        std::shared_ptr<livekit::RemoteDataTrack> target_track;
+        {
+            std::lock_guard data_lock(state->data_mutex);
+            if (auto it = state->remote_data_tracks.find(sid); it != state->remote_data_tracks.end()) {
+                target_track = it->second;
+            }
+        }
+        if (!target_track) {
+            const auto remotes = native_room->remote_participants();
+            for (const auto& [id, rp] : remotes) {
+                (void)id;
+                if (!rp) continue;
+                if (auto found = rp->get_data_track(sid)) {
+                    target_track = std::move(found);
+                    break;
+                }
+            }
+        }
+        if (!target_track) {
+            return COHAVORA_STATUS_NOT_FOUND;
+        }
+
+        livekit::DataTrackSubscribeOptions sub_opts;
+        if (options) {
+            if (options->buffer_size > 0) {
+                sub_opts.buffer_size = options->buffer_size;
+            }
+            if (options->has_target_fps) {
+                const long long rounded = std::llround(options->target_fps);
+                sub_opts.target_fps = static_cast<uint32_t>(
+                    std::max<long long>(1LL, rounded));
+            }
+            if (options->max_partial_frames > 0) {
+                target_track->SetPipelineOptions(
+                    livekit::DataTrackPipelineOptions{options->max_partial_frames});
+            }
+        }
+
+        std::weak_ptr<RoomState> weak_state = state;
+        asio::co_spawn(
+            state->io_ctx->get_executor(),
+            [weak_state, target_track = std::move(target_track), sub_opts,
+             on_frame, on_closed, stream_user_data,
+             on_complete, complete_user_data]() mutable -> asio::awaitable<void> {
+                auto owner = weak_state.lock();
+                if (!owner) co_return;
+
+                cohavora_status final_status = COHAVORA_STATUS_OK;
+                std::string safe_detail = "subscribed";
+                cohavora_remote_data_track_stream* out_handle = nullptr;
+
+                try {
+                    auto res = co_await target_track->SubscribeAsync(std::move(sub_opts));
+                    if (res.ok() && res.value()) {
+                        auto stream_state = std::make_shared<RemoteDataTrackStreamState>();
+                        stream_state->room_state = owner;
+                        stream_state->track = target_track;
+                        stream_state->stream = res.value();
+                        stream_state->participant_identity = target_track->publisher_identity();
+                        stream_state->track_sid = target_track->sid();
+                        stream_state->on_frame = on_frame;
+                        stream_state->on_closed = on_closed;
+                        stream_state->user_data = stream_user_data;
+
+                        {
+                            std::lock_guard data_lock(owner->data_mutex);
+                            std::erase_if(
+                                owner->active_remote_data_streams,
+                                [](const auto& w) { return w.expired(); });
+                            owner->active_remote_data_streams.push_back(stream_state);
+                        }
+
+                        if (on_frame) {
+                            stream_state->stream->SetFrameCallback(
+                                [stream_state](const livekit::DataTrackFrame& frame) {
+                                    auto st_ticket = stream_state->stream_gate->TryEnter();
+                                    if (!st_ticket || stream_state->closed.load(std::memory_order_acquire)) {
+                                        return;
+                                    }
+                                    auto room_owner = stream_state->room_state.lock();
+                                    if (!room_owner) return;
+                                    auto rm_ticket = room_owner->gate->TryEnter();
+                                    if (!rm_ticket) return;
+                                    stream_state->on_frame(
+                                        stream_state->participant_identity.c_str(),
+                                        stream_state->track_sid.c_str(),
+                                        frame.payload.empty() ? nullptr : frame.payload.data(),
+                                        frame.payload.size(),
+                                        frame.user_timestamp.has_value() ? 1u : 0u,
+                                        frame.user_timestamp.value_or(0u),
+                                        stream_state->user_data);
+                                });
+                        }
+
+                        if (on_closed) {
+                            stream_state->stream->SetEosCallback(
+                                [stream_state](std::optional<livekit::SubscribeDataTrackError> err) {
+                                    auto st_ticket = stream_state->stream_gate->TryEnter();
+                                    if (!st_ticket || stream_state->closed.load(std::memory_order_acquire)) {
+                                        return;
+                                    }
+                                    auto room_owner = stream_state->room_state.lock();
+                                    if (!room_owner) return;
+                                    auto rm_ticket = room_owner->gate->TryEnter();
+                                    if (!rm_ticket) return;
+                                    if (stream_state->closed_notified.exchange(true, std::memory_order_acq_rel)) {
+                                        return;
+                                    }
+                                    const cohavora_status st = err.has_value()
+                                        ? MapSubscribeDataTrackError(err->code)
+                                        : COHAVORA_STATUS_OK;
+                                    const std::string detail = err.has_value()
+                                        ? livekit::secure_log::SanitizeForOutput(err->message)
+                                        : std::string("ended");
+                                    stream_state->on_closed(
+                                        stream_state->track_sid.c_str(),
+                                        st,
+                                        detail.c_str(),
+                                        stream_state->user_data);
+                                });
+                        }
+
+                        auto holder = std::make_unique<cohavora_remote_data_track_stream>();
+                        holder->state = std::move(stream_state);
+                        out_handle = holder.release();
+                    } else if (!res.ok()) {
+                        final_status = MapSubscribeDataTrackError(res.error().code);
+                        safe_detail = livekit::secure_log::SanitizeForOutput(res.error().message);
+                    } else {
+                        final_status = COHAVORA_STATUS_INTERNAL_ERROR;
+                        safe_detail = "subscribe_stream_null";
+                    }
+                } catch (...) {
+                    final_status = COHAVORA_STATUS_INTERNAL_ERROR;
+                    safe_detail = livekit::secure_log::ExceptionSummary("subscribe_data_track");
+                }
+
+                if (on_complete) {
+                    if (auto ticket = owner->gate->TryEnter()) {
+                        on_complete(final_status, out_handle, safe_detail.c_str(), complete_user_data);
+                    } else if (out_handle) {
+                        if (out_handle->state) out_handle->state->Close(false);
+                        delete out_handle;
+                    }
+                } else if (out_handle) {
+                    if (out_handle->state) out_handle->state->Close(false);
+                    delete out_handle;
+                }
+            },
+            asio::detached);
+
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_remote_data_track_set_pipeline_options(
+    cohavora_remote_data_track_stream* stream,
+    uint32_t max_partial_frames) {
+    try {
+        if (!stream || !stream->state || !stream->state->track || max_partial_frames == 0) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        if (stream->state->closed.load(std::memory_order_acquire)) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        stream->state->track->SetPipelineOptions(
+            livekit::DataTrackPipelineOptions{max_partial_frames});
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+void cohavora_remote_data_track_close(cohavora_remote_data_track_stream* stream) {
+    try {
+        if (stream && stream->state) {
+            stream->state->Close(true);
+        }
+    } catch (...) {
+    }
+}
+
+void cohavora_remote_data_track_destroy(cohavora_remote_data_track_stream* stream) {
+    try {
+        if (stream) {
+            if (stream->state) {
+                stream->state->Close(true);
+            }
+            delete stream;
+        }
+    } catch (...) {
+    }
+}
+
+cohavora_status cohavora_room_register_rpc_method_v2(
     cohavora_room* room,
     const char* method_name,
-    cohavora_rpc_handler_fn handler,
+    cohavora_rpc_handler_v2_fn handler,
     void* user_data) {
     try {
         if (!room || !room->state || IsNullOrEmpty(method_name) || !handler) {
@@ -5018,11 +5534,14 @@ cohavora_status cohavora_room_register_rpc_method(
         std::string method(method_name);
         {
             std::lock_guard rpc_lock(state->rpc_mutex);
-            state->registered_rpcs[method] = RegisteredRpcBinding{handler, user_data};
+            RegisteredRpcBinding binding;
+            binding.handler_v2 = handler;
+            binding.user_data = user_data;
+            state->registered_rpcs[method] = binding;
         }
         if (local) {
             local->registerRpcMethod(
-                method, MakeRpcBridgeHandler(state, method, handler, user_data));
+                method, MakeRpcBridgeHandlerV2(state, method, handler, user_data));
         }
         return COHAVORA_STATUS_OK;
     } catch (...) {
@@ -5062,14 +5581,14 @@ cohavora_status cohavora_room_unregister_rpc_method(
     }
 }
 
-cohavora_status cohavora_room_perform_rpc_async(
+cohavora_status cohavora_room_perform_rpc_v2_async(
     cohavora_room* room,
     const char* destination_identity,
     const char* method_name,
     const char* payload,
     size_t payload_len,
     uint32_t timeout_ms,
-    cohavora_rpc_response_fn on_complete,
+    cohavora_rpc_response_v2_fn on_complete,
     void* user_data) {
     try {
         if (!room || !room->state || IsNullOrEmpty(destination_identity) ||
@@ -5100,6 +5619,7 @@ cohavora_status cohavora_room_perform_rpc_async(
                 int32_t rpc_err_code = 0;
                 std::string resp_payload;
                 std::string safe_detail = "ok";
+                std::string resp_error_data;
                 try {
                     auto local = owner->native_room ? owner->native_room->local_participant() : nullptr;
                     if (!local) {
@@ -5115,9 +5635,10 @@ cohavora_status cohavora_room_perform_rpc_async(
                         ? COHAVORA_STATUS_TIMEOUT
                         : COHAVORA_STATUS_RPC_ERROR;
                     safe_detail = livekit::secure_log::SanitizeForOutput(err.message());
+                    resp_error_data = err.data();
                 } catch (...) {
                     final_status = COHAVORA_STATUS_INTERNAL_ERROR;
-                    safe_detail = livekit::secure_log::ExceptionSummary("perform_rpc");
+                    safe_detail = livekit::secure_log::ExceptionSummary("perform_rpc_v2");
                 }
                 if (on_complete) {
                     if (auto ticket = owner->gate->TryEnter()) {
@@ -5127,6 +5648,8 @@ cohavora_status cohavora_room_perform_rpc_async(
                             resp_payload.data(),
                             resp_payload.size(),
                             safe_detail.c_str(),
+                            resp_error_data.data(),
+                            resp_error_data.size(),
                             user_data);
                     }
                 }
@@ -5454,6 +5977,360 @@ cohavora_status cohavora_room_e2ee_recover_shared_key(
     } catch (...) {
         revoke_secret();
         return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+namespace {
+
+struct TokenSourceState final : public std::enable_shared_from_this<TokenSourceState> {
+    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
+    std::shared_ptr<AsyncTeardownTracker> teardown_tracker;
+    std::shared_ptr<asio::ssl::context> ssl_ctx;
+    std::shared_ptr<asio::io_context> io_ctx;
+    asio::executor_work_guard<asio::io_context::executor_type> work_guard;
+    std::thread io_thread;
+    std::shared_ptr<AbiCallbackGate> gate;
+    std::shared_ptr<livekit::IConfigurableTokenSource> source;
+    std::shared_ptr<livekit::CachingTokenSource> caching;
+    std::mutex mutex;
+    std::condition_variable drain_cv;
+    std::size_t active_fetches = 0;
+    bool destroyed = false;
+
+    TokenSourceState(std::shared_ptr<livekit::KernelRuntime> lease,
+                     std::shared_ptr<AsyncTeardownTracker> tracker,
+                     std::shared_ptr<asio::ssl::context> ssl)
+        : runtime_lease(std::move(lease))
+        , teardown_tracker(std::move(tracker))
+        , ssl_ctx(std::move(ssl))
+        , io_ctx(std::make_shared<asio::io_context>())
+        , work_guard(asio::make_work_guard(*io_ctx))
+        , gate(std::make_shared<AbiCallbackGate>()) {}
+
+    void StartIoThread() {
+        io_thread = std::thread([ctx = io_ctx] { ctx->run(); });
+    }
+
+    void ResetOwnedResources() noexcept {
+        work_guard.reset();
+        source.reset();
+        caching.reset();
+        io_ctx.reset();
+        ssl_ctx.reset();
+        runtime_lease.reset();
+    }
+};
+
+cohavora_status MapTokenErrorStatus(livekit::TokenSourceErrorCode code) noexcept {
+    switch (code) {
+    case livekit::TokenSourceErrorCode::Ok:
+        return COHAVORA_STATUS_OK;
+    case livekit::TokenSourceErrorCode::InvalidArgument:
+    case livekit::TokenSourceErrorCode::InvalidUrl:
+    case livekit::TokenSourceErrorCode::PolicyRejected:
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    case livekit::TokenSourceErrorCode::Timeout:
+        return COHAVORA_STATUS_TIMEOUT;
+    case livekit::TokenSourceErrorCode::Cancelled:
+        return COHAVORA_STATUS_CANCELLED;
+    case livekit::TokenSourceErrorCode::NetworkError:
+    case livekit::TokenSourceErrorCode::HttpStatusError:
+    case livekit::TokenSourceErrorCode::InvalidResponse:
+    default:
+        return COHAVORA_STATUS_CONNECT_FAILED;
+    }
+}
+
+bool ParseTokenRequestOptionsJson(const char* raw_json, livekit::TokenRequestOptions& out) noexcept {
+    if (IsNullOrEmpty(raw_json)) {
+        out = livekit::TokenRequestOptions{};
+        return true;
+    }
+    return livekit::ParseTokenRequestOptionsJson(std::string_view(raw_json), out);
+}
+
+} // namespace
+
+struct cohavora_token_source {
+    std::shared_ptr<TokenSourceState> state;
+};
+
+cohavora_status cohavora_token_source_create_endpoint(
+    cohavora_kernel_runtime* runtime,
+    const cohavora_token_endpoint_options* options,
+    cohavora_token_source** out_source) {
+    try {
+        if (!runtime || !runtime->lease || !HasValidStructSize(options) ||
+            IsNullOrEmpty(options->url) || !out_source) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        *out_source = nullptr;
+
+        livekit::TokenEndpointOptions ep_opts;
+        ep_opts.url = options->url;
+        ep_opts.method = !IsNullOrEmpty(options->method) ? std::string(options->method) : std::string("POST");
+        ep_opts.timeout = std::chrono::milliseconds(options->timeout_ms > 0 ? options->timeout_ms : 5000u);
+        ep_opts.url_policy.allow_insecure = (options->allow_insecure_transport != 0);
+        ep_opts.url_policy.require_secure = !ep_opts.url_policy.allow_insecure;
+
+        std::error_code admission_ec;
+        if (!livekit::AdmitCredentialUrl(
+                ep_opts.url, livekit::CredentialUrlKind::Http, ep_opts.url_policy, admission_ec)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+
+        if (!IsNullOrEmpty(options->headers_json)) {
+            const auto hj = nlohmann::json::parse(options->headers_json, nullptr, false);
+            if (hj.is_discarded() || !hj.is_object()) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            for (auto it = hj.begin(); it != hj.end(); ++it) {
+                if (!it.value().is_string()) {
+                    return COHAVORA_STATUS_INVALID_ARGUMENT;
+                }
+                ep_opts.headers.emplace_back(it.key(), it.value().get<std::string>());
+            }
+        }
+
+        std::shared_ptr<asio::ssl::context> ssl_ctx;
+        if (const auto& policy = runtime->lease->tls_policy(); policy) {
+            ssl_ctx = std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client);
+            livekit::EnsureSystemCertificatesLoaded(*ssl_ctx, policy);
+        }
+
+        auto state = std::make_shared<TokenSourceState>(
+            runtime->lease, runtime->teardown_tracker, ssl_ctx);
+        auto endpoint = std::make_shared<livekit::EndpointTokenSource>(
+            std::move(ep_opts), ssl_ctx.get());
+        if (options->cache_refresh_margin_s > 0u) {
+            state->caching = std::make_shared<livekit::CachingTokenSource>(
+                std::static_pointer_cast<livekit::IConfigurableTokenSource>(endpoint),
+                std::chrono::seconds(options->cache_refresh_margin_s));
+            state->source = state->caching;
+        } else {
+            state->source = std::move(endpoint);
+        }
+        state->StartIoThread();
+
+        auto handle = std::make_unique<cohavora_token_source>();
+        handle->state = std::move(state);
+        *out_source = handle.release();
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_token_source_fetch_async(
+    cohavora_token_source* source,
+    const char* request_options_json,
+    cohavora_token_fetch_fn on_complete,
+    void* user_data) {
+    try {
+        if (!source || !source->state || !on_complete) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        livekit::TokenRequestOptions req_opts;
+        if (!ParseTokenRequestOptionsJson(request_options_json, req_opts)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto state = source->state;
+        std::shared_ptr<livekit::IConfigurableTokenSource> src;
+        std::shared_ptr<asio::io_context> io_ctx;
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->destroyed || !state->source || !state->io_ctx) {
+                return COHAVORA_STATUS_INVALID_STATE;
+            }
+            src = state->source;
+            io_ctx = state->io_ctx;
+            ++state->active_fetches;
+        }
+
+        struct FetchActivityGuard {
+            std::weak_ptr<TokenSourceState> weak;
+            explicit FetchActivityGuard(std::weak_ptr<TokenSourceState> w) noexcept
+                : weak(std::move(w)) {}
+            ~FetchActivityGuard() {
+                if (auto s = weak.lock()) {
+                    {
+                        std::lock_guard lock(s->mutex);
+                        if (s->active_fetches > 0) {
+                            --s->active_fetches;
+                        }
+                    }
+                    s->drain_cv.notify_all();
+                }
+            }
+        };
+
+        std::weak_ptr<TokenSourceState> weak_state = state;
+        auto activity_guard = std::make_shared<FetchActivityGuard>(weak_state);
+        state.reset();
+
+        asio::co_spawn(
+            io_ctx->get_executor(),
+            [weak_state, activity_guard = std::move(activity_guard), src = std::move(src),
+             req_opts = std::move(req_opts), on_complete, user_data]() mutable
+                -> asio::awaitable<void> {
+                auto keep_activity = std::move(activity_guard);
+                (void)keep_activity;
+                if (weak_state.expired()) {
+                    co_return;
+                }
+                cohavora_status st = COHAVORA_STATUS_OK;
+                int32_t http_status = 0;
+                std::string server_url;
+                std::string token;
+                std::string p_name;
+                std::string r_name;
+                std::string detail = "ok";
+                struct TokenScrubber {
+                    std::string& buf;
+                    ~TokenScrubber() {
+                        if (!buf.empty()) {
+                            OPENSSL_cleanse(buf.data(), buf.size());
+                        }
+                    }
+                } scrub_token{token};
+                try {
+                    auto res = co_await src->Fetch(req_opts);
+                    http_status = res.error.http_status;
+                    if (res.ok()) {
+                        server_url = std::move(res.response->server_url);
+                        token = std::move(res.response->participant_token);
+                        if (!res.response->participant_token.empty()) {
+                            OPENSSL_cleanse(res.response->participant_token.data(),
+                                            res.response->participant_token.size());
+                        }
+                        if (res.response->participant_name) p_name = *res.response->participant_name;
+                        if (res.response->room_name) r_name = *res.response->room_name;
+                    } else {
+                        st = MapTokenErrorStatus(res.error.code);
+                        detail = res.error.safe_message.empty()
+                            ? std::string("token fetch failed")
+                            : livekit::secure_log::SanitizeForOutput(res.error.safe_message);
+                    }
+                } catch (...) {
+                    st = COHAVORA_STATUS_INTERNAL_ERROR;
+                    detail = livekit::secure_log::ExceptionSummary("token_fetch");
+                }
+                if (auto owner = weak_state.lock()) {
+                    if (auto ticket = owner->gate->TryEnter()) {
+                        on_complete(st, http_status, server_url.c_str(), token.c_str(),
+                                    p_name.c_str(), r_name.c_str(), detail.c_str(), user_data);
+                    }
+                }
+            },
+            asio::detached);
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_token_source_invalidate(cohavora_token_source* source) {
+    try {
+        if (!source || !source->state) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::lock_guard lock(source->state->mutex);
+        if (source->state->destroyed) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        if (source->state->caching) {
+            source->state->caching->Invalidate();
+        }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+void cohavora_token_source_destroy(cohavora_token_source* source) {
+    try {
+        if (!source) return;
+        std::unique_ptr<cohavora_token_source> owned(source);
+        auto state = std::move(owned->state);
+        owned.reset();
+        if (!state) return;
+
+        std::shared_ptr<livekit::IConfigurableTokenSource> src;
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->destroyed) return;
+            state->destroyed = true;
+            src = state->source;
+        }
+
+        const bool on_io_thread =
+            state->io_thread.joinable() &&
+            state->io_thread.get_id() == std::this_thread::get_id();
+        const bool in_callback =
+            state->gate && state->gate->InCallbackOnThisThread();
+
+        if (on_io_thread || in_callback) {
+            if (state->gate) {
+                state->gate->CloseWithoutDrain();
+            }
+            if (src) {
+                src->Cancel();
+                src.reset();
+            }
+            state->work_guard.reset();
+            if (state->io_ctx) {
+                state->io_ctx->stop();
+            }
+            if (state->io_thread.joinable()) {
+                auto thread_ptr = std::make_shared<std::thread>(std::move(state->io_thread));
+                auto tracker = state->teardown_tracker;
+                auto finalize = [s = std::move(state), thread_ptr]() mutable {
+                    if (thread_ptr && thread_ptr->joinable()) {
+                        thread_ptr->join();
+                    }
+                    if (s) {
+                        s->ResetOwnedResources();
+                    }
+                };
+                if (tracker) {
+                    try {
+                        tracker->Spawn(finalize);
+                        return;
+                    } catch (...) {
+                    }
+                }
+                std::thread(std::move(finalize)).detach();
+            } else {
+                state->ResetOwnedResources();
+                state->teardown_tracker.reset();
+            }
+            return;
+        }
+
+        if (src) {
+            src->Cancel();
+            src.reset();
+        }
+        state->work_guard.reset();
+        {
+            std::unique_lock lock(state->mutex);
+            state->drain_cv.wait_for(
+                lock,
+                std::chrono::milliseconds(200),
+                [&state]() { return state->active_fetches == 0; });
+        }
+        if (state->gate) {
+            state->gate->CloseAndDrain();
+        }
+        if (state->io_ctx) {
+            state->io_ctx->stop();
+        }
+        if (state->io_thread.joinable()) {
+            state->io_thread.join();
+        }
+        state->ResetOwnedResources();
+        state->teardown_tracker.reset();
+    } catch (...) {
     }
 }
 

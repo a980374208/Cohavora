@@ -95,12 +95,16 @@ struct HttpUpgradeRequest {
     bool valid = false;
     std::string method;
     std::string target;
+    std::string host;
+    std::string origin;
     std::string sec_websocket_key;
     std::string sec_websocket_version;
     std::string upgrade;
     std::string connection;
     std::string error_reason;
 };
+
+[[nodiscard]] bool IsLoopbackWebSocketRequest(const HttpUpgradeRequest& req) noexcept;
 
 [[nodiscard]] HttpUpgradeRequest ParseHttpUpgradeRequest(std::string_view raw_http_headers);
 [[nodiscard]] std::string BuildHttpUpgradeResponse(std::string_view sec_websocket_key);

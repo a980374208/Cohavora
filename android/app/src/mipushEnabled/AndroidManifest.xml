@@ -8,7 +8,8 @@
     <application>
         <receiver
             android:name="com.cohavora.android.push.CohavoraMiPushReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:permission="${applicationId}.permission.MIPUSH_RECEIVE">
             <intent-filter>
                 <action android:name="com.xiaomi.mipush.RECEIVE_MESSAGE" />
             </intent-filter>

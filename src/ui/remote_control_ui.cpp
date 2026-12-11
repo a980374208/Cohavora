@@ -3,9 +3,9 @@
 #include "src/core/meeting_coordinator.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/native_child_geometry.h"
+#include <QtCore/QCoreApplication>
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
 #include "remote_control_probe_writer.h"
-#include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -20,6 +20,7 @@
 #endif
 #endif
 #include <QtCore/QTimer>
+#include <QtGui/QFontMetrics>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QWheelEvent>
@@ -37,6 +38,9 @@
 namespace MeetingUI {
 namespace rc = livekit::remote_control;
 namespace {
+QString rcText(const char* sourceText) {
+    return QCoreApplication::translate("MeetingUI", sourceText);
+}
 bool SelectableTarget(const RemoteControlTarget& target) {
     if (!target.widget || !target.widget->isVisible() ||
         target.content.width() <= 1 || target.content.height() <= 1) return false;
@@ -166,7 +170,7 @@ RemoteControlUi::RemoteControlUi(QWidget* stage, OpenMeeting::MeetingCoordinator
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     configureProbe();
 #endif
-    entry_ = new QPushButton(tr("远程控制"),stage);
+    entry_ = new QPushButton(rcText("Remote control"),stage);
     // Match the paging overlay: stack above the native GPU surface without
     // promoting the stage/chrome, and follow moves of raster ancestors.
     new NativeChildGeometry(*entry_);
@@ -174,6 +178,20 @@ RemoteControlUi::RemoteControlUi(QWidget* stage, OpenMeeting::MeetingCoordinator
     entry_->setObjectName(QStringLiteral("remoteControlRequest"));
     AppTheme::setTone(*entry_,AppTheme::Tone::Dark);
     AppTheme::setStyleVariant(*entry_,"meeting-stage-action");
+    statusBanner_ = new QLabel(stage);
+    new NativeChildGeometry(*statusBanner_);
+    statusBanner_->setAttribute(Qt::WA_NativeWindow);
+    statusBanner_->setAttribute(Qt::WA_ShowWithoutActivating);
+    statusBanner_->setFocusPolicy(Qt::NoFocus);
+    statusBanner_->setObjectName(QStringLiteral("remoteControlStatusBanner"));
+    statusBanner_->setAlignment(Qt::AlignCenter);
+    statusBanner_->setWordWrap(true);
+    statusBanner_->setTextFormat(Qt::PlainText);
+    statusBanner_->hide();
+    statusBannerTimer_ = new QTimer(this);
+    statusBannerTimer_->setSingleShot(true);
+    statusBannerTimer_->setInterval(3500);
+    connect(statusBannerTimer_,&QTimer::timeout,this,[this] { hideStatusBanner(); });
     connect(entry_,&QPushButton::clicked,this,[this] { showTargets(); });
     connect(coordinator,&OpenMeeting::MeetingCoordinator::remoteControlChanged,this,
         [this](rc::Projection p) { apply(std::move(p)); });
@@ -190,12 +208,42 @@ RemoteControlUi::RemoteControlUi(QWidget* stage, OpenMeeting::MeetingCoordinator
 }
 RemoteControlUi::~RemoteControlUi() {
     qApp->removeEventFilter(this);
+    if (statusBannerTimer_) statusBannerTimer_->stop();
     if (frontendLease_) frontendLease_->valid = false;
     if (coordinator_) coordinator_->stopRemoteControl();
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     probeWriter_.reset();
 #endif
-    delete consent_.data(); delete entry_;
+    delete consent_.data(); delete statusBanner_.data(); delete entry_;
+}
+QWidget* RemoteControlUi::statusBannerWidget() const {
+    return statusBanner_.data();
+}
+void RemoteControlUi::hideStatusBanner() {
+    if (statusBannerTimer_) statusBannerTimer_->stop();
+    if (statusBanner_ && !statusBanner_->isHidden()) {
+        statusBanner_->hide();
+    }
+}
+void RemoteControlUi::positionStatusBanner() {
+    if (!stage_ || !statusBanner_ || statusBanner_->isHidden()) return;
+    const int maxWidth = std::clamp(stage_->width() - 32, 160, 480);
+    statusBanner_->setMaximumWidth(maxWidth);
+    const QSize hint = statusBanner_->sizeHint();
+    const int w = std::min(maxWidth, std::max(160, hint.width()));
+    const int h = std::max({32, hint.height(), statusBanner_->heightForWidth(w)});
+    const int x = std::max(8, (stage_->width() - w) / 2);
+    statusBanner_->setGeometry(x, 16, w, h);
+    statusBanner_->raise();
+}
+void RemoteControlUi::showStatusBanner(const QString& text, const char* styleVariant) {
+    if (!stage_ || !statusBanner_ || text.isEmpty()) return;
+    AppTheme::setTone(*statusBanner_, AppTheme::Tone::Dark);
+    AppTheme::setStyleVariant(*statusBanner_, styleVariant);
+    if (statusBanner_->text() != text) statusBanner_->setText(text);
+    statusBanner_->show();
+    positionStatusBanner();
+    if (statusBannerTimer_) statusBannerTimer_->start(3500);
 }
 void RemoteControlUi::setDialogParentProvider(std::function<QWidget*()> provider) {
     dialogParentProvider_ = std::move(provider);
@@ -236,15 +284,15 @@ QString RemoteControlUi::capabilityHint(bool host) const {
     switch (status) {
     case rc::CapabilityStatus::Available: return {};
     case rc::CapabilityStatus::UnsupportedKeyboardMapping:
-        return tr("当前 X11 键盘物理映射尚未验证，无法发起远程控制；请使用 Wayland 会话。");
+        return rcText("Physical keyboard mapping on X11 is not verified yet, so remote control cannot start. Please switch to a Wayland session.");
     case rc::CapabilityStatus::HostSafetyUnavailable:
-        return tr("本机暂不接受远程控制：尚未具备本地键鼠优先、可靠释放和后台紧急停止的完整安全保障。");
+        return rcText("This device cannot be controlled remotely right now: full safety guarantees for local input priority, reliable release, and background emergency stop are unavailable.");
     case rc::CapabilityStatus::UnsupportedWindowSystem:
-        return tr("当前窗口系统不支持安全远程控制。");
+        return rcText("The current window system does not support secure remote control.");
     case rc::CapabilityStatus::UnsupportedPlatform:
-        return tr("当前平台不支持安全远程控制。");
+        return rcText("The current platform does not support secure remote control.");
     }
-    return tr("当前平台不支持安全远程控制。");
+    return rcText("The current platform does not support secure remote control.");
 }
 bool RemoteControlUi::canRequestTarget(const QString& identity, const QString& track) const {
     if (!coordinator_ || !projection_.capabilities.canControl() ||
@@ -260,6 +308,7 @@ bool RemoteControlUi::controlsTarget(const QString& identity, const QString& tra
 }
 void RemoteControlUi::requestTarget(const QString& identity, const QString& track) {
     if (!canRequestTarget(identity, track)) return;
+    hideStatusBanner();
     if (frontendLease_) frontendLease_->valid = false;
     frontendLease_ = std::make_shared<rc::Lease>();
     frontendLease_->current = [] { return true; };
@@ -390,7 +439,7 @@ void RemoteControlUi::showTargets() {
     int targetIndex = 0;
     int unavailableIndex = 0;
     for (const auto& t : targets_()) {
-        auto* action = menu->addAction(tr("申请控制 %1 的共享桌面").arg(t.name));
+        auto* action = menu->addAction(rcText("Request control of %1's shared screen").arg(t.name));
         const auto selectable = canRequestTarget(t.identity,t.track);
         action->setObjectName(selectable ? QStringLiteral("remoteControlTarget%1").arg(targetIndex++)
             : QStringLiteral("remoteControlUnavailableTarget%1").arg(unavailableIndex++));
@@ -399,7 +448,7 @@ void RemoteControlUi::showTargets() {
             requestTarget(t.identity,t.track);
         });
     }
-    if (menu->isEmpty()) menu->addAction(tr("当前没有可见的远端屏幕共享"))->setEnabled(false);
+    if (menu->isEmpty()) menu->addAction(rcText("No visible remote screen share is available"))->setEnabled(false);
     if (const auto hint = capabilityHint(true); !hint.isEmpty()) menu->addAction(hint)->setEnabled(false);
     menu->popup(entry_->mapToGlobal(QPoint(0,entry_->height())));
 }
@@ -407,9 +456,9 @@ void RemoteControlUi::activate() {
     if (!coordinator_ || activationPending_ || projection_.state != rc::State::AwaitingActivation) return;
     const auto t = target();
     const auto now = rc::NowMs();
-    if (!t || !lastFrame_ || now-lastFrame_ > 2000 || stage_->window()->isMinimized() ||
-        QApplication::activeWindow() != stage_->window()) {
-        entry_->setToolTip(tr("对方已同意，返回会议并等待共享画面就绪后自动开始；点击可结束本次授权。"));
+    if (!t || !lastFrame_ || now-lastFrame_ > 2000 || !stage_ || !stage_->window() ||
+        stage_->window()->isMinimized() || QApplication::activeWindow() != stage_->window()) {
+        entry_->setToolTip(rcText("Request accepted. Return to the meeting and wait for the shared screen to be ready to start automatically; click to end this authorization."));
         return;
     }
     t->widget->setFocusPolicy(Qt::StrongFocus); t->widget->setFocus(Qt::OtherFocusReason);
@@ -420,24 +469,26 @@ void RemoteControlUi::activate() {
     }
 }
 void RemoteControlUi::clearInput() {
-    motion_.reset(); pointerDown_ = false; heldKeys_.clear(); heldButtons_.clear();
+    inputShaper_.reset(); pointerDown_ = false; heldKeys_.clear(); heldButtons_.clear();
 }
 void RemoteControlUi::pause(bool paused) {
     if (projection_.state != rc::State::Controlling || localPaused_ == paused) return;
     localPaused_ = paused; clearInput();
     if (coordinator_) coordinator_->pauseRemoteControl(paused,projection_.grant);
-    entry_->setToolTip(paused ? tr("已暂停输入，返回共享画面后自动继续；授权仍有效。") : tr("正在等待对方恢复输入。"));
+    entry_->setToolTip(paused ? rcText("Input paused. Return to the shared screen to resume automatically; authorization remains active.") : rcText("Waiting for the remote host to resume input."));
 }
 void RemoteControlUi::apply(rc::Projection p) {
     if (p.state == rc::State::Idle && p.reason == rc::Reason::None && coordinator_)
         p.capabilities = coordinator_->remoteControlCapabilities();
     if (!p.request.empty() && p.request == cancelledRequest_ && p.state != rc::State::Idle) {
         if (coordinator_) coordinator_->stopRemoteControl();
+        if (projection_.state == rc::State::Idle) syncTimerState();
         return;
     }
     const auto previous = projection_.state;
     if (p.state != rc::State::AwaitingActivation || p.grant != projection_.grant) activationPending_ = false;
     if (p.inputPaused || p.inputEpoch != projection_.inputEpoch || p.state != projection_.state) clearInput();
+    if (p.state != rc::State::Idle) hideStatusBanner();
     projection_ = p;
     if (consent_ && (p.state != rc::State::AwaitingConsent ||
         consent_->property("requestId").toString().toStdString() != p.request)) {
@@ -447,26 +498,51 @@ void RemoteControlUi::apply(rc::Projection p) {
     blockAnnotation_(host);
     refreshTargets();
     if (!host && hostStatus_) hostStatus_({});
-    entry_->setText(active() ? tr("结束远程控制") : tr("远程控制"));
+    entry_->setText(active() ? rcText("End remote control") : rcText("Remote control"));
     if (p.state == rc::State::Idle) {
-        activationClick_ = false; localPaused_ = false; focusTarget_.clear();
+        activationClick_ = false; localPaused_ = false; pointerExitPaused_ = false; focusTarget_.clear();
         if (frontendLease_) frontendLease_->valid = false;
         frontendLease_.reset();
-        entry_->setToolTip(p.reason == rc::Reason::Unavailable
-            ? (p.hosting ? capabilityHint(true)
-                : !capabilityHint().isEmpty() ? capabilityHint() : tr("对端当前无法接受远程控制。"))
-            : p.reason == rc::Reason::None ? capabilityHint() : tr("控制已结束；如需继续，请重新申请授权。"));
-        if (p.reason == rc::Reason::Unavailable && !p.hosting && previous != rc::State::Idle && stage_) {
-            // Tile-menu mode hides entry_, so its tooltip alone cannot explain
-            // why a request was rejected. Only show notices for local intent.
-            auto* notice = new QMessageBox(QMessageBox::Information,tr("远程控制"),
-                entry_->toolTip(),QMessageBox::Ok,dialogParent());
-            notice->setObjectName(QStringLiteral("remoteControlUnavailable"));
-            notice->setAttribute(Qt::WA_DeleteOnClose);
-            AppTheme::setTone(*notice,AppTheme::Tone::Dark);
-            notice->button(QMessageBox::Ok)->setObjectName(QStringLiteral("remoteControlUnavailableDismiss"));
-            notice->open();
+        const QString idleTip = [&]() -> QString {
+            switch (p.reason) {
+            case rc::Reason::None:
+                return capabilityHint();
+            case rc::Reason::Declined:
+                return rcText("The other participant declined your remote control request.");
+            case rc::Reason::Busy:
+                return rcText("The other participant is already in another remote control session.");
+            case rc::Reason::Timeout:
+                return rcText("Remote control timed out.");
+            case rc::Reason::Unavailable:
+                if (p.hosting) return capabilityHint(true);
+                if (!capabilityHint().isEmpty()) return capabilityHint();
+                return rcText("The other participant is sharing a single window or is currently unavailable for remote control.");
+            case rc::Reason::PeerChanged:
+                return rcText("Remote control ended because the screen share or participant changed.");
+            case rc::Reason::InputStopped:
+                return rcText("Remote control stopped because input injection could not continue.");
+            case rc::Reason::Transport:
+                return rcText("Remote control disconnected due to a network error.");
+            case rc::Reason::Protocol:
+                return rcText("Remote control stopped due to a protocol error.");
+            case rc::Reason::Cancelled:
+                return rcText("Remote control ended.");
+            }
+            return rcText("Remote control ended. Request authorization again if needed.");
+        }();
+        entry_->setToolTip(idleTip);
+        if (!p.hosting && p.reason != rc::Reason::None && stage_ &&
+            (previous != rc::State::Idle || p.reason == rc::Reason::Unavailable)) {
+            const char* variant = (p.reason == rc::Reason::Cancelled)
+                ? "meeting-room-window-recoverybanner"
+                : (p.reason == rc::Reason::Unavailable || p.reason == rc::Reason::Transport ||
+                   p.reason == rc::Reason::Protocol || p.reason == rc::Reason::InputStopped)
+                    ? "meeting-room-window-recoverybanner-4"
+                    : "meeting-room-window-recoverybanner-2";
+            showStatusBanner(idleTip, variant);
         }
+        syncTimerState();
+        positionEntry();
         return;
     }
     QString name = QString::fromStdString(p.peer);
@@ -477,17 +553,25 @@ void RemoteControlUi::apply(rc::Projection p) {
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setObjectName(QStringLiteral("remoteControlConsent"));
         dialog->setProperty("requestId",QString::fromStdString(p.request));
-        dialog->setWindowTitle(tr("允许远程控制？"));
+        dialog->setWindowTitle(rcText("Allow remote control?"));
+        dialog->setAccessibleName(dialog->windowTitle());
         AppTheme::setTone(*dialog,AppTheme::Tone::Dark);
         AppTheme::setStyleVariant(*dialog,"standard-dialog");
+        const QString trimmedName = name.size() > 128 ? name.left(128) : name;
+        const QString displayName = dialog->fontMetrics().elidedText(trimmedName, Qt::ElideMiddle, 240);
         auto* outer = new QVBoxLayout(dialog);
-        auto* label = new QLabel(tr("%1 申请控制您正在共享的桌面。\n本地键鼠操作优先；全部松开并静止 1 秒后，对方可继续控制。\n点击共享条“终止控制”或按 Ctrl+Alt+F12 可结束授权。\n仅支持普通桌面，不支持管理员窗口或安全桌面。").arg(name),dialog);
+        auto* label = new QLabel(rcText("%1 is requesting to control your shared desktop.\n"
+            "Local keyboard and mouse input always takes priority; remote control resumes after all local inputs are released and idle for 1 second.\n"
+            "Click \"Stop Control\" on the share bar or press Ctrl+Alt+F12 to end authorization.\n"
+            "Only standard desktop windows are supported; elevated or secure desktops are not supported.").arg(displayName),dialog);
         label->setTextFormat(Qt::PlainText); label->setWordWrap(true); outer->addWidget(label);
         auto* row = new QHBoxLayout; outer->addLayout(row);
-        auto* deny = new QPushButton(tr("拒绝"),dialog); deny->setDefault(true); row->addWidget(deny);
+        auto* deny = new QPushButton(rcText("Decline"),dialog); deny->setDefault(true); row->addWidget(deny);
         deny->setObjectName(QStringLiteral("remoteControlDeny"));
-        auto* allow = new QPushButton(tr("允许本次控制"),dialog); allow->setAutoDefault(false);
-        allow->setObjectName(QStringLiteral("remoteControlAllow")); row->addWidget(allow);
+        auto* allow = new QPushButton(rcText("Allow"),dialog); allow->setAutoDefault(false);
+        allow->setObjectName(QStringLiteral("remoteControlAllow"));
+        allow->setProperty("meetingUiRole", "primary");
+        row->addWidget(allow);
         connect(deny,&QPushButton::clicked,dialog,&QDialog::reject);
         connect(allow,&QPushButton::clicked,dialog,&QDialog::accept);
         connect(dialog,&QDialog::finished,this,[this,id = QString::fromStdString(p.request)](int result) {
@@ -495,38 +579,42 @@ void RemoteControlUi::apply(rc::Projection p) {
             if (result == QDialog::Accepted) blockAnnotation_(true);
             coordinator_->respondRemoteControl(id,result == QDialog::Accepted);
         });
-        dialog->resize(480,180); dialog->show(); dialog->raise();
+        AppTheme::makeDialogAdaptive(*dialog, QSize(480, 200));
+        dialog->setMaximumWidth(600);
+        dialog->show(); dialog->raise();
     }
     if (p.state == rc::State::AwaitingActivation) {
-        entry_->setToolTip(tr("对方已同意，画面就绪后自动开始；点击可结束本次授权。"));
+        entry_->setToolTip(rcText("Request accepted. Control will start automatically once the screen is ready; click to end this authorization."));
         activate();
     } else if (host) {
         if (hostStatus_) hostStatus_(p.state == rc::State::AwaitingReady
-            ? tr("已允许 %1，等待对方开始（15 秒）").arg(name)
-            : p.controllerPaused ? tr("%1 已暂停输入 · 等待对方返回共享画面").arg(name)
-            : p.inputPaused ? tr("远控输入暂缓 · 本地操作结束后自动继续 · Ctrl+Alt+F12 退出")
-            : tr("%1 正在控制桌面 · 本地操作优先 · Ctrl+Alt+F12 退出").arg(name));
+            ? rcText("Allowed %1; waiting for them to start (15s)").arg(name)
+            : p.controllerPaused ? rcText("%1 paused input · waiting for them to return to the shared screen").arg(name)
+            : p.inputPaused ? rcText("Remote input paused · resumes automatically after local input stops · Ctrl+Alt+F12 to exit")
+            : rcText("%1 is controlling your desktop · local input has priority · Ctrl+Alt+F12 to exit").arg(name));
     } else if (p.state == rc::State::Controlling) {
-        entry_->setToolTip(localPaused_ ? tr("已暂停输入，返回共享画面后自动继续；授权仍有效。")
-            : p.inputPaused ? tr("对端暂缓输入，准备就绪后自动继续。")
-            : tr("正在控制 %1 · Ctrl+Alt+F12 退出").arg(name));
+        entry_->setToolTip(localPaused_ ? rcText("Input paused. Return to the shared screen to resume automatically; authorization remains active.")
+            : p.inputPaused ? rcText("Remote host paused input; control resumes automatically when ready.")
+            : rcText("Controlling %1 · Ctrl+Alt+F12 to exit").arg(name));
         if (previous != rc::State::Controlling) if (auto t = target()) {
             t->widget->setFocusPolicy(Qt::StrongFocus); t->widget->setFocus(Qt::OtherFocusReason);
             focusTarget_ = t->widget;
         }
-    } else entry_->setToolTip(tr("等待对方确认，15 秒后自动取消"));
+    } else entry_->setToolTip(rcText("Waiting for confirmation (cancels automatically after 15s)"));
     syncTimerState();
     positionEntry();
 }
 void RemoteControlUi::stop() {
+    hideStatusBanner();
     if (frontendLease_) frontendLease_->valid = false;
     frontendLease_.reset();
     cancelledRequest_ = projection_.request;
-    clearInput(); activationClick_ = false; activationPending_ = false; localPaused_ = false; focusTarget_.clear();
+    clearInput(); activationClick_ = false; activationPending_ = false;
+    localPaused_ = false; pointerExitPaused_ = false; focusTarget_.clear();
     if (coordinator_) coordinator_->stopRemoteControl();
     // Local UI stops immediately; delayed projection cannot emit more inputs.
     projection_.state = rc::State::Idle;
-    entry_->setText(tr("远程控制")); refreshTargets(); syncTimerState(); blockAnnotation_(false);
+    entry_->setText(rcText("Remote control")); refreshTargets(); syncTimerState(); blockAnnotation_(false);
     if (consent_) { consent_->deleteLater(); consent_.clear(); }
     if (hostStatus_) hostStatus_({});
 }
@@ -544,6 +632,26 @@ void RemoteControlUi::noteFrame(const QString& track) {
 void RemoteControlUi::send(rc::Input i) {
     if (coordinator_ && projection_.state == rc::State::Controlling && !localPaused_ && !projection_.inputPaused)
         coordinator_->sendRemoteControlInput(i,projection_.grant,projection_.inputEpoch);
+}
+void RemoteControlUi::sendShaped(const rc::Input& input) {
+    if (!coordinator_ || projection_.state != rc::State::Controlling || localPaused_ || projection_.inputPaused)
+        return;
+    const bool softBackpressure = !coordinator_->canSendNonCriticalRemoteInput();
+    const auto batch = inputShaper_.offer(input, rc::NowMs(), softBackpressure);
+    for (size_t idx = 0; idx < batch.count; ++idx) {
+        send(batch.items[idx]);
+    }
+}
+void RemoteControlUi::flushShaped(uint64_t nowMs) {
+    if (!coordinator_ || projection_.state != rc::State::Controlling || localPaused_ ||
+        projection_.inputPaused || !inputShaper_.hasPending()) {
+        return;
+    }
+    const bool softBackpressure = !coordinator_->canSendNonCriticalRemoteInput();
+    const auto batch = inputShaper_.flush(nowMs, softBackpressure);
+    for (size_t idx = 0; idx < batch.count; ++idx) {
+        send(batch.items[idx]);
+    }
 }
 void RemoteControlUi::syncTimerState() {
     if (!timer_) return;
@@ -585,26 +693,36 @@ void RemoteControlUi::updateSafety() {
     // Input admission, including release of held remote keys, is separate.
     if (frontendLease_) frontendLease_->deadline = now + rc::LeaseMs;
     const auto t = target();
-    if (!t || !lastFrame_ || now-lastFrame_ > 2000 || QApplication::activeWindow() != stage_->window() ||
+    if (!t || !lastFrame_ || now-lastFrame_ > 2000 || !stage_ || !stage_->window() ||
+        QApplication::activeWindow() != stage_->window() ||
         stage_->window()->isMinimized() || !t->widget->hasFocus()) { pause(true); return; }
     if (projection_.width < 2 || projection_.height < 2 ||
         std::abs(t->content.width()/t->content.height()*projection_.height/projection_.width-1.0) > 0.02) {
         stop(); return;
     }
-    pause(false);
-    if (motion_ && now-lastMotion_ >= 33) { send(*motion_); motion_.reset(); lastMotion_ = now; }
+    if (pointerExitPaused_ && QApplication::mouseButtons() == Qt::NoButton) {
+        pointerExitPaused_ = false;
+    }
+    if (!pointerExitPaused_) pause(false);
+    flushShaped(now);
 }
 bool RemoteControlUi::eventFilter(QObject* watched,QEvent* event) {
-    if (watched == stage_ && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) positionEntry();
+    if (watched == stage_ && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+        positionEntry();
+        if (statusBanner_ && statusBanner_->isVisible()) positionStatusBanner();
+    }
     if (projection_.state != rc::State::Controlling && projection_.state != rc::State::AwaitingActivation) return false;
     if (projection_.state == rc::State::Controlling &&
         ((watched == focusTarget_ && (event->type() == QEvent::FocusOut || event->type() == QEvent::Hide)) ||
-         (watched == stage_->window() && (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Hide ||
+         (stage_ && watched == stage_->window() && (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Hide ||
           (event->type() == QEvent::WindowStateChange && stage_->window()->isMinimized()))))) {
         pause(true); return false;
     }
     const auto t = target();
     if (!t || watched != t->widget) return false;
+    const auto ownsPoint = [&](const QPointF& point) {
+        return !t->ownsPoint || t->ownsPoint(point);
+    };
     const auto insideInputClip = [&](const QPointF& point) {
         if (!t->inputClip) return true;
         const auto& clip = *t->inputClip;
@@ -617,7 +735,7 @@ bool RemoteControlUi::eventFilter(QObject* watched,QEvent* event) {
     const bool pointer = event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress ||
         event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseButtonDblClick;
     if (tileMenuMode_ && pointer && t->menuRect.contains(static_cast<QMouseEvent*>(event)->localPos())) {
-        motion_.reset();
+        inputShaper_.reset();
         if (pointerDown_ || event->type() == QEvent::MouseButtonPress) pause(true);
         return false;
     }
@@ -628,23 +746,38 @@ bool RemoteControlUi::eventFilter(QObject* watched,QEvent* event) {
         if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseMove) return true;
     }
     if (projection_.state == rc::State::AwaitingActivation) {
-        if (event->type() == QEvent::MouseButtonPress) {
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
             const auto* mouse = static_cast<QMouseEvent*>(event);
-            if (mouse->button() == Qt::LeftButton && t->content.contains(mouse->localPos()) &&
-                insideInputClip(mouse->localPos())) {
+            if (!ownsPoint(mouse->localPos())) return false;
+            if (event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton &&
+                t->content.contains(mouse->localPos()) && insideInputClip(mouse->localPos())) {
                 activationClick_ = true; activate();
             }
             return true;
         }
         return false;
     }
-    if (localPaused_ && event->type() == QEvent::MouseButtonPress) {
-        const auto* mouse = static_cast<QMouseEvent*>(event);
-        if (mouse->button() == Qt::LeftButton && t->content.contains(mouse->localPos()) &&
-            insideInputClip(mouse->localPos())) {
-            activationClick_ = true; t->widget->setFocus(Qt::MouseFocusReason); tick();
+    if (localPaused_) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (!ownsPoint(mouse->localPos())) return false;
+            if (mouse->button() == Qt::LeftButton && t->content.contains(mouse->localPos()) &&
+                insideInputClip(mouse->localPos())) {
+                pointerExitPaused_ = false;
+                activationClick_ = true; t->widget->setFocus(Qt::MouseFocusReason); tick();
+            }
+            return true;
         }
-        return true;
+        if (event->type() == QEvent::MouseButtonDblClick) {
+            return ownsPoint(static_cast<QMouseEvent*>(event)->localPos());
+        }
+        if (event->type() == QEvent::MouseButtonRelease) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->buttons() == Qt::NoButton && QApplication::mouseButtons() == Qt::NoButton) {
+                pointerExitPaused_ = false;
+            }
+            return ownsPoint(mouse->localPos());
+        }
     }
     if (event->type() == QEvent::ShortcutOverride) { event->accept(); return true; }
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
@@ -653,42 +786,63 @@ bool RemoteControlUi::eventFilter(QObject* watched,QEvent* event) {
             key->modifiers().testFlag(Qt::AltModifier)) { stop(); return true; }
         if (localPaused_ || projection_.inputPaused) return true;
         if (key->isAutoRepeat() && event->type() == QEvent::KeyRelease) return true;
-        const auto scan = key->nativeScanCode();
-        if ((key->isAutoRepeat() || event->type() == QEvent::KeyRelease) && !heldKeys_.contains(scan)) return true;
-        const auto input = RemoteControlKey(projection_.capabilities.controllerKeys, scan,
-            event->type() == QEvent::KeyPress);
-        motion_.reset(); if (input) {
-            if (input->down) heldKeys_.insert(scan); else heldKeys_.erase(scan);
-            send(*input);
+        const uint32_t keyToken = (projection_.capabilities.controllerKeys == rc::NativeKeyEncoding::UsbHid)
+            ? key->nativeVirtualKey() : key->nativeScanCode();
+        if ((key->isAutoRepeat() || event->type() == QEvent::KeyRelease) && !heldKeys_.contains(keyToken)) return true;
+        const auto input = RemoteControlKey(projection_.capabilities.controllerKeys,
+            key->nativeScanCode(), key->nativeVirtualKey(), event->type() == QEvent::KeyPress);
+        if (input) {
+            if (input->down) heldKeys_.insert(keyToken); else heldKeys_.erase(keyToken);
+            sendShaped(*input);
         }
         return true;
     }
     const bool mouse = event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress ||
         event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseButtonDblClick;
     if (!mouse && event->type() != QEvent::Wheel) return false;
-    if (localPaused_ || projection_.inputPaused) return event->type() != QEvent::MouseMove;
     const auto point = mouse ? static_cast<QMouseEvent*>(event)->localPos() : static_cast<QWheelEvent*>(event)->position();
-    if (!insideInputClip(point)) { if (pointerDown_) pause(true); return true; }
+    if (!ownsPoint(point)) {
+        if (pointerDown_) {
+            pointerExitPaused_ = true;
+            pause(true);
+            return true;
+        }
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
+            inputShaper_.reset();
+        }
+        return false;
+    }
+    if (localPaused_ || projection_.inputPaused) return event->type() != QEvent::MouseMove;
+    if (!insideInputClip(point)) {
+        if (pointerDown_) { pointerExitPaused_ = true; pause(true); }
+        return true;
+    }
     const auto normalized = rc::NormalizePointer(point.x(),point.y(),t->content.left(),t->content.top(),
         t->content.width(),t->content.height());
-    if (!normalized) { if (pointerDown_) pause(true); return true; }
+    if (!normalized) {
+        if (pointerDown_) { pointerExitPaused_ = true; pause(true); }
+        return true;
+    }
     rc::Input i;
     i.x = uint16_t(normalized->x); i.y = uint16_t(normalized->y);
     if (event->type() == QEvent::Wheel) {
-        i.kind = rc::InputKind::Wheel; i.code = std::clamp(static_cast<QWheelEvent*>(event)->angleDelta().y(),-1200,1200);
+        const int delta = static_cast<QWheelEvent*>(event)->angleDelta().y();
+        if (delta == 0) return true;
+        i.kind = rc::InputKind::Wheel; i.code = std::clamp(delta,-1200,1200);
     } else if (event->type() != QEvent::MouseMove) {
         const auto* m = static_cast<QMouseEvent*>(event);
         i.kind = rc::InputKind::Button;
         i.code = m->button() == Qt::LeftButton ? 1 : m->button() == Qt::RightButton ? 2 : m->button() == Qt::MiddleButton ? 3 : 0;
         i.down = event->type() != QEvent::MouseButtonRelease;
+        if (i.code == 0) return true;
+        if (i.down && heldButtons_.contains(i.code)) return true;
         if (!i.down && !heldButtons_.contains(i.code)) return true;
         if (i.down) heldButtons_.insert(i.code); else heldButtons_.erase(i.code);
         pointerDown_ = !heldButtons_.empty();
     }
     if (event->type() == QEvent::MouseMove && !pointerDown_ && static_cast<QMouseEvent*>(event)->buttons() != Qt::NoButton) return true;
     if (!i.valid()) return true;
-    if (i.kind == rc::InputKind::Move) motion_ = i;
-    else { motion_.reset(); send(i); }
+    sendShaped(i);
     return event->type() != QEvent::MouseMove;
 }
 } // namespace MeetingUI

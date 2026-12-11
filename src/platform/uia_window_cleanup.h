@@ -5,6 +5,7 @@
 
 class QCoreApplication;
 class QObject;
+class QString;
 
 namespace MeetingUI::Platform {
 
@@ -36,10 +37,12 @@ private:
 namespace detail {
 using DisconnectUiaTreeFn = void (*)(QObject *) noexcept;
 using ScheduleUiaIdleFn = void (*)() noexcept;
+using NotifyUiaFn = void (*)(QObject *, const QString &) noexcept;
 
 struct UiaCleanupHooks {
 	std::atomic<DisconnectUiaTreeFn> disconnectTree{nullptr};
 	std::atomic<ScheduleUiaIdleFn> scheduleIdle{nullptr};
+	std::atomic<NotifyUiaFn> notify{nullptr};
 };
 
 inline UiaCleanupHooks &uiaCleanupHooks() noexcept {
@@ -61,9 +64,41 @@ inline void ScheduleUiaIdleCleanup() noexcept {
 		fn();
 	}
 }
+inline void NotifyUiaStatus(QObject *object, const QString &text) noexcept {
+	if (const auto fn = detail::uiaCleanupHooks().notify.load(std::memory_order_acquire)) {
+		fn(object, text);
+	}
+}
 #else
 inline void DisconnectUiaForWidgetTree(QObject *) noexcept {}
 inline void ScheduleUiaIdleCleanup() noexcept {}
+inline void NotifyUiaStatus(QObject *, const QString &) noexcept {}
 #endif
+
+// RAII helper to disconnect UIA providers for stack-allocated QDialog/QWidget
+// trees immediately before their QWidget destructors tear down accessibles.
+class ScopedUiaWidgetTreeCleanup final {
+public:
+	explicit ScopedUiaWidgetTreeCleanup(QObject *root, bool scheduleIdle = true) noexcept
+		: _root(root)
+		, _scheduleIdle(scheduleIdle) {}
+	~ScopedUiaWidgetTreeCleanup() {
+		if (_root) {
+			DisconnectUiaForWidgetTree(_root);
+			if (_scheduleIdle) {
+				ScheduleUiaIdleCleanup();
+			}
+		}
+	}
+
+	ScopedUiaWidgetTreeCleanup(const ScopedUiaWidgetTreeCleanup &) = delete;
+	ScopedUiaWidgetTreeCleanup &operator=(const ScopedUiaWidgetTreeCleanup &) = delete;
+	ScopedUiaWidgetTreeCleanup(ScopedUiaWidgetTreeCleanup &&) = delete;
+	ScopedUiaWidgetTreeCleanup &operator=(ScopedUiaWidgetTreeCleanup &&) = delete;
+
+private:
+	QObject *_root = nullptr;
+	bool _scheduleIdle = true;
+};
 
 } // namespace MeetingUI::Platform

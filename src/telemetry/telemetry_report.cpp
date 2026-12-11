@@ -177,6 +177,17 @@ std::size_t SnapshotDynamicRetainedBytes(const Snapshot& snapshot) {
         &Snapshot::audio_concealment_reason,
         &Snapshot::audio_jitter_buffer_reason,
         &Snapshot::audio_time_stretch_reason,
+        &Snapshot::audio_source_reason,
+        &Snapshot::audio_source_measurement_point,
+        &Snapshot::audio_echo_reason,
+        &Snapshot::video_source_reason,
+        &Snapshot::video_source_measurement_point,
+        &Snapshot::data_channel_reason,
+        &Snapshot::data_channel_measurement_point,
+        &Snapshot::data_channel_labels,
+        &Snapshot::data_channel_states,
+        &Snapshot::remote_outbound_rtcp_reason,
+        &Snapshot::remote_outbound_rtcp_measurement_point,
         &Snapshot::reconnect_audio_reason,
         &Snapshot::reconnect_audio_measurement_point,
         &Snapshot::render_first_frame_reason,
@@ -327,6 +338,12 @@ MetricValue Signed(std::int64_t value) {
 
 MetricValue Ratio(double value) {
     return value < 0.0 ? MetricValue{std::monostate{}} : MetricValue{value};
+}
+
+MetricValue SignedDoubleWhenAvailable(double value, bool available) {
+    return (available && std::isfinite(value))
+        ? MetricValue{value}
+        : MetricValue{std::monostate{}};
 }
 
 MetricValue RatioWhenSupported(double value, Availability availability) {
@@ -488,7 +505,7 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     std::vector<SafeMetricRow> rows;
     // Leave headroom for the fixed metric set, then include every variable
     // row. Fine histograms can exceed the fixed set several times over.
-    rows.reserve(512 + (std::min)(s.metric_product_chains.size(), std::size_t{64}) +
+    rows.reserve(560 + (std::min)(s.metric_product_chains.size(), std::size_t{64}) +
         s.render_interval_histogram.size() + s.render_window_interval_histogram.size() +
         s.render_window_fine_interval_histogram.size());
     const auto base = [&](std::string key, MetricValue value, std::string unit = {}) {
@@ -806,6 +823,92 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
               s.remote_rtcp_availability), "ratio",
           s.remote_rtcp_availability, s.remote_rtcp_reason,
           s.remote_rtcp_measurement_point);
+    group("network.remote_outbound_rtcp.streams",
+          s.remote_outbound_rtcp_streams, "streams",
+          s.remote_outbound_rtcp_availability, s.remote_outbound_rtcp_reason,
+          s.remote_outbound_rtcp_measurement_point);
+    group("network.remote_outbound_rtcp.reports_sent",
+          ValueWhenSupported(s.remote_outbound_rtcp_reports_sent,
+              s.remote_outbound_rtcp_availability), "reports",
+          s.remote_outbound_rtcp_availability, s.remote_outbound_rtcp_reason,
+          s.remote_outbound_rtcp_measurement_point);
+    group("network.remote_outbound_rtcp.rtt.maximum",
+          RatioWhenSupported(s.remote_outbound_rtcp_rtt_max_ms,
+              s.remote_outbound_rtcp_availability), "ms",
+          s.remote_outbound_rtcp_availability, s.remote_outbound_rtcp_reason,
+          s.remote_outbound_rtcp_measurement_point);
+    group("network.remote_outbound_rtcp.window_rtt.average",
+          RatioWhenSupported(s.remote_outbound_rtcp_window_average_rtt_ms,
+              s.remote_outbound_rtcp_availability), "ms",
+          s.remote_outbound_rtcp_availability, s.remote_outbound_rtcp_reason,
+          s.remote_outbound_rtcp_measurement_point);
+    group("network.data_channel.count", s.data_channel_count, "channels",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.open_count", s.data_channel_open_count, "channels",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.labels", SafeText(s.data_channel_labels), "labels",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.states", SafeText(s.data_channel_states), "states",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.messages_sent",
+          ValueWhenSupported(s.data_channel_messages_sent,
+              s.data_channel_availability), "messages",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.messages_received",
+          ValueWhenSupported(s.data_channel_messages_received,
+              s.data_channel_availability), "messages",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.bytes_sent",
+          ValueWhenSupported(s.data_channel_bytes_sent,
+              s.data_channel_availability), "bytes",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.bytes_received",
+          ValueWhenSupported(s.data_channel_bytes_received,
+              s.data_channel_availability), "bytes",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.window_messages_sent",
+          WindowValue(s.window_data_channel_messages_sent,
+              s.data_channel_availability), "messages",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.window_messages_received",
+          WindowValue(s.window_data_channel_messages_received,
+              s.data_channel_availability), "messages",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.window_bytes_sent",
+          WindowValue(s.window_data_channel_bytes_sent,
+              s.data_channel_availability), "bytes",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.window_bytes_received",
+          WindowValue(s.window_data_channel_bytes_received,
+              s.data_channel_availability), "bytes",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.tx_bitrate",
+          RatioWhenSupported(s.data_channel_tx_bitrate_bps,
+              s.data_channel_availability), "bps",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.rx_bitrate",
+          RatioWhenSupported(s.data_channel_rx_bitrate_bps,
+              s.data_channel_availability), "bps",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
+    group("network.data_channel.message_rate",
+          RatioWhenSupported(s.data_channel_message_rate,
+              s.data_channel_availability), "messages/s",
+          s.data_channel_availability, s.data_channel_reason,
+          s.data_channel_measurement_point);
 
     group("network.recovery.streams", s.network_recovery_streams, "streams",
           s.network_recovery_availability, s.network_recovery_reason,
@@ -1207,6 +1310,34 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     group("video.quality.output_fps", Ratio(s.outbound_video_fps), "frames/s",
           s.video_quality_limitation_availability, s.video_quality_limitation_reason,
           s.video_quality_limitation_measurement_point);
+    group("video.source.streams", s.video_source_streams, "streams",
+          s.video_source_availability, s.video_source_reason,
+          s.video_source_measurement_point);
+    group("video.source.width",
+          ValueWhenSupported(static_cast<std::uint64_t>(s.video_source_width),
+              s.video_source_availability), "pixels",
+          s.video_source_availability, s.video_source_reason,
+          s.video_source_measurement_point);
+    group("video.source.height",
+          ValueWhenSupported(static_cast<std::uint64_t>(s.video_source_height),
+              s.video_source_availability), "pixels",
+          s.video_source_availability, s.video_source_reason,
+          s.video_source_measurement_point);
+    group("video.source.frames",
+          ValueWhenSupported(s.video_source_frames,
+              s.video_source_availability), "frames",
+          s.video_source_availability, s.video_source_reason,
+          s.video_source_measurement_point);
+    group("video.source.fps",
+          RatioWhenSupported(s.video_source_fps,
+              s.video_source_availability), "frames/s",
+          s.video_source_availability, s.video_source_reason,
+          s.video_source_measurement_point);
+    group("video.source.vs_encoded_fps_delta",
+          SignedDoubleWhenAvailable(s.video_source_vs_encoded_fps_delta,
+              s.video_source_vs_encoded_fps_delta_available), "frames/s",
+          s.video_source_availability, s.video_source_reason,
+          s.video_source_measurement_point);
     group("video.pipeline.inbound_received", s.inbound_video_frames_received, "frames",
           s.video_pipeline_availability, s.video_pipeline_reason,
           s.video_pipeline_measurement_point);
@@ -1332,6 +1463,15 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     group("video.processing.decode_average", Ratio(s.video_decode_ms_per_frame),
           "ms/frame", s.video_processing_availability, s.video_processing_reason,
           s.video_processing_measurement_point);
+    group("video.processing.send_queue_average", Ratio(s.video_send_queue_ms_per_packet), "ms/packet",
+          s.video_send_queue_ms_per_packet >= 0.0 ? Availability::Valid : Availability::Unknown,
+          s.video_send_queue_ms_per_packet >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
+    group("video.processing.assembly_average", Ratio(s.video_assembly_ms_per_frame), "ms/frame",
+          s.video_assembly_ms_per_frame >= 0.0 ? Availability::Valid : Availability::Unknown,
+          s.video_assembly_ms_per_frame >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
+    group("video.processing.jitter_buffer_average", Ratio(s.video_jitter_buffer_ms_per_frame), "ms/frame",
+          s.video_jitter_buffer_ms_per_frame >= 0.0 ? Availability::Valid : Availability::Unknown,
+          s.video_jitter_buffer_ms_per_frame >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
     group("video.processing.encode_average", Ratio(s.video_encode_ms_per_frame),
           "ms/frame", s.video_processing_availability, s.video_processing_reason,
           s.video_processing_measurement_point);
@@ -1382,6 +1522,24 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     group("audio.streams", s.audio_streams, "streams",
           s.audio_quality_availability, s.audio_quality_reason,
           s.audio_quality_measurement_point);
+    group("audio.source.streams", s.audio_source_streams, "streams",
+          s.audio_source_availability, s.audio_source_reason,
+          s.audio_source_measurement_point);
+    group("audio.source.level",
+          RatioWhenSupported(s.audio_source_level,
+              s.audio_source_availability), "ratio",
+          s.audio_source_availability, s.audio_source_reason,
+          s.audio_source_measurement_point);
+    group("audio.source.echo_return_loss",
+          SignedDoubleWhenAvailable(s.audio_echo_return_loss_db,
+              s.audio_echo_return_loss_available), "dB",
+          s.audio_echo_availability, s.audio_echo_reason,
+          s.audio_source_measurement_point);
+    group("audio.source.echo_return_loss_enhancement",
+          SignedDoubleWhenAvailable(s.audio_echo_return_loss_enhancement_db,
+              s.audio_echo_return_loss_enhancement_available), "dB",
+          s.audio_echo_availability, s.audio_echo_reason,
+          s.audio_source_measurement_point);
     group("audio.window.samples", s.audio_window_samples, "samples",
           s.audio_quality_availability, s.audio_quality_reason,
           s.audio_quality_measurement_point);
@@ -1403,6 +1561,9 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     group("audio.jitter_buffer.delay", Ratio(s.audio_jitter_buffer_delay_ms), "ms",
           s.audio_jitter_buffer_availability, s.audio_jitter_buffer_reason,
           s.audio_quality_measurement_point);
+    group("audio.playout.delay", Ratio(s.audio_playout_ms), "ms",
+          s.audio_playout_ms >= 0.0 ? Availability::Valid : Availability::Unknown,
+          s.audio_playout_ms >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
     group("audio.jitter_buffer.target_delay", Ratio(s.audio_jitter_buffer_target_delay_ms), "ms",
           s.audio_jitter_buffer_availability, s.audio_jitter_buffer_reason,
           s.audio_quality_measurement_point);

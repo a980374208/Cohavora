@@ -92,8 +92,11 @@ struct EventMethodCache {
     jmethodID on_packet = nullptr;
     jmethodID on_text = nullptr;
     jmethodID on_transcription = nullptr;
+    jmethodID on_sip_dtmf = nullptr;
     jmethodID on_data_track = nullptr;
     jmethodID on_data_track_removed = nullptr;
+    jmethodID on_data_track_frame = nullptr;
+    jmethodID on_data_track_closed = nullptr;
     jmethodID on_encryption = nullptr;
     jmethodID on_rpc = nullptr;
     jmethodID on_remote_catalog_changed = nullptr;
@@ -105,6 +108,8 @@ struct JniRoomWrapper {
     std::atomic<cohavora_room*> room{nullptr};
     RoomListenerContext* room_listener = nullptr;
     std::mutex wb_config_mutex;
+    std::string wb_doc_id;
+    std::string wb_local_id;
     std::mutex wb_mutex;
     std::shared_ptr<WhiteboardListenerContext> wb_listener;
     std::shared_ptr<TlsVerifierContext> tls_ctx;
@@ -118,6 +123,20 @@ struct CompletionContext {
     JniRoomWrapper* owner = nullptr;
     jobject callback_ref = nullptr;
     jmethodID on_complete = nullptr;
+};
+
+struct JniTokenSourceWrapper;
+
+struct TokenFetchContext {
+    JniTokenSourceWrapper* owner = nullptr;
+    jobject callback_ref = nullptr;
+    jmethodID on_token_result = nullptr;
+};
+
+struct JniTokenSourceWrapper {
+    cohavora_token_source* source = nullptr;
+    std::mutex fetches_mutex;
+    std::vector<TokenFetchContext*> pending_fetches;
 };
 
 void ReleaseRoomCompletion(CompletionContext* ctx, JNIEnv* env);

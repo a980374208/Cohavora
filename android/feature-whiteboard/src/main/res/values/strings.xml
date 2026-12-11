@@ -5,6 +5,7 @@
     <string name="wb_demo_page2_title">Page 2 · Landscape Multi-View Sketch</string>
     <string name="wb_title">Whiteboard</string>
     <string name="wb_subtitle_locked">Locked · Only host can unlock</string>
+    <string name="wb_subtitle_locked_host">Locked · Only the host can edit or unlock</string>
     <string name="wb_subtitle_readonly">Read-only · %s</string>
     <string name="wb_subtitle_local">Local board · Multi-page &amp; PNG export</string>
     <string name="wb_err_cannot_edit">Editing is currently disabled</string>
@@ -24,6 +25,9 @@
     <string name="wb_next_page_cd">Next page</string>
     <string name="wb_add_page_cd">Add page</string>
     <string name="wb_zoom_reset">%d%% Reset</string>
+    <string name="wb_landscape_btn">Landscape</string>
+    <string name="wb_portrait_btn">Portrait</string>
+    <string name="wb_orientation_cd">Switch screen orientation</string>
     <string name="wb_paper_mode">White</string>
     <string name="wb_chalkboard_mode">Board</string>
     <string name="wb_stroke_thin">Thin</string>

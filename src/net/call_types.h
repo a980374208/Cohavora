@@ -44,6 +44,8 @@ struct CallSession {
     QString calleeNickname;
     QString meetingId;
     QString meetingTitle;
+    QString keyOffer;
+    QString keyRoomSid;
     int participantCount = 0;
     bool e2eeRequired = false;
     bool encryptionPolicyKnown = false;
@@ -58,11 +60,14 @@ struct StartCallRequest {
     CallMediaType mediaType = CallMediaType::Video;
     QString meetingId;
     bool e2eeRequired = false;
+    QString keyOffer;
+    QString keyRoomSid;
 };
 
 struct AcceptCallResponse {
     CallSession session;
     LiveKitAuthInfo liveKit;
+    QJsonObject keyState;
 };
 
 struct CallAcceptedEvent {

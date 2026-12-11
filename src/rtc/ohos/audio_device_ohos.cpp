@@ -9,6 +9,7 @@
 #include <ohaudio/native_audiocapturer.h>
 #include <ohaudio/native_audio_resource_manager.h>
 #include <ohaudio/native_audio_session_manager.h>
+#include <ohaudio/native_audio_stream_manager.h>
 #include <ohaudio/native_audiorenderer.h>
 #include <ohaudio/native_audiostream_base.h>
 #include <ohaudio/native_audiostreambuilder.h>
@@ -22,8 +23,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1004,9 +1007,48 @@ struct OhosMicCapture::Impl {
         sem_destroy(&data_sem);
     }
 
+    OH_AudioStream_SourceType ResolveSourceTypeLocked() const noexcept {
+        if (!config.enable_hardware_3a) {
+            return AUDIOSTREAM_SOURCE_TYPE_UNPROCESSED;
+        }
+        if (!directive_disable_platform_ns) {
+            return AUDIOSTREAM_SOURCE_TYPE_VOICE_COMMUNICATION;
+        }
+        if (!directive_keep_platform_aec) {
+            return AUDIOSTREAM_SOURCE_TYPE_UNPROCESSED;
+        }
+        OH_AudioStreamManager* stream_mgr = nullptr;
+        if (OH_AudioManager_GetAudioStreamManager(&stream_mgr) == AUDIOCOMMON_RESULT_SUCCESS &&
+            stream_mgr) {
+            static constexpr OH_AudioStream_SourceType kCandidates[] = {
+                AUDIOSTREAM_SOURCE_TYPE_LIVE,
+                AUDIOSTREAM_SOURCE_TYPE_MIC,
+            };
+            for (const OH_AudioStream_SourceType candidate : kCandidates) {
+                bool aec_supported = false;
+                if (OH_AudioStreamManager_IsAcousticEchoCancelerSupported(
+                        stream_mgr, candidate, &aec_supported) == AUDIOCOMMON_RESULT_SUCCESS &&
+                    aec_supported) {
+                    bool nr_enabled = false;
+                    if (APIAVAILABLE(21, 0, 0)) {
+                        nr_enabled =
+                            OH_AudioStreamManager_IsIntelligentNoiseReductionEnabledForCurrentDevice(
+                                stream_mgr, candidate);
+                    }
+                    if (!nr_enabled) {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        // Preserve hardware AEC whenever no non-NS AEC-capable source type is available.
+        return AUDIOSTREAM_SOURCE_TYPE_VOICE_COMMUNICATION;
+    }
+
     bool CreateCapturerLocked(OH_AudioCapturer** out_capturer,
                               int32_t* out_rate,
-                              int32_t* out_channels) {
+                              int32_t* out_channels,
+                              OH_AudioStream_SourceType* out_source_type) {
         OH_AudioStreamBuilder* builder = nullptr;
         if (OH_AudioStreamBuilder_Create(&builder, AUDIOSTREAM_TYPE_CAPTURER) != AUDIOSTREAM_SUCCESS ||
             !builder) {
@@ -1015,9 +1057,7 @@ struct OhosMicCapture::Impl {
         const int32_t rate = config.sample_rate;
         const int32_t ch = config.channels;
         const int32_t samples_10ms = std::max<int32_t>(1, rate / 100);
-        const OH_AudioStream_SourceType source_type = config.enable_hardware_3a
-            ? AUDIOSTREAM_SOURCE_TYPE_VOICE_COMMUNICATION
-            : AUDIOSTREAM_SOURCE_TYPE_UNPROCESSED;
+        const OH_AudioStream_SourceType source_type = ResolveSourceTypeLocked();
 
         OH_AudioStreamBuilder_SetSamplingRate(builder, rate);
         OH_AudioStreamBuilder_SetChannelCount(builder, ch);
@@ -1056,6 +1096,9 @@ struct OhosMicCapture::Impl {
         *out_capturer = cap;
         *out_rate = negotiated_rate;
         *out_channels = ch;
+        if (out_source_type) {
+            *out_source_type = source_type;
+        }
         return true;
     }
 
@@ -1064,17 +1107,19 @@ struct OhosMicCapture::Impl {
         OH_AudioCapturer* new_cap = nullptr;
         int32_t rate = config.sample_rate;
         int32_t ch = config.channels;
+        OH_AudioStream_SourceType source_type = AUDIOSTREAM_SOURCE_TYPE_VOICE_COMMUNICATION;
         bool need_session = false;
         {
             std::lock_guard<std::mutex> lock(ctrl_mutex);
             if (running.load(std::memory_order_acquire)) {
                 return true;
             }
-            if (!CreateCapturerLocked(&new_cap, &rate, &ch)) {
+            if (!CreateCapturerLocked(&new_cap, &rate, &ch, &source_type)) {
                 return false;
             }
             actual_sample_rate = rate;
             actual_channels = ch;
+            active_source_type = source_type;
             read_idx.store(0, std::memory_order_relaxed);
             write_idx.store(0, std::memory_order_relaxed);
             prev_decim_sample = 0;
@@ -1099,12 +1144,6 @@ struct OhosMicCapture::Impl {
             std::lock_guard<std::mutex> lock(ctrl_mutex);
             worker = std::thread([this] { RunSplitter(); });
         }
-        if (APIAVAILABLE(24, 0, 0)) {
-            if (muted.load(std::memory_order_acquire)) {
-                OH_AudioCapturer_SetMuteHint(new_cap, true);
-                VoipAudioSessionKeeper::Instance().SetCaptureMuteHintIfActive(true);
-            }
-        }
         const auto start_rc = OH_AudioCapturer_Start(new_cap);
         if (start_rc != AUDIOSTREAM_SUCCESS) {
             COHAVORA_OHOS_LOGE("OhosMicCapture Start failed: %{public}d", static_cast<int>(start_rc));
@@ -1112,9 +1151,15 @@ struct OhosMicCapture::Impl {
             EmitState(-1, static_cast<int32_t>(start_rc));
             return false;
         }
+        if (APIAVAILABLE(24, 0, 0)) {
+            if (muted.load(std::memory_order_acquire)) {
+                OH_AudioCapturer_SetMuteHint(new_cap, true);
+                VoipAudioSessionKeeper::Instance().SetCaptureMuteHintIfActive(true);
+            }
+        }
         COHAVORA_OHOS_LOGI(
-            "OhosMicCapture started: rate=%{public}d ch=%{public}d hw3a=%{public}d",
-            rate, ch, config.enable_hardware_3a ? 1 : 0);
+            "OhosMicCapture started: rate=%{public}d ch=%{public}d hw3a=%{public}d src=%{public}d",
+            rate, ch, config.enable_hardware_3a ? 1 : 0, static_cast<int>(source_type));
         EmitState(1, 0);
         return true;
     }
@@ -1151,13 +1196,13 @@ struct OhosMicCapture::Impl {
         }
     }
 
-    bool SetHardware3A(bool enabled) {
-        std::lock_guard<std::mutex> lock(ctrl_mutex);
-        if (config.enable_hardware_3a == enabled) {
+    bool RecreateForSourceTypeIfNeededLocked(bool* out_failed_restart) {
+        if (out_failed_restart) *out_failed_restart = false;
+        const OH_AudioStream_SourceType target_type = ResolveSourceTypeLocked();
+        if (!running.load(std::memory_order_acquire) || !capturer) {
             return true;
         }
-        config.enable_hardware_3a = enabled;
-        if (!running.load(std::memory_order_acquire) || !capturer) {
+        if (target_type == active_source_type) {
             return true;
         }
         OH_AudioCapturer* old_cap = std::exchange(capturer, nullptr);
@@ -1167,26 +1212,73 @@ struct OhosMicCapture::Impl {
         OH_AudioCapturer* new_cap = nullptr;
         int32_t rate = config.sample_rate;
         int32_t ch = config.channels;
-        if (!CreateCapturerLocked(&new_cap, &rate, &ch)) {
-            running.store(false, std::memory_order_release);
+        OH_AudioStream_SourceType actual_type = target_type;
+        if (!CreateCapturerLocked(&new_cap, &rate, &ch, &actual_type)) {
+            if (out_failed_restart) *out_failed_restart = true;
             return false;
-        }
-        actual_sample_rate = rate;
-        actual_channels = ch;
-        capturer = new_cap;
-        if (APIAVAILABLE(24, 0, 0)) {
-            if (muted.load(std::memory_order_acquire)) {
-                OH_AudioCapturer_SetMuteHint(new_cap, true);
-            }
         }
         const auto start_rc = OH_AudioCapturer_Start(new_cap);
         if (start_rc != AUDIOSTREAM_SUCCESS) {
             OH_AudioCapturer_Release(new_cap);
-            capturer = nullptr;
-            running.store(false, std::memory_order_release);
+            if (out_failed_restart) *out_failed_restart = true;
             return false;
         }
+        if (APIAVAILABLE(24, 0, 0)) {
+            if (muted.load(std::memory_order_acquire)) {
+                OH_AudioCapturer_SetMuteHint(new_cap, true);
+                VoipAudioSessionKeeper::Instance().SetCaptureMuteHintIfActive(true);
+            }
+        }
+        actual_sample_rate = rate;
+        actual_channels = ch;
+        active_source_type = actual_type;
+        capturer = new_cap;
+        COHAVORA_OHOS_LOGI(
+            "OhosMicCapture switched sourceType=%{public}d (hw3a=%{public}d keepAec=%{public}d disableNs=%{public}d)",
+            static_cast<int>(actual_type),
+            config.enable_hardware_3a ? 1 : 0,
+            directive_keep_platform_aec ? 1 : 0,
+            directive_disable_platform_ns ? 1 : 0);
         return true;
+    }
+
+    bool SetHardware3A(bool enabled) {
+        bool failed_restart = false;
+        bool ok = true;
+        {
+            std::lock_guard<std::mutex> lock(ctrl_mutex);
+            config.enable_hardware_3a = enabled;
+            ok = RecreateForSourceTypeIfNeededLocked(&failed_restart);
+        }
+        if (failed_restart) {
+            Stop();
+            EmitState(-1, -1);
+        }
+        return ok;
+    }
+
+    bool Apply3aDirective(bool keep_platform_aec,
+                          bool disable_platform_ns,
+                          bool keep_platform_agc) {
+        bool failed_restart = false;
+        bool ok = true;
+        {
+            std::lock_guard<std::mutex> lock(ctrl_mutex);
+            if (directive_keep_platform_aec == keep_platform_aec &&
+                directive_disable_platform_ns == disable_platform_ns &&
+                directive_keep_platform_agc == keep_platform_agc) {
+                return true;
+            }
+            directive_keep_platform_aec = keep_platform_aec;
+            directive_disable_platform_ns = disable_platform_ns;
+            directive_keep_platform_agc = keep_platform_agc;
+            ok = RecreateForSourceTypeIfNeededLocked(&failed_restart);
+        }
+        if (failed_restart) {
+            Stop();
+            EmitState(-1, -1);
+        }
+        return ok;
     }
 
     void SetMuted(bool m) {
@@ -1430,6 +1522,10 @@ struct OhosMicCapture::Impl {
     bool session_held = false;
     int32_t actual_sample_rate = 48000;
     int32_t actual_channels = 1;
+    OH_AudioStream_SourceType active_source_type = AUDIOSTREAM_SOURCE_TYPE_VOICE_COMMUNICATION;
+    bool directive_keep_platform_aec = true;
+    bool directive_disable_platform_ns = false;
+    bool directive_keep_platform_agc = true;
     std::atomic<bool> running{false};
     std::atomic<bool> worker_stopping{false};
     std::atomic<bool> muted{false};
@@ -1449,20 +1545,59 @@ struct OhosMicCapture::Impl {
     OhosMicPcmSinkFn pcm16k_sink;
 };
 
+namespace {
+using Mic3aDirectiveFn = std::function<bool(bool, bool, bool)>;
+
+std::mutex& MicCaptureRegistryMutex() {
+    static auto* m = new std::mutex();
+    return *m;
+}
+
+std::unordered_map<OhosMicCapture*, Mic3aDirectiveFn>& MicCaptureRegistry() {
+    static auto* map = new std::unordered_map<OhosMicCapture*, Mic3aDirectiveFn>();
+    return *map;
+}
+} // namespace
+
 std::unique_ptr<OhosMicCapture> OhosMicCapture::Create(
     const OhosMicCaptureConfig& config,
     OhosMicStateCallback state_cb) {
     auto inst = std::unique_ptr<OhosMicCapture>(new OhosMicCapture());
     inst->impl_ = std::make_unique<Impl>(config, std::move(state_cb));
+    {
+        Impl* raw_impl = inst->impl_.get();
+        std::lock_guard<std::mutex> lock(MicCaptureRegistryMutex());
+        MicCaptureRegistry()[inst.get()] = [raw_impl](bool keep_aec,
+                                                      bool disable_ns,
+                                                      bool keep_agc) -> bool {
+            return raw_impl->Apply3aDirective(keep_aec, disable_ns, keep_agc);
+        };
+    }
     return inst;
 }
 
 OhosMicCapture::~OhosMicCapture() {
+    {
+        std::lock_guard<std::mutex> lock(MicCaptureRegistryMutex());
+        MicCaptureRegistry().erase(this);
+    }
     if (impl_) {
         std::lock_guard<std::mutex> lock(impl_->state_cb_mutex);
         impl_->state_cb = nullptr;
     }
     impl_.reset();
+}
+
+bool ApplyOhosMicCapture3aDirective(OhosMicCapture* capture,
+                                    bool keep_platform_aec,
+                                    bool disable_platform_ns,
+                                    bool keep_platform_agc) {
+    if (!capture) return false;
+    std::lock_guard<std::mutex> lock(MicCaptureRegistryMutex());
+    auto& reg = MicCaptureRegistry();
+    auto it = reg.find(capture);
+    if (it == reg.end() || !it->second) return false;
+    return it->second(keep_platform_aec, disable_platform_ns, keep_platform_agc);
 }
 
 bool OhosMicCapture::Start() { return impl_ ? impl_->Start() : false; }

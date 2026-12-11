@@ -287,7 +287,7 @@ export class OrgTreeLazyModel {
       const dept: OrgDepartment = departments[i];
       for (let j: number = 0; j < dept.members.length; j++) {
         const m: OrgMember = dept.members[j];
-        const haystack: string = `${m.nickname} ${m.userId} ${m.departmentName} ${m.position}`.toLowerCase();
+        const haystack: string = `${m.nickname} ${m.account ?? ''} ${m.email} ${m.departmentName} ${m.position}`.toLowerCase();
         if (haystack.includes(this.searchQuery)) {
           const node: VisibleOrgNode = this.buildMemberNode(m, dept.departmentId, 0);
           if (!seenKeys.has(node.nodeKey)) {

@@ -37,6 +37,8 @@ add_executable(cohavora_app
     debug_login_options.h
     ${PROJECT_SOURCE_DIR}/src/ui/login_dialog.h
     ${PROJECT_SOURCE_DIR}/src/ui/login_dialog.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/active_sessions_dialog.h
+    ${PROJECT_SOURCE_DIR}/src/ui/active_sessions_dialog.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/sidebar_widget.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/sidebar_widget.h
     ${PROJECT_SOURCE_DIR}/src/ui/action_card_widget.cpp

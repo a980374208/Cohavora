@@ -99,7 +99,7 @@ export class ContactGroupedLazyModel {
       return true;
     }
     const hay: string =
-      `${contactDisplayName(user)} ${user.userId} ${user.departmentName} ${user.position}`.toLowerCase();
+      `${contactDisplayName(user)} ${user.account ?? ''} ${user.email} ${user.departmentName} ${user.position}`.toLowerCase();
     return hay.includes(this.query);
   }
 

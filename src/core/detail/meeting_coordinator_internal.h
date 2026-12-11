@@ -36,38 +36,8 @@ inline void EmitTransferTerminal(livekit::diagnostic::Context context,
     livekit::diagnostic::EmitBusinessEvent(event);
 }
 
-// Extract the real user nickname from the LiveKit Participant (prefer parsing JSON userInfo.nickname in OpenMeeting metadata)
 inline QString ResolveParticipantNickname(const livekit::ParticipantStateSnapshot &state) {
-    QString identity = QString::fromStdString(state.identity).trimmed();
-    QString metaStr = QString::fromStdString(state.metadata).trimmed();
-    if (!metaStr.isEmpty()) {
-        QJsonParseError err;
-        QJsonDocument doc = QJsonDocument::fromJson(metaStr.toUtf8(), &err);
-        if (err.error == QJsonParseError::NoError && doc.isObject()) {
-            QJsonObject obj = doc.object();
-            // 1. userInfo.nickname (OpenMeeting core standard)
-            if (obj.contains("userInfo") && obj["userInfo"].isObject()) {
-                QJsonObject userObj = obj["userInfo"].toObject();
-                QString nick = userObj["nickname"].toString().trimmed();
-                if (!nick.isEmpty()) return nick;
-                QString uName = userObj["name"].toString().trimmed();
-                if (!uName.isEmpty() && uName != "participant-name") return uName;
-            }
-            // 2. Root-level nickname
-            QString rootNick = obj["nickname"].toString().trimmed();
-            if (!rootNick.isEmpty()) return rootNick;
-            // 3. Root-level name (excluding participant-name)
-            QString rootName = obj["name"].toString().trimmed();
-            if (!rootName.isEmpty() && rootName != "participant-name") return rootName;
-        }
-    }
-    // 4. Native Participant name (excluding participant-name)
-    QString rawName = QString::fromStdString(state.name).trimmed();
-    if (!rawName.isEmpty() && rawName != "participant-name") {
-        return rawName;
-    }
-    // 5. Fallback to identity (numeric ID)
-    return identity;
+    return QString::fromStdString(livekit::ResolveParticipantDisplayName(state));
 }
 
 inline QString ResolveParticipantNickname(const std::shared_ptr<livekit::Participant> &p) {
@@ -203,6 +173,10 @@ public:
 
     void OnTextStreamOpened(std::shared_ptr<livekit::TextStreamReader> reader,
                             std::shared_ptr<livekit::Participant> participant) override;
+
+    void OnSipDtmfReceived(uint32_t code,
+                           const std::string &digit,
+                           std::shared_ptr<livekit::RemoteParticipant> participant) override;
 
     void OnByteStreamOpened(std::shared_ptr<livekit::ByteStreamReader> reader,
                             std::shared_ptr<livekit::Participant> participant) override;

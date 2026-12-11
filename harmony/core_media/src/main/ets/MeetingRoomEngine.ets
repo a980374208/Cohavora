@@ -1,11 +1,15 @@
 import { common } from '@kit.AbilityKit';
+import { display } from '@kit.ArkUI';
 import { JSON, util } from '@kit.ArkTS';
 import {
   BusinessNativeBridge,
+  CohavoraLogger,
   KernelConnectionState,
+  KernelLocalVideoTarget,
   KernelNativeBridge,
   KernelTrackKind,
   KernelTrackSource,
+  KernelVideoLayoutMode,
   NativeAttachmentStep,
   NativeAttachmentStepListResult,
   NativeAudioSourceConfig,
@@ -18,9 +22,11 @@ import {
   NativeOutboundPollResult,
   NativeOutboundResumeResult,
   NativeParticipantIdentityKey,
+  NativePlatform3aDirective,
   NativePublishAudioOptions,
   NativeRoomCallbacks,
   NativeViewportMediaPlan,
+  NativeWhiteboardProjection,
   NativeWhiteboardStrokeInput
 } from 'core_kernel';
 import {
@@ -55,6 +61,7 @@ import {
   VideoEncoderMode,
   WhiteboardScene,
   WhiteboardStroke,
+  cloneChatMessages,
   cloneMeetingUiState,
   createDefaultAiAgentProfile,
   createDefaultAiSpeechProfile,
@@ -65,13 +72,11 @@ import {
   createInitialMeetingUiState,
   resolvePublishVideoCodec
 } from 'core_model';
-import { JsonFieldReader } from 'core_network';
+import { JsonFieldReader, OpenMeetingJsonParsers } from 'core_network';
 import { AiSecretStore } from 'core_storage';
 import { AiModelCapabilitiesResolver } from './AiModelCapabilities';
 import {
   AnnotationSyncBus,
-  TOPIC_ANNOTATION,
-  TOPIC_ANNOTATION_V1,
   TOPIC_ANNOTATION_V2
 } from './AnnotationSyncBus';
 import {
@@ -79,9 +84,11 @@ import {
   TOPIC_CHAT_DATA
 } from './ChatAttachmentCoordinatorBridge';
 import { CrashEvidenceRecord, CrashEvidenceStore } from './CrashEvidenceStore';
+import { DanmakuPollController } from './DanmakuPollController';
 import { DiagnosticsSupport } from './DiagnosticsSupport';
-import { LiveTranscriptAggregator } from './LiveTranscriptAggregator';
+import { LiveTranscriptAggregator, TranscriptListener } from './LiveTranscriptAggregator';
 import { LocalMeetingRecorder } from './LocalMeetingRecorder';
+import { MediaEffectsController } from './MediaEffectsController';
 import {
   MeetingModerationCodec,
   ModerationCommandType,
@@ -91,7 +98,11 @@ import {
   TOPIC_MODERATION
 } from './MeetingModerationCodec';
 import { NativeMediaIntentDriver } from './NativeMediaIntentDriver';
-import { NativeRemoteControlSession } from './NativeRemoteControlSession';
+import {
+  NativeRemoteControlSession,
+  RemoteControlPeerStamp,
+  TOPIC_REMOTE_CONTROL_V2
+} from './NativeRemoteControlSession';
 import { NativeSessionLifecycleDriver } from './NativeSessionLifecycleDriver';
 import { OhosAudioFocusController } from './OhosAudioFocusController';
 import { OhosAudioRouteController } from './OhosAudioRouteController';
@@ -119,13 +130,37 @@ import { SystemNetworkMonitor } from './SystemNetworkMonitor';
 import { WhiteboardSnapshotParser } from './WhiteboardSnapshotParser';
 
 const TOPIC_CHAT: string = TOPIC_CHAT_DATA;
-const TOPIC_WHITEBOARD: string = 'cohavora.whiteboard';
-const TOPIC_WHITEBOARD_V1: string = 'cohavora.whiteboard.v1';
+const LOG_TAG: string = 'MeetingRoomEngine';
 
 export type MeetingStateListener = (state: MeetingUiState) => void;
 export type WhiteboardSceneListener = (scene: WhiteboardScene) => void;
 export type QosUpdateListener = (qos: QosMetricsSnapshot) => void;
+export type AudioLevelListener = (identity: string, audioLevel: number, isSpeaking: boolean) => void;
 export type MeetingDisconnectNoticeListener = (reasonCode: string, message: string) => void;
+
+export interface DeviceMediaBudgetConfig {
+  videoBudget: number;
+  defaultGridPageSize: number;
+  sidebarLimit: number;
+}
+
+export interface ViewportPlanUpdateOptions {
+  stageWidthVp?: number;
+  stageHeightVp?: number;
+  devicePixelRatio?: number;
+  remoteVideoEnabled?: boolean;
+  windowVisible?: boolean;
+  pageSize?: number;
+  localParticipantPresent?: boolean;
+  localScreenSharePresent?: boolean;
+  shareParticipantIdentity?: string;
+  shareTrackSid?: string;
+  detachedShareActive?: boolean;
+  detachedShareWidthVp?: number;
+  detachedShareHeightVp?: number;
+  detachedShareParticipantIdentity?: string;
+  detachedShareTrackSid?: string;
+}
 
 export interface MeetingJoinParams {
   meetingId: string;
@@ -165,20 +200,38 @@ export class MeetingRoomEngine {
 
   private lifecycleDriver: NativeSessionLifecycleDriver | null = null;
   private remoteControlSession: NativeRemoteControlSession | null = null;
+  private remoteControlViewVisible: boolean = false;
+  private remoteControlForeground: boolean = true;
   private chatTransferSession: ChatTransferSession | null = null;
+  private readonly danmakuPollController: DanmakuPollController = new DanmakuPollController();
+  private readonly mediaEffectsController: MediaEffectsController = new MediaEffectsController();
 
   private roomHandle: number = 0;
   private whiteboardHandle: number = 0;
+  private trustedHostIdentity: string = '';
+  private configuredWbAuthority: string = '';
+  private configuredDanmakuPollSid: string = '';
+  private activeRoomSid: string = '';
   private audioSourceHandle: number = 0;
+  private attachedEffectVideoSourceHandle: number = 0;
   private micTrackSid: string = '';
   private micCaptureHandle: number = 0;
   private micEnsurePromise: Promise<void> | null = null;
+  private micToggleChain: Promise<void> = Promise.resolve();
+  private camToggleChain: Promise<void> = Promise.resolve();
   private micLevelTimerId: number = -1;
-  private samplingRoom: number = 0;
+  private readonly qosRoomsInFlight: Set<number> = new Set<number>();
   private qosPollTimerId: number = -1;
+  private qosSampleEpoch: number = 0;
   private outboundPumpTimerId: number = -1;
   private outboundPumping: boolean = false;
   private chatSeq: number = 0;
+  private chatTextDedupHandle: number = 0;
+  private chatCoordinatorSessionCounter: number = 0;
+  private chatDisplayOrderCounter: number = 0;
+  private chatRemoteUiCounter: number = 0;
+  private chatEncryptionRevision: number = 0;
+  private lastE2eeKeyEpoch: number = -1;
   private currentRoomGeneration: number = 0;
   private meetingStartedAtMs: number = 0;
   private lastRecordingPath: string = '';
@@ -192,14 +245,30 @@ export class MeetingRoomEngine {
   private captionAgentCredRequester: (
     (meetingId: string, forceTakeover: boolean, targetLanguage: string) => Promise<Record<string, Object> | null>
   ) | null = null;
+  private readonly directoryNamedParticipants: Set<string> = new Set<string>();
   private participantNameResolver: ((identity: string) => string) | null = null;
   private preLeaveTranscriptHook: ((snapshot: MeetingUiState) => void) | null = null;
   private disconnectNoticeListener: MeetingDisconnectNoticeListener | null = null;
-  private viewportLayoutMode: number = 0;
+  private viewportLayoutMode: number = 1;
   private viewportPage: number = 0;
-  private viewportMaxTiles: number = 9;
+  private viewportMaxTiles: number = 4;
+  private viewportPageSize: number = 4;
   private viewportWidth: number = 1280;
   private viewportHeight: number = 720;
+  private viewportStageWidthVp: number = 360;
+  private viewportStageHeightVp: number = 640;
+  private viewportDevicePixelRatio: number = 2.0;
+  private viewportRemoteVideoEnabled: boolean = true;
+  private viewportWindowVisible: boolean = true;
+  private viewportLocalParticipantPresent: boolean = true;
+  private viewportLocalScreenSharePresent: boolean = false;
+  private viewportShareParticipantIdentity: string = '';
+  private viewportShareTrackSid: string = '';
+  private viewportDetachedShareActive: boolean = false;
+  private viewportDetachedShareWidthVp: number = 0;
+  private viewportDetachedShareHeightVp: number = 0;
+  private viewportDetachedShareParticipantIdentity: string = '';
+  private viewportDetachedShareTrackSid: string = '';
   private viewportVisibleIdentities: Array<string> = [];
   private participantIncarnationCounter: number = 1;
   private participantIncarnations: Map<string, number> = new Map<string, number>();
@@ -213,8 +282,15 @@ export class MeetingRoomEngine {
   private whiteboardScene: WhiteboardScene = createEmptyWhiteboardScene();
 
   private stateListeners: Array<MeetingStateListener> = [];
+  private transcriptListeners: Array<TranscriptListener> = [];
   private whiteboardListeners: Array<WhiteboardSceneListener> = [];
   private qosListeners: Array<QosUpdateListener> = [];
+  private audioLevelListeners: Array<AudioLevelListener> = [];
+  private chatVersion: number = 0;
+  private cachedChatSnapshotVersion: number = -1;
+  private cachedChatSnapshot: Array<ChatMessage> = [];
+  private lastParsedWbSnapshotJson: string = '';
+  private lastParsedWbScene: WhiteboardScene | null = null;
 
   private readonly encoder: util.TextEncoder = new util.TextEncoder('utf-8');
   private readonly decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
@@ -230,6 +306,7 @@ export class MeetingRoomEngine {
       if (this.state.activeShareParticipantId === this.state.localIdentity) {
         this.state.activeShareParticipantId = '';
         this.state.activeShareTrackSid = '';
+        this.annotationBus.setActiveShareScope('', '');
       }
       this.state.errorBanner = AppStrings.get('error_share_capture');
       this.updateLocalParticipantFlags();
@@ -245,7 +322,7 @@ export class MeetingRoomEngine {
 
     this.transcriptAggregator.addListener((segments: Array<TranscriptSegment>) => {
       this.state.transcripts = segments;
-      this.notifyState();
+      this.notifyTranscriptListeners(segments);
     });
 
     this.speechEngine.setCallbacks((ev: SpeechTranscriptEvent) => {
@@ -278,7 +355,6 @@ export class MeetingRoomEngine {
         false,
         true
       );
-      this.notifyState();
 
       if (isActiveRoomAgent) {
         const published: boolean = this.captionAgentController.publishCaption({
@@ -341,7 +417,9 @@ export class MeetingRoomEngine {
               endTimeMs: Date.now(),
               segmentId: segId
             });
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.warn(LOG_TAG, 'publishLocalCaptionEx', err as Object);
+          }
         }
         if (shouldTranslateFinal && this.standaloneTranslationQueue.isActive()) {
           this.standaloneTranslationQueue.enqueue({
@@ -368,13 +446,25 @@ export class MeetingRoomEngine {
   }
 
   private resolveDesiredHardware3A(): boolean {
+    if (this.audioSourceHandle > 0) {
+      const dir: NativePlatform3aDirective | null =
+        this.mediaEffectsController.get3aDirectiveForCapturer(this.audioSourceHandle);
+      if (dir !== null) {
+        return (
+          (this.settings.echoCancellation && dir.keepPlatformAec) ||
+          (!dir.disablePlatformNs && this.settings.noiseSuppression) ||
+          (this.settings.autoGainControl && dir.keepPlatformAgc)
+        );
+      }
+    }
     return this.settings.echoCancellation || this.settings.noiseSuppression || this.settings.autoGainControl;
   }
 
   private readCachedProfileSecret(storageKey: string): string {
     try {
       return AiSecretStore.getShared(this.context).getCachedSecret(storageKey).trim();
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'readCachedProfileSecret', err as Object);
       return '';
     }
   }
@@ -579,7 +669,9 @@ export class MeetingRoomEngine {
     if (this.micCaptureHandle > 0) {
       try {
         KernelNativeBridge.micCaptureSetHardware3A(this.micCaptureHandle, this.resolveDesiredHardware3A());
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'micCaptureSetHardware3A', err as Object);
+      }
     }
 
     const codecChanged: boolean =
@@ -633,8 +725,21 @@ export class MeetingRoomEngine {
     }
   }
 
+  private markChatMutated(): void {
+    this.chatVersion += 1;
+    this.state.chatVersion = this.chatVersion;
+  }
+
+  private getSharedChatSnapshot(): Array<ChatMessage> {
+    if (this.cachedChatSnapshotVersion !== this.chatVersion) {
+      this.cachedChatSnapshot = cloneChatMessages(this.state.chatMessages);
+      this.cachedChatSnapshotVersion = this.chatVersion;
+    }
+    return this.cachedChatSnapshot;
+  }
+
   public getState(): MeetingUiState {
-    return cloneMeetingUiState(this.state);
+    return cloneMeetingUiState(this.state, this.getSharedChatSnapshot());
   }
 
   public getRoomHandle(): number {
@@ -706,6 +811,140 @@ export class MeetingRoomEngine {
     return this.screenShareManager;
   }
 
+  public getDanmakuPollController(): DanmakuPollController {
+    return this.danmakuPollController;
+  }
+
+  public getMediaEffectsController(): MediaEffectsController {
+    return this.mediaEffectsController;
+  }
+
+  public ensureMediaEffectsRuntimeBound(): void {
+    KernelNativeBridge.ensureRuntimeInitialized();
+    const packDir: string = `${this.context.filesDir}/model_packs`;
+    if (!this.mediaEffectsController.getState().runtimeBound) {
+      this.mediaEffectsController.bindRuntime(this.state.e2eeEnabled, packDir);
+    } else {
+      this.mediaEffectsController.setE2eeRequired(this.state.e2eeEnabled);
+    }
+  }
+
+  public bindXComponentVideoSource(
+    xcomponentId: string,
+    videoSourceHandle: number = this.cameraCapturer.getVideoSourceHandle()
+  ): boolean {
+    if (xcomponentId.trim().length === 0) {
+      return false;
+    }
+    try {
+      const srcExt: Object | null = videoSourceHandle > 0
+        ? KernelNativeBridge.resolveExternalHandle('xcomponentBindVideoSource', videoSourceHandle)
+        : null;
+      return KernelNativeBridge
+        .requireNativeModule('xcomponentBindVideoSource')
+        .xcomponentBindVideoSource(xcomponentId, srcExt);
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'xcomponentBindVideoSource', err as Object);
+      return false;
+    }
+  }
+
+  private attachLocalCameraEffectsSource(): void {
+    const srcHandle: number = this.cameraCapturer.getVideoSourceHandle();
+    if (srcHandle <= 0) {
+      return;
+    }
+    if (this.attachedEffectVideoSourceHandle > 0 && this.attachedEffectVideoSourceHandle !== srcHandle) {
+      this.detachLocalCameraEffectsSource();
+    }
+    this.ensureMediaEffectsRuntimeBound();
+    if (this.attachedEffectVideoSourceHandle !== srcHandle) {
+      if (this.mediaEffectsController.attachVideoSource(srcHandle)) {
+        this.attachedEffectVideoSourceHandle = srcHandle;
+      }
+    }
+  }
+
+  private detachLocalCameraEffectsSource(): void {
+    const prev: number = this.attachedEffectVideoSourceHandle;
+    this.attachedEffectVideoSourceHandle = 0;
+    if (prev > 0) {
+      this.mediaEffectsController.detachVideoSource(prev);
+    }
+  }
+
+  private ensureDanmakuPollConfigured(): void {
+    if (this.roomHandle <= 0 || this.state.localIdentity.trim().length === 0) {
+      return;
+    }
+    const activeHost: string =
+      this.trustedHostIdentity.length > 0 ? this.trustedHostIdentity : this.state.hostIdentity;
+    const localIsHost: boolean =
+      this.state.localRole === ParticipantRole.HOST ||
+      (activeHost.length > 0 && activeHost === this.state.localIdentity);
+    const localIsCohost: boolean = this.state.localRole === ParticipantRole.CO_HOST;
+    const sid: string = this.activeRoomSid.trim();
+
+    if (!this.danmakuPollController.isConfigured() || (sid.length > 0 && this.configuredDanmakuPollSid !== sid)) {
+      const ok: boolean = this.danmakuPollController.configure(
+        this.roomHandle,
+        this.state.localIdentity,
+        this.findLocalDisplayName(),
+        activeHost,
+        localIsHost,
+        localIsCohost,
+        sid,
+        true
+      );
+      if (ok) {
+        this.configuredDanmakuPollSid = sid;
+      }
+    } else if (activeHost.length > 0) {
+      this.danmakuPollController.setAuthority(activeHost, localIsCohost, this.state.localIdentity);
+    }
+  }
+
+  private resolveRemoteControlPeerStamp(peerIdentity: string): RemoteControlPeerStamp | null {
+    const cleanId: string = peerIdentity.trim();
+    if (cleanId.length === 0 || cleanId === this.state.localIdentity) {
+      return null;
+    }
+    let found: boolean = false;
+    for (let i: number = 0; i < this.state.participants.length; i++) {
+      const p: ParticipantUiState = this.state.participants[i];
+      if (!p.isLocal && p.identity === cleanId) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return null;
+    }
+    const key: NativeParticipantIdentityKey = this.makeParticipantKey(cleanId);
+    const gen: number = key.nativeRoomGeneration > 0 ? key.nativeRoomGeneration : 1;
+    const inc: number = key.incarnation > 0 ? key.incarnation : 1;
+    return {
+      generation: gen,
+      incarnation: inc
+    };
+  }
+
+  private syncRemoteControlShareTarget(): void {
+    if (this.remoteControlSession === null) {
+      return;
+    }
+    const peerId: string | null =
+      this.state.activeShareParticipantId.trim().length > 0 &&
+      this.state.activeShareParticipantId !== this.state.localIdentity
+        ? this.state.activeShareParticipantId
+        : null;
+    const trackSid: string | null =
+      peerId !== null && this.state.activeShareTrackSid.trim().length > 0
+        ? this.state.activeShareTrackSid
+        : null;
+    this.remoteControlSession.onRemoteShareTrackChanged(peerId, trackSid);
+  }
+
   public getRemoteControlState(): RemoteControlSessionState {
     if (this.remoteControlSession !== null) {
       return this.remoteControlSession.currentState();
@@ -713,67 +952,82 @@ export class MeetingRoomEngine {
     return createIdleRemoteControlState();
   }
 
-  public requestRemoteControl(): void {
-    const sharerId: string = this.state.activeShareParticipantId;
-    if (this.roomHandle <= 0 || sharerId.length === 0 || sharerId === this.state.localIdentity) {
-      return;
+  public getRemoteControlStatusNotice(): string {
+    if (this.remoteControlSession !== null) {
+      return this.remoteControlSession.currentStatusNotice();
     }
-    const reqObj: Record<string, Object> = {};
-    reqObj['action'] = 'request';
-    reqObj['controllerIdentity'] = this.state.localIdentity;
-    reqObj['targetIdentity'] = sharerId;
-    reqObj['timestampMs'] = Date.now();
-    KernelNativeBridge.roomPublishDataPacket(
-      this.roomHandle,
-      'cohavora.remote_control',
-      this.toArrayBuffer(this.encoder.encodeInto(JSON.stringify(reqObj))),
-      true,
-      [sharerId]
+    return '';
+  }
+
+  public setRemoteControlViewVisible(visible: boolean): void {
+    if (this.remoteControlViewVisible === visible) return;
+    this.remoteControlViewVisible = visible;
+    if (this.remoteControlSession !== null) {
+      this.remoteControlSession.setViewVisible(visible && this.remoteControlForeground);
+    }
+  }
+
+  public setRemoteControlForeground(foreground: boolean): void {
+    if (this.remoteControlForeground === foreground) return;
+    this.remoteControlForeground = foreground;
+    this.remoteControlSession?.setViewVisible(foreground && this.remoteControlViewVisible);
+    if (this.roomHandle > 0 && this.state.connected) {
+      this.applyCurrentViewportMediaPlan();
+    }
+  }
+
+  public requestRemoteControl(): boolean {
+    const sharerId: string = this.state.activeShareParticipantId.trim();
+    const trackSid: string = this.state.activeShareTrackSid.trim();
+    if (
+      this.roomHandle <= 0 ||
+      this.remoteControlSession === null ||
+      sharerId.length === 0 ||
+      sharerId === this.state.localIdentity ||
+      trackSid.length === 0
+    ) {
+      return false;
+    }
+    this.remoteControlSession.onRemoteShareTrackChanged(sharerId, trackSid);
+    return this.remoteControlSession.requestControl(
+      sharerId,
+      this.resolveParticipantName(sharerId),
+      trackSid
     );
   }
 
   public releaseRemoteControl(): void {
-    if (this.roomHandle <= 0) {
-      return;
-    }
-    const targetId: string = this.state.activeShareParticipantId;
     if (this.remoteControlSession !== null) {
-      this.remoteControlSession.applyGrant(
-        false,
-        this.state.localIdentity,
-        this.findLocalDisplayName(),
-        targetId,
-        this.state.localIdentity,
-        0,
-        true
-      );
+      this.remoteControlSession.stop();
     }
-    const relObj: Record<string, Object> = {};
-    relObj['action'] = 'release';
-    relObj['controllerIdentity'] = this.state.localIdentity;
-    relObj['targetIdentity'] = targetId;
-    relObj['timestampMs'] = Date.now();
-    KernelNativeBridge.roomPublishDataPacket(
-      this.roomHandle,
-      'cohavora.remote_control',
-      this.toArrayBuffer(this.encoder.encodeInto(JSON.stringify(relObj))),
-      true,
-      targetId.length > 0 ? [targetId] : []
-    );
   }
 
-  public sendRemoteControlPayload(payload: ArrayBuffer): void {
-    if (this.roomHandle <= 0 || payload.byteLength === 0) {
-      return;
-    }
-    const targetId: string = this.state.activeShareParticipantId;
-    KernelNativeBridge.roomPublishDataPacket(
-      this.roomHandle,
-      'cohavora.remote_control',
-      payload,
-      false,
-      targetId.length > 0 ? [targetId] : []
-    );
+  public sendRemoteControlTap(nx: number, ny: number, button: number = 1): boolean {
+    return this.remoteControlSession !== null ? this.remoteControlSession.sendTap(nx, ny, button) : false;
+  }
+
+  public sendRemoteControlScroll(nx: number, ny: number, delta: number): boolean {
+    return this.remoteControlSession !== null ? this.remoteControlSession.sendScroll(nx, ny, delta) : false;
+  }
+
+  public sendRemoteControlMove(nx: number, ny: number): boolean {
+    return this.remoteControlSession !== null ? this.remoteControlSession.sendMove(nx, ny) : false;
+  }
+
+  public sendRemoteControlButton(nx: number, ny: number, button: number, down: boolean): boolean {
+    return this.remoteControlSession !== null
+      ? this.remoteControlSession.sendButton(nx, ny, button, down)
+      : false;
+  }
+
+  public sendRemoteControlKey(code: number, down: boolean, extended: boolean = false): boolean {
+    return this.remoteControlSession !== null
+      ? this.remoteControlSession.sendKey(code, down, extended)
+      : false;
+  }
+
+  public getRoomGeneration(): number {
+    return this.currentRoomGeneration;
   }
 
   public addStateListener(listener: MeetingStateListener): void {
@@ -786,6 +1040,30 @@ export class MeetingRoomEngine {
     const idx: number = this.stateListeners.indexOf(listener);
     if (idx >= 0) {
       this.stateListeners.splice(idx, 1);
+    }
+  }
+
+  public addTranscriptListener(listener: TranscriptListener): () => void {
+    if (this.transcriptListeners.indexOf(listener) < 0) {
+      this.transcriptListeners.push(listener);
+    }
+    listener(this.transcriptAggregator.getSegments());
+    return (): void => {
+      this.removeTranscriptListener(listener);
+    };
+  }
+
+  public removeTranscriptListener(listener: TranscriptListener): void {
+    const idx: number = this.transcriptListeners.indexOf(listener);
+    if (idx >= 0) {
+      this.transcriptListeners.splice(idx, 1);
+    }
+  }
+
+  private notifyTranscriptListeners(segments: Array<TranscriptSegment>): void {
+    const snapshot: Array<TranscriptListener> = this.transcriptListeners.slice(0);
+    for (let i: number = 0; i < snapshot.length; i++) {
+      snapshot[i](segments);
     }
   }
 
@@ -815,7 +1093,34 @@ export class MeetingRoomEngine {
     }
   }
 
-  public async joinMeeting(params: MeetingJoinParams): Promise<void> {
+  public addAudioLevelListener(listener: AudioLevelListener): void {
+    if (this.audioLevelListeners.indexOf(listener) < 0) {
+      this.audioLevelListeners.push(listener);
+    }
+  }
+
+  public removeAudioLevelListener(listener: AudioLevelListener): void {
+    const idx: number = this.audioLevelListeners.indexOf(listener);
+    if (idx >= 0) {
+      this.audioLevelListeners.splice(idx, 1);
+    }
+  }
+
+  private notifyAudioLevel(identity: string, audioLevel: number, isSpeaking: boolean): void {
+    for (let i: number = 0; i < this.audioLevelListeners.length; i++) {
+      this.audioLevelListeners[i](identity, audioLevel, isSpeaking);
+    }
+  }
+
+  private cleanupCancelledJoinControllers(): void {
+    if (this.roomHandle <= 0 && this.state.meetingId.length === 0) {
+      this.audioRouteController.stop();
+      this.audioFocusController.stop();
+      this.networkMonitor.stop();
+    }
+  }
+
+  public async joinMeeting(params: MeetingJoinParams): Promise<boolean> {
     await this.leaveMeeting('rejoin');
     this.currentRoomGeneration += 1;
     const gen: number = this.currentRoomGeneration;
@@ -838,17 +1143,21 @@ export class MeetingRoomEngine {
         if (this.micCaptureHandle > 0) {
           try {
             KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, interrupted || !this.state.micEnabled);
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.warn(LOG_TAG, 'micCaptureMuteOnInterrupt', err as Object);
+          }
         }
       },
       onDuckChanged: (_ducked: boolean) => {}
     });
     if (gen !== this.currentRoomGeneration) {
-      return;
+      this.cleanupCancelledJoinControllers();
+      return false;
     }
     await this.audioRouteController.start(this.settings.speakerDefaultOn);
     if (gen !== this.currentRoomGeneration) {
-      return;
+      this.cleanupCancelledJoinControllers();
+      return false;
     }
 
     const driver: NativeSessionLifecycleDriver = new NativeSessionLifecycleDriver();
@@ -909,7 +1218,8 @@ export class MeetingRoomEngine {
           screenShareTrackSid: '',
           handRaised: false,
           quality: TileQuality.GOOD,
-          joinedAtMs: Date.now()
+          joinedAtMs: Date.now(),
+          isSip: false
         }
       ],
       chatMessages: [],
@@ -918,25 +1228,71 @@ export class MeetingRoomEngine {
       recordingStatus: this.recorder.getStatus(),
       errorBanner: ''
     };
+    this.markChatMutated();
     this.notifyState();
 
     try {
       const callbacks: NativeRoomCallbacks = this.buildRoomCallbacks(params, gen);
       const room: number = KernelNativeBridge.roomCreate(callbacks);
       this.roomHandle = room;
-      this.remoteControlSession = new NativeRemoteControlSession(room);
+      this.remoteControlViewVisible = false;
+      this.remoteControlSession = new NativeRemoteControlSession(room, {
+        peerStamp: (peerIdentity: string): RemoteControlPeerStamp | null => {
+          return this.resolveRemoteControlPeerStamp(peerIdentity);
+        },
+        displayName: (peerIdentity: string): string => {
+          return this.resolveParticipantName(peerIdentity);
+        },
+        isViewVisible: (): boolean => {
+          return this.remoteControlViewVisible && this.remoteControlForeground;
+        },
+        onStateChanged: (_rcState: RemoteControlSessionState, _notice: string | null): void => {
+          this.notifyState();
+        }
+      });
       this.chatTransferSession = new ChatTransferSession();
+      if (this.chatTextDedupHandle > 0) {
+        try {
+          BusinessNativeBridge.chatTextDedupDestroy(this.chatTextDedupHandle);
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'chatTextDedupDestroyBeforeJoin', err as Object);
+        }
+      }
+      this.chatTextDedupHandle = BusinessNativeBridge.chatTextDedupCreate();
+      this.chatCoordinatorSessionCounter += 1;
+      this.chatDisplayOrderCounter = 0;
+      this.chatRemoteUiCounter = 0;
+      this.chatEncryptionRevision = 0;
+      this.lastE2eeKeyEpoch = -1;
       this.chatSeq = 0;
       this.participantIncarnations.clear();
+      this.directoryNamedParticipants.clear();
       this.participantSids.clear();
+      this.trustedHostIdentity = params.hostIdentity.trim();
+      this.configuredWbAuthority = '';
+      this.configuredDanmakuPollSid = '';
+      this.activeRoomSid = '';
+      this.lastParsedWbSnapshotJson = '';
+      this.lastParsedWbScene = null;
 
       if (params.e2eeEnabled) {
         const keyBytes: Uint8Array = this.encoder.encodeInto(params.e2eePassphrase);
-        KernelNativeBridge.roomE2eeSetSharedKey(room, this.toArrayBuffer(keyBytes), 0);
+        const keyBuf: ArrayBuffer = this.toArrayBuffer(keyBytes);
+        try {
+          KernelNativeBridge.roomE2eeSetSharedKey(room, keyBuf, 0);
+        } finally {
+          keyBytes.fill(0);
+          new Uint8Array(keyBuf).fill(0);
+        }
         KernelNativeBridge.roomE2eeSetEnabled(room, true);
         this.state.e2eeEnabled = KernelNativeBridge.roomE2eeGetStatus(room).enabled;
         if (!this.state.e2eeEnabled) throw new Error(AppStrings.get('error_encrypted_join'));
       }
+      this.ensureMediaEffectsRuntimeBound();
+
+      const initialBudget: DeviceMediaBudgetConfig = this.resolveDeviceMediaBudget();
+      this.viewportPageSize = initialBudget.defaultGridPageSize;
+      this.viewportMaxTiles = initialBudget.defaultGridPageSize;
 
       const connectOpts: NativeConnectOptions = {
         url: params.livekitUrl,
@@ -944,10 +1300,14 @@ export class MeetingRoomEngine {
         autoSubscribe: false,
         adaptiveStream: true,
         dynacast: true,
-        connectTimeoutMs: 12000
+        connectTimeoutMs: 12000,
+        videoBudget: initialBudget.videoBudget,
+        defaultGridPageSize: initialBudget.defaultGridPageSize,
+        sidebarLimit: initialBudget.sidebarLimit
       };
       KernelNativeBridge.roomConnectAsync(room, connectOpts);
       this.startQosPolling();
+      return true;
     } catch (err) {
       await this.leaveMeeting('join_failed');
       throw err as Error;
@@ -962,7 +1322,9 @@ export class MeetingRoomEngine {
     ) {
       try {
         this.preLeaveTranscriptHook(cloneMeetingUiState(this.state));
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'preLeaveTranscriptHook', err as Object);
+      }
     }
     this.autoCaptionTriggeredForJoin = false;
     this.currentRoomGeneration += 1;
@@ -976,9 +1338,9 @@ export class MeetingRoomEngine {
     this.stopOutboundPump();
     this.stopMicLevelPolling();
     if (this.micCaptureHandle > 0) {
-      try { KernelNativeBridge.micCaptureSetPcm16kCallback(this.micCaptureHandle, null); } catch (_) {}
-      try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (_) {}
-      try { KernelNativeBridge.micCaptureAttachRecorder(this.micCaptureHandle, 0); } catch (_) {}
+      try { KernelNativeBridge.micCaptureSetPcm16kCallback(this.micCaptureHandle, null); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'leaveMicClearPcmCb', err as Object); }
+      try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'leaveMicDetachAsr', err as Object); }
+      try { KernelNativeBridge.micCaptureAttachRecorder(this.micCaptureHandle, 0); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'leaveMicDetachRecorder', err as Object); }
     }
     this.offlineSpeech.stop();
     this.captionAgentController.stop();
@@ -989,8 +1351,28 @@ export class MeetingRoomEngine {
     this.state.connected = false;
     this.recorder.stop();
     await this.screenShareManager.stopScreenShare(this.roomHandle);
+    this.detachLocalCameraEffectsSource();
     await this.cameraCapturer.stopCapture(this.roomHandle);
     await this.stopMicrophonePublish();
+
+    this.danmakuPollController.retire();
+    this.mediaEffectsController.retire();
+    this.configuredDanmakuPollSid = '';
+
+    if (this.chatTextDedupHandle > 0) {
+      const dedupH: number = this.chatTextDedupHandle;
+      this.chatTextDedupHandle = 0;
+      try {
+        BusinessNativeBridge.chatTextDedupClear(dedupH);
+        BusinessNativeBridge.chatTextDedupDestroy(dedupH);
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'leaveDestroyChatDedup', err as Object);
+      }
+    }
+    this.chatDisplayOrderCounter = 0;
+    this.chatRemoteUiCounter = 0;
+    this.chatEncryptionRevision = 0;
+    this.lastE2eeKeyEpoch = -1;
 
     if (this.chatTransferSession !== null) {
       this.chatTransferSession.destroy();
@@ -1002,7 +1384,9 @@ export class MeetingRoomEngine {
       this.whiteboardHandle = 0;
       try {
         KernelNativeBridge.whiteboardDestroy(wb);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'leaveWhiteboardDestroy', err as Object);
+      }
     }
 
     if (this.remoteControlSession !== null) {
@@ -1015,13 +1399,19 @@ export class MeetingRoomEngine {
       this.roomHandle = 0;
       try {
         KernelNativeBridge.roomE2eeZeroSharedKey(r);
-      } catch (_zErr) {}
+      } catch (zErr) {
+        CohavoraLogger.warn(LOG_TAG, 'leaveRoomE2eeZeroKey', zErr as Object);
+      }
       try {
         KernelNativeBridge.roomDisconnect(r);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'leaveRoomDisconnect', err as Object);
+      }
       try {
         KernelNativeBridge.roomDestroy(r);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'leaveRoomDestroy', err as Object);
+      }
     }
     this.state.e2eeStatusText = '';
     this.state.e2eeRecoveryNeeded = false;
@@ -1038,103 +1428,236 @@ export class MeetingRoomEngine {
     this.annotationBus.reset();
     this.transcriptAggregator.clear();
     this.qosTracker.reset();
+    this.lastParsedWbSnapshotJson = '';
+    this.lastParsedWbScene = null;
     this.whiteboardScene = createEmptyWhiteboardScene();
+    this.trustedHostIdentity = '';
+    this.configuredWbAuthority = '';
+    this.activeRoomSid = '';
 
+    this.directoryNamedParticipants.clear();
     this.state = createInitialMeetingUiState();
+    this.markChatMutated();
     this.notifyState();
   }
 
   public async toggleMicrophone(micPermissionGranted: boolean = true): Promise<MediaIntentOutcome> {
-    const desired: boolean = !this.state.micEnabled;
-    const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
-      MediaIntentAction.TOGGLE_MICROPHONE,
-      desired,
-      micPermissionGranted,
-      true,
-      this.state.connected,
-      this.state.activeShareParticipantId,
-      this.state.localIdentity
-    );
-    if (!outcome.allowed) {
-      this.state.errorBanner = outcome.reasonMessage;
-      this.notifyState();
-      return outcome;
-    }
+    let resultOutcome: MediaIntentOutcome = {
+      allowed: false,
+      effectiveValue: this.state.micEnabled,
+      reasonCode: 0,
+      reasonMessage: '',
+      requiresPermissionPrompt: false
+    };
+    const nextRun: Promise<void> = this.micToggleChain.then(async (): Promise<void> => {
+      const desired: boolean = !this.state.micEnabled;
+      const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
+        MediaIntentAction.TOGGLE_MICROPHONE,
+        desired,
+        micPermissionGranted,
+        true,
+        this.state.connected,
+        this.state.activeShareParticipantId,
+        this.state.localIdentity
+      );
+      if (!outcome.allowed) {
+        this.state.errorBanner = outcome.reasonMessage;
+        this.notifyState();
+        resultOutcome = outcome;
+        return;
+      }
 
-    if (outcome.effectiveValue) {
-      await this.ensureMicPublished();
-      if (this.roomHandle > 0 && this.micTrackSid.length > 0) {
+      if (outcome.effectiveValue) {
+        const gen: number = this.currentRoomGeneration;
+        const room: number = this.roomHandle;
+        try {
+          await this.ensureMicPublished();
+          if (
+            gen !== this.currentRoomGeneration ||
+            this.roomHandle !== room ||
+            this.roomHandle <= 0 ||
+            this.micTrackSid.length === 0
+          ) {
+            throw new Error('Microphone track publish was not confirmed for active room');
+          }
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'toggleMicrophonePublish', err as Object);
+          await this.stopMicrophonePublish();
+          const errMsg: string = AppStrings.get('media_mic_publish_failed');
+          if (gen === this.currentRoomGeneration) {
+            this.state.micEnabled = false;
+            this.audioFocusController.notifyMuteHint(true);
+            this.updateLocalAudioLevelFromNative();
+            this.updateLocalParticipantFlags();
+            this.state.errorBanner = errMsg;
+            this.notifyState();
+          }
+          resultOutcome = {
+            allowed: false,
+            effectiveValue: false,
+            reasonCode: outcome.reasonCode !== 0 ? outcome.reasonCode : -1,
+            reasonMessage: errMsg,
+            requiresPermissionPrompt: false
+          };
+          return;
+        }
         KernelNativeBridge.roomSetTrackMuted(this.roomHandle, this.micTrackSid, false);
+        if (this.micCaptureHandle > 0) {
+          try { KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, false); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'micUnmuteCapture', err as Object); }
+        }
+        this.audioFocusController.notifyMuteHint(false);
+      } else {
+        if (this.roomHandle > 0 && this.micTrackSid.length > 0) {
+          KernelNativeBridge.roomSetTrackMuted(this.roomHandle, this.micTrackSid, true);
+        }
+        if (this.micCaptureHandle > 0) {
+          try { KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, true); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'micMuteCapture', err as Object); }
+        }
+        this.audioFocusController.notifyMuteHint(true);
       }
-      if (this.micCaptureHandle > 0) {
-        try { KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, false); } catch (_) {}
-      }
-      this.audioFocusController.notifyMuteHint(false);
-    } else {
-      if (this.roomHandle > 0 && this.micTrackSid.length > 0) {
-        KernelNativeBridge.roomSetTrackMuted(this.roomHandle, this.micTrackSid, true);
-      }
-      if (this.micCaptureHandle > 0) {
-        try { KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, true); } catch (_) {}
-      }
-      this.audioFocusController.notifyMuteHint(true);
-    }
 
-    this.state.micEnabled = outcome.effectiveValue;
-    if (!outcome.effectiveValue) {
-      this.updateLocalAudioLevelFromNative();
-    }
-    this.updateLocalParticipantFlags();
-    this.notifyState();
-    return outcome;
+      this.state.micEnabled = outcome.effectiveValue;
+      if (!outcome.effectiveValue) {
+        this.updateLocalAudioLevelFromNative();
+      }
+      this.updateLocalParticipantFlags();
+      this.notifyState();
+      resultOutcome = outcome;
+    });
+    this.micToggleChain = nextRun.catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'micToggleChain', err);
+    });
+    await nextRun;
+    return resultOutcome;
   }
 
   public async toggleCamera(cameraPermissionGranted: boolean = true): Promise<MediaIntentOutcome> {
-    const desired: boolean = !this.state.cameraEnabled;
-    const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
-      MediaIntentAction.TOGGLE_CAMERA,
-      desired,
-      cameraPermissionGranted,
-      this.cameraCapturer.hasHardwareCamera() || !desired,
-      this.state.connected,
-      this.state.activeShareParticipantId,
-      this.state.localIdentity
-    );
-    if (!outcome.allowed) {
-      this.state.errorBanner = outcome.reasonMessage;
-      this.notifyState();
-      return outcome;
-    }
-
-    if (outcome.effectiveValue && this.roomHandle > 0) {
-      const videoCodec: string = resolvePublishVideoCodec(
-        this.settings.videoCodecPreference,
-        this.settings.videoEncoderMode
+    let resultOutcome: MediaIntentOutcome = {
+      allowed: false,
+      effectiveValue: this.state.cameraEnabled,
+      reasonCode: 0,
+      reasonMessage: '',
+      requiresPermissionPrompt: false
+    };
+    const nextRun: Promise<void> = this.camToggleChain.then(async (): Promise<void> => {
+      const desired: boolean = !this.state.cameraEnabled;
+      const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
+        MediaIntentAction.TOGGLE_CAMERA,
+        desired,
+        cameraPermissionGranted,
+        this.cameraCapturer.hasHardwareCamera() || !desired,
+        this.state.connected,
+        this.state.activeShareParticipantId,
+        this.state.localIdentity
       );
-      await this.cameraCapturer.startCaptureAndPublish(
-        this.roomHandle,
-        this.state.frontCamera,
-        this.settings.videoQuality,
-        videoCodec
-      );
-    } else {
-      await this.cameraCapturer.stopCapture(this.roomHandle);
-    }
+      if (!outcome.allowed) {
+        this.state.errorBanner = outcome.reasonMessage;
+        this.notifyState();
+        resultOutcome = outcome;
+        return;
+      }
 
-    this.state.cameraEnabled = outcome.effectiveValue;
-    this.updateLocalParticipantFlags();
-    this.notifyState();
-    return outcome;
+      const gen: number = this.currentRoomGeneration;
+      const room: number = this.roomHandle;
+      if (outcome.effectiveValue && room > 0) {
+        const videoCodec: string = resolvePublishVideoCodec(
+          this.settings.videoCodecPreference,
+          this.settings.videoEncoderMode
+        );
+        try {
+          await this.cameraCapturer.startCaptureAndPublish(
+            room,
+            this.state.frontCamera,
+            this.settings.videoQuality,
+            videoCodec
+          );
+          if (
+            gen !== this.currentRoomGeneration ||
+            this.roomHandle !== room ||
+            !this.state.connected ||
+            !this.cameraCapturer.isActive() ||
+            this.cameraCapturer.getPublishedTrackSid().length === 0
+          ) {
+            this.detachLocalCameraEffectsSource();
+            await this.cameraCapturer.stopCapture(room);
+            throw new Error('Camera track publish was not confirmed for active room');
+          }
+          this.attachLocalCameraEffectsSource();
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'toggleCameraPublish', err as Object);
+          this.detachLocalCameraEffectsSource();
+          await this.cameraCapturer.stopCapture(room);
+          const errMsg: string = AppStrings.get('media_camera_publish_failed');
+          if (gen === this.currentRoomGeneration) {
+            this.state.cameraEnabled = false;
+            this.state.frontCamera = this.cameraCapturer.isFrontCamera();
+            this.updateLocalParticipantFlags();
+            this.state.errorBanner = errMsg;
+            this.notifyState();
+          }
+          resultOutcome = {
+            allowed: false,
+            effectiveValue: false,
+            reasonCode: outcome.reasonCode !== 0 ? outcome.reasonCode : -1,
+            reasonMessage: errMsg,
+            requiresPermissionPrompt: false
+          };
+          return;
+        }
+      } else {
+        this.detachLocalCameraEffectsSource();
+        await this.cameraCapturer.stopCapture(room);
+      }
+
+      if (gen === this.currentRoomGeneration) {
+        this.state.cameraEnabled = outcome.effectiveValue;
+        this.state.frontCamera = this.cameraCapturer.isFrontCamera();
+        this.updateLocalParticipantFlags();
+        this.notifyState();
+      }
+      resultOutcome = outcome;
+    });
+    this.camToggleChain = nextRun.catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'camToggleChain', err);
+    });
+    await nextRun;
+    return resultOutcome;
   }
 
   public async switchCamera(): Promise<void> {
     if (!this.state.cameraEnabled || this.roomHandle <= 0) {
       return;
     }
-    await this.cameraCapturer.switchCamera(this.roomHandle);
-    this.state.frontCamera = this.cameraCapturer.isFrontCamera();
-    this.updateLocalParticipantFlags();
-    this.notifyState();
+    const gen: number = this.currentRoomGeneration;
+    const room: number = this.roomHandle;
+    try {
+      await this.cameraCapturer.switchCamera(room);
+      if (
+        gen !== this.currentRoomGeneration ||
+        this.roomHandle !== room ||
+        !this.cameraCapturer.isActive() ||
+        this.cameraCapturer.getPublishedTrackSid().length === 0
+      ) {
+        this.detachLocalCameraEffectsSource();
+        await this.cameraCapturer.stopCapture(room);
+        throw new Error('Camera switch fallback publish was not confirmed');
+      }
+      this.attachLocalCameraEffectsSource();
+      this.state.frontCamera = this.cameraCapturer.isFrontCamera();
+      this.updateLocalParticipantFlags();
+      this.notifyState();
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'switchCamera', err as Object);
+      this.detachLocalCameraEffectsSource();
+      await this.cameraCapturer.stopCapture(room);
+      if (gen === this.currentRoomGeneration) {
+        this.state.cameraEnabled = false;
+        this.state.frontCamera = this.cameraCapturer.isFrontCamera();
+        this.updateLocalParticipantFlags();
+        this.state.errorBanner = AppStrings.get('media_camera_publish_failed');
+        this.notifyState();
+      }
+    }
   }
 
   public async toggleScreenShare(
@@ -1175,7 +1698,9 @@ export class MeetingRoomEngine {
       let sid: string = '';
       try {
         sid = await this.screenShareManager.startScreenShare(room, effectiveShareOptions);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'startScreenShare', err as Object);
+      }
       if (room !== this.roomHandle || !sid || !this.screenShareManager.isSharing()) {
         outcome.allowed = false;
         outcome.effectiveValue = false;
@@ -1281,7 +1806,8 @@ export class MeetingRoomEngine {
     }
     try {
       KernelNativeBridge.roomSetViewportMediaPlan(this.roomHandle, plan);
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'setViewportMediaPlan', err as Object);
     }
   }
 
@@ -1292,6 +1818,27 @@ export class MeetingRoomEngine {
     this.notifyState();
   }
 
+  public resolveDeviceMediaBudget(): DeviceMediaBudgetConfig {
+    try {
+      const disp: display.Display = display.getDefaultDisplaySync();
+      const density: number = Math.max(1, disp.densityPixels);
+      const shortSideVp: number = Math.min(disp.width, disp.height) / density;
+      this.viewportDevicePixelRatio = Math.max(1.0, Math.min(4.0, density));
+      if (shortSideVp >= 600) {
+        return { videoBudget: 9, defaultGridPageSize: 9, sidebarLimit: 4 };
+      }
+    } catch (_err) {
+    }
+    return { videoBudget: 4, defaultGridPageSize: 4, sidebarLimit: 3 };
+  }
+
+  private mapKernelLayoutMode(uiLayoutMode: number): number {
+    if (uiLayoutMode === 0) return KernelVideoLayoutMode.GRID;
+    if (uiLayoutMode === 1) return KernelVideoLayoutMode.SPEAKER;
+    if (uiLayoutMode === 2) return KernelVideoLayoutMode.PIP;
+    return KernelVideoLayoutMode.AUTO;
+  }
+
   public updateViewportPlan(
     maxVisibleVideoTiles: number,
     preferredMaxWidth: number,
@@ -1299,34 +1846,107 @@ export class MeetingRoomEngine {
     pinnedIdentity: string,
     visibleIdentities: Array<string>,
     layoutMode: number = this.viewportLayoutMode,
-    page: number = this.viewportPage
+    page: number = this.viewportPage,
+    options?: ViewportPlanUpdateOptions
   ): void {
     this.viewportLayoutMode = Math.max(0, layoutMode);
     this.viewportPage = Math.max(0, page);
-    this.viewportMaxTiles = Math.max(1, maxVisibleVideoTiles);
+    this.viewportMaxTiles = Math.max(0, maxVisibleVideoTiles);
     this.viewportWidth = Math.max(160, preferredMaxWidth);
     this.viewportHeight = Math.max(120, preferredMaxHeight);
     this.state.pinnedParticipantId = pinnedIdentity;
     this.viewportVisibleIdentities = visibleIdentities.slice(0);
+    if (options !== undefined) {
+      if (options.pageSize !== undefined && options.pageSize > 0) {
+        this.viewportPageSize = Math.max(1, Math.min(49, Math.floor(options.pageSize)));
+      }
+      if (options.stageWidthVp !== undefined && options.stageWidthVp > 0) {
+        this.viewportStageWidthVp = Math.max(160, Math.round(options.stageWidthVp));
+      }
+      if (options.stageHeightVp !== undefined && options.stageHeightVp > 0) {
+        this.viewportStageHeightVp = Math.max(90, Math.round(options.stageHeightVp));
+      }
+      if (options.devicePixelRatio !== undefined && Number.isFinite(options.devicePixelRatio)) {
+        this.viewportDevicePixelRatio = Math.max(1.0, Math.min(4.0, options.devicePixelRatio));
+      }
+      if (options.remoteVideoEnabled !== undefined) {
+        this.viewportRemoteVideoEnabled = options.remoteVideoEnabled;
+      }
+      if (options.windowVisible !== undefined) {
+        this.viewportWindowVisible = options.windowVisible;
+      }
+      if (options.localParticipantPresent !== undefined) {
+        this.viewportLocalParticipantPresent = options.localParticipantPresent;
+      }
+      if (options.localScreenSharePresent !== undefined) {
+        this.viewportLocalScreenSharePresent = options.localScreenSharePresent;
+      }
+      if (options.shareParticipantIdentity !== undefined) {
+        this.viewportShareParticipantIdentity = options.shareParticipantIdentity.trim();
+      }
+      if (options.shareTrackSid !== undefined) {
+        this.viewportShareTrackSid = options.shareTrackSid.trim();
+      }
+      if (options.detachedShareActive !== undefined) {
+        this.viewportDetachedShareActive = options.detachedShareActive;
+      }
+      if (options.detachedShareWidthVp !== undefined) {
+        this.viewportDetachedShareWidthVp = Math.max(0, Math.round(options.detachedShareWidthVp));
+      }
+      if (options.detachedShareHeightVp !== undefined) {
+        this.viewportDetachedShareHeightVp = Math.max(0, Math.round(options.detachedShareHeightVp));
+      }
+      if (options.detachedShareParticipantIdentity !== undefined) {
+        this.viewportDetachedShareParticipantIdentity = options.detachedShareParticipantIdentity.trim();
+      }
+      if (options.detachedShareTrackSid !== undefined) {
+        this.viewportDetachedShareTrackSid = options.detachedShareTrackSid.trim();
+      }
+    }
     this.applyCurrentViewportMediaPlan();
   }
 
   public getViewportMediaPlanSnapshot(): NativeViewportMediaPlan {
     const visible: Array<string> = this.viewportVisibleIdentities.slice(0);
-    if (visible.length === 0) {
+    if (visible.length === 0 && this.viewportRemoteVideoEnabled && this.viewportMaxTiles > 0) {
       for (let i: number = 0; i < this.state.participants.length && visible.length < this.viewportMaxTiles; i++) {
         visible.push(this.state.participants[i].identity);
       }
     }
+    const rawPinned: string = (this.state.pinnedParticipantId.length > 0
+      ? this.state.pinnedParticipantId
+      : this.state.spotlightParticipantId).trim();
+    const pinnedIsLocal: boolean = rawPinned.length > 0 &&
+      (rawPinned === 'local' || (this.state.localIdentity.length > 0 && rawPinned === this.state.localIdentity));
+    const pinnedLocalTarget: number = pinnedIsLocal ? KernelLocalVideoTarget.CAMERA : KernelLocalVideoTarget.NONE;
+    const pinnedRemote: string = pinnedIsLocal ? '' : rawPinned;
+    const effectiveWindowVisible: boolean = this.viewportWindowVisible && this.remoteControlForeground;
+    const effectiveRemoteVideo: boolean = this.viewportRemoteVideoEnabled && effectiveWindowVisible;
     return {
       maxVisibleVideoTiles: this.viewportMaxTiles,
       preferredMaxWidth: this.viewportWidth,
       preferredMaxHeight: this.viewportHeight,
       preferredFps: 24,
-      pinnedIdentity: this.state.pinnedParticipantId.length > 0
-        ? this.state.pinnedParticipantId
-        : this.state.spotlightParticipantId,
-      visibleIdentities: visible
+      pinnedIdentity: pinnedRemote,
+      visibleIdentities: visible,
+      layoutMode: this.mapKernelLayoutMode(this.viewportLayoutMode),
+      page: this.viewportPage,
+      pageSize: this.viewportPageSize,
+      stageWidth: this.viewportStageWidthVp,
+      stageHeight: this.viewportStageHeightVp,
+      devicePixelRatio: this.viewportDevicePixelRatio,
+      remoteVideoEnabled: effectiveRemoteVideo,
+      windowVisible: effectiveWindowVisible,
+      localParticipantPresent: this.viewportLocalParticipantPresent,
+      localScreenSharePresent: this.viewportLocalScreenSharePresent,
+      pinnedLocalTarget: pinnedLocalTarget,
+      shareParticipantIdentity: this.viewportShareParticipantIdentity,
+      shareTrackSid: this.viewportShareTrackSid,
+      detachedShareActive: this.viewportDetachedShareActive && effectiveRemoteVideo,
+      detachedShareWidth: this.viewportDetachedShareWidthVp,
+      detachedShareHeight: this.viewportDetachedShareHeightVp,
+      detachedShareParticipantIdentity: this.viewportDetachedShareParticipantIdentity,
+      detachedShareTrackSid: this.viewportDetachedShareTrackSid
     };
   }
 
@@ -1371,6 +1991,9 @@ export class MeetingRoomEngine {
       timestampMs: now,
       isLocal: true,
       attachment: attachment,
+      displayOrder: ++this.chatDisplayOrderCounter,
+      wireMessageId: msgId,
+      wireSeq: this.chatSeq,
       isPrivate: isPrivate,
       recipientIdentity: cleanRecipient,
       recalled: false,
@@ -1398,6 +2021,9 @@ export class MeetingRoomEngine {
             true,
             dest
           );
+          if (!isPrivate && attachment === null) {
+            this.danmakuPollController.onLocalPublicChat(msgId, trimmed);
+          }
         }
       }
       if (attachment !== null && this.chatTransferSession !== null) {
@@ -1414,7 +2040,9 @@ export class MeetingRoomEngine {
           authRecipients,
           dest,
           captureGen
-        ).catch(() => {});
+        ).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'enqueueChatAttachmentAsync', err);
+        });
       }
     }
   }
@@ -1459,6 +2087,7 @@ export class MeetingRoomEngine {
       this.ensureOutboundPumpStarted();
     } else {
       msg.transferFailed = true;
+      this.markChatMutated();
       this.notifyState();
     }
   }
@@ -1478,6 +2107,7 @@ export class MeetingRoomEngine {
     if (target === null) {
       return;
     }
+    this.markChatMutated();
     this.notifyState();
     if (this.roomHandle > 0) {
       const isPriv: boolean = target.isPrivate === true;
@@ -1502,7 +2132,8 @@ export class MeetingRoomEngine {
     try {
       KernelNativeBridge.roomWhiteboardSetLocked(this.roomHandle, locked);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'setWhiteboardLocked', err as Object);
       return false;
     }
   }
@@ -1514,7 +2145,8 @@ export class MeetingRoomEngine {
     try {
       KernelNativeBridge.roomWhiteboardSetWritersOpen(this.roomHandle, open);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'setWhiteboardWritersOpen', err as Object);
       return false;
     }
   }
@@ -1549,9 +2181,66 @@ export class MeetingRoomEngine {
       KernelNativeBridge.roomPublishDataPacket(this.roomHandle, '', pbPayload, true, cleanTargets);
       KernelNativeBridge.roomPublishDataPacket(this.roomHandle, TOPIC_CONTROL, pbPayload, true, cleanTargets);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'sendParticipantMediaModeration', err as Object);
       return false;
     }
+  }
+
+  public toggleHandRaised(): boolean {
+    return this.setLocalHandRaised(!this.state.handRaised);
+  }
+
+  public setLocalHandRaised(raised: boolean): boolean {
+    this.state.handRaised = raised;
+    for (let i: number = 0; i < this.state.participants.length; i++) {
+      const p: ParticipantUiState = this.state.participants[i];
+      if (p.isLocal || (this.state.localIdentity.length > 0 && p.identity === this.state.localIdentity)) {
+        p.handRaised = raised;
+      }
+    }
+    this.notifyState();
+
+    if (this.roomHandle > 0 && this.state.connected) {
+      const controlJson: string = MeetingModerationCodec.encodeHandControl(raised);
+      if (controlJson.length > 0) {
+        const controlBytes: Uint8Array = this.encoder.encodeInto(controlJson);
+        try {
+          KernelNativeBridge.roomPublishDataPacket(
+            this.roomHandle,
+            TOPIC_CONTROL,
+            this.toArrayBuffer(controlBytes),
+            true,
+            []
+          );
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'publishHandControl', err as Object);
+        }
+      }
+      const packet: ModerationPacket = {
+        command: raised ? ModerationCommandType.RAISE_HAND : ModerationCommandType.LOWER_HAND,
+        senderIdentity: this.state.localIdentity,
+        targetIdentity: this.state.localIdentity,
+        valueBool: raised,
+        timestampMs: Date.now()
+      };
+      const modJson: string = MeetingModerationCodec.encode(packet);
+      if (modJson.length > 0) {
+        const modBytes: Uint8Array = this.encoder.encodeInto(modJson);
+        try {
+          KernelNativeBridge.roomPublishDataPacket(
+            this.roomHandle,
+            TOPIC_MODERATION,
+            this.toArrayBuffer(modBytes),
+            true,
+            []
+          );
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'publishHandModeration', err as Object);
+        }
+      }
+    }
+    return raised;
   }
 
   public sendModerationCommand(
@@ -1559,6 +2248,39 @@ export class MeetingRoomEngine {
     targetIdentity: string = '',
     valueBool: boolean = true
   ): void {
+    if (
+      command === ModerationCommandType.RAISE_HAND &&
+      (targetIdentity.length === 0 || targetIdentity === this.state.localIdentity)
+    ) {
+      this.setLocalHandRaised(valueBool);
+      return;
+    }
+    if (
+      command === ModerationCommandType.LOWER_HAND &&
+      targetIdentity === this.state.localIdentity
+    ) {
+      this.setLocalHandRaised(false);
+      return;
+    }
+    if (command === ModerationCommandType.LOWER_HAND) {
+      let localChanged: boolean = false;
+      if (targetIdentity.length === 0 && this.state.handRaised) {
+        this.state.handRaised = false;
+        localChanged = true;
+      }
+      for (let i: number = 0; i < this.state.participants.length; i++) {
+        const p: ParticipantUiState = this.state.participants[i];
+        if (targetIdentity.length === 0 || p.identity === targetIdentity) {
+          if (p.handRaised) {
+            p.handRaised = false;
+            localChanged = true;
+          }
+        }
+      }
+      if (localChanged) {
+        this.notifyState();
+      }
+    }
     if (this.roomHandle <= 0) {
       return;
     }
@@ -1571,13 +2293,17 @@ export class MeetingRoomEngine {
     };
     const encoded: string = MeetingModerationCodec.encode(packet);
     const bytes: Uint8Array = this.encoder.encodeInto(encoded);
-    KernelNativeBridge.roomPublishDataPacket(
-      this.roomHandle,
-      TOPIC_MODERATION,
-      this.toArrayBuffer(bytes),
-      true,
-      []
-    );
+    try {
+      KernelNativeBridge.roomPublishDataPacket(
+        this.roomHandle,
+        TOPIC_MODERATION,
+        this.toArrayBuffer(bytes),
+        true,
+        []
+      );
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'sendModerationCommand', err as Object);
+    }
     if (
       command === ModerationCommandType.MUTE_ALL ||
       command === ModerationCommandType.UNMUTE_ALL ||
@@ -1618,6 +2344,33 @@ export class MeetingRoomEngine {
     }
   }
 
+  public ensureWhiteboardReady(): void {
+    this.refreshHostAndSidFromNativeRoom();
+  }
+
+  public updateMeetingHost(meetingId: string, hostIdentity: string): void {
+    const cleanHost: string = hostIdentity.trim();
+    if (this.roomHandle <= 0 || this.state.meetingId !== meetingId || cleanHost.length === 0) {
+      return;
+    }
+    if (this.trustedHostIdentity !== cleanHost || this.state.hostIdentity !== cleanHost) {
+      this.trustedHostIdentity = cleanHost;
+      this.state.hostIdentity = cleanHost;
+      this.state.localRole = this.state.localIdentity === cleanHost
+        ? ParticipantRole.HOST
+        : ParticipantRole.ATTENDEE;
+      for (let i: number = 0; i < this.state.participants.length; i++) {
+        const p: ParticipantUiState = this.state.participants[i];
+        p.role = p.identity === cleanHost ? ParticipantRole.HOST : ParticipantRole.ATTENDEE;
+      }
+      this.notifyState();
+    }
+    if (this.state.connected) {
+      this.ensureWhiteboardConfigured();
+      this.ensureDanmakuPollConfigured();
+    }
+  }
+
   public addWhiteboardStroke(stroke: WhiteboardStroke): void {
     if (this.whiteboardHandle <= 0) {
       return;
@@ -1633,6 +2386,35 @@ export class MeetingRoomEngine {
       text: stroke.text
     };
     KernelNativeBridge.whiteboardAddStroke(this.whiteboardHandle, wireStroke);
+  }
+
+  public eraseWhiteboardObject(objectId: string): void {
+    if (this.whiteboardHandle <= 0 || objectId.trim().length === 0) {
+      return;
+    }
+    KernelNativeBridge.whiteboardEraseObject(this.whiteboardHandle, objectId.trim());
+  }
+
+  public addWhiteboardPage(): void {
+    if (this.whiteboardHandle <= 0) {
+      return;
+    }
+    const existingIds: Set<string> = new Set<string>();
+    for (let i: number = 0; i < this.whiteboardScene.pages.length; i++) {
+      existingIds.add(this.whiteboardScene.pages[i].pageId);
+    }
+    let idx: number = this.whiteboardScene.pages.length + 1;
+    while (existingIds.has(`page-${idx}`)) {
+      idx += 1;
+    }
+    KernelNativeBridge.whiteboardAddPage(this.whiteboardHandle, `page-${idx}`);
+  }
+
+  public selectWhiteboardPage(pageId: string): void {
+    if (this.whiteboardHandle <= 0 || pageId.trim().length === 0) {
+      return;
+    }
+    KernelNativeBridge.whiteboardSelectPage(this.whiteboardHandle, pageId.trim());
   }
 
   public undoWhiteboard(): void {
@@ -1656,6 +2438,33 @@ export class MeetingRoomEngine {
     KernelNativeBridge.whiteboardClear(this.whiteboardHandle);
   }
 
+  public publishDtmf(
+    digit: string,
+    code: number,
+    destinationIdentities: Array<string> = []
+  ): boolean {
+    if (!this.state.connected || this.roomHandle <= 0 || this.state.e2eeEnabled) {
+      return false;
+    }
+    const validTargets: Array<string> = [];
+    for (let i: number = 0; i < destinationIdentities.length; i++) {
+      const id: string = destinationIdentities[i].trim();
+      if (id.length > 0 && id !== this.state.localIdentity && validTargets.indexOf(id) < 0) {
+        validTargets.push(id);
+      }
+    }
+    if (validTargets.length === 0) {
+      return false;
+    }
+    try {
+      KernelNativeBridge.roomPublishDtmf(this.roomHandle, code, digit, validTargets);
+      return true;
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'sendDtmfTone', err as Object);
+      return false;
+    }
+  }
+
   public async setCaptionsEnabled(enabled: boolean, languageCode: 'zh' | 'en' = 'zh'): Promise<void> {
     const cleanTarget: string = this.state.captionSettings.targetLanguage.trim().length > 0
       ? this.state.captionSettings.targetLanguage.trim()
@@ -1672,7 +2481,7 @@ export class MeetingRoomEngine {
     };
     if (!enabled) {
       if (this.micCaptureHandle > 0) {
-        try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (_) {}
+        try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'captionsOffDetachAsr', err as Object); }
       }
       this.activeRoomTranslationOverride = undefined;
       this.offlineSpeech.stop();
@@ -1712,7 +2521,9 @@ export class MeetingRoomEngine {
                 '',
                 String(this.speechMicEpoch)
               );
-            } catch (_) {}
+            } catch (err) {
+              CohavoraLogger.warn(LOG_TAG, 'captionsOnAttachOfflineAsr', err as Object);
+            }
           }
         }
         this.speechStatusText = AppStrings.get('speech_offline_vosk');
@@ -1720,7 +2531,7 @@ export class MeetingRoomEngine {
     }
     if (!started) {
       if (this.micCaptureHandle > 0) {
-        try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (_) {}
+        try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'captionsFallbackDetachAsr', err as Object); }
       }
       this.offlineSpeech.stop();
       await this.speechEngine.start(languageCode);
@@ -1735,7 +2546,7 @@ export class MeetingRoomEngine {
     this.speechMode = started ? MeetingSpeechMode.DEVICE : MeetingSpeechMode.FAILED;
     if (!started) {
       if (this.micCaptureHandle > 0) {
-        try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (_) {}
+        try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'captionsFailedDetachAsr', err as Object); }
       }
       this.syncMicSpeechPcmCallback();
       this.speechStatusText = AppStrings.get('speech_agent_failed');
@@ -1765,6 +2576,20 @@ export class MeetingRoomEngine {
 
   public setParticipantNameResolver(fn: ((identity: string) => string) | null): void {
     this.participantNameResolver = fn;
+    this.refreshResolvedParticipantNames();
+  }
+
+  public refreshResolvedParticipantNames(): void {
+    let changed: boolean = false;
+    for (const participant of this.state.participants) {
+      if (!this.directoryNamedParticipants.has(participant.identity)) continue;
+      const resolved: string = this.resolveEffectiveRemoteName(participant.identity, '');
+      if (participant.displayName !== resolved) {
+        participant.displayName = resolved;
+        changed = true;
+      }
+    }
+    if (changed) this.notifyState();
   }
 
   public getSpeechMode(): MeetingSpeechMode {
@@ -1936,6 +2761,8 @@ export class MeetingRoomEngine {
         return;
       }
     }
+    const gen: number = this.currentRoomGeneration;
+    const targetMeetingId: string = this.state.meetingId;
     this.activeRoomTranslationOverride = translationOverride;
     const cleanTarget: string = targetLanguage.trim().length > 0
       ? targetLanguage.trim()
@@ -1947,7 +2774,13 @@ export class MeetingRoomEngine {
     const langCode: 'zh' | 'en' = this.state.captionSettings.sourceLanguage === 'en' ? 'en' : 'zh';
     if (!this.state.captionSettings.enabled) {
       await this.setCaptionsEnabled(true, langCode);
-      if (!this.state.captionSettings.enabled) {
+      if (
+        gen !== this.currentRoomGeneration ||
+        !this.state.connected ||
+        this.roomHandle <= 0 ||
+        this.state.e2eeEnabled ||
+        !this.state.captionSettings.enabled
+      ) {
         return;
       }
     }
@@ -1957,10 +2790,19 @@ export class MeetingRoomEngine {
     this.notifyState();
 
     const resp: Record<string, Object> | null = await this.captionAgentCredRequester(
-      this.state.meetingId,
+      targetMeetingId,
       forceTakeover,
       cleanTarget
     );
+    if (
+      gen !== this.currentRoomGeneration ||
+      !this.state.connected ||
+      this.roomHandle <= 0 ||
+      this.state.e2eeEnabled ||
+      this.state.meetingId !== targetMeetingId
+    ) {
+      return;
+    }
     if (resp === null) {
       this.speechMode = MeetingSpeechMode.FAILED;
       this.speechStatusText = AppStrings.get('speech_agent_failed');
@@ -2008,7 +2850,7 @@ export class MeetingRoomEngine {
 
     this.captionAgentController.start(
       {
-        meetingId: this.state.meetingId,
+        meetingId: targetMeetingId,
         meetingNumber: this.state.meetingNumber,
         title: this.state.title,
         livekitUrl: livekitUrl,
@@ -2020,12 +2862,18 @@ export class MeetingRoomEngine {
       this.createRoomAgentTranslationDeliveredCallback(),
       this.createTranslationDegradedCallback(),
       () => {
+        if (gen !== this.currentRoomGeneration) {
+          return;
+        }
         this.speechMode = MeetingSpeechMode.ROOM_AGENT;
         this.speechStatusText = AppStrings.get('speech_agent_active');
         this.state.captionSettings.enabled = true;
         this.notifyState();
       },
       (reason: string) => {
+        if (gen !== this.currentRoomGeneration) {
+          return;
+        }
         this.speechMode = this.offlineSpeech.isRunning() || this.speechEngine.isRunning()
           ? MeetingSpeechMode.DEVICE
           : MeetingSpeechMode.FAILED;
@@ -2099,12 +2947,14 @@ export class MeetingRoomEngine {
   private handlePublishCaptionFailed(): void {
     this.activeRoomTranslationOverride = undefined;
     if (this.micCaptureHandle > 0) {
-      try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (_) {}
+      try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'publishCaptionFailedDetachAsr', err as Object); }
     }
     this.offlineSpeech.stop();
     this.captionAgentController.stop();
     this.standaloneTranslationQueue.stop();
-    this.speechEngine.stop().catch(() => {});
+    this.speechEngine.stop().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'publishCaptionFailedStopSpeech', err);
+    });
     this.syncMicSpeechPcmCallback();
     this.state.captionSettings = {
       enabled: false,
@@ -2262,7 +3112,7 @@ export class MeetingRoomEngine {
         this.lastRecordingPath = preStopPath;
       }
       if (this.micCaptureHandle > 0) {
-        try { KernelNativeBridge.micCaptureAttachRecorder(this.micCaptureHandle, 0); } catch (_) {}
+        try { KernelNativeBridge.micCaptureAttachRecorder(this.micCaptureHandle, 0); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'stopRecordingDetachRecorder', err as Object); }
       }
       this.recorder.stop();
       this.state.recordingStatus = this.recorder.getStatus();
@@ -2276,7 +3126,9 @@ export class MeetingRoomEngine {
       if (this.micCaptureHandle > 0 && this.recorder.getHandle() > 0) {
         try {
           KernelNativeBridge.micCaptureAttachRecorder(this.micCaptureHandle, this.recorder.getHandle());
-        } catch (_) {}
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'startRecordingAttachRecorder', err as Object);
+        }
       }
       this.state.recordingStatus = this.recorder.getStatus();
       if (this.state.recordingStatus.outputPath.length > 0) {
@@ -2302,21 +3154,41 @@ export class MeetingRoomEngine {
     this.notifyState();
   }
 
+  private handleEncryptionRevisionChanged(): void {
+    this.chatEncryptionRevision += 1;
+    if (this.chatTextDedupHandle > 0) {
+      try {
+        BusinessNativeBridge.chatTextDedupClear(this.chatTextDedupHandle);
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'encryptionChangeClearDedup', err as Object);
+      }
+    }
+    if (this.chatTransferSession !== null) {
+      this.chatTransferSession.onEncryptionChanged();
+    }
+    this.mediaEffectsController.setE2eeRequired(this.state.e2eeEnabled);
+  }
+
   public recoverE2eeWithPassphrase(passphrase: string): NativeE2eeStatus | null {
     if (this.roomHandle <= 0 || !this.state.e2eeBackendAvailable) {
       return null;
     }
-    const bytes: Uint8Array = this.encoder.encodeInto(passphrase);
     if (passphrase.trim().length === 0) return null;
-    KernelNativeBridge.roomE2eeSetSharedKey(this.roomHandle, this.toArrayBuffer(bytes), 2);
+    const bytes: Uint8Array = this.encoder.encodeInto(passphrase);
+    const keyBuf: ArrayBuffer = this.toArrayBuffer(bytes);
+    try {
+      KernelNativeBridge.roomE2eeSetSharedKey(this.roomHandle, keyBuf, 2);
+    } finally {
+      bytes.fill(0);
+      new Uint8Array(keyBuf).fill(0);
+    }
     if (!this.state.e2eeEnabled) KernelNativeBridge.roomE2eeSetEnabled(this.roomHandle, true);
     const status: NativeE2eeStatus = KernelNativeBridge.roomE2eeGetStatus(this.roomHandle);
     this.state.e2eeEnabled = status.enabled;
     this.state.e2eeStatusText = 'OK';
     this.state.e2eeRecoveryNeeded = false;
-    if (this.chatTransferSession !== null) {
-      this.chatTransferSession.onEncryptionChanged();
-    }
+    this.lastE2eeKeyEpoch = status.keyEpoch;
+    this.handleEncryptionRevisionChanged();
     this.notifyState();
     KernelNativeBridge.roomE2eeRequestRecovery(this.roomHandle);
     return status;
@@ -2329,9 +3201,7 @@ export class MeetingRoomEngine {
     const res: NativeE2eeRatchetResult = KernelNativeBridge.roomE2eeRatchetSharedKey(this.roomHandle, keyIndex);
     this.state.e2eeStatusText = 'KEY_RATCHETED';
     this.state.e2eeRecoveryNeeded = false;
-    if (this.chatTransferSession !== null) {
-      this.chatTransferSession.onEncryptionChanged();
-    }
+    this.handleEncryptionRevisionChanged();
     this.notifyState();
     return res;
   }
@@ -2359,7 +3229,7 @@ export class MeetingRoomEngine {
           if (this.meetingStartedAtMs <= 0) {
             this.meetingStartedAtMs = Date.now();
           }
-          this.ensureWhiteboardConfigured(params);
+          this.refreshHostAndSidFromNativeRoom();
           if (this.lifecycleDriver !== null) {
             this.lifecycleDriver.dispatch(
               SessionLifecycleEventType.CONNECTED,
@@ -2371,40 +3241,105 @@ export class MeetingRoomEngine {
           this.applyCurrentViewportMediaPlan();
           this.recorder.rebindRoom(this.roomHandle);
           if (this.state.micEnabled) {
-            this.ensureMicPublished().catch(() => {});
+            this.ensureMicPublished()
+              .then((): void => {
+                if (gen !== this.currentRoomGeneration) return;
+                const shouldMute: boolean = !this.state.micEnabled;
+                if (this.roomHandle > 0 && this.micTrackSid.length > 0) {
+                  try {
+                    KernelNativeBridge.roomSetTrackMuted(this.roomHandle, this.micTrackSid, shouldMute);
+                  } catch (err) {
+                    CohavoraLogger.warn(LOG_TAG, 'connectedSyncMicTrackMuted', err as Object);
+                  }
+                }
+                if (this.micCaptureHandle > 0) {
+                  try {
+                    KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, shouldMute);
+                  } catch (err) {
+                    CohavoraLogger.warn(LOG_TAG, 'connectedSyncMicCaptureMuted', err as Object);
+                  }
+                }
+                this.updateLocalParticipantFlags();
+                this.notifyState();
+              })
+              .catch((err: Object): void => {
+                CohavoraLogger.warn(LOG_TAG, 'connectedEnsureMicPublished', err);
+                if (gen !== this.currentRoomGeneration) return;
+                this.stopMicrophonePublish().finally((): void => {
+                  if (gen !== this.currentRoomGeneration) return;
+                  this.state.micEnabled = false;
+                  this.audioFocusController.notifyMuteHint(true);
+                  this.updateLocalAudioLevelFromNative();
+                  this.updateLocalParticipantFlags();
+                  this.state.errorBanner = AppStrings.get('media_mic_publish_failed');
+                  this.notifyState();
+                });
+              });
           }
           if (this.state.cameraEnabled && this.roomHandle > 0 && !this.cameraCapturer.isActive()) {
+            const connectRoom: number = this.roomHandle;
             const videoCodec: string = resolvePublishVideoCodec(
               this.settings.videoCodecPreference,
               this.settings.videoEncoderMode
             );
             this.cameraCapturer
               .startCaptureAndPublish(
-                this.roomHandle,
+                connectRoom,
                 this.state.frontCamera,
                 this.settings.videoQuality,
                 videoCodec
               )
-              .catch(() => {});
+              .then((): void => {
+                if (gen !== this.currentRoomGeneration || !this.state.cameraEnabled) {
+                  this.detachLocalCameraEffectsSource();
+                  this.cameraCapturer.stopCapture(connectRoom).catch((stopErr: Object) => {
+                    CohavoraLogger.warn(LOG_TAG, 'connectedStopStaleCamera', stopErr);
+                  });
+                  return;
+                }
+                this.attachLocalCameraEffectsSource();
+                this.updateLocalParticipantFlags();
+                this.notifyState();
+              })
+              .catch((err: Object): void => {
+                CohavoraLogger.warn(LOG_TAG, 'connectedStartCameraCapture', err);
+                if (gen !== this.currentRoomGeneration) return;
+                this.detachLocalCameraEffectsSource();
+                this.cameraCapturer.stopCapture(connectRoom).finally((): void => {
+                  if (gen !== this.currentRoomGeneration) return;
+                  this.state.cameraEnabled = false;
+                  this.state.frontCamera = this.cameraCapturer.isFrontCamera();
+                  this.updateLocalParticipantFlags();
+                  this.state.errorBanner = AppStrings.get('media_camera_publish_failed');
+                  this.notifyState();
+                });
+              });
           }
           if (this.settings.copilotAutoCaptions && !this.autoCaptionTriggeredForJoin && !this.state.e2eeEnabled) {
             this.autoCaptionTriggeredForJoin = true;
             const autoLang: 'zh' | 'en' = this.settings.appLanguage === AppLanguage.EN_US ? 'en' : 'zh';
-            this.setCaptionsEnabled(true, autoLang).catch(() => {});
+            this.setCaptionsEnabled(true, autoLang).catch((capErr: Object) => {
+              CohavoraLogger.warn(LOG_TAG, 'autoEnableCaptionsOnConnect', capErr);
+            });
           }
         } else if (connState === KernelConnectionState.RECONNECTING) {
           this.state.connected = false;
           this.state.reconnecting = true;
+          this.invalidateQosSamples();
           const camSrcHandle: number = this.cameraCapturer.getVideoSourceHandle();
           if (camSrcHandle > 0) {
             try {
               KernelNativeBridge.videoSourceMuteOnReconnect(camSrcHandle);
-            } catch (_vErr) {}
+            } catch (vErr) {
+              CohavoraLogger.warn(LOG_TAG, 'videoSourceMuteOnReconnect', vErr as Object);
+            }
           }
           if (this.audioSourceHandle > 0) {
             try {
               KernelNativeBridge.audioSourceMuteOnReconnect(this.audioSourceHandle);
-            } catch (_aErr) {}
+            } catch (aErr) {
+              CohavoraLogger.warn(LOG_TAG, 'audioSourceMuteOnReconnect', aErr as Object);
+            }
           }
           if (this.lifecycleDriver !== null) {
             const snap: SessionLifecycleSnapshot = this.lifecycleDriver.dispatch(
@@ -2418,6 +3353,7 @@ export class MeetingRoomEngine {
         } else if (connState === KernelConnectionState.FAILED || connState === KernelConnectionState.DISCONNECTED) {
           this.state.connected = false;
           this.state.reconnecting = false;
+          this.invalidateQosSamples();
           const classified: MeetingDisconnectReason = MeetingDisconnectNotice.classify(reason, message);
           const notice: string = MeetingDisconnectNotice.format(classified, message);
           if (classified !== MeetingDisconnectReason.USER_LEFT) {
@@ -2443,14 +3379,21 @@ export class MeetingRoomEngine {
         eventType: number,
         participantIdentity: string,
         participantName: string,
-        _metadata: string
+        _metadata: string,
+        participantKind?: number,
+        isSip?: boolean
       ): void => {
         if (gen !== this.currentRoomGeneration) return;
         if (eventType === 0) {
-          this.upsertRemoteParticipant(participantIdentity, participantName, params.hostIdentity);
+          const resolvedSip: boolean =
+            isSip === true || participantKind === KernelNativeBridge.PARTICIPANT_KIND_SIP;
+          const activeHost: string =
+            this.trustedHostIdentity.length > 0 ? this.trustedHostIdentity : params.hostIdentity;
+          this.upsertRemoteParticipant(participantIdentity, participantName, activeHost, resolvedSip);
         } else if (eventType === 1) {
           this.removeRemoteParticipant(participantIdentity);
         }
+        this.refreshHostAndSidFromNativeRoom();
         this.applyCurrentViewportMediaPlan();
         this.notifyState();
       },
@@ -2488,36 +3431,47 @@ export class MeetingRoomEngine {
 
       onDataPacket: (senderIdentity: string, topic: string, payload: ArrayBuffer): void => {
         if (gen !== this.currentRoomGeneration) return;
-        if (
-          topic === TOPIC_ANNOTATION_V2 ||
-          topic === TOPIC_ANNOTATION_V1 ||
-          topic === TOPIC_ANNOTATION
-        ) {
+        if (topic === TOPIC_ANNOTATION_V2) {
           this.annotationBus.handleRemotePacket(
+            senderIdentity,
             payload,
-            topic,
-            this.state.activeShareParticipantId,
-            this.state.activeShareTrackSid
+            topic
           );
-        } else if (
-          (topic === TOPIC_WHITEBOARD || topic === TOPIC_WHITEBOARD_V1) &&
-          this.whiteboardHandle > 0
-        ) {
-          const text: string = this.decoder.decodeToString(new Uint8Array(payload));
-          KernelNativeBridge.whiteboardApplyRemoteJson(this.whiteboardHandle, text);
         } else if (topic === TOPIC_CONTROL || topic === 'system') {
+          const bytes: Uint8Array = new Uint8Array(payload);
           const ctrlEv: StreamOperateEvent | null = MeetingModerationCodec.decodeStreamOperate(
-            new Uint8Array(payload),
+            bytes,
             this.state.localIdentity
           );
           if (ctrlEv !== null) {
             this.handleControlEvent(ctrlEv, senderIdentity);
+          } else if (topic === TOPIC_CONTROL && senderIdentity.length > 0 && senderIdentity !== this.state.localIdentity) {
+            const text: string = this.decoder.decodeToString(bytes);
+            const handVal: boolean | null = MeetingModerationCodec.decodeHandControl(text);
+            if (handVal !== null) {
+              let changed: boolean = false;
+              for (let i: number = 0; i < this.state.participants.length; i++) {
+                if (this.state.participants[i].identity === senderIdentity) {
+                  if (this.state.participants[i].handRaised !== handVal) {
+                    this.state.participants[i].handRaised = handVal;
+                    changed = true;
+                  }
+                }
+              }
+              if (changed) {
+                this.notifyState();
+              }
+            }
           }
         } else if (topic === TOPIC_MODERATION) {
           const text: string = this.decoder.decodeToString(new Uint8Array(payload));
           const packet: ModerationPacket | null = MeetingModerationCodec.decode(text);
           if (packet !== null) {
             this.handleModerationPacket(packet, senderIdentity);
+          }
+        } else if (topic === TOPIC_REMOTE_CONTROL_V2) {
+          if (this.remoteControlSession !== null) {
+            this.remoteControlSession.onRemoteControlPacket(senderIdentity, payload);
           }
         } else if (topic.length === 0) {
           const bytes: Uint8Array = new Uint8Array(payload);
@@ -2552,22 +3506,12 @@ export class MeetingRoomEngine {
           topic.length === 0
         ) {
           this.handleIncomingChatText(senderIdentity, text);
-        } else if (
-          topic === TOPIC_ANNOTATION_V2 ||
-          topic === TOPIC_ANNOTATION_V1 ||
-          topic === TOPIC_ANNOTATION
-        ) {
+        } else if (topic === TOPIC_ANNOTATION_V2) {
           this.annotationBus.handleRemotePacket(
+            senderIdentity,
             this.toArrayBuffer(this.encoder.encodeInto(text)),
-            topic,
-            this.state.activeShareParticipantId,
-            this.state.activeShareTrackSid
+            topic
           );
-        } else if (
-          (topic === TOPIC_WHITEBOARD || topic === TOPIC_WHITEBOARD_V1) &&
-          this.whiteboardHandle > 0
-        ) {
-          KernelNativeBridge.whiteboardApplyRemoteJson(this.whiteboardHandle, text);
         }
       },
 
@@ -2602,27 +3546,43 @@ export class MeetingRoomEngine {
         const cleanSpeaker: string = speakerIdentity.trim();
         const isLocal: boolean = cleanSpeaker.length > 0 && cleanSpeaker === this.state.localIdentity;
         const speakerName: string = this.resolveParticipantName(cleanSpeaker);
-        if (
-          this.transcriptAggregator.ingestSegment(
-            cleanSpeaker,
-            speakerName,
-            segmentId,
-            text,
-            sourceText,
-            language,
-            startTimeMs,
-            isFinal,
-            isTranslated,
-            isLocal
-          )
-        ) {
-          this.notifyState();
-        }
+        this.transcriptAggregator.ingestSegment(
+          cleanSpeaker,
+          speakerName,
+          segmentId,
+          text,
+          sourceText,
+          language,
+          startTimeMs,
+          isFinal,
+          isTranslated,
+          isLocal
+        );
       },
 
-      onWhiteboardSnapshot: (snapshotJson: string): void => {
+      onWhiteboardProjection: (proj: NativeWhiteboardProjection): void => {
         if (gen !== this.currentRoomGeneration) return;
-        this.whiteboardScene = WhiteboardSnapshotParser.parse(snapshotJson, this.state.meetingId);
+        const json: string = proj.snapshotJson;
+        if (json.length > 0 && json === this.lastParsedWbSnapshotJson && this.lastParsedWbScene !== null) {
+          this.whiteboardScene = {
+            boardId: proj.documentId.length > 0 ? proj.documentId : this.lastParsedWbScene.boardId,
+            activePageId: proj.activePageId.length > 0 ? proj.activePageId : this.lastParsedWbScene.activePageId,
+            pages: this.lastParsedWbScene.pages,
+            revision: proj.sequence,
+            connectedToKernel: true,
+            state: proj.state,
+            canEdit: proj.canEdit,
+            canAdmin: proj.canAdmin,
+            locked: proj.locked,
+            writersOpen: proj.writersOpen,
+            authorityIdentity: proj.authorityIdentity
+          };
+        } else {
+          const parsed: WhiteboardScene = WhiteboardSnapshotParser.parseWithProjection(proj, this.state.meetingId);
+          this.lastParsedWbSnapshotJson = json;
+          this.lastParsedWbScene = parsed;
+          this.whiteboardScene = parsed;
+        }
         this.notifyWhiteboard();
       },
 
@@ -2630,7 +3590,21 @@ export class MeetingRoomEngine {
         if (gen !== this.currentRoomGeneration) return;
         this.state.e2eeStatusText = this.mapE2eeStateText(state);
         this.state.e2eeRecoveryNeeded = state >= 2 && state <= 5;
-        if (this.chatTransferSession !== null) {
+        let epochChanged: boolean = state === 6;
+        if (this.roomHandle > 0) {
+          try {
+            const st: NativeE2eeStatus = KernelNativeBridge.roomE2eeGetStatus(this.roomHandle);
+            if (this.lastE2eeKeyEpoch >= 0 && st.keyEpoch !== this.lastE2eeKeyEpoch) {
+              epochChanged = true;
+            }
+            this.lastE2eeKeyEpoch = st.keyEpoch;
+          } catch (err) {
+            CohavoraLogger.warn(LOG_TAG, 'onE2eeStateChangedGetStatus', err as Object);
+          }
+        }
+        if (epochChanged) {
+          this.handleEncryptionRevisionChanged();
+        } else if (this.chatTransferSession !== null) {
           this.chatTransferSession.onEncryptionChanged();
         }
         this.notifyState();
@@ -2652,6 +3626,11 @@ export class MeetingRoomEngine {
         if (changed) {
           this.notifyState();
         }
+      },
+
+      onSipDtmf: (_participantIdentity: string, _code: number, _digit: string): void => {
+        if (gen !== this.currentRoomGeneration) return;
+        this.notifyState();
       }
     };
   }
@@ -2673,7 +3652,9 @@ export class MeetingRoomEngine {
       } else {
         KernelNativeBridge.micCaptureSetPcm16kCallback(this.micCaptureHandle, null);
       }
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'syncMicSpeechPcmCallback', err as Object);
+    }
   }
 
   private async ensureMicPublished(): Promise<void> {
@@ -2696,6 +3677,8 @@ export class MeetingRoomEngine {
     if (this.roomHandle <= 0 || this.micTrackSid.length > 0) {
       return;
     }
+    const targetRoom: number = this.roomHandle;
+    const expectedGen: number = this.currentRoomGeneration;
     const cfg: NativeAudioSourceConfig = {
       sampleRate: 48000,
       channels: 1,
@@ -2703,20 +3686,15 @@ export class MeetingRoomEngine {
     };
     const srcHandle: number = KernelNativeBridge.audioSourceCreate(cfg);
     this.audioSourceHandle = srcHandle;
+    this.ensureMediaEffectsRuntimeBound();
+    this.mediaEffectsController.bindAudioSource(srcHandle, true);
 
-    const pubOpts: NativePublishAudioOptions = {
-      name: 'microphone',
-      source: KernelTrackSource.MICROPHONE,
-      dtx: true,
-      red: true
-    };
-    this.micTrackSid = KernelNativeBridge.roomPublishAudioTrack(this.roomHandle, srcHandle, pubOpts);
-
+    let createdMicHandle: number = 0;
     try {
       const micCfg: NativeMicCaptureConfig = {
         sampleRate: 48000,
         channels: 1,
-        initialMuted: !this.state.micEnabled,
+        initialMuted: false,
         enableHardware3A: this.resolveDesiredHardware3A()
       };
       const micHandle: number = KernelNativeBridge.micCaptureCreate(
@@ -2727,25 +3705,114 @@ export class MeetingRoomEngine {
         }
       );
       if (micHandle > 0) {
+        createdMicHandle = micHandle;
         this.micCaptureHandle = micHandle;
         KernelNativeBridge.micCaptureStart(micHandle);
-        if (this.recorder.isRecording() && this.recorder.getHandle() > 0) {
-          KernelNativeBridge.micCaptureAttachRecorder(micHandle, this.recorder.getHandle());
+      }
+    } catch (err) {
+      // Headless targets without audio capture hardware keep audio source handle for publish negotiation.
+      CohavoraLogger.debug(LOG_TAG, 'micCaptureUnavailable', CohavoraLogger.formatSafeError(err as Object));
+    }
+
+    const pubOpts: NativePublishAudioOptions = {
+      name: 'microphone',
+      source: KernelTrackSource.MICROPHONE,
+      dtx: true,
+      red: true
+    };
+
+    let confirmedSid: string = '';
+    try {
+      confirmedSid = await KernelNativeBridge.roomPublishAudioTrackConfirmed(
+        targetRoom,
+        srcHandle,
+        pubOpts
+      );
+    } catch (err) {
+      this.cleanupFailedMicHandles(targetRoom, srcHandle, createdMicHandle);
+      throw err as Error;
+    }
+
+    if (
+      expectedGen !== this.currentRoomGeneration ||
+      this.roomHandle !== targetRoom ||
+      this.audioSourceHandle !== srcHandle ||
+      confirmedSid.length === 0
+    ) {
+      if (confirmedSid.length > 0) {
+        try {
+          KernelNativeBridge.roomUnpublishTrack(targetRoom, confirmedSid);
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'unpublishStaleMicTrack', err as Object);
         }
-        if (this.offlineSpeech.isRunning() && this.offlineSpeech.getHandle() > 0) {
+      }
+      this.cleanupFailedMicHandles(targetRoom, srcHandle, createdMicHandle);
+      throw new Error('Microphone publish invalidated before confirmation');
+    }
+
+    this.micTrackSid = confirmedSid;
+
+    if (this.micCaptureHandle > 0) {
+      if (this.recorder.isRecording() && this.recorder.getHandle() > 0) {
+        try {
+          KernelNativeBridge.micCaptureAttachRecorder(this.micCaptureHandle, this.recorder.getHandle());
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'micPublishAttachRecorder', err as Object);
+        }
+      }
+      if (this.offlineSpeech.isRunning() && this.offlineSpeech.getHandle() > 0) {
+        try {
           KernelNativeBridge.micCaptureAttachOfflineAsr(
-            micHandle,
+            this.micCaptureHandle,
             this.offlineSpeech.getHandle(),
             '',
             String(this.speechMicEpoch)
           );
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'micPublishAttachOfflineAsr', err as Object);
         }
-        this.syncMicSpeechPcmCallback();
-        this.startMicLevelPolling();
       }
-    } catch (_) {
-      // Headless targets without audio capture hardware keep published audio source handle.
+      this.syncMicSpeechPcmCallback();
+      this.startMicLevelPolling();
     }
+  }
+
+  private cleanupFailedMicHandles(
+    targetRoom: number,
+    srcHandle: number,
+    createdMicHandle: number
+  ): void {
+    this.stopMicLevelPolling();
+    const micHandle: number = createdMicHandle > 0 ? createdMicHandle : this.micCaptureHandle;
+    if (this.micCaptureHandle === micHandle) {
+      this.micCaptureHandle = 0;
+    }
+    if (micHandle > 0) {
+      try { KernelNativeBridge.micCaptureSetPcm16kCallback(micHandle, null); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'cleanupMicClearPcmCb', err as Object); }
+      try { KernelNativeBridge.micCaptureAttachOfflineAsr(micHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'cleanupMicDetachAsr', err as Object); }
+      try { KernelNativeBridge.micCaptureAttachRecorder(micHandle, 0); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'cleanupMicDetachRec', err as Object); }
+      try { KernelNativeBridge.micCaptureStop(micHandle); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'cleanupMicStop', err as Object); }
+      try { KernelNativeBridge.micCaptureDestroy(micHandle); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'cleanupMicDestroy', err as Object); }
+    }
+    if (targetRoom > 0 && srcHandle > 0) {
+      try {
+        KernelNativeBridge.roomUnpublishTrack(targetRoom, `pending_audio:${srcHandle}`);
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'cleanupMicUnpublishPending', err as Object);
+      }
+    }
+    if (this.audioSourceHandle === srcHandle) {
+      this.mediaEffectsController.unbindAudioSource();
+      this.audioSourceHandle = 0;
+    }
+    if (srcHandle > 0) {
+      try {
+        KernelNativeBridge.audioSourceDestroy(srcHandle);
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'cleanupAudioSourceDestroy', err as Object);
+      }
+    }
+    this.micTrackSid = '';
   }
 
   private async stopMicrophonePublish(): Promise<void> {
@@ -2753,65 +3820,139 @@ export class MeetingRoomEngine {
     const micHandle: number = this.micCaptureHandle;
     this.micCaptureHandle = 0;
     if (micHandle > 0) {
-      try { KernelNativeBridge.micCaptureSetPcm16kCallback(micHandle, null); } catch (_) {}
-      try { KernelNativeBridge.micCaptureAttachOfflineAsr(micHandle, 0, '', ''); } catch (_) {}
-      try { KernelNativeBridge.micCaptureAttachRecorder(micHandle, 0); } catch (_) {}
-      try { KernelNativeBridge.micCaptureStop(micHandle); } catch (_) {}
-      try { KernelNativeBridge.micCaptureDestroy(micHandle); } catch (_) {}
+      try { KernelNativeBridge.micCaptureSetPcm16kCallback(micHandle, null); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'stopMicClearPcmCb', err as Object); }
+      try { KernelNativeBridge.micCaptureAttachOfflineAsr(micHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'stopMicDetachAsr', err as Object); }
+      try { KernelNativeBridge.micCaptureAttachRecorder(micHandle, 0); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'stopMicDetachRec', err as Object); }
+      try { KernelNativeBridge.micCaptureStop(micHandle); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'stopMicStop', err as Object); }
+      try { KernelNativeBridge.micCaptureDestroy(micHandle); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'stopMicDestroy', err as Object); }
     }
 
-    if (this.roomHandle > 0 && this.micTrackSid.length > 0) {
-      try {
-        KernelNativeBridge.roomUnpublishTrack(this.roomHandle, this.micTrackSid);
-      } catch (_) {}
+    if (this.roomHandle > 0) {
+      if (this.micTrackSid.length > 0) {
+        try {
+          KernelNativeBridge.roomUnpublishTrack(this.roomHandle, this.micTrackSid);
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'stopMicUnpublishTrack', err as Object);
+        }
+      } else if (this.audioSourceHandle > 0) {
+        try {
+          KernelNativeBridge.roomUnpublishTrack(this.roomHandle, `pending_audio:${this.audioSourceHandle}`);
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'stopMicUnpublishPending', err as Object);
+        }
+      }
     }
     this.micTrackSid = '';
 
     if (this.audioSourceHandle > 0) {
       const h: number = this.audioSourceHandle;
+      this.mediaEffectsController.unbindAudioSource();
       this.audioSourceHandle = 0;
       try {
         KernelNativeBridge.audioSourceDestroy(h);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'stopMicDestroyAudioSource', err as Object);
+      }
     }
   }
 
-  private ensureWhiteboardConfigured(params: MeetingJoinParams): void {
-    if (this.roomHandle <= 0 || this.whiteboardHandle > 0) {
+  private refreshHostAndSidFromNativeRoom(): void {
+    if (this.roomHandle <= 0) {
       return;
     }
-    let roomSid: string = '';
     try {
-      roomSid = KernelNativeBridge.roomGetSid(this.roomHandle).trim();
-    } catch (_) {
-      roomSid = '';
+      const sid: string = KernelNativeBridge.roomGetSid(this.roomHandle).trim();
+      if (sid.length > 0) {
+        this.activeRoomSid = sid;
+      }
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'refreshRoomSid', err as Object);
     }
-    const localId: string = params.localIdentity.trim().length > 0 ? params.localIdentity.trim() : 'local';
-    const authId: string = params.hostIdentity.trim().length > 0 ? params.hostIdentity.trim() : localId;
-    const boardId: string = params.meetingId.trim().length > 0 ? params.meetingId.trim() : 'meeting';
-    this.whiteboardHandle = KernelNativeBridge.whiteboardCreate(
+    try {
+      const rawMeta: string = KernelNativeBridge.roomGetMetadata(this.roomHandle);
+      const metaHost: string = OpenMeetingJsonParsers.parseHostUserIdFromRoomMetadata(rawMeta);
+      if (metaHost.length > 0 && metaHost !== this.trustedHostIdentity) {
+        this.trustedHostIdentity = metaHost;
+        this.state.hostIdentity = metaHost;
+        this.state.localRole = this.state.localIdentity === metaHost
+          ? ParticipantRole.HOST
+          : ParticipantRole.ATTENDEE;
+        for (let i: number = 0; i < this.state.participants.length; i++) {
+          const p: ParticipantUiState = this.state.participants[i];
+          p.role = p.identity === metaHost ? ParticipantRole.HOST : ParticipantRole.ATTENDEE;
+        }
+        this.notifyState();
+      }
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'refreshRoomMetadataHost', err as Object);
+    }
+    if (this.state.connected) {
+      this.ensureWhiteboardConfigured();
+      this.ensureDanmakuPollConfigured();
+    }
+  }
+
+  private ensureWhiteboardConfigured(): void {
+    if (this.roomHandle <= 0 || !this.state.connected) {
+      return;
+    }
+    const roomSid: string = this.activeRoomSid.length > 0
+      ? this.activeRoomSid
+      : (() => {
+          try {
+            const fetched: string = KernelNativeBridge.roomGetSid(this.roomHandle).trim();
+            if (fetched.length > 0) {
+              this.activeRoomSid = fetched;
+            }
+            return fetched;
+          } catch (err) {
+            CohavoraLogger.warn(LOG_TAG, 'wbConfigFetchRoomSid', err as Object);
+            return '';
+          }
+        })();
+    const localId: string = this.state.localIdentity.trim();
+    const authId: string = this.trustedHostIdentity.trim();
+    const boardId: string = this.state.meetingId.trim();
+    if (roomSid.length === 0 || localId.length === 0 || authId.length === 0 || boardId.length === 0) {
+      return;
+    }
+    if (this.whiteboardHandle > 0) {
+      if (this.configuredWbAuthority === authId) {
+        return;
+      }
+      if (KernelNativeBridge.whiteboardUpdateAuthority(this.whiteboardHandle, authId)) {
+        this.configuredWbAuthority = authId;
+        return;
+      }
+      const oldWb: number = this.whiteboardHandle;
+      this.whiteboardHandle = 0;
+      this.configuredWbAuthority = '';
+      try {
+        KernelNativeBridge.whiteboardDestroy(oldWb);
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'wbConfigDestroyOldBoard', err as Object);
+      }
+    }
+    const handle: number = KernelNativeBridge.whiteboardCreate(
       this.roomHandle,
       boardId,
       localId,
       authId,
       roomSid
     );
-  }
-
-  private refreshWhiteboardSnapshot(): void {
-    if (this.whiteboardHandle <= 0) {
-      return;
+    if (handle > 0) {
+      this.whiteboardHandle = handle;
+      this.configuredWbAuthority = authId;
     }
-    const jsonText: string = KernelNativeBridge.whiteboardExportSnapshotJson(this.whiteboardHandle);
-    this.whiteboardScene = WhiteboardSnapshotParser.parse(jsonText, this.state.meetingId);
-    this.notifyWhiteboard();
   }
 
   private pushChatMessage(msg: ChatMessage): void {
     this.state.chatMessages.push(msg);
+    this.state.chatMessages.sort((a: ChatMessage, b: ChatMessage): number => a.displayOrder - b.displayOrder);
     if (this.state.chatMessages.length > 500) {
       this.state.chatMessages.splice(0, this.state.chatMessages.length - 500);
     }
+    this.markChatMutated();
   }
 
   private handleIncomingChatText(senderIdentity: string, text: string): void {
@@ -2825,14 +3966,46 @@ export class MeetingRoomEngine {
         return;
       }
       if (parsed.kind === 2) {
-        for (let i: number = 0; i < this.state.chatMessages.length; i++) {
-          if (this.state.chatMessages[i].messageId === parsed.messageId) {
-            this.state.chatMessages[i].recalled = true;
-            this.state.chatMessages[i].text = '';
-            this.state.chatMessages[i].attachment = null;
+        const recallKey: string = parsed.messageId.trim();
+        const attSeqPrefix: string = 'attachment-seq/';
+        const isAttSeq: boolean = recallKey.startsWith(attSeqPrefix);
+        let parsedAttSeq: number = -1;
+        if (isAttSeq) {
+          const seqNum: number = Number(recallKey.substring(attSeqPrefix.length));
+          if (Number.isFinite(seqNum) && seqNum > 0) {
+            parsedAttSeq = Math.floor(seqNum);
           }
         }
-        this.notifyState();
+        const scopedCandidateId: string = (!isAttSeq && recallKey.length > 0 && senderIdentity.length > 0)
+          ? BusinessNativeBridge.chatFormatRemoteUiId(senderIdentity, recallKey, 0, 0)
+          : '';
+        let recalledAny: boolean = false;
+        for (let i: number = 0; i < this.state.chatMessages.length; i++) {
+          const entry: ChatMessage = this.state.chatMessages[i];
+          let matches: boolean = false;
+          if (isAttSeq) {
+            matches = parsedAttSeq > 0 && entry.attachment !== null && entry.wireSeq === parsedAttSeq;
+          } else if (recallKey.length > 0) {
+            matches =
+              entry.messageId === recallKey ||
+              (scopedCandidateId.length > 0 && entry.messageId === scopedCandidateId) ||
+              (entry.wireMessageId !== undefined && entry.wireMessageId === recallKey);
+          }
+          if (!matches || entry.recalled === true) {
+            continue;
+          }
+          if (!BusinessNativeBridge.chatCanRemoteRecall(senderIdentity, entry.isLocal, entry.senderIdentity)) {
+            continue;
+          }
+          entry.recalled = true;
+          entry.text = '';
+          entry.attachment = null;
+          recalledAny = true;
+        }
+        if (recalledAny) {
+          this.markChatMutated();
+          this.notifyState();
+        }
         return;
       }
       if (parsed.kind === 3 || parsed.kind === 4) {
@@ -2889,15 +4062,42 @@ export class MeetingRoomEngine {
         }
         return;
       }
-      const msgId: string = parsed.messageId.length > 0 ? parsed.messageId : util.generateRandomUUID(true);
+      const wireMsgId: string = parsed.messageId.trim();
+      const nowMs: number = Date.now();
+      if (wireMsgId.length > 0 && this.chatTextDedupHandle > 0) {
+        const pKey: NativeParticipantIdentityKey = this.makeParticipantKey(senderIdentity);
+        const admitted: boolean = BusinessNativeBridge.chatTextDedupTryAdmit(
+          this.chatTextDedupHandle,
+          this.chatCoordinatorSessionCounter,
+          pKey.nativeRoomGeneration,
+          pKey.incarnation,
+          this.chatEncryptionRevision,
+          this.activeRoomSid,
+          senderIdentity,
+          wireMsgId,
+          nowMs
+        );
+        if (!admitted) {
+          return;
+        }
+      }
+      const uiMsgId: string = BusinessNativeBridge.chatFormatRemoteUiId(
+        senderIdentity,
+        wireMsgId,
+        parsed.seq,
+        ++this.chatRemoteUiCounter
+      );
       this.pushChatMessage({
-        messageId: msgId,
+        messageId: uiMsgId,
         senderIdentity: senderIdentity,
         senderName: senderName,
         text: parsed.text,
-        timestampMs: Date.now(),
+        timestampMs: nowMs,
         isLocal: senderIdentity === this.state.localIdentity,
         attachment: null,
+        displayOrder: ++this.chatDisplayOrderCounter,
+        wireMessageId: wireMsgId,
+        wireSeq: parsed.seq,
         isPrivate: parsed.isPrivate,
         recipientIdentity: parsed.toIdentity,
         recalled: false
@@ -2911,19 +4111,43 @@ export class MeetingRoomEngine {
     const recSenderName: string = rec !== null
       ? JsonFieldReader.str(rec, 'senderName', senderName)
       : senderName;
-    const msgId: string = rec !== null
-      ? JsonFieldReader.str(rec, 'id', util.generateRandomUUID(true))
-      : util.generateRandomUUID(true);
-    const ts: number = rec !== null ? JsonFieldReader.num(rec, 'timestamp', Date.now()) : Date.now();
+    const rawWireId: string = rec !== null ? JsonFieldReader.str(rec, 'id', '').trim() : '';
+    const nowMs: number = Date.now();
+    if (rawWireId.length > 0 && this.chatTextDedupHandle > 0) {
+      const pKey: NativeParticipantIdentityKey = this.makeParticipantKey(senderIdentity);
+      const admitted: boolean = BusinessNativeBridge.chatTextDedupTryAdmit(
+        this.chatTextDedupHandle,
+        this.chatCoordinatorSessionCounter,
+        pKey.nativeRoomGeneration,
+        pKey.incarnation,
+        this.chatEncryptionRevision,
+        this.activeRoomSid,
+        senderIdentity,
+        rawWireId,
+        nowMs
+      );
+      if (!admitted) {
+        return;
+      }
+    }
+    const uiMsgId: string = BusinessNativeBridge.chatFormatRemoteUiId(
+      senderIdentity,
+      rawWireId,
+      0,
+      ++this.chatRemoteUiCounter
+    );
+    const ts: number = rec !== null ? JsonFieldReader.num(rec, 'timestamp', nowMs) : nowMs;
 
     this.pushChatMessage({
-      messageId: msgId,
+      messageId: uiMsgId,
       senderIdentity: senderIdentity,
       senderName: recSenderName,
       text: bodyText,
       timestampMs: ts,
       isLocal: senderIdentity === this.state.localIdentity,
       attachment: null,
+      displayOrder: ++this.chatDisplayOrderCounter,
+      wireMessageId: rawWireId,
       recalled: false
     });
     this.notifyState();
@@ -2970,6 +4194,8 @@ export class MeetingRoomEngine {
           timestampMs: Date.now(),
           isLocal: s.senderIdentity === this.state.localIdentity,
           attachment: meta,
+          displayOrder: ++this.chatDisplayOrderCounter,
+          wireSeq: s.seq,
           isPrivate: s.isPrivate,
           recipientIdentity: s.recipientIdentity,
           recalled: false,
@@ -2978,10 +4204,13 @@ export class MeetingRoomEngine {
         });
       }
       if (pendingAsyncPersist && s.completedBytes !== null) {
-        this.finalizeInboundAttachmentAsync(s, this.currentRoomGeneration).catch(() => {});
+        this.finalizeInboundAttachmentAsync(s, this.currentRoomGeneration).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'finalizeInboundAttachmentAsync', err);
+        });
       }
     }
     if (changed) {
+      this.markChatMutated();
       this.notifyState();
     }
   }
@@ -3008,6 +4237,7 @@ export class MeetingRoomEngine {
         }
         cm.transferProgress = 100;
         cm.transferFailed = false;
+        this.markChatMutated();
         this.notifyState();
         break;
       }
@@ -3065,12 +4295,14 @@ export class MeetingRoomEngine {
           const m: ChatMessage = this.state.chatMessages[i];
           if (m.messageId === poll.messageId) {
             m.transferProgress = (poll.completed && !pendingPrimary) ? 100 : poll.progress;
+            this.markChatMutated();
             this.notifyState();
             break;
           }
         }
       }
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'pumpOutboundTransfers', err as Object);
     } finally {
       this.outboundPumping = false;
     }
@@ -3108,7 +4340,7 @@ export class MeetingRoomEngine {
   }
 
   private resolveEffectiveRemoteName(identity: string, rawName: string): string {
-    if (!this.isPlaceholderParticipantName(rawName)) {
+    if (rawName.trim() !== identity && !this.isPlaceholderParticipantName(rawName)) {
       return rawName.trim();
     }
     if (this.participantNameResolver !== null && identity.length > 0) {
@@ -3152,11 +4384,15 @@ export class MeetingRoomEngine {
     if (ev.hasMicrophoneOnEntry) {
       this.state.allMutedByHost = !ev.microphoneOnEntry;
       if (!ev.microphoneOnEntry && this.state.localRole === ParticipantRole.ATTENDEE && this.state.micEnabled) {
-        this.toggleMicrophone(true).catch(() => {});
+        this.toggleMicrophone(true).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'controlMuteMic', err);
+        });
       }
     }
     if (ev.hasCameraOnEntry && !ev.cameraOnEntry && this.state.localRole === ParticipantRole.ATTENDEE && this.state.cameraEnabled) {
-      this.toggleCamera(true).catch(() => {});
+      this.toggleCamera(true).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'controlDisableCamera', err);
+      });
     }
     this.notifyState();
   }
@@ -3167,7 +4403,9 @@ export class MeetingRoomEngine {
       if (!senderIsHost) return;
       this.state.allMutedByHost = true;
       if (this.state.localRole === ParticipantRole.ATTENDEE && this.state.micEnabled) {
-        this.toggleMicrophone(true).catch(() => {});
+        this.toggleMicrophone(true).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'moderationMuteAll', err);
+        });
       }
     } else if (packet.command === ModerationCommandType.UNMUTE_ALL) {
       if (!senderIsHost) return;
@@ -3178,13 +4416,20 @@ export class MeetingRoomEngine {
     ) {
       if (!senderIsHost) return;
       if (this.state.micEnabled) {
-        this.toggleMicrophone(true).catch(() => {});
+        this.toggleMicrophone(true).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'moderationMuteSelf', err);
+        });
       }
     } else if (packet.command === ModerationCommandType.SPOTLIGHT) {
       if (!senderIsHost) return;
       this.state.spotlightParticipantId = packet.targetIdentity;
     } else if (packet.command === ModerationCommandType.LOWER_HAND) {
       const target: string = packet.targetIdentity;
+      const who: string = sender.length > 0 ? sender : packet.senderIdentity;
+      const isSelfLower: boolean = target.length > 0 && target === who;
+      if (!isSelfLower && !senderIsHost) {
+        return;
+      }
       if (target.length === 0 || target === this.state.localIdentity) {
         this.state.handRaised = false;
       }
@@ -3210,7 +4455,9 @@ export class MeetingRoomEngine {
       if (this.disconnectNoticeListener !== null) {
         this.disconnectNoticeListener(MeetingDisconnectReason.REMOVED_BY_HOST, notice);
       }
-      this.leaveMeeting('removed_by_host').catch(() => {});
+      this.leaveMeeting('removed_by_host').catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'moderationLeaveRemoved', err);
+      });
       return;
     } else if (packet.command === ModerationCommandType.END_MEETING_FOR_ALL) {
       if (!senderIsHost) return;
@@ -3218,22 +4465,36 @@ export class MeetingRoomEngine {
       if (this.disconnectNoticeListener !== null) {
         this.disconnectNoticeListener(MeetingDisconnectReason.HOST_ENDED, notice);
       }
-      this.leaveMeeting('host_ended').catch(() => {});
+      this.leaveMeeting('host_ended').catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'moderationLeaveHostEnded', err);
+      });
       return;
     }
     this.notifyState();
   }
 
-  private upsertRemoteParticipant(identity: string, displayName: string, hostIdentity: string): void {
+  private upsertRemoteParticipant(
+    identity: string,
+    displayName: string,
+    hostIdentity: string,
+    isSip: boolean = false
+  ): void {
+    const nativeName: boolean = displayName.trim() !== identity && !this.isPlaceholderParticipantName(displayName);
     const resolvedName: string = this.resolveEffectiveRemoteName(identity, displayName);
-    for (let i: number = 0; i < this.state.participants.length; i++) {
-      if (this.state.participants[i].identity === identity) {
-        if (!this.isPlaceholderParticipantName(displayName) || this.isPlaceholderParticipantName(this.state.participants[i].displayName)) {
-          this.state.participants[i].displayName = resolvedName;
-        }
-        return;
+    for (const participant of this.state.participants) {
+      if (participant.identity !== identity) continue;
+      if (nativeName) {
+        this.directoryNamedParticipants.delete(identity);
+        participant.displayName = resolvedName;
+      } else if (this.directoryNamedParticipants.has(identity) ||
+        participant.displayName === identity || this.isPlaceholderParticipantName(participant.displayName)) {
+        this.directoryNamedParticipants.add(identity);
+        participant.displayName = resolvedName;
       }
+      participant.isSip = isSip;
+      return;
     }
+    if (!nativeName) this.directoryNamedParticipants.add(identity);
     this.state.participants.push({
       identity: identity,
       displayName: resolvedName,
@@ -3249,7 +4510,8 @@ export class MeetingRoomEngine {
       screenShareTrackSid: '',
       handRaised: false,
       quality: TileQuality.GOOD,
-      joinedAtMs: Date.now()
+      joinedAtMs: Date.now(),
+      isSip: isSip
     });
   }
 
@@ -3257,9 +4519,14 @@ export class MeetingRoomEngine {
     this.state.participants = this.state.participants.filter(
       (p: ParticipantUiState) => p.identity !== identity
     );
+    this.participantIncarnations.delete(identity);
+    this.directoryNamedParticipants.delete(identity);
+    this.participantSids.delete(identity);
     if (this.state.activeShareParticipantId === identity) {
       this.state.activeShareParticipantId = '';
       this.state.activeShareTrackSid = '';
+      this.annotationBus.setActiveShareScope('', '');
+      this.syncRemoteControlShareTarget();
     }
   }
 
@@ -3287,10 +4554,12 @@ export class MeetingRoomEngine {
           this.state.activeShareParticipantId = identity;
           this.state.activeShareTrackSid = trackSid;
           this.annotationBus.setActiveShareScope(identity, trackSid);
-        } else if (this.state.activeShareParticipantId === identity) {
+          this.syncRemoteControlShareTarget();
+        } else if (this.state.activeShareParticipantId === identity && this.state.activeShareTrackSid === trackSid) {
           this.state.activeShareParticipantId = '';
           this.state.activeShareTrackSid = '';
           this.annotationBus.setActiveShareScope('', '');
+          this.syncRemoteControlShareTarget();
         }
       } else if (kind === KernelTrackKind.VIDEO) {
         if (eventType !== 0 && p.cameraTrackSid !== trackSid) return;
@@ -3350,24 +4619,34 @@ export class MeetingRoomEngine {
       try {
         const raw: number = KernelNativeBridge.micCaptureGetAudioLevel(this.micCaptureHandle);
         level = Math.min(1.0, Math.max(0.0, raw));
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'micCaptureGetAudioLevel', err as Object);
         level = 0;
       }
     }
     const speaking: boolean = this.state.micEnabled && level >= 0.04;
-    let changed: boolean = false;
+    let levelChanged: boolean = false;
+    let speakingChanged: boolean = false;
+    let localId: string = '';
     for (let i: number = 0; i < this.state.participants.length; i++) {
       const p: ParticipantUiState = this.state.participants[i];
       if (p.isLocal) {
-        if (Math.abs(p.audioLevel - level) >= 0.03 || p.isSpeaking !== speaking) {
+        localId = p.identity;
+        if (Math.abs(p.audioLevel - level) >= 0.03) {
           p.audioLevel = level;
+          levelChanged = true;
+        }
+        if (p.isSpeaking !== speaking) {
           p.isSpeaking = speaking;
-          changed = true;
+          speakingChanged = true;
         }
         break;
       }
     }
-    if (changed) {
+    if (levelChanged || speakingChanged) {
+      this.notifyAudioLevel(localId, level, speaking);
+    }
+    if (speakingChanged) {
       this.notifyState();
     }
   }
@@ -3389,16 +4668,27 @@ export class MeetingRoomEngine {
     this.stopQosPolling();
     this.qosPollTimerId = setInterval(async () => {
       const room: number = this.roomHandle;
-      if (room <= 0 || this.samplingRoom === room) {
+      if (room <= 0 || !this.state.connected || this.state.reconnecting) {
         return;
       }
-      this.samplingRoom = room;
+      const expired: QosMetricsSnapshot | null = this.qosTracker.expireLatest();
+      if (expired !== null) {
+        this.publishQosSample(expired);
+      }
+      if (this.qosRoomsInFlight.has(room)) {
+        return;
+      }
+      this.qosRoomsInFlight.add(room);
+      const epoch: number = this.qosSampleEpoch;
       try {
-        const snap: QosMetricsSnapshot = await this.qosTracker.sampleRoom(room);
-        if (this.roomHandle !== room || this.qosPollTimerId < 0) return;
-        for (let i: number = 0; i < this.qosListeners.length; i++) {
-          this.qosListeners[i](snap);
+        const snap: QosMetricsSnapshot | null = await this.qosTracker.sampleRoom(room,
+          (): boolean => this.roomHandle === room && this.qosSampleEpoch === epoch &&
+            this.qosPollTimerId >= 0 && this.state.connected && !this.state.reconnecting);
+        if (snap === null || this.qosSampleEpoch !== epoch) return;
+        if (this.state.connected && (this.whiteboardHandle <= 0 || this.trustedHostIdentity.length === 0)) {
+          this.refreshHostAndSidFromNativeRoom();
         }
+        this.publishQosSample(snap);
         if (
           this.state.recordingStatus.phase === RecordingPhase.RECORDING ||
           this.state.recordingStatus.phase === RecordingPhase.PAUSED
@@ -3409,22 +4699,36 @@ export class MeetingRoomEngine {
           }
           this.notifyState();
         }
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'qosPollSampleRoom', err as Object);
       } finally {
-        if (this.samplingRoom === room) this.samplingRoom = 0;
+        this.qosRoomsInFlight.delete(room);
       }
     }, 2000);
   }
 
   private stopQosPolling(): void {
+    this.qosSampleEpoch++;
     if (this.qosPollTimerId >= 0) {
       clearInterval(this.qosPollTimerId);
       this.qosPollTimerId = -1;
     }
   }
 
+  private invalidateQosSamples(): void {
+    this.qosSampleEpoch++;
+    this.qosTracker.reset();
+    this.publishQosSample(this.qosTracker.getLatest());
+  }
+
+  private publishQosSample(sample: QosMetricsSnapshot): void {
+    for (let i: number = 0; i < this.qosListeners.length; i++) {
+      this.qosListeners[i](sample);
+    }
+  }
+
   private notifyState(): void {
-    const snapshot: MeetingUiState = cloneMeetingUiState(this.state);
+    const snapshot: MeetingUiState = cloneMeetingUiState(this.state, this.getSharedChatSnapshot());
     for (let i: number = 0; i < this.stateListeners.length; i++) {
       this.stateListeners[i](snapshot);
     }

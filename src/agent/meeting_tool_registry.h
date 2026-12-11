@@ -85,6 +85,7 @@ struct ToolInvocationPresentation {
 struct RegisteredTool {
 	AgentToolDefinition definition;
 	bool exposedInToolDefinitions = true;
+	bool legacyToolDefinitions = true;
 	std::function<bool(const AgentToolViewContext &ctx)> isAvailable;
 	std::function<AgentToolResult(const QJsonObject &args, const AgentToolViewContext &ctx)> executeReadOnly;
 	std::function<bool(
@@ -174,8 +175,6 @@ public:
 	[[nodiscard]] static QString formatScheduledMeetingCompletionSummary(
 		const QJsonObject &args,
 		const QString &meetingId);
-	[[nodiscard]] static QString formatJoinMediaPreferencesCompletionSummary(
-		const QJsonObject &args);
 	[[nodiscard]] static ToolInvocationPresentation describeToolInvocation(
 		const QString &name,
 		const QJsonObject &args = {},

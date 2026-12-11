@@ -12,6 +12,59 @@ namespace livekit {
 
 namespace {
 
+bool IsHttpTokenChar(unsigned char c) {
+    if (c <= 0x20 || c >= 0x7F) return false;
+    switch (c) {
+    case '(': case ')': case '<': case '>': case '@':
+    case ',': case ';': case ':': case '\\': case '\"':
+    case '/': case '[': case ']': case '?': case '=':
+    case '{': case '}':
+        return false;
+    default:
+        return true;
+    }
+}
+
+bool EqualsAsciiCaseInsensitive(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const unsigned char ca = static_cast<unsigned char>(a[i]);
+        const unsigned char cb = static_cast<unsigned char>(b[i]);
+        const unsigned char la = (ca >= 'A' && ca <= 'Z') ? (ca + ('a' - 'A')) : ca;
+        const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? (cb + ('a' - 'A')) : cb;
+        if (la != lb) return false;
+    }
+    return true;
+}
+
+bool ContainsControlOrCrlf(std::string_view s) {
+    for (unsigned char c : s) {
+        if (c == '\r' || c == '\n' || c == '\0') return true;
+    }
+    return false;
+}
+
+bool ValidateHttpRequestOptions(const HttpRequestOptions& options) {
+    if (options.method.empty()) return false;
+    for (unsigned char c : options.method) {
+        if (!IsHttpTokenChar(c)) return false;
+    }
+    for (const auto& [name, value] : options.headers) {
+        if (name.empty()) return false;
+        for (unsigned char c : name) {
+            if (!IsHttpTokenChar(c)) return false;
+        }
+        if (ContainsControlOrCrlf(value)) return false;
+        if (EqualsAsciiCaseInsensitive(name, "host") ||
+            EqualsAsciiCaseInsensitive(name, "content-length") ||
+            EqualsAsciiCaseInsensitive(name, "connection") ||
+            EqualsAsciiCaseInsensitive(name, "transfer-encoding")) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Run and the timer handler share a request-local strand. The parent coroutine
 // owns this object until Run completes; a queued timer holds only a weak owner.
 class HttpGetOperation : public std::enable_shared_from_this<HttpGetOperation> {
@@ -21,7 +74,7 @@ public:
         : ssl_(ssl), secure_(secure), resolver_(executor), timer_(executor, deadline),
           resolved_(executor, std::chrono::steady_clock::time_point::max()), socket_(executor) {}
 
-    asio::awaitable<HttpResponse> Run(Url url, std::string token) {
+    asio::awaitable<HttpResponse> Run(Url url, HttpRequestOptions options) {
         timer_.async_wait([weak = weak_from_this()](const std::error_code& error) {
             if (error) return;
             if (auto self = weak.lock(); self && !self->finished_) {
@@ -92,9 +145,9 @@ public:
                 tls_->set_verify_callback(asio::ssl::host_name_verification(url.host));
                 co_await tls_->async_handshake(asio::ssl::stream_base::client, asio::use_awaitable);
                 CheckDeadline();
-                response = co_await Exchange(*tls_, url, token);
+                response = co_await Exchange(*tls_, url, options);
             } else {
-                response = co_await Exchange(socket_, url, token);
+                response = co_await Exchange(socket_, url, options);
             }
             CheckDeadline();
             Finish();
@@ -130,13 +183,33 @@ private:
     }
 
     template <typename Stream>
-    asio::awaitable<HttpResponse> Exchange(Stream& stream, const Url& url, const std::string& token) {
+    asio::awaitable<HttpResponse> Exchange(Stream& stream, const Url& url, const HttpRequestOptions& options) {
         std::string path_query = url.path;
         if (!url.query.empty()) path_query += "?" + url.query;
-        std::string request = "GET " + path_query + " HTTP/1.1\r\n"
-                              "Host: " + FormatUrlAuthority(url) + "\r\nAccept: */*\r\n";
-        if (!token.empty()) request += "Authorization: Bearer " + token + "\r\n";
+        std::string request = options.method + " " + path_query + " HTTP/1.1\r\n"
+                              "Host: " + FormatUrlAuthority(url) + "\r\n";
+        bool has_accept = false;
+        for (const auto& [name, value] : options.headers) {
+            if (EqualsAsciiCaseInsensitive(name, "accept")) {
+                has_accept = true;
+            }
+            request += name + ": " + value + "\r\n";
+        }
+        if (!has_accept) {
+            request += "Accept: */*\r\n";
+        }
+        const bool send_content_length =
+            !options.body.empty() ||
+            EqualsAsciiCaseInsensitive(options.method, "POST") ||
+            EqualsAsciiCaseInsensitive(options.method, "PUT") ||
+            EqualsAsciiCaseInsensitive(options.method, "PATCH");
+        if (send_content_length) {
+            request += "Content-Length: " + std::to_string(options.body.size()) + "\r\n";
+        }
         request += "Connection: close\r\n\r\n";
+        if (!options.body.empty()) {
+            request += options.body;
+        }
         co_await asio::async_write(stream, asio::buffer(request), asio::use_awaitable);
         CheckDeadline();
 
@@ -239,24 +312,43 @@ private:
 
 } // namespace
 
-asio::awaitable<HttpResponse> HttpClient::Get(asio::ssl::context& ssl_ctx,
-                                             const std::string& url_str,
-                                             const std::string& token,
-                                             std::chrono::milliseconds timeout,
-                                             CredentialUrlPolicy policy) {
+asio::awaitable<HttpResponse> HttpClient::Request(asio::ssl::context& ssl_ctx,
+                                                 const std::string& url_str,
+                                                 HttpRequestOptions options) {
+    if (!ValidateHttpRequestOptions(options)) {
+        throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+    }
     std::error_code admission_error;
-    auto admitted = AdmitCredentialUrl(url_str, CredentialUrlKind::Http, policy, admission_error);
+    auto admitted = AdmitCredentialUrl(url_str, CredentialUrlKind::Http, options.policy, admission_error);
     if (!admitted) throw std::system_error(admission_error);
-    if (timeout <= std::chrono::milliseconds::zero()) {
+    if (options.timeout <= std::chrono::milliseconds::zero()) {
         throw std::system_error(std::make_error_code(std::errc::timed_out));
     }
     if (admitted->secure) {
         EnsureSystemCertificatesLoaded(ssl_ctx);
     }
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto deadline = std::chrono::steady_clock::now() + options.timeout;
     auto strand = asio::make_strand(co_await asio::this_coro::executor);
     auto operation = std::make_shared<HttpGetOperation>(strand, ssl_ctx, admitted->secure, deadline);
-    co_return co_await asio::co_spawn(strand, operation->Run(std::move(*admitted), token), asio::use_awaitable);
+    co_return co_await asio::co_spawn(strand, operation->Run(std::move(*admitted), std::move(options)), asio::use_awaitable);
+}
+
+asio::awaitable<HttpResponse> HttpClient::Get(asio::ssl::context& ssl_ctx,
+                                             const std::string& url_str,
+                                             const std::string& token,
+                                             std::chrono::milliseconds timeout,
+                                             CredentialUrlPolicy policy) {
+    HttpRequestOptions options;
+    options.method = "GET";
+    options.timeout = timeout;
+    options.policy = policy;
+    if (!token.empty()) {
+        if (ContainsControlOrCrlf(token)) {
+            throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+        }
+        options.headers.emplace_back("Authorization", "Bearer " + token);
+    }
+    co_return co_await Request(ssl_ctx, url_str, std::move(options));
 }
 
 asio::awaitable<std::vector<std::string>> RegionUrlProvider::FetchRegionUrls(asio::ssl::context& ssl_ctx,

@@ -66,6 +66,7 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     QString identity = index.data(IdentityRole).toString();
     bool isLocal = index.data(IsLocalRole).toBool();
     bool isHost = index.data(IsHostRole).toBool();
+    bool isHandRaised = index.data(IsHandRaisedRole).toBool();
     bool isAudioMuted = index.data(IsAudioMutedRole).toBool();
     bool isVideoEnabled = index.data(IsVideoEnabledRole).toBool();
     bool isSpeaking = index.data(IsSpeakingRole).toBool();
@@ -93,7 +94,8 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
 
     int suffixWidth = fm.horizontalAdvance(suffix);
     int hostTagWidth = isHost ? 48 : 0;
-    int availableForName = maxTextWidth - suffixWidth - hostTagWidth;
+    int handTagWidth = isHandRaised ? 28 : 0;
+    int availableForName = maxTextWidth - suffixWidth - hostTagWidth - handTagWidth;
     if (availableForName < 30) availableForName = 30;
 
     QString elidedName = fm.elidedText(name.isEmpty() ? identity : name, Qt::ElideRight, availableForName);
@@ -134,6 +136,28 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
         painter->setFont(tagFont);
         painter->setPen(Theme::color(Theme::ColorRole::Warning));
         painter->drawText(tagRect, Qt::AlignCenter, QCoreApplication::translate("MeetingUI", "Host"));
+        currentX += tagW;
+    }
+
+    if (isHandRaised) {
+        currentX += 4;
+        int badgeH = 18;
+        int badgeW = 24;
+        int badgeY = rect.top() + (rect.height() - badgeH) / 2;
+        QRect handRect(currentX, badgeY, badgeW, badgeH);
+        auto handBorder = Theme::color(Theme::ColorRole::Warning);
+        handBorder.setAlpha(160);
+        auto handBg = handBorder;
+        handBg.setAlpha(45);
+        painter->setPen(handBorder);
+        painter->setBrush(handBg);
+        painter->drawRoundedRect(handRect, 4, 4);
+
+        QFont handFont = nameFont;
+        handFont.setPointSize(9);
+        painter->setFont(handFont);
+        painter->setPen(Theme::color(Theme::ColorRole::Warning));
+        painter->drawText(handRect, Qt::AlignCenter, QString::fromUtf8("\xE2\x9C\x8B"));
     }
 
     // 4. Draw right-side action icons

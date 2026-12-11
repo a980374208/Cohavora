@@ -29,6 +29,7 @@ public:
     VideoFrameDiagnostics frame_diagnostics() const noexcept;
     // Bind the exact native bridge at normal or delayed RTC-track creation.
     void set_rtc_source_for_diagnostics(webrtc::scoped_refptr<RtcVideoSource> source);
+    webrtc::scoped_refptr<RtcVideoSource> rtc_source() const;
     void set_publish_telemetry_probe(
         std::shared_ptr<telemetry::LocalVideoActivityProbe> probe);
 
@@ -65,12 +66,15 @@ public:
     static VideoPublishOptions DefaultVp8SimulcastOptions(int width, int height);
 
 private:
+    void UpdatePreEncodedRegistrationLocked(const std::string& desired_codec) noexcept;
+
     std::shared_ptr<VideoSource> source_;
     mutable std::mutex rtc_source_mutex_;
     webrtc::scoped_refptr<RtcVideoSource> rtc_source_;
     std::shared_ptr<telemetry::LocalVideoActivityProbe> publish_telemetry_probe_;
     VideoPublishOptions requested_publish_options_;
     VideoPublishOptions publish_options_;
+    std::string registered_pre_encoded_codec_;
     mutable std::mutex options_mutex_;
     uint64_t publish_options_revision_ = 1;
     std::optional<ScreenShareFrameProfile> screen_profile_;

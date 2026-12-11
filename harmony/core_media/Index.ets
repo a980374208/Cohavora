@@ -7,13 +7,10 @@ export {
   ChatTransferSession
 } from './src/main/ets/ChatAttachmentCoordinatorBridge';
 export {
-  DecodedAnnotationPacket,
   DecodedAnnotationV2Packet,
   AnnotationPacketCodec
 } from './src/main/ets/AnnotationPacketCodec';
 export {
-  TOPIC_ANNOTATION,
-  TOPIC_ANNOTATION_V1,
   TOPIC_ANNOTATION_V2,
   AnnotationSyncListener,
   AnnotationSyncBus
@@ -67,6 +64,9 @@ export {
   OhosScreenShareManager
 } from './src/main/ets/OhosScreenShareManager';
 export {
+  AggregateXComponentRenderStats,
+  getActiveBoundXComponentSurfaceIds,
+  getAggregateBoundXComponentRenderStats,
   NativeXComponentController,
   NativeVideoXComponent
 } from './src/main/ets/NativeVideoXComponent';
@@ -129,6 +129,8 @@ export {
   PersistedCopilotSession,
   PersistedCopilotState,
   AssistantConversationListener,
+  AssistantStateSnapshot,
+  AssistantStateListener,
   MeetingAssistantSession
 } from './src/main/ets/MeetingAssistantSession';
 export {
@@ -202,7 +204,71 @@ export {
   MeetingStateListener,
   WhiteboardSceneListener,
   QosUpdateListener,
+  AudioLevelListener,
+  DeviceMediaBudgetConfig,
+  ViewportPlanUpdateOptions,
   MeetingDisconnectNoticeListener,
   MeetingJoinParams,
   MeetingRoomEngine
 } from './src/main/ets/MeetingRoomEngine';
+export {
+  POLL_STATUS_OPEN,
+  POLL_STATUS_CLOSED,
+  POLL_STATUS_PUBLISHED,
+  POLL_STATUS_CANCELLED,
+  POLL_STATUS_ARCHIVED,
+  POLL_CHOICE_SINGLE,
+  POLL_CHOICE_MULTIPLE,
+  POLL_VISIBILITY_LIVE_PUBLIC,
+  POLL_VISIBILITY_AFTER_VOTE,
+  POLL_VISIBILITY_HOST_ONLY_UNTIL_PUBLISHED,
+  DanmakuActiveItem,
+  DanmakuPolicySnapshot,
+  DanmakuSendOutcome,
+  PollOptionSnapshot,
+  PollViewSnapshot,
+  PollRoomSnapshot,
+  PollCreateFormInput,
+  PollActionOutcome,
+  PollDetailSnapshot,
+  DanmakuPollControllerListener,
+  DanmakuPollController
+} from './src/main/ets/DanmakuPollController';
+export {
+  BUILTIN_AUDIO_DENOISE_PLUGIN_ID,
+  BUILTIN_VIDEO_EFFECT_SCHEMA_ID,
+  PLUGIN_CAP_AUDIO_EFFECT,
+  PLUGIN_CAP_VIDEO_EFFECT,
+  PLUGIN_CAP_INFERENCE_PROVIDER,
+  VirtualBackgroundModeUi,
+  VirtualBackgroundPresetKind,
+  AudioDenoiseModeUi,
+  VirtualBackgroundConfigUi,
+  SkinBeautyConfigUi,
+  FaceReshapeConfigUi,
+  ExternalPluginSelectionUi,
+  VideoEffectConfigUi,
+  VirtualBackgroundPresetUi,
+  PluginCatalogItemUi,
+  AudioUplinkDiagnosticsUi,
+  EffectSchemaOptionUi,
+  EffectSchemaPropertyUi,
+  EffectSchemaGroupUi,
+  MediaEffectsUiState,
+  MediaEffectsControllerListener,
+  parseVirtualBackgroundModeWire,
+  createDefaultVirtualBackgroundConfig,
+  createDefaultSkinBeautyConfig,
+  createDefaultFaceReshapeConfig,
+  createDefaultVideoEffectConfig,
+  normalizeVideoEffectConfig,
+  isSkinBeautyIdentity,
+  isFaceReshapeIdentity,
+  hasAnyActiveVideoEffect,
+  videoEffectConfigToJson,
+  defaultVirtualBgPresets,
+  createDefault3aDirective,
+  copyMediaEffectsUiState,
+  parseEffectSchemaGroups,
+  MediaEffectsController
+} from './src/main/ets/MediaEffectsController';

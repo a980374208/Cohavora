@@ -1,27 +1,53 @@
 import { netQuality } from '@kit.NetworkBoostKit';
-import { KernelNativeBridge, NativeQosStats } from 'core_kernel';
-import { QosMetricsSnapshot, QosTier, createEmptyQosSnapshot } from 'core_model';
+import { CohavoraLogger, KernelNativeBridge, NativeQosStats } from 'core_kernel';
+import { PipelineLatencySample, QosMetricsSnapshot, QosTier, createEmptyQosSnapshot } from 'core_model';
+
+const LOG_TAG: string = 'QosStatsTracker';
 
 const QOS_HISTORY_CAP: number = 30;
+const QOS_HISTORY_WINDOW_MS: number = 60000;
+const QOS_SAMPLE_LIFETIME_MS: number = 6000;
 const QOE_REPORT_THROTTLE_MS: number = 10000;
 
 export class QosStatsTracker {
   private latest: QosMetricsSnapshot = createEmptyQosSnapshot();
   private readonly history: Array<QosMetricsSnapshot> = [];
   private lastQoeReportAtMs: number = 0;
+  private bitrateSampleAtMs: number = 0;
+  private bytesSent: number = 0;
+  private bytesReceived: number = 0;
 
-  public async sampleRoom(roomHandle: number): Promise<QosMetricsSnapshot> {
+  public async sampleRoom(roomHandle: number, isCurrent: () => boolean): Promise<QosMetricsSnapshot | null> {
     if (roomHandle <= 0) {
-      return this.latest;
+      return null;
     }
-    const raw: NativeQosStats = await KernelNativeBridge.roomGetQosStats(roomHandle);
+    const requestedAt: number = Date.now();
+    const raw: NativeQosStats | null = await KernelNativeBridge.roomGetQosStats(roomHandle,
+      (): boolean => isCurrent() && this.isRecent(requestedAt, QOS_SAMPLE_LIFETIME_MS));
+    if (raw === null || !isCurrent() || !this.isRecent(requestedAt, QOS_SAMPLE_LIFETIME_MS)) {
+      return null;
+    }
+    const pipeline: Array<PipelineLatencySample> = this.parsePipelineLatency(raw.pipelineLatencyJson);
+    const sampleAt: number = raw.timestampMs > 0 ? raw.timestampMs : requestedAt;
+    const interval: number = sampleAt - this.bitrateSampleAtMs;
+    const rateReady: boolean =
+      this.bitrateSampleAtMs > 0 && interval > 0 && interval <= QOS_SAMPLE_LIFETIME_MS;
+    const outboundBitrateKbps: number = rateReady && raw.totalBytesSent >= this.bytesSent
+      ? Math.round((raw.totalBytesSent - this.bytesSent) * 8 / interval) : -1;
+    const inboundBitrateKbps: number = rateReady && raw.totalBytesReceived >= this.bytesReceived
+      ? Math.round((raw.totalBytesReceived - this.bytesReceived) * 8 / interval) : -1;
+    this.bitrateSampleAtMs = sampleAt;
+    this.bytesSent = raw.totalBytesSent;
+    this.bytesReceived = raw.totalBytesReceived;
     const snap: QosMetricsSnapshot = {
-      timestampMs: Date.now(),
+      timestampMs: requestedAt,
+      pipelineLatency: pipeline.filter((row: PipelineLatencySample): boolean => (row.trackSid?.length ?? 0) > 0),
+      audioPlayoutMs: pipeline[0]?.audioPlayoutMs ?? -1,
       rttMs: raw.rttMs,
       jitterMs: raw.jitterMs,
       packetLossPct: raw.packetLossPct,
-      outboundBitrateKbps: raw.outboundBitrateKbps,
-      inboundBitrateKbps: raw.inboundBitrateKbps,
+      outboundBitrateKbps: outboundBitrateKbps,
+      inboundBitrateKbps: inboundBitrateKbps,
       availableSendBitrateKbps: raw.availableSendBitrateKbps,
       encodeFps: raw.encodeFps,
       decodeFps: raw.decodeFps,
@@ -54,12 +80,29 @@ export class QosStatsTracker {
       successfulPeerConnectionCount: raw.successfulPeerConnectionCount ?? 0
     };
     this.latest = snap;
-    this.history.push(snap);
-    if (this.history.length > QOS_HISTORY_CAP) {
+    const historySample: QosMetricsSnapshot = {
+      timestampMs: snap.timestampMs, rttMs: snap.rttMs, jitterMs: snap.jitterMs,
+      packetLossPct: snap.packetLossPct, outboundBitrateKbps: snap.outboundBitrateKbps,
+      inboundBitrateKbps: snap.inboundBitrateKbps, availableSendBitrateKbps: snap.availableSendBitrateKbps,
+      encodeFps: snap.encodeFps, decodeFps: snap.decodeFps, frameWidth: snap.frameWidth,
+      frameHeight: snap.frameHeight, tier: snap.tier
+    };
+    this.history.push(historySample);
+    while (this.history.length > QOS_HISTORY_CAP ||
+      (this.history.length > 0 && snap.timestampMs - this.history[0].timestampMs > QOS_HISTORY_WINDOW_MS)) {
       this.history.shift();
     }
     this.reportNetworkBoostQoe(snap);
     return snap;
+  }
+
+  private parsePipelineLatency(json: string | undefined): Array<PipelineLatencySample> {
+    if (json === undefined || json.length === 0) return [];
+    try {
+      return JSON.parse(json) as Array<PipelineLatencySample>;
+    } catch (_err) {
+      return [];
+    }
   }
 
   private reportNetworkBoostQoe(snap: QosMetricsSnapshot): void {
@@ -81,22 +124,39 @@ export class QosStatsTracker {
         serviceType: 'videoConference',
         qoeType: qoeType
       });
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'reportNetworkBoostQoe', CohavoraLogger.formatSafeError(err as Object));
     }
   }
 
   public getLatest(): QosMetricsSnapshot {
+    return this.isRecent(this.latest.timestampMs, QOS_SAMPLE_LIFETIME_MS) ? this.latest : createEmptyQosSnapshot();
+  }
+
+  public expireLatest(): QosMetricsSnapshot | null {
+    if (this.latest.timestampMs <= 0 || this.isRecent(this.latest.timestampMs, QOS_SAMPLE_LIFETIME_MS)) {
+      return null;
+    }
+    this.latest = createEmptyQosSnapshot();
+    this.bitrateSampleAtMs = 0;
     return this.latest;
   }
 
   public getHistory(): Array<QosMetricsSnapshot> {
-    return this.history.slice(0);
+    return this.history.filter((sample: QosMetricsSnapshot): boolean =>
+      this.isRecent(sample.timestampMs, QOS_HISTORY_WINDOW_MS));
+  }
+
+  private isRecent(timestampMs: number, limitMs: number): boolean {
+    const age: number = Date.now() - timestampMs;
+    return timestampMs > 0 && age >= 0 && age <= limitMs;
   }
 
   public reset(): void {
     this.latest = createEmptyQosSnapshot();
     this.history.length = 0;
     this.lastQoeReportAtMs = 0;
+    this.bitrateSampleAtMs = 0;
   }
 
   private classifyTier(nativeTier: number, rttMs: number, packetLossPct: number): QosTier {

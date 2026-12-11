@@ -24,16 +24,17 @@ function(cohavora_define_desktop_ui_runtime)
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_base
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_rpl
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_crl
-        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/GSL/include
-        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/range-v3/include
-        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/expected/include
-        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/xxHash
         ${QT_PATH}/include/QtCore/5.15.18
         ${QT_PATH}/include/QtCore/5.15.18/QtCore
         ${QT_PATH}/include/QtGui/5.15.18
         ${QT_PATH}/include/QtGui/5.15.18/QtGui
         $<$<BOOL:${WIN32}>:${TDESKTOP_LIBS_DIR}/tg_angle/include>
         $<$<BOOL:${WIN32}>:${TDESKTOP_LIBS_DIR}/zlib/include>)
+    target_include_directories(cohavora_desktop_ui_runtime SYSTEM BEFORE INTERFACE
+        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/GSL/include
+        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/range-v3/include
+        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/expected/include
+        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/xxHash)
     target_link_libraries(cohavora_desktop_ui_runtime INTERFACE
         cohavora_qt_application_runtime
         desktop_lib_ui
@@ -217,6 +218,8 @@ macro(cohavora_configure_qt_dependencies)
     cohavora_import_configured_archive(cohavora_dep_angle
         "${qt_LIBRARIES_ROOT}/tg_angle/out/Release/tg_angle.lib"
         "${qt_LIBRARIES_ROOT}/tg_angle/out/Debug/tg_angle.lib")
+    set_property(TARGET cohavora_dep_angle APPEND PROPERTY
+        INTERFACE_COMPILE_DEFINITIONS KHRONOS_STATIC)
     cohavora_import_configured_archive(cohavora_dep_zlib
         "${qt_LIBRARIES_ROOT}/zlib/Release/zlibstatic.lib"
         "${qt_LIBRARIES_ROOT}/zlib/Debug/zlibstaticd.lib")

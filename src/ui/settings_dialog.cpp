@@ -18,13 +18,23 @@
 #include "src/core/session_shutdown_service.h"
 #include "src/e2ee/meeting_encryption.h"
 #include "src/media/uplink_noise_suppressor.h"
+#include "src/net/account_credentials_policy.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/ui/audio_device_test_controller.h"
 #include "src/ui/camera_preview_widget.h"
+#include "src/ui/effects/effects_schema_form_widget.h"
+#include "src/ui/effects/video_effects_dialog.h"
+#include "src/ui/effects/video_effects_panel_widget.h"
+#include "src/plugin/builtin/builtin_audio_denoise_plugin.h"
+#include "src/plugin/plugin_host.h"
+#include "src/plugin/pack/model_pack_manager.h"
+#include "src/plugin/video/video_effect_controller.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QMetaObject>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QPointer>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtCore/qscopeguard.h>
@@ -43,6 +53,7 @@
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDoubleSpinBox>
+#include <QtWidgets/QFormLayout>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QGridLayout>
 #include <QtWidgets/QHBoxLayout>
@@ -507,7 +518,6 @@ SettingsDialog::SettingsDialog(
 		});
 	setPreferences(_session.mediaPreferences());
 	syncSecurityControls();
-	if (_copilotPage) _copilotPage->syncControls();
 	connectPreferenceControls();
 	connectDeviceControllers();
 	applyVideoEncoderCapabilities(livekit::GetVideoEncoderCapabilities());
@@ -545,6 +555,11 @@ SettingsDialog::SettingsDialog(
 			}
 		});
 	connect(this, &QDialog::finished, this, [this] {
+		if (_effectsDialog) {
+			_effectsDialog->stopPreview();
+			_effectsDialog->close();
+			_effectsDialog->deleteLater();
+		}
 		clearSecurityEditor();
 		if (_copilotPage) _copilotPage->clearKeyEditors();
 		_audioTestController->stopAll();
@@ -566,13 +581,26 @@ SettingsDialog::SettingsDialog(
 			// in-memory saved key, even when no key has been saved yet.
 			clearSecurityEditor();
 			updateSecurityKeyControls();
+			syncAccountPasswordCard();
 		});
+	connect(&_session, &OpenMeeting::SessionManager::loggedIn, this, [this] {
+		syncAccountPasswordCard();
+	});
+	connect(&_session, &OpenMeeting::SessionManager::loggedOut, this, [this] {
+		clearSecurityEditor();
+		syncAccountPasswordCard();
+	});
 
 	prepareDevicePlaceholders();
 }
 
 SettingsDialog::~SettingsDialog() {
 	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
+	if (_effectsDialog) {
+		_effectsDialog->stopPreview();
+		_effectsDialog->close();
+		delete _effectsDialog.data();
+	}
 	if (_copilotPage) _copilotPage->shutdown();
 	clearSecurityEditor();
 	cancelDeviceDiscovery();
@@ -586,6 +614,11 @@ SettingsDialog::~SettingsDialog() {
 }
 
 void SettingsDialog::done(int result) {
+	if (_effectsDialog) {
+		_effectsDialog->stopPreview();
+		_effectsDialog->close();
+		_effectsDialog->deleteLater();
+	}
 	if (_copilotPage) _copilotPage->flushBeforeClose();
 	if (_updateService) _updateService->cancel();
 	clearSecurityEditor();
@@ -829,6 +862,7 @@ void SettingsDialog::buildUi() {
 					emit microphoneTestStopped();
 				}
 				if (row == static_cast<int>(Page::Copilot) && _copilotPage) {
+					_copilotPage->ensureReady();
 					_copilotPage->maybeAutoRefreshModels();
 				}
 			});
@@ -925,6 +959,9 @@ void SettingsDialog::filterNavigation(const QString &query) {
 		if (!matched) {
 			QWidget *page = _pages->widget(i);
 			if (page) {
+				if (page == _copilotPage) {
+					_copilotPage->ensureUiBuilt();
+				}
 				for (const auto *lbl : page->findChildren<QLabel *>()) {
 					if (lbl->text().toLower().contains(needle)) { matched = true; break; }
 				}
@@ -969,6 +1006,38 @@ void SettingsDialog::refreshDialogThemeVisuals() {
 	if (_copilotPage) {
 		_copilotPage->refreshThemeVisuals();
 	}
+	if (_audioDenoiseSchemaForm) {
+		_audioDenoiseSchemaForm->setTone(tone);
+	}
+	const QString textSec = AppTheme::color(AppTheme::ColorRole::TextSecondary).name();
+	const QString text = AppTheme::color(AppTheme::ColorRole::Text).name();
+	const QString hover = AppTheme::color(AppTheme::ColorRole::Hover).name();
+	const QString border = AppTheme::color(AppTheme::ColorRole::Border).name();
+	const QString surface = AppTheme::color(AppTheme::ColorRole::Surface).name();
+	const QString surfaceAlt = AppTheme::color(AppTheme::ColorRole::SurfaceAlt).name();
+	const QString textMuted = AppTheme::color(AppTheme::ColorRole::TextMuted).name();
+	const QString accent = AppTheme::color(AppTheme::ColorRole::Accent).name();
+	if (_audioDenoiseAdvancedToggleBtn) {
+		_audioDenoiseAdvancedToggleBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: transparent; border: none; border-radius: 6px; padding: 4px 6px;"
+			"  color: %1; font-size: 12px; font-weight: 600; text-align: left; }"
+			"QPushButton:hover { background: %2; color: %3; }"
+			"QPushButton:checked { color: %4; }")
+			.arg(textSec, hover, text, accent));
+	}
+	if (_audioDenoiseResetBtn) {
+		_audioDenoiseResetBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px;"
+			"  padding: 2px 10px; min-height: 26px; font-size: 12px; }"
+			"QPushButton:hover:enabled { background: %4; border-color: %5; }"
+			"QPushButton:disabled { background: %6; color: %7; border-color: %3; }")
+			.arg(surface, text, border, hover, accent, surfaceAlt, textMuted));
+	}
+	if (_audioDenoiseAdvancedTitle) {
+		_audioDenoiseAdvancedTitle->setStyleSheet(QStringLiteral(
+			"color: %1; background: transparent; font-size: 12px; font-weight: 600;").arg(text));
+	}
+	updateVideoEffectsSummaryUi();
 	const std::array<AppTheme::Theme, 4> themes = {
 		AppTheme::Theme::System, AppTheme::Theme::Light, AppTheme::Theme::Dark, AppTheme::Theme::Teal
 	};
@@ -988,9 +1057,6 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *scroll = makeScrollablePage(_pages);
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
-	const auto initialTone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
-		? AppTheme::Tone::Dark
-		: AppTheme::Tone::Light;
 
 	// Card 1: Appearance & Language (visual theme swatches + synced dropdown + language)
 	_themeCombo = createAccessibleComboBox(content);
@@ -1001,7 +1067,6 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "Dark"), AppTheme::themeId(AppTheme::Theme::Dark));
 	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "Teal"), AppTheme::themeId(AppTheme::Theme::Teal));
 	_themeCombo->setMinimumWidth(132);
-	AppTheme::styleChoiceControls(*_themeCombo, initialTone);
 
 	const auto immediateChangeHint = QCoreApplication::translate(
 		"MeetingUI", "Changes apply immediately and are saved for the next launch.");
@@ -1070,7 +1135,6 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		AppTranslation::languageId(AppTranslation::Language::Chinese));
 	_languageCombo->addItem(QCoreApplication::translate("MeetingUI", "English"),
 		AppTranslation::languageId(AppTranslation::Language::English));
-	AppTheme::styleChoiceControls(*_languageCombo, initialTone);
 	languageLabel->setBuddy(_languageCombo);
 	appearanceBody->addWidget(_languageCombo);
 	layout->addWidget(appearanceCard);
@@ -1115,7 +1179,6 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		static_cast<int>(OpenMeeting::ParticipantNameDisplayMode::Always));
 	_participantNameDisplayCombo->addItem(QCoreApplication::translate("MeetingUI", "Show on hover"),
 		static_cast<int>(OpenMeeting::ParticipantNameDisplayMode::OnHover));
-	AppTheme::styleChoiceControls(*_participantNameDisplayCombo, initialTone);
 	nameDisplayLabel->setBuddy(_participantNameDisplayCombo);
 	_participantNameDisplayCombo->setAccessibleDescription(nameDisplayHintText);
 	meetingBody->addWidget(_participantNameDisplayCombo);
@@ -1183,17 +1246,16 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_screenSharePresentationMode->addItem(
 		QCoreApplication::translate("MeetingUI", "Keep Main Window"),
 		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::KeepMainWindow));
-	AppTheme::styleChoiceControls(*_screenSharePresentationMode, initialTone);
 	shareModeLabel->setBuddy(_screenSharePresentationMode);
 	shareBody->addWidget(_screenSharePresentationMode);
 
 	_screenShareExcludeSelfWindows = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Hide floating toolbars and panels from shared view"),
+		QCoreApplication::translate("MeetingUI", "Exclude Cohavora windows from shared screen"),
 		shareCard);
 	_screenShareExcludeSelfWindows->setObjectName(QStringLiteral("settingsScreenShareExcludeSelfWindows"));
-	bindTranslatedText(_screenShareExcludeSelfWindows, QT_TRANSLATE_NOOP("MeetingUI", "Hide floating toolbars and panels from shared view"));
+	bindTranslatedText(_screenShareExcludeSelfWindows, QT_TRANSLATE_NOOP("MeetingUI", "Exclude Cohavora windows from shared screen"));
 	const auto excludeHintText = QCoreApplication::translate("MeetingUI",
-		"Keeps Cohavora toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
+		"Keeps Cohavora meeting windows, floating toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
 	auto *excludeHint = makeHintIcon(_screenShareExcludeSelfWindows->text(), excludeHintText, shareCard);
 	excludeHint->setObjectName(QStringLiteral("settingsScreenShareExcludeHintIcon"));
 	_screenShareExcludeSelfWindows->setAccessibleDescription(excludeHintText);
@@ -1241,7 +1303,6 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_screenShareFloatingVideoMode->addItem(
 		QCoreApplication::translate("MeetingUI", "Hidden"),
 		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::Hidden));
-	AppTheme::styleChoiceControls(*_screenShareFloatingVideoMode, initialTone);
 	floatingVideoLabel->setBuddy(_screenShareFloatingVideoMode);
 	shareBody->addWidget(_screenShareFloatingVideoMode);
 
@@ -1289,6 +1350,9 @@ QWidget *SettingsDialog::buildVideoPage() {
 		QCoreApplication::translate("MeetingUI", "Camera & Preview"), content, &cameraBody);
 	bindCardTitle(cameraCard, QT_TRANSLATE_NOOP("MeetingUI", "Camera & Preview"));
 
+	cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
+	_effectsController = std::make_shared<cohavora::plugin::VideoEffectController>();
+
 	_previewHost = new QFrame(cameraCard);
 	_previewHost->setObjectName(QStringLiteral("previewHost"));
 	_previewHost->setMinimumHeight(220);
@@ -1297,6 +1361,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	auto *previewLayout = new QVBoxLayout(_previewHost);
 	previewLayout->setContentsMargins(0, 0, 0, 0);
 	_cameraPreview = new CameraPreviewWidget(_previewHost);
+	_cameraPreview->setVideoEffectController(_effectsController);
 	connect(_cameraPreview, &CameraPreviewWidget::firstFrameRendered, this, [this](const QString &id) {
 		_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Camera, id);
 	});
@@ -1318,10 +1383,32 @@ QWidget *SettingsDialog::buildVideoPage() {
 	auto *cameraSectionLabel = makeSectionTitle(QCoreApplication::translate("MeetingUI", "Camera"), cameraCard);
 	bindTranslatedText(cameraSectionLabel, QT_TRANSLATE_NOOP("MeetingUI", "Camera"));
 	cameraBody->addWidget(cameraSectionLabel);
-	_cameraCombo = new QComboBox(cameraCard);
+	auto *cameraRow = new QHBoxLayout();
+	cameraRow->setContentsMargins(0, 0, 0, 0);
+	cameraRow->setSpacing(8);
+	_cameraCombo = createAccessibleComboBox(cameraCard);
+	_cameraCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Camera"));
 	_cameraCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 	_cameraCombo->setMinimumContentsLength(28);
-	cameraBody->addWidget(_cameraCombo);
+	_cameraCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	cameraRow->addWidget(_cameraCombo, 1);
+
+	_openEffectsDialogBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Beauty"),
+		cameraCard);
+	_openEffectsDialogBtn->setObjectName(QStringLiteral("secondaryButton"));
+	_openEffectsDialogBtn->setCursor(Qt::PointingHandCursor);
+	_openEffectsDialogBtn->setMinimumHeight(34);
+	bindTranslatedText(_openEffectsDialogBtn, QT_TRANSLATE_NOOP("MeetingUI", "Beauty"));
+	connect(_openEffectsDialogBtn, &QPushButton::clicked, this, &SettingsDialog::openVideoEffectsDialog);
+	cameraRow->addWidget(_openEffectsDialogBtn, 0, Qt::AlignVCenter);
+	cameraBody->addLayout(cameraRow);
+
+	_effectsSummaryLabel = new QLabel(cameraCard);
+	_effectsSummaryLabel->setObjectName(QStringLiteral("hintLabel"));
+	_effectsSummaryLabel->setWordWrap(true);
+	_effectsSummaryLabel->hide();
+	cameraBody->addWidget(_effectsSummaryLabel);
 
 	_videoCamera = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable camera on joining"), cameraCard);
 	bindTranslatedText(_videoCamera, QT_TRANSLATE_NOOP("MeetingUI", "Enable camera on joining"));
@@ -1334,7 +1421,8 @@ QWidget *SettingsDialog::buildVideoPage() {
 	auto *resolutionHintIcon = makeHintIcon(_highDefinition->text(), resolutionHintText, cameraCard);
 	resolutionHintIcon->setObjectName(QStringLiteral("settingsResolutionHintIcon"));
 	cameraBody->addLayout(makeTitleWithHintRow(_highDefinition, resolutionHintIcon));
-	_resolutionCombo = new QComboBox(cameraCard);
+	_resolutionCombo = createAccessibleComboBox(cameraCard);
+	_resolutionCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Camera resolution"));
 	_resolutionCombo->setMinimumWidth(280);
 	_resolutionCombo->setAccessibleDescription(resolutionHintText);
 	cameraBody->addWidget(_resolutionCombo);
@@ -1353,8 +1441,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	_videoEncoderHintIcon = makeHintIcon(encoderLabel, encoderHintText, codecCard);
 	_videoEncoderHintIcon->setObjectName(QStringLiteral("videoEncoderPreferenceHint"));
 	codecBody->addLayout(makeTitleWithHintRow(encoderTitle, _videoEncoderHintIcon));
-	_videoEncoderCombo = new QComboBox(codecCard);
-	configureAccessibleComboBox(_videoEncoderCombo);
+	_videoEncoderCombo = createAccessibleComboBox(codecCard);
 	_videoEncoderCombo->setObjectName(QStringLiteral("videoEncoderPreference"));
 	_videoEncoderCombo->setAccessibleName(encoderLabel);
 	encoderTitle->setBuddy(_videoEncoderCombo);
@@ -1367,8 +1454,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 		QCoreApplication::translate("MeetingUI", "Camera"), codecCard);
 	bindTranslatedText(cameraCodecLabel, QT_TRANSLATE_NOOP("MeetingUI", "Camera"));
 	codecBody->addWidget(cameraCodecLabel);
-	_cameraCodecCombo = new QComboBox(codecCard);
-	configureAccessibleComboBox(_cameraCodecCombo);
+	_cameraCodecCombo = createAccessibleComboBox(codecCard);
 	_cameraCodecCombo->setObjectName(QStringLiteral("cameraVideoCodec"));
 	_cameraCodecCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Camera codec"));
 	populateVideoCodecChoices(_cameraCodecCombo, false);
@@ -1377,8 +1463,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 		QCoreApplication::translate("MeetingUI", "Screen share"), codecCard);
 	bindTranslatedText(screenShareCodecLabel, QT_TRANSLATE_NOOP("MeetingUI", "Screen share"));
 	codecBody->addWidget(screenShareCodecLabel);
-	_screenShareCodecCombo = new QComboBox(codecCard);
-	configureAccessibleComboBox(_screenShareCodecCombo);
+	_screenShareCodecCombo = createAccessibleComboBox(codecCard);
 	_screenShareCodecCombo->setObjectName(QStringLiteral("screenShareVideoCodec"));
 	_screenShareCodecCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share codec"));
 	populateVideoCodecChoices(_screenShareCodecCombo, false, nullptr, true);
@@ -1386,8 +1471,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	auto *screenShareResLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Screen share resolution"), codecCard);
 	bindTranslatedText(screenShareResLabel, QT_TRANSLATE_NOOP("MeetingUI", "Screen share resolution"));
 	codecBody->addWidget(screenShareResLabel);
-	_screenShareResolutionCombo = new QComboBox(codecCard);
-	configureAccessibleComboBox(_screenShareResolutionCombo);
+	_screenShareResolutionCombo = createAccessibleComboBox(codecCard);
 	_screenShareResolutionCombo->setObjectName(QStringLiteral("screenShareResolution"));
 	_screenShareResolutionCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share resolution"));
 	populateScreenShareResolutionChoices(*_screenShareResolutionCombo, screenShareDisplayPixelSize(screen()));
@@ -1400,8 +1484,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	auto *screenShareFpsLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Screen share frame rate"), codecCard);
 	bindTranslatedText(screenShareFpsLabel, QT_TRANSLATE_NOOP("MeetingUI", "Screen share frame rate"));
 	codecBody->addWidget(screenShareFpsLabel);
-	_screenShareFpsCombo = new QComboBox(codecCard);
-	configureAccessibleComboBox(_screenShareFpsCombo);
+	_screenShareFpsCombo = createAccessibleComboBox(codecCard);
 	_screenShareFpsCombo->setObjectName(QStringLiteral("screenShareFps"));
 	for (int fps : {15, 20, 30}) _screenShareFpsCombo->addItem(QString::number(fps) + " FPS", fps);
 	codecBody->addWidget(_screenShareFpsCombo);
@@ -1429,8 +1512,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	matchHintIcon->setObjectName(QStringLiteral("receiveResolutionMatchHintIcon"));
 	matchTitle->setAccessibleDescription(combinedMatchHelp);
 	receiveBody->addLayout(makeTitleWithHintRow(matchTitle, matchHintIcon));
-	_receiveResolutionMatchCombo = new QComboBox(receiveCard);
-	configureAccessibleComboBox(_receiveResolutionMatchCombo);
+	_receiveResolutionMatchCombo = createAccessibleComboBox(receiveCard);
 	_receiveResolutionMatchCombo->setObjectName(QStringLiteral("receiveResolutionMatch"));
 	_receiveResolutionMatchCombo->setAccessibleName(matchLabel);
 	_receiveResolutionMatchCombo->addItem(QCoreApplication::translate("MeetingUI", "Auto (follow layout)"), QStringLiteral("auto"));
@@ -1481,6 +1563,7 @@ QWidget *SettingsDialog::buildVideoPage() {
 	receiveBody->addLayout(remoteRow);
 	layout->addWidget(receiveCard);
 
+	updateVideoEffectsSummaryUi();
 	layout->addStretch();
 	return scroll;
 }
@@ -1489,9 +1572,6 @@ QWidget *SettingsDialog::buildAudioPage() {
 	auto *scroll = makeScrollablePage(_pages);
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
-	const auto initialTone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
-		? AppTheme::Tone::Dark
-		: AppTheme::Tone::Light;
 
 	// Card 1: Speaker & Microphone Devices
 	QVBoxLayout *deviceBody = nullptr;
@@ -1504,7 +1584,8 @@ QWidget *SettingsDialog::buildAudioPage() {
 	deviceBody->addWidget(speakerSectionLabel);
 	auto *speakerRow = new QHBoxLayout();
 	speakerRow->setSpacing(8);
-	_speakerCombo = new QComboBox(deviceCard);
+	_speakerCombo = createAccessibleComboBox(deviceCard);
+	_speakerCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Speaker"));
 	_speakerCombo->setObjectName(QStringLiteral("speakerDeviceCombo"));
 	_speakerCombo->setMinimumContentsLength(24);
 	_speakerTestButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Test Speaker"), deviceCard);
@@ -1524,7 +1605,8 @@ QWidget *SettingsDialog::buildAudioPage() {
 	deviceBody->addWidget(micSectionLabel);
 	auto *microphoneRow = new QHBoxLayout();
 	microphoneRow->setSpacing(8);
-	_microphoneCombo = new QComboBox(deviceCard);
+	_microphoneCombo = createAccessibleComboBox(deviceCard);
+	_microphoneCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Microphone"));
 	_microphoneCombo->setObjectName(QStringLiteral("microphoneDeviceCombo"));
 	_microphoneCombo->setMinimumContentsLength(24);
 	_microphoneTestButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Test Microphone"), deviceCard);
@@ -1602,7 +1684,6 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_noiseSuppressionModeCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "AI Enhanced (Plugin first, WebRTC VeryHigh fallback)"),
 		static_cast<int>(livekit::NoiseSuppressionMode::AiEnhanced));
-	AppTheme::styleChoiceControls(*_noiseSuppressionModeCombo, initialTone);
 	nsModeLabel->setBuddy(_noiseSuppressionModeCombo);
 	nsModeRow->addWidget(nsModeLabel);
 	nsModeRow->addWidget(_noiseSuppressionModeCombo, 1);
@@ -1620,6 +1701,81 @@ QWidget *SettingsDialog::buildAudioPage() {
 	enhanceBody->addLayout(nsModeRow);
 	enhanceBody->addWidget(_noiseSuppressionBackendHint);
 	enhanceBody->addWidget(_autoGainControl);
+
+	auto *advDivider = new QFrame(enhanceCard);
+	advDivider->setObjectName(QStringLiteral("settingsRowDivider"));
+	advDivider->setFrameShape(QFrame::HLine);
+	advDivider->setFixedHeight(1);
+	enhanceBody->addWidget(advDivider);
+
+	auto *advToggleRow = new QHBoxLayout();
+	advToggleRow->setContentsMargins(0, 0, 0, 0);
+	_audioDenoiseAdvancedToggleBtn = new QPushButton(enhanceCard);
+	_audioDenoiseAdvancedToggleBtn->setObjectName(QStringLiteral("audioDenoiseAdvancedToggleBtn"));
+	_audioDenoiseAdvancedToggleBtn->setCheckable(true);
+	_audioDenoiseAdvancedToggleBtn->setChecked(false);
+	_audioDenoiseAdvancedToggleBtn->setAutoDefault(false);
+	_audioDenoiseAdvancedToggleBtn->setCursor(Qt::PointingHandCursor);
+	advToggleRow->addWidget(_audioDenoiseAdvancedToggleBtn);
+	advToggleRow->addStretch(1);
+	enhanceBody->addLayout(advToggleRow);
+
+	_audioDenoiseAdvancedBody = new QWidget(enhanceCard);
+	_audioDenoiseAdvancedBody->setObjectName(QStringLiteral("audioDenoiseAdvancedBody"));
+	auto *advBodyLayout = new QVBoxLayout(_audioDenoiseAdvancedBody);
+	advBodyLayout->setContentsMargins(22, 4, 0, 2);
+	advBodyLayout->setSpacing(8);
+
+	auto *advHeaderRow = new QHBoxLayout();
+	advHeaderRow->setContentsMargins(0, 0, 0, 0);
+	advHeaderRow->setSpacing(8);
+	_audioDenoiseAdvancedTitle = new QLabel(
+		QCoreApplication::translate("MeetingUI", "AI Audio Denoise"), _audioDenoiseAdvancedBody);
+	bindTranslatedText(_audioDenoiseAdvancedTitle, QT_TRANSLATE_NOOP("MeetingUI", "AI Audio Denoise"));
+	_audioDenoiseResetBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Reset to Defaults"), _audioDenoiseAdvancedBody);
+	_audioDenoiseResetBtn->setObjectName(QStringLiteral("audioDenoiseResetBtn"));
+	_audioDenoiseResetBtn->setAutoDefault(false);
+	_audioDenoiseResetBtn->setCursor(Qt::PointingHandCursor);
+	bindTranslatedText(_audioDenoiseResetBtn, QT_TRANSLATE_NOOP("MeetingUI", "Reset to Defaults"));
+	advHeaderRow->addWidget(_audioDenoiseAdvancedTitle);
+	advHeaderRow->addStretch(1);
+	advHeaderRow->addWidget(_audioDenoiseResetBtn);
+	advBodyLayout->addLayout(advHeaderRow);
+
+	_audioDenoiseAdvancedHint = new QLabel(
+		QCoreApplication::translate(
+			"MeetingUI",
+			"AI Audio Denoise parameters take effect when AI Enhanced noise suppression mode is selected."),
+		_audioDenoiseAdvancedBody);
+	_audioDenoiseAdvancedHint->setObjectName(QStringLiteral("hintLabel"));
+	_audioDenoiseAdvancedHint->setWordWrap(true);
+	bindTranslatedText(
+		_audioDenoiseAdvancedHint,
+		QT_TRANSLATE_NOOP(
+			"MeetingUI",
+			"AI Audio Denoise parameters take effect when AI Enhanced noise suppression mode is selected."));
+	advBodyLayout->addWidget(_audioDenoiseAdvancedHint);
+
+	_audioDenoiseSchemaForm = new EffectsSchemaFormWidget(_audioDenoiseAdvancedBody);
+	_audioDenoiseSchemaForm->setObjectName(QStringLiteral("audioDenoiseSchemaForm"));
+	_audioDenoiseSchemaForm->setHeaderVisible(false);
+	{
+		auto &host = cohavora::plugin::PluginHost::Instance();
+		host.RegisterBuiltinPlugins();
+		std::string schemaJson;
+		if (host.GetSchemaJson(cohavora::plugin::kBuiltinAudioDenoisePluginId, schemaJson) == COHAVORA_PLUGIN_OK) {
+			_audioDenoiseSchemaJson = QString::fromStdString(schemaJson);
+			_audioDenoiseSchemaForm->setSchemaJson(_audioDenoiseSchemaJson);
+		}
+	}
+	advBodyLayout->addWidget(_audioDenoiseSchemaForm);
+
+	_audioDenoiseAdvancedBody->hide();
+	enhanceBody->addWidget(_audioDenoiseAdvancedBody);
+
+	installAudioDenoiseSchemaEventFilters();
+	updateAudioDenoiseAdvancedLabels();
 	updateNoiseSuppressionControls();
 #ifndef Q_OS_WIN
 	const auto testHint = QCoreApplication::translate("MeetingUI",
@@ -1889,6 +2045,105 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	_e2eeStatus->setWordWrap(true);
 	keyBody->addWidget(_e2eeStatus);
 	layout->addWidget(keyCard);
+
+	// Card 3: Account Password Security (collapsible; hidden in guest mode)
+	QVBoxLayout *pwdBodyLayout = nullptr;
+	_passwordToggleBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Change Login Password"), content);
+	_passwordToggleBtn->setObjectName(QStringLiteral("secondaryButton"));
+	_passwordToggleBtn->setCheckable(true);
+	_passwordToggleBtn->setAutoDefault(false);
+	bindTranslatedText(_passwordToggleBtn, QT_TRANSLATE_NOOP("MeetingUI", "Change Login Password"));
+
+	auto *pwdCard = makeSettingsCard(
+		QCoreApplication::translate("MeetingUI", "Account Security"),
+		content,
+		&pwdBodyLayout,
+		_passwordToggleBtn);
+	_passwordCard = pwdCard;
+	bindCardTitle(pwdCard, QT_TRANSLATE_NOOP("MeetingUI", "Account Security"));
+
+	auto *pwdHint = new QLabel(
+		QCoreApplication::translate("MeetingUI", "Verify your current password to set a new login password while keeping this session signed in."),
+		pwdCard);
+	pwdHint->setObjectName(QStringLiteral("hintLabel"));
+	pwdHint->setWordWrap(true);
+	bindTranslatedText(pwdHint, QT_TRANSLATE_NOOP("MeetingUI", "Verify your current password to set a new login password while keeping this session signed in."));
+	pwdBodyLayout->addWidget(pwdHint);
+
+	_passwordBody = new QWidget(pwdCard);
+	auto *pwdForm = new QFormLayout(_passwordBody);
+	pwdForm->setContentsMargins(0, 4, 0, 0);
+	pwdForm->setHorizontalSpacing(14);
+	pwdForm->setVerticalSpacing(10);
+
+	const auto makePwdField = [this](const QString &objName, const QString &placeholder) {
+		auto *edit = new QLineEdit(_passwordBody);
+		edit->setObjectName(objName);
+		edit->setEchoMode(QLineEdit::Password);
+		edit->setInputMethodHints(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
+		edit->setContextMenuPolicy(Qt::NoContextMenu);
+		edit->setMaxLength(OpenMeeting::kMaxPasswordLength);
+		edit->setPlaceholderText(placeholder);
+		AppTheme::setStyleVariant(*edit, "meeting-main-window-this");
+		return edit;
+	};
+	_pwdCurrentEdit = makePwdField(
+		QStringLiteral("settingsCurrentPasswordEdit"),
+		QCoreApplication::translate("MeetingUI", "Enter current password"));
+	_pwdNewEdit = makePwdField(
+		QStringLiteral("settingsNewPasswordEdit"),
+		QCoreApplication::translate("MeetingUI", "Enter new password (%1-%2 characters)")
+			.arg(OpenMeeting::kMinPasswordLength).arg(OpenMeeting::kMaxPasswordLength));
+	_pwdConfirmEdit = makePwdField(
+		QStringLiteral("settingsConfirmPasswordEdit"),
+		QCoreApplication::translate("MeetingUI", "Re-enter new password"));
+
+	auto *currLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Current Password"), _passwordBody);
+	bindTranslatedText(currLabel, QT_TRANSLATE_NOOP("MeetingUI", "Current Password"));
+	auto *newLabel = new QLabel(QCoreApplication::translate("MeetingUI", "New Password"), _passwordBody);
+	bindTranslatedText(newLabel, QT_TRANSLATE_NOOP("MeetingUI", "New Password"));
+	auto *confLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Confirm Password"), _passwordBody);
+	bindTranslatedText(confLabel, QT_TRANSLATE_NOOP("MeetingUI", "Confirm Password"));
+	pwdForm->addRow(currLabel, _pwdCurrentEdit);
+	pwdForm->addRow(newLabel, _pwdNewEdit);
+	pwdForm->addRow(confLabel, _pwdConfirmEdit);
+
+	_pwdStatusLabel = new QLabel(_passwordBody);
+	_pwdStatusLabel->setObjectName(QStringLiteral("settingsPasswordStatus"));
+	_pwdStatusLabel->setWordWrap(true);
+	_pwdStatusLabel->setTextFormat(Qt::PlainText);
+	_pwdStatusLabel->hide();
+	pwdForm->addRow(QString(), _pwdStatusLabel);
+
+	auto *pwdActionRow = new QHBoxLayout();
+	pwdActionRow->setSpacing(8);
+	_pwdSubmitBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Update Password"), _passwordBody);
+	_pwdSubmitBtn->setObjectName(QStringLiteral("primaryButton"));
+	_pwdSubmitBtn->setAutoDefault(false);
+	bindTranslatedText(_pwdSubmitBtn, QT_TRANSLATE_NOOP("MeetingUI", "Update Password"));
+	pwdActionRow->addWidget(_pwdSubmitBtn);
+	pwdActionRow->addStretch(1);
+	pwdForm->addRow(QString(), pwdActionRow);
+
+	_passwordBody->hide();
+	pwdBodyLayout->addWidget(_passwordBody);
+	layout->addWidget(pwdCard);
+	syncAccountPasswordCard();
+
+	connect(_passwordToggleBtn, &QPushButton::toggled, this, [this](bool checked) {
+		if (_passwordBody) _passwordBody->setVisible(checked);
+		if (!checked) {
+			wipeAndClearLineEdit(_pwdCurrentEdit);
+			wipeAndClearLineEdit(_pwdNewEdit);
+			wipeAndClearLineEdit(_pwdConfirmEdit);
+			if (_pwdStatusLabel) _pwdStatusLabel->hide();
+		} else if (_pwdCurrentEdit) {
+			_pwdCurrentEdit->setFocus();
+		}
+	});
+	connect(_pwdSubmitBtn, &QPushButton::clicked, this, [this] { handleChangePassword(); });
 	layout->addStretch();
 
 	connect(_quickE2ee, &QCheckBox::toggled, this, [this] {
@@ -2004,6 +2259,84 @@ void SettingsDialog::saveSecurityKey() {
 
 void SettingsDialog::clearSecurityEditor() {
 	wipeAndClearLineEdit(_e2eeKey);
+	wipeAndClearLineEdit(_pwdCurrentEdit);
+	wipeAndClearLineEdit(_pwdNewEdit);
+	wipeAndClearLineEdit(_pwdConfirmEdit);
+}
+
+void SettingsDialog::syncAccountPasswordCard() {
+	if (!_passwordCard) return;
+	const bool visible = !_session.isGuestSession();
+	_passwordCard->setVisible(visible);
+	if (!visible) {
+		wipeAndClearLineEdit(_pwdCurrentEdit);
+		wipeAndClearLineEdit(_pwdNewEdit);
+		wipeAndClearLineEdit(_pwdConfirmEdit);
+		if (_passwordToggleBtn) _passwordToggleBtn->setChecked(false);
+		if (_passwordBody) _passwordBody->hide();
+		if (_pwdStatusLabel) _pwdStatusLabel->hide();
+	}
+}
+
+void SettingsDialog::handleChangePassword() {
+	if (_updatingPassword || _session.isGuestSession()) return;
+	if (!_pwdCurrentEdit || !_pwdNewEdit || !_pwdConfirmEdit || !_pwdSubmitBtn || !_pwdStatusLabel) return;
+
+	QString currentPwd = _pwdCurrentEdit->text();
+	QString newPwd = _pwdNewEdit->text();
+	QString confirmPwd = _pwdConfirmEdit->text();
+	const auto validation = OpenMeeting::validatePasswordUpdate(currentPwd, newPwd, confirmPwd);
+	wipeQString(confirmPwd);
+
+	if (validation != OpenMeeting::PasswordUpdateValidationError::None) {
+		wipeQString(currentPwd);
+		wipeQString(newPwd);
+		AppTheme::setStyleVariant(*_pwdStatusLabel, "settings-dialog-audiostatus-3");
+		_pwdStatusLabel->setText(OpenMeeting::passwordUpdateValidationMessage(validation));
+		_pwdStatusLabel->show();
+		return;
+	}
+
+	_updatingPassword = true;
+	_pwdSubmitBtn->setEnabled(false);
+	_pwdCurrentEdit->setEnabled(false);
+	_pwdNewEdit->setEnabled(false);
+	_pwdConfirmEdit->setEnabled(false);
+	AppTheme::setStyleVariant(*_pwdStatusLabel, "settings-dialog-audiostatus");
+	_pwdStatusLabel->setText(QCoreApplication::translate("MeetingUI", "Updating login password..."));
+	_pwdStatusLabel->show();
+
+	const QPointer<SettingsDialog> self(this);
+	_session.updateUserPassword(
+		currentPwd,
+		newPwd,
+		[self](bool ok, const QString &errMsg) {
+			if (!self) return;
+			self->_updatingPassword = false;
+			wipeAndClearLineEdit(self->_pwdCurrentEdit);
+			wipeAndClearLineEdit(self->_pwdNewEdit);
+			wipeAndClearLineEdit(self->_pwdConfirmEdit);
+			self->_pwdSubmitBtn->setEnabled(true);
+			self->_pwdCurrentEdit->setEnabled(true);
+			self->_pwdNewEdit->setEnabled(true);
+			self->_pwdConfirmEdit->setEnabled(true);
+			if (ok) {
+				AppTheme::setStyleVariant(*self->_pwdStatusLabel, "settings-dialog-audiostatus-2");
+				self->_pwdStatusLabel->setText(QCoreApplication::translate(
+					"MeetingUI", "Login password updated. Keep your new password safe."));
+				self->_pwdStatusLabel->show();
+				self->accept();
+			} else {
+				AppTheme::setStyleVariant(*self->_pwdStatusLabel, "settings-dialog-audiostatus-3");
+				self->_pwdStatusLabel->setText(errMsg.isEmpty()
+					? QCoreApplication::translate("MeetingUI", "Failed to update password.")
+					: errMsg);
+				self->_pwdStatusLabel->show();
+				self->_pwdCurrentEdit->setFocus();
+			}
+		});
+	wipeQString(currentPwd);
+	wipeQString(newPwd);
 }
 
 void SettingsDialog::setAgentCoordinator(OpenMeeting::AgentCoordinator *coordinator) {
@@ -2068,6 +2401,16 @@ QWidget *SettingsDialog::buildAboutPage() {
 	_updateCheck->setMinimumWidth(220);
 	bindTranslatedText(_updateCheck, QT_TRANSLATE_NOOP("MeetingUI", "Check for Updates"));
 	aboutBody->addWidget(_updateCheck, 0, Qt::AlignHCenter);
+
+	_diagnosticConsoleBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Diagnostic Logs..."), aboutCard);
+	_diagnosticConsoleBtn->setObjectName(QStringLiteral("secondaryButton"));
+	_diagnosticConsoleBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Diagnostic Logs..."));
+	_diagnosticConsoleBtn->setMinimumWidth(220);
+	bindTranslatedText(_diagnosticConsoleBtn, QT_TRANSLATE_NOOP("MeetingUI", "Diagnostic Logs..."));
+	aboutBody->addWidget(_diagnosticConsoleBtn, 0, Qt::AlignHCenter);
+	connect(_diagnosticConsoleBtn, &QPushButton::clicked, this, [this] {
+		emit diagnosticConsoleRequested();
+	});
 	_updateStatus = new QLabel(aboutCard);
 	_updateStatus->setObjectName(QStringLiteral("hintLabel"));
 	_updateStatus->setAlignment(Qt::AlignCenter);
@@ -2295,6 +2638,45 @@ void SettingsDialog::connectPreferenceControls() {
 					commitPreferences();
 				}
 			});
+	}
+	if (_audioDenoiseAdvancedToggleBtn) {
+		connect(_audioDenoiseAdvancedToggleBtn, &QPushButton::toggled, this, [this](bool checked) {
+			if (_audioDenoiseAdvancedBody) {
+				_audioDenoiseAdvancedBody->setVisible(checked);
+			}
+			if (checked && _audioDenoiseSchemaForm) {
+				const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+					? AppTheme::Tone::Dark
+					: AppTheme::Tone::Light;
+				_audioDenoiseSchemaForm->setTone(tone);
+			}
+			updateAudioDenoiseAdvancedLabels();
+		});
+	}
+	if (_audioDenoiseSchemaForm) {
+		connect(_audioDenoiseSchemaForm, &EffectsSchemaFormWidget::valuesChanged, this, [this](const QString &valuesJson) {
+			_audioDenoiseOptionsJson = valuesJson;
+			if (!_updatingUi) {
+				commitPreferences();
+			}
+		});
+	}
+	if (_audioDenoiseResetBtn) {
+		connect(_audioDenoiseResetBtn, &QPushButton::clicked, this, [this]() {
+			_audioDenoiseOptionsJson.clear();
+			if (_audioDenoiseSchemaForm && !_audioDenoiseSchemaJson.isEmpty()) {
+				const QScopedValueRollback<bool> guard(_updatingUi, true);
+				if (!_audioDenoiseSchemaForm->hasProperties()) {
+					_audioDenoiseSchemaForm->setSchemaJson(_audioDenoiseSchemaJson);
+					installAudioDenoiseSchemaEventFilters();
+				} else {
+					_audioDenoiseSchemaForm->resetToDefaults();
+				}
+			}
+			if (!_updatingUi) {
+				commitPreferences();
+			}
+		});
 	}
 	if (_screenShareShowFloatingVideo) {
 		connect(_screenShareShowFloatingVideo, &QCheckBox::toggled, this, [this](bool) {
@@ -2608,6 +2990,11 @@ void SettingsDialog::syncVideoCodecChoices(
 
 void SettingsDialog::updateScreenShareResolutionCeilingUi() {
 	if (!_screenShareResolutionCombo || !_screenShareResolutionHint) return;
+	if (!_videoEncoderCapabilitiesReady) {
+		_screenShareResolutionHint->clear();
+		_screenShareResolutionHint->setVisible(false);
+		return;
+	}
 	const auto saved = _session.mediaPreferences();
 	const auto codec = OpenMeeting::normalizeVideoCodecPreference(
 		_videoEncoderCapabilitiesReady && _screenShareCodecCombo && _screenShareCodecCombo->currentData().isValid()
@@ -2648,7 +3035,7 @@ void SettingsDialog::updateScreenSharePresentationControls() {
 
 	if (_screenShareExcludeSelfWindows) {
 		const bool supported = caps.excludeFromCapture;
-		_screenShareExcludeSelfWindows->setEnabled(supported && !keepMainWindow);
+		_screenShareExcludeSelfWindows->setEnabled(supported);
 		_screenShareExcludeSelfWindows->setToolTip(supported
 			? QString()
 			: QCoreApplication::translate("MeetingUI",
@@ -2692,6 +3079,19 @@ void SettingsDialog::updateNoiseSuppressionControls() {
 	if (_noiseSuppressionModeCombo) {
 		_noiseSuppressionModeCombo->setEnabled(nsEnabled);
 	}
+	const auto mode = _noiseSuppressionModeCombo
+		? static_cast<livekit::NoiseSuppressionMode>(_noiseSuppressionModeCombo->currentData().toInt())
+		: livekit::NoiseSuppressionMode::AiEnhanced;
+	const bool aiParamsActive = nsEnabled && mode == livekit::NoiseSuppressionMode::AiEnhanced;
+	if (_audioDenoiseSchemaForm) {
+		_audioDenoiseSchemaForm->setEnabled(aiParamsActive);
+	}
+	if (_audioDenoiseResetBtn) {
+		_audioDenoiseResetBtn->setEnabled(aiParamsActive);
+	}
+	if (_audioDenoiseAdvancedHint) {
+		_audioDenoiseAdvancedHint->setVisible(!aiParamsActive);
+	}
 	if (!_noiseSuppressionBackendHint) {
 		return;
 	}
@@ -2701,9 +3101,6 @@ void SettingsDialog::updateNoiseSuppressionControls() {
 			"Active backend: Noise suppression disabled."));
 		return;
 	}
-	const auto mode = _noiseSuppressionModeCombo
-		? static_cast<livekit::NoiseSuppressionMode>(_noiseSuppressionModeCombo->currentData().toInt())
-		: livekit::NoiseSuppressionMode::AiEnhanced;
 	if (mode == livekit::NoiseSuppressionMode::Standard) {
 		_noiseSuppressionBackendHint->setText(QCoreApplication::translate(
 			"MeetingUI",
@@ -2722,6 +3119,27 @@ void SettingsDialog::updateNoiseSuppressionControls() {
 		_noiseSuppressionBackendHint->setText(QCoreApplication::translate(
 			"MeetingUI",
 			"Active backend: WebRTC APM VeryHigh fallback (no external AI filter plugin installed)."));
+	}
+}
+
+void SettingsDialog::updateAudioDenoiseAdvancedLabels() {
+	if (_audioDenoiseAdvancedToggleBtn) {
+		const bool expanded = _audioDenoiseAdvancedToggleBtn->isChecked();
+		const QString prefix = expanded ? QStringLiteral("▾ ") : QStringLiteral("▸ ");
+		_audioDenoiseAdvancedToggleBtn->setText(
+			prefix + QCoreApplication::translate("MeetingUI", "Advanced Settings"));
+	}
+}
+
+void SettingsDialog::installAudioDenoiseSchemaEventFilters() {
+	if (!_audioDenoiseSchemaForm) {
+		return;
+	}
+	const auto children = _audioDenoiseSchemaForm->findChildren<QWidget *>();
+	for (auto *child : children) {
+		if (qobject_cast<QComboBox *>(child) || qobject_cast<QAbstractSpinBox *>(child)) {
+			child->installEventFilter(this);
+		}
 	}
 }
 
@@ -2769,6 +3187,11 @@ OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 		value.noiseSuppressionMode = livekit::NoiseSuppressionMode::AiEnhanced;
 	}
 	value.autoGainControl = _autoGainControl && _autoGainControl->isChecked();
+	value.audioDenoisePluginId = _audioDenoisePluginId;
+	value.audioDenoiseOptionsJson = _audioDenoiseOptionsJson;
+	if (_effectsController) {
+		value.videoEffectConfigJson = QString::fromStdString(_effectsController->GetConfigJson());
+	}
 	if (_videoDevicesReady) value.cameraDeviceId = selectedCameraDeviceId();
 	value.microphoneDeviceId = selectedMicrophoneDeviceId();
 	value.speakerDeviceId = selectedSpeakerDeviceId();
@@ -2876,6 +3299,46 @@ void SettingsDialog::setPreferences(const OpenMeeting::MediaPreferences &value) 
 		_noiseSuppressionModeCombo->setCurrentIndex(idx >= 0 ? idx : 1);
 	}
 	updateNoiseSuppressionControls();
+	_audioDenoisePluginId = value.audioDenoisePluginId;
+	_audioDenoiseOptionsJson = value.audioDenoiseOptionsJson;
+	if (_audioDenoiseSchemaForm && !_audioDenoiseSchemaJson.isEmpty()) {
+		if (!_audioDenoiseSchemaForm->hasProperties()) {
+			_audioDenoiseSchemaForm->setSchemaJson(_audioDenoiseSchemaJson, _audioDenoiseOptionsJson);
+			installAudioDenoiseSchemaEventFilters();
+		} else {
+			_audioDenoiseSchemaForm->resetToDefaults();
+			if (!_audioDenoiseOptionsJson.trimmed().isEmpty()) {
+				_audioDenoiseSchemaForm->setValuesJson(_audioDenoiseOptionsJson);
+			}
+		}
+	}
+	if (_effectsController) {
+		if (!value.videoEffectConfigJson.trimmed().isEmpty()) {
+			_effectsController->SetConfigJson(value.videoEffectConfigJson.toStdString());
+			auto migrated = _effectsController->GetConfig();
+			bool changed = false;
+			if (migrated.beauty.enabled && migrated.beauty.IsIdentity()) {
+				migrated.beauty.enabled = false;
+				changed = true;
+			}
+			if (migrated.reshape.enabled && migrated.reshape.IsIdentity()) {
+				migrated.reshape.enabled = false;
+				changed = true;
+			}
+			if (changed) {
+				_effectsController->SetConfig(migrated);
+			}
+		}
+		if (_cameraPreview) {
+			_cameraPreview->syncVideoEffectsBackground();
+		}
+		if (_effectsDialog && _effectsDialog->panel()) {
+			_effectsDialog->setE2eeRequired(_session.meetingSecurityPreferences().allMeetingsE2ee);
+			_effectsDialog->panel()->setConfig(_effectsController->GetConfig());
+			_effectsDialog->panel()->syncCatalogFromPluginHost();
+		}
+		updateVideoEffectsSummaryUi();
+	}
 	_autoGainControl->setChecked(value.autoGainControl);
 	if (_videoEncoderCombo) {
 		const auto selected = findData(_videoEncoderCombo,
@@ -2963,6 +3426,11 @@ void SettingsDialog::setVideoPreviewWidget(QWidget *previewWidget) {
 	previewWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	_previewHost->layout()->addWidget(previewWidget);
 	_previewMessage->hide();
+}
+
+void SettingsDialog::setMeetingCameraSource(std::shared_ptr<livekit::VideoSource> source) {
+	if (!source && _cameraPreview) _cameraPreview->stopPreview();
+	_meetingCameraSource = std::move(source);
 }
 
 void SettingsDialog::refreshDevices() {
@@ -3233,6 +3701,204 @@ void SettingsDialog::updateHighDefinitionControls() {
 		&& !_cameraFormats.value(selectedCameraDeviceId()).isEmpty());
 }
 
+void SettingsDialog::updateVideoEffectsSummaryUi() {
+	if (!_effectsSummaryLabel) {
+		return;
+	}
+	if (!_effectsController || !_effectsController->GetConfig().HasAnyActiveEffect()) {
+		_effectsSummaryLabel->clear();
+		_effectsSummaryLabel->hide();
+		if (_openEffectsDialogBtn) {
+			_openEffectsDialogBtn->setToolTip(
+				QCoreApplication::translate("MeetingUI", "Beauty & Video Effects"));
+		}
+		return;
+	}
+	const auto cfg = _effectsController->GetConfig();
+	QStringList activeParts;
+	if (cfg.beauty.enabled && !cfg.beauty.IsIdentity()) {
+		activeParts.push_back(QCoreApplication::translate("MeetingUI", "Skin Beauty"));
+	}
+	if (cfg.reshape.enabled && !cfg.reshape.IsIdentity()) {
+		activeParts.push_back(QCoreApplication::translate("MeetingUI", "Facial Reshape"));
+	}
+	if (cfg.virtual_background.mode == cohavora::plugin::VirtualBackgroundMode::Blur) {
+		activeParts.push_back(QCoreApplication::translate("MeetingUI", "Background Blur"));
+	} else if (cfg.virtual_background.mode == cohavora::plugin::VirtualBackgroundMode::Image) {
+		activeParts.push_back(QCoreApplication::translate("MeetingUI", "Virtual Background"));
+	}
+	if (cfg.IsExternalPluginActive()) {
+		activeParts.push_back(QCoreApplication::translate("MeetingUI", "Effect Plugin"));
+	}
+	const QString summaryText = QCoreApplication::translate("MeetingUI", "Active: %1")
+		.arg(activeParts.join(QStringLiteral(" · ")));
+	_effectsSummaryLabel->setText(summaryText);
+	_effectsSummaryLabel->show();
+	if (_openEffectsDialogBtn) {
+		_openEffectsDialogBtn->setToolTip(summaryText);
+	}
+}
+
+void SettingsDialog::openVideoEffectsDialog() {
+	if (!_effectsController) {
+		_effectsController = std::make_shared<cohavora::plugin::VideoEffectController>();
+		if (_cameraPreview) {
+			_cameraPreview->setVideoEffectController(_effectsController);
+		}
+	}
+
+	const auto attachBestPreview = [this](VideoEffectsDialog *dlg) {
+		if (!dlg) {
+			return;
+		}
+		if (_cameraPreview) {
+			dlg->setExternalPipeline(_cameraPreview->videoEffectPipeline());
+		}
+		dlg->setMirrored(!_mirrorEnabled || _mirrorEnabled->isChecked());
+		if (_cameraPreview && _cameraPreview->isCapturing()) {
+			dlg->attachExternalVideoSource(_cameraPreview->videoSource());
+		} else {
+			const auto fmt = selectedVideoFormat();
+			dlg->startStandaloneCameraPreview(
+				selectedCameraDeviceId(),
+				fmt.width > 0 ? fmt.width : 1280,
+				fmt.height > 0 ? fmt.height : 720,
+				fmt.fps > 0 ? fmt.fps : 30);
+		}
+	};
+
+	if (_effectsDialog) {
+		_effectsDialog->setE2eeRequired(_session.meetingSecurityPreferences().allMeetingsE2ee);
+		if (_effectsDialog->panel()) {
+			_effectsDialog->panel()->syncCatalogFromPluginHost();
+		}
+		attachBestPreview(_effectsDialog);
+		_effectsDialog->show();
+		_effectsDialog->raise();
+		_effectsDialog->activateWindow();
+		return;
+	}
+
+	auto *dlg = new VideoEffectsDialog(_effectsController, this);
+	dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+	dlg->setE2eeRequired(_session.meetingSecurityPreferences().allMeetingsE2ee);
+	_effectsDialog = dlg;
+
+	connect(dlg, &VideoEffectsDialog::configJsonChanged, this, [this](const QString &) {
+		if (_cameraPreview) {
+			_cameraPreview->syncVideoEffectsBackground();
+		}
+		updateVideoEffectsSummaryUi();
+		if (!_updatingUi) {
+			commitPreferences();
+		}
+	});
+	connect(dlg, &VideoEffectsDialog::audioDenoiseModeChanged, this,
+		[this](VideoEffectsPanelWidget::AudioDenoiseUiMode uiMode, const QString &pluginId) {
+			const QString effectivePluginId =
+				(uiMode == VideoEffectsPanelWidget::AudioDenoiseUiMode::Plugin)
+					? pluginId.trimmed()
+					: QString();
+			const auto resolvedMode =
+				VideoEffectsPanelWidget::ResolveNoiseSuppressionMode(uiMode, effectivePluginId);
+			_audioDenoisePluginId = effectivePluginId;
+			{
+				QScopedValueRollback<bool> guard(_updatingUi, true);
+				if (_noiseSuppression) {
+					_noiseSuppression->setChecked(resolvedMode != livekit::NoiseSuppressionMode::Off);
+				}
+				if (_noiseSuppressionModeCombo && resolvedMode != livekit::NoiseSuppressionMode::Off) {
+					const int idx = _noiseSuppressionModeCombo->findData(static_cast<int>(resolvedMode));
+					if (idx >= 0) {
+						_noiseSuppressionModeCombo->setCurrentIndex(idx);
+					}
+				}
+			}
+			updateNoiseSuppressionControls();
+			if (!_updatingUi) {
+				commitPreferences();
+			}
+		});
+	connect(dlg, &VideoEffectsDialog::importChvpackRequested, this, [this, dlg = QPointer<VideoEffectsDialog>(dlg)](const QString &filePath) {
+		if (filePath.trimmed().isEmpty() || !dlg || dlg->isImportInProgress()) {
+			return;
+		}
+		const bool e2eeReq = _session.meetingSecurityPreferences().allMeetingsE2ee;
+		const std::string utf8Path = filePath.toStdString();
+		dlg->setImportInProgress(true);
+		dlg->showStatusFeedback(
+			QCoreApplication::translate("MeetingUI", "Importing model pack..."),
+			false);
+		QThreadPool::globalInstance()->start([dlg, utf8Path, e2eeReq]() {
+			cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
+			std::string packId;
+			std::string errCode;
+			const auto rc = cohavora::plugin::ModelPackManager::Instance().ImportPack(
+				utf8Path, e2eeReq, &packId, &errCode);
+			QCoreApplication *app = QCoreApplication::instance();
+			if (!app) {
+				return;
+			}
+			const QString qPackId = QString::fromStdString(packId);
+			const QString qErrCode = QString::fromStdString(errCode);
+			QMetaObject::invokeMethod(
+				app,
+				[dlg, rc, qPackId, qErrCode]() {
+					if (!dlg) {
+						return;
+					}
+					dlg->setImportInProgress(false);
+					if (rc == COHAVORA_PLUGIN_OK) {
+						dlg->showStatusFeedback(
+							QCoreApplication::translate("MeetingUI", "Imported model pack: %1")
+								.arg(qPackId),
+							false);
+					} else {
+						dlg->showStatusFeedback(
+							rc == COHAVORA_PLUGIN_E2EE_BLOCKED
+								? QCoreApplication::translate("MeetingUI", "Unsigned pack blocked by E2EE policy")
+								: QCoreApplication::translate("MeetingUI", "Model pack import failed: %1")
+									.arg(qErrCode),
+							true);
+					}
+					if (dlg->panel()) {
+						dlg->panel()->syncCatalogFromPluginHost();
+					}
+				},
+				Qt::QueuedConnection);
+		});
+	});
+	connect(dlg, &VideoEffectsDialog::pluginActivationRequested, this, [this, dlg = QPointer<VideoEffectsDialog>(dlg)](const QString &pluginId, bool active) {
+		const bool e2eeReq = _session.meetingSecurityPreferences().allMeetingsE2ee;
+		const auto rc = cohavora::plugin::PluginHost::Instance().SetPluginActive(
+			pluginId.toStdString(), active, e2eeReq);
+		if (dlg) {
+			if (rc == COHAVORA_PLUGIN_E2EE_BLOCKED) {
+				dlg->showStatusFeedback(
+					QCoreApplication::translate("MeetingUI", "Unsigned external plugin blocked by E2EE policy"),
+					true);
+			}
+			if (dlg->panel()) {
+				dlg->panel()->syncCatalogFromPluginHost();
+			}
+		}
+		updateVideoEffectsSummaryUi();
+		if (!_updatingUi) {
+			commitPreferences();
+		}
+	});
+	connect(dlg, &VideoEffectsDialog::catalogRefreshRequested, this, [dlg = QPointer<VideoEffectsDialog>(dlg)]() {
+		if (dlg && dlg->panel()) {
+			dlg->panel()->syncCatalogFromPluginHost();
+		}
+	});
+
+	attachBestPreview(dlg);
+	dlg->show();
+	dlg->raise();
+	dlg->activateWindow();
+}
+
 void SettingsDialog::commitPreferences() {
 	if (_updatingUi) {
 		return;
@@ -3257,6 +3923,12 @@ void SettingsDialog::emitCameraSelection() {
 void SettingsDialog::requestPreviewIfVisible() {
 	if (_closed || !_videoDevicesReady || !isVisible()
 		|| !_pages || _pages->currentIndex() != static_cast<int>(Page::Video)) {
+		return;
+	}
+	if (const auto source = _meetingCameraSource.lock()) {
+		_previewMessage->hide();
+		_cameraPreview->show();
+		_cameraPreview->followMeetingCamera(source);
 		return;
 	}
 	const auto value = preferences();
@@ -3395,6 +4067,7 @@ void SettingsDialog::retranslateUi() {
 			btn->setText(themeLabels[i]);
 		}
 	}
+	updateVideoEffectsSummaryUi();
 	if (_themeCombo) {
 		const QSignalBlocker blocker(_themeCombo);
 		_themeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme"));
@@ -3473,7 +4146,7 @@ void SettingsDialog::retranslateUi() {
 
 	if (_screenShareExcludeSelfWindows) {
 		const QString excludeHint = QCoreApplication::translate("MeetingUI",
-			"Keeps Cohavora toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
+			"Keeps Cohavora meeting windows, floating toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
 		_screenShareExcludeSelfWindows->setAccessibleDescription(excludeHint);
 		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsScreenShareExcludeHintIcon"))) {
 			icon->setAccessibleName(_screenShareExcludeSelfWindows->text());
@@ -3503,7 +4176,17 @@ void SettingsDialog::retranslateUi() {
 	updateScreenSharePresentationControls();
 
 	// Video page
+	if (_cameraCombo) {
+		_cameraCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Camera"));
+	}
+	if (_speakerCombo) {
+		_speakerCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Speaker"));
+	}
+	if (_microphoneCombo) {
+		_microphoneCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Microphone"));
+	}
 	if (_resolutionCombo && _highDefinition) {
+		_resolutionCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Camera resolution"));
 		const QString resHint = QCoreApplication::translate(
 			"MeetingUI", "Selects the device mode closest to 1920 × 1080 by default. Devices below 1080p use their highest available resolution.");
 		_resolutionCombo->setAccessibleDescription(resHint);
@@ -3633,6 +4316,10 @@ void SettingsDialog::retranslateUi() {
 		}
 	}
 	updateNoiseSuppressionControls();
+	updateAudioDenoiseAdvancedLabels();
+	if (_audioDenoiseSchemaForm) {
+		_audioDenoiseSchemaForm->retranslateUi();
+	}
 #ifndef Q_OS_WIN
 	if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsAudioProcessingHintIcon"))) {
 		icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Noise Reduction and Audio Enhancement"));
@@ -3669,9 +4356,19 @@ void SettingsDialog::retranslateUi() {
 		}
 	}
 	updateSecurityKeyControls();
+	if (_pwdCurrentEdit) {
+		_pwdCurrentEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter current password"));
+	}
+	if (_pwdNewEdit) {
+		_pwdNewEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter new password (%1-%2 characters)")
+			.arg(OpenMeeting::kMinPasswordLength).arg(OpenMeeting::kMaxPasswordLength));
+	}
+	if (_pwdConfirmEdit) {
+		_pwdConfirmEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Re-enter new password"));
+	}
 
 	// Copilot page
-	if (_copilotPage) {
+	if (_copilotPage && _copilotPage->isControlsSynced()) {
 		_copilotPage->syncControls();
 	}
 
@@ -3685,6 +4382,9 @@ void SettingsDialog::retranslateUi() {
 	}
 	if (_updateCheck) {
 		_updateCheck->setAccessibleName(_updateCheck->text());
+	}
+	if (_diagnosticConsoleBtn) {
+		_diagnosticConsoleBtn->setAccessibleName(_diagnosticConsoleBtn->text());
 	}
 	if (_updateService) {
 		syncUpdateControls();

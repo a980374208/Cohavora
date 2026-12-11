@@ -17,6 +17,8 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
+class QScrollArea;
+class QShowEvent;
 class QSpinBox;
 class QStackedWidget;
 class QTimer;
@@ -46,6 +48,10 @@ public:
 	void setAgentCoordinator(OpenMeeting::AgentCoordinator *coordinator, bool pageCurrentlyVisible);
 	void setSubTab(int index);
 	int currentSubTab() const;
+	void ensureUiBuilt();
+	void ensureReady();
+	[[nodiscard]] bool isUiBuilt() const noexcept { return _uiBuilt; }
+	[[nodiscard]] bool isControlsSynced() const noexcept { return _controlsSynced; }
 	void maybeAutoRefreshModels();
 	void syncControls();
 	void connectTranslationControls();
@@ -57,11 +63,15 @@ public:
 	void flushBeforeClose();
 	void shutdown();
 
+protected:
+	void showEvent(QShowEvent *event) override;
+
 signals:
 	void preferencesChanged();
 
 private:
 	void buildUi();
+	void syncCoordinatorTransientStatus();
 	void disconnectCopilotCoordinatorSignals();
 	void setCopilotModelHint(const QString &text, const QString &tone = QString());
 	void resetCopilotModelHint();
@@ -211,6 +221,13 @@ private:
 	QLabel *_copilotTestStatus = nullptr;
 	QPushButton *_copilotSttTestBtn = nullptr;
 	QLabel *_copilotSttTestStatus = nullptr;
+	bool _uiBuilt = false;
+	bool _controlsSynced = false;
+	bool _translationControlsConnected = false;
+	bool _translationSignalsWired = false;
+	bool _hasPendingTranslationPrefs = false;
+	OpenMeeting::MediaPreferences _pendingTranslationPrefs;
+	int _pendingSubTab = 0;
 };
 
 } // namespace MeetingUI

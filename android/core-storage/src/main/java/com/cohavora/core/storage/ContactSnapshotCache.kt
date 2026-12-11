@@ -8,7 +8,7 @@ import com.cohavora.core.model.ContactUi
 import com.cohavora.core.model.OrgDepartmentUi
 import com.cohavora.core.model.OrgTreeData
 import com.cohavora.core.model.PresenceStatus
-import java.security.MessageDigest
+import com.cohavora.kernel.runCatchingLogged
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,11 +36,9 @@ class ContactSnapshotCache internal constructor(
 
     @Synchronized
     fun loadEventSeq(serverUrl: String, userId: String): Long {
-        val keys = readKey(serverUrl, userId, "_seq") ?: return 0L
-        val value = runCatching { prefs.getLong(keys.read, -1L) }.getOrDefault(-1L)
-        if (value < 0L) return 0L
-        if (keys.needsMigration) prefs.edit().putLong(keys.current, value).commit()
-        return value
+        val key = deriveScope(serverUrl, userId)?.plus("_seq") ?: return 0L
+        val value = runCatchingLogged(LOG_TAG, "loadEventSeq") { prefs.getLong(key, -1L) }.getOrDefault(-1L)
+        return if (value < 0L) 0L else value
     }
 
     @Synchronized
@@ -51,24 +49,13 @@ class ContactSnapshotCache internal constructor(
 
     @Synchronized
     fun clearAccount(serverUrl: String, userId: String) {
-        val scope = deriveScope(serverUrl, userId)
-        val legacyDigest = MessageDigest.getInstance("SHA-256")
-            .digest("${serverUrl.trimEnd('/')}|$userId".toByteArray())
-            .take(8)
-            .joinToString("") { "%02x".format(it) }
+        val scope = deriveScope(serverUrl, userId) ?: return
         val editor = prefs.edit()
         var changed = false
         for (suffix in listOf("_snap", "_org", "_seq")) {
-            if (scope != null) {
-                val scopedKey = scope + suffix
-                if (prefs.contains(scopedKey)) {
-                    editor.remove(scopedKey)
-                    changed = true
-                }
-            }
-            val legacyKey = legacyDigest + suffix
-            if (prefs.contains(legacyKey)) {
-                editor.remove(legacyKey)
+            val scopedKey = scope + suffix
+            if (prefs.contains(scopedKey)) {
+                editor.remove(scopedKey)
                 changed = true
             }
         }
@@ -104,6 +91,8 @@ class ContactSnapshotCache internal constructor(
                             .put("remark", c.remark)
                             .put("sig", c.signature)
                             .put("phone", c.phone)
+                            .put("account", c.account)
+                            .put("empNo", c.employeeNo)
                     )
                 }
             })
@@ -132,9 +121,17 @@ class ContactSnapshotCache internal constructor(
                     }
                 }
                 val gid = c.optString("group", "")
+                val id = c.getString("id")
+                val hasAccountField = c.has("account")
+                val cachedAccount = c.optString("account", "")
+                val cachedEmpNo = c.optString("empNo", "")
+                val rawPmi = c.optString("pmi")
+                val rawEmail = c.optString("email")
+                val sanitizedPmi = if (!hasAccountField && rawPmi == id) "" else rawPmi
+                val sanitizedEmail = if (!hasAccountField && !rawEmail.contains("@")) "" else rawEmail
                 contacts.add(
                     ContactUi(
-                        userId = c.getString("id"),
+                        userId = id,
                         name = c.optString("name"),
                         shortName = c.optString("short"),
                         department = c.optString("dept"),
@@ -144,12 +141,14 @@ class ContactSnapshotCache internal constructor(
                         groupId = gid,
                         groupIds = if (gIds.isNotEmpty()) gIds else if (gid.isNotEmpty()) listOf(gid) else emptyList(),
                         starred = c.optBoolean("starred", false),
-                        personalMeetingCode = c.optString("pmi"),
-                        email = c.optString("email"),
+                        personalMeetingCode = sanitizedPmi,
+                        email = sanitizedEmail,
                         avatarColorHex = c.optLong("color", 0xFF0969DA),
                         remark = c.optString("remark", ""),
                         signature = c.optString("sig", ""),
-                        phone = c.optString("phone", "")
+                        phone = c.optString("phone", ""),
+                        account = cachedAccount,
+                        employeeNo = cachedEmpNo
                     )
                 )
             }
@@ -217,24 +216,14 @@ class ContactSnapshotCache internal constructor(
         suffix: String,
         parse: (JSONObject) -> T
     ): T? {
-        val keys = readKey(serverUrl, userId, suffix) ?: return null
-        val raw = runCatching { prefs.getString(keys.read, null) }.getOrNull() ?: return null
-        val snapshot = runCatching { parse(JSONObject(raw)) }.getOrNull() ?: return null
-        if (keys.needsMigration) prefs.edit().putString(keys.current, raw).commit()
-        return snapshot
-    }
-
-    private data class CacheKeys(val current: String, val read: String) {
-        val needsMigration: Boolean get() = current != read
-    }
-
-    private fun readKey(serverUrl: String, userId: String, suffix: String): CacheKeys? {
         val key = deriveScope(serverUrl, userId)?.plus(suffix) ?: return null
-        if (prefs.contains(key)) return CacheKeys(key, key)
-        // A zero cursor under the new key masks an old cursor after reset.
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("${serverUrl.trimEnd('/')}|$userId".toByteArray())
-        val legacyKey = digest.take(8).joinToString("") { "%02x".format(it) } + suffix
-        return CacheKeys(key, legacyKey)
+        val raw = runCatchingLogged(LOG_TAG, "loadJsonSnapshotRead") { prefs.getString(key, null) }
+            .getOrNull() ?: return null
+        return runCatchingLogged(LOG_TAG, "loadJsonSnapshotParse") { parse(JSONObject(raw)) }
+            .getOrNull()
+    }
+
+    private companion object {
+        const val LOG_TAG = "ContactSnapshotCache"
     }
 }

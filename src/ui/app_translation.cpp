@@ -56,11 +56,8 @@ void applyLocale(QCoreApplication &application, const QLocale &locale,
 	load({ QStringLiteral("qt"), QStringLiteral("qtbase") },
 		{ directory, QStringLiteral(":/meeting-ui/translations"),
 			QLibraryInfo::location(QLibraryInfo::TranslationsPath) });
-	if (!load({ QStringLiteral("cohavora") },
-			{ directory, QStringLiteral(":/meeting-ui/translations") })) {
-		// Legacy catalogs are accepted only as external deployment artifacts.
-		load({ QStringLiteral("livekit_meeting") }, { directory });
-	}
+	load({ QStringLiteral("cohavora") },
+		{ directory, QStringLiteral(":/meeting-ui/translations") });
 	state.installed = true;
 	application.setProperty("meetingUiTranslationInstalled", true);
 }

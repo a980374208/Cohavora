@@ -201,49 +201,57 @@ struct cohavora_presence {
  * ========================================================================= */
 
 cohavora_call_invite* cohavora_call_invite_create(void) {
-    try {
+    return GuardValue<cohavora_call_invite*>(nullptr, []() {
         return new cohavora_call_invite();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_call_invite_destroy(cohavora_call_invite* coord) {
-    delete coord;
+    GuardVoid([&]() {
+        delete coord;
+    });
 }
 
 int32_t cohavora_call_invite_phase(const cohavora_call_invite* coord) {
-    return coord ? static_cast<int32_t>(coord->impl.phase()) : COHAVORA_CALL_PHASE_IDLE;
+    return GuardValue<int32_t>(COHAVORA_CALL_PHASE_IDLE, [&]() -> int32_t {
+        return coord ? static_cast<int32_t>(coord->impl.phase()) : COHAVORA_CALL_PHASE_IDLE;
+    });
 }
 
 uint64_t cohavora_call_invite_auth_generation(const cohavora_call_invite* coord) {
-    return coord ? coord->impl.authGeneration() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.authGeneration() : 0u;
+    });
 }
 
 uint64_t cohavora_call_invite_call_generation(const cohavora_call_invite* coord) {
-    return coord ? coord->impl.callGeneration() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.callGeneration() : 0u;
+    });
 }
 
 uint64_t cohavora_call_invite_stale_event_count(const cohavora_call_invite* coord) {
-    return coord ? coord->impl.staleEventCount() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.staleEventCount() : 0u;
+    });
 }
 
 uint8_t cohavora_call_invite_cancel_requested_while_starting(
     const cohavora_call_invite* coord) {
-    return (coord && coord->impl.cancelRequestedWhileStarting()) ? 1 : 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        return (coord && coord->impl.cancelRequestedWhileStarting()) ? 1u : 0u;
+    });
 }
 
 int32_t cohavora_call_invite_compute_ringing_timeout_ms(
     const cohavora_call_session_meta* session,
     int64_t now_ms) {
-    try {
+    return GuardValue<int32_t>(CallCoordinator::kDefaultRingingTimeoutMs, [&]() -> int32_t {
         if (!HasValidStructSize(session)) return 0;
         CallSessionMeta meta;
         if (!FromCMeta(session, meta)) return 0;
         return CallCoordinator::ComputeRingingTimeoutMs(meta, now_ms);
-    } catch (...) {
-        return CallCoordinator::kDefaultRingingTimeoutMs;
-    }
+    });
 }
 
 cohavora_business_status cohavora_call_invite_set_auth_generation(
@@ -255,6 +263,12 @@ cohavora_business_status cohavora_call_invite_set_auth_generation(
         if (!coord) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         VisitCallTransition(coord->impl.SetAuthGeneration(auth_gen), visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -275,6 +289,12 @@ cohavora_business_status cohavora_call_invite_begin_outgoing(
                 auth_gen, SafeString(caller_user_id), SafeString(callee_user_id), local_in_meeting != 0),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -300,6 +320,12 @@ cohavora_business_status cohavora_call_invite_on_outgoing_started(
                 auth_gen, call_gen, ok != 0, std::move(meta), now_ms, SafeString(error_code)),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -314,6 +340,12 @@ cohavora_business_status cohavora_call_invite_begin_cancel_outgoing(
         if (!coord) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         VisitCallTransition(coord->impl.BeginCancelOutgoing(auth_gen), visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -334,6 +366,12 @@ cohavora_business_status cohavora_call_invite_on_cancel_outgoing_finished(
                 auth_gen, call_gen, ok != 0, SafeString(error_code)),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -350,6 +388,12 @@ cohavora_business_status cohavora_call_invite_on_outgoing_timeout(
         VisitCallTransition(
             coord->impl.OnOutgoingTimeout(auth_gen, call_gen), visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -364,6 +408,12 @@ cohavora_business_status cohavora_call_invite_begin_accept_incoming(
         if (!coord) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         VisitCallTransition(coord->impl.BeginAcceptIncoming(auth_gen), visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -390,6 +440,12 @@ cohavora_business_status cohavora_call_invite_on_incoming_accepted(
                 auth_gen, call_gen, ok != 0, std::move(meta), std::move(lk_meta), SafeString(error_code)),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -404,6 +460,12 @@ cohavora_business_status cohavora_call_invite_reject_incoming(
         if (!coord) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         VisitCallTransition(coord->impl.RejectIncoming(auth_gen), visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -420,6 +482,12 @@ cohavora_business_status cohavora_call_invite_on_incoming_timeout(
         VisitCallTransition(
             coord->impl.OnIncomingTimeout(auth_gen, call_gen), visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -455,6 +523,12 @@ cohavora_business_status cohavora_call_invite_apply_stream_event(
                 local_in_meeting != 0),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -471,6 +545,12 @@ cohavora_business_status cohavora_call_invite_complete_meeting_handoff(
         VisitCallTransition(
             coord->impl.CompleteMeetingHandoff(auth_gen, call_gen), visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -488,6 +568,12 @@ cohavora_business_status cohavora_catalog_normalize_meeting_id(
     try {
         const auto norm = cohavora::catalog::NormalizeMeetingIdentifier(SafeStringView(raw));
         return WriteStringBuffer(norm, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -500,7 +586,7 @@ uint8_t cohavora_catalog_matches_active_meeting(
     const char* engine_active_code,
     const char* candidate_id,
     const char* candidate_code) {
-    try {
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
         return cohavora::catalog::MatchesActiveMeeting(
                    SafeStringView(session_active_id),
                    SafeStringView(session_active_code),
@@ -508,57 +594,66 @@ uint8_t cohavora_catalog_matches_active_meeting(
                    SafeStringView(engine_active_code),
                    SafeStringView(candidate_id),
                    SafeStringView(candidate_code))
-            ? 1
-            : 0;
-    } catch (...) {
-        return 0;
-    }
+            ? 1u
+            : 0u;
+    });
 }
 
 cohavora_catalog* cohavora_catalog_create(void) {
-    try {
+    return GuardValue<cohavora_catalog*>(nullptr, []() {
         return new cohavora_catalog();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_catalog_destroy(cohavora_catalog* coord) {
-    delete coord;
+    GuardVoid([&]() {
+        delete coord;
+    });
 }
 
 void cohavora_catalog_reset_for_auth_generation(
     cohavora_catalog* coord,
     uint64_t auth_gen) {
-    if (!coord) return;
-    try {
+    GuardVoid([&]() {
+        if (!coord) return;
         coord->impl.ResetForAuthGeneration(auth_gen);
-    } catch (...) {
-    }
+    });
 }
 
 uint64_t cohavora_catalog_auth_generation(const cohavora_catalog* coord) {
-    return coord ? coord->impl.authGeneration() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.authGeneration() : 0u;
+    });
 }
 
 uint64_t cohavora_catalog_upcoming_generation(const cohavora_catalog* coord) {
-    return coord ? coord->impl.upcomingGeneration() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.upcomingGeneration() : 0u;
+    });
 }
 
 uint64_t cohavora_catalog_history_generation(const cohavora_catalog* coord) {
-    return coord ? coord->impl.historyGeneration() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.historyGeneration() : 0u;
+    });
 }
 
 size_t cohavora_catalog_in_flight_write_count(const cohavora_catalog* coord) {
-    return coord ? coord->impl.inFlightWriteCount() : 0u;
+    return GuardValue<size_t>(0u, [&]() -> size_t {
+        return coord ? coord->impl.inFlightWriteCount() : 0u;
+    });
 }
 
 uint8_t cohavora_catalog_upcoming_refresh_pending(const cohavora_catalog* coord) {
-    return (coord && coord->impl.upcomingRefreshPending()) ? 1 : 0;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        return (coord && coord->impl.upcomingRefreshPending()) ? 1u : 0u;
+    });
 }
 
 uint64_t cohavora_catalog_stale_response_count(const cohavora_catalog* coord) {
-    return coord ? coord->impl.staleResponseCount() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.staleResponseCount() : 0u;
+    });
 }
 
 cohavora_business_status cohavora_catalog_begin_upcoming_refresh(
@@ -571,6 +666,12 @@ cohavora_business_status cohavora_catalog_begin_upcoming_refresh(
         }
         FillBeginResult(coord->impl.BeginUpcomingRefresh(auth_gen), out_result);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -590,6 +691,12 @@ cohavora_business_status cohavora_catalog_complete_upcoming_refresh(
             coord->impl.CompleteUpcomingRefresh(auth_gen, list_gen, ok != 0),
             out_result);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -605,6 +712,12 @@ cohavora_business_status cohavora_catalog_begin_history_refresh(
         }
         FillBeginResult(coord->impl.BeginHistoryRefresh(auth_gen), out_result);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -624,6 +737,12 @@ cohavora_business_status cohavora_catalog_complete_history_refresh(
             coord->impl.CompleteHistoryRefresh(auth_gen, list_gen, ok != 0),
             out_result);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -642,6 +761,12 @@ cohavora_business_status cohavora_catalog_begin_detail_refresh(
             coord->impl.BeginDetailRefresh(auth_gen, SafeString(meeting_id)),
             out_result);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -662,6 +787,12 @@ cohavora_business_status cohavora_catalog_complete_detail_refresh(
             coord->impl.CompleteDetailRefresh(auth_gen, SafeString(meeting_id), detail_gen, ok != 0),
             out_result);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -682,6 +813,12 @@ cohavora_business_status cohavora_catalog_begin_write(
         out_result->ignored_stale = res.ignored_stale ? 1 : 0;
         out_result->write_id = res.write_id;
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -707,6 +844,12 @@ cohavora_business_status cohavora_catalog_complete_write(
         out_result->should_refresh_upcoming = res.should_refresh_upcoming ? 1 : 0;
         out_result->should_refresh_history = res.should_refresh_history ? 1 : 0;
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -717,15 +860,13 @@ uint8_t cohavora_catalog_set_active_meeting(
     uint64_t auth_gen,
     const char* meeting_id,
     const char* meeting_code) {
-    if (!coord) return 0;
-    try {
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!coord) return 0u;
         return coord->impl.SetActiveMeeting(
                    auth_gen, SafeString(meeting_id), SafeString(meeting_code))
-            ? 1
-            : 0;
-    } catch (...) {
-        return 0;
-    }
+            ? 1u
+            : 0u;
+    });
 }
 
 cohavora_business_status cohavora_catalog_get_active_meeting(
@@ -760,6 +901,12 @@ cohavora_business_status cohavora_catalog_get_active_meeting(
             out_code_buf[active_code.size()] = '\0';
         }
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -770,29 +917,30 @@ cohavora_business_status cohavora_catalog_get_active_meeting(
  * ========================================================================= */
 
 cohavora_presence* cohavora_presence_create(void) {
-    try {
+    return GuardValue<cohavora_presence*>(nullptr, []() {
         return new cohavora_presence();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_presence_destroy(cohavora_presence* coord) {
-    delete coord;
+    GuardVoid([&]() {
+        delete coord;
+    });
 }
 
 void cohavora_presence_reset(
     cohavora_presence* coord,
     uint64_t auth_gen) {
-    if (!coord) return;
-    try {
+    GuardVoid([&]() {
+        if (!coord) return;
         coord->impl.Reset(auth_gen);
-    } catch (...) {
-    }
+    });
 }
 
 uint64_t cohavora_presence_auth_generation(const cohavora_presence* coord) {
-    return coord ? coord->impl.authGeneration() : 0u;
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        return coord ? coord->impl.authGeneration() : 0u;
+    });
 }
 
 cohavora_business_status cohavora_presence_set_fixed_ids(
@@ -816,6 +964,12 @@ cohavora_business_status cohavora_presence_set_fixed_ids(
             coord->impl.SetFixedIds(auth_gen, std::move(vec), stream_connected != 0),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -828,13 +982,13 @@ int64_t cohavora_presence_set_viewport_ids(
     const char* const* ids,
     size_t id_count,
     int64_t now_ms) {
-    if (!coord ||
-        source < COHAVORA_PRESENCE_SOURCE_PAGE ||
-        source > COHAVORA_PRESENCE_SOURCE_PICKER ||
-        (id_count > 0 && !ids)) {
-        return -1;
-    }
-    try {
+    return GuardValue<int64_t>(-1, [&]() -> int64_t {
+        if (!coord ||
+            source < COHAVORA_PRESENCE_SOURCE_PAGE ||
+            source > COHAVORA_PRESENCE_SOURCE_PICKER ||
+            (id_count > 0 && !ids)) {
+            return -1;
+        }
         std::vector<std::string> vec;
         vec.reserve(id_count);
         for (size_t i = 0; i < id_count; ++i) {
@@ -842,9 +996,7 @@ int64_t cohavora_presence_set_viewport_ids(
         }
         return coord->impl.SetViewportIds(
             auth_gen, static_cast<ViewportSource>(source), std::move(vec), now_ms);
-    } catch (...) {
-        return -1;
-    }
+    });
 }
 
 int64_t cohavora_presence_clear_viewport_source(
@@ -852,28 +1004,24 @@ int64_t cohavora_presence_clear_viewport_source(
     uint64_t auth_gen,
     int32_t source,
     int64_t now_ms) {
-    if (!coord ||
-        source < COHAVORA_PRESENCE_SOURCE_PAGE ||
-        source > COHAVORA_PRESENCE_SOURCE_PICKER) {
-        return -1;
-    }
-    try {
+    return GuardValue<int64_t>(-1, [&]() -> int64_t {
+        if (!coord ||
+            source < COHAVORA_PRESENCE_SOURCE_PAGE ||
+            source > COHAVORA_PRESENCE_SOURCE_PICKER) {
+            return -1;
+        }
         return coord->impl.ClearViewportSource(
             auth_gen, static_cast<ViewportSource>(source), now_ms);
-    } catch (...) {
-        return -1;
-    }
+    });
 }
 
 int64_t cohavora_presence_next_due_delay_ms(
     const cohavora_presence* coord,
     int64_t now_ms) {
-    if (!coord) return -1;
-    try {
+    return GuardValue<int64_t>(-1, [&]() -> int64_t {
+        if (!coord) return -1;
         return coord->impl.NextDueDelayMs(now_ms);
-    } catch (...) {
-        return -1;
-    }
+    });
 }
 
 cohavora_business_status cohavora_presence_flush_if_due(
@@ -890,6 +1038,12 @@ cohavora_business_status cohavora_presence_flush_if_due(
             coord->impl.FlushIfDue(auth_gen, now_ms, stream_connected != 0, force != 0),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -906,6 +1060,12 @@ cohavora_business_status cohavora_presence_on_stream_connected(
             coord->impl.OnStreamConnected(auth_gen),
             visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
@@ -914,9 +1074,8 @@ cohavora_business_status cohavora_presence_on_stream_connected(
 void cohavora_presence_on_stream_disconnected(
     cohavora_presence* coord,
     uint64_t auth_gen) {
-    if (!coord) return;
-    try {
+    GuardVoid([&]() {
+        if (!coord) return;
         coord->impl.OnStreamDisconnected(auth_gen);
-    } catch (...) {
-    }
+    });
 }

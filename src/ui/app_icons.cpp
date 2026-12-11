@@ -230,6 +230,17 @@ public:
             painter->drawLine(QPointF(6.5, 11), QPointF(12, 5.5));
             painter->drawLine(QPointF(12, 5.5), QPointF(17.5, 11));
             break;
+        case Icon::PaperPlane: {
+            QPainterPath path;
+            path.moveTo(20.5, 3.5);
+            path.lineTo(3.5, 10.2);
+            path.lineTo(10.8, 13.2);
+            path.lineTo(13.8, 20.5);
+            path.closeSubpath();
+            painter->drawPath(path);
+            painter->drawLine(QPointF(20.5, 3.5), QPointF(10.8, 13.2));
+            break;
+        }
         case Icon::Stop:
             painter->setPen(Qt::NoPen);
             painter->setBrush(color);

@@ -1,4 +1,6 @@
 export {
+  ActiveSessionInfo,
+  RefreshTokenResult,
   UserProfile,
   AuthSession,
   CaptchaChallenge,
@@ -46,7 +48,9 @@ export {
   ScheduledMeetingItem,
   MeetingRecordItem,
   MeetingScheduleCatalog,
-  createEmptyMeetingCatalog
+  createEmptyMeetingCatalog,
+  resolveScheduledMeetingE2eeConfirmed,
+  isScheduledMeetingE2eeEnabled
 } from './src/main/ets/MeetingScheduleCatalog';
 
 export {
@@ -62,6 +66,7 @@ export {
   MeetingSessionSummary,
   MeetingUiState,
   createInitialMeetingUiState,
+  cloneChatMessages,
   cloneMeetingUiState,
   VoiceInputPhase,
   VoiceInputTarget,
@@ -109,6 +114,7 @@ export {
 export {
   QosTier,
   QosMetricsSnapshot,
+  PipelineLatencySample,
   createEmptyQosSnapshot
 } from './src/main/ets/QosModels';
 

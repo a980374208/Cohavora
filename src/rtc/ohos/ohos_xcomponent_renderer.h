@@ -14,6 +14,7 @@ namespace livekit::ohos {
 
 struct XComponentRenderStats {
     bool surface_ready = false;
+    uint32_t active_surfaces = 0;
     int32_t width = 0;
     int32_t height = 0;
     uint64_t frames_submitted = 0;
@@ -31,6 +32,7 @@ struct CohavoraVideoFrameOps {
     cohavora_video_frame* (*retain)(cohavora_video_frame* frame) = nullptr;
     void (*release_with_sync)(cohavora_video_frame* frame,
                               const lk_native_sync_token* sync) = nullptr;
+    void (*notify_rendered)(const cohavora_video_frame* frame, int64_t draw_us) = nullptr;
     cohavora_status (*get_view)(const cohavora_video_frame* frame,
                                 cohavora_video_frame_view* out_view) = nullptr;
 };

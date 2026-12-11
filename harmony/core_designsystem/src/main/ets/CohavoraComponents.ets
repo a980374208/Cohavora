@@ -1,4 +1,4 @@
-import { AppearanceMode, UserPresenceStatus } from 'core_model';
+import { AppearanceMode, AppStrings, UserPresenceStatus } from 'core_model';
 import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_THEME_MODE_KEY,
@@ -27,38 +27,96 @@ export interface NavBarTabItem {
 
 @Component
 export struct CohavoraLogoMark {
-  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
-  @Prop sizeVp: number = 40;
+  @Prop @Watch('onLogoSizeChanged') sizeVp: number = 40;
+  @Prop accessibilityLabel: string = '';
+
+  private readonly logoSettings: RenderingContextSettings = new RenderingContextSettings(true);
+  private readonly logoCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.logoSettings);
+  private logoReady: boolean = false;
+
+  private onLogoSizeChanged(): void {
+    if (this.logoReady) {
+      this.drawLogo();
+    }
+  }
+
+  private drawLogo(): void {
+    const ctx: CanvasRenderingContext2D = this.logoCtx;
+    const w: number = ctx.width > 0 ? ctx.width : this.sizeVp;
+    const h: number = ctx.height > 0 ? ctx.height : this.sizeVp;
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    ctx.clearRect(0, 0, w, h);
+    ctx.save();
+    ctx.scale(w / 256.0, h / 256.0);
+    ctx.translate(25.0, 0.0);
+
+    // Top arc (#137A77)
+    ctx.fillStyle = '#137A77';
+    ctx.beginPath();
+    ctx.moveTo(190, 32);
+    ctx.lineTo(120, 32);
+    ctx.bezierCurveTo(78, 32, 47, 50, 26, 82);
+    ctx.quadraticCurveTo(23, 87, 28, 90);
+    ctx.lineTo(56, 108);
+    ctx.quadraticCurveTo(61, 111, 65, 105);
+    ctx.bezierCurveTo(78, 84, 96, 74, 121, 74);
+    ctx.lineTo(190, 74);
+    ctx.quadraticCurveTo(198, 74, 198, 66);
+    ctx.lineTo(198, 40);
+    ctx.quadraticCurveTo(198, 32, 190, 32);
+    ctx.closePath();
+    ctx.fill();
+
+    // Middle blade (#29A69B)
+    ctx.fillStyle = '#29A69B';
+    ctx.beginPath();
+    ctx.moveTo(15, 109);
+    ctx.quadraticCurveTo(11, 107, 9, 112);
+    ctx.bezierCurveTo(6, 123, 6, 133, 9, 144);
+    ctx.quadraticCurveTo(11, 149, 15, 147);
+    ctx.lineTo(47, 135);
+    ctx.quadraticCurveTo(55, 132, 55, 128);
+    ctx.quadraticCurveTo(55, 124, 47, 121);
+    ctx.closePath();
+    ctx.fill();
+
+    // Bottom arc (#137A77)
+    ctx.fillStyle = '#137A77';
+    ctx.beginPath();
+    ctx.moveTo(190, 224);
+    ctx.lineTo(120, 224);
+    ctx.bezierCurveTo(78, 224, 47, 206, 26, 174);
+    ctx.quadraticCurveTo(23, 169, 28, 166);
+    ctx.lineTo(56, 148);
+    ctx.quadraticCurveTo(61, 145, 65, 151);
+    ctx.bezierCurveTo(78, 172, 96, 182, 121, 182);
+    ctx.lineTo(190, 182);
+    ctx.quadraticCurveTo(198, 182, 198, 190);
+    ctx.lineTo(198, 216);
+    ctx.quadraticCurveTo(198, 224, 190, 224);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(this.sizeVp)
-        .height(this.sizeVp)
-        .borderRadius(this.sizeVp * 0.28)
-        .linearGradient({
-          angle: 135,
-          colors: [
-            [paletteForMode(this.themeMode).accent, 0.0],
-            [paletteForMode(this.themeMode).accent2, 1.0]
-          ]
-        })
-      Shape() {
-        Path()
-          .commands('M22 8.5 A9.5 9.5 0 1 0 22 23.5')
-          .stroke(paletteForMode(this.themeMode).onAccent)
-          .strokeWidth(3.6)
-          .strokeLineCap(LineCapStyle.Round)
-          .fill(Color.Transparent)
-        Path()
-          .commands('M20 13.5 A2.5 2.5 0 1 0 20.01 13.5 Z')
-          .fill(paletteForMode(this.themeMode).onAccent)
-      }
-      .viewPort({ x: 0, y: 0, width: 32, height: 32 })
-      .width(this.sizeVp * 0.72)
-      .height(this.sizeVp * 0.72)
-    }
-    .renderGroup(true)
+    Canvas(this.logoCtx)
+      .width(this.sizeVp)
+      .height(this.sizeVp)
+      .onReady(() => {
+        this.logoReady = true;
+        this.drawLogo();
+      })
+      .onAreaChange((_oldArea: Area, _newArea: Area) => {
+        if (this.logoReady) {
+          this.drawLogo();
+        }
+      })
+      .accessibilityLevel(this.accessibilityLabel.length > 0 ? 'auto' : 'no')
+      .accessibilityText(this.accessibilityLabel)
   }
 }
 
@@ -119,6 +177,7 @@ export struct CohavoraPrimaryButton {
   @Prop danger: boolean = false;
   @Prop btnTag: string = '';
   @Prop btnHeight: number = 48;
+  @Prop accessibilityLabel: string = '';
   onAction: () => void = () => {};
 
   build() {
@@ -129,6 +188,7 @@ export struct CohavoraPrimaryButton {
             .width(18)
             .height(18)
             .color(paletteForMode(this.themeMode).onAccent)
+            .accessibilityLevel('no')
         }
         Text(this.label)
           .fontSize(15)
@@ -150,6 +210,7 @@ export struct CohavoraPrimaryButton {
         ? paletteForMode(this.themeMode).danger
         : paletteForMode(this.themeMode).accent
     )
+    .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel : this.label)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .onClick(() => {
       if (this.enabledState && !this.loading) {
@@ -167,6 +228,9 @@ export struct CohavoraOutlineButton {
   @Prop danger: boolean = false;
   @Prop btnTag: string = '';
   @Prop btnHeight: number = 46;
+  @Prop fullWidth: boolean = true;
+  @Prop horizontalPadding: number = 14;
+  @Prop accessibilityLabel: string = '';
   onAction: () => void = () => {};
 
   build() {
@@ -183,8 +247,9 @@ export struct CohavoraOutlineButton {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .id(this.btnTag.length > 0 ? this.btnTag : undefined)
-    .width('100%')
+    .width(this.fullWidth ? '100%' : LayoutPolicy.wrapContent)
     .height(this.btnHeight)
+    .padding({ left: this.horizontalPadding, right: this.horizontalPadding })
     .borderRadius(14)
     .enabled(this.enabledState)
     .opacity(this.enabledState ? 1.0 : 0.5)
@@ -195,6 +260,7 @@ export struct CohavoraOutlineButton {
         ? paletteForMode(this.themeMode).danger
         : paletteForMode(this.themeMode).border
     })
+    .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel : this.label)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .onClick(() => {
       if (this.enabledState) {
@@ -210,6 +276,7 @@ export struct StatusBadgePill {
   @Prop text: string = '';
   @Prop tone: StatusBadgeTone = StatusBadgeTone.NEUTRAL;
   @Prop pillTag: string = '';
+  @Prop accessibilityLabel: string = '';
 
   private bgColor(p: CohavoraPalette): string {
     switch (this.tone) {
@@ -245,6 +312,7 @@ export struct StatusBadgePill {
     Row({ space: 6 }) {
       Circle({ width: 6, height: 6 })
         .fill(this.fgColor(paletteForMode(this.themeMode)))
+        .accessibilityLevel('no')
       Text(this.text)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
@@ -255,6 +323,7 @@ export struct StatusBadgePill {
     .padding({ left: 10, right: 10, top: 5, bottom: 5 })
     .borderRadius(999)
     .backgroundColor(this.bgColor(paletteForMode(this.themeMode)))
+    .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel : this.text)
     .renderGroup(true)
   }
 }
@@ -267,6 +336,18 @@ export struct AvatarCircle {
   @Prop sizeVp: number = 42;
   @Prop highlighted: boolean = false;
   @Prop presenceStatus: UserPresenceStatus | string = '';
+  @Prop accessibilityLabel: string = '';
+
+  private resolvedAccessibilityText(): string {
+    if (this.accessibilityLabel.length > 0) {
+      return this.accessibilityLabel;
+    }
+    const trimmed: string = this.displayName.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+    return AppStrings.get('a11y_avatar_badge');
+  }
 
   private monogram(): string {
     const trimmed: string = this.displayName.trim();
@@ -303,6 +384,7 @@ export struct AvatarCircle {
             .borderRadius(this.sizeVp * 0.5)
             .objectFit(ImageFit.Cover)
             .autoResize(true)
+            .accessibilityLevel('no')
         } else {
           Column()
             .width(this.sizeVp)
@@ -313,6 +395,7 @@ export struct AvatarCircle {
             .fontSize(this.sizeVp * 0.42)
             .fontWeight(600)
             .fontColor(paletteForMode(this.themeMode).accent)
+            .accessibilityLevel('no')
         }
       }
       .width(this.sizeVp)
@@ -328,10 +411,12 @@ export struct AvatarCircle {
           .fill(this.presenceDotColor())
           .stroke(paletteForMode(this.themeMode).surface)
           .strokeWidth(1.5)
+          .accessibilityLevel('no')
       }
     }
     .width(this.sizeVp)
     .height(this.sizeVp)
+    .accessibilityText(this.resolvedAccessibilityText())
   }
 }
 
@@ -341,7 +426,9 @@ export struct CohavoraSwitchRow {
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop isOn: boolean = false;
+  @Prop enabledState: boolean = true;
   @Prop switchTag: string = '';
+  @Prop accessibilityLabel: string = '';
   onToggle: (nextValue: boolean) => void = (_v: boolean) => {};
 
   build() {
@@ -362,9 +449,14 @@ export struct CohavoraSwitchRow {
 
       Toggle({ type: ToggleType.Switch, isOn: this.isOn })
         .id(this.switchTag.length > 0 ? this.switchTag : undefined)
+        .enabled(this.enabledState)
+        .opacity(this.enabledState ? 1.0 : 0.55)
         .selectedColor(paletteForMode(this.themeMode).accent)
+        .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel : this.title)
         .onChange((value: boolean) => {
-          this.onToggle(value);
+          if (this.enabledState) {
+            this.onToggle(value);
+          }
         })
     }
     .width('100%')
@@ -382,7 +474,18 @@ struct FloatingNavTabPill {
   @Prop label: string = '';
   @Prop tag: string = '';
   @Prop badgeCount: number = 0;
+  @Prop accessibilityLabel: string = '';
   onTap: () => void = () => {};
+
+  private resolvedAccessibilityText(): string {
+    if (this.accessibilityLabel.length > 0) {
+      return this.accessibilityLabel;
+    }
+    if (this.label.length > 0) {
+      return this.label;
+    }
+    return AppStrings.get('a11y_nav_rail_tab');
+  }
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
@@ -413,6 +516,7 @@ struct FloatingNavTabPill {
     .height(42)
     .borderRadius(16)
     .backgroundColor(this.fallbackActiveBg ? paletteForMode(this.themeMode).accent : Color.Transparent)
+    .accessibilityText(this.resolvedAccessibilityText())
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .onClick(() => {
       this.onTap();
@@ -435,6 +539,10 @@ export struct FloatingGlassNavBar {
   @Prop contactsLabel: string = 'Contacts';
   @Prop meetingLabel: string = 'Meetings';
   @Prop settingsLabel: string = 'Settings';
+  @Prop homeAccessibilityLabel: string = '';
+  @Prop contactsAccessibilityLabel: string = '';
+  @Prop meetingAccessibilityLabel: string = '';
+  @Prop settingsAccessibilityLabel: string = '';
   @Prop contactsBadgeCount: number = 0;
   @State private trackWidthVp: number = 0;
   onSelectTab: (tabId: string) => void = (_tabId: string) => {};
@@ -490,6 +598,9 @@ export struct FloatingGlassNavBar {
               label: this.homeLabel,
               tag: CohavoraTestTags.NAV_TAB_HOME,
               badgeCount: 0,
+              accessibilityLabel: this.homeAccessibilityLabel.length > 0
+                ? this.homeAccessibilityLabel
+                : AppStrings.get('a11y_nav_home'),
               onTap: () => {
                 this.onSelectTab('home');
               }
@@ -503,6 +614,9 @@ export struct FloatingGlassNavBar {
               label: this.contactsLabel,
               tag: CohavoraTestTags.NAV_TAB_CONTACTS,
               badgeCount: this.contactsBadgeCount,
+              accessibilityLabel: this.contactsAccessibilityLabel.length > 0
+                ? this.contactsAccessibilityLabel
+                : AppStrings.get('a11y_nav_contacts'),
               onTap: () => {
                 this.onSelectTab('contacts');
               }
@@ -517,6 +631,9 @@ export struct FloatingGlassNavBar {
                 label: this.meetingLabel,
                 tag: CohavoraTestTags.NAV_TAB_MEETING,
                 badgeCount: 0,
+                accessibilityLabel: this.meetingAccessibilityLabel.length > 0
+                  ? this.meetingAccessibilityLabel
+                  : AppStrings.get('a11y_nav_meetings'),
                 onTap: () => {
                   this.onSelectTab('meeting');
                 }
@@ -531,6 +648,9 @@ export struct FloatingGlassNavBar {
               label: this.settingsLabel,
               tag: CohavoraTestTags.NAV_TAB_SETTINGS,
               badgeCount: 0,
+              accessibilityLabel: this.settingsAccessibilityLabel.length > 0
+                ? this.settingsAccessibilityLabel
+                : AppStrings.get('a11y_nav_settings'),
               onTap: () => {
                 this.onSelectTab('settings');
               }

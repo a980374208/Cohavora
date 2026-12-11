@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
@@ -48,6 +49,61 @@ STRICT_ARKTS_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ("index signature", re.compile(r"\[\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*string\s*\]\s*:")),
     ("object spread", re.compile(r"\{\s*\.\.\.")),
 ]
+
+CJK_HAN_PATTERN = re.compile(r"[\u4e00-\u9fff]")
+LANG_BRANCH_COND_PATTERN = re.compile(
+    r"(?:AppStrings\.currentLanguageCode\s*\(\s*\)|appLangCode\s*===|\bisZh\b|\bisEn\b)"
+)
+LANG_PICKER_EXEMPT_PATTERN = re.compile(
+    r"(?:code\s*:\s*['\"]zh['\"]|['\"]中文['\"]\s*[,;}]|['\"]简体中文['\"])"
+)
+
+INLINE_ZH_EXEMPT_FILES: Set[str] = {
+    "AppStrings.ets",
+    "SettingsSearchIndex.ets",
+    "AiProviderPresets.ets",
+}
+
+WAVE3B_DEFAULT_STRING_BLOCKS: Dict[str, Tuple[str, ...]] = {
+    "VideoEffectsSheet.ets": ("defaultVideoEffectsSheetStrings",),
+    "MediaEffectsSettingsSection.ets": ("defaultMediaEffectsSettingsStrings",),
+    "PollOptionRowDelegate.ets": ("DEFAULT_POLL_UI_STRINGS",),
+    "DanmakuStageOverlay.ets": ("DEFAULT_DANMAKU_STRINGS",),
+}
+
+# Temporary ceilings for files being cleaned in parallel Wave 1 (W1-OH-MEDIA) or Wave 2
+# (W2-OH-ENGINE-UI / W2-OH-CTRL) or outside Wave 1/2 ownership. Any regression above
+# these counts (or any hit in already-cleaned files such as CopilotChatPanel.ets) fails hard.
+PENDING_INLINE_ZH_CEILINGS: Dict[str, int] = {
+    "core_media/src/main/ets/AiMeetingMinutes.ets": 4,
+    "core_media/src/main/ets/MeetingAssistantTools.ets": 164,
+    "core_media/src/main/ets/NativeRemoteControlSession.ets": 12,
+    "feature_meeting/src/main/ets/MeetingScreen.ets": 12,
+    "entry/src/main/ets/AppSessionController.ets": 4,
+    "core_designsystem/src/main/ets/CopilotMarkdownText.ets": 3,
+    "entry/src/main/ets/CallNotificationController.ets": 4,
+    "entry/src/main/ets/CallOverlay.ets": 2,
+    "entry/src/main/ets/pages/ScreenShareFloatingBarPage.ets": 3,
+}
+
+A11Y_GOVERNED_FILES: Tuple[str, ...] = (
+    "entry/src/main/ets/pages/Index.ets",
+    "feature_home/src/main/ets/HomeScreen.ets",
+    "feature_meeting/src/main/ets/MeetingScreen.ets",
+    "feature_contacts/src/main/ets/ContactsScreen.ets",
+    "feature_settings/src/main/ets/SettingsScreen.ets",
+    "feature_auth/src/main/ets/LoginScreen.ets",
+    "feature_share/src/main/ets/ShareScreen.ets",
+    "core_designsystem/src/main/ets/CopilotChatPanel.ets",
+    "feature_whiteboard/src/main/ets/WhiteboardScreen.ets",
+    "core_designsystem/src/main/ets/CohavoraComponents.ets",
+    "core_designsystem/src/main/ets/CohavoraNavigationRail.ets",
+)
+
+# Pending Wave 2 (W2-OH-ENGINE-UI) interactive/symbol icon baseline in MeetingScreen.ets.
+PENDING_A11Y_CEILINGS: Dict[str, int] = {
+    "feature_meeting/src/main/ets/MeetingScreen.ets": 3,
+}
 
 
 def strip_comments_and_strings_for_code_scan(source: str) -> str:
@@ -265,7 +321,265 @@ def check_auth_request_policy(ohos_root: Path, errors: List[str]) -> None:
                 errors.append(f"[auth-policy-single-source] AuthRequestPolicy.ets:{line_no}: {label}")
 
 
+def check_sdk_version_parity(ohos_root: Path, errors: List[str]) -> None:
+    profile_path = ohos_root / "build-profile.json5"
+    if not profile_path.is_file():
+        errors.append(f"[sdk-version-parity] Missing {profile_path}")
+        return
+    raw_profile = profile_path.read_text(encoding="utf-8")
+    cleaned_profile = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", raw_profile, flags=re.S))
+    cleaned_profile = re.sub(r",\s*([}\]])", r"\1", cleaned_profile)
+    try:
+        profile_data = json.loads(cleaned_profile)
+    except json.JSONDecodeError as exc:
+        errors.append(f"[sdk-version-parity] Failed to parse {profile_path}: {exc}")
+        return
+
+    products = profile_data.get("app", {}).get("products", [])
+    if not products:
+        errors.append("[sdk-version-parity] harmony/build-profile.json5 app.products is empty")
+        return
+
+    agents_md = ohos_root.parent / "AGENTS.md"
+    documented_sdk = ""
+    if agents_md.is_file():
+        agents_text = agents_md.read_text(encoding="utf-8")
+        m = re.search(
+            r"harmony/build-profile\.json5[^\n]*?compatibleSdkVersion[^\n]*?targetSdkVersion[^\n]*?当前均为\s*`([^`]+)`",
+            agents_text,
+        )
+        if not m:
+            errors.append(
+                "[sdk-version-parity] AGENTS.md missing explicit compatibleSdkVersion/targetSdkVersion baseline declaration"
+            )
+        else:
+            documented_sdk = m.group(1).strip()
+
+    for idx, prod in enumerate(products):
+        prod_name = str(prod.get("name", f"product[{idx}]"))
+        compat_ver = str(prod.get("compatibleSdkVersion", "")).strip()
+        target_ver = str(prod.get("targetSdkVersion", "")).strip()
+        if not compat_ver or not target_ver:
+            errors.append(
+                f"[sdk-version-parity] harmony/build-profile.json5 product '{prod_name}' must define both compatibleSdkVersion and targetSdkVersion"
+            )
+            continue
+        if compat_ver != target_ver:
+            errors.append(
+                f"[sdk-version-parity] harmony/build-profile.json5 product '{prod_name}' mismatch: compatibleSdkVersion='{compat_ver}' vs targetSdkVersion='{target_ver}'"
+            )
+        if documented_sdk and compat_ver != documented_sdk:
+            errors.append(
+                f"[sdk-version-parity] AGENTS.md baseline '{documented_sdk}' != harmony/build-profile.json5 product '{prod_name}' ('{compat_ver}')"
+            )
+
+
+def strip_comments_preserving_strings(source: str) -> str:
+    """Remove // and /* */ comments while preserving string literals and line numbers."""
+    out: List[str] = []
+    i = 0
+    n = len(source)
+    in_single = False
+    in_double = False
+    in_backtick = False
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_single:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+        elif in_double:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+        elif in_backtick:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == "`":
+                in_backtick = False
+            i += 1
+        elif ch == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
+                out.append("\n" if source[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+        elif ch == "'":
+            in_single = True
+            out.append(ch)
+            i += 1
+        elif ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+        elif ch == "`":
+            in_backtick = True
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def find_matching_brace_line(lines: List[str], start_idx: int) -> int:
+    depth = 0
+    started = False
+    for idx in range(start_idx, len(lines)):
+        for ch in lines[idx]:
+            if ch == "{":
+                depth += 1
+                started = True
+            elif ch == "}":
+                depth -= 1
+                if started and depth <= 0:
+                    return idx
+    return min(len(lines) - 1, start_idx + 20)
+
+
+def collect_wave3b_exempt_lines(file_name: str, lines: List[str]) -> Set[int]:
+    symbols = WAVE3B_DEFAULT_STRING_BLOCKS.get(file_name)
+    if not symbols:
+        return set()
+    exempt: Set[int] = set()
+    for idx, line in enumerate(lines):
+        if any(sym in line for sym in symbols) and "{" in line:
+            end_idx = find_matching_brace_line(lines, idx)
+            for k in range(idx, end_idx + 1):
+                exempt.add(k)
+    return exempt
+
+
+def check_inline_zh_branches(
+    ohos_root: Path,
+    modules: List[Path],
+    strict: bool,
+    errors: List[str],
+    warnings: List[str],
+) -> None:
+    for mod in modules:
+        for ets_file in collect_ets_files(mod):
+            file_name = ets_file.name
+            if file_name.endswith("Strings.ets") or file_name in INLINE_ZH_EXEMPT_FILES:
+                continue
+            rel = ets_file.relative_to(ohos_root).as_posix()
+            raw = ets_file.read_text(encoding="utf-8")
+            no_comments = strip_comments_preserving_strings(raw)
+            lines = no_comments.splitlines()
+            exempt_lines = collect_wave3b_exempt_lines(file_name, lines)
+            hit_lines: List[int] = []
+            for idx, line in enumerate(lines):
+                if idx in exempt_lines:
+                    continue
+                if LANG_BRANCH_COND_PATTERN.search(line):
+                    window = "\n".join(lines[idx : min(len(lines), idx + 3)])
+                    if CJK_HAN_PATTERN.search(window) and not LANG_PICKER_EXEMPT_PATTERN.search(window):
+                        hit_lines.append(idx + 1)
+            if not hit_lines:
+                continue
+            ceiling = PENDING_INLINE_ZH_CEILINGS.get(rel)
+            if not strict and ceiling is not None and len(hit_lines) <= ceiling:
+                warnings.append(
+                    f"[no-inline-zh-branch][pending-cleanup] {rel}: {len(hit_lines)}/{ceiling} line(s) "
+                    f"(first: {hit_lines[:5]})"
+                )
+            else:
+                errors.append(
+                    f"[no-inline-zh-branch] {rel}: {len(hit_lines)} inline-Chinese language branch(es) "
+                    f"at lines {hit_lines[:10]}; move literals to AppStrings or *Strings.ets"
+                )
+
+
+def check_interactive_icon_a11y(
+    ohos_root: Path,
+    strict: bool,
+    errors: List[str],
+    warnings: List[str],
+) -> None:
+    for rel in A11Y_GOVERNED_FILES:
+        ets_file = ohos_root / rel
+        if not ets_file.is_file():
+            continue
+        raw = ets_file.read_text(encoding="utf-8")
+        no_comments = strip_comments_preserving_strings(raw)
+        lines = no_comments.splitlines()
+        hits: List[Tuple[int, str]] = []
+        for idx, line in enumerate(lines):
+            # 1. Empty Button() without a Text() child
+            if re.search(r"(?<![A-Za-z0-9_.])Button\s*\(\s*(?:\{[^}]*\})?\s*\)\s*\{", line):
+                end_idx = find_matching_brace_line(lines, idx)
+                body = "\n".join(lines[idx : end_idx + 1])
+                mods = "\n".join(lines[end_idx : min(len(lines), end_idx + 20)])
+                if (
+                    not re.search(r"\bText\s*\(", body)
+                    and ".accessibilityText(" not in mods
+                    and ".accessibilityLevel('no')" not in mods
+                    and '.accessibilityLevel("no")' not in mods
+                ):
+                    hits.append((idx + 1, "empty Button()"))
+            # 2. SymbolGlyph without accessibilityText or decorative accessibilityLevel('no')
+            if re.search(r"(?<![A-Za-z0-9_.])SymbolGlyph\s*\(", line):
+                mods = "\n".join(lines[idx : min(len(lines), idx + 20)])
+                if (
+                    ".accessibilityText(" not in mods
+                    and ".accessibilityLevel('no')" not in mods
+                    and '.accessibilityLevel("no")' not in mods
+                ):
+                    hits.append((idx + 1, "SymbolGlyph"))
+            # 3. Clickable Image with .onClick() missing accessibilityText
+            if re.search(r"(?<![A-Za-z0-9_.])Image\s*\(", line):
+                mods = "\n".join(lines[idx : min(len(lines), idx + 20)])
+                if (
+                    ".onClick(" in mods
+                    and ".accessibilityText(" not in mods
+                    and ".accessibilityLevel('no')" not in mods
+                    and '.accessibilityLevel("no")' not in mods
+                ):
+                    hits.append((idx + 1, "clickable Image"))
+        if not hits:
+            continue
+        ceiling = PENDING_A11Y_CEILINGS.get(rel)
+        if not strict and ceiling is not None and len(hits) <= ceiling:
+            warnings.append(
+                f"[a11y-interactive-icon][pending-cleanup] {rel}: {len(hits)}/{ceiling} item(s) ({hits})"
+            )
+        else:
+            formatted = ", ".join(f"L{ln}:{kind}" for ln, kind in hits[:10])
+            errors.append(
+                f"[a11y-interactive-icon] {rel}: missing .accessibilityText(...) / .accessibilityLevel('no') at {formatted}"
+            )
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Run HarmonyOS static architecture, MVD, strict-ArkTS, and i18n gates.")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail on pending Wave 1/2 inline-Chinese and icon accessibility cleanup items too.",
+    )
+    args = parser.parse_args()
+
     ohos_root = Path(__file__).resolve().parent.parent
     modules = find_module_dirs(ohos_root)
     if not modules:
@@ -313,6 +627,13 @@ def main() -> int:
     check_i18n_resources(ohos_root, modules, errors)
     check_napi_dts_parity(ohos_root, errors)
     check_auth_request_policy(ohos_root, errors)
+    check_sdk_version_parity(ohos_root, errors)
+    warnings: List[str] = []
+    check_inline_zh_branches(ohos_root, modules, args.strict, errors, warnings)
+    check_interactive_icon_a11y(ohos_root, args.strict, errors, warnings)
+
+    for warn in warnings:
+        print(f"WARN: {warn}", file=sys.stderr)
 
     if errors:
         print(f"OHOS GATE CHECK FAILED ({len(errors)} issue(s) across {scanned_ets} .ets files):", file=sys.stderr)
@@ -323,7 +644,8 @@ def main() -> int:
     print(
         f"OHOS GATE CHECK PASSED: {len(modules)} module(s), {scanned_ets} .ets file(s), "
         "0 fallback violations, 0 dynamic ForEach() (LazyForEach/Repeat OK), 0 deprecated OHOS APIs, "
-        "0 strict-ArkTS issues, NAPI<->d.ts 1:1 parity OK, AuthRequestPolicy OK, i18n parity OK."
+        "0 strict-ArkTS issues, NAPI<->d.ts 1:1 parity OK, AuthRequestPolicy OK, i18n parity OK, "
+        f"inline-zh & a11y gates OK ({len(warnings)} pending Wave 1/2 note(s))."
     )
     return 0
 

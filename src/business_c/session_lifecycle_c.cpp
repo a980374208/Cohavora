@@ -51,44 +51,41 @@ struct cohavora_session_lifecycle {
 };
 
 cohavora_session_lifecycle* cohavora_session_lifecycle_create(void) {
-    try {
+    return GuardValue<cohavora_session_lifecycle*>(nullptr, []() {
         return new cohavora_session_lifecycle();
-    } catch (...) {
-        return nullptr;
-    }
+    });
 }
 
 void cohavora_session_lifecycle_destroy(cohavora_session_lifecycle* lifecycle) {
-    delete lifecycle;
+    GuardVoid([&]() {
+        delete lifecycle;
+    });
 }
 
 void cohavora_session_lifecycle_reset(cohavora_session_lifecycle* lifecycle) {
-    if (!lifecycle) return;
-    try {
+    GuardVoid([&]() {
+        if (!lifecycle) return;
         lifecycle->impl.Reset();
-    } catch (...) {
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_snapshot_get(
     const cohavora_session_lifecycle* lifecycle,
     cohavora_session_lifecycle_snapshot* out_snapshot) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_snapshot)) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         ToCSnapshot(lifecycle->impl.snapshot(), out_snapshot);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_begin(
     cohavora_session_lifecycle* lifecycle,
     const cohavora_session_start_config* config,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(config) || !HasValidStructSize(out_result)) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
@@ -107,22 +104,18 @@ cohavora_business_status cohavora_session_lifecycle_begin(
         cfg.video_requirement = static_cast<sess::TrackStartupRequirement>(config->video_requirement);
         ToCResult(lifecycle->impl.BeginSession(cfg), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_connect_failed(
     cohavora_session_lifecycle* lifecycle,
     uint64_t session_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnConnectFailed(session_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_room_connected(
@@ -130,39 +123,33 @@ cohavora_business_status cohavora_session_lifecycle_on_room_connected(
     uint64_t session_generation,
     uint64_t native_room_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnRoomConnected(session_generation, native_room_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_batch_media_published(
     cohavora_session_lifecycle* lifecycle,
     uint64_t session_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnBatchMediaPublished(session_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_batch_media_failed(
     cohavora_session_lifecycle* lifecycle,
     uint64_t session_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnBatchMediaFailed(session_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_track_startup_result(
@@ -172,7 +159,7 @@ cohavora_business_status cohavora_session_lifecycle_on_track_startup_result(
     int32_t track_state,
     uint8_t fatal_encryption_error,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result) ||
             track_kind < 0 || track_kind > 1 ||
             track_state < 0 || track_state > 5) {
@@ -186,22 +173,18 @@ cohavora_business_status cohavora_session_lifecycle_on_track_startup_result(
                 fatal_encryption_error != 0),
             out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_reconnecting(
     cohavora_session_lifecycle* lifecycle,
     uint64_t session_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnReconnecting(session_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_reconnected(
@@ -209,67 +192,61 @@ cohavora_business_status cohavora_session_lifecycle_on_reconnected(
     uint64_t session_generation,
     uint64_t native_room_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnReconnected(session_generation, native_room_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_cancel_or_leave(
     cohavora_session_lifecycle* lifecycle,
     uint64_t session_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnCancelOrLeave(session_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_on_disconnected(
     cohavora_session_lifecycle* lifecycle,
     uint64_t session_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.OnDisconnected(session_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_session_lifecycle_complete_teardown(
     cohavora_session_lifecycle* lifecycle,
     uint64_t session_generation,
     cohavora_session_transition_result* out_result) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         if (!lifecycle || !HasValidStructSize(out_result)) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         ToCResult(lifecycle->impl.CompleteTeardown(session_generation), out_result);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 int32_t cohavora_network_observe_path(
     int32_t previous_presence,
     int32_t current_presence,
     uint8_t different_path) {
-    const auto clamp_presence = [](int32_t v) {
-        if (v < static_cast<int32_t>(net::PathPresence::Unknown) ||
-            v > static_cast<int32_t>(net::PathPresence::Present)) {
-            return net::PathPresence::Unknown;
-        }
-        return static_cast<net::PathPresence>(v);
-    };
-    return static_cast<int32_t>(net::ObservePath(
-        clamp_presence(previous_presence),
-        clamp_presence(current_presence),
-        different_path != 0));
+    return GuardValue<int32_t>(COHAVORA_NET_HINT_NONE, [&]() -> int32_t {
+        const auto clamp_presence = [](int32_t v) {
+            if (v < static_cast<int32_t>(net::PathPresence::Unknown) ||
+                v > static_cast<int32_t>(net::PathPresence::Present)) {
+                return net::PathPresence::Unknown;
+            }
+            return static_cast<net::PathPresence>(v);
+        };
+        return static_cast<int32_t>(net::ObservePath(
+            clamp_presence(previous_presence),
+            clamp_presence(current_presence),
+            different_path != 0));
+    });
 }

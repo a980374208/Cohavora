@@ -100,6 +100,8 @@ EventStreamFrameType ClassifyEventStreamFrameType(std::string_view type_name) no
     if (type_name == "call.rejected") return EventStreamFrameType::CallRejected;
     if (type_name == "call.cancelled") return EventStreamFrameType::CallCancelled;
     if (type_name == "call.timeout") return EventStreamFrameType::CallTimeout;
+    if (type_name == "session.devices_changed") return EventStreamFrameType::SessionDevicesChanged;
+    if (type_name == "call.handled_elsewhere") return EventStreamFrameType::CallHandledElsewhere;
     return EventStreamFrameType::Unknown;
 }
 
@@ -140,6 +142,10 @@ EventStreamHello ParseEventStreamHelloPayload(std::string_view payload_json) {
         hello.has_self_presence = true;
         hello.self_presence_json = payload["selfPresence"].dump();
     }
+    if (payload.contains("activeSessions") && payload["activeSessions"].is_array()) {
+        hello.has_active_sessions = true;
+        hello.active_sessions_json = payload["activeSessions"].dump();
+    }
     return hello;
 }
 
@@ -154,10 +160,24 @@ EventStreamAuthFailureKind ClassifyEventStreamAuthFailure(
     for (unsigned char ch : handshake_detail) {
         lower.push_back(static_cast<char>(std::tolower(ch)));
     }
+    if (lower.find("service_unavailable") != std::string::npos) {
+        return EventStreamAuthFailureKind::ServiceUnavailable;
+    }
     if (lower.find("duplicated_login") != std::string::npos ||
         lower.find("session_kicked") != std::string::npos ||
         lower.find("kickoffmeeting") != std::string::npos) {
         return EventStreamAuthFailureKind::DuplicatedLogin;
+    }
+    if (lower.find("password_changed") != std::string::npos) {
+        return EventStreamAuthFailureKind::PasswordChanged;
+    }
+    if (lower.find("account_disabled") != std::string::npos) {
+        return EventStreamAuthFailureKind::AccountDisabled;
+    }
+    if (lower.find("token_revoked") != std::string::npos ||
+        lower.find("refresh_expired") != std::string::npos ||
+        lower.find("reuse_detected") != std::string::npos) {
+        return EventStreamAuthFailureKind::TokenRevoked;
     }
     return EventStreamAuthFailureKind::TokenInvalid;
 }
@@ -493,6 +513,10 @@ void UserEventStreamEngine::OnWsError(
     ++active_connection_id_;
 
     const auto auth_failure = ClassifyEventStreamAuthFailure(http_status, detail);
+    if (auth_failure == EventStreamAuthFailureKind::ServiceUnavailable) {
+        ScheduleReconnect();
+        return;
+    }
     if (auth_failure == EventStreamAuthFailureKind::DuplicatedLogin) {
         started_ = false;
         SetState(EventStreamState::Disconnected);
@@ -501,11 +525,35 @@ void UserEventStreamEngine::OnWsError(
         }
         return;
     }
+    if (auth_failure == EventStreamAuthFailureKind::PasswordChanged) {
+        started_ = false;
+        SetState(EventStreamState::Disconnected);
+        if (hooks_.on_session_kicked) {
+            hooks_.on_session_kicked("password_changed");
+        }
+        return;
+    }
+    if (auth_failure == EventStreamAuthFailureKind::AccountDisabled) {
+        started_ = false;
+        SetState(EventStreamState::Disconnected);
+        if (hooks_.on_session_kicked) {
+            hooks_.on_session_kicked("account_disabled");
+        }
+        return;
+    }
+    if (auth_failure == EventStreamAuthFailureKind::TokenRevoked) {
+        started_ = false;
+        SetState(EventStreamState::Disconnected);
+        if (hooks_.on_session_kicked) {
+            hooks_.on_session_kicked("token_revoked");
+        }
+        return;
+    }
     if (auth_failure == EventStreamAuthFailureKind::TokenInvalid) {
         started_ = false;
         SetState(EventStreamState::Disconnected);
         if (hooks_.on_session_auth_rejected) {
-            hooks_.on_session_auth_rejected("token_invalid");
+            hooks_.on_session_auth_rejected("token_expired");
         }
         return;
     }

@@ -1,7 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
-import { KernelNativeBridge, NativeOfflineAsrCallback } from 'core_kernel';
+import { CohavoraLogger, KernelNativeBridge, NativeOfflineAsrCallback } from 'core_kernel';
+
+const LOG_TAG: string = 'OhosOfflineSpeech';
 
 const ASR_MODEL_ASSET_DIR: string = 'meeting-asr';
 const ASR_MODEL_SUBDIR: string = 'model';
@@ -45,7 +47,8 @@ export class OhosOfflineMeetingSpeech {
   public static isBackendAvailable(): boolean {
     try {
       return KernelNativeBridge.offlineAsrIsBackendAvailable();
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'isBackendAvailable', CohavoraLogger.formatSafeError(err as Object));
       return false;
     }
   }
@@ -109,14 +112,16 @@ export class OhosOfflineMeetingSpeech {
           rawSourcePath = `${ASR_MODEL_ASSET_DIR}/${ASR_MODEL_SUBDIR}`;
           skipMetadataFiles = false;
         }
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'ensureModelDir.probeSubdir', CohavoraLogger.formatSafeError(err as Object));
         rawSourcePath = ASR_MODEL_ASSET_DIR;
       }
 
       let sourceEntries: Array<string> = [];
       try {
         sourceEntries = await context.resourceManager.getRawFileList(rawSourcePath);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'ensureModelDir.listRawFiles', err as Object);
         return '';
       }
       if (sourceEntries.length === 0) {
@@ -153,7 +158,8 @@ export class OhosOfflineMeetingSpeech {
           this.cachedVersion = version;
           return finalDir;
         }
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'ensureModelDir.unpack', err as Object);
         await OhosOfflineMeetingSpeech.removeRecursiveAsync(stagingDir);
       }
       return '';
@@ -219,7 +225,8 @@ export class OhosOfflineMeetingSpeech {
       this.running = true;
       onReady?.(true, modelDir);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'start.offlineAsrCreate', err as Object);
       this.running = false;
       this.nativeHandle = 0;
       onReady?.(false, '');
@@ -246,7 +253,8 @@ export class OhosOfflineMeetingSpeech {
         sampleRate,
         channels
       );
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'offerPcm', CohavoraLogger.formatSafeError(err as Object));
       return false;
     }
   }
@@ -259,7 +267,9 @@ export class OhosOfflineMeetingSpeech {
     if (h > 0) {
       try {
         KernelNativeBridge.offlineAsrDestroy(h);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.destroy', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 
@@ -273,7 +283,8 @@ export class OhosOfflineMeetingSpeech {
         return '';
       }
       return firstLine;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'readBundledVersionId', CohavoraLogger.formatSafeError(err as Object));
       return '';
     }
   }
@@ -310,7 +321,8 @@ export class OhosOfflineMeetingSpeech {
         }
         await OhosOfflineMeetingSpeech.removeRecursiveAsync(`${baseRoot}/${entry}`);
       }
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'cleanStaleVersionEntries', CohavoraLogger.formatSafeError(err as Object));
     }
   }
 
@@ -332,13 +344,15 @@ export class OhosOfflineMeetingSpeech {
       }
       const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
       return decoder.decodeToString(new Uint8Array(buf, 0, readLen));
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'readTextFileAsync', CohavoraLogger.formatSafeError(err as Object));
       return '';
     } finally {
       if (fileHandle !== null) {
         try {
           await fileIo.close(fileHandle);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'readTextFileAsync.close', CohavoraLogger.formatSafeError(err as Object));
         }
       }
     }
@@ -347,7 +361,8 @@ export class OhosOfflineMeetingSpeech {
   private static async hasReadyMarkerAsync(dirPath: string): Promise<boolean> {
     try {
       return await fileIo.access(`${dirPath}/${ASR_READY_MARKER}`);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'hasReadyMarkerAsync', CohavoraLogger.formatSafeError(err as Object));
       return false;
     }
   }
@@ -357,7 +372,9 @@ export class OhosOfflineMeetingSpeech {
       if (await fileIo.access(dirPath)) {
         return;
       }
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'ensureDirectory.access', CohavoraLogger.formatSafeError(err as Object));
+    }
     await fileIo.mkdir(dirPath, true);
   }
 
@@ -376,7 +393,9 @@ export class OhosOfflineMeetingSpeech {
       } else {
         await fileIo.unlink(targetPath);
       }
-    } catch (_) {}
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'removeRecursiveAsync', CohavoraLogger.formatSafeError(err as Object));
+    }
   }
 
   private static async writeTextFileAsync(filePath: string, text: string): Promise<void> {
@@ -419,7 +438,8 @@ export class OhosOfflineMeetingSpeech {
     let entries: Array<string> = [];
     try {
       entries = await context.resourceManager.getRawFileList(rawRelPath);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'copyRawDir.list', err as Object);
       return false;
     }
     if (entries.length === 0) {
@@ -442,7 +462,8 @@ export class OhosOfflineMeetingSpeech {
         if (subList.length > 0) {
           isSubdir = true;
         }
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'copyRawDir.probeSubdir', CohavoraLogger.formatSafeError(err as Object));
         isSubdir = false;
       }
       if (isSubdir) {
@@ -461,7 +482,9 @@ export class OhosOfflineMeetingSpeech {
           const bytes: Uint8Array = await context.resourceManager.getRawFileContent(nextRaw);
           await OhosOfflineMeetingSpeech.writeBytesFileAsync(nextDest, bytes);
           copiedAny = true;
-        } catch (_) {}
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'copyRawDir.writeFile', err as Object);
+        }
       }
     }
     return copiedAny;

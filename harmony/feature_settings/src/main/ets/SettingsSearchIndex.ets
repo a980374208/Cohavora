@@ -24,6 +24,15 @@ const ENTRY_SPECS: Array<SearchEntrySpec> = [
     keywords: ['profile', 'account', 'user', 'logout', '个人资料', '账号', '退出登录', '纪要']
   },
   {
+    id: 'profile_change_password',
+    titleKey: 'search_profile_pwd_title',
+    subtitleKey: 'search_profile_pwd_sub',
+    page: SettingsPage.Profile,
+    subTabIndex: 0,
+    highlightItemId: 'profile_change_password',
+    keywords: ['password', 'login', 'security', 'reset', '修改密码', '登录密码', '密码', '账号安全']
+  },
+  {
     id: 'appearance_theme',
     titleKey: 'appearance_section',
     subtitleKey: 'appearance_teal',
@@ -40,6 +49,14 @@ const ENTRY_SPECS: Array<SearchEntrySpec> = [
     keywords: ['language', 'locale', 'zh', 'en', 'chinese', 'english', 'system', '语言', '中文', '英文', '跟随系统']
   },
   {
+    id: 'network_hud',
+    titleKey: 'network_hud_title',
+    subtitleKey: 'network_hud_sub',
+    page: SettingsPage.General,
+    subTabIndex: 0,
+    keywords: ['network', 'qos', 'latency', 'loss', '网络', '延迟', '丢包', '码率']
+  },
+  {
     id: 'join_defaults',
     titleKey: 'join_defaults_section',
     subtitleKey: 'auto_mic_sub',
@@ -53,7 +70,11 @@ const ENTRY_SPECS: Array<SearchEntrySpec> = [
     subtitleKey: 'camera_mirror_sub',
     page: SettingsPage.AudioVideo,
     subTabIndex: 0,
-    keywords: ['camera', 'preview', 'xcomponent', 'mirror', '720p', '1080p', 'quality', '摄像头', '预览', '镜像', '清晰度', '分辨率']
+    keywords: [
+      'camera', 'preview', 'xcomponent', 'mirror', '720p', '1080p', 'quality',
+      'beauty', 'effects',
+      '摄像头', '预览', '镜像', '清晰度', '分辨率', '美颜', '虚拟背景', '背景虚化', '特效'
+    ]
   },
   {
     id: 'video_encoder',
@@ -102,6 +123,15 @@ const ENTRY_SPECS: Array<SearchEntrySpec> = [
     page: SettingsPage.SecurityPrivacy,
     subTabIndex: 0,
     keywords: ['e2ee', 'encrypt', 'fingerprint', 'aes', 'key', 'privacy', 'huks', 'ca', 'tls', '端到端', '加密', '密钥', '证书', '指纹', '安全']
+  },
+  {
+    id: 'security_biometric',
+    titleKey: 'search_sec_biometric_title',
+    subtitleKey: 'search_sec_biometric_sub',
+    page: SettingsPage.SecurityPrivacy,
+    subTabIndex: 0,
+    highlightItemId: 'security_biometric',
+    keywords: ['biometric', 'fingerprint', 'face', 'unlock', 'quick sign-in', '指纹', '面容', '生物识别', '快捷登录', '安全']
   },
   {
     id: 'ai_profiles',

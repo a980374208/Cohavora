@@ -30,6 +30,9 @@ export interface CallInviteMessage {
   endReason: string;
   isMeetingInvite?: boolean;
   meetingTitle?: string;
+  keyOffer?: string;
+  keyRoomSid?: string;
+  expiresAtMs?: number;
 }
 
 export interface CallSession {
@@ -50,6 +53,12 @@ export interface CallSession {
   isMeetingInvite?: boolean;
   meetingTitle?: string;
   e2eeEnabled?: boolean;
+  keyOffer?: string;
+  keyRoomSid?: string;
+  expiresAtMs?: number;
+  meetingId?: string;
+  callerUserId?: string;
+  calleeUserId?: string;
 }
 
 export interface IncomingCallBannerState {
@@ -64,6 +73,11 @@ export interface IncomingCallBannerState {
   meetingTitle?: string;
   e2eeEnabled?: boolean;
   e2eeRequired?: boolean;
+  meetingId?: string;
+  calleeUserId?: string;
+  keyOffer?: string;
+  keyRoomSid?: string;
+  expiresAtMs?: number;
 }
 
 export function createIdleCallSession(): CallSession {

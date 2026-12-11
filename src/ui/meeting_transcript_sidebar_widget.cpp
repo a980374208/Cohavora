@@ -4,6 +4,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_transcript_item_delegate.h"
 #include "src/ui/meeting_transcript_model.h"
+#include "src/ui/whiteboard/accessible_combo_box.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -12,13 +13,19 @@
 #include <QtCore/QHash>
 #include <QtCore/QSet>
 #include <QtGui/QClipboard>
+#include <QtGui/QLinearGradient>
+#include <QtGui/QPaintEvent>
+#include <QtGui/QPainter>
 #include <QtGui/QResizeEvent>
+#include <QtGui/QShowEvent>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QScrollBar>
+#include <QtWidgets/QSizePolicy>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
@@ -37,6 +44,37 @@ QString formatInlineMarkdownHtml(const QString &escapedText) {
     out.replace(boldRx, QStringLiteral("<b>\\1</b>"));
     return out;
 }
+
+class SidebarLeftEdgeShadowStrip final : public QWidget {
+public:
+    explicit SidebarLeftEdgeShadowStrip(QWidget *parent)
+        : QWidget(parent) {
+        setObjectName(QStringLiteral("TranscriptLeftEdgeShadow"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        Q_UNUSED(event);
+        if (width() <= 0 || height() <= 0) {
+            return;
+        }
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, false);
+
+        const QColor borderColor = Theme::color(Theme::ColorRole::Border);
+        p.setPen(QPen(borderColor, 1));
+        p.drawLine(0, 0, 0, height());
+        p.drawLine(1, 0, 1, height());
+
+        QLinearGradient shadow(2, 0, 10, 0);
+        shadow.setColorAt(0.0, QColor(0, 0, 0, 45));
+        shadow.setColorAt(1.0, QColor(0, 0, 0, 0));
+        p.fillRect(QRect(2, 0, 8, height()), shadow);
+    }
+};
 
 } // namespace
 
@@ -59,6 +97,7 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     // 1. Header
     auto *headerWidget = new QWidget(this);
     headerWidget->setMinimumHeight(44);
+    headerWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *headerLayout = new QHBoxLayout(headerWidget);
     headerLayout->setContentsMargins(14, 6, 10, 6);
     headerLayout->setSpacing(6);
@@ -69,14 +108,15 @@ void MeetingTranscriptSidebarWidget::setupUi() {
 
     _statusBadgeLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Idle"), headerWidget);
     _statusBadgeLabel->setObjectName(QStringLiteral("TranscriptStatusBadge"));
-    Theme::setStyleVariant(*_statusBadgeLabel, "meeting-chat-sidebar-widget-timelabel");
+    _statusBadgeLabel->setProperty("active", false);
     headerLayout->addWidget(_statusBadgeLabel);
 
     headerLayout->addStretch();
 
     _toggleTranscribeBtn = new QPushButton(
         QCoreApplication::translate("MeetingUI", "Start"), headerWidget);
-    _toggleTranscribeBtn->setObjectName(QStringLiteral("MediaBtn"));
+    _toggleTranscribeBtn->setObjectName(QStringLiteral("TranscriptToggleBtn"));
+    _toggleTranscribeBtn->setProperty("running", false);
     _toggleTranscribeBtn->setCursor(Qt::PointingHandCursor);
     _toggleTranscribeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Start or stop live transcription"));
     connect(_toggleTranscribeBtn, &QPushButton::clicked,
@@ -94,12 +134,19 @@ void MeetingTranscriptSidebarWidget::setupUi() {
 
     // 2. Mode tab bar
     auto *tabRow = new QWidget(this);
-    auto *tabLayout = new QHBoxLayout(tabRow);
-    tabLayout->setContentsMargins(12, 4, 12, 6);
-    tabLayout->setSpacing(6);
+    tabRow->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto *tabRowLayout = new QHBoxLayout(tabRow);
+    tabRowLayout->setContentsMargins(12, 4, 12, 8);
+    tabRowLayout->setSpacing(0);
+
+    auto *tabBar = new QWidget(tabRow);
+    tabBar->setObjectName(QStringLiteral("TranscriptTabBar"));
+    auto *tabLayout = new QHBoxLayout(tabBar);
+    tabLayout->setContentsMargins(3, 3, 3, 3);
+    tabLayout->setSpacing(4);
 
     _transcriptTabBtn = new QPushButton(
-        QCoreApplication::translate("MeetingUI", "Live Transcript"), tabRow);
+        QCoreApplication::translate("MeetingUI", "Live Transcript"), tabBar);
     _transcriptTabBtn->setObjectName(QStringLiteral("TranscriptTabBtn"));
     _transcriptTabBtn->setCheckable(true);
     _transcriptTabBtn->setChecked(true);
@@ -109,7 +156,7 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     tabLayout->addWidget(_transcriptTabBtn, 1);
 
     _minutesTabBtn = new QPushButton(
-        QCoreApplication::translate("MeetingUI", "Structured Minutes"), tabRow);
+        QCoreApplication::translate("MeetingUI", "Structured Minutes"), tabBar);
     _minutesTabBtn->setObjectName(QStringLiteral("MinutesTabBtn"));
     _minutesTabBtn->setCheckable(true);
     _minutesTabBtn->setCursor(Qt::PointingHandCursor);
@@ -117,6 +164,7 @@ void MeetingTranscriptSidebarWidget::setupUi() {
         this, &MeetingTranscriptSidebarWidget::switchToMinutesTab);
     tabLayout->addWidget(_minutesTabBtn, 1);
 
+    tabRowLayout->addWidget(tabBar);
     rootLayout->addWidget(tabRow);
 
     // 3. Stacked pages
@@ -127,11 +175,13 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     auto *transcriptPage = new QWidget(_pageStack);
     auto *transcriptLayout = new QVBoxLayout(transcriptPage);
     transcriptLayout->setContentsMargins(0, 0, 0, 0);
-    transcriptLayout->setSpacing(6);
+    transcriptLayout->setSpacing(4);
 
     auto *filterBar = new QWidget(transcriptPage);
+    filterBar->setObjectName(QStringLiteral("TranscriptFilterBar"));
+    filterBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *filterLayout = new QHBoxLayout(filterBar);
-    filterLayout->setContentsMargins(12, 2, 12, 2);
+    filterLayout->setContentsMargins(12, 2, 12, 6);
     filterLayout->setSpacing(6);
 
     _searchEdit = new QLineEdit(filterBar);
@@ -140,8 +190,10 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     _searchEdit->setClearButtonEnabled(true);
     filterLayout->addWidget(_searchEdit, 1);
 
-    _speakerCombo = new QComboBox(filterBar);
+    _speakerCombo = MeetingUI::createAccessibleComboBox(filterBar);
     _speakerCombo->setObjectName(QStringLiteral("TranscriptSpeakerCombo"));
+    _speakerCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Transcript Speaker Filter"));
+    Theme::setStyleVariant(*_speakerCombo, "compact-choice");
     _speakerCombo->setMinimumWidth(96);
     _speakerCombo->setMaximumWidth(140);
     _speakerCombo->addItem(QCoreApplication::translate("MeetingUI", "All Speakers"), QString());
@@ -149,22 +201,30 @@ void MeetingTranscriptSidebarWidget::setupUi() {
 
     transcriptLayout->addWidget(filterBar);
 
+    _transcriptBodyStack = new QStackedWidget(transcriptPage);
+    auto *emptyPage = new QWidget(_transcriptBodyStack);
+    auto *emptyLayout = new QVBoxLayout(emptyPage);
+    emptyLayout->setContentsMargins(20, 24, 20, 24);
+    emptyLayout->setSpacing(0);
+    emptyLayout->addStretch(1);
+
     _emptyTranscriptHint = new QLabel(
         QCoreApplication::translate(
             "MeetingUI",
             "Live multi-speaker transcripts will appear here once speech recognition is active."),
-        transcriptPage);
+        emptyPage);
     _emptyTranscriptHint->setWordWrap(true);
     _emptyTranscriptHint->setAlignment(Qt::AlignCenter);
-    _emptyTranscriptHint->setContentsMargins(20, 24, 20, 24);
     Theme::setStyleVariant(*_emptyTranscriptHint, "meeting-chat-sidebar-widget-timelabel");
-    transcriptLayout->addWidget(_emptyTranscriptHint);
+    emptyLayout->addWidget(_emptyTranscriptHint);
+    emptyLayout->addStretch(1);
+    _transcriptBodyStack->addWidget(emptyPage);
 
     _model = new MeetingTranscriptModel(this);
     _proxyModel = new MeetingTranscriptFilterProxyModel(this);
     _proxyModel->setSourceModel(_model);
 
-    _listView = new QListView(transcriptPage);
+    _listView = new QListView(_transcriptBodyStack);
     _listView->setObjectName(QStringLiteral("TranscriptListView"));
     _listView->setModel(_proxyModel);
     _listView->setUniformItemSizes(false);
@@ -177,12 +237,14 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     _listView->setContextMenuPolicy(Qt::CustomContextMenu);
     _delegate = new MeetingTranscriptItemDelegate(_listView);
     _listView->setItemDelegate(_delegate);
-    transcriptLayout->addWidget(_listView, 1);
+    _transcriptBodyStack->addWidget(_listView);
+    transcriptLayout->addWidget(_transcriptBodyStack, 1);
 
     auto *transcriptFooter = new QWidget(transcriptPage);
     transcriptFooter->setObjectName(QStringLiteral("BottomInputPanel"));
+    transcriptFooter->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *footerLayout = new QHBoxLayout(transcriptFooter);
-    footerLayout->setContentsMargins(12, 8, 12, 10);
+    footerLayout->setContentsMargins(12, 10, 12, 10);
     footerLayout->setSpacing(6);
 
     _countLabel = new QLabel(QCoreApplication::translate("MeetingUI", "0 segments"), transcriptFooter);
@@ -191,7 +253,7 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     footerLayout->addStretch();
 
     _exportTranscriptBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export .md"), transcriptFooter);
-    _exportTranscriptBtn->setObjectName(QStringLiteral("MediaBtn"));
+    _exportTranscriptBtn->setObjectName(QStringLiteral("TranscriptSecondaryBtn"));
     _exportTranscriptBtn->setCursor(Qt::PointingHandCursor);
     connect(_exportTranscriptBtn, &QPushButton::clicked,
         this, &MeetingTranscriptSidebarWidget::onExportTranscriptClicked);
@@ -199,7 +261,7 @@ void MeetingTranscriptSidebarWidget::setupUi() {
 
     _generateMinutesBtn = new QPushButton(
         QCoreApplication::translate("MeetingUI", "Generate Minutes"), transcriptFooter);
-    _generateMinutesBtn->setObjectName(QStringLiteral("SendBtn"));
+    _generateMinutesBtn->setObjectName(QStringLiteral("TranscriptPrimaryBtn"));
     _generateMinutesBtn->setCursor(Qt::PointingHandCursor);
     _generateMinutesBtn->setEnabled(false);
     connect(_generateMinutesBtn, &QPushButton::clicked,
@@ -226,14 +288,14 @@ void MeetingTranscriptSidebarWidget::setupUi() {
 
     _refreshMinutesBtn = new QPushButton(
         QCoreApplication::translate("MeetingUI", "Generate / Refresh"), minutesPage);
-    _refreshMinutesBtn->setObjectName(QStringLiteral("SendBtn"));
+    _refreshMinutesBtn->setObjectName(QStringLiteral("TranscriptPrimaryBtn"));
     _refreshMinutesBtn->setCursor(Qt::PointingHandCursor);
     connect(_refreshMinutesBtn, &QPushButton::clicked,
         this, &MeetingTranscriptSidebarWidget::generateMinutesRequested);
     minutesToolbar->addWidget(_refreshMinutesBtn);
 
     _editMinutesBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Edit"), minutesPage);
-    _editMinutesBtn->setObjectName(QStringLiteral("MediaBtn"));
+    _editMinutesBtn->setObjectName(QStringLiteral("TranscriptSecondaryBtn"));
     _editMinutesBtn->setCursor(Qt::PointingHandCursor);
     connect(_editMinutesBtn, &QPushButton::clicked,
         this, &MeetingTranscriptSidebarWidget::onToggleEditMinutesClicked);
@@ -242,7 +304,7 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     minutesToolbar->addStretch();
 
     _exportMinutesBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export .md"), minutesPage);
-    _exportMinutesBtn->setObjectName(QStringLiteral("MediaBtn"));
+    _exportMinutesBtn->setObjectName(QStringLiteral("TranscriptSecondaryBtn"));
     _exportMinutesBtn->setCursor(Qt::PointingHandCursor);
     connect(_exportMinutesBtn, &QPushButton::clicked,
         this, &MeetingTranscriptSidebarWidget::onExportFullArchiveClicked);
@@ -301,6 +363,9 @@ void MeetingTranscriptSidebarWidget::setupUi() {
 
     updateTranscriptMeta();
     refreshMinutesView();
+
+    _leftEdgeShadowStrip = new SidebarLeftEdgeShadowStrip(this);
+    syncLeftEdgeShadowStrip();
 }
 
 void MeetingTranscriptSidebarWidget::setMeetingInfo(
@@ -323,11 +388,23 @@ void MeetingTranscriptSidebarWidget::setTranscriptionStatus(
         } else {
             _statusBadgeLabel->setText(QCoreApplication::translate("MeetingUI", "Idle"));
         }
+        _statusBadgeLabel->setProperty("active", localRunning || roomAgentOnline);
+        if (auto *s = _statusBadgeLabel->style()) {
+            s->unpolish(_statusBadgeLabel);
+            s->polish(_statusBadgeLabel);
+        }
+        _statusBadgeLabel->update();
     }
     if (_toggleTranscribeBtn) {
         _toggleTranscribeBtn->setText(localRunning
             ? QCoreApplication::translate("MeetingUI", "Stop")
             : QCoreApplication::translate("MeetingUI", "Start"));
+        _toggleTranscribeBtn->setProperty("running", localRunning);
+        if (auto *s = _toggleTranscribeBtn->style()) {
+            s->unpolish(_toggleTranscribeBtn);
+            s->polish(_toggleTranscribeBtn);
+        }
+        _toggleTranscribeBtn->update();
     }
 }
 
@@ -492,11 +569,33 @@ void MeetingTranscriptSidebarWidget::clearAll() {
     refreshMinutesView();
 }
 
+void MeetingTranscriptSidebarWidget::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter p(this);
+    p.fillRect(rect(), Theme::color(Theme::ColorRole::Surface));
+}
+
 void MeetingTranscriptSidebarWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
+    syncLeftEdgeShadowStrip();
     if (_relayoutTimer) {
         _relayoutTimer->start(24);
     }
+}
+
+void MeetingTranscriptSidebarWidget::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    syncLeftEdgeShadowStrip();
+}
+
+void MeetingTranscriptSidebarWidget::syncLeftEdgeShadowStrip() {
+    if (!_leftEdgeShadowStrip) {
+        return;
+    }
+    constexpr int kShadowStripWidth = 10;
+    _leftEdgeShadowStrip->setGeometry(0, 0, kShadowStripWidth, height());
+    _leftEdgeShadowStrip->raise();
+    _leftEdgeShadowStrip->update();
 }
 
 void MeetingTranscriptSidebarWidget::syncSpeakerCombo() {
@@ -520,6 +619,9 @@ void MeetingTranscriptSidebarWidget::syncSpeakerCombo() {
 
 void MeetingTranscriptSidebarWidget::updateTranscriptMeta() {
     const int count = _model ? _model->entries().size() : 0;
+    if (_transcriptBodyStack) {
+        _transcriptBodyStack->setCurrentIndex(count == 0 ? 0 : 1);
+    }
     if (_emptyTranscriptHint) {
         _emptyTranscriptHint->setVisible(count == 0);
     }
@@ -711,19 +813,6 @@ void MeetingTranscriptSidebarWidget::syncThemeVisuals() {
     if (_speakerCombo) {
         Theme::styleChoiceControls(*_speakerCombo, tone);
     }
-    const auto styleTab = [](QPushButton *btn, bool selected) {
-        if (!btn) return;
-        const QColor bg = selected ? Theme::color(Theme::ColorRole::Accent) : Theme::color(Theme::ColorRole::SurfaceAlt);
-        const QColor fg = selected ? Theme::color(Theme::ColorRole::OnAccent) : Theme::color(Theme::ColorRole::TextSecondary);
-        const QColor border = Theme::color(selected ? Theme::ColorRole::Accent : Theme::ColorRole::Border);
-        btn->setStyleSheet(QStringLiteral(
-            "QPushButton { background-color: %1; color: %2; border: 1px solid %3; "
-            "border-radius: 6px; padding: 6px 10px; font-size: 12px; font-weight: 600; }")
-            .arg(bg.name(QColor::HexArgb), fg.name(QColor::HexArgb), border.name(QColor::HexArgb)));
-    };
-    const int page = _pageStack ? _pageStack->currentIndex() : 0;
-    styleTab(_transcriptTabBtn, page == 0);
-    styleTab(_minutesTabBtn, page == 1);
 
     if (_minutesPreview) {
         _minutesPreview->setStyleSheet(QStringLiteral(
@@ -747,6 +836,8 @@ void MeetingTranscriptSidebarWidget::syncThemeVisuals() {
                  Theme::color(Theme::ColorRole::Text).name(QColor::HexArgb),
                  Theme::color(Theme::ColorRole::Border).name(QColor::HexArgb)));
     }
+    syncLeftEdgeShadowStrip();
+    update();
 }
 
 QString MeetingTranscriptSidebarWidget::renderMinutesMarkdownToHtml(const QString &markdown) {

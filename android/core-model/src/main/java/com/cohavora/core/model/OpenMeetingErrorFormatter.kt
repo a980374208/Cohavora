@@ -16,6 +16,10 @@ object OpenMeetingErrorFormatter {
         100002 -> AppStrings.get(S.model_err_wrong_credentials)
         100003, 1101 -> AppStrings.get(S.model_err_account_not_found)
         100010 -> AppStrings.get(S.model_err_kicked_other_device)
+        100012 -> AppStrings.get(S.model_err_account_disabled)
+        100013 -> AppStrings.get(S.model_err_password_changed)
+        100015 -> AppStrings.get(S.model_err_refresh_token_expired)
+        100011, 100014, 100016 -> AppStrings.get(S.model_err_session_revoked)
         100004, in 1501..1507 -> AppStrings.get(S.model_err_session_expired)
         200001 -> AppStrings.get(S.model_err_already_in_meeting_elsewhere)
         200002 -> AppStrings.get(S.model_err_wrong_meeting_password)
@@ -153,6 +157,10 @@ object OpenMeetingErrorFormatter {
             26 -> AppStrings.get(S.model_err_server_data)
             27 -> AppStrings.get(S.model_err_parse_failed)
             28 -> raw.ifBlank { AppStrings.get(S.model_err_code_fallback, error.code) }
+            30 -> AppStrings.get(S.model_err_account_disabled)
+            31 -> AppStrings.get(S.model_err_password_changed)
+            32 -> AppStrings.get(S.model_err_session_revoked)
+            33 -> AppStrings.get(S.model_err_refresh_token_expired)
             else -> raw.ifBlank { AppStrings.get(S.model_err_code_fallback, error.code) }
         }
     }

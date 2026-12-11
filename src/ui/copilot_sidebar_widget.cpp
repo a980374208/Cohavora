@@ -120,6 +120,37 @@ protected:
 	}
 };
 
+class InnerLeftEdgeShadowOverlay final : public QWidget {
+public:
+	explicit InnerLeftEdgeShadowOverlay(QWidget *parent)
+		: QWidget(parent) {
+		setObjectName(QStringLiteral("CopilotInnerLeftEdgeShadow"));
+		setAttribute(Qt::WA_TransparentForMouseEvents, true);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+		setFocusPolicy(Qt::NoFocus);
+		Theme::observeChanges(*this, [this] { update(); });
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		if (width() <= 0 || height() <= 0) {
+			return;
+		}
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, false);
+
+		const QColor borderColor = Theme::color(Theme::ColorRole::Border);
+		p.setPen(QPen(borderColor, 1));
+		p.drawLine(0, 0, 0, height());
+		p.drawLine(1, 0, 1, height());
+
+		QLinearGradient shadow(2, 0, 10, 0);
+		shadow.setColorAt(0.0, QColor(0, 0, 0, 45));
+		shadow.setColorAt(1.0, QColor(0, 0, 0, 0));
+		p.fillRect(QRect(2, 0, 8, height()), shadow);
+	}
+};
+
 // High-density symmetric vertical bar waveform UI placeholder for Dictation.
 class DictationWaveformWidget final : public QWidget {
 public:
@@ -743,6 +774,10 @@ CopilotSidebarWidget::~CopilotSidebarWidget() {
 		_leftEdgeShadow->deleteLater();
 		_leftEdgeShadow.clear();
 	}
+	if (_innerLeftEdgeShadow) {
+		_innerLeftEdgeShadow->deleteLater();
+		_innerLeftEdgeShadow.clear();
+	}
 }
 
 void CopilotSidebarWidget::setLeftEdgeShadowEnabled(bool enabled) {
@@ -751,6 +786,15 @@ void CopilotSidebarWidget::setLeftEdgeShadowEnabled(bool enabled) {
 	}
 	_leftEdgeShadowEnabled = enabled;
 	syncLeftEdgeShadow();
+	syncInnerLeftEdgeShadow();
+}
+
+void CopilotSidebarWidget::setInnerLeftEdgeShadowEnabled(bool enabled) {
+	if (_innerLeftEdgeShadowEnabled == enabled) {
+		return;
+	}
+	_innerLeftEdgeShadowEnabled = enabled;
+	syncInnerLeftEdgeShadow();
 }
 
 void CopilotSidebarWidget::setExpanded(bool expanded) {
@@ -1279,6 +1323,7 @@ void CopilotSidebarWidget::buildUi() {
 
 	_dictationMicCombo = MeetingUI::createAccessibleComboBox(_dictationCard);
 	_dictationMicCombo->setObjectName(QStringLiteral("CopilotDictationMicCombo"));
+	Theme::setStyleVariant(*_dictationMicCombo, "compact-choice");
 	_dictationMicCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Dictation microphone"));
 	_dictationMicCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 	_dictationMicCombo->setMinimumContentsLength(10);
@@ -1624,6 +1669,9 @@ void CopilotSidebarWidget::syncThemeVisuals() {
 	}
 	if (_leftEdgeShadow) {
 		_leftEdgeShadow->update();
+	}
+	if (_innerLeftEdgeShadow) {
+		_innerLeftEdgeShadow->update();
 	}
 	if (_historyList && _historyList->viewport()) {
 		_historyList->viewport()->update();
@@ -3468,6 +3516,27 @@ void CopilotSidebarWidget::syncLeftEdgeShadow() {
 	_leftEdgeShadow->update();
 }
 
+void CopilotSidebarWidget::syncInnerLeftEdgeShadow() {
+	if (!_innerLeftEdgeShadowEnabled || _leftEdgeShadowEnabled) {
+		if (_innerLeftEdgeShadow) {
+			_innerLeftEdgeShadow->hide();
+		}
+		return;
+	}
+	if (!_innerLeftEdgeShadow) {
+		_innerLeftEdgeShadow = new InnerLeftEdgeShadowOverlay(this);
+	}
+	if (!isVisible() || width() <= 0 || height() <= 0) {
+		_innerLeftEdgeShadow->hide();
+		return;
+	}
+	constexpr int kInnerShadowWidth = 10;
+	_innerLeftEdgeShadow->setGeometry(0, 0, kInnerShadowWidth, height());
+	_innerLeftEdgeShadow->show();
+	_innerLeftEdgeShadow->raise();
+	_innerLeftEdgeShadow->update();
+}
+
 void CopilotSidebarWidget::changeEvent(QEvent *event) {
 	QWidget::changeEvent(event);
 	if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
@@ -3475,8 +3544,12 @@ void CopilotSidebarWidget::changeEvent(QEvent *event) {
 		if (_leftEdgeShadow) {
 			_leftEdgeShadow->update();
 		}
+		if (_innerLeftEdgeShadow) {
+			_innerLeftEdgeShadow->update();
+		}
 	} else if (event->type() == QEvent::ParentChange) {
 		syncLeftEdgeShadow();
+		syncInnerLeftEdgeShadow();
 	} else if (event->type() == QEvent::LanguageChange) {
 		retranslateUi();
 	}
@@ -3594,6 +3667,7 @@ void CopilotSidebarWidget::showEvent(QShowEvent *event) {
 	updateModePermLabel();
 	updateScrollToBottomButton();
 	syncLeftEdgeShadow();
+	syncInnerLeftEdgeShadow();
 }
 
 void CopilotSidebarWidget::hideEvent(QHideEvent *event) {
@@ -3604,11 +3678,15 @@ void CopilotSidebarWidget::hideEvent(QHideEvent *event) {
 	if (_leftEdgeShadow) {
 		_leftEdgeShadow->hide();
 	}
+	if (_innerLeftEdgeShadow) {
+		_innerLeftEdgeShadow->hide();
+	}
 }
 
 void CopilotSidebarWidget::moveEvent(QMoveEvent *event) {
 	QWidget::moveEvent(event);
 	syncLeftEdgeShadow();
+	syncInnerLeftEdgeShadow();
 }
 
 void CopilotSidebarWidget::resizeEvent(QResizeEvent *event) {
@@ -3622,6 +3700,7 @@ void CopilotSidebarWidget::resizeEvent(QResizeEvent *event) {
 		updateCompletionPopup();
 	}
 	syncLeftEdgeShadow();
+	syncInnerLeftEdgeShadow();
 }
 
 bool CopilotSidebarWidget::eventFilter(QObject *watched, QEvent *event) {

@@ -403,6 +403,7 @@ bool ParseRcInput(napi_env env, napi_value obj, cohavora_rc_input* out) {
     out->code = GetPropInt32(env, obj, "code", 0);
     out->down = GetPropBool(env, obj, "down", false) ? 1 : 0;
     out->extended = GetPropBool(env, obj, "extended", false) ? 1 : 0;
+    out->key_encoding = static_cast<uint8_t>(GetPropUint32(env, obj, "keyEncoding", 0));
     return true;
 }
 
@@ -415,6 +416,7 @@ napi_value RcInputToObject(napi_env env, const cohavora_rc_input& in) {
     SetProp(env, obj, "code", MakeInt32(env, in.code));
     SetProp(env, obj, "down", MakeBool(env, in.down != 0));
     SetProp(env, obj, "extended", MakeBool(env, in.extended != 0));
+    SetProp(env, obj, "keyEncoding", MakeUint32(env, in.key_encoding));
     return obj;
 }
 
@@ -988,6 +990,113 @@ napi_value NapiRcRuntimeStop(napi_env env, napi_callback_info info) {
         return MakeInt32(env, COHAVORA_BIZ_STATUS_INVALID_ARGUMENT);
     }
     return MakeInt32(env, cohavora_rc_runtime_stop(b->runtime, reason));
+}
+
+constexpr HandleMagic kRcInputShaperMagic = static_cast<HandleMagic>(0x43524353u);
+constexpr HandleMagic kChatTextDedupMagic = static_cast<HandleMagic>(0x43435444u);
+
+napi_value MakeRcShaperBatchResult(
+    napi_env env,
+    cohavora_business_status st,
+    const cohavora_rc_input* items,
+    size_t count) {
+    napi_value arr = nullptr;
+    napi_create_array_with_length(env, count, &arr);
+    for (size_t i = 0; i < count; ++i) {
+        napi_set_element(env, arr, static_cast<uint32_t>(i), RcInputToObject(env, items[i]));
+    }
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    SetProp(env, obj, "status", MakeInt32(env, st));
+    SetProp(env, obj, "items", arr);
+    return obj;
+}
+
+napi_value NapiRcInputShaperCreate(napi_env env, napi_callback_info) {
+    return WrapHandle(
+        env,
+        kRcInputShaperMagic,
+        cohavora_rc_input_shaper_create(),
+        [](void* p) {
+            cohavora_rc_input_shaper_destroy(static_cast<cohavora_rc_input_shaper*>(p));
+        });
+}
+
+napi_value NapiRcInputShaperDestroy(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc >= 1) {
+        if (auto* s = static_cast<cohavora_rc_input_shaper*>(
+                ClearHandle(env, argv[0], kRcInputShaperMagic))) {
+            cohavora_rc_input_shaper_destroy(s);
+        }
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiRcInputShaperReset(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* s = argc >= 1
+        ? UnwrapHandle<cohavora_rc_input_shaper>(env, argv[0], kRcInputShaperMagic)
+        : nullptr;
+    if (s) {
+        cohavora_rc_input_shaper_reset(s);
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiRcInputShaperOffer(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* s = argc >= 1
+        ? UnwrapHandle<cohavora_rc_input_shaper>(env, argv[0], kRcInputShaperMagic)
+        : nullptr;
+    cohavora_rc_input in{};
+    uint64_t now_ms = 0;
+    bool soft_bp = false;
+    if (!s || argc < 4 || !ParseRcInput(env, argv[1], &in) ||
+        !GetUint64(env, argv[2], &now_ms) || !GetBool(env, argv[3], &soft_bp)) {
+        return MakeRcShaperBatchResult(env, COHAVORA_BIZ_STATUS_INVALID_ARGUMENT, nullptr, 0);
+    }
+    cohavora_rc_input batch[4]{};
+    size_t count = 0;
+    const auto st = cohavora_rc_input_shaper_offer(
+        s,
+        &in,
+        now_ms,
+        soft_bp ? 1u : 0u,
+        batch,
+        sizeof(batch) / sizeof(batch[0]),
+        &count);
+    return MakeRcShaperBatchResult(env, st, batch, st == COHAVORA_BIZ_STATUS_OK ? count : 0);
+}
+
+napi_value NapiRcInputShaperFlush(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* s = argc >= 1
+        ? UnwrapHandle<cohavora_rc_input_shaper>(env, argv[0], kRcInputShaperMagic)
+        : nullptr;
+    uint64_t now_ms = 0;
+    bool soft_bp = false;
+    if (!s || argc < 3 || !GetUint64(env, argv[1], &now_ms) || !GetBool(env, argv[2], &soft_bp)) {
+        return MakeRcShaperBatchResult(env, COHAVORA_BIZ_STATUS_INVALID_ARGUMENT, nullptr, 0);
+    }
+    cohavora_rc_input batch[4]{};
+    size_t count = 0;
+    const auto st = cohavora_rc_input_shaper_flush(
+        s,
+        now_ms,
+        soft_bp ? 1u : 0u,
+        batch,
+        sizeof(batch) / sizeof(batch[0]),
+        &count);
+    return MakeRcShaperBatchResult(env, st, batch, st == COHAVORA_BIZ_STATUS_OK ? count : 0);
 }
 
 napi_value NapiAnnotationValidEnvelope(napi_env env, napi_callback_info info) {
@@ -1589,6 +1698,141 @@ napi_value NapiChatBuildMediaResumeJson(napi_env env, napi_callback_info info) {
         return MakeString(env, "");
     }
     return MakeStringView(env, std::string_view(buf.data(), out_len));
+}
+
+napi_value NapiChatTextDedupCreate(napi_env env, napi_callback_info) {
+    return WrapHandle(
+        env,
+        kChatTextDedupMagic,
+        cohavora_chat_text_dedup_create(),
+        [](void* p) {
+            cohavora_chat_text_dedup_destroy(static_cast<cohavora_chat_text_dedup*>(p));
+        });
+}
+
+napi_value NapiChatTextDedupDestroy(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc >= 1) {
+        if (auto* d = static_cast<cohavora_chat_text_dedup*>(
+                ClearHandle(env, argv[0], kChatTextDedupMagic))) {
+            cohavora_chat_text_dedup_destroy(d);
+        }
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiChatTextDedupClear(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* d = argc >= 1
+        ? UnwrapHandle<cohavora_chat_text_dedup>(env, argv[0], kChatTextDedupMagic)
+        : nullptr;
+    if (d) {
+        cohavora_chat_text_dedup_clear(d);
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiChatTextDedupTryAdmit(napi_env env, napi_callback_info info) {
+    size_t argc = 9;
+    napi_value argv[9]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* d = argc >= 1
+        ? UnwrapHandle<cohavora_chat_text_dedup>(env, argv[0], kChatTextDedupMagic)
+        : nullptr;
+    uint64_t coord_session = 0;
+    uint64_t room_gen = 0;
+    uint64_t inc = 0;
+    uint64_t enc_rev = 0;
+    std::string room_sid, sender_id, wire_msg_id;
+    int64_t now_ms = 0;
+    if (!d || argc < 9 ||
+        !GetUint64(env, argv[1], &coord_session) ||
+        !GetUint64(env, argv[2], &room_gen) ||
+        !GetUint64(env, argv[3], &inc) ||
+        !GetUint64(env, argv[4], &enc_rev) ||
+        !GetOptionalUtf8(env, argv[5], &room_sid) ||
+        !GetOptionalUtf8(env, argv[6], &sender_id) ||
+        !GetOptionalUtf8(env, argv[7], &wire_msg_id) ||
+        !GetInt64(env, argv[8], &now_ms)) {
+        return MakeBool(env, false);
+    }
+    const uint8_t admitted = cohavora_chat_text_dedup_try_admit(
+        d,
+        coord_session,
+        room_gen,
+        inc,
+        enc_rev,
+        room_sid.c_str(),
+        sender_id.c_str(),
+        wire_msg_id.c_str(),
+        now_ms);
+    return MakeBool(env, admitted != 0);
+}
+
+napi_value NapiChatFormatRemoteUiId(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string sender_id, wire_msg_id;
+    int64_t seq = 0;
+    uint64_t local_counter = 0;
+    if (argc < 4 ||
+        !GetOptionalUtf8(env, argv[0], &sender_id) ||
+        !GetOptionalUtf8(env, argv[1], &wire_msg_id) ||
+        !GetInt64(env, argv[2], &seq) ||
+        !GetUint64(env, argv[3], &local_counter)) {
+        return MakeString(env, "");
+    }
+    char stack_buf[512]{};
+    size_t out_len = 0;
+    const auto st = cohavora_chat_format_remote_ui_id(
+        sender_id.c_str(),
+        wire_msg_id.c_str(),
+        seq,
+        local_counter,
+        stack_buf,
+        sizeof(stack_buf),
+        &out_len);
+    if (st == COHAVORA_BIZ_STATUS_OK) {
+        return MakeStringView(env, std::string_view(stack_buf, out_len));
+    }
+    if (st == COHAVORA_BIZ_STATUS_BUFFER_TOO_SMALL && out_len > 0) {
+        std::string buf(out_len + 1u, '\0');
+        size_t out_len2 = 0;
+        if (cohavora_chat_format_remote_ui_id(
+                sender_id.c_str(),
+                wire_msg_id.c_str(),
+                seq,
+                local_counter,
+                buf.data(),
+                buf.size(),
+                &out_len2) == COHAVORA_BIZ_STATUS_OK) {
+            return MakeStringView(env, std::string_view(buf.data(), out_len2));
+        }
+    }
+    return MakeString(env, "");
+}
+
+napi_value NapiChatCanRemoteRecall(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string actor_id, entry_sender_id;
+    bool entry_is_mine = false;
+    if (argc < 3 ||
+        !GetOptionalUtf8(env, argv[0], &actor_id) ||
+        !GetBool(env, argv[1], &entry_is_mine) ||
+        !GetOptionalUtf8(env, argv[2], &entry_sender_id)) {
+        return MakeBool(env, false);
+    }
+    return MakeBool(env, cohavora_chat_can_remote_recall(
+        actor_id.c_str(),
+        entry_is_mine ? 1u : 0u,
+        entry_sender_id.c_str()) != 0);
 }
 
 napi_value NapiAttachmentAssemblerCreate(napi_env env, napi_callback_info) {
@@ -3302,7 +3546,7 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
         ag = cohavora_call_invite_auth_generation(c);
     }
 
-    auto j = nlohmann::json::parse(event_json, nullptr, false);
+    const auto j = nlohmann::json::parse(event_json, nullptr, false);
     if (j.is_discarded() || !j.is_object()) {
         napi_value err_obj = nullptr;
         napi_create_object(env, &err_obj);
@@ -3313,8 +3557,62 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
         return err_obj;
     }
 
-    if (j.contains("localInMeeting")) {
-        local_in_meeting = JsonBoolField(j, "localInMeeting", nullptr, local_in_meeting);
+    const auto payload_it = j.find("payload");
+    const nlohmann::json& body =
+        (payload_it != j.end() && payload_it->is_object()) ? *payload_it : j;
+    const auto session_it = body.find("session");
+    const nlohmann::json& sess_j =
+        (session_it != body.end() && session_it->is_object()) ? *session_it : body;
+
+    auto str_field = [&](const char* k1,
+                         const char* k2 = nullptr,
+                         const std::string& def_val = {}) -> std::string {
+        for (const nlohmann::json* src : {&sess_j, &body, &j}) {
+            std::string val = JsonStringField(*src, k1, k2);
+            if (!val.empty()) return val;
+        }
+        return def_val;
+    };
+    auto bool_field = [&](const char* k1,
+                          const char* k2 = nullptr,
+                          bool def_val = false) -> bool {
+        for (const nlohmann::json* src : {&sess_j, &body, &j}) {
+            for (const char* key : {k1, k2}) {
+                if (!key) continue;
+                auto it = src->find(key);
+                if (it != src->end()) {
+                    if (it->is_boolean()) return it->get<bool>();
+                    if (it->is_number_integer()) return it->get<int64_t>() != 0;
+                }
+            }
+        }
+        return def_val;
+    };
+    auto int64_field = [&](const char* k1,
+                           const char* k2 = nullptr,
+                           int64_t def_val = 0) -> int64_t {
+        for (const nlohmann::json* src : {&sess_j, &body, &j}) {
+            for (const char* key : {k1, k2}) {
+                if (!key) continue;
+                auto it = src->find(key);
+                if (it != src->end() && it->is_number()) {
+                    return it->get<int64_t>();
+                }
+            }
+        }
+        return def_val;
+    };
+    auto ascii_lower = [](std::string s) -> std::string {
+        for (char& ch : s) {
+            if (ch >= 'A' && ch <= 'Z') {
+                ch = static_cast<char>(ch - 'A' + 'a');
+            }
+        }
+        return s;
+    };
+
+    if (j.contains("localInMeeting") || body.contains("localInMeeting")) {
+        local_in_meeting = bool_field("localInMeeting", nullptr, local_in_meeting);
     }
     const int64_t ag_override = JsonInt64Field(j, "authGeneration", "authGen", 0);
     if (ag_override > 0) {
@@ -3325,25 +3623,29 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
     if (type_str.empty()) {
         type_str = JsonStringField(j, "kind");
     }
+    if (type_str.empty()) {
+        type_str = JsonStringField(body, "type", "event");
+    }
+    if (type_str.empty()) {
+        type_str = JsonStringField(body, "kind");
+    }
 
-    const std::string call_id = JsonStringField(j, "callID", "callId");
+    const std::string call_id = str_field("callID", "callId");
     ParsedSessionMeta meta{};
-    meta.storage.e2ee_required = JsonBoolField(j, "e2eeRequired");
-    meta.storage.encryption_policy_known = JsonBoolField(j, "encryptionPolicyKnown");
-    meta.storage.timeout_sec = static_cast<int32_t>(JsonInt64Field(j, "timeoutSec", nullptr, 45));
-    meta.storage.expires_at_ms = JsonInt64Field(j, "expiresAtMs", nullptr, now_ms + 45000);
+    meta.storage.e2ee_required = bool_field("e2eeRequired");
+    meta.storage.encryption_policy_known = bool_field("encryptionPolicyKnown");
+    meta.storage.timeout_sec = static_cast<int32_t>(int64_field("timeoutSec", "timeoutSeconds", 45));
+    meta.storage.expires_at_ms = int64_field("expiresAtMs", nullptr, now_ms + 45000);
     meta.storage.call_id = call_id;
-    meta.storage.meeting_id = JsonStringField(j, "meetingID", "meetingId", call_id);
-    meta.storage.meeting_title = JsonStringField(j, "meetingTitle");
-    meta.storage.mode = JsonStringField(j, "mode", nullptr, "1v1");
-    meta.storage.media_type = JsonStringField(j, "mediaType", nullptr, "video");
-    meta.storage.caller_user_id = JsonStringField(j, "callerUserID", "callerUserId");
-    meta.storage.caller_nickname = JsonStringField(
-        j, "callerNickname", nullptr, meta.storage.caller_user_id);
-    meta.storage.callee_user_id = JsonStringField(j, "calleeUserID", "calleeUserId");
-    meta.storage.callee_nickname = JsonStringField(
-        j, "calleeNickname", nullptr, meta.storage.callee_user_id);
-    meta.storage.state = JsonStringField(j, "state");
+    meta.storage.meeting_id = str_field("meetingID", "meetingId", call_id);
+    meta.storage.meeting_title = str_field("meetingTitle", "title");
+    meta.storage.mode = str_field("mode", nullptr, "1v1");
+    meta.storage.media_type = str_field("mediaType", "callType", "video");
+    meta.storage.caller_user_id = str_field("callerUserID", "callerUserId");
+    meta.storage.caller_nickname = str_field("callerNickname", nullptr, meta.storage.caller_user_id);
+    meta.storage.callee_user_id = str_field("calleeUserID", "calleeUserId");
+    meta.storage.callee_nickname = str_field("calleeNickname", nullptr, meta.storage.callee_user_id);
+    meta.storage.state = str_field("state");
     meta.view.struct_size = sizeof(meta.view);
     meta.view.e2ee_required = meta.storage.e2ee_required ? 1 : 0;
     meta.view.encryption_policy_known = meta.storage.encryption_policy_known ? 1 : 0;
@@ -3362,14 +3664,24 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
 
     ParsedLiveKitMeta lk{};
     bool has_lk = false;
-    auto lk_it = j.find("livekit");
-    if (lk_it != j.end() && lk_it->is_object()) {
+    const nlohmann::json* lk_obj = nullptr;
+    for (const nlohmann::json* src : {&body, &j, &sess_j}) {
+        for (const char* lk_key : {"liveKit", "livekit"}) {
+            auto it = src->find(lk_key);
+            if (it != src->end() && it->is_object()) {
+                lk_obj = &(*it);
+                break;
+            }
+        }
+        if (lk_obj) break;
+    }
+    if (lk_obj) {
         has_lk = true;
-        lk.url = JsonStringField(*lk_it, "url");
-        lk.token = JsonStringField(*lk_it, "token");
-        lk.meeting_id = JsonStringField(*lk_it, "meetingId", "meetingID");
+        lk.url = JsonStringField(*lk_obj, "url");
+        lk.token = JsonStringField(*lk_obj, "token");
+        lk.meeting_id = JsonStringField(*lk_obj, "meetingId", "meetingID", meta.storage.meeting_id);
         lk.view.struct_size = sizeof(lk.view);
-        lk.view.e2ee_required = JsonBoolField(*lk_it, "e2eeRequired") ? 1 : 0;
+        lk.view.e2ee_required = JsonBoolField(*lk_obj, "e2eeRequired") ? 1 : 0;
         lk.view.url = lk.url.c_str();
         lk.view.token = lk.token.c_str();
         lk.view.meeting_id = lk.meeting_id.c_str();
@@ -3379,7 +3691,21 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
     OwnedCallTransition out{};
     cohavora_business_status st = COHAVORA_BIZ_STATUS_OK;
 
-    if (type_str == "call.outgoing" || type_str == "outgoing") {
+    if (type_str == "call.begin_outgoing" || type_str == "begin_outgoing") {
+        st = cohavora_call_invite_begin_outgoing(
+            c, ag, meta.storage.caller_user_id.c_str(), meta.storage.callee_user_id.c_str(),
+            local_in_meeting ? 1 : 0, &RecordCallTransition, &out);
+    } else if (type_str == "call.outgoing_started" || type_str == "outgoing_started") {
+        const bool ok = JsonBoolField(j, "ok", nullptr, true);
+        uint64_t cg = static_cast<uint64_t>(JsonInt64Field(j, "callGeneration", "callGen", 0));
+        if (cg == 0) {
+            cg = cohavora_call_invite_call_generation(c);
+        }
+        const std::string err_code = JsonStringField(j, "errorCode", "error");
+        st = cohavora_call_invite_on_outgoing_started(
+            c, ag, cg, ok ? 1 : 0, !call_id.empty() ? &meta.view : nullptr,
+            now_ms, err_code.empty() ? nullptr : err_code.c_str(), &RecordCallTransition, &out);
+    } else if (type_str == "call.outgoing" || type_str == "outgoing") {
         st = cohavora_call_invite_begin_outgoing(
             c, ag, meta.storage.caller_user_id.c_str(), meta.storage.callee_user_id.c_str(),
             local_in_meeting ? 1 : 0, &RecordCallTransition, &out);
@@ -3390,6 +3716,18 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
             st = cohavora_call_invite_on_outgoing_started(
                 c, ag, cg, 1, &meta.view, now_ms, nullptr, &RecordCallTransition, &out);
         }
+    } else if (type_str == "call.begin_accept_incoming" || type_str == "begin_accept_incoming") {
+        st = cohavora_call_invite_begin_accept_incoming(c, ag, &RecordCallTransition, &out);
+    } else if (type_str == "call.incoming_accepted" || type_str == "incoming_accepted") {
+        const bool ok = JsonBoolField(j, "ok", nullptr, true);
+        uint64_t cg = static_cast<uint64_t>(JsonInt64Field(j, "callGeneration", "callGen", 0));
+        if (cg == 0) {
+            cg = cohavora_call_invite_call_generation(c);
+        }
+        const std::string err_code = JsonStringField(j, "errorCode", "error");
+        st = cohavora_call_invite_on_incoming_accepted(
+            c, ag, cg, ok ? 1 : 0, &meta.view, has_lk ? &lk.view : nullptr,
+            err_code.empty() ? nullptr : err_code.c_str(), &RecordCallTransition, &out);
     } else if (type_str == "call.accept_incoming" || type_str == "accept_incoming") {
         st = cohavora_call_invite_begin_accept_incoming(c, ag, &RecordCallTransition, &out);
         if (st == COHAVORA_BIZ_STATUS_OK && out.accepted && has_lk) {
@@ -3398,6 +3736,29 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
                 : cohavora_call_invite_call_generation(c);
             st = cohavora_call_invite_on_incoming_accepted(
                 c, ag, cg, 1, &meta.view, &lk.view, nullptr, &RecordCallTransition, &out);
+        }
+    } else if (type_str == "call.reject_incoming" || type_str == "reject_incoming") {
+        st = cohavora_call_invite_reject_incoming(c, ag, &RecordCallTransition, &out);
+    } else if (type_str == "call.complete_handoff" || type_str == "complete_handoff" ||
+               type_str == "call.handoff_complete") {
+        uint64_t cg = static_cast<uint64_t>(JsonInt64Field(j, "callGeneration", "callGen", 0));
+        if (cg == 0) {
+            cg = cohavora_call_invite_call_generation(c);
+        }
+        st = cohavora_call_invite_complete_meeting_handoff(c, ag, cg, &RecordCallTransition, &out);
+    } else if (type_str == "call.reset" || type_str == "reset" ||
+               type_str == "call.ended" || type_str == "ended") {
+        if (cur_phase == COHAVORA_CALL_PHASE_HANDING_OFF) {
+            st = cohavora_call_invite_complete_meeting_handoff(
+                c, ag, cohavora_call_invite_call_generation(c), &RecordCallTransition, &out);
+        } else if (cur_phase != COHAVORA_CALL_PHASE_IDLE) {
+            st = cohavora_call_invite_set_auth_generation(c, ag, &RecordCallTransition, &out);
+        } else {
+            out.accepted = true;
+            out.phase = COHAVORA_CALL_PHASE_IDLE;
+            out.auth_generation = ag;
+            out.call_generation = cohavora_call_invite_call_generation(c);
+            out.stale_event_count = cohavora_call_invite_stale_event_count(c);
         }
     } else if (type_str == "call.cancel_outgoing" || type_str == "cancel_outgoing") {
         st = cohavora_call_invite_begin_cancel_outgoing(c, ag, &RecordCallTransition, &out);
@@ -3451,6 +3812,17 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
         int32_t kind = COHAVORA_CALL_EVENT_INCOMING;
         if (j.contains("kind") && j["kind"].is_number_integer()) {
             kind = j["kind"].get<int32_t>();
+        } else {
+            const std::string st_lower = ascii_lower(meta.storage.state);
+            if (st_lower == "rejected" || st_lower == "busy") {
+                kind = COHAVORA_CALL_EVENT_REJECTED;
+            } else if (st_lower == "cancelled" || st_lower == "canceled") {
+                kind = COHAVORA_CALL_EVENT_CANCELLED;
+            } else if (st_lower == "timeout") {
+                kind = COHAVORA_CALL_EVENT_TIMEOUT;
+            } else if (st_lower == "accepted") {
+                kind = COHAVORA_CALL_EVENT_ACCEPTED;
+            }
         }
         if (kind == COHAVORA_CALL_EVENT_INCOMING && meta.storage.state.empty()) {
             meta.storage.state = "ringing";
@@ -3461,11 +3833,12 @@ napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
             now_ms, local_in_meeting ? 1 : 0, &RecordCallTransition, &out);
     }
 
+    const std::string active_call_id =
+        (out.phase != COHAVORA_CALL_PHASE_IDLE && out.has_session) ? out.session.call_id : "";
     napi_value res = nullptr;
     napi_create_object(env, &res);
     SetProp(env, res, "stateJson", MakeString(env, SerializeCallTransitionJson(st, out).c_str()));
-    SetProp(env, res, "activeCallId",
-            MakeString(env, out.has_session ? out.session.call_id.c_str() : ""));
+    SetProp(env, res, "activeCallId", MakeString(env, active_call_id.c_str()));
     SetProp(env, res, "phase", MakeString(env, std::to_string(out.phase).c_str()));
     SetProp(env, res, "changed", MakeBool(env, out.state_changed));
     return res;
@@ -3949,6 +4322,63 @@ napi_value NapiAuthCanRetryWithoutResponse(napi_env env, napi_callback_info info
     return MakeBool(env, cohavora_auth_can_retry_without_response(path.c_str()) != 0);
 }
 
+napi_value NapiAuthClassifyRejectionV2(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t http_status = 0;
+    int32_t business_code = 0;
+    std::string reason;
+    if (argc >= 1) GetInt32(env, argv[0], &http_status);
+    if (argc >= 2) GetInt32(env, argv[1], &business_code);
+    if (argc >= 3) GetUtf8(env, argv[2], &reason);
+    return MakeInt32(env, cohavora_auth_classify_rejection_v2(
+        http_status, business_code, reason.empty() ? nullptr : reason.c_str()));
+}
+
+napi_value NapiAuthCanReplayAfterRefresh(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string path;
+    if (argc < 1 || !GetUtf8(env, argv[0], &path)) return MakeBool(env, false);
+    return MakeBool(env, cohavora_auth_can_replay_after_refresh(path.c_str()) != 0);
+}
+
+napi_value NapiAuthNextProactiveRefreshDelayMs(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value argv[5]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int64_t client_now_ms = 0, clock_offset_ms = 0, issued_at_ms = 0, expires_at_ms = 0;
+    int32_t jitter_permille = 0;
+    if (argc < 5 ||
+        !GetInt64(env, argv[0], &client_now_ms) ||
+        !GetInt64(env, argv[1], &clock_offset_ms) ||
+        !GetInt64(env, argv[2], &issued_at_ms) ||
+        !GetInt64(env, argv[3], &expires_at_ms) ||
+        !GetInt32(env, argv[4], &jitter_permille)) {
+        return MakeInt64Number(env, 60000);
+    }
+    return MakeInt64Number(env, cohavora_auth_next_proactive_refresh_delay_ms(
+        client_now_ms, clock_offset_ms, issued_at_ms, expires_at_ms, jitter_permille));
+}
+
+napi_value NapiAuthDecideRecoveryAction(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t rejection_v2 = 0;
+    bool refresh_failed = false;
+    bool has_rt = false;
+    if (argc < 3 || !GetInt32(env, argv[0], &rejection_v2) ||
+        !GetBool(env, argv[1], &refresh_failed) ||
+        !GetBool(env, argv[2], &has_rt)) {
+        return MakeInt32(env, COHAVORA_RECOVERY_KEEP_SESSION_BACKOFF);
+    }
+    return MakeInt32(env, cohavora_auth_decide_recovery_action(
+        rejection_v2, refresh_failed ? 1u : 0u, has_rt ? 1u : 0u));
+}
+
 napi_value NapiEventsRetryDelayMs(napi_env env, napi_callback_info info) {
     size_t argc = 4;
     napi_value argv[4]{};
@@ -3960,6 +4390,83 @@ napi_value NapiEventsRetryDelayMs(napi_env env, napi_callback_info info) {
         return MakeInt64Number(env, 0);
     }
     return MakeInt64Number(env, cohavora_events_retry_delay_ms(init_ms, max_ms, attempt, jitter));
+}
+
+napi_value MakeBiometricLogoutEffectObject(
+    napi_env env,
+    const cohavora_biometric_logout_effect& eff) {
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    SetProp(env, obj, "shouldRevokeServerToken", MakeBool(env, eff.should_revoke_server_token != 0));
+    SetProp(env, obj, "shouldClearSavedCredentials", MakeBool(env, eff.should_clear_saved_credentials != 0));
+    SetProp(env, obj, "shouldClearBiometricBinding", MakeBool(env, eff.should_clear_biometric_binding != 0));
+    SetProp(env, obj, "shouldSetLockedByUser", MakeBool(env, eff.should_set_locked_by_user != 0));
+    SetProp(env, obj, "shouldStopEventStream", MakeBool(env, eff.should_stop_event_stream != 0));
+    SetProp(env, obj, "shouldUnbindPushToken", MakeBool(env, eff.should_unbind_push_token != 0));
+    return obj;
+}
+
+napi_value NapiBiometricPolicyEvaluate(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    cohavora_biometric_policy_input in{};
+    in.struct_size = sizeof(in);
+    if (argc >= 1 && !IsNullOrUndefined(env, argv[0])) {
+        in.has_saved_token = GetPropBool(env, argv[0], "hasSavedToken", false) ? 1u : 0u;
+        in.biometric_protected = GetPropBool(env, argv[0], "biometricProtected", false) ? 1u : 0u;
+        in.device_biometric_ready = GetPropBool(env, argv[0], "deviceBiometricReady", false) ? 1u : 0u;
+        in.locked_by_user = GetPropBool(env, argv[0], "lockedByUser", false) ? 1u : 0u;
+        in.exited_from_error = GetPropBool(env, argv[0], "exitedFromError", false) ? 1u : 0u;
+        in.remember_account = GetPropBool(env, argv[0], "rememberAccount", false) ? 1u : 0u;
+        in.enroll_prompt_dismissed = GetPropBool(env, argv[0], "enrollPromptDismissed", false) ? 1u : 0u;
+        in.is_guest = GetPropBool(env, argv[0], "isGuest", false) ? 1u : 0u;
+        in.is_cold_start = GetPropBool(env, argv[0], "isColdStart", false) ? 1u : 0u;
+        in.biometric_prompt_active = GetPropBool(env, argv[0], "biometricPromptActive", false) ? 1u : 0u;
+    }
+    cohavora_biometric_policy_decision dec{};
+    dec.struct_size = sizeof(dec);
+    (void)cohavora_biometric_policy_evaluate(&in, &dec);
+
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    SetProp(env, obj, "loginMode", MakeInt32(env, dec.login_mode));
+    SetProp(env, obj, "logoutMode", MakeInt32(env, dec.logout_mode));
+    SetProp(env, obj, "shouldAutoPromptBiometric", MakeBool(env, dec.should_auto_prompt_biometric != 0));
+    SetProp(env, obj, "shouldInvalidateBiometricBinding", MakeBool(env, dec.should_invalidate_biometric_binding != 0));
+    SetProp(env, obj, "shouldShowEnrollPrompt", MakeBool(env, dec.should_show_enroll_prompt != 0));
+    SetProp(env, obj, "showPasswordFormAndBiometricCardOnly", MakeBool(env, dec.show_password_form_and_biometric_card_only != 0));
+    SetProp(env, obj, "shouldHideUnprotectedResume", MakeBool(env, dec.should_hide_unprotected_resume != 0));
+    return obj;
+}
+
+napi_value NapiBiometricPolicyOnLogoutChoice(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    bool biometric_protected = false;
+    int32_t choice = COHAVORA_BIO_CHOICE_WIPE_AND_REVOKE;
+    if (argc >= 1) GetBool(env, argv[0], &biometric_protected);
+    if (argc >= 2) GetInt32(env, argv[1], &choice);
+    cohavora_biometric_logout_effect eff{};
+    eff.struct_size = sizeof(eff);
+    (void)cohavora_biometric_policy_on_logout_choice(
+        biometric_protected ? 1u : 0u,
+        choice,
+        &eff);
+    return MakeBiometricLogoutEffectObject(env, eff);
+}
+
+napi_value NapiBiometricPolicyOnServerRejection(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t rejection_v2 = COHAVORA_CRED_V2_NONE;
+    if (argc >= 1) GetInt32(env, argv[0], &rejection_v2);
+    cohavora_biometric_logout_effect eff{};
+    eff.struct_size = sizeof(eff);
+    (void)cohavora_biometric_policy_on_server_rejection(rejection_v2, &eff);
+    return MakeBiometricLogoutEffectObject(env, eff);
 }
 
 // =========================================================================
@@ -4211,6 +4718,11 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("rcRuntimePause", &NapiRcRuntimePause));
     out.push_back(MakeMethod("rcRuntimeTick", &NapiRcRuntimeTick));
     out.push_back(MakeMethod("rcRuntimeStop", &NapiRcRuntimeStop));
+    out.push_back(MakeMethod("rcInputShaperCreate", &NapiRcInputShaperCreate));
+    out.push_back(MakeMethod("rcInputShaperDestroy", &NapiRcInputShaperDestroy));
+    out.push_back(MakeMethod("rcInputShaperReset", &NapiRcInputShaperReset));
+    out.push_back(MakeMethod("rcInputShaperOffer", &NapiRcInputShaperOffer));
+    out.push_back(MakeMethod("rcInputShaperFlush", &NapiRcInputShaperFlush));
     out.push_back(MakeMethod("annotationValidEnvelope", &NapiAnnotationValidEnvelope));
     out.push_back(MakeMethod("annotationShouldProject", &NapiAnnotationShouldProject));
 
@@ -4227,6 +4739,12 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("chatBuildRecallJson", &NapiChatBuildRecallJson));
     out.push_back(MakeMethod("chatBuildMediaUnavailableJson", &NapiChatBuildMediaUnavailableJson));
     out.push_back(MakeMethod("chatBuildMediaResumeJson", &NapiChatBuildMediaResumeJson));
+    out.push_back(MakeMethod("chatTextDedupCreate", &NapiChatTextDedupCreate));
+    out.push_back(MakeMethod("chatTextDedupDestroy", &NapiChatTextDedupDestroy));
+    out.push_back(MakeMethod("chatTextDedupClear", &NapiChatTextDedupClear));
+    out.push_back(MakeMethod("chatTextDedupTryAdmit", &NapiChatTextDedupTryAdmit));
+    out.push_back(MakeMethod("chatFormatRemoteUiId", &NapiChatFormatRemoteUiId));
+    out.push_back(MakeMethod("chatCanRemoteRecall", &NapiChatCanRemoteRecall));
     out.push_back(MakeMethod("attachmentAssemblerCreate", &NapiAttachmentAssemblerCreate));
     out.push_back(MakeMethod("attachmentAssemblerDestroy", &NapiAttachmentAssemblerDestroy));
     out.push_back(MakeMethod("attachmentAssemblerActiveCount", &NapiAttachmentAssemblerActiveCount));
@@ -4390,7 +4908,14 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("accountEvaluateSavedSession", &NapiAccountEvaluateSavedSession));
     out.push_back(MakeMethod("authClassifyCredentialRejection", &NapiAuthClassifyCredentialRejection));
     out.push_back(MakeMethod("authCanRetryWithoutResponse", &NapiAuthCanRetryWithoutResponse));
+    out.push_back(MakeMethod("authClassifyRejectionV2", &NapiAuthClassifyRejectionV2));
+    out.push_back(MakeMethod("authCanReplayAfterRefresh", &NapiAuthCanReplayAfterRefresh));
+    out.push_back(MakeMethod("authNextProactiveRefreshDelayMs", &NapiAuthNextProactiveRefreshDelayMs));
+    out.push_back(MakeMethod("authDecideRecoveryAction", &NapiAuthDecideRecoveryAction));
     out.push_back(MakeMethod("eventsRetryDelayMs", &NapiEventsRetryDelayMs));
+    out.push_back(MakeMethod("biometricPolicyEvaluate", &NapiBiometricPolicyEvaluate));
+    out.push_back(MakeMethod("biometricPolicyOnLogoutChoice", &NapiBiometricPolicyOnLogoutChoice));
+    out.push_back(MakeMethod("biometricPolicyOnServerRejection", &NapiBiometricPolicyOnServerRejection));
 
     // 8. Prejoin, Minutes & Ed25519
     out.push_back(MakeMethod("prejoinEvaluateDeviceCheck", &NapiPrejoinEvaluateDeviceCheck));

@@ -355,7 +355,6 @@ export struct ActiveScreenShareSheet {
   onTogglePause: () => void = () => {};
   onToggleAnnotation: () => void = () => {};
   onOptionsChange: (next: ShareProtectionOptions) => void = (_n: ShareProtectionOptions) => {};
-  onOpenConsole: () => void = () => {};
   onSwitchShareSource?: () => void;
   onStopShare: () => void = () => {};
 
@@ -501,14 +500,6 @@ export struct ActiveScreenShareSheet {
         })
       }
 
-      CohavoraOutlineButton({
-        label: ShareStrings.openConsole(),
-        btnTag: CohavoraTestTags.SHARE_ACTIVE_CONSOLE_BTN,
-        onAction: () => {
-          this.onOpenConsole();
-        }
-      })
-
       CohavoraPrimaryButton({
         label: ShareStrings.stopSharing(),
         danger: true,
@@ -532,10 +523,12 @@ export struct ShareFloatingOverlayBar {
   @Prop isPaused: boolean = false;
   @Prop audioEnabled: boolean = true;
   @Prop elapsedMs: number = 0;
+  @Prop annotationLabel: string = '';
   @State collapsed: boolean = false;
 
   onToggleAudio: () => void = () => {};
   onTogglePause: () => void = () => {};
+  onOpenAnnotation: () => void = () => {};
   onStopShare: () => void = () => {};
 
   @Builder
@@ -596,6 +589,15 @@ export struct ShareFloatingOverlayBar {
           .onClick(() => {
             this.onTogglePause();
           })
+
+        Button(this.annotationLabel)
+          .height(28)
+          .fontSize(10)
+          .fontColor('#FFFFFFFF')
+          .backgroundColor('#33FFFFFF')
+          .borderRadius(12)
+          .padding({ left: 6, right: 6 })
+          .onClick(() => { this.onOpenAnnotation(); })
 
         Button(ShareStrings.stopSharing())
           .id(CohavoraTestTags.SHARE_BAR_STOP_BTN)

@@ -14,7 +14,9 @@ import kotlin.math.abs
 /**
  * Production local microphone capturer:
  * - 48kHz / Mono / PCM16 VOICE_COMMUNICATION capture (10ms = 480 samples);
- * - Automatically attaches hardware AEC / NS / AGC audio preprocessing;
+ * - Attaches hardware AEC / NS / AGC audio preprocessing coordinated with C++ 3A directive
+ *   (keeps AcousticEchoCanceler enabled while disabling OS NoiseSuppressor when AI denoise is active,
+ *   with safe runtime re-application on directive changes);
  * - Pushes frames to KernelV1.pushAudio and reports smoothed voice activity state for top-bar/avatar waveform indicators.
  */
 class MicrophoneCapturer private constructor(
@@ -23,12 +25,52 @@ class MicrophoneCapturer private constructor(
     private val aec: AcousticEchoCanceler?,
     private val ns: NoiseSuppressor?,
     private val agc: AutomaticGainControl?,
+    initialAecEnabled: Boolean,
+    initialNsEnabled: Boolean,
+    initialAgcEnabled: Boolean,
+    private val directiveProvider: ((Long) -> Platform3aDirective?)?,
     private val onFailure: () -> Unit,
     private val onSpeakingChanged: (Boolean) -> Unit,
     private val onPcmFrame: ((ShortArray, Int, Int) -> Unit)? = null
 ) : AutoCloseable {
+    data class Platform3aDirective(
+        val keepPlatformAec: Boolean = true,
+        val disablePlatformNs: Boolean = false,
+        val keepPlatformAgc: Boolean = true
+    )
+
     private val running = AtomicBoolean(true)
+    private val effectLock = Any()
+    private var effectsReleased = false
+    private var currentAecEnabled = initialAecEnabled
+    private var currentNsEnabled = initialNsEnabled
+    private var currentAgcEnabled = initialAgcEnabled
     private val thread = Thread(::captureLoop, "cohavora-mic-cap")
+
+    fun apply3aDirective(directive: Platform3aDirective) {
+        val (targetAec, targetNs, targetAgc) = resolveEffectTargets(directive)
+        synchronized(effectLock) {
+            if (effectsReleased || !running.get()) return
+            if (targetAec != currentAecEnabled) {
+                aec?.let { effect ->
+                    runCatching { effect.enabled = targetAec }
+                }
+                currentAecEnabled = targetAec
+            }
+            if (targetNs != currentNsEnabled) {
+                ns?.let { effect ->
+                    runCatching { effect.enabled = targetNs }
+                }
+                currentNsEnabled = targetNs
+            }
+            if (targetAgc != currentAgcEnabled) {
+                agc?.let { effect ->
+                    runCatching { effect.enabled = targetAgc }
+                }
+                currentAgcEnabled = targetAgc
+            }
+        }
+    }
 
     private fun captureLoop() {
         val frameSamples = SAMPLE_RATE / 100
@@ -36,6 +78,7 @@ class MicrophoneCapturer private constructor(
         var offset = 0
         var lastSpeaking = false
         var speakingHoldFrames = 0
+        var framesSinceDirectivePoll = 0
         try {
             while (running.get()) {
                 val readCount = recorder.read(
@@ -48,6 +91,13 @@ class MicrophoneCapturer private constructor(
                 offset += readCount
                 if (offset == samples.size) {
                     if (!running.get()) break
+                    val provider = directiveProvider
+                    if (provider != null && ++framesSinceDirectivePoll >= 10) {
+                        framesSinceDirectivePoll = 0
+                        runCatching { provider.invoke(audioSourceHandle) }
+                            .getOrNull()
+                            ?.let { apply3aDirective(it) }
+                    }
                     val status = KernelV1.pushAudio(audioSourceHandle, samples, SAMPLE_RATE, CHANNELS, 0)
                     if (status != 0 && status != 12 && status != 14) break
                     onPcmFrame?.let { cb ->
@@ -97,9 +147,12 @@ class MicrophoneCapturer private constructor(
             }
             if (interrupted) Thread.currentThread().interrupt()
         }
-        runCatching { aec?.release() }
-        runCatching { ns?.release() }
-        runCatching { agc?.release() }
+        synchronized(effectLock) {
+            effectsReleased = true
+            runCatching { aec?.release() }
+            runCatching { ns?.release() }
+            runCatching { agc?.release() }
+        }
         runCatching { recorder.release() }
     }
 
@@ -107,12 +160,21 @@ class MicrophoneCapturer private constructor(
         const val SAMPLE_RATE = 48_000
         const val CHANNELS = 1
 
+        private fun resolveEffectTargets(directive: Platform3aDirective?): Triple<Boolean, Boolean, Boolean> {
+            if (directive == null || !directive.disablePlatformNs) {
+                return Triple(true, true, true)
+            }
+            return Triple(directive.keepPlatformAec, false, directive.keepPlatformAgc)
+        }
+
         @SuppressLint("MissingPermission")
         fun start(
             audioSourceHandle: Long,
             onSpeakingChanged: (Boolean) -> Unit = {},
             onFailure: () -> Unit,
-            onPcmFrame: ((ShortArray, Int, Int) -> Unit)? = null
+            onPcmFrame: ((ShortArray, Int, Int) -> Unit)? = null,
+            initial3aDirective: Platform3aDirective? = null,
+            directiveProvider: ((Long) -> Platform3aDirective?)? = null
         ): MicrophoneCapturer {
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
@@ -137,15 +199,18 @@ class MicrophoneCapturer private constructor(
             var agc: AutomaticGainControl? = null
             try {
                 check(recorder.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord init failed" }
+                val effectiveDirective = initial3aDirective
+                    ?: runCatching { directiveProvider?.invoke(audioSourceHandle) }.getOrNull()
+                val (aecEnabled, nsEnabled, agcEnabled) = resolveEffectTargets(effectiveDirective)
                 val sessionId = recorder.audioSessionId
                 if (AcousticEchoCanceler.isAvailable()) {
-                    aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                    aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = aecEnabled }
                 }
                 if (NoiseSuppressor.isAvailable()) {
-                    ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                    ns = NoiseSuppressor.create(sessionId)?.apply { enabled = nsEnabled }
                 }
                 if (AutomaticGainControl.isAvailable()) {
-                    agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+                    agc = AutomaticGainControl.create(sessionId)?.apply { enabled = agcEnabled }
                 }
                 recorder.startRecording()
                 check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord failed to start" }
@@ -155,6 +220,10 @@ class MicrophoneCapturer private constructor(
                     aec = aec,
                     ns = ns,
                     agc = agc,
+                    initialAecEnabled = aecEnabled,
+                    initialNsEnabled = nsEnabled,
+                    initialAgcEnabled = agcEnabled,
+                    directiveProvider = directiveProvider,
                     onFailure = onFailure,
                     onSpeakingChanged = onSpeakingChanged,
                     onPcmFrame = onPcmFrame

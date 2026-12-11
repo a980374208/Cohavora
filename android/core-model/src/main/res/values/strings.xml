@@ -150,6 +150,10 @@
     <string name="model_err_account_not_found">Account not found</string>
     <string name="model_err_kicked_other_device">Your account signed in on another device. Please sign in again</string>
     <string name="model_err_session_expired">Your sign-in session has expired. Please sign in again</string>
+    <string name="model_err_account_disabled">This account has been disabled by an administrator</string>
+    <string name="model_err_password_changed">Your password was changed. Please sign in again</string>
+    <string name="model_err_session_revoked">This device session was revoked. Please sign in again</string>
+    <string name="model_err_refresh_token_expired">Your long-lived sign-in session has expired. Please sign in again</string>
     <string name="model_err_already_in_meeting_elsewhere">This account is already in the meeting on another device. Please leave that session first</string>
     <string name="model_err_wrong_meeting_password">Incorrect meeting password</string>
     <string name="model_err_no_meeting_permission">You do not have permission to access or manage this meeting</string>
@@ -173,4 +177,5 @@
     <string name="model_err_invalid_args">Invalid request parameters</string>
     <string name="model_err_parse_failed">Unable to parse server response data</string>
     <string name="model_err_code_fallback">Error code %1$d</string>
+    <string name="model_dtmf_target_required">A target SIP participant is required to send DTMF tones.</string>
 </resources>

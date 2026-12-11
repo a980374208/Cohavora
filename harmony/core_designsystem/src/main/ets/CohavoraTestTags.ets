@@ -180,4 +180,13 @@ export class CohavoraTestTags {
   public static readonly SETTINGS_AI_SPEECH_ADVANCED_TOGGLE: string = 'cohavora_settings_ai_speech_advanced_toggle';
   public static readonly SETTINGS_AI_SPEECH_FETCH_MODELS_BTN: string = 'cohavora_settings_ai_speech_fetch_models_btn';
   public static readonly SETTINGS_AI_TRANSLATION_ADVANCED_TOGGLE: string = 'cohavora_settings_ai_translation_advanced_toggle';
+  public static readonly HOME_SCHEDULE_E2EE_SWITCH: string = 'cohavora_home_schedule_e2ee_switch';
+  public static readonly SETTINGS_PROFILE_PASSWORD_CARD: string = 'cohavora_settings_profile_password_card';
+  public static readonly SETTINGS_PASSWORD_CURRENT_INPUT: string = 'cohavora_settings_password_current_input';
+  public static readonly SETTINGS_PASSWORD_NEW_INPUT: string = 'cohavora_settings_password_new_input';
+  public static readonly SETTINGS_PASSWORD_CONFIRM_INPUT: string = 'cohavora_settings_password_confirm_input';
+  public static readonly SETTINGS_PASSWORD_SUBMIT_BTN: string = 'cohavora_settings_password_submit_btn';
+  public static readonly SETTINGS_SECURITY_PASSWORD_BTN: string = 'cohavora_settings_security_password_btn';
+  public static readonly MEETING_MORE_DTMF_TILE: string = 'cohavora_meeting_more_dtmf_tile';
+  public static readonly MEETING_DTMF_SHEET: string = 'cohavora_meeting_dtmf_sheet';
 }

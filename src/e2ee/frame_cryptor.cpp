@@ -76,8 +76,11 @@ private:
 class MediaState : public webrtc::FrameCryptorTransformerObserver {
 public:
     MediaState(std::shared_ptr<E2eeManager::MediaObservation> observation,
-               E2eeManager::MediaStateChangedHandler handler)
-        : observation_(std::move(observation)), handler_(std::move(handler)) {}
+               E2eeManager::MediaStateChangedHandler handler,
+               std::shared_ptr<FrameCryptorControl> track_control = nullptr)
+        : observation_(std::move(observation)),
+          handler_(std::move(handler)),
+          track_control_(std::move(track_control)) {}
     void OnFrameCryptionStateChanged(const std::string, webrtc::FrameCryptionState state) override {
         if (!MediaActive(*observation_)) return;
         observation_->state.store(static_cast<int>(state), std::memory_order_relaxed);
@@ -92,33 +95,54 @@ public:
         case webrtc::kInternalError: break;
         }
         observation_->reported_state.store(mapped, std::memory_order_release);
+        if (track_control_) {
+            track_control_->live_state.store(mapped, std::memory_order_release);
+        }
         if (handler_) handler_(observation_, mapped);
     }
 private:
     std::shared_ptr<E2eeManager::MediaObservation> observation_;
     E2eeManager::MediaStateChangedHandler handler_;
+    std::shared_ptr<FrameCryptorControl> track_control_;
 };
 class MediaTransformer : public webrtc::FrameTransformerInterface {
 public:
     MediaTransformer(webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> cryptor,
-                std::shared_ptr<E2eeManager::MediaObservation> observation, std::shared_ptr<std::atomic<int>> index, std::shared_ptr<void> owner)
-        : cryptor_(std::move(cryptor)), observation_(std::move(observation)), index_(std::move(index)), owner_(std::move(owner)) {}
+                std::shared_ptr<E2eeManager::MediaObservation> observation,
+                std::shared_ptr<std::atomic<int>> index,
+                std::shared_ptr<void> owner,
+                std::shared_ptr<FrameCryptorControl> track_control = nullptr,
+                std::shared_ptr<FrameCryptorControl> participant_control = nullptr,
+                std::shared_ptr<void> control_lease = nullptr)
+        : cryptor_(std::move(cryptor)),
+          observation_(std::move(observation)),
+          index_(std::move(index)),
+          owner_(std::move(owner)),
+          track_control_(std::move(track_control)),
+          participant_control_(std::move(participant_control)),
+          control_lease_(std::move(control_lease)) {}
     ~MediaTransformer() override {
         Retire();
     }
     void Retire() {
         observation_->retired.store(true, std::memory_order_release);
         std::shared_ptr<void> retired_owner;
+        std::shared_ptr<void> retired_control_lease;
         webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> retired;
         {
             std::lock_guard lock(cryptor_mutex_);
             retired.swap(cryptor_);
             retired_owner.swap(owner_);
+            retired_control_lease.swap(control_lease_);
         }
         if (retired) retired->UnRegisterFrameCryptorTransformerObserver();
+        retired_control_lease.reset();
     }
     void Transform(std::unique_ptr<webrtc::TransformableFrameInterface> frame) override {
         if (!MediaActive(*observation_)) return;
+        // Fail-closed pause when a per-participant/track FrameCryptor is disabled:
+        // drop frames rather than toggling the native transformer to plaintext bypass.
+        if (!GateEnabled()) return;
         const auto mime = frame->GetMimeType();
         unsigned bit = mime == "audio/opus" ? 0 : mime == "video/VP8" ? 1 :
             mime == "video/VP9" ? 2 : mime == "video/H264" ? 3 : 4;
@@ -144,9 +168,9 @@ public:
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         TraceEncodedMediaFrame(*observation_, *frame, MediaFrameTracePhase::Input, install_epoch, sif);
 #endif
-        if (index_) {
-            const int selected = index_->load(std::memory_order_acquire);
-            if (last_index_.exchange(selected) != selected) cryptor->SetKeyIndex(selected);
+        const int selected = ResolveKeyIndex();
+        if (selected >= 0 && last_index_.exchange(selected, std::memory_order_acq_rel) != selected) {
+            cryptor->SetKeyIndex(selected);
         }
         static_cast<webrtc::FrameTransformerInterface*>(cryptor.get())->Transform(std::move(frame));
     }
@@ -159,6 +183,26 @@ public:
     void UnregisterTransformedFrameCallback() override { if (auto cryptor = Cryptor()) static_cast<webrtc::FrameTransformerInterface*>(cryptor.get())->UnregisterTransformedFrameCallback(); }
     void UnregisterTransformedFrameSinkCallback(uint32_t ssrc) override { if (auto cryptor = Cryptor()) static_cast<webrtc::FrameTransformerInterface*>(cryptor.get())->UnregisterTransformedFrameSinkCallback(ssrc); }
 private:
+    bool GateEnabled() const noexcept {
+        if (track_control_ && !track_control_->gate_enabled.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (participant_control_ && !participant_control_->gate_enabled.load(std::memory_order_acquire)) {
+            return false;
+        }
+        return true;
+    }
+    int ResolveKeyIndex() const noexcept {
+        if (track_control_) {
+            const int idx = track_control_->override_key_index.load(std::memory_order_acquire);
+            if (idx >= 0) return idx;
+        }
+        if (participant_control_) {
+            const int idx = participant_control_->override_key_index.load(std::memory_order_acquire);
+            if (idx >= 0) return idx;
+        }
+        return index_ ? index_->load(std::memory_order_acquire) : -1;
+    }
     webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> Cryptor() {
         std::lock_guard lock(cryptor_mutex_);
         return cryptor_;
@@ -168,6 +212,9 @@ private:
     std::shared_ptr<E2eeManager::MediaObservation> observation_;
     std::shared_ptr<std::atomic<int>> index_;
     std::shared_ptr<void> owner_;
+    std::shared_ptr<FrameCryptorControl> track_control_;
+    std::shared_ptr<FrameCryptorControl> participant_control_;
+    std::shared_ptr<void> control_lease_;
     std::atomic<int> last_index_{-1};
 };
 }
@@ -222,12 +269,105 @@ void MediaReceiverGate::Unregister(uint32_t ssrc) {
     sinks_.erase(ssrc);
 }
 
+struct E2eeManager::ControlRegistry {
+    struct Entry {
+        std::shared_ptr<FrameCryptorControl> control;
+        uint64_t generation = 0;
+        bool has_generation = false;
+        std::size_t active_bindings = 0;
+        bool retire_when_idle = false;
+    };
+    mutable std::mutex mutex;
+    std::map<std::pair<std::string, std::string>, Entry> controls;
+    std::map<std::pair<std::string, std::string>, std::shared_ptr<FrameCryptor>> cryptors;
+};
+
+int E2eeManager::ResolveKeyRingSize() const noexcept {
+    const int configured = options_.key_provider ? options_.key_provider->options().key_ring_size : 16;
+    return configured > 0 ? configured : 16;
+}
+
+std::shared_ptr<FrameCryptorControl> E2eeManager::FindControlLocked(
+    const std::string& participant_identity,
+    const std::string& track_sid) const {
+    if (!control_registry_) return nullptr;
+    std::lock_guard reg_lock(control_registry_->mutex);
+    auto it = control_registry_->controls.find(std::make_pair(participant_identity, track_sid));
+    if (it != control_registry_->controls.end()) {
+        return it->second.control;
+    }
+    return nullptr;
+}
+
+std::shared_ptr<FrameCryptorControl> E2eeManager::GetOrCreateControlLocked(
+    const std::string& participant_identity,
+    const std::string& track_sid) {
+    std::lock_guard reg_lock(control_registry_->mutex);
+    auto key = std::make_pair(participant_identity, track_sid);
+    auto& entry = control_registry_->controls[key];
+    if (entry.control) {
+        return entry.control;
+    }
+    auto ctrl = std::make_shared<FrameCryptorControl>();
+    ctrl->gate_enabled.store(enabled_, std::memory_order_release);
+    ctrl->key_ring_size.store(ResolveKeyRingSize(), std::memory_order_release);
+    entry.control = ctrl;
+    return ctrl;
+}
+
+std::pair<std::shared_ptr<FrameCryptorControl>, std::shared_ptr<void>>
+E2eeManager::AcquireBindingControlLocked(
+    const std::string& participant_identity,
+    const std::string& track_sid,
+    uint64_t generation) {
+    std::lock_guard reg_lock(control_registry_->mutex);
+    auto key = std::make_pair(participant_identity, track_sid);
+    auto& entry = control_registry_->controls[key];
+    if (!entry.control) {
+        auto ctrl = std::make_shared<FrameCryptorControl>();
+        ctrl->gate_enabled.store(enabled_, std::memory_order_release);
+        ctrl->key_ring_size.store(ResolveKeyRingSize(), std::memory_order_release);
+        entry.control = std::move(ctrl);
+    }
+    if (!entry.has_generation || generation >= entry.generation) {
+        entry.generation = generation;
+        entry.has_generation = true;
+    }
+    entry.retire_when_idle = false;
+    ++entry.active_bindings;
+
+    std::weak_ptr<ControlRegistry> weak_reg = control_registry_;
+    std::shared_ptr<void> lease(nullptr, [weak_reg, key](void*) {
+        if (auto reg = weak_reg.lock()) {
+            std::lock_guard lock(reg->mutex);
+            auto it = reg->controls.find(key);
+            if (it == reg->controls.end()) return;
+            if (it->second.active_bindings > 0) {
+                --it->second.active_bindings;
+            }
+            if (it->second.active_bindings == 0 && it->second.retire_when_idle) {
+                reg->cryptors.erase(key);
+                reg->controls.erase(it);
+            }
+        }
+    });
+    return {entry.control, std::move(lease)};
+}
+
 bool E2eeManager::CanPublishMedia(const std::string& identity, const std::string& codec) const {
     if (codec != "opus" && codec != "vp8" && codec != "h264" && codec != "vp9") return false;
     if (options_.encryption_type != EncryptionType::GCM || !options_.key_provider) return false;
-    const auto state = data_packet_state();
-    if (!state.enabled) return false;
-    const int media_index = media_send_index_->load(std::memory_order_acquire);
+    int media_index = media_send_index_->load(std::memory_order_acquire);
+    {
+        std::lock_guard lock(mutex_);
+        if (!enabled_) return false;
+        if (auto ctrl = FindControlLocked(identity, std::string{})) {
+            const int override_idx = ctrl->override_key_index.load(std::memory_order_acquire);
+            if (override_idx >= 0) {
+                media_index = override_idx;
+            }
+        }
+    }
     const auto key = options_.key_provider->options().shared_key
         ? options_.key_provider->GetSharedKey(media_index)
         : options_.key_provider->GetKey(identity, media_index);
@@ -236,13 +376,42 @@ bool E2eeManager::CanPublishMedia(const std::string& identity, const std::string
 
 webrtc::scoped_refptr<webrtc::FrameTransformerInterface> E2eeManager::CreateSenderCryptor(
     webrtc::Thread* signaling, const std::string& identity, const std::string& track,
-    const std::string& codec, uint64_t generation, bool allow_vp8_fallback) {
-    if (!signaling || (allow_vp8_fallback && codec != "h264") ||
-        !CanPublishMedia(identity, codec)) return nullptr;
+    const std::string& codec, uint64_t generation, bool allow_vp8_fallback,
+    std::function<void()>* retire) {
+    if (retire) *retire = {};
+    if (!signaling || (allow_vp8_fallback && codec != "h264")) return nullptr;
+    if (codec != "opus" && codec != "vp8" && codec != "h264" && codec != "vp9") return nullptr;
+    if (identity.empty() || options_.encryption_type != EncryptionType::GCM || !options_.key_provider) {
+        return nullptr;
+    }
     // Serialize admission and observation registration with SetEnabled: a
     // concurrent disable must not slip between the check and binding creation.
     std::lock_guard lock(mutex_);
     if (!enabled_) return nullptr;
+    int initial_index = media_send_index_->load(std::memory_order_acquire);
+    if (auto existing_p = FindControlLocked(identity, "")) {
+        if (const int p_idx = existing_p->override_key_index.load(std::memory_order_acquire); p_idx >= 0) {
+            initial_index = p_idx;
+        }
+    }
+    if (auto existing_t = FindControlLocked(identity, track)) {
+        if (const int t_idx = existing_t->override_key_index.load(std::memory_order_acquire); t_idx >= 0) {
+            initial_index = t_idx;
+        }
+    }
+    const auto admission_key = options_.key_provider->options().shared_key
+        ? options_.key_provider->GetSharedKey(initial_index)
+        : options_.key_provider->GetKey(identity, initial_index);
+    if (admission_key.empty()) return nullptr;
+
+    auto [track_control, track_lease] = AcquireBindingControlLocked(identity, track, generation);
+    auto [participant_control, participant_lease] = AcquireBindingControlLocked(identity, "", generation);
+    std::shared_ptr<void> combined_lease(nullptr,
+        [t = std::move(track_lease), p = std::move(participant_lease)](void*) mutable {
+            t.reset();
+            p.reset();
+        });
+
     const bool video = codec != "opus";
     options_.key_provider->ClaimMediaOwner(media_owner_);
     auto observation = std::make_shared<MediaObservation>(allow_vp8_fallback);
@@ -255,12 +424,17 @@ webrtc::scoped_refptr<webrtc::FrameTransformerInterface> E2eeManager::CreateSend
         signaling, identity, video ? webrtc::FrameCryptorTransformer::MediaType::kVideoFrame :
         webrtc::FrameCryptorTransformer::MediaType::kAudioFrame,
         webrtc::FrameCryptorTransformer::Algorithm::kAesGcm, options_.key_provider->MediaBackend()));
-    cryptor->SetKeyIndex(media_send_index_->load(std::memory_order_acquire));
+    cryptor->SetKeyIndex(initial_index);
     cryptor->SetEnabled(true);
-    cryptor->RegisterFrameCryptorTransformerObserver(webrtc::make_ref_counted<MediaState>(observation, media_state_changed_handler_));
+    cryptor->RegisterFrameCryptorTransformerObserver(webrtc::make_ref_counted<MediaState>(
+        observation, media_state_changed_handler_, track_control));
     std::erase_if(media_observations_, [](const auto& entry) { return entry.expired(); });
     media_observations_.push_back(observation);
-    return webrtc::make_ref_counted<MediaTransformer>(std::move(cryptor), std::move(observation), media_send_index_, media_owner_);
+    auto transformer = webrtc::make_ref_counted<MediaTransformer>(
+        std::move(cryptor), std::move(observation), media_send_index_, media_owner_,
+        std::move(track_control), std::move(participant_control), std::move(combined_lease));
+    if (retire) *retire = [transformer] { transformer->Retire(); };
+    return transformer;
 }
 
 std::vector<std::shared_ptr<const E2eeManager::MediaObservation>> E2eeManager::media_observations() const {
@@ -307,13 +481,64 @@ MediaEncryptionStatus E2eeManager::ReadMediaStatus(uint64_t generation) const {
 
 FrameCryptor::FrameCryptor(const std::string& participant_identity,
                            const std::string& track_sid,
-                           std::shared_ptr<KeyProvider> key_provider)
+                           std::shared_ptr<KeyProvider> key_provider,
+                           std::shared_ptr<FrameCryptorControl> control)
     : participant_identity_(participant_identity),
       track_sid_(track_sid),
-      key_provider_(key_provider) {}
+      key_provider_(std::move(key_provider)),
+      control_(std::move(control)) {
+    if (control_) {
+        enabled_.store(control_->gate_enabled.load(std::memory_order_acquire), std::memory_order_release);
+        const int override_idx = control_->override_key_index.load(std::memory_order_acquire);
+        if (override_idx >= 0) {
+            key_index_.store(override_idx, std::memory_order_release);
+        }
+    }
+}
+
+bool FrameCryptor::enabled() const {
+    return control_ ? control_->gate_enabled.load(std::memory_order_acquire)
+                    : enabled_.load(std::memory_order_acquire);
+}
+
+void FrameCryptor::set_enabled(bool enabled) {
+    enabled_.store(enabled, std::memory_order_release);
+    if (control_) {
+        control_->gate_enabled.store(enabled, std::memory_order_release);
+    }
+}
+
+EncryptionState FrameCryptor::state() const {
+    return control_ ? control_->live_state.load(std::memory_order_acquire) : state_;
+}
+
+int FrameCryptor::key_index() const noexcept {
+    if (control_) {
+        const int override_idx = control_->override_key_index.load(std::memory_order_acquire);
+        if (override_idx >= 0) {
+            return override_idx;
+        }
+    }
+    return key_index_.load(std::memory_order_acquire);
+}
+
+void FrameCryptor::set_key_index(int index) {
+    if (control_) {
+        const int ring_size = control_->key_ring_size.load(std::memory_order_acquire);
+        if (index < 0 || index >= ring_size) {
+            return;
+        }
+        key_index_.store(index, std::memory_order_release);
+        control_->override_key_index.store(index, std::memory_order_release);
+        return;
+    }
+    if (index >= 0) {
+        key_index_.store(index, std::memory_order_release);
+    }
+}
 
 bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload, std::vector<uint8_t>& encrypted_payload) {
-    if (!enabled_) {
+    if (!enabled()) {
         encrypted_payload = unencrypted_payload;
         return true;
     }
@@ -323,9 +548,9 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
         return false;
     }
 
-    std::vector<uint8_t> key = key_provider_->GetKey(participant_identity_, key_index_);
+    std::vector<uint8_t> key = key_provider_->GetKey(participant_identity_, key_index());
     if (key.empty()) {
-        key = key_provider_->GetSharedKey(key_index_);
+        key = key_provider_->GetSharedKey(key_index());
     }
 
     if (key.size() < 32 ||
@@ -394,7 +619,7 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
 }
 
 bool FrameCryptor::DecryptFrame(const std::vector<uint8_t>& encrypted_payload, std::vector<uint8_t>& decrypted_payload) {
-    if (!enabled_) {
+    if (!enabled()) {
         decrypted_payload = encrypted_payload;
         return true;
     }
@@ -409,9 +634,9 @@ bool FrameCryptor::DecryptFrame(const std::vector<uint8_t>& encrypted_payload, s
         return false;
     }
 
-    std::vector<uint8_t> key = key_provider_->GetKey(participant_identity_, key_index_);
+    std::vector<uint8_t> key = key_provider_->GetKey(participant_identity_, key_index());
     if (key.empty()) {
-        key = key_provider_->GetSharedKey(key_index_);
+        key = key_provider_->GetSharedKey(key_index());
     }
 
     if (key.size() < 32) {
@@ -634,7 +859,8 @@ E2eeManager::E2eeManager(const E2eeOptions& options)
     : options_(options),
       enabled_(options.encryption_type != EncryptionType::NONE),
       data_packet_key_index_(options.data_packet_key_index),
-      data_packet_cryptor_(std::make_shared<DataPacketCryptor>(options.key_provider)) {
+      data_packet_cryptor_(std::make_shared<DataPacketCryptor>(options.key_provider)),
+      control_registry_(std::make_shared<ControlRegistry>()) {
     media_send_index_->store(options.media_key_index);
 }
 
@@ -688,6 +914,13 @@ webrtc::scoped_refptr<webrtc::FrameTransformerInterface> E2eeManager::CreateRece
     std::lock_guard lock(mutex_);
     if (!enabled_) return nullptr;
     options_.key_provider->ClaimMediaOwner(media_owner_);
+    auto [track_control, track_lease] = AcquireBindingControlLocked(identity, track, generation);
+    auto [participant_control, participant_lease] = AcquireBindingControlLocked(identity, "", generation);
+    std::shared_ptr<void> combined_lease(nullptr,
+        [t = std::move(track_lease), p = std::move(participant_lease)](void*) mutable {
+            t.reset();
+            p.reset();
+        });
     auto observation = std::make_shared<MediaObservation>();
     observation->binding_id = ++next_media_binding_id_;
     observation->install_epoch = options_.key_provider->MediaInstallEpoch();
@@ -706,8 +939,14 @@ webrtc::scoped_refptr<webrtc::FrameTransformerInterface> E2eeManager::CreateRece
         signaling, identity, video ? webrtc::FrameCryptorTransformer::MediaType::kVideoFrame :
         webrtc::FrameCryptorTransformer::MediaType::kAudioFrame,
         webrtc::FrameCryptorTransformer::Algorithm::kAesGcm, options_.key_provider->MediaBackend()));
+    if (const int t_idx = track_control->override_key_index.load(std::memory_order_acquire); t_idx >= 0) {
+        cryptor->SetKeyIndex(t_idx);
+    } else if (const int p_idx = participant_control->override_key_index.load(std::memory_order_acquire); p_idx >= 0) {
+        cryptor->SetKeyIndex(p_idx);
+    }
     cryptor->SetEnabled(true);
-    cryptor->RegisterFrameCryptorTransformerObserver(webrtc::make_ref_counted<MediaState>(observation, media_state_changed_handler_));
+    cryptor->RegisterFrameCryptorTransformerObserver(webrtc::make_ref_counted<MediaState>(
+        observation, media_state_changed_handler_, track_control));
     std::erase_if(media_observations_, [](const auto& entry) { return entry.expired(); });
     media_observations_.push_back(observation);
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
@@ -722,7 +961,9 @@ webrtc::scoped_refptr<webrtc::FrameTransformerInterface> E2eeManager::CreateRece
         if (observation_out) *observation_out = observation;
     }
 #endif
-    auto transformer = webrtc::make_ref_counted<MediaTransformer>(std::move(cryptor), std::move(observation), nullptr, media_owner_);
+    auto transformer = webrtc::make_ref_counted<MediaTransformer>(
+        std::move(cryptor), std::move(observation), nullptr, media_owner_,
+        std::move(track_control), std::move(participant_control), std::move(combined_lease));
     if (retire) *retire = [transformer] { transformer->Retire(); };
     return transformer;
 }
@@ -739,8 +980,12 @@ void E2eeManager::SetEnabled(bool enabled) {
     }
     if (enabled_ != enabled) ++data_packet_policy_revision_;
     enabled_ = enabled;
-    for (auto& [key, cryptor] : cryptors_) {
-        cryptor->set_enabled(enabled);
+    std::lock_guard reg_lock(control_registry_->mutex);
+    for (auto& [key, cryptor] : control_registry_->cryptors) {
+        if (cryptor) cryptor->set_enabled(enabled);
+    }
+    for (auto& [key, entry] : control_registry_->controls) {
+        if (entry.control) entry.control->gate_enabled.store(enabled, std::memory_order_release);
     }
 }
 
@@ -782,15 +1027,17 @@ bool E2eeManager::SetMediaKeyIndex(int index) {
 
 std::shared_ptr<FrameCryptor> E2eeManager::GetCryptor(const std::string& participant_identity, const std::string& track_sid) {
     std::lock_guard lock(mutex_);
+    auto control = GetOrCreateControlLocked(participant_identity, track_sid);
+    std::lock_guard reg_lock(control_registry_->mutex);
     auto key = std::make_pair(participant_identity, track_sid);
-    auto it = cryptors_.find(key);
-    if (it != cryptors_.end()) {
+    auto it = control_registry_->cryptors.find(key);
+    if (it != control_registry_->cryptors.end() && it->second) {
         return it->second;
     }
 
-    auto cryptor = std::make_shared<FrameCryptor>(participant_identity, track_sid, options_.key_provider);
-    cryptor->set_enabled(enabled_);
-    cryptors_[key] = cryptor;
+    auto cryptor = std::make_shared<FrameCryptor>(
+        participant_identity, track_sid, options_.key_provider, std::move(control));
+    control_registry_->cryptors[key] = cryptor;
     return cryptor;
 }
 
@@ -845,15 +1092,88 @@ std::vector<uint8_t> E2eeManager::RatchetKey(const std::string& participant_iden
 
 std::vector<std::shared_ptr<FrameCryptor>> E2eeManager::frame_cryptors() const {
     std::lock_guard lock(mutex_);
+    std::lock_guard reg_lock(control_registry_->mutex);
     std::vector<std::shared_ptr<FrameCryptor>> result;
-    result.reserve(cryptors_.size());
-    for (const auto& [key, cryptor] : cryptors_) {
+    result.reserve(control_registry_->cryptors.size());
+    for (const auto& [key, cryptor] : control_registry_->cryptors) {
         (void)key;
         if (cryptor) {
             result.push_back(cryptor);
         }
     }
     return result;
+}
+
+void E2eeManager::RetireTrackControl(const std::string& participant_identity,
+                                     const std::string& track_sid,
+                                     uint64_t generation) {
+    if (participant_identity.empty() || track_sid.empty()) return;
+    std::lock_guard lock(mutex_);
+    std::erase_if(media_observations_, [](const auto& entry) { return entry.expired(); });
+    std::lock_guard reg_lock(control_registry_->mutex);
+    auto key = std::make_pair(participant_identity, track_sid);
+    auto it = control_registry_->controls.find(key);
+    if (it == control_registry_->controls.end()) return;
+    if (generation != 0 && it->second.has_generation && it->second.generation > generation) {
+        return;
+    }
+    if (it->second.active_bindings > 0) {
+        it->second.retire_when_idle = true;
+        return;
+    }
+    control_registry_->cryptors.erase(key);
+    control_registry_->controls.erase(it);
+}
+
+void E2eeManager::RetireParticipantControls(const std::string& participant_identity,
+                                            uint64_t generation) {
+    if (participant_identity.empty()) return;
+    std::lock_guard lock(mutex_);
+    std::erase_if(media_observations_, [](const auto& entry) { return entry.expired(); });
+    std::lock_guard reg_lock(control_registry_->mutex);
+    for (auto it = control_registry_->controls.begin(); it != control_registry_->controls.end();) {
+        if (it->first.first != participant_identity) {
+            ++it;
+            continue;
+        }
+        if (generation != 0 && it->second.has_generation && it->second.generation > generation) {
+            ++it;
+            continue;
+        }
+        if (it->second.active_bindings > 0) {
+            it->second.retire_when_idle = true;
+            ++it;
+            continue;
+        }
+        control_registry_->cryptors.erase(it->first);
+        it = control_registry_->controls.erase(it);
+    }
+}
+
+void E2eeManager::RetireStaleGenerationControls(uint64_t min_active_generation) {
+    if (min_active_generation == 0) return;
+    std::lock_guard lock(mutex_);
+    std::erase_if(media_observations_, [](const auto& entry) { return entry.expired(); });
+    std::lock_guard reg_lock(control_registry_->mutex);
+    for (auto it = control_registry_->controls.begin(); it != control_registry_->controls.end();) {
+        if (!it->second.has_generation || it->second.generation >= min_active_generation) {
+            ++it;
+            continue;
+        }
+        if (it->second.active_bindings > 0) {
+            it->second.retire_when_idle = true;
+            ++it;
+            continue;
+        }
+        control_registry_->cryptors.erase(it->first);
+        it = control_registry_->controls.erase(it);
+    }
+}
+
+std::size_t E2eeManager::cryptor_control_count() const {
+    std::lock_guard lock(mutex_);
+    std::lock_guard reg_lock(control_registry_->mutex);
+    return control_registry_->controls.size();
 }
 
 bool IsE2eeMediaBackendAvailable() noexcept {

@@ -104,6 +104,8 @@ import androidx.compose.ui.unit.sp
 import com.cohavora.core.designsystem.AvatarCircle
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
+import com.cohavora.core.designsystem.CohavoraComboBox
+import com.cohavora.core.designsystem.CohavoraPresetComboBox
 import com.cohavora.core.designsystem.CohavoraHeroCard
 import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
@@ -116,6 +118,7 @@ import com.cohavora.core.designsystem.cohavoraSemanticsRoot
 import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
+import com.cohavora.core.model.ActiveSessionInfo
 import com.cohavora.core.model.AiChatMode
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.ContactUi
@@ -125,6 +128,7 @@ import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotMessageRole
 import com.cohavora.core.model.CopilotMessageUi
 import com.cohavora.core.model.CopilotPendingActionUi
+import com.cohavora.core.model.E2eePolicyState
 import com.cohavora.core.model.MeetingAssistantUi
 import com.cohavora.core.model.MeetingRepeatOption
 import com.cohavora.core.model.MeetingScheduleItem
@@ -135,9 +139,12 @@ import com.cohavora.core.model.VoiceInputPhase
 import com.cohavora.core.model.VoiceInputTarget
 import com.cohavora.core.model.VoiceInputUiState
 import com.cohavora.core.model.normalizeMeetingId
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.delay
 
-private enum class HomeSheet { Join, WirelessShare, Schedule, MeetingDetail, ProfileEdit, Assistant }
+private enum class HomeSheet { Join, WirelessShare, Schedule, MeetingDetail, ProfileEdit, Assistant, ActiveSessions }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -175,8 +182,9 @@ fun HomeScreen(
         durationMinutes: Int,
         password: String,
         repeatType: String,
-        inviteeUserIds: List<String>
-    ) -> Unit = { _, _, _, _, _, _ -> },
+        inviteeUserIds: List<String>,
+        e2eeRequired: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onInspectMeeting: (meetingId: String) -> Unit = {},
     onUpdateMeeting: (
         meetingId: String,
@@ -226,6 +234,11 @@ fun HomeScreen(
     ) -> Unit = { _, _, _, _, _, _ -> },
     onResolveLobbyAssistantAction: (pendingId: Long, approved: Boolean) -> Unit = { _, _ -> },
     onCancelLobbyAssistant: () -> Unit = {},
+    activeSessions: List<ActiveSessionInfo> = emptyList(),
+    activeSessionsLoading: Boolean = false,
+    revokingSessionId: String? = null,
+    onRefreshActiveSessions: () -> Unit = {},
+    onRevokeRemoteSession: (String) -> Unit = {},
     assistantConversation: CopilotConversationUiState = assistantState.conversation,
     assistantProfileSummary: String = "",
     pendingAssistantImages: List<CopilotImageAttachment> = emptyList(),
@@ -285,6 +298,7 @@ fun HomeScreen(
     var schedulePwd by rememberSaveable { mutableStateOf("") }
     var scheduleRepeatType by rememberSaveable { mutableStateOf("None") }
     var scheduleInviteeIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var scheduleE2ee by rememberSaveable { mutableStateOf(defaultE2eeEnabled) }
     var showInviteePicker by rememberSaveable { mutableStateOf(false) }
     var editingMeetingId by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectedMeetingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -355,6 +369,7 @@ fun HomeScreen(
         schedulePwd = ""
         scheduleRepeatType = "None"
         scheduleInviteeIds = emptyList()
+        scheduleE2ee = defaultE2eeEnabled
         showInviteePicker = false
         activeSheet = HomeSheet.Schedule
     }
@@ -370,6 +385,7 @@ fun HomeScreen(
         schedulePwd = item.password
         scheduleRepeatType = item.repeatType.ifBlank { "None" }
         scheduleInviteeIds = item.inviteeUserIds
+        scheduleE2ee = item.e2eeState == E2eePolicyState.ENABLED
         showInviteePicker = item.inviteeUserIds.isNotEmpty()
         activeSheet = HomeSheet.Schedule
     }
@@ -510,6 +526,44 @@ fun HomeScreen(
             }
         }
 
+        val onlineSessionsCount = activeSessions.count { it.isCurrent || it.online }
+        if (onlineSessionsCount > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.surfaceAlt)
+                    .clickable {
+                        onRefreshActiveSessions()
+                        activeSheet = HomeSheet.ActiveSessions
+                    }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.People, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = tr(S.home_multi_device_banner, onlineSessionsCount),
+                        color = p.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = ">",
+                    color = p.textSub,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         val isWide = rememberIsExpandedLayout()
         val listBottomPad = bottomBarPadding.calculateBottomPadding() + 14.dp
         val inspectMeetingItem: (MeetingScheduleItem) -> Unit = { m ->
@@ -629,10 +683,18 @@ fun HomeScreen(
             contentColor = p.text
         ) {
             val isAssistantSheet = sheet == HomeSheet.Assistant
+            val isActiveSessionsSheet = sheet == HomeSheet.ActiveSessions
+            val usesInnerScroll = isAssistantSheet || isActiveSessionsSheet
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isAssistantSheet) Modifier.fillMaxHeight(0.86f) else Modifier)
+                    .then(
+                        when {
+                            isAssistantSheet -> Modifier.fillMaxHeight(0.86f)
+                            isActiveSessionsSheet -> Modifier.fillMaxHeight(0.68f)
+                            else -> Modifier
+                        }
+                    )
                     .cohavoraSemanticsRoot()
                     .then(
                         when (sheet) {
@@ -642,7 +704,7 @@ fun HomeScreen(
                         }
                     )
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .then(if (isAssistantSheet) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                    .then(if (usesInnerScroll) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -947,86 +1009,48 @@ fun HomeScreen(
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp)
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
+                        Text(tr(S.home_schedule_delay_label), color = p.textSub, fontSize = 12.sp)
+                        CohavoraPresetComboBox(
+                            options = listOf(
                                 "15" to tr(S.home_delay_15m),
                                 "30" to tr(S.home_delay_30m),
-                                "60" to tr(S.home_delay_1h)
-                            ).forEach { (mins, label) ->
-                                val picked = scheduleDelayMin == mins
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (picked) p.accentSoft else p.surfaceAlt)
-                                        .border(1.dp, if (picked) p.accent else p.border, RoundedCornerShape(999.dp))
-                                        .clickable { scheduleDelayMin = mins }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(label, color = if (picked) p.accent else p.textSub, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                            listOf(30, 45, 60, 90).forEach { mins ->
-                                val minsStr = mins.toString()
-                                val picked = scheduleDurationMin == minsStr
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (picked) p.accentSoft else p.surfaceAlt)
-                                        .border(1.dp, if (picked) p.accent else p.border, RoundedCornerShape(999.dp))
-                                        .clickable { scheduleDurationMin = minsStr }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(tr(S.home_duration_chip, mins), color = if (picked) p.accent else p.textSub, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                "60" to tr(S.home_delay_1h),
+                            ),
+                            value = scheduleDelayMin,
+                            customLabel = tr(S.home_combo_custom),
+                            onSelect = { scheduleDelayMin = it },
+                        ) {
                             OutlinedTextField(
                                 value = scheduleDelayMin,
                                 onValueChange = { scheduleDelayMin = it.filter(Char::isDigit).take(4) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 label = { Text(tr(S.home_schedule_delay_label)) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp)
                             )
+                        }
+                        Text(tr(S.home_schedule_duration_label), color = p.textSub, fontSize = 12.sp)
+                        CohavoraPresetComboBox(
+                            options = listOf(30, 45, 60, 90).map { it.toString() to tr(S.home_duration_chip, it) },
+                            value = scheduleDurationMin,
+                            customLabel = tr(S.home_combo_custom),
+                            onSelect = { scheduleDurationMin = it },
+                        ) {
                             OutlinedTextField(
                                 value = scheduleDurationMin,
                                 onValueChange = { scheduleDurationMin = it.filter(Char::isDigit).take(3) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 label = { Text(tr(S.home_schedule_duration_label)) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp)
                             )
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(tr(S.home_repeat_label), color = p.textSub, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                MeetingRepeatOption.entries.forEach { opt ->
-                                    val selected = scheduleRepeatType.equals(opt.wire, ignoreCase = true)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (selected) p.accent else p.surfaceAlt)
-                                            .border(1.dp, if (selected) p.accent else p.border, RoundedCornerShape(999.dp))
-                                            .clickable { scheduleRepeatType = opt.wire }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = opt.label,
-                                            color = if (selected) p.onAccent else p.textSub,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        Text(tr(S.home_repeat_label), color = p.textSub, fontSize = 12.sp)
+                        CohavoraComboBox(
+                            options = MeetingRepeatOption.entries.map { it.wire to it.label },
+                            selected = scheduleRepeatType,
+                            onSelect = { scheduleRepeatType = it },
+                        )
                         OutlinedTextField(
                             value = schedulePwd,
                             onValueChange = { schedulePwd = it },
@@ -1035,6 +1059,35 @@ fun HomeScreen(
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp)
                         )
+                        val editingE2eeState = if (isEditing) {
+                            meetings.firstOrNull {
+                                normalizeMeetingId(it.id) == normalizeMeetingId(editingMeetingId.orEmpty())
+                            }?.e2eeState
+                        } else null
+                        CohavoraCard(
+                            containerColor = p.surfaceAlt,
+                            cornerRadius = 14.dp,
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            CohavoraSwitchRow(
+                                title = tr(S.home_schedule_e2ee_title),
+                                subtitle = tr(
+                                    when {
+                                        !isEditing -> S.home_schedule_e2ee_sub
+                                        editingE2eeState == E2eePolicyState.UNKNOWN -> S.home_schedule_e2ee_unknown_sub
+                                        else -> S.home_schedule_e2ee_locked_sub
+                                    }
+                                ),
+                                checked = scheduleE2ee,
+                                onCheckedChange = { checked ->
+                                    if (!isEditing) {
+                                        scheduleE2ee = checked
+                                    }
+                                },
+                                switchTag = CohavoraTestTags.HOME_SCHEDULE_E2EE_SWITCH,
+                                enabled = !isEditing
+                            )
+                        }
                         CohavoraCard(
                             containerColor = p.surfaceAlt,
                             cornerRadius = 14.dp,
@@ -1118,7 +1171,7 @@ fun HomeScreen(
                                 if (targetEditId != null) {
                                     onUpdateMeeting(targetEditId, scheduleTitle, delay, dur, schedulePwd, scheduleRepeatType, scheduleInviteeIds)
                                 } else {
-                                    onBookMeeting(scheduleTitle, delay, dur, schedulePwd, scheduleRepeatType, scheduleInviteeIds)
+                                    onBookMeeting(scheduleTitle, delay, dur, schedulePwd, scheduleRepeatType, scheduleInviteeIds, scheduleE2ee)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -1162,7 +1215,7 @@ fun HomeScreen(
                                             ScheduleStatus.Scheduled -> BadgeTone.Warning
                                         }
                                     )
-                                    if (detail.e2eeEnabled) {
+                                    if (detail.e2eeState == E2eePolicyState.ENABLED) {
                                         StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
                                     }
                                     if (repeatOpt != MeetingRepeatOption.None) {
@@ -1196,6 +1249,15 @@ fun HomeScreen(
                                 DetailRow(tr(S.home_detail_host_label), detail.hostName)
                                 Spacer(Modifier.height(6.dp))
                                 DetailRow(tr(S.home_repeat_label), repeatOpt.label)
+                                Spacer(Modifier.height(6.dp))
+                                DetailRow(
+                                    tr(S.home_detail_e2ee_label),
+                                    when (detail.e2eeState) {
+                                        E2eePolicyState.ENABLED -> tr(S.home_detail_e2ee_enabled)
+                                        E2eePolicyState.DISABLED -> tr(S.home_detail_e2ee_disabled)
+                                        E2eePolicyState.UNKNOWN -> tr(S.home_detail_e2ee_unknown)
+                                    }
+                                )
                                 if (detail.password.isNotBlank()) {
                                     Spacer(Modifier.height(6.dp))
                                     DetailRow(tr(S.home_detail_password_label), detail.password, monospace = true)
@@ -1442,10 +1504,94 @@ fun HomeScreen(
                                 .weight(1f),
                         )
                     }
+                    HomeSheet.ActiveSessions -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr(S.home_sessions_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                                Text(tr(S.home_sessions_sheet_subtitle), fontSize = 12.sp, color = p.textSub)
+                            }
+                            TextButton(onClick = onRefreshActiveSessions, enabled = !activeSessionsLoading) {
+                                Text(tr(S.home_sessions_refresh))
+                            }
+                        }
+                        if (activeSessionsLoading && activeSessions.isEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(color = p.accent, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(tr(S.home_sessions_loading), color = p.textSub, fontSize = 13.sp)
+                            }
+                        } else if (activeSessions.isEmpty()) {
+                            Text(tr(S.home_sessions_empty), color = p.textSub, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(activeSessions, key = { it.sessionId }) { item ->
+                                    CohavoraCard(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                val title = item.deviceName.ifBlank { tr(S.home_sessions_unknown_device) }
+                                                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                val plat = formatSessionPlatformName(item.platform, item.platformGroup)
+                                                val statusText = if (item.isCurrent || item.online) {
+                                                    tr(S.home_sessions_status_online)
+                                                } else {
+                                                    tr(S.home_sessions_status_offline)
+                                                }
+                                                Text(
+                                                    tr(S.home_sessions_meta, plat, statusText, formatSessionTimestamp(item.lastActiveAtMs)),
+                                                    fontSize = 11.5.sp,
+                                                    color = p.textSub,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            if (item.isCurrent) {
+                                                StatusBadgePill(text = tr(S.home_sessions_current_badge), tone = BadgeTone.Success)
+                                            } else {
+                                                val busy = revokingSessionId == item.sessionId
+                                                CohavoraOutlineButton(
+                                                    text = tr(S.home_sessions_sign_out_btn),
+                                                    height = 34.dp,
+                                                    onClick = {
+                                                        if (!busy) {
+                                                            onRevokeRemoteSession(item.sessionId)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun formatSessionTimestamp(tsMs: Long): String {
+    if (tsMs <= 0L) return "--"
+    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(tsMs))
 }
 
 @Composable
@@ -1761,7 +1907,7 @@ private fun UpcomingMeetingCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusBadgePill(statusText, tone)
-                    if (meeting.e2eeEnabled) {
+                    if (meeting.e2eeState == E2eePolicyState.ENABLED) {
                         StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
                     }
                 }
@@ -1822,6 +1968,20 @@ private fun DetailRow(label: String, value: String, monospace: Boolean = false) 
             fontWeight = FontWeight.SemiBold,
             fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default
         )
+    }
+}
+
+private fun formatSessionPlatformName(platform: String, platformGroup: String): String {
+    return when (platform.trim().lowercase()) {
+        "windows" -> "Windows"
+        "macos" -> "macOS"
+        "linux" -> "Linux"
+        "android" -> "Android"
+        "ios" -> "iOS"
+        "harmonyos" -> "HarmonyOS"
+        "web" -> "Web"
+        "legacy" -> "Legacy"
+        else -> platform.trim().ifBlank { platformGroup.trim().ifBlank { "-" } }
     }
 }
 

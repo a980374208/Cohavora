@@ -2,6 +2,7 @@ import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 import { http, webSocket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import { AppStrings, CopilotProbeResultUi } from 'core_model';
 import { JsonFieldReader, SafeLogRedactor } from 'core_network';
 import {
@@ -12,8 +13,11 @@ import {
   resolveSpeechChatCompletionsUrl,
   toHttpEquivalentUriString
 } from './AiModelCapabilities';
+import { CoreMediaStrings } from './CoreMediaStrings';
 import { SafeAiHttpHelper } from './SafeAiHttpHelper';
 import { SpeechProbeAudio } from './SpeechProbeAudio';
+
+const STREAM_SPEECH_LOG_TAG: string = 'StreamingSpeechClient';
 
 export enum StreamingSpeechProtocol {
   DASHSCOPE_QWEN_REALTIME_WS = 'dashscope_qwen_realtime_ws',
@@ -192,14 +196,6 @@ const MAX_PROMPT_LEN: number = 1024;
 
 let cachedSystemSpeechStatus: SystemSpeechCapabilityStatus | null = null;
 
-function isZhUi(): boolean {
-  return AppStrings.currentLanguageCode() === 'zh';
-}
-
-function localizedText(zh: string, en: string): string {
-  return isZhUi() ? zh : en;
-}
-
 function toWireProtocol(protocol: StreamingSpeechProtocol): SpeechWireProtocol {
   if (protocol === StreamingSpeechProtocol.DASHSCOPE_QWEN_REALTIME_WS) {
     return SpeechWireProtocol.DASHSCOPE_QWEN_REALTIME_WS;
@@ -370,7 +366,7 @@ function sanitizeSpeechErrorMessage(
   if (text.length === 0) {
     return httpStatus > 0
       ? `HTTP ${httpStatus}`
-      : localizedText('语音服务请求失败', 'Speech request failed.');
+      : CoreMediaStrings.speechRequestFailed();
   }
   return text.length > 260 ? text.substring(0, 260) : text;
 }
@@ -775,10 +771,7 @@ export class StreamingSpeechPlanner {
           effectiveModel: effectiveModel,
           fallbackUrl: '',
           dedicatedAsr: classification.dedicatedAsr,
-          unsupportedReason: localizedText(
-            `模型 ${effectiveModel} 需要对应的 WebSocket 实时流式端点，当前配置无法自动匹配`,
-            `Model ${effectiveModel} requires a compatible WebSocket realtime streaming endpoint.`
-          ),
+          unsupportedReason: CoreMediaStrings.speechModelRequiresWsEndpoint(effectiveModel),
           allowCleartextHttp: allowCleartextHttp
         };
       }
@@ -813,10 +806,7 @@ export class StreamingSpeechPlanner {
         effectiveModel: effectiveModel,
         fallbackUrl: '',
         dedicatedAsr: classification.dedicatedAsr,
-        unsupportedReason: localizedText(
-          `模型 ${effectiveModel} 仅支持实时流式协议，请检查端点地址`,
-          `Model ${effectiveModel} requires a realtime streaming endpoint.`
-        ),
+        unsupportedReason: CoreMediaStrings.speechModelRequiresRealtimeEndpoint(effectiveModel),
         allowCleartextHttp: allowCleartextHttp
       };
     }
@@ -1107,12 +1097,12 @@ export class StreamingSpeechSession {
       } else if (!this.ready) {
         const detail: string = reason.length > 0
           ? reason
-          : localizedText(`语音连接在就绪前已关闭 (${code})`, `WebSocket closed before speech session became ready (${code}).`);
+          : CoreMediaStrings.speechWsClosedBeforeReady(code);
         this.fail(sanitizeSpeechErrorMessage(detail, 0, this.config.apiKey));
       } else {
         const detail: string = reason.length > 0
           ? reason
-          : localizedText(`语音连接意外断开 (${code})`, `WebSocket closed unexpectedly (${code}).`);
+          : CoreMediaStrings.speechWsClosedUnexpectedly(code);
         this.fail(sanitizeSpeechErrorMessage(detail, 0, this.config.apiKey));
       }
     });
@@ -1208,12 +1198,7 @@ export class StreamingSpeechSession {
     } else if (this.started) {
       this.armFinishTimer(WAIT_READY_FINISH_TIMEOUT_MS, () => {
         if (!this.aborted && !this.terminalNotified && !this.ready) {
-          this.fail(
-            localizedText(
-              '语音连接在会话就绪前已超时或关闭',
-              'WebSocket connection closed or timed out before speech session became ready.'
-            )
-          );
+          this.fail(CoreMediaStrings.speechWsTimedOutBeforeReady());
         }
       });
     }
@@ -1365,7 +1350,9 @@ export class StreamingSpeechSession {
         pcmBytes.byteOffset,
         pcmBytes.byteOffset + pcmBytes.byteLength
       );
-      ws.send(ab).catch(() => {});
+      ws.send(ab).catch((err: Object): void => {
+        CohavoraLogger.warn(STREAM_SPEECH_LOG_TAG, 'sendBinaryPcm.wsSend', err);
+      });
       return;
     }
 
@@ -1746,7 +1733,8 @@ export class StreamingSpeechSession {
     if (this.callbacks.onResult !== undefined) {
       try {
         this.callbacks.onResult(result);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(STREAM_SPEECH_LOG_TAG, 'emitResult.callback', err as Object);
       }
     }
   }
@@ -1762,7 +1750,8 @@ export class StreamingSpeechSession {
     if (this.callbacks.onFinished !== undefined) {
       try {
         this.callbacks.onFinished();
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(STREAM_SPEECH_LOG_TAG, 'finishCleanly.callback', err as Object);
       }
     }
   }
@@ -1779,7 +1768,8 @@ export class StreamingSpeechSession {
     if (this.callbacks.onError !== undefined) {
       try {
         this.callbacks.onError(safeError);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(STREAM_SPEECH_LOG_TAG, 'fail.callback', err as Object);
       }
     }
   }
@@ -1793,18 +1783,25 @@ export class StreamingSpeechSession {
       ws.off('message');
       ws.off('close');
       ws.off('error');
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(STREAM_SPEECH_LOG_TAG, 'detachSocket.off', CohavoraLogger.formatSafeError(err as Object));
     }
     try {
-      ws.close({ code: 1000, reason: reason }).catch(() => {});
-    } catch (_) {
+      ws.close({ code: 1000, reason: reason }).catch((err: Object): void => {
+        CohavoraLogger.debug(STREAM_SPEECH_LOG_TAG, 'detachSocket.closeAsync', CohavoraLogger.formatSafeError(err));
+      });
+    } catch (err) {
+      CohavoraLogger.debug(STREAM_SPEECH_LOG_TAG, 'detachSocket.close', CohavoraLogger.formatSafeError(err as Object));
     }
   }
 
   private sendJsonSafe(ws: webSocket.WebSocket, payload: Object): void {
     try {
-      ws.send(JSON.stringify(payload)).catch(() => {});
-    } catch (_) {
+      ws.send(JSON.stringify(payload)).catch((err: Object): void => {
+        CohavoraLogger.warn(STREAM_SPEECH_LOG_TAG, 'sendJsonSafe.wsSend', err);
+      });
+    } catch (err) {
+      CohavoraLogger.warn(STREAM_SPEECH_LOG_TAG, 'sendJsonSafe.stringify', err as Object);
     }
   }
 
@@ -1813,7 +1810,7 @@ export class StreamingSpeechSession {
     this.connectTimerId = setTimeout(() => {
       this.connectTimerId = -1;
       if (!this.aborted && !this.terminalNotified && !this.ready) {
-        this.fail(localizedText('WebSocket 语音连接超时', 'WebSocket connection timed out.'));
+        this.fail(CoreMediaStrings.speechWsTimedOut());
       }
     }, delayMs);
   }
@@ -1893,7 +1890,7 @@ export async function probeWebSocketEndpoint(options: WebSocketProbeOptions): Pr
       probing: false,
       statusCode: 0,
       latencyMs: 0,
-      message: localizedText('当前模型不属于 WebSocket 流式协议', 'Selected endpoint/model does not use WebSocket streaming.')
+      message: CoreMediaStrings.speechNotWsProtocol()
     };
   }
 
@@ -1967,7 +1964,7 @@ export async function probeWebSocketEndpoint(options: WebSocketProbeOptions): Pr
       },
       onError: (safeError: string): void => {
         const msg: string = cancelledByCaller
-          ? localizedText('请求已取消', 'Request cancelled.')
+          ? CoreMediaStrings.speechProbeCancelled()
           : safeError;
         finishWithResult({
           ok: false,
@@ -1985,7 +1982,7 @@ export async function probeWebSocketEndpoint(options: WebSocketProbeOptions): Pr
             probing: false,
             statusCode: 0,
             latencyMs: latency,
-            message: localizedText('请求已取消', 'Request cancelled.')
+            message: CoreMediaStrings.speechProbeCancelled()
           });
           return;
         }
@@ -1995,23 +1992,14 @@ export async function probeWebSocketEndpoint(options: WebSocketProbeOptions): Pr
             probing: false,
             statusCode: 0,
             latencyMs: latency,
-            message: localizedText(
-              '语音连接在会话就绪前已关闭',
-              'WebSocket closed before speech session became ready.'
-            )
+            message: CoreMediaStrings.speechProbeClosedBeforeReady()
           });
           return;
         }
         const rec: string = recognizedText.trim();
         const okMsg: string = rec.length > 0
-          ? localizedText(
-              `流式语音测试通过 (${plan.effectiveModel} · "${rec.slice(0, 32)}" · ${latency}ms)`,
-              `Streaming speech probe succeeded (${plan.effectiveModel} · "${rec.slice(0, 32)}" · ${latency}ms).`
-            )
-          : localizedText(
-              `流式语音连接成功 (${plan.effectiveModel} · ${latency}ms)`,
-              `Streaming speech probe succeeded (${plan.effectiveModel} · ${latency}ms).`
-            );
+          ? CoreMediaStrings.speechProbeWsOkWithText(plan.effectiveModel, rec.slice(0, 32), latency)
+          : CoreMediaStrings.speechProbeWsOk(plan.effectiveModel, latency);
         finishWithResult({
           ok: true,
           probing: false,
@@ -2033,7 +2021,7 @@ export async function probeWebSocketEndpoint(options: WebSocketProbeOptions): Pr
           probing: false,
           statusCode: 0,
           latencyMs: elapsedMs(),
-          message: localizedText('请求已取消', 'Request cancelled.')
+          message: CoreMediaStrings.speechProbeCancelled()
         });
       });
     }
@@ -2047,7 +2035,7 @@ export async function probeWebSocketEndpoint(options: WebSocketProbeOptions): Pr
           probing: false,
           statusCode: 0,
           latencyMs: elapsedMs(),
-          message: localizedText('WebSocket 语音测试超时', 'WebSocket connection timed out.')
+          message: CoreMediaStrings.speechProbeWsTimedOut()
         });
       }
     }, overallTimeoutMs);
@@ -2307,32 +2295,17 @@ export class VoiceSpeechSupport {
     const sanitized: string = sanitizeSpeechErrorMessage(rawDetail, httpStatus, apiKey);
     if (httpStatus === 404 || httpStatus === 405) {
       if (usedCustomEndpoint) {
-        return localizedText(
-          `未找到自定义语音接口 (HTTP ${httpStatus})，请检查接口地址与路径`,
-          `Speech endpoint not found (HTTP ${httpStatus}); check your custom path.`
-        );
+        return CoreMediaStrings.speechHttpCustomNotFound(httpStatus);
       }
-      return localizedText(
-        `当前服务端点不支持该语音转写协议 (HTTP ${httpStatus})`,
-        `This endpoint does not support the speech transcription protocol (HTTP ${httpStatus}).`
-      );
+      return CoreMediaStrings.speechHttpUnsupported(httpStatus);
     }
     if (httpStatus === 401 || httpStatus === 403) {
-      return localizedText(
-        `语音服务鉴权失败 (HTTP ${httpStatus})，请检查 API Key 或自定义请求头`,
-        `Speech authentication failed (HTTP ${httpStatus}); check API key or custom headers.`
-      );
+      return CoreMediaStrings.speechHttpAuthFailed(httpStatus);
     }
     if (httpStatus === 400) {
-      return localizedText(
-        `语音转写请求无效：${sanitized}`,
-        `Invalid speech transcription request: ${sanitized}`
-      );
+      return CoreMediaStrings.speechHttpBadRequest(sanitized);
     }
-    return localizedText(
-      `语音转写失败：${sanitized}`,
-      `Speech transcription failed: ${sanitized}`
-    );
+    return CoreMediaStrings.speechHttpFailed(sanitized);
   }
 
   public static parseTranscriptionPayload(bodyText: string): string {
@@ -2456,14 +2429,16 @@ export class VoiceSpeechSupport {
       });
       cachedSystemSpeechStatus = SystemSpeechCapabilityStatus.ON_DEVICE;
       return SystemSpeechCapabilityStatus.ON_DEVICE;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(STREAM_SPEECH_LOG_TAG, 'probeSystemSpeechCapability', CohavoraLogger.formatSafeError(err as Object));
       cachedSystemSpeechStatus = SystemSpeechCapabilityStatus.UNAVAILABLE;
       return SystemSpeechCapabilityStatus.UNAVAILABLE;
     } finally {
       if (testEngine !== null) {
         try {
           testEngine.shutdown();
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(STREAM_SPEECH_LOG_TAG, 'probeSystemSpeechCapability.shutdown', CohavoraLogger.formatSafeError(err as Object));
         }
       }
     }
@@ -2498,7 +2473,7 @@ export class VoiceSpeechSupport {
         protocol: SpeechWireProtocol.MULTIPART_TRANSCRIPTIONS,
         effectiveModel: options.model.trim(),
         usedFallback: false,
-        errorMessage: localizedText('音频数据不能为空', 'Audio payload cannot be empty.')
+        errorMessage: CoreMediaStrings.speechAudioEmpty()
       };
     }
 
@@ -2510,7 +2485,7 @@ export class VoiceSpeechSupport {
         protocol: SpeechWireProtocol.MULTIPART_TRANSCRIPTIONS,
         effectiveModel: options.model.trim(),
         usedFallback: false,
-        errorMessage: localizedText('音频负载大小超出允许范围', 'Invalid WAV audio payload size.')
+        errorMessage: CoreMediaStrings.speechWavSizeInvalid()
       };
     }
 
@@ -2550,10 +2525,7 @@ export class VoiceSpeechSupport {
         protocol: plan.protocol,
         effectiveModel: plan.effectiveModel,
         usedFallback: false,
-        errorMessage: localizedText(
-          '实时流式模型需要通过 WebSocket 会话传输',
-          'Streaming WebSocket model requires WebSocket transport.'
-        )
+        errorMessage: CoreMediaStrings.speechWsRequiresWsTransport()
       };
     }
 
@@ -2689,14 +2661,8 @@ export class VoiceSpeechSupport {
 
     const preview: string = res.text.trim().slice(0, 32);
     const okMessage: string = preview.length > 0
-      ? localizedText(
-          `语音服务连通性测试通过 (${res.effectiveModel} · "${preview}" · ${latencyMs}ms)`,
-          `Speech endpoint verified (${res.effectiveModel} · "${preview}" · ${latencyMs}ms).`
-        )
-      : localizedText(
-          `语音服务连通性测试通过 (${res.effectiveModel} · ${latencyMs}ms)`,
-          `Speech endpoint verified (${res.effectiveModel} · ${latencyMs}ms).`
-        );
+      ? CoreMediaStrings.speechProbeHttpOkWithText(res.effectiveModel, preview, latencyMs)
+      : CoreMediaStrings.speechProbeHttpOk(res.effectiveModel, latencyMs);
 
     return {
       ok: true,
@@ -2733,7 +2699,7 @@ export class VoiceSpeechSupport {
         protocol: protocol,
         effectiveModel: effectiveModel,
         usedFallback: usedFallback,
-        errorMessage: localizedText('无效的语音服务端点地址', 'Invalid speech endpoint URL.')
+        errorMessage: CoreMediaStrings.speechInvalidEndpointUrl()
       };
     }
     const isLoopback: boolean = AiModelCapabilitiesResolver.isLoopbackHost(parts.host);

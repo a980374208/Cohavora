@@ -1,6 +1,8 @@
 #include "src/ui/meeting_chat_sidebar_widget.h"
+#include "src/ui/whiteboard/accessible_combo_box.h"
 
 #include "src/core/meeting_chat_store.h"
+#include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_chat_item_delegate.h"
 #include "src/ui/meeting_chat_model.h"
@@ -16,8 +18,11 @@
 #include <QtCore/QUrl>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QResizeEvent>
+#include <QtGui/QShowEvent>
+#include <QtGui/QTextDocument>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
@@ -25,6 +30,7 @@
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QScrollBar>
+#include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QStyledItemDelegate>
 #include <QtWidgets/QVBoxLayout>
 
@@ -126,6 +132,37 @@ public:
     }
 };
 
+class ChatLeftEdgeShadowStrip final : public QWidget {
+public:
+    explicit ChatLeftEdgeShadowStrip(QWidget *parent)
+        : QWidget(parent) {
+        setObjectName(QStringLiteral("ChatLeftEdgeShadow"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        Q_UNUSED(event);
+        if (width() <= 0 || height() <= 0) {
+            return;
+        }
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, false);
+
+        const QColor borderColor = Theme::color(Theme::ColorRole::Border);
+        p.setPen(QPen(borderColor, 1));
+        p.drawLine(0, 0, 0, height());
+        p.drawLine(1, 0, 1, height());
+
+        QLinearGradient shadow(2, 0, 10, 0);
+        shadow.setColorAt(0.0, QColor(0, 0, 0, 45));
+        shadow.setColorAt(1.0, QColor(0, 0, 0, 0));
+        p.fillRect(QRect(2, 0, 8, height()), shadow);
+    }
+};
+
 } // namespace
 
 // ----------------------------------------------------
@@ -134,9 +171,14 @@ public:
 ChatInputEdit::ChatInputEdit(QWidget *parent)
     : QPlainTextEdit(parent) {
     setPlaceholderText(QCoreApplication::translate("MeetingUI", "Type a message... (Enter to send, Shift+Enter for a new line, Ctrl+V to paste an image)"));
-    setMinimumHeight(60);
-    setMaximumHeight(110);
+    setMinimumHeight(56);
+    setMaximumHeight(112);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     Theme::setStyleVariant(*this, "meeting-chat-sidebar-widget-this");
+}
+
+QSize ChatInputEdit::sizeHint() const {
+    return QSize(240, 68);
 }
 
 void ChatInputEdit::keyPressEvent(QKeyEvent *e) {
@@ -173,8 +215,9 @@ SendConfirmDialog::SendConfirmDialog(const QStringList &filePaths, QWidget *pare
     : QDialog(parent) {
     Theme::setTone(*this, Theme::Tone::Dark);
     setWindowTitle(QCoreApplication::translate("MeetingUI", "Confirm Send"));
+    setAccessibleName(windowTitle());
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
-    Theme::setStyleVariant(*this, "meeting-chat-sidebar-widget-this-2");
+    Theme::setStyleVariant(*this, "standard-dialog");
     setupUi(filePaths);
 }
 
@@ -329,6 +372,7 @@ void SendConfirmDialog::setupUi(const QStringList &filePaths) {
 
     auto *sendBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Send Files"), this);
     sendBtn->setObjectName("SendBtn");
+    sendBtn->setProperty("meetingUiRole", "primary");
     sendBtn->setCursor(Qt::PointingHandCursor);
     if (hasOversize) {
         sendBtn->setEnabled(false);
@@ -351,6 +395,8 @@ MeetingChatSidebarWidget::MeetingChatSidebarWidget(QWidget *parent)
     : QWidget(parent) {
     Theme::setTone(*this, Theme::Tone::Dark);
     setupUi();
+    Theme::observeChanges(*this, [this]() { syncThemeVisuals(); });
+    syncThemeVisuals();
 }
 
 void MeetingChatSidebarWidget::showImagePreviewDialog(const QImage &img, const QString &title) {
@@ -425,20 +471,22 @@ void MeetingChatSidebarWidget::setupUi() {
 
     // 1. Top Header (title + search toggle + export + close)
     auto *headerWidget = new QWidget(this);
-    headerWidget->setMinimumHeight(44);
+    headerWidget->setObjectName(QStringLiteral("ChatHeader"));
+    headerWidget->setMinimumHeight(46);
+    headerWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *headerLayout = new QHBoxLayout(headerWidget);
-    headerLayout->setContentsMargins(16, 0, 12, 0);
+    headerLayout->setContentsMargins(16, 6, 10, 6);
     headerLayout->setSpacing(6);
 
     _titleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Meeting Chat"), headerWidget);
     _titleLabel->setObjectName("ChatTitle");
-    _titleLabel->setWordWrap(true);
+    _titleLabel->setWordWrap(false);
     headerLayout->addWidget(_titleLabel);
 
     headerLayout->addStretch();
 
     _searchToggleBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Search"), headerWidget);
-    _searchToggleBtn->setObjectName("MediaBtn");
+    _searchToggleBtn->setObjectName(QStringLiteral("ChatHeaderActionBtn"));
     _searchToggleBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Search chat messages"));
     _searchToggleBtn->setCursor(Qt::PointingHandCursor);
     _searchToggleBtn->setCheckable(true);
@@ -446,7 +494,7 @@ void MeetingChatSidebarWidget::setupUi() {
     headerLayout->addWidget(_searchToggleBtn);
 
     _exportBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export"), headerWidget);
-    _exportBtn->setObjectName("MediaBtn");
+    _exportBtn->setObjectName(QStringLiteral("ChatHeaderActionBtn"));
     _exportBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Export chat history to Markdown"));
     _exportBtn->setCursor(Qt::PointingHandCursor);
     connect(_exportBtn, &QPushButton::clicked, this, &MeetingChatSidebarWidget::onExportMarkdownClicked);
@@ -462,8 +510,10 @@ void MeetingChatSidebarWidget::setupUi() {
 
     // 1.5 Collapsible search bar
     _searchBarWidget = new QWidget(this);
+    _searchBarWidget->setObjectName(QStringLiteral("ChatSearchBar"));
+    _searchBarWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *searchLayout = new QHBoxLayout(_searchBarWidget);
-    searchLayout->setContentsMargins(12, 4, 12, 6);
+    searchLayout->setContentsMargins(12, 8, 12, 8);
     _searchEdit = new QLineEdit(_searchBarWidget);
     _searchEdit->setObjectName(QStringLiteral("ChatSearchEdit"));
     _searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search messages or senders..."));
@@ -492,6 +542,17 @@ void MeetingChatSidebarWidget::setupUi() {
     _delegate = new MeetingChatItemDelegate(this);
     _listView->setItemDelegate(_delegate);
     rootLayout->addWidget(_listView, 1);
+
+    _emptyStateLabel = new QLabel(
+        QCoreApplication::translate(
+            "MeetingUI",
+            "No messages yet. Send text, images, or files to start the conversation."),
+        this);
+    _emptyStateLabel->setObjectName(QStringLiteral("ChatEmptyStateLabel"));
+    _emptyStateLabel->setWordWrap(true);
+    _emptyStateLabel->setAlignment(Qt::AlignCenter);
+    _emptyStateLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    _emptyStateLabel->setFocusPolicy(Qt::NoFocus);
 
     connect(_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
         if (_proxyModel) {
@@ -526,9 +587,10 @@ void MeetingChatSidebarWidget::setupUi() {
     // 3. Bottom input control area (including private-chat target selector)
     _inputContainer = new QWidget(this);
     _inputContainer->setObjectName("BottomInputPanel");
+    _inputContainer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *inputColLayout = new QVBoxLayout(_inputContainer);
-    inputColLayout->setContentsMargins(12, 8, 12, 10);
-    inputColLayout->setSpacing(6);
+    inputColLayout->setContentsMargins(12, 10, 12, 10);
+    inputColLayout->setSpacing(8);
 
     auto *recipientRow = new QHBoxLayout();
     recipientRow->setContentsMargins(0, 0, 0, 0);
@@ -537,10 +599,12 @@ void MeetingChatSidebarWidget::setupUi() {
     Theme::setStyleVariant(*recipientLabel, "meeting-chat-sidebar-widget-timelabel");
     recipientRow->addWidget(recipientLabel);
 
-    _recipientCombo = new QComboBox(_inputContainer);
+    _recipientCombo = MeetingUI::createAccessibleComboBox(_inputContainer);
+    _recipientCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Send to:"));
+    Theme::setStyleVariant(*_recipientCombo, "compact-choice");
     _recipientCombo->setObjectName(QStringLiteral("ChatRecipientCombo"));
+    _recipientCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     _recipientCombo->addItem(QCoreApplication::translate("MeetingUI", "Everyone"), QString());
-    Theme::styleChoiceControls(*_recipientCombo, Theme::Tone::Dark);
     recipientRow->addWidget(_recipientCombo, 1);
     inputColLayout->addLayout(recipientRow);
 
@@ -569,21 +633,25 @@ void MeetingChatSidebarWidget::setupUi() {
     _scrollToBottomBtn->setCursor(Qt::PointingHandCursor);
     _scrollToBottomBtn->hide();
     connect(_scrollToBottomBtn, &QPushButton::clicked, this, &MeetingChatSidebarWidget::scrollToBottom);
-    inputColLayout->addWidget(_scrollToBottomBtn);
+    inputColLayout->addWidget(_scrollToBottomBtn, 0, Qt::AlignHCenter);
 
     auto *btnRowLayout = new QHBoxLayout();
     btnRowLayout->setContentsMargins(0, 0, 0, 0);
     btnRowLayout->setSpacing(6);
 
-    _imageBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "🖼️ Image"), _inputContainer);
+    _imageBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Image"), _inputContainer);
     _imageBtn->setObjectName("MediaBtn");
+    _imageBtn->setProperty("composerAction", true);
+    _imageBtn->setIconSize(QSize(14, 14));
     _imageBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Send an image"));
     _imageBtn->setCursor(Qt::PointingHandCursor);
     connect(_imageBtn, &QPushButton::clicked, this, &MeetingChatSidebarWidget::onChooseImageClicked);
     btnRowLayout->addWidget(_imageBtn);
 
-    _fileBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "📎 File"), _inputContainer);
+    _fileBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "File"), _inputContainer);
     _fileBtn->setObjectName("MediaBtn");
+    _fileBtn->setProperty("composerAction", true);
+    _fileBtn->setIconSize(QSize(14, 14));
     _fileBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Send an attachment"));
     _fileBtn->setCursor(Qt::PointingHandCursor);
     connect(_fileBtn, &QPushButton::clicked, this, &MeetingChatSidebarWidget::onChooseFileClicked);
@@ -593,6 +661,7 @@ void MeetingChatSidebarWidget::setupUi() {
 
     _sendBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Send"), _inputContainer);
     _sendBtn->setObjectName("SendBtn");
+    _sendBtn->setMinimumWidth(64);
     _sendBtn->setCursor(Qt::PointingHandCursor);
     _sendBtn->setEnabled(false);
     connect(_sendBtn, &QPushButton::clicked, this, &MeetingChatSidebarWidget::onSendClicked);
@@ -624,6 +693,11 @@ void MeetingChatSidebarWidget::setupUi() {
     Theme::setStyleVariant(*_dropOverlay, "meeting-chat-sidebar-widget-dropoverlay");
     _dropOverlay->setAttribute(Qt::WA_TransparentForMouseEvents);
     _dropOverlay->hide();
+
+    _leftEdgeShadowStrip = new ChatLeftEdgeShadowStrip(this);
+    updateInputEditHeight();
+    updateEmptyState();
+    syncLeftEdgeShadowStrip();
 }
 
 void MeetingChatSidebarWidget::refreshHeaderTitle() {
@@ -634,6 +708,7 @@ void MeetingChatSidebarWidget::refreshHeaderTitle() {
     } else {
         _titleLabel->setText(QCoreApplication::translate("MeetingUI", "Meeting Chat"));
     }
+    updateEmptyState();
 }
 
 void MeetingChatSidebarWidget::appendMessage(const ChatMessageItem &msg) {
@@ -685,7 +760,8 @@ void MeetingChatSidebarWidget::startReceivingMedia(
     int64_t seq,
     bool isPrivate,
     const QString &recipientIdentity,
-    const QString &recipientName) {
+    const QString &recipientName,
+    uint64_t displayOrder) {
     if (!_model) return;
     if (!transferId.isEmpty() && !_model->findMessage(transferId).id.isEmpty()) {
         return;
@@ -700,6 +776,7 @@ void MeetingChatSidebarWidget::startReceivingMedia(
     item.fileSize = totalSize;
     item.timestamp = QDateTime::currentMSecsSinceEpoch();
     item.seq = (seq > 0) ? seq : item.timestamp;
+    item.displayOrder = displayOrder;
     item.isMine = false;
     item.status = MessageSendStatus::Receiving;
     item.progress = 0;
@@ -847,6 +924,7 @@ void MeetingChatSidebarWidget::onTextChanged() {
     if (!_inputEdit || !_sendBtn) return;
     const QString text = _inputEdit->toPlainText().trimmed();
     _sendBtn->setEnabled(!text.isEmpty());
+    updateInputEditHeight();
 }
 
 void MeetingChatSidebarWidget::onSendClicked() {
@@ -989,7 +1067,10 @@ void MeetingChatSidebarWidget::onContextMenuRequested(const QPoint &pos) {
     if (item.id.isEmpty() || item.isRecalled) return;
 
     QMenu menu(this);
-    Theme::styleMenu(menu, Theme::Tone::Dark);
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark
+        ? Theme::Tone::Dark
+        : Theme::Tone::Light;
+    Theme::styleMenu(menu, tone);
 
     QAction *copyAct = nullptr;
     if (item.type == ChatMessageType::Text && !item.text.isEmpty()) {
@@ -1108,18 +1189,7 @@ void MeetingChatSidebarWidget::showTransientStatusHint(const QString &text) {
 void MeetingChatSidebarWidget::paintEvent(QPaintEvent *e) {
     Q_UNUSED(e);
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, false);
-
     p.fillRect(rect(), Theme::color(Theme::ColorRole::Surface));
-
-    p.setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
-    p.drawLine(0, 0, 0, height());
-    p.drawLine(1, 0, 1, height());
-
-    QLinearGradient shadow(2, 0, 10, 0);
-    shadow.setColorAt(0.0, QColor(0, 0, 0, 45));
-    shadow.setColorAt(1.0, QColor(0, 0, 0, 0));
-    p.fillRect(QRect(2, 0, 8, height()), shadow);
 }
 
 void MeetingChatSidebarWidget::resizeEvent(QResizeEvent *e) {
@@ -1131,9 +1201,83 @@ void MeetingChatSidebarWidget::resizeEvent(QResizeEvent *e) {
         _lastLayoutWidth = width();
         _relayoutTimer->start(16);
     }
+    updateInputEditHeight();
+    updateEmptyState();
+    syncLeftEdgeShadowStrip();
+}
+
+void MeetingChatSidebarWidget::showEvent(QShowEvent *e) {
+    QWidget::showEvent(e);
+    updateInputEditHeight();
+    updateEmptyState();
+    syncLeftEdgeShadowStrip();
+}
+
+void MeetingChatSidebarWidget::syncThemeVisuals() {
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark
+        ? Theme::Tone::Dark
+        : Theme::Tone::Light;
+    if (_recipientCombo) {
+        Theme::styleChoiceControls(*_recipientCombo, tone);
+    }
+    if (_imageBtn) {
+        _imageBtn->setIcon(Theme::icon(Theme::Icon::WbImage, Theme::ColorRole::TextSecondary));
+    }
+    if (_fileBtn) {
+        _fileBtn->setIcon(Theme::icon(Theme::Icon::Details, Theme::ColorRole::TextSecondary));
+    }
+    syncLeftEdgeShadowStrip();
+    update();
+}
+
+void MeetingChatSidebarWidget::syncLeftEdgeShadowStrip() {
+    if (!_leftEdgeShadowStrip) {
+        return;
+    }
+    constexpr int kShadowStripWidth = 10;
+    _leftEdgeShadowStrip->setGeometry(0, 0, kShadowStripWidth, height());
+    _leftEdgeShadowStrip->raise();
+    _leftEdgeShadowStrip->update();
+    if (_dropOverlay && _dropOverlay->isVisible()) {
+        _dropOverlay->raise();
+    }
+}
+
+void MeetingChatSidebarWidget::updateEmptyState() {
+    if (!_emptyStateLabel || !_listView) {
+        return;
+    }
+    const bool showEmpty = (messageCount() == 0 && !_isDraggingOver);
+    _emptyStateLabel->setGeometry(_listView->geometry().adjusted(24, 24, -24, -24));
+    _emptyStateLabel->setVisible(showEmpty);
+    if (showEmpty) {
+        _emptyStateLabel->raise();
+    }
+    syncLeftEdgeShadowStrip();
+}
+
+void MeetingChatSidebarWidget::updateInputEditHeight() {
+    if (!_inputEdit) {
+        return;
+    }
+    int target = 68;
+    if (!_inputEdit->toPlainText().isEmpty()) {
+        int docHeight = 0;
+        if (auto *doc = _inputEdit->document()) {
+            const int lineCount = std::max(1, qRound(doc->size().height()));
+            docHeight = lineCount * _inputEdit->fontMetrics().lineSpacing() + 22;
+        }
+        target = std::min(112, std::max(68, docHeight));
+    }
+    if (_inputEdit->height() != target || _inputEdit->minimumHeight() != target) {
+        _inputEdit->setFixedHeight(target);
+    }
 }
 
 bool MeetingChatSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == _listView && event->type() == QEvent::Resize) {
+        updateEmptyState();
+    }
     if (event->type() == QEvent::DragEnter) {
         auto *de = static_cast<QDragEnterEvent *>(event);
         if (de->mimeData() && (de->mimeData()->hasUrls() || de->mimeData()->hasImage())) {
@@ -1194,12 +1338,14 @@ void MeetingChatSidebarWidget::dropEvent(QDropEvent *e) {
 
 void MeetingChatSidebarWidget::setDropOverlayVisible(bool visible) {
     _isDraggingOver = visible;
+    updateEmptyState();
     if (!_dropOverlay) return;
     if (visible) {
         _dropOverlay->setGeometry(rect().adjusted(10, 48, -10, -10));
         _dropOverlay->raise();
     }
     _dropOverlay->setVisible(visible);
+    syncLeftEdgeShadowStrip();
 }
 
 void MeetingChatSidebarWidget::handleDropMimeData(const QMimeData *mimeData) {

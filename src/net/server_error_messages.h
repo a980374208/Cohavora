@@ -38,6 +38,14 @@ inline QString localizedMessageForErrorKey(cohavora::net_protocol::BusinessError
         return QCoreApplication::translate("MeetingUI", "Account not found.");
     case BusinessErrorKey::SessionReplaced:
         return QCoreApplication::translate("MeetingUI", "Your account signed in on another device. Please sign in again.");
+    case BusinessErrorKey::AccountDisabled:
+        return QCoreApplication::translate("MeetingUI", "This account has been disabled by an administrator.");
+    case BusinessErrorKey::PasswordChanged:
+        return QCoreApplication::translate("MeetingUI", "Your password was changed. Please sign in again.");
+    case BusinessErrorKey::SessionRevoked:
+        return QCoreApplication::translate("MeetingUI", "This device session was revoked. Please sign in again.");
+    case BusinessErrorKey::RefreshTokenExpired:
+        return QCoreApplication::translate("MeetingUI", "Your long-lived sign-in session has expired. Please sign in again.");
     case BusinessErrorKey::TokenExpired:
         return QCoreApplication::translate("MeetingUI", "Your sign-in session has expired. Please sign in again.");
     case BusinessErrorKey::MeetingUserLimit:

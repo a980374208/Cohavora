@@ -1,8 +1,12 @@
 #include "remote_control_key_mapping.h"
+#include "src/core/remote_control/usb_hid_keymap.h"
 
 namespace MeetingUI {
 std::optional<livekit::remote_control::Input> RemoteControlKey(
-        livekit::remote_control::NativeKeyEncoding encoding, uint32_t nativeScanCode, bool down) {
+        livekit::remote_control::NativeKeyEncoding encoding,
+        uint32_t nativeScanCode,
+        uint32_t nativeVirtualKey,
+        bool down) {
     namespace rc = livekit::remote_control;
     rc::Input result;
     result.kind = rc::InputKind::Key;
@@ -42,8 +46,11 @@ std::optional<livekit::remote_control::Input> RemoteControlKey(
             }
         }
     } else if (encoding == rc::NativeKeyEncoding::UsbHid) {
+        if (nativeVirtualKey > 0xFFFFu) return {};
+        const uint16_t hid = rc::MacCgKeyCodeToUsbHid(static_cast<uint16_t>(nativeVirtualKey));
+        if (hid == 0) return {};
         result.keyEncoding = rc::NativeKeyEncoding::UsbHid;
-        result.code = int(nativeScanCode);
+        result.code = int(hid);
     } else return {};
     return result.valid() ? std::optional(result) : std::nullopt;
 }

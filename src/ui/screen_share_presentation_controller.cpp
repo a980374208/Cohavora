@@ -199,6 +199,12 @@ void ScreenSharePresentationController::setParticipantCount(int count) {
     if (_toolbar) _toolbar->setParticipantCount(count);
 }
 
+void ScreenSharePresentationController::setRaisedHandCount(int count) {
+    if (_raisedHandCount == count) return;
+    _raisedHandCount = count;
+    if (_toolbar) _toolbar->setRaisedHandCount(count);
+}
+
 void ScreenSharePresentationController::setChatUnreadCount(int count) {
     _chatUnreadCount = count;
     if (_toolbar) _toolbar->setChatUnreadCount(count);
@@ -580,6 +586,7 @@ void ScreenSharePresentationController::syncToolbarState() {
     _toolbar->setAnnotationActive(_annotationActive);
     _toolbar->setRemoteControlActive(_remoteControlActive, _remoteControlStatus);
     _toolbar->setParticipantCount(_participantCount);
+    _toolbar->setRaisedHandCount(_raisedHandCount);
     _toolbar->setChatUnreadCount(_chatUnreadCount);
     _toolbar->setActiveSidebar(floatingToolPanelSidebarId());
     const bool sysAudioAvail = _systemAudioAvailable && _snapshot.state == livekit::ScreenShareState::Active;

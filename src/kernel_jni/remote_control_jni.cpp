@@ -424,3 +424,194 @@ Java_com_cohavora_kernel_KernelV1_shouldProjectShareAnnotation(JNIEnv* env, jcla
         return JNI_FALSE;
     }
 }
+
+namespace {
+struct RcShaperJniBox {
+    std::mutex mutex;
+    cohavora_rc_input_shaper* shaper = nullptr;
+
+    RcShaperJniBox() : shaper(cohavora_rc_input_shaper_create()) {}
+    ~RcShaperJniBox() {
+        if (shaper) {
+            cohavora_rc_input_shaper_destroy(shaper);
+            shaper = nullptr;
+        }
+    }
+};
+
+jintArray PackShaperBatch(
+    JNIEnv* env,
+    const cohavora_rc_input* items,
+    size_t count) {
+    if (!env) return nullptr;
+    constexpr size_t kFieldsPerInput = 7;
+    const jsize total = static_cast<jsize>(count * kFieldsPerInput);
+    jintArray out = env->NewIntArray(total);
+    if (!out || env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        return nullptr;
+    }
+    if (count > 0) {
+        std::vector<jint> packed(static_cast<size_t>(total));
+        for (size_t i = 0; i < count; ++i) {
+            const size_t base = i * kFieldsPerInput;
+            packed[base + 0] = static_cast<jint>(items[i].kind);
+            packed[base + 1] = static_cast<jint>(items[i].x);
+            packed[base + 2] = static_cast<jint>(items[i].y);
+            packed[base + 3] = static_cast<jint>(items[i].code);
+            packed[base + 4] = items[i].down != 0 ? 1 : 0;
+            packed[base + 5] = items[i].extended != 0 ? 1 : 0;
+            packed[base + 6] = static_cast<jint>(items[i].key_encoding);
+        }
+        env->SetIntArrayRegion(out, 0, total, packed.data());
+        if (env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
+    }
+    return out;
+}
+} // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_RemoteControlNative_input(
+    JNIEnv* env, jclass, jlong handle, jobject host,
+    jstring grant, jlong inputEpoch,
+    jint kind, jint x, jint y, jint code,
+    jboolean down, jboolean extended, jint keyEncoding, jlong now) {
+    JniBoundaryVoid(env, [&] {
+        if (inputEpoch <= 0 || now < 0 || x < 0 || x > 65535 || y < 0 || y > 65535 ||
+            keyEncoding < 0 || keyEncoding > 255) {
+            return;
+        }
+        WithRuntime(env, host, handle, [&](AndroidRuntime& bridge) {
+            const auto id = JStringToUtf8(env, grant);
+            cohavora_rc_input in{};
+            in.struct_size = sizeof(in);
+            in.kind = static_cast<int32_t>(kind);
+            in.x = static_cast<uint16_t>(x);
+            in.y = static_cast<uint16_t>(y);
+            in.code = static_cast<int32_t>(code);
+            in.down = (down == JNI_TRUE) ? 1u : 0u;
+            in.extended = (extended == JNI_TRUE) ? 1u : 0u;
+            in.key_encoding = static_cast<uint8_t>(keyEncoding);
+            cohavora_rc_runtime_input(
+                bridge.runtime,
+                &in,
+                id.c_str(),
+                static_cast<uint64_t>(now),
+                static_cast<uint64_t>(inputEpoch));
+        });
+    });
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_cohavora_kernel_RemoteControlNative_shaperCreate(JNIEnv* env, jclass) {
+    return JniBoundary<jlong>(env, 0, []() -> jlong {
+        auto* box = new RcShaperJniBox();
+        if (!box->shaper) {
+            delete box;
+            return 0;
+        }
+        return reinterpret_cast<jlong>(box);
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_RemoteControlNative_shaperDestroy(
+    JNIEnv* env, jclass, jlong shaperHandle) {
+    JniBoundaryVoid(env, [&] {
+        if (shaperHandle != 0) {
+            delete reinterpret_cast<RcShaperJniBox*>(shaperHandle);
+        }
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_RemoteControlNative_shaperReset(
+    JNIEnv* env, jclass, jlong shaperHandle) {
+    JniBoundaryVoid(env, [&] {
+        if (shaperHandle != 0) {
+            auto* box = reinterpret_cast<RcShaperJniBox*>(shaperHandle);
+            std::lock_guard<std::mutex> lock(box->mutex);
+            if (box->shaper) {
+                cohavora_rc_input_shaper_reset(box->shaper);
+            }
+        }
+    });
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_cohavora_kernel_RemoteControlNative_shaperOffer(
+    JNIEnv* env, jclass, jlong shaperHandle,
+    jint kind, jint x, jint y, jint code,
+    jboolean down, jboolean extended, jint keyEncoding,
+    jlong nowMs, jboolean softBackpressure) {
+    return JniBoundary<jintArray>(env, nullptr, [&]() -> jintArray {
+        if (shaperHandle == 0 || nowMs < 0 || x < 0 || x > 65535 || y < 0 || y > 65535 ||
+            keyEncoding < 0 || keyEncoding > 255) {
+            return nullptr;
+        }
+        auto* box = reinterpret_cast<RcShaperJniBox*>(shaperHandle);
+        cohavora_rc_input in{};
+        in.struct_size = sizeof(in);
+        in.kind = static_cast<int32_t>(kind);
+        in.x = static_cast<uint16_t>(x);
+        in.y = static_cast<uint16_t>(y);
+        in.code = static_cast<int32_t>(code);
+        in.down = (down == JNI_TRUE) ? 1u : 0u;
+        in.extended = (extended == JNI_TRUE) ? 1u : 0u;
+        in.key_encoding = static_cast<uint8_t>(keyEncoding);
+
+        cohavora_rc_input batch[4]{};
+        size_t outCount = 0;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        {
+            std::lock_guard<std::mutex> lock(box->mutex);
+            if (!box->shaper) return nullptr;
+            st = cohavora_rc_input_shaper_offer(
+                box->shaper,
+                &in,
+                static_cast<uint64_t>(nowMs),
+                softBackpressure == JNI_TRUE ? 1u : 0u,
+                batch,
+                sizeof(batch) / sizeof(batch[0]),
+                &outCount);
+        }
+        if (st != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
+        return PackShaperBatch(env, batch, outCount);
+    });
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_cohavora_kernel_RemoteControlNative_shaperFlush(
+    JNIEnv* env, jclass, jlong shaperHandle,
+    jlong nowMs, jboolean softBackpressure) {
+    return JniBoundary<jintArray>(env, nullptr, [&]() -> jintArray {
+        if (shaperHandle == 0 || nowMs < 0) {
+            return nullptr;
+        }
+        auto* box = reinterpret_cast<RcShaperJniBox*>(shaperHandle);
+        cohavora_rc_input batch[4]{};
+        size_t outCount = 0;
+        cohavora_business_status st = COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        {
+            std::lock_guard<std::mutex> lock(box->mutex);
+            if (!box->shaper) return nullptr;
+            st = cohavora_rc_input_shaper_flush(
+                box->shaper,
+                static_cast<uint64_t>(nowMs),
+                softBackpressure == JNI_TRUE ? 1u : 0u,
+                batch,
+                sizeof(batch) / sizeof(batch[0]),
+                &outCount);
+        }
+        if (st != COHAVORA_BIZ_STATUS_OK) {
+            return nullptr;
+        }
+        return PackShaperBatch(env, batch, outCount);
+    });
+}

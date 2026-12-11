@@ -115,8 +115,14 @@ void ParticipantsSidebarWidget::setupUi() {
     _unmuteAllBtn->setCursor(Qt::PointingHandCursor);
     connect(_unmuteAllBtn, &QPushButton::clicked, this, &ParticipantsSidebarWidget::onUnmuteAllClicked);
 
+    _lowerAllHandsBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Lower All Hands"), _bottomPanel);
+    _lowerAllHandsBtn->setObjectName("LowerAllHandsBtn");
+    _lowerAllHandsBtn->setCursor(Qt::PointingHandCursor);
+    connect(_lowerAllHandsBtn, &QPushButton::clicked, this, &ParticipantsSidebarWidget::onLowerAllHandsClicked);
+
     bottomLayout->addWidget(_muteAllBtn, 1);
     bottomLayout->addWidget(_unmuteAllBtn, 1);
+    bottomLayout->addWidget(_lowerAllHandsBtn, 1);
     mainLayout->addWidget(_bottomPanel);
 
     updateHostControlsVisibility();
@@ -143,6 +149,16 @@ void ParticipantsSidebarWidget::updateParticipants(const std::vector<Participant
 void ParticipantsSidebarWidget::updateHostControlsVisibility() {
     bool isHostUser = _coordinator ? _coordinator->isHost() : false;
     _bottomPanel->setVisible(isHostUser);
+    if (_lowerAllHandsBtn && _coordinator) {
+        bool anyRaised = false;
+        for (const auto &p : _coordinator->participants()) {
+            if (!p.isAgent && p.isHandRaised) {
+                anyRaised = true;
+                break;
+            }
+        }
+        _lowerAllHandsBtn->setEnabled(anyRaised);
+    }
 }
 
 void ParticipantsSidebarWidget::setLocalMediaPreparation(
@@ -215,6 +231,14 @@ void ParticipantsSidebarWidget::onMoreClicked(const QString &identity, const QPo
         connect(toggleCamAct, &QAction::triggered, this, [this, identity]() {
             onCameraClicked(identity);
         });
+        const bool handRaised = _coordinator->isLocalHandRaised();
+        auto *toggleHandAct = menu.addAction(handRaised
+            ? QCoreApplication::translate("MeetingUI", "Lower Hand")
+            : QCoreApplication::translate("MeetingUI", "Raise Hand"));
+        toggleHandAct->setObjectName(QStringLiteral("participantLocalHandAction"));
+        connect(toggleHandAct, &QAction::triggered, this, [this]() {
+            _coordinator->toggleLocalHandRaised();
+        });
     } else {
         // Remote participant
         bool canAdmin = _coordinator->isHost();
@@ -228,6 +252,14 @@ void ParticipantsSidebarWidget::onMoreClicked(const QString &identity, const QPo
             connect(toggleCam, &QAction::triggered, this, [this, target]() {
                 _coordinator->requestParticipantCamera(target.identity, !target.isVideoEnabled);
             });
+
+            if (target.isHandRaised) {
+                auto *lowerHandAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Lower Hand"));
+                lowerHandAct->setObjectName(QStringLiteral("participantLowerHandAction"));
+                connect(lowerHandAct, &QAction::triggered, this, [this, target]() {
+                    _coordinator->lowerParticipantHand(target.identity);
+                });
+            }
 
             menu.addSeparator();
 
@@ -260,10 +292,16 @@ void ParticipantsSidebarWidget::onMoreClicked(const QString &identity, const QPo
 
 void ParticipantsSidebarWidget::onMuteAllClicked() {
     if (!_coordinator || !_coordinator->isHost()) return;
-    auto ret = QMessageBox::question(this, QCoreApplication::translate("MeetingUI", "Mute All"),
+    const auto title = QCoreApplication::translate("MeetingUI", "Mute All");
+    QMessageBox confirmation(QMessageBox::Question, title,
         QCoreApplication::translate("MeetingUI", "Mute all participants?"),
-        QMessageBox::Yes | QMessageBox::No);
-    if (ret == QMessageBox::Yes) {
+        QMessageBox::Yes | QMessageBox::No, this);
+    confirmation.setObjectName(QStringLiteral("MuteAllConfirmation"));
+    confirmation.setDefaultButton(QMessageBox::Yes);
+    confirmation.setEscapeButton(QMessageBox::No);
+    confirmation.button(QMessageBox::Yes)->setObjectName(QStringLiteral("ConfirmMuteAll"));
+    confirmation.button(QMessageBox::No)->setObjectName(QStringLiteral("CancelMuteAll"));
+    if (confirmation.exec() == QMessageBox::Yes) {
         _coordinator->muteAllParticipants(true);
     }
 }
@@ -271,6 +309,11 @@ void ParticipantsSidebarWidget::onMuteAllClicked() {
 void ParticipantsSidebarWidget::onUnmuteAllClicked() {
     if (!_coordinator || !_coordinator->isHost()) return;
     _coordinator->muteAllParticipants(false);
+}
+
+void ParticipantsSidebarWidget::onLowerAllHandsClicked() {
+    if (!_coordinator || !_coordinator->isHost()) return;
+    _coordinator->lowerAllHands();
 }
 
 void ParticipantsSidebarWidget::paintEvent(QPaintEvent *e) {

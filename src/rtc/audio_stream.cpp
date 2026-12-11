@@ -234,6 +234,7 @@ void AudioStream::pushFrame(const AudioFrame& frame) {
 
     if (options_.capacity > 0 && queue_.size() >= options_.capacity) {
         queue_.pop_front(); // Ring-buffer overwrite of oldest entry
+        dropped_frames_.fetch_add(1, std::memory_order_relaxed);
     }
 
     queue_.push_back(std::move(ev));

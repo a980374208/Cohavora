@@ -142,7 +142,10 @@ object OrgTreeBuilder {
                 baseMembers.filter {
                     it.name.lowercase().contains(q) ||
                         it.department.lowercase().contains(q) ||
-                        it.title.lowercase().contains(q)
+                        it.title.lowercase().contains(q) ||
+                        it.account.lowercase().contains(q) ||
+                        it.email.lowercase().contains(q) ||
+                        it.employeeNo.lowercase().contains(q)
                 }
             } else {
                 baseMembers

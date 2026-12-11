@@ -8,7 +8,7 @@ enum class Icon {
     Close, Details, Video, VideoOff, Audio, Information,
     LayoutGrid, LayoutRight, LayoutTop, LayoutUpperL, LayoutLowerL, LayoutFloating, ChevronDown, ChevronRight,
     Plus, MoreHorizontal, Back, History, SidebarRight, Expand, Collapse, Settings,
-    Copy, Check, Refresh, Edit, ErrorCircle, Microphone, MicrophoneOff, Send, Stop,
+    Copy, Check, Refresh, Edit, ErrorCircle, Microphone, MicrophoneOff, Send, PaperPlane, Stop,
     Sparkle, ChatMode, Antenna, ArrowDown, Trash,
     Calendar, ScreenShare, Shield, Eye, EyeOff, Server,
     Pause, Play, Annotate, SwitchScreen, RestoreWindow, Pin,

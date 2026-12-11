@@ -27,6 +27,8 @@
 namespace livekit::ohos {
 namespace {
 
+void NoopNativeRelease(void*, const lk_native_sync_token*) noexcept {}
+
 class RenderSlot;
 
 struct OwnedCpuSnapshot {
@@ -83,11 +85,30 @@ public:
     }
 
     void EnsureStarted() {
+        std::thread stale_worker;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_) {
+                return;
+            }
+            if (started_) {
+                if (!worker_exited_) {
+                    return;
+                }
+                stale_worker = std::move(worker_);
+                started_ = false;
+                worker_exited_ = false;
+            }
+        }
+        if (stale_worker.joinable()) {
+            stale_worker.join();
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         if (started_ || stopping_) {
             return;
         }
         started_ = true;
+        worker_exited_ = false;
         alive_.store(true, std::memory_order_release);
         worker_ = std::thread([this] { Run(); });
     }
@@ -139,6 +160,7 @@ private:
     std::thread worker_;
     bool started_ = false;
     bool stopping_ = false;
+    bool worker_exited_ = false;
     bool work_pending_ = false;
     std::atomic<bool> alive_{false};
     std::vector<std::shared_ptr<RenderSlot>> tracked_slots_;
@@ -212,6 +234,11 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             component_ = nullptr;
             if (owned_window != nullptr && surface_id != 0 && surface_id != last_external_surface_id_) {
+                if (external_owner_count_ > 0) {
+                    stale_detach_budget_ += 2;
+                    stale_unbind_budget_ += 2;
+                    last_overlap_attach_ = std::chrono::steady_clock::now();
+                }
                 ++external_owner_count_;
                 last_external_surface_id_ = surface_id;
             }
@@ -496,6 +523,45 @@ public:
         return external_owner_count_;
     }
 
+    bool ConsumeStaleDetachIfSharedOrRecent() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (external_owner_count_ > 1) {
+            if (stale_detach_budget_ > 0) --stale_detach_budget_;
+            return true;
+        }
+        if (stale_detach_budget_ > 0) {
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - last_overlap_attach_).count();
+            if (elapsed_ms >= 0 && elapsed_ms <= 500) {
+                --stale_detach_budget_;
+                return true;
+            }
+            stale_detach_budget_ = 0;
+        }
+        external_owner_count_ = 0;
+        last_external_surface_id_ = 0;
+        stale_detach_budget_ = 0;
+        return false;
+    }
+
+    bool ConsumeStaleUnbindIfSharedOrRecent() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (external_owner_count_ > 1) {
+            if (stale_unbind_budget_ > 0) --stale_unbind_budget_;
+            return true;
+        }
+        if (stale_unbind_budget_ > 0) {
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - last_overlap_attach_).count();
+            if (elapsed_ms >= 0 && elapsed_ms <= 500) {
+                --stale_unbind_budget_;
+                return true;
+            }
+            stale_unbind_budget_ = 0;
+        }
+        return false;
+    }
+
     bool ReleaseExternalOwnerIfShared() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (external_owner_count_ > 1) {
@@ -504,6 +570,23 @@ public:
         }
         external_owner_count_ = 0;
         last_external_surface_id_ = 0;
+        stale_detach_budget_ = 0;
+        stale_unbind_budget_ = 0;
+        return false;
+    }
+
+    bool HasSharedOrRecentOverlap() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (external_owner_count_ > 1) {
+            return true;
+        }
+        if (stale_unbind_budget_ > 0) {
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - last_overlap_attach_).count();
+            if (elapsed_ms >= 0 && elapsed_ms <= 500) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -511,6 +594,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         external_owner_count_ = 0;
         last_external_surface_id_ = 0;
+        stale_detach_budget_ = 0;
+        stale_unbind_budget_ = 0;
     }
 
     void StopAndClear() {
@@ -903,6 +988,9 @@ private:
     bool logged_draw_fail_ = false;
     uint64_t last_external_surface_id_ = 0;
     uint32_t external_owner_count_ = 0;
+    uint32_t stale_detach_budget_ = 0;
+    uint32_t stale_unbind_budget_ = 0;
+    std::chrono::steady_clock::time_point last_overlap_attach_{};
     XComponentRenderStats stats_{};
 };
 
@@ -1000,6 +1088,7 @@ void SharedGlEngine::Run() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             alive_.store(false, std::memory_order_release);
+            worker_exited_ = true;
             to_clear.swap(tracked_slots_);
         }
         for (const auto& slot : to_clear) {
@@ -1283,7 +1372,12 @@ void SharedGlEngine::Run() {
                     is_hw = (view.pixel_format == COHAVORA_PIXEL_FORMAT_NATIVE);
                     drawn = painter_->DrawFrameView(view, vp_w, vp_h, mirror, fit);
                     if (drawn) {
-                        eglSwapBuffers(display_, surf);
+                        const bool submitted = eglSwapBuffers(display_, surf) == EGL_TRUE;
+                        if (submitted && ops.notify_rendered) {
+                            const auto draw_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - start_t).count();
+                            ops.notify_rendered(frame, draw_us);
+                        }
                         slot->logged_draw_fail_ = false;
                     } else if (!slot->logged_draw_fail_) {
                         slot->logged_draw_fail_ = true;
@@ -1319,6 +1413,8 @@ void SharedGlEngine::Run() {
                     view.pixel_format = COHAVORA_PIXEL_FORMAT_NATIVE;
                     view.has_native_descriptor = 1;
                     view.native_descriptor = native_frame->descriptor();
+                    view.native_descriptor.release_fn = &NoopNativeRelease;
+                    view.native_descriptor.release_owner = nullptr;
                     view.native_descriptor.rotation_degrees = native_rot;
                     view.width = view.native_descriptor.width;
                     view.height = view.native_descriptor.height;
@@ -1333,6 +1429,12 @@ void SharedGlEngine::Run() {
                     drawn = painter_->DrawFrameView(view, vp_w, vp_h, mirror, fit);
                     if (drawn) {
                         eglSwapBuffers(display_, surf);
+                        slot->logged_draw_fail_ = false;
+                    } else if (!slot->logged_draw_fail_) {
+                        slot->logged_draw_fail_ = true;
+                        COHAVORA_OHOS_LOGE(
+                            "XComponent local native DrawFrameView failed: id=%{public}s, %{public}ux%{public}u, vp=%{public}dx%{public}d, glErr=0x%{public}x",
+                            slot->id_.c_str(), view.width, view.height, vp_w, vp_h, static_cast<unsigned>(glGetError()));
                     }
                 }
                 SyncFd ret = painter_->ExportRetirementFence();
@@ -1374,6 +1476,10 @@ void SharedGlEngine::Run() {
                     if (is_hw) ++slot->stats_.hw_frames;
                     else ++slot->stats_.cpu_frames;
                     slot->stats_.completed_on_cpu = cpu_completed;
+                    if (vp_w > 0 && vp_h > 0) {
+                        slot->stats_.width = vp_w;
+                        slot->stats_.height = vp_h;
+                    }
                     slot->stats_.last_frame_width = eff_w > 0 ? eff_w : f_w;
                     slot->stats_.last_frame_height = eff_h > 0 ? eff_h : f_h;
                     slot->stats_.last_render_duration_us = elapsed_us;
@@ -1441,6 +1547,10 @@ void SharedGlEngine::Run() {
         slot->ForceClearOnEngineExit();
     }
     CleanupEgl();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        worker_exited_ = true;
+    }
 }
 
 } // namespace
@@ -1589,12 +1699,13 @@ void OhosXComponentRendererRegistry::DetachSurface(const std::string& xcomponent
     if (xcomponent_id.empty()) return;
     if (auto slot = impl_->FindSlot(xcomponent_id)) {
         const uint32_t owners = slot->ExternalOwnerCount();
-        COHAVORA_OHOS_LOGI("DetachSurface id=%{public}s owners=%{public}u",
-                           xcomponent_id.c_str(), owners);
-        if (owners > 1) {
+        if (slot->ConsumeStaleDetachIfSharedOrRecent()) {
+            COHAVORA_OHOS_LOGI("DetachSurface id=%{public}s ignored stale/shared (owners=%{public}u)",
+                               xcomponent_id.c_str(), owners);
             return;
         }
-        slot->ClearExternalOwnership();
+        COHAVORA_OHOS_LOGI("DetachSurface id=%{public}s clearing (owners=%{public}u)",
+                           xcomponent_id.c_str(), owners);
         slot->StopAndClear();
     }
 }
@@ -1620,6 +1731,7 @@ void OhosXComponentRendererRegistry::UnregisterXComponent(const std::string& xco
     COHAVORA_OHOS_LOGI("UnregisterXComponent id=%{public}s", xcomponent_id.c_str());
     UntrackSlotForCallback(xcomponent_id);
     if (dead) {
+        dead->SetFrameSizeCallback(nullptr);
         dead->StopAndClear();
     }
 }
@@ -1704,12 +1816,19 @@ void OhosXComponentRendererRegistry::SetFrameSizeCallback(
         auto slot = impl_->GetOrCreateSlot(xcomponent_id);
         slot->SetFrameSizeCallback(std::move(cb));
     } else if (auto slot = impl_->FindSlot(xcomponent_id)) {
+        if (slot->HasSharedOrRecentOverlap()) {
+            return;
+        }
         slot->SetFrameSizeCallback(nullptr);
     }
 }
 
 void OhosXComponentRendererRegistry::UnbindTrackTarget(const std::string& xcomponent_id) {
     if (auto slot = impl_->FindSlot(xcomponent_id)) {
+        if (slot->ConsumeStaleUnbindIfSharedOrRecent()) {
+            COHAVORA_OHOS_LOGI("UnbindTrackTarget id=%{public}s ignored stale/shared", xcomponent_id.c_str());
+            return;
+        }
         slot->ClearTrackBinding();
     }
 }
@@ -1766,8 +1885,60 @@ void OhosXComponentRendererRegistry::SetRenderOptions(
 
 XComponentRenderStats OhosXComponentRendererRegistry::GetStats(
     const std::string& xcomponent_id) const {
+    if (xcomponent_id.empty()) {
+        std::vector<std::shared_ptr<RenderSlot>> all_slots;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            all_slots.reserve(impl_->slots.size());
+            for (const auto& [_, slot] : impl_->slots) {
+                if (slot) all_slots.push_back(slot);
+            }
+        }
+        XComponentRenderStats agg{};
+        for (const auto& slot : all_slots) {
+            const auto st = slot->GetStats();
+            if (st.surface_ready) {
+                ++agg.active_surfaces;
+            }
+            agg.frames_submitted += st.frames_submitted;
+            agg.frames_rendered += st.frames_rendered;
+            agg.frames_dropped += st.frames_dropped;
+            agg.hw_frames += st.hw_frames;
+            agg.cpu_frames += st.cpu_frames;
+            agg.completed_on_cpu += st.completed_on_cpu;
+            agg.last_render_duration_us =
+                std::max(agg.last_render_duration_us, st.last_render_duration_us);
+        }
+        agg.surface_ready = agg.active_surfaces > 0;
+        return agg;
+    }
     if (auto slot = impl_->FindSlot(xcomponent_id)) {
-        return slot->GetStats();
+        auto st = slot->GetStats();
+        st.active_surfaces = st.surface_ready ? 1u : 0u;
+        return st;
+    }
+    const std::string prefix = xcomponent_id + "_";
+    std::shared_ptr<RenderSlot> fallback_slot;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        for (const auto& [key, slot] : impl_->slots) {
+            if (!slot || key.size() <= prefix.size() ||
+                key.compare(0, prefix.size(), prefix) != 0) {
+                continue;
+            }
+            if (!fallback_slot) {
+                fallback_slot = slot;
+            }
+            if (slot->GetStats().surface_ready) {
+                fallback_slot = slot;
+                break;
+            }
+        }
+    }
+    if (fallback_slot) {
+        auto st = fallback_slot->GetStats();
+        st.active_surfaces = st.surface_ready ? 1u : 0u;
+        return st;
     }
     return {};
 }

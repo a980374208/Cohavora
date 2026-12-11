@@ -4,7 +4,11 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstring>
+#include <openssl/sha.h>
+#include <string_view>
 #include <thread>
 
 namespace livekit {
@@ -68,7 +72,216 @@ bool IsSenderInstanceActive(const SenderContext& sender) {
          IsParticipantTicketActive(sender.ticket, sender.key));
 }
 
+using InboundRpcDigest = std::array<std::uint8_t, 32>;
+
+InboundRpcDigest ComputeSha256Digest(const void* data, std::size_t size) noexcept {
+    InboundRpcDigest digest{};
+    if (size == 0 || data == nullptr) {
+        static constexpr unsigned char kEmpty = 0;
+        SHA256(&kEmpty, 0, digest.data());
+    } else {
+        SHA256(static_cast<const unsigned char*>(data), size, digest.data());
+    }
+    return digest;
+}
+
+void AppendU64LE(std::vector<std::uint8_t>& buf, std::uint64_t value) {
+    const std::size_t offset = buf.size();
+    buf.resize(offset + sizeof(value));
+    std::memcpy(buf.data() + offset, &value, sizeof(value));
+}
+
+void AppendLenPrefixed(std::vector<std::uint8_t>& buf, std::string_view value) {
+    const std::uint32_t len = static_cast<std::uint32_t>(value.size());
+    const std::size_t offset = buf.size();
+    buf.resize(offset + sizeof(len) + len);
+    std::memcpy(buf.data() + offset, &len, sizeof(len));
+    if (len > 0) {
+        std::memcpy(buf.data() + offset + sizeof(len), value.data(), len);
+    }
+}
+
+InboundRpcDigest ComputeInboundRpcSenderDigest(
+    std::uint64_t generation,
+    const std::optional<SenderContext>& sender,
+    std::string_view caller_identity) {
+    const std::uint64_t incarnation = sender ? sender->key.incarnation : 0;
+    const std::string_view sid = sender
+        ? (!sender->key.sid.empty() ? std::string_view(sender->key.sid)
+                                    : std::string_view(sender->transport_sid))
+        : std::string_view{};
+    const std::string_view identity = !caller_identity.empty()
+        ? caller_identity
+        : (sender ? (!sender->key.identity.empty() ? std::string_view(sender->key.identity)
+                                                   : std::string_view(sender->transport_identity))
+                  : std::string_view{});
+    std::vector<std::uint8_t> material;
+    material.reserve(2 * sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t) + sid.size() + identity.size());
+    AppendU64LE(material, generation);
+    AppendU64LE(material, incarnation);
+    AppendLenPrefixed(material, sid);
+    AppendLenPrefixed(material, identity);
+    return ComputeSha256Digest(material.data(), material.size());
+}
+
+enum class InboundRpcAdmitDecision {
+    Admitted,
+    DuplicateRequest,
+    ConcurrencyLimitExceeded,
+};
+
 } // namespace
+
+class Room::InboundRpcAdmissionGuard final {
+public:
+    InboundRpcAdmissionGuard() = default;
+    InboundRpcAdmissionGuard(
+        std::shared_ptr<InboundRpcAdmissionState> state,
+        InboundRpcDigest sender_digest) noexcept
+        : state_(std::move(state)), sender_digest_(sender_digest), active_(true) {}
+    InboundRpcAdmissionGuard(InboundRpcAdmissionGuard&& other) noexcept
+        : state_(std::move(other.state_)),
+          sender_digest_(other.sender_digest_),
+          active_(other.active_) {
+        other.active_ = false;
+    }
+    InboundRpcAdmissionGuard& operator=(InboundRpcAdmissionGuard&& other) noexcept {
+        if (this != &other) {
+            Release();
+            state_ = std::move(other.state_);
+            sender_digest_ = other.sender_digest_;
+            active_ = other.active_;
+            other.active_ = false;
+        }
+        return *this;
+    }
+    InboundRpcAdmissionGuard(const InboundRpcAdmissionGuard&) = delete;
+    InboundRpcAdmissionGuard& operator=(const InboundRpcAdmissionGuard&) = delete;
+    ~InboundRpcAdmissionGuard() { Release(); }
+
+    explicit operator bool() const noexcept { return active_; }
+
+    void Release() noexcept {
+        if (!active_ || !state_) return;
+        active_ = false;
+        std::lock_guard lock(state_->mutex);
+        if (state_->global_in_flight > 0) {
+            --state_->global_in_flight;
+        }
+        for (std::size_t i = 0; i < state_->sender_in_flight.size(); ++i) {
+            if (state_->sender_in_flight[i].sender_digest == sender_digest_) {
+                if (state_->sender_in_flight[i].count > 1) {
+                    --state_->sender_in_flight[i].count;
+                } else {
+                    if (i + 1 < state_->sender_in_flight.size()) {
+                        state_->sender_in_flight[i] = state_->sender_in_flight.back();
+                    }
+                    state_->sender_in_flight.pop_back();
+                }
+                break;
+            }
+        }
+    }
+
+    static InboundRpcAdmitDecision TryAcquire(
+        const std::shared_ptr<InboundRpcAdmissionState>& state,
+        const InboundRpcDigest& sender_digest,
+        const InboundRpcDigest& request_id_digest,
+        std::int64_t now_ms,
+        std::shared_ptr<InboundRpcAdmissionGuard>& out_lease) {
+        out_lease.reset();
+        if (!state) return InboundRpcAdmitDecision::ConcurrencyLimitExceeded;
+
+        std::lock_guard lock(state->mutex);
+        if (state->dedup_slots.empty()) {
+            state->dedup_slots.resize(kInboundRpcDedupSlots);
+        }
+
+        // 1. Open-addressing dedup lookup over fixed-capacity contiguous vector ring
+        std::uint64_t h1 = 0;
+        std::uint64_t h2 = 0;
+        std::memcpy(&h1, sender_digest.data(), sizeof(h1));
+        std::memcpy(&h2, request_id_digest.data(), sizeof(h2));
+        const std::size_t start = static_cast<std::size_t>(
+            (h1 ^ (h2 * 0x9e3779b97f4a7c15ULL)) & (kInboundRpcDedupSlots - 1));
+
+        std::size_t first_reusable = kInboundRpcDedupSlots;
+        std::size_t oldest_idx = start;
+        std::uint64_t oldest_order = UINT64_MAX;
+        for (std::size_t step = 0; step < kInboundRpcDedupSlots; ++step) {
+            const std::size_t idx = (start + step) & (kInboundRpcDedupSlots - 1);
+            auto& slot = state->dedup_slots[idx];
+            if (slot.state == InboundRpcDedupSlot::State::Empty) {
+                if (first_reusable == kInboundRpcDedupSlots) {
+                    first_reusable = idx;
+                }
+                break;
+            }
+            if (slot.state == InboundRpcDedupSlot::State::Tombstone) {
+                if (first_reusable == kInboundRpcDedupSlots) {
+                    first_reusable = idx;
+                }
+                continue;
+            }
+            if (slot.expires_at_ms <= now_ms) {
+                slot.state = InboundRpcDedupSlot::State::Tombstone;
+                if (first_reusable == kInboundRpcDedupSlots) {
+                    first_reusable = idx;
+                }
+                continue;
+            }
+            if (slot.sender_digest == sender_digest &&
+                slot.request_id_digest == request_id_digest) {
+                return InboundRpcAdmitDecision::DuplicateRequest;
+            }
+            if (slot.insert_order < oldest_order) {
+                oldest_order = slot.insert_order;
+                oldest_idx = idx;
+            }
+        }
+
+        // 2. Enforce global (64) and per-sender (8) in-flight admission caps before recording dedup
+        if (state->global_in_flight >= kMaxInboundRpcGlobalInFlight) {
+            return InboundRpcAdmitDecision::ConcurrencyLimitExceeded;
+        }
+        std::size_t sender_idx = state->sender_in_flight.size();
+        for (std::size_t i = 0; i < state->sender_in_flight.size(); ++i) {
+            if (state->sender_in_flight[i].sender_digest == sender_digest) {
+                sender_idx = i;
+                break;
+            }
+        }
+        if (sender_idx < state->sender_in_flight.size() &&
+            state->sender_in_flight[sender_idx].count >= kMaxInboundRpcPerSenderInFlight) {
+            return InboundRpcAdmitDecision::ConcurrencyLimitExceeded;
+        }
+
+        // 3. Commit dedup slot & acquire RAII admission slot atomically
+        const std::size_t target_idx =
+            (first_reusable < kInboundRpcDedupSlots) ? first_reusable : oldest_idx;
+        auto& target = state->dedup_slots[target_idx];
+        target.state = InboundRpcDedupSlot::State::Occupied;
+        target.sender_digest = sender_digest;
+        target.request_id_digest = request_id_digest;
+        target.expires_at_ms = now_ms + kInboundRpcDedupTtl.count();
+        target.insert_order = ++state->dedup_order;
+
+        ++state->global_in_flight;
+        if (sender_idx < state->sender_in_flight.size()) {
+            ++state->sender_in_flight[sender_idx].count;
+        } else {
+            state->sender_in_flight.push_back(InboundRpcSenderCount{sender_digest, 1});
+        }
+
+        out_lease = std::make_shared<InboundRpcAdmissionGuard>(state, sender_digest);
+        return InboundRpcAdmitDecision::Admitted;
+    }
+
+private:
+    std::shared_ptr<InboundRpcAdmissionState> state_;
+    InboundRpcDigest sender_digest_{};
+    bool active_ = false;
+};
 
 bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
                        const std::vector<std::string>& destination_identities, const std::string& topic) {
@@ -219,6 +432,337 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
     return send_packet(data);
 }
 
+bool Room::PublishDtmf(
+    uint32_t code,
+    const std::string& digit,
+    const std::vector<std::string>& destination_identities) {
+    return PublishDtmfDetailed(code, digit, destination_identities) == PublishDtmfStatus::Accepted;
+}
+
+Room::PublishDtmfStatus Room::PublishDtmfDetailed(
+    uint32_t code,
+    const std::string& digit,
+    const std::vector<std::string>& destination_identities) {
+    return PublishDtmfDetailed(
+        code, digit, destination_identities,
+        session_generation_.load(std::memory_order_acquire));
+}
+
+asio::awaitable<bool> Room::PublishDtmfAsync(
+    uint32_t code,
+    std::string digit,
+    std::vector<std::string> destination_identities,
+    std::chrono::milliseconds min_interval) {
+    co_return co_await PublishDtmfAsync(
+        code, std::move(digit), std::move(destination_identities), min_interval,
+        session_generation_.load(std::memory_order_acquire));
+}
+
+Room::PublishDtmfStatus Room::DispatchSipDtmfPacket(
+    uint32_t code,
+    const std::string& canonical_digit,
+    const std::vector<std::string>& destinations,
+    uint64_t generation,
+    const LocalParticipant* expected_sender,
+    bool advance_throttle) {
+    webrtc::scoped_refptr<webrtc::DataChannelInterface> dc;
+    std::shared_ptr<LocalParticipant> local_participant;
+    bool has_session = false;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            (expected_sender != nullptr && expected_sender != local_participant_.get())) {
+            return PublishDtmfStatus::Unavailable;
+        }
+        if (e2ee_manager_ && e2ee_manager_->enabled() &&
+            e2ee_manager_->encryption_type() != EncryptionType::NONE) {
+            return PublishDtmfStatus::EncryptionUnsupported;
+        }
+        has_session = installed_session_generation_ != 0 ||
+            connection_state_ != ConnectionState::Disconnected;
+        dc = reliable_dc_;
+        local_participant = local_participant_;
+        if (advance_throttle) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto scheduled = (now >= next_dtmf_send_at_) ? now : next_dtmf_send_at_;
+            next_dtmf_send_at_ = scheduled + kDefaultDtmfMinInterval;
+        }
+    }
+
+    proto::DataPacket pkt;
+    pkt.set_kind(proto::DataPacket::RELIABLE);
+    if (local_participant) {
+        if (!local_participant->identity().empty()) {
+            pkt.set_participant_identity(local_participant->identity());
+        }
+        if (!local_participant->sid().empty()) {
+            pkt.set_participant_sid(local_participant->sid());
+        }
+    }
+    for (const auto& destination : destinations) {
+        pkt.add_destination_identities(destination);
+    }
+    auto* dtmf = pkt.mutable_sip_dtmf();
+    dtmf->set_code(code);
+    dtmf->set_digit(canonical_digit);
+
+    if (dc || has_session) {
+        return PublishDataPacket(pkt, /*reliable=*/true, generation) == DataPacketSendResult::Accepted
+            ? PublishDtmfStatus::Accepted
+            : PublishDtmfStatus::Unavailable;
+    }
+
+    std::vector<uint8_t> bytes(pkt.ByteSizeLong());
+    if (!pkt.SerializeToArray(bytes.data(), static_cast<int>(bytes.size()))) {
+        return PublishDtmfStatus::Unavailable;
+    }
+    OnIncomingDataPacket(bytes, pkt.participant_sid(), "", generation);
+    return PublishDtmfStatus::Accepted;
+}
+
+void Room::CancelPendingDtmfLocked() {
+    ++pending_dtmf_timer_seq_;
+    if (pending_dtmf_timer_) {
+        std::error_code ignored;
+        pending_dtmf_timer_->cancel(ignored);
+        pending_dtmf_timer_.reset();
+    }
+    std::deque<PendingDtmfSend>{}.swap(pending_dtmf_sends_);
+    next_dtmf_send_at_ = {};
+}
+
+void Room::SchedulePendingDtmfDrainLocked() {
+    if (pending_dtmf_sends_.empty()) {
+        ++pending_dtmf_timer_seq_;
+        if (pending_dtmf_timer_) {
+            std::error_code ignored;
+            pending_dtmf_timer_->cancel(ignored);
+            pending_dtmf_timer_.reset();
+        }
+        return;
+    }
+
+    if (!pending_dtmf_timer_) {
+        pending_dtmf_timer_ = std::make_shared<asio::steady_timer>(executor_);
+    }
+    auto timer = pending_dtmf_timer_;
+    const uint64_t seq = ++pending_dtmf_timer_seq_;
+    const auto& next = pending_dtmf_sends_.front();
+    const uint64_t generation = next.generation;
+    timer->expires_at(next.scheduled_at);
+    timer->async_wait(
+        [weak = weak_from_this(), timer, seq, generation](const std::error_code& ec) {
+            if (ec) return;
+            auto room = weak.lock();
+            if (!room) return;
+            auto admission = room->callback_gate_->Enter();
+            if (!admission) return;
+
+            PendingDtmfSend current;
+            std::shared_ptr<LocalParticipant> expected_sender_owner;
+            {
+                std::lock_guard lock(room->room_mutex_);
+                if (room->pending_dtmf_timer_ != timer ||
+                    room->pending_dtmf_timer_seq_ != seq ||
+                    room->pending_dtmf_sends_.empty()) {
+                    return;
+                }
+                if (!room->IsNativeGenerationCurrentLocked(generation)) {
+                    room->CancelPendingDtmfLocked();
+                    return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (room->pending_dtmf_sends_.front().scheduled_at > now) {
+                    room->SchedulePendingDtmfDrainLocked();
+                    return;
+                }
+                current = std::move(room->pending_dtmf_sends_.front());
+                room->pending_dtmf_sends_.pop_front();
+
+                auto cursor = now + kDefaultDtmfMinInterval;
+                for (auto& queued : room->pending_dtmf_sends_) {
+                    if (queued.scheduled_at < cursor) {
+                        queued.scheduled_at = cursor;
+                    }
+                    cursor = queued.scheduled_at + kDefaultDtmfMinInterval;
+                }
+                if (room->next_dtmf_send_at_ < cursor) {
+                    room->next_dtmf_send_at_ = cursor;
+                }
+                room->SchedulePendingDtmfDrainLocked();
+
+                if (current.require_expected_sender) {
+                    expected_sender_owner = current.expected_sender.lock();
+                    if (!expected_sender_owner ||
+                        expected_sender_owner != room->local_participant_) {
+                        return;
+                    }
+                }
+            }
+
+            (void)room->DispatchSipDtmfPacket(
+                current.code,
+                current.canonical_digit,
+                current.destinations,
+                current.generation,
+                current.require_expected_sender ? expected_sender_owner.get() : nullptr,
+                /*advance_throttle=*/false);
+        });
+}
+
+Room::PublishDtmfStatus Room::PublishDtmfDetailed(
+    uint32_t code,
+    const std::string& digit,
+    const std::vector<std::string>& destinations,
+    uint64_t generation,
+    const LocalParticipant* expected_sender) {
+    const auto canonical = NormalizeSipDtmfDigit(code, digit);
+    if (!canonical) {
+        return PublishDtmfStatus::InvalidArgument;
+    }
+
+    webrtc::scoped_refptr<webrtc::DataChannelInterface> preflight_dc;
+    bool preflight_has_session = false;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            (expected_sender != nullptr && expected_sender != local_participant_.get())) {
+            return PublishDtmfStatus::Unavailable;
+        }
+        if (e2ee_manager_ && e2ee_manager_->enabled() &&
+            e2ee_manager_->encryption_type() != EncryptionType::NONE) {
+            return PublishDtmfStatus::EncryptionUnsupported;
+        }
+        preflight_has_session = installed_session_generation_ != 0 ||
+            connection_state_ != ConnectionState::Disconnected;
+        preflight_dc = reliable_dc_;
+        if (preflight_dc || preflight_has_session) {
+            if (generation == 0 ||
+                installed_session_generation_ != generation ||
+                connection_state_ != ConnectionState::Connected ||
+                !preflight_dc) {
+                return PublishDtmfStatus::Unavailable;
+            }
+        }
+    }
+    if ((preflight_dc || preflight_has_session) &&
+        preflight_dc->state() != webrtc::DataChannelInterface::kOpen) {
+        return PublishDtmfStatus::Unavailable;
+    }
+
+    bool send_immediately = false;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            (expected_sender != nullptr && expected_sender != local_participant_.get())) {
+            return PublishDtmfStatus::Unavailable;
+        }
+        if (e2ee_manager_ && e2ee_manager_->enabled() &&
+            e2ee_manager_->encryption_type() != EncryptionType::NONE) {
+            return PublishDtmfStatus::EncryptionUnsupported;
+        }
+        const bool has_session = installed_session_generation_ != 0 ||
+            connection_state_ != ConnectionState::Disconnected;
+        if (reliable_dc_ || has_session) {
+            if (generation == 0 ||
+                installed_session_generation_ != generation ||
+                connection_state_ != ConnectionState::Connected ||
+                !reliable_dc_ ||
+                reliable_dc_ != preflight_dc) {
+                return PublishDtmfStatus::Unavailable;
+            }
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto scheduled = (now >= next_dtmf_send_at_) ? now : next_dtmf_send_at_;
+        if (scheduled <= now && pending_dtmf_sends_.empty()) {
+            next_dtmf_send_at_ = scheduled + kDefaultDtmfMinInterval;
+            send_immediately = true;
+        } else {
+            if (pending_dtmf_sends_.size() >= kMaxPendingDtmfQueueSize) {
+                return PublishDtmfStatus::Unavailable;
+            }
+            const auto effective_scheduled =
+                scheduled > now ? scheduled : (now + std::chrono::nanoseconds(1));
+            next_dtmf_send_at_ = effective_scheduled + kDefaultDtmfMinInterval;
+            const bool was_empty = pending_dtmf_sends_.empty();
+            PendingDtmfSend entry;
+            entry.scheduled_at = effective_scheduled;
+            entry.code = code;
+            entry.canonical_digit = *canonical;
+            entry.destinations = destinations;
+            entry.generation = generation;
+            if (expected_sender != nullptr) {
+                entry.expected_sender = local_participant_;
+                entry.require_expected_sender = true;
+            }
+            pending_dtmf_sends_.push_back(std::move(entry));
+            if (was_empty) {
+                SchedulePendingDtmfDrainLocked();
+            }
+        }
+    }
+
+    if (send_immediately) {
+        return DispatchSipDtmfPacket(
+            code, *canonical, destinations, generation, expected_sender,
+            /*advance_throttle=*/false);
+    }
+    return PublishDtmfStatus::Accepted;
+}
+
+asio::awaitable<bool> Room::PublishDtmfAsync(
+    uint32_t code,
+    std::string digit,
+    std::vector<std::string> destinations,
+    std::chrono::milliseconds min_interval,
+    uint64_t generation,
+    const LocalParticipant* expected_sender) {
+    const auto canonical = NormalizeSipDtmfDigit(code, digit);
+    if (!canonical) {
+        co_return false;
+    }
+
+    const auto spacing = min_interval.count() > 0 ? min_interval : std::chrono::milliseconds::zero();
+    std::chrono::steady_clock::time_point wait_until{};
+    {
+        std::lock_guard lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            (expected_sender != nullptr && expected_sender != local_participant_.get())) {
+            co_return false;
+        }
+        if (e2ee_manager_ && e2ee_manager_->enabled() &&
+            e2ee_manager_->encryption_type() != EncryptionType::NONE) {
+            co_return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto scheduled = (now >= next_dtmf_send_at_) ? now : next_dtmf_send_at_;
+        next_dtmf_send_at_ = scheduled + spacing;
+        wait_until = scheduled;
+    }
+
+    if (wait_until > std::chrono::steady_clock::now()) {
+        auto ex = co_await asio::this_coro::executor;
+        asio::steady_timer timer(ex, wait_until);
+        std::error_code ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (ec) {
+            co_return false;
+        }
+        std::lock_guard lock(room_mutex_);
+        if (IsNativeGenerationCurrentLocked(generation)) {
+            const auto post_wait_next = std::chrono::steady_clock::now() + spacing;
+            if (next_dtmf_send_at_ < post_wait_next) {
+                next_dtmf_send_at_ = post_wait_next;
+            }
+        }
+    }
+
+    co_return DispatchSipDtmfPacket(
+        code, *canonical, destinations, generation, expected_sender, /*advance_throttle=*/false) ==
+        PublishDtmfStatus::Accepted;
+}
+
 bool Room::PublishDataPacket(const proto::DataPacket& packet, bool reliable) {
     const auto result = PublishDataPacket(
         packet, reliable, session_generation_.load(std::memory_order_acquire));
@@ -234,7 +778,8 @@ Room::DataPacketSendResult Room::PublishDataPacket(
     const bool stream_packet = packet.has_stream_header() || packet.has_stream_chunk() ||
                                packet.has_stream_trailer();
     const bool protected_packet = stream_packet || packet.has_user() || packet.has_chat_message() ||
-                                  packet.has_rpc_request() || packet.has_rpc_ack() || packet.has_rpc_response();
+                                  packet.has_rpc_request() || packet.has_rpc_ack() ||
+                                  packet.has_rpc_response() || packet.has_sip_dtmf();
     std::shared_ptr<E2eeManager> encryption_owner;
     E2eeManager::DataPacketState encryption_state{};
     std::shared_ptr<LocalParticipant> sender_owner;
@@ -295,7 +840,9 @@ Room::DataPacketSendResult Room::PublishDataPacket(
 
     if (protected_packet && encryption_owner && encryption_state.enabled &&
         encryption_owner->encryption_type() != EncryptionType::NONE) {
-        if (encryption_owner->encryption_type() != EncryptionType::GCM ||
+        // EncryptedPacketPayload has no SipDTMF variant; never downgrade DTMF to plaintext.
+        if (packet.has_sip_dtmf() ||
+            encryption_owner->encryption_type() != EncryptionType::GCM ||
             sender_identity.empty() || final_pkt.participant_identity() != sender_identity)
             return DataPacketSendResult::EncryptionFailed;
         proto::EncryptedPacketPayload inner;
@@ -666,11 +1213,7 @@ bool Room::PublishRpcPacket(const RpcPacket& packet, uint64_t generation,
     }
     proto::DataPacket wire;
     wire.add_destination_identities(packet.destination_identity);
-    if (packet.wire_format == RpcWireFormat::LegacyJson) {
-        if (packet.type == RpcPacketType::Ack) return false;
-        wire.mutable_user()->set_topic("lk.rpc");
-        wire.mutable_user()->set_payload(packet.Encode());
-    } else if (packet.type == RpcPacketType::Request) {
+    if (packet.type == RpcPacketType::Request) {
         auto* request = wire.mutable_rpc_request();
         request->set_id(packet.request_id); request->set_method(packet.method);
         request->set_payload(packet.payload); request->set_version(1);
@@ -700,6 +1243,7 @@ void Room::ResetReliableDataStateLocked() {
     reliable_rx_states_.clear();
     pending_reliable_retransmit_ = false;
     pending_reliable_retransmit_from_seq_ = 0;
+    CancelPendingDtmfLocked();
 }
 
 void Room::RetransmitReliablePacketsFrom(uint32_t last_message_seq, uint64_t expected_generation) {
@@ -972,19 +1516,18 @@ void Room::OnIncomingRpcPacket(const RpcPacket& packet, uint64_t generation,
         }
         if (completion) completion(packet);
     } else if (packet.type == RpcPacketType::Request) {
+        if (packet.request_id.empty()) return;
         std::shared_ptr<LocalParticipant> local;
+        std::shared_ptr<InboundRpcAdmissionState> admission_state;
         {
             std::lock_guard lock(room_mutex_);
             if (!admitted()) return;
             local = local_participant_;
+            admission_state = inbound_rpc_admission_;
         }
         if (!local) return;
+        const std::string local_identity = local->identity();
         const OutgoingStreamContext reply_context{encryption_owner, local, encryption_revision};
-        if (packet.wire_format == RpcWireFormat::ProtobufV1) {
-            RpcPacket ack; ack.type = RpcPacketType::Ack; ack.request_id = packet.request_id;
-            ack.destination_identity = packet.caller_identity;
-            if (!PublishRpcPacket(ack, generation, reply_context)) return;
-        }
         auto handler = local->getRpcHandler(packet.method);
         auto self = shared_from_this();
 
@@ -993,12 +1536,19 @@ void Room::OnIncomingRpcPacket(const RpcPacket& packet, uint64_t generation,
         const bool oversized = packet.wire_format != RpcWireFormat::StreamV2 &&
             packet.payload.size() > RpcPacket::kMaxPayloadBytes;
         if (!handler || invalid_version || packet.unsupported_encoding || oversized) {
+            if (packet.wire_format == RpcWireFormat::ProtobufV1) {
+                RpcPacket ack;
+                ack.type = RpcPacketType::Ack;
+                ack.request_id = packet.request_id;
+                ack.destination_identity = packet.caller_identity;
+                if (!PublishRpcPacket(ack, generation, reply_context)) return;
+            }
             RpcPacket err_resp;
             err_resp.wire_format = packet.wire_format;
             err_resp.type = RpcPacketType::Response;
             err_resp.request_id = packet.request_id;
             err_resp.method = packet.method;
-            err_resp.caller_identity = local->identity();
+            err_resp.caller_identity = local_identity;
             err_resp.destination_identity = packet.caller_identity;
             err_resp.has_error = true;
             err_resp.error_code = static_cast<int>(invalid_version || packet.unsupported_encoding ? RpcErrorCode::UNSUPPORTED_VERSION :
@@ -1008,13 +1558,51 @@ void Room::OnIncomingRpcPacket(const RpcPacket& packet, uint64_t generation,
             return;
         }
 
+        const auto sender_digest = ComputeInboundRpcSenderDigest(
+            generation, sender, packet.caller_identity);
+        const auto request_id_digest = ComputeSha256Digest(
+            packet.request_id.data(), packet.request_id.size());
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        std::shared_ptr<InboundRpcAdmissionGuard> rpc_admission_lease;
+        const auto admit_decision = InboundRpcAdmissionGuard::TryAcquire(
+            admission_state, sender_digest, request_id_digest, now_ms, rpc_admission_lease);
+        if (admit_decision != InboundRpcAdmitDecision::Admitted) {
+            const bool is_dup = (admit_decision == InboundRpcAdmitDecision::DuplicateRequest);
+            Log("WARNING",
+                is_dup ? "RPC_DUPLICATE_REQUEST" : "RPC_ADMISSION_REJECTED",
+                is_dup ? "Suppressed duplicate inbound RPC request"
+                       : "Rejected inbound RPC request due to global(64)/per-sender(8) concurrency cap");
+            RpcPacket err_resp;
+            err_resp.wire_format = packet.wire_format;
+            err_resp.type = RpcPacketType::Response;
+            err_resp.request_id = packet.request_id;
+            err_resp.method = packet.method;
+            err_resp.caller_identity = local_identity;
+            err_resp.destination_identity = packet.caller_identity;
+            err_resp.has_error = true;
+            err_resp.error_code = static_cast<int>(RpcErrorCode::REJECTED);
+            err_resp.error_message = is_dup
+                ? "Duplicate RPC request id"
+                : "Inbound RPC concurrency limit exceeded";
+            PublishRpcPacket(err_resp, generation, reply_context);
+            return;
+        }
+
+        if (packet.wire_format == RpcWireFormat::ProtobufV1) {
+            RpcPacket ack; ack.type = RpcPacketType::Ack; ack.request_id = packet.request_id;
+            ack.destination_identity = packet.caller_identity;
+            if (!PublishRpcPacket(ack, generation, reply_context)) return;
+        }
+
         RpcInvocationData inv_data;
         inv_data.request_id = packet.request_id;
         inv_data.caller_identity = packet.caller_identity;
         inv_data.payload = packet.payload;
         inv_data.response_timeout_sec = packet.timeout_sec;
 
-        livekit::safe_co_spawn(executor_, [self, local, handler, inv_data, packet, generation, admitted, reply_context]() -> asio::awaitable<void> {
+        livekit::safe_co_spawn(executor_, [self, local, local_identity, handler, inv_data, packet, generation, admitted, reply_context, rpc_admission_lease = std::move(rpc_admission_lease)]() -> asio::awaitable<void> {
+            const auto admission_scope = rpc_admission_lease;
             {
                 std::lock_guard lock(self->room_mutex_);
                 if (!admitted() || self->local_participant_ != local) co_return;
@@ -1024,7 +1612,7 @@ void Room::OnIncomingRpcPacket(const RpcPacket& packet, uint64_t generation,
             resp.type = RpcPacketType::Response;
             resp.request_id = packet.request_id;
             resp.method = packet.method;
-            resp.caller_identity = local->identity();
+            resp.caller_identity = local_identity;
             resp.destination_identity = packet.caller_identity;
 
             try {
@@ -1778,7 +2366,7 @@ void Room::OnIncomingDataPacketAt(
             std::shared_ptr<TrackPublication> chunk_transcription_pub;
             std::vector<std::shared_ptr<RoomListener>> chunk_transcription_listeners;
             {
-                std::lock_guard lk(room_mutex_);
+                std::unique_lock lk(room_mutex_);
                 if (!can_commit()) return;
                 const auto text = active_text_readers_.find(chunk.stream_id());
                 const auto bytes = active_byte_readers_.find(chunk.stream_id());
@@ -1837,11 +2425,13 @@ void Room::OnIncomingDataPacketAt(
 
                 bool reader_accepted = false;
                 bool reader_terminated = false;
+                std::string reader_close_reason;
                 if (auto it = active_text_readers_.find(chunk.stream_id()); it != active_text_readers_.end()) {
                     reader_accepted = it->second.reader->TryOnChunkUpdate(
                         chunk.chunk_index(), content);
                     if (!reader_accepted && it->second.reader->is_closed()) {
                         reader_terminated = true;
+                        reader_close_reason = it->second.reader->close_reason();
                     }
                 }
                 if (auto it = active_byte_readers_.find(chunk.stream_id()); it != active_byte_readers_.end()) {
@@ -1851,13 +2441,23 @@ void Room::OnIncomingDataPacketAt(
                         content.size());
                     if (!reader_accepted && it->second.reader->is_closed()) {
                         reader_terminated = true;
+                        if (reader_close_reason.empty()) {
+                            reader_close_reason = it->second.reader->close_reason();
+                        }
                     }
                 }
                 if (reader_terminated) {
+                    const std::string effective_reason = reader_close_reason.empty()
+                        ? std::string(kDataStreamBufferLimitExceeded)
+                        : reader_close_reason;
                     RetireIncomingReaderLocked(
-                        chunk.stream_id(), kDataStreamBufferLimitExceeded);
+                        chunk.stream_id(), effective_reason);
                     incoming_data_streams_->Discard(chunk.stream_id());
                     ScheduleIncomingStreamCleanupLocked(generation);
+                    lk.unlock();
+                    Log("DATA", "STREAM_CHUNK_REJECTED",
+                        "DataStream reader terminated on chunk: reason=" +
+                        secure_log::SanitizeForOutput(effective_reason));
                     return;
                 }
                 if (text != active_text_readers_.end() && text->second.rpc) assembled.reset();
@@ -1956,7 +2556,7 @@ void Room::OnIncomingDataPacketAt(
             std::shared_ptr<TrackPublication> trailer_transcription_pub;
             std::vector<std::shared_ptr<RoomListener>> trailer_transcription_listeners;
             {
-                std::lock_guard lk(room_mutex_);
+                std::unique_lock lk(room_mutex_);
                 if (!can_commit()) return;
                 const auto text = active_text_readers_.find(trailer.stream_id());
                 const auto bytes = active_byte_readers_.find(trailer.stream_id());
@@ -2197,17 +2797,31 @@ void Room::OnIncomingDataPacketAt(
                 }
             }
             return;
-        }
-    }
-
-    // 1. Prioritize validating and unpacking LiveKit RPC messages (topic lk.rpc)
-    if (real_topic == "lk.rpc") {
-
-        std::string text_payload(real_payload.begin(), real_payload.end());
-        auto rpc_pkt_opt = RpcPacket::Decode(text_payload);
-        if (rpc_pkt_opt.has_value()) {
-            if (decrypt_owner && rpc_pkt_opt->caller_identity != sender_identity) return;
-            OnIncomingRpcPacket(rpc_pkt_opt.value(), generation, receive_policy, packet_sender, receive_policy_revision);
+        } else if (data_pkt.has_sip_dtmf()) {
+            const auto& pb_dtmf = data_pkt.sip_dtmf();
+            const auto canonical = NormalizeSipDtmfDigit(pb_dtmf.code(), pb_dtmf.digit());
+            if (!canonical) {
+                return;
+            }
+            std::shared_ptr<RemoteParticipant> remote_p;
+            std::vector<std::shared_ptr<RoomListener>> dtmf_listeners_snapshot;
+            {
+                std::lock_guard lock(room_mutex_);
+                if (!can_commit()) return;
+                std::shared_ptr<Participant> resolved;
+                (void)ResolveSenderContextLocked(real_sender_sid, sender_identity, &resolved);
+                remote_p = std::dynamic_pointer_cast<RemoteParticipant>(resolved);
+                dtmf_listeners_snapshot = listeners_;
+            }
+            for (const auto& listener : dtmf_listeners_snapshot) {
+                DeliverListener(
+                    {generation, {}, true, false, receive_policy, {}, receive_policy_revision},
+                    listener,
+                    [&](RoomListener& target) {
+                        target.OnSipDtmfReceived(pb_dtmf.code(), *canonical, remote_p);
+                    },
+                    true);
+            }
             return;
         }
     }
@@ -2224,6 +2838,11 @@ void Room::OnIncomingDataPacketAt(
             real_sender_sid, sender_identity, &resolved_participant);
         remote_p = std::dynamic_pointer_cast<RemoteParticipant>(resolved_participant);
         local_p = std::dynamic_pointer_cast<LocalParticipant>(resolved_participant);
+    }
+
+    if (real_topic == telemetry::kPipelinePublisherTopic) {
+        ReceivePipelineLatency(std::move(remote_p), real_payload, generation);
+        return;
     }
 
     // 2. Parse and dispatch structured Chat messages

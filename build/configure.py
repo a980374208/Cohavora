@@ -355,8 +355,7 @@ def main():
     kernel_only = cmake_is_true(
         effective_definitions.get("COHAVORA_BUILD_KERNEL_ONLY", "OFF"))
     meeting_app_value = effective_definitions.get(
-        "COHAVORA_BUILD_MEETING_APP",
-        effective_definitions.get("LIVEKIT_BUILD_MEETING_APP", "ON"))
+        "COHAVORA_BUILD_MEETING_APP", "ON")
     needs_qt = (not kernel_only) and cmake_is_true(meeting_app_value)
 
     print("==================================================")

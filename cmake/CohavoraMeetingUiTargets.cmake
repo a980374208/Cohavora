@@ -5,14 +5,15 @@ function(cohavora_configure_meeting_ui_objects target)
     target_include_directories(${target} BEFORE PRIVATE
         ${PROJECT_SOURCE_DIR}
         ${GEN_DIR}
-        ${WEBRTC_ROOT}/include
-        ${WEBRTC_ROOT}/include/third_party/libyuv/include
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_ui
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/gen
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/gen/styles
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_base
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_rpl
-        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_crl
+        ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_crl)
+    target_include_directories(${target} SYSTEM BEFORE PRIVATE
+        ${WEBRTC_ROOT}/include
+        ${WEBRTC_ROOT}/include/third_party/libyuv/include
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/GSL/include
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/range-v3/include
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/expected/include
@@ -110,7 +111,47 @@ add_library(cohavora_meeting_widgets OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/call/outgoing_call_overlay.h
     ${PROJECT_SOURCE_DIR}/src/ui/call/outgoing_call_overlay.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/system_tray_controller.h
-    ${PROJECT_SOURCE_DIR}/src/ui/system_tray_controller.cpp)
+    ${PROJECT_SOURCE_DIR}/src/ui/system_tray_controller.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/danmaku/danmaku_overlay_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/danmaku/danmaku_overlay_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/danmaku/danmaku_composer_bar.h
+    ${PROJECT_SOURCE_DIR}/src/ui/danmaku/danmaku_composer_bar.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/meeting_poll_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/meeting_poll_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_item_delegate.h
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_item_delegate.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_draft_options_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_draft_options_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_draft_option_delegate.h
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_draft_option_delegate.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_result_banner_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/poll_result_banner_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/meeting_poll_panel_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/poll/meeting_poll_panel_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/effects_schema_form_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/effects_schema_form_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/plugin_catalog_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/plugin_catalog_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/plugin_catalog_delegate.h
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/plugin_catalog_delegate.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/virtual_bg_list_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/virtual_bg_list_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/virtual_bg_item_delegate.h
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/virtual_bg_item_delegate.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/video_effects_panel_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/video_effects_panel_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/video_effects_dialog.h
+    ${PROJECT_SOURCE_DIR}/src/ui/effects/video_effects_dialog.cpp)
+if(WIN32)
+    target_sources(cohavora_meeting_widgets PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/platform/win/danmaku_overlay_support_win.h
+        ${PROJECT_SOURCE_DIR}/src/platform/win/danmaku_overlay_support_win.cpp)
+elseif(UNIX AND NOT APPLE)
+    target_sources(cohavora_meeting_widgets PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/platform/linux/danmaku_overlay_support_linux.h
+        ${PROJECT_SOURCE_DIR}/src/platform/linux/danmaku_overlay_support_linux.cpp)
+    target_link_libraries(cohavora_meeting_widgets PRIVATE ${CMAKE_DL_LIBS})
+endif()
 cohavora_configure_meeting_ui_objects(cohavora_meeting_widgets)
 target_link_libraries(cohavora_meeting_widgets PUBLIC
     cohavora_desktop_shell_platform)
@@ -118,6 +159,7 @@ target_link_libraries(cohavora_meeting_widgets PRIVATE
     cohavora_device_discovery
     cohavora_meeting_network
     cohavora_meeting_runtime
+    cohavora_qt_video_render
     cohavora_agent)
 
 add_library(cohavora_video_canvas_ui OBJECT
@@ -169,11 +211,13 @@ add_library(cohavora_meeting_window_ui OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/room_top_bar_widget.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/room_bottom_bar_widget.h
     ${PROJECT_SOURCE_DIR}/src/ui/room_bottom_bar_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/sip_dtmf_keypad_dialog.h
+    ${PROJECT_SOURCE_DIR}/src/ui/sip_dtmf_keypad_dialog.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_room_window.h
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_room_window.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_room_window_devices.cpp)
 cohavora_configure_meeting_ui_objects(cohavora_meeting_window_ui)
-target_compile_definitions(cohavora_meeting_window_ui PRIVATE
+target_compile_definitions(cohavora_meeting_window_ui PUBLIC
     COHAVORA_SHOW_CONSOLE_BUTTON=$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>,1,0>)
 target_link_libraries(cohavora_meeting_window_ui PUBLIC
     cohavora_share_overlay_platform

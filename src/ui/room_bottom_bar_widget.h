@@ -9,7 +9,6 @@
 #include "src/ui/camera_device_discovery.h"
 
 #include <QtCore/QPointer>
-#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QPushButton>
 
@@ -18,6 +17,7 @@
 #include <optional>
 #include <vector>
 
+class QLineEdit;
 class CameraOwnerInspectionAccess;
 class ParticipantWindowInspectionAccess;
 
@@ -52,12 +52,24 @@ public:
 	void setWhiteboardHasContent(bool hasContent);
 
 	void setParticipantCount(int count);
+	void setRaisedHandCount(int count);
 	void setChatUnreadCount(int count);
 	int chatUnreadCount() const { return _chatUnreadCount; }
 	void setTranscriptActive(bool active);
 	void setActiveSidebar(int sidebarId);
 	void setLocalRecordingState(cohavora::media::LocalRecordingState state, int elapsedSeconds = 0);
 	void setLocalRecordingAvailable(bool available);
+	void setHandRaised(bool raised);
+	void setE2eeActive(bool active);
+	void setPollUnvotedCount(int count);
+	int pollUnvotedCount() const { return _pollUnvotedCount; }
+	void setDanmakuVisible(bool visible);
+	bool isDanmakuVisible() const { return _danmakuVisible; }
+	void setDanmakuComposerOpen(bool open);
+	void setDanmakuPolicyState(bool enabled, bool hostOnly);
+	void setDanmakuLocalAuthority(bool isAuthority);
+	void showDanmakuHint(const QString &hint);
+	void setEffectsActive(bool active);
 
 	// Event streams
 	rpl::producer<bool> toggleAudioRequested() const { return _toggleAudioStream.events(); }
@@ -69,9 +81,16 @@ public:
 	rpl::producer<> chatClicked() const { return _chatStream.events(); }
 	rpl::producer<> transcriptClicked() const { return _transcriptStream.events(); }
 	rpl::producer<> whiteboardClicked() const { return _whiteboardStream.events(); }
+	rpl::producer<> pollClicked() const { return _pollStream.events(); }
+	rpl::producer<> danmakuClicked() const { return _danmakuStream.events(); }
+	rpl::producer<QString> danmakuSendRequested() const { return _danmakuSendStream.events(); }
+	rpl::producer<bool> danmakuVisibilityToggled() const { return _danmakuVisibilityStream.events(); }
+	rpl::producer<> effectsClicked() const { return _effectsStream.events(); }
 	rpl::producer<> copilotClicked() const { return _copilotStream.events(); }
 	rpl::producer<> endMeetingClicked() const { return _endMeetingStream.events(); }
-	rpl::producer<QString> sendChatRequested() const { return _sendChatStream.events(); }
+	rpl::producer<> toggleHandRequested() const { return _toggleHandStream.events(); }
+	rpl::producer<> dtmfKeypadRequested() const { return _dtmfKeypadStream.events(); }
+	rpl::producer<> openLogConsoleRequested() const { return _openLogConsoleStream.events(); }
 	rpl::producer<QString> microphoneDeviceChanged() const { return _micDeviceStream.events(); }
 	rpl::producer<QString> speakerDeviceChanged() const { return _speakerDeviceStream.events(); }
 	rpl::producer<QString> videoDeviceChanged() const { return _videoDeviceStream.events(); }
@@ -120,6 +139,10 @@ private:
 	void toggleAudio();
 	void toggleVideo();
 	void toggleSpeaker();
+	bool canSendInlineDanmaku() const;
+	void updateDanmakuInputState();
+	void updateDanmakuInputStyle();
+	void submitInlineDanmaku();
 	bool canStopScreenShare() const {
 		using State = livekit::ScreenShareState;
 		return _screenShareState == State::AwaitingPermission ||
@@ -153,19 +176,30 @@ private:
 	livekit::ScreenShareState _screenShareState = livekit::ScreenShareState::Idle;
 	bool _screenShareAvailable = true;
 	int _participantCount = 1;
+	int _raisedHandCount = 0;
 	int _chatUnreadCount = 0;
+	int _pollUnvotedCount = 0;
+	bool _danmakuVisible = true;
+	bool _danmakuComposerOpen = false;
+	bool _danmakuPolicyEnabled = true;
+	bool _danmakuHostOnly = false;
+	bool _danmakuLocalIsAuthority = false;
+	bool _effectsActive = false;
 	bool _transcriptActive = false;
 	bool _whiteboardHasContent = false;
 	int _activeSidebarId = 0;
 	bool _compactDockLabels = false;
-	std::array<QRect, 3> _dockGroupRects{};
+	std::array<QRect, 4> _dockGroupRects{};
 
-	QLineEdit *_chatInput = nullptr;
-	QPushButton *_handBtn = nullptr;
 	QPushButton *_uiaParticipants = nullptr;
 	QPushButton *_uiaChat = nullptr;
 	QPushButton *_uiaTranscript = nullptr;
 	QPushButton *_uiaWhiteboard = nullptr;
+	QPushButton *_uiaPoll = nullptr;
+	QPushButton *_uiaDanmaku = nullptr;
+	QPushButton *_uiaDanmakuVisibility = nullptr;
+	QLineEdit *_danmakuInput = nullptr;
+	QPushButton *_uiaEffects = nullptr;
 	QPushButton *_uiaCopilot = nullptr;
 	QPushButton *_uiaAudio = nullptr;
 	QPushButton *_uiaVideo = nullptr;
@@ -191,9 +225,16 @@ private:
 	rpl::event_stream<> _chatStream;
 	rpl::event_stream<> _transcriptStream;
 	rpl::event_stream<> _whiteboardStream;
+	rpl::event_stream<> _pollStream;
+	rpl::event_stream<> _danmakuStream;
+	rpl::event_stream<QString> _danmakuSendStream;
+	rpl::event_stream<bool> _danmakuVisibilityStream;
+	rpl::event_stream<> _effectsStream;
 	rpl::event_stream<> _copilotStream;
 	rpl::event_stream<> _endMeetingStream;
-	rpl::event_stream<QString> _sendChatStream;
+	rpl::event_stream<> _toggleHandStream;
+	rpl::event_stream<> _dtmfKeypadStream;
+	rpl::event_stream<> _openLogConsoleStream;
 	rpl::event_stream<QString> _micDeviceStream;
 	rpl::event_stream<QString> _speakerDeviceStream;
 	rpl::event_stream<QString> _videoDeviceStream;
@@ -207,6 +248,8 @@ private:
 		cohavora::media::LocalRecordingState::Idle;
 	int _localRecordingElapsedSeconds = 0;
 	bool _localRecordingAvailable = false;
+	bool _handRaised = false;
+	bool _e2eeActive = false;
 	bool _inRecovery = false;
 };
 

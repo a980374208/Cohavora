@@ -70,7 +70,7 @@ export class AnnotationStrings {
   }
 
   public static clear(): string {
-    return AnnotationStrings.isEn() ? 'Clear' : '清空';
+    return AnnotationStrings.isEn() ? 'Clear Mine' : '清除我的批注';
   }
 
   public static exit(): string {

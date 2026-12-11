@@ -16,6 +16,7 @@
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
 
+#include <android/log.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 
@@ -79,12 +80,34 @@ public:
         codec_mode_ = codec_settings->mode;
 
         if (!OpenAndConfigureHardwareCodec()) {
+            __android_log_print(
+                ANDROID_LOG_WARN,
+                "AndroidH264Encoder",
+                "OpenAndConfigureHardwareCodec failed (%dx%d @ %u bps, %u fps); fallback to software",
+                width_,
+                height_,
+                current_bitrate_bps_,
+                current_fps_);
             Release();
             return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
         }
 
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            "AndroidH264Encoder",
+            "InitEncode ok codec=%s %dx%d color=%d stride=%d slice=%d bps=%u fps=%u",
+            codec_name_.empty() ? "unknown" : codec_name_.c_str(),
+            width_,
+            height_,
+            input_color_format_,
+            stride_,
+            slice_height_,
+            current_bitrate_bps_,
+            current_fps_);
+
         initialized_ = true;
         first_frame_ = true;
+        output_frames_ = 0;
         consecutive_input_drops_ = 0;
         return WEBRTC_VIDEO_CODEC_OK;
     }
@@ -542,6 +565,17 @@ private:
             specific.codecSpecific.H264.base_layer_sync = false;
 
             if (callback_) {
+                if (output_frames_ == 0) {
+                    __android_log_print(
+                        ANDROID_LOG_INFO,
+                        "AndroidH264Encoder",
+                        "First encoded H264 frame bytes=%zu idr=%d %dx%d",
+                        final_bytes.size(),
+                        has_idr ? 1 : 0,
+                        width_,
+                        height_);
+                }
+                ++output_frames_;
                 callback_->OnEncodedImage(encoded, &specific);
             }
         }
@@ -565,6 +599,7 @@ private:
     bool initialized_ = false;
     bool started_ = false;
     bool first_frame_ = true;
+    uint64_t output_frames_ = 0;
     unsigned consecutive_input_drops_ = 0;
     int64_t pts_seq_ = 0;
     std::optional<int64_t> first_input_ts_us_;

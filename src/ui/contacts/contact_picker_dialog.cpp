@@ -45,23 +45,29 @@ ContactPickerDialog::ContactPickerDialog(
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setModal(true);
     resize(680, 500);
-    AppTheme::setTone(*this, AppTheme::effectiveTheme() == AppTheme::Theme::Dark
-        ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
+    AppTheme::setStyleVariant(*this, "standard-dialog");
 
-    const auto surface = Theme::color(Theme::ColorRole::Surface).name();
-    const auto surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-    const auto border = Theme::color(Theme::ColorRole::Border).name();
-    const auto text = Theme::color(Theme::ColorRole::Text).name();
-    const auto accent = Theme::color(Theme::ColorRole::Accent).name();
-    const auto accentSoft = Theme::color(Theme::ColorRole::AccentSoft).name();
+    const auto applyTheme = [this]() {
+        AppTheme::setTone(*this, AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+            ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
+        const auto surface = Theme::color(Theme::ColorRole::Surface).name();
+        const auto surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
+        const auto border = Theme::color(Theme::ColorRole::Border).name();
+        const auto text = Theme::color(Theme::ColorRole::Text).name();
+        const auto accent = Theme::color(Theme::ColorRole::Accent).name();
+        const auto accentSoft = Theme::color(Theme::ColorRole::AccentSoft).name();
 
-    setStyleSheet(QStringLiteral(
-        "QTreeView#contactPickerOrgTree { background: %1; border: 1px solid %2; border-radius: 8px; color: %3; outline: none; padding: 4px; }"
-        "QTreeView#contactPickerOrgTree::item { height: 28px; border-radius: 6px; padding: 0 6px; }"
-        "QTreeView#contactPickerOrgTree::item:hover { background: %4; }"
-        "QTreeView#contactPickerOrgTree::item:selected { background: %5; color: %6; font-weight: 600; }"
-        "QListView#contactPickerListView { background: %1; border: 1px solid %2; border-radius: 8px; outline: none; padding: 2px; }")
-        .arg(surfaceAlt, border, text, surface, accentSoft, accent));
+        setStyleSheet(QStringLiteral(
+            "QTreeView#contactPickerOrgTree { background: %1; border: 1px solid %2; border-radius: 8px; color: %3; outline: none; padding: 4px; }"
+            "QTreeView#contactPickerOrgTree::item { height: 28px; border-radius: 6px; padding: 0 6px; }"
+            "QTreeView#contactPickerOrgTree::item:hover { background: %4; }"
+            "QTreeView#contactPickerOrgTree::item:selected { background: %5; color: %6; font-weight: 600; }"
+            "QListView#contactPickerListView { background: %1; border: 1px solid %2; border-radius: 8px; outline: none; padding: 2px; }")
+            .arg(surfaceAlt, border, text, surface, accentSoft, accent));
+        update();
+    };
+    applyTheme();
+    AppTheme::observeChanges(*this, applyTheme);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(18, 16, 18, 16);

@@ -2,6 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { JSON, taskpool } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { CohavoraLogger } from 'core_kernel';
 import {
   ContactDirectorySnapshot,
   OrgTreeModel,
@@ -77,11 +78,14 @@ export class ContactSnapshotCache {
     const nextOp: Promise<void> = this.writeQueueTail.then(async () => {
       try {
         await workerCall();
-      } catch (_workerErr) {
+      } catch (workerErr) {
+        CohavoraLogger.warn('ContactSnapshotCache', 'taskpoolWriteFallback', workerErr as Object);
         await fallbackCall();
       }
     });
-    this.writeQueueTail = nextOp.catch(() => {});
+    this.writeQueueTail = nextOp.catch((qErr: Object) => {
+      CohavoraLogger.warn('ContactSnapshotCache', 'writeQueueTail', qErr);
+    });
     return nextOp;
   }
 
@@ -175,7 +179,8 @@ export class ContactSnapshotCache {
       ]);
       directoryObj = parsed[0];
       orgObj = parsed[1];
-    } catch (_taskErr) {
+    } catch (taskErr) {
+      CohavoraLogger.warn('ContactSnapshotCache', 'taskpoolParseFallback', taskErr as Object);
       directoryObj = JSON.parse(dirRaw);
       orgObj = JSON.parse(orgRaw);
     }

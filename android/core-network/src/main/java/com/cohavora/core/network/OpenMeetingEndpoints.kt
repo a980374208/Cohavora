@@ -8,9 +8,13 @@ import com.cohavora.kernel.ProtocolNative
 object OpenMeetingEndpoints {
     const val LOGIN = "/user/login"
     const val LOGOUT = "/user/logout"
+    const val REFRESH_TOKEN = "/user/refresh_token"
+    const val USER_SESSIONS = "/user/sessions"
+    const val USER_REVOKE_SESSION = "/user/revoke_session"
     const val REGISTER = "/admin/user/register"
     const val USER_GET_PROFILE = "/user/get_profile"
     const val USER_UPDATE_PROFILE = "/user/update_profile"
+    const val USER_UPDATE_PASSWORD = "/user/update_user_password"
     const val USER_REGISTER_PUSH_TOKEN = "/user/register_push_token"
     const val USER_UNREGISTER_PUSH_TOKEN = "/user/unregister_push_token"
 
@@ -21,7 +25,6 @@ object OpenMeetingEndpoints {
     const val GET_MEETING = "/meeting/get_meeting"
     const val BOOK_MEETING = "/meeting/book_meeting"
     const val UPDATE_MEETING = "/meeting/update_meeting"
-    const val CANCEL_MEETING = "/meeting/cancel_meeting"
     const val END_MEETING = "/meeting/end_meeting"
     const val LEAVE_MEETING = "/meeting/leave_meeting"
     const val SET_MEETING_HOST = "/meeting/set_meeting_host_info"

@@ -1,0 +1,2424 @@
+#include "src/plugin/gpu/metal_effect_renderer.h"
+
+#if defined(__APPLE__)
+
+#include <TargetConditionals.h>
+#import <CoreVideo/CoreVideo.h>
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+#if __has_feature(objc_arc)
+#define COHAVORA_MTL_RETAIN(obj) (obj)
+#define COHAVORA_MTL_RELEASE(obj) \
+    do {                          \
+        (obj) = nil;              \
+    } while (0)
+#else
+#define COHAVORA_MTL_RETAIN(obj) [(obj) retain]
+#define COHAVORA_MTL_RELEASE(obj) \
+    do {                          \
+        if ((obj) != nil) {       \
+            [(obj) release];      \
+            (obj) = nil;          \
+        }                         \
+    } while (0)
+#endif
+
+namespace cohavora::plugin {
+namespace {
+
+constexpr const char kMetalEffectMslSource[] = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct VSQuadOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+struct MeshVertexIn {
+    float2 dst_xy [[attribute(0)]];
+    float2 src_uv [[attribute(1)]];
+};
+
+struct VSMeshOut {
+    float4 pos [[position]];
+    float2 src_uv;
+    float2 dst_uv;
+};
+
+vertex VSQuadOut vs_fullscreen(uint vid [[vertex_id]]) {
+    VSQuadOut o;
+    float2 p = float2((vid << 1) & 2, vid & 2);
+    o.uv = p;
+    o.pos = float4(p.x * 2.0f - 1.0f, 1.0f - p.y * 2.0f, 0.0f, 1.0f);
+    return o;
+}
+
+vertex VSMeshOut vs_mesh_warp(MeshVertexIn in [[stage_in]]) {
+    VSMeshOut o;
+    o.pos = float4(in.dst_xy.x * 2.0f - 1.0f, 1.0f - in.dst_xy.y * 2.0f, 0.0f, 1.0f);
+    o.src_uv = in.src_uv;
+    o.dst_uv = in.dst_xy;
+    return o;
+}
+
+struct Pass1Uniforms {
+    float4 yuv_row0;
+    float4 yuv_row1;
+    float4 yuv_row2;
+    float4 yuv_offset;
+    float4 beauty_params;
+    float4 lut_params;
+    float4 frame_size;
+    uint4  meta_counts;
+    float4 ellipses[12];
+    float4 ellipse_trig[12];
+};
+
+static inline float3 decode_input_rgb(
+    float2 uv,
+    constant Pass1Uniforms& u,
+    texture2d<float> plane0,
+    texture2d<float> plane1,
+    texture2d<float> plane2,
+    sampler linear_clamp) {
+    int fmt = int(u.lut_params.w);
+    float3 rgb = float3(0.0f);
+    if (fmt == 0) {
+        rgb = plane0.sample(linear_clamp, uv, level(0)).rgb;
+    } else {
+        float3 yuv = float3(0.0f);
+        yuv.x = plane0.sample(linear_clamp, uv, level(0)).r;
+        if (fmt == 1) {
+            yuv.yz = plane1.sample(linear_clamp, uv, level(0)).rg;
+        } else {
+            yuv.y = plane1.sample(linear_clamp, uv, level(0)).r;
+            yuv.z = plane2.sample(linear_clamp, uv, level(0)).r;
+        }
+        yuv += u.yuv_offset.xyz;
+        rgb = float3(
+            dot(u.yuv_row0.xyz, yuv),
+            dot(u.yuv_row1.xyz, yuv),
+            dot(u.yuv_row2.xyz, yuv));
+    }
+    return saturate(rgb);
+}
+
+static inline float compute_feature_protection(float2 uv, constant Pass1Uniforms& u) {
+    uint face_count = min(u.meta_counts.x, 2u);
+    float max_prot = 0.0f;
+    for (uint f = 0u; f < face_count; ++f) {
+        uint base_idx = f * 6u;
+        for (uint e = 0u; e < 6u; ++e) {
+            float4 ell  = u.ellipses[base_idx + e];
+            float4 trig = u.ellipse_trig[base_idx + e];
+            if (trig.z <= 0.0f || trig.w <= 0.0f) {
+                continue;
+            }
+            float2 d = uv - ell.xy;
+            float lx =  d.x * trig.x + d.y * trig.y;
+            float ly = -d.x * trig.y + d.y * trig.x;
+            float q  = sqrt((lx * trig.z) * (lx * trig.z) + (ly * trig.w) * (ly * trig.w));
+            float prot = 1.0f - smoothstep(0.65f, 1.18f, q);
+            max_prot = max(max_prot, prot);
+        }
+    }
+    return max_prot;
+}
+
+static inline float compute_skin_probability(float3 rgb) {
+    float cb = 0.5f - 0.168736f * rgb.r - 0.331264f * rgb.g + 0.5f * rgb.b;
+    float cr = 0.5f + 0.5f * rgb.r - 0.418688f * rgb.g - 0.081312f * rgb.b;
+    float w_cb = smoothstep(70.0f / 255.0f, 82.0f / 255.0f, cb) *
+                 (1.0f - smoothstep(125.0f / 255.0f, 136.0f / 255.0f, cb));
+    float w_cr = smoothstep(128.0f / 255.0f, 138.0f / 255.0f, cr) *
+                 (1.0f - smoothstep(170.0f / 255.0f, 182.0f / 255.0f, cr));
+    return saturate(0.25f + 0.75f * (w_cb * w_cr));
+}
+
+static inline float3 sample_2d_lut(
+    float3 rgb,
+    float grid_size,
+    texture2d<float> lut_tex,
+    sampler linear_clamp) {
+    float3 c = saturate(rgb);
+    if (grid_size > 48.0f) {
+        float n = 64.0f;
+        float b_slice = c.b * (n - 1.0f);
+        float b0 = floor(b_slice);
+        float b1 = min(n - 1.0f, b0 + 1.0f);
+        float f  = b_slice - b0;
+
+        float2 uv_in_tile = (c.rg * (n - 1.0f) + 0.5f) / 512.0f;
+        float2 t0 = float2(fmod(b0, 8.0f), floor(b0 / 8.0f)) / 8.0f;
+        float2 t1 = float2(fmod(b1, 8.0f), floor(b1 / 8.0f)) / 8.0f;
+
+        float3 s0 = lut_tex.sample(linear_clamp, t0 + uv_in_tile, level(0)).rgb;
+        float3 s1 = lut_tex.sample(linear_clamp, t1 + uv_in_tile, level(0)).rgb;
+        return mix(s0, s1, f);
+    } else {
+        float n = max(grid_size, 16.0f);
+        float b_slice = c.b * (n - 1.0f);
+        float b0 = floor(b_slice);
+        float b1 = min(n - 1.0f, b0 + 1.0f);
+        float f  = b_slice - b0;
+
+        float tex_w = n * n;
+        float u_off = (c.r * (n - 1.0f) + 0.5f) / tex_w;
+        float v_coord = (c.g * (n - 1.0f) + 0.5f) / n;
+
+        float3 s0 = lut_tex.sample(linear_clamp, float2(b0 / n + u_off, v_coord), level(0)).rgb;
+        float3 s1 = lut_tex.sample(linear_clamp, float2(b1 / n + u_off, v_coord), level(0)).rgb;
+        return mix(s0, s1, f);
+    }
+}
+
+fragment float4 ps_pass1_beauty(
+    VSQuadOut in [[stage_in]],
+    constant Pass1Uniforms& u [[buffer(0)]],
+    texture2d<float> plane0 [[texture(0)]],
+    texture2d<float> plane1 [[texture(1)]],
+    texture2d<float> plane2 [[texture(2)]],
+    texture2d<float> lut_tex [[texture(3)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float3 orig = decode_input_rgb(uv, u, plane0, plane1, plane2, linear_clamp);
+
+    bool beauty_on = (u.meta_counts.y != 0u);
+    float smooth_amt = beauty_on ? u.beauty_params.x : 0.0f;
+    float whiten_amt = beauty_on ? u.beauty_params.y : 0.0f;
+    float rosy_amt   = beauty_on ? u.beauty_params.z : 0.0f;
+    float sharp_amt  = beauty_on ? u.beauty_params.w : 0.0f;
+    float lut_amt    = beauty_on ? u.lut_params.x    : 0.0f;
+
+    if (smooth_amt <= 1e-4f && whiten_amt <= 1e-4f && rosy_amt <= 1e-4f &&
+        sharp_amt <= 1e-4f && lut_amt <= 1e-4f) {
+        return float4(orig, 1.0f);
+    }
+
+    float feat_prot = compute_feature_protection(uv, u);
+    float skin_prob = compute_skin_probability(orig);
+    float skin_mask = skin_prob * (1.0f - 0.90f * feat_prot);
+
+    float3 result = orig;
+    float2 px = u.frame_size.zw;
+
+    if (smooth_amt > 1e-4f || sharp_amt > 1e-4f) {
+        constant float2 kOffsets[8] = {
+            float2(-1.5f, -1.5f), float2(0.0f, -2.0f), float2(1.5f, -1.5f),
+            float2(-2.0f,  0.0f),                      float2(2.0f,  0.0f),
+            float2(-1.5f,  1.5f), float2(0.0f,  2.0f), float2(1.5f,  1.5f)
+        };
+        float3 sum_bilat = orig;
+        float w_sum = 1.0f;
+        float3 sum_blur4 = float3(0.0f);
+        float inv_sigma2 = 1.0f / max(0.004f, 0.018f + 0.045f * smooth_amt);
+
+        for (int i = 0; i < 8; ++i) {
+            float3 s = decode_input_rgb(
+                clamp(uv + kOffsets[i] * px * (1.0f + smooth_amt), 0.0f, 1.0f),
+                u, plane0, plane1, plane2, linear_clamp);
+            float3 d = s - orig;
+            float dist2 = dot(d, d);
+            float w = exp(-dist2 * inv_sigma2);
+            sum_bilat += s * w;
+            w_sum += w;
+            if ((i & 1) != 0) {
+                sum_blur4 += s;
+            }
+        }
+        float3 bilat = sum_bilat / w_sum;
+        result = mix(orig, bilat, smooth_amt * skin_mask);
+
+        if (sharp_amt > 1e-4f) {
+            float3 blur4 = sum_blur4 * 0.25f;
+            float3 detail = orig - blur4;
+            float detail_gain = sharp_amt * (0.45f + 0.35f * feat_prot);
+            result = saturate(result + detail * detail_gain);
+        }
+    }
+
+    if (whiten_amt > 1e-4f) {
+        float w_weight = whiten_amt * skin_mask;
+        float3 lifted = result + w_weight * 0.16f * (1.0f - result) * (0.45f + 0.55f * result);
+        result = saturate(lifted);
+    }
+
+    if (rosy_amt > 1e-4f) {
+        float r_weight = rosy_amt * skin_mask;
+        result.r = saturate(result.r + r_weight * 0.075f * (1.0f - result.r * 0.5f));
+        result.g = saturate(result.g - r_weight * 0.012f);
+        result.b = saturate(result.b - r_weight * 0.024f);
+    }
+
+    if (lut_amt > 1e-4f) {
+        float3 graded = result;
+        if (u.lut_params.z > 0.5f) {
+            graded = sample_2d_lut(result, u.lut_params.y, lut_tex, linear_clamp);
+        } else {
+            graded = result * result * (3.0f - 2.0f * result);
+            graded = mix(result, graded, 0.35f);
+        }
+        result = mix(result, graded, lut_amt);
+    }
+
+    return float4(saturate(result), 1.0f);
+}
+
+struct Pass2Uniforms {
+    float4 eye_warps[4];
+    float4 frame_info;
+};
+
+struct Pass2Out {
+    float4 color [[color(0)]];
+    float  mask  [[color(1)]];
+};
+
+static inline float2 apply_eye_radial_offset(float2 dst_uv, float4 warp, float aspect_h_over_w) {
+    float radius   = warp.z;
+    float strength = warp.w;
+    if (radius <= 1e-5f || strength <= 1e-5f) {
+        return float2(0.0f);
+    }
+    float2 d = dst_uv - warp.xy;
+    float2 d_iso = float2(d.x, d.y * aspect_h_over_w);
+    float dist = length(d_iso);
+    if (dist >= radius) {
+        return float2(0.0f);
+    }
+    float rn = dist / radius;
+    float t  = 1.0f - rn * rn;
+    float factor = -strength * t * t;
+    return d * factor;
+}
+
+fragment float4 ps_pass2_reshape_color_only(
+    VSMeshOut in [[stage_in]],
+    constant Pass2Uniforms& u [[buffer(0)]],
+    texture2d<float> p2_color [[texture(0)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.src_uv;
+    float aspect_hw = max(0.1f, u.frame_info.x);
+    for (int i = 0; i < 4; ++i) {
+        uv += apply_eye_radial_offset(in.dst_uv, u.eye_warps[i], aspect_hw);
+    }
+    uv = clamp(uv, 0.0f, 1.0f);
+    return p2_color.sample(linear_clamp, uv, level(0));
+}
+
+fragment Pass2Out ps_pass2_reshape_mrt(
+    VSMeshOut in [[stage_in]],
+    constant Pass2Uniforms& u [[buffer(0)]],
+    texture2d<float> p2_color [[texture(0)]],
+    texture2d<float> p2_mask  [[texture(1)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.src_uv;
+    float aspect_hw = max(0.1f, u.frame_info.x);
+    for (int i = 0; i < 4; ++i) {
+        uv += apply_eye_radial_offset(in.dst_uv, u.eye_warps[i], aspect_hw);
+    }
+    uv = clamp(uv, 0.0f, 1.0f);
+
+    Pass2Out o;
+    o.color = p2_color.sample(linear_clamp, uv, level(0));
+    o.mask  = (u.frame_info.y > 0.5f) ? p2_mask.sample(linear_clamp, uv, level(0)).r : 1.0f;
+    return o;
+}
+
+struct KawaseUniforms {
+    float4 k_params;
+};
+
+fragment float ps_mask_temporal_ema(
+    VSQuadOut in [[stage_in]],
+    constant KawaseUniforms& u [[buffer(0)]],
+    texture2d<float> src0 [[texture(0)]],
+    texture2d<float> prev_tex [[texture(1)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float cur = src0.sample(linear_clamp, in.uv, level(0)).r;
+    if (u.k_params.w < 0.5f) {
+        return cur;
+    }
+    float prev = prev_tex.sample(linear_clamp, in.uv, level(0)).r;
+    float diff = abs(cur - prev);
+    float alpha = clamp(0.28f + 2.4f * diff, 0.28f, 0.96f);
+    return mix(prev, cur, alpha);
+}
+
+fragment float4 ps_kawase_down(
+    VSQuadOut in [[stage_in]],
+    constant KawaseUniforms& u [[buffer(0)]],
+    texture2d<float> src0 [[texture(0)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float2 hp = u.k_params.xy * u.k_params.z;
+    float4 sum = src0.sample(linear_clamp, uv, level(0)) * 4.0f;
+    sum += src0.sample(linear_clamp, uv + float2(-hp.x, -hp.y), level(0));
+    sum += src0.sample(linear_clamp, uv + float2( hp.x, -hp.y), level(0));
+    sum += src0.sample(linear_clamp, uv + float2(-hp.x,  hp.y), level(0));
+    sum += src0.sample(linear_clamp, uv + float2( hp.x,  hp.y), level(0));
+    return sum * 0.125f;
+}
+
+fragment float4 ps_kawase_up(
+    VSQuadOut in [[stage_in]],
+    constant KawaseUniforms& u [[buffer(0)]],
+    texture2d<float> src0 [[texture(0)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float2 hp = u.k_params.xy * u.k_params.z;
+    float4 sum = float4(0.0f);
+    sum += src0.sample(linear_clamp, uv + float2(-hp.x * 2.0f, 0.0f), level(0));
+    sum += src0.sample(linear_clamp, uv + float2(-hp.x,  hp.y), level(0)) * 2.0f;
+    sum += src0.sample(linear_clamp, uv + float2( 0.0f,  hp.y * 2.0f), level(0));
+    sum += src0.sample(linear_clamp, uv + float2( hp.x,  hp.y), level(0)) * 2.0f;
+    sum += src0.sample(linear_clamp, uv + float2( hp.x * 2.0f, 0.0f), level(0));
+    sum += src0.sample(linear_clamp, uv + float2( hp.x, -hp.y), level(0)) * 2.0f;
+    sum += src0.sample(linear_clamp, uv + float2( 0.0f, -hp.y * 2.0f), level(0));
+    sum += src0.sample(linear_clamp, uv + float2(-hp.x, -hp.y), level(0)) * 2.0f;
+    return sum / 12.0f;
+}
+
+struct Pass3Uniforms {
+    float4 bg_params;
+    float4 tex_info;
+    float4 bg_uv_xform;
+    float4 flags;
+};
+
+static inline float guided_bilateral_mask(
+    float2 uv,
+    float3 fg_rgb,
+    constant Pass3Uniforms& u,
+    texture2d<float> fg_tex,
+    texture2d<float> mask_tex,
+    sampler linear_clamp) {
+    if (u.bg_params.w < 0.5f) {
+        return 1.0f;
+    }
+    float center_luma = dot(fg_rgb, float3(0.299f, 0.587f, 0.114f));
+    float2 mask_step = 1.0f / max(u.tex_info.zw, float2(64.0f, 64.0f));
+    float2 fg_step   = 1.0f / max(u.tex_info.xy, float2(64.0f, 64.0f));
+
+    float sum_w = 0.0f;
+    float sum_m = 0.0f;
+    const float inv_sigma_luma2 = 1.0f / 0.020f;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            float2 off = float2(float(dx), float(dy));
+            float m = mask_tex.sample(linear_clamp, clamp(uv + off * mask_step, 0.0f, 1.0f), level(0)).r;
+            float3 n_rgb = fg_tex.sample(linear_clamp, clamp(uv + off * fg_step * 2.0f, 0.0f, 1.0f), level(0)).rgb;
+            float n_luma = dot(n_rgb, float3(0.299f, 0.587f, 0.114f));
+            float dl = n_luma - center_luma;
+            float w_spatial = (dx == 0 && dy == 0) ? 0.25f : ((dx == 0 || dy == 0) ? 0.125f : 0.0625f);
+            float w = w_spatial * exp(-dl * dl * inv_sigma_luma2);
+            sum_m += m * w;
+            sum_w += w;
+        }
+    }
+    float guided = (sum_w > 1e-5f) ? (sum_m / sum_w) : mask_tex.sample(linear_clamp, uv, level(0)).r;
+    float feather = mix(0.03f, 0.24f, saturate(u.bg_params.z));
+    return smoothstep(0.50f - feather, 0.50f + feather, guided);
+}
+
+fragment float4 ps_pass3_composite(
+    VSQuadOut in [[stage_in]],
+    constant Pass3Uniforms& u [[buffer(0)]],
+    texture2d<float> p3_fg       [[texture(0)]],
+    texture2d<float> p3_mask     [[texture(1)]],
+    texture2d<float> p3_blur     [[texture(2)]],
+    texture2d<float> p3_bg_image [[texture(3)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float3 fg = p3_fg.sample(linear_clamp, uv, level(0)).rgb;
+    int mode = int(u.bg_params.x);
+
+    if (mode != 1 && mode != 2) {
+        return float4(fg, 1.0f);
+    }
+
+    float alpha = guided_bilateral_mask(uv, fg, u, p3_fg, p3_mask, linear_clamp);
+    float3 bg = fg;
+    if (mode == 1) {
+        float3 blurred = p3_blur.sample(linear_clamp, uv, level(0)).rgb;
+        bg = mix(fg, blurred, saturate(u.bg_params.y));
+    } else if (mode == 2) {
+        if (u.flags.x > 0.5f) {
+            float2 bg_uv = uv * u.bg_uv_xform.xy + u.bg_uv_xform.zw;
+            bg = p3_bg_image.sample(linear_clamp, clamp(bg_uv, 0.0f, 1.0f), level(0)).rgb;
+        } else {
+            bg = p3_blur.sample(linear_clamp, uv, level(0)).rgb;
+        }
+    }
+    return float4(mix(bg, fg, alpha), 1.0f);
+}
+
+struct Nv12Uniforms {
+    float4 nv12_params;
+};
+
+static inline void get_rgb_to_yuv_row(int matrix_id, thread float3& ky, thread float3& ku, thread float3& kv) {
+    if (matrix_id == 2) {
+        ky = float3(0.2126f, 0.7152f, 0.0722f);
+        ku = float3(-0.114572f, -0.385428f, 0.5f);
+        kv = float3(0.5f, -0.454153f, -0.045847f);
+    } else if (matrix_id == 3) {
+        ky = float3(0.2627f, 0.6780f, 0.0593f);
+        ku = float3(-0.139630f, -0.360370f, 0.5f);
+        kv = float3(0.5f, -0.459786f, -0.040214f);
+    } else {
+        ky = float3(0.299f, 0.587f, 0.114f);
+        ku = float3(-0.168736f, -0.331264f, 0.5f);
+        kv = float3(0.5f, -0.418688f, -0.081312f);
+    }
+}
+
+fragment float ps_rgba_to_nv12_y(
+    VSQuadOut in [[stage_in]],
+    constant Nv12Uniforms& u [[buffer(0)]],
+    texture2d<float> src_rgba [[texture(0)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float3 rgb = src_rgba.sample(linear_clamp, in.uv, level(0)).rgb;
+    float3 ky, ku, kv;
+    get_rgb_to_yuv_row(int(u.nv12_params.z), ky, ku, kv);
+    float y = dot(ky, rgb);
+    if (u.nv12_params.w < 0.5f) {
+        y = (16.0f / 255.0f) + y * (219.0f / 255.0f);
+    }
+    return saturate(y);
+}
+
+fragment float2 ps_rgba_to_nv12_uv(
+    VSQuadOut in [[stage_in]],
+    constant Nv12Uniforms& u [[buffer(0)]],
+    texture2d<float> src_rgba [[texture(0)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 hs = 0.5f * u.nv12_params.xy;
+    float3 c0 = src_rgba.sample(linear_clamp, clamp(in.uv + float2(-hs.x, -hs.y), 0.0f, 1.0f), level(0)).rgb;
+    float3 c1 = src_rgba.sample(linear_clamp, clamp(in.uv + float2( hs.x, -hs.y), 0.0f, 1.0f), level(0)).rgb;
+    float3 c2 = src_rgba.sample(linear_clamp, clamp(in.uv + float2(-hs.x,  hs.y), 0.0f, 1.0f), level(0)).rgb;
+    float3 c3 = src_rgba.sample(linear_clamp, clamp(in.uv + float2( hs.x,  hs.y), 0.0f, 1.0f), level(0)).rgb;
+    float3 rgb = 0.25f * (c0 + c1 + c2 + c3);
+
+    float3 ky, ku, kv;
+    get_rgb_to_yuv_row(int(u.nv12_params.z), ky, ku, kv);
+    float u_val = dot(ku, rgb);
+    float v_val = dot(kv, rgb);
+    if (u.nv12_params.w < 0.5f) {
+        u_val = (128.0f / 255.0f) + u_val * (224.0f / 255.0f);
+        v_val = (128.0f / 255.0f) + v_val * (224.0f / 255.0f);
+    } else {
+        u_val = 0.5f + u_val;
+        v_val = 0.5f + v_val;
+    }
+    return saturate(float2(u_val, v_val));
+}
+)MSL";
+
+struct alignas(16) Pass1Uniforms {
+    float yuv_row0[4]{};
+    float yuv_row1[4]{};
+    float yuv_row2[4]{};
+    float yuv_offset[4]{};
+    float beauty_params[4]{};
+    float lut_params[4]{};
+    float frame_size[4]{};
+    uint32_t meta_counts[4]{};
+    float ellipses[12][4]{};
+    float ellipse_trig[12][4]{};
+};
+
+struct alignas(16) Pass2Uniforms {
+    float eye_warps[4][4]{};
+    float frame_info[4]{};
+};
+
+struct alignas(16) KawaseUniforms {
+    float k_params[4]{};
+};
+
+struct alignas(16) Pass3Uniforms {
+    float bg_params[4]{};
+    float tex_info[4]{};
+    float bg_uv_xform[4]{};
+    float flags[4]{};
+};
+
+struct alignas(16) Nv12Uniforms {
+    float nv12_params[4]{};
+};
+
+struct RenderTarget2D {
+    id<MTLTexture> texture = nil;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    MTLPixelFormat format = MTLPixelFormatInvalid;
+
+    void Reset() noexcept {
+        COHAVORA_MTL_RELEASE(texture);
+        width = 0;
+        height = 0;
+        format = MTLPixelFormatInvalid;
+    }
+};
+
+struct DynamicTexture2D {
+    id<MTLTexture> texture = nil;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint64_t revision = 0;
+    MTLPixelFormat format = MTLPixelFormatInvalid;
+
+    void Reset() noexcept {
+        COHAVORA_MTL_RELEASE(texture);
+        width = 0;
+        height = 0;
+        revision = 0;
+        format = MTLPixelFormatInvalid;
+    }
+};
+
+struct ReaderEventRecord {
+    id<MTLSharedEvent> event = nil;
+    uint64_t value = 0;
+
+    void Reset() noexcept {
+        COHAVORA_MTL_RELEASE(event);
+        value = 0;
+    }
+};
+
+struct SlotLeaseState {
+    std::mutex mutex;
+    bool in_use = false;
+    bool discard_buffer = false;
+    CVPixelBufferRef pending_release_pb = nullptr;
+    std::array<ReaderEventRecord, 4> readers{};
+
+    ~SlotLeaseState() {
+        if (pending_release_pb) {
+            CVPixelBufferRelease(pending_release_pb);
+            pending_release_pb = nullptr;
+        }
+        for (auto& r : readers) {
+            r.Reset();
+        }
+    }
+};
+
+struct SlotReleaseProxy {
+    std::shared_ptr<SlotLeaseState> state;
+    CVPixelBufferRef pixel_buffer = nullptr;
+    std::atomic<uint32_t> refcount{1};
+};
+
+void DrainSlotCompletedPendingLocked(SlotLeaseState& st) noexcept {
+    if (!st.pending_release_pb) {
+        return;
+    }
+    bool all_done = true;
+    for (auto& r : st.readers) {
+        if (r.event != nil) {
+            if (r.event.signaledValue >= r.value) {
+                r.Reset();
+            } else {
+                all_done = false;
+            }
+        }
+    }
+    if (all_done) {
+        CVPixelBufferRelease(st.pending_release_pb);
+        st.pending_release_pb = nullptr;
+    }
+}
+
+void ReleasePooledFrameCallback(void* owner, const lk_native_sync_token* retirement_sync) {
+    auto* proxy = static_cast<SlotReleaseProxy*>(owner);
+    if (!proxy) {
+        return;
+    }
+    CVPixelBufferRef pb_to_release = proxy->pixel_buffer;
+    proxy->pixel_buffer = nullptr;
+
+    if (proxy->state) {
+        std::lock_guard<std::mutex> lock(proxy->state->mutex);
+        proxy->state->in_use = false;
+        DrainSlotCompletedPendingLocked(*proxy->state);
+
+        if (!retirement_sync ||
+            retirement_sync->struct_size != sizeof(lk_native_sync_token) ||
+            retirement_sync->sync_kind != LK_NATIVE_SYNC_METAL_SHARED_EVENT ||
+            retirement_sync->handle == 0 ||
+            retirement_sync->value == 0) {
+            // Contract invariant #3: if consumer omits retirement_sync, mark slot retired and wait
+            // before reusing its underlying allocation slot.
+            proxy->state->discard_buffer = true;
+            if (pb_to_release) {
+                if (proxy->state->pending_release_pb) {
+                    CVPixelBufferRelease(proxy->state->pending_release_pb);
+                }
+                proxy->state->pending_release_pb = pb_to_release;
+                pb_to_release = nullptr;
+            }
+        } else {
+            id<MTLSharedEvent> ev =
+                (__bridge id<MTLSharedEvent>)reinterpret_cast<void*>(retirement_sync->handle);
+            bool recorded = false;
+            for (auto& r : proxy->state->readers) {
+                if (r.event == ev) {
+                    r.value = std::max(r.value, retirement_sync->value);
+                    recorded = true;
+                    break;
+                }
+            }
+            if (!recorded) {
+                for (auto& r : proxy->state->readers) {
+                    if (r.event == nil || r.event.signaledValue >= r.value) {
+                        COHAVORA_MTL_RELEASE(r.event);
+                        r.event = COHAVORA_MTL_RETAIN(ev);
+                        r.value = retirement_sync->value;
+                        recorded = true;
+                        break;
+                    }
+                }
+            }
+            if (!recorded) {
+                proxy->state->discard_buffer = true;
+            }
+            if (pb_to_release) {
+                if (ev.signaledValue >= retirement_sync->value) {
+                    CVPixelBufferRelease(pb_to_release);
+                    pb_to_release = nullptr;
+                } else {
+                    if (proxy->state->pending_release_pb) {
+                        CVPixelBufferRelease(proxy->state->pending_release_pb);
+                    }
+                    proxy->state->pending_release_pb = pb_to_release;
+                    pb_to_release = nullptr;
+                }
+            }
+        }
+    }
+
+    if (pb_to_release) {
+        CVPixelBufferRelease(pb_to_release);
+    }
+    if (proxy->refcount.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+        delete proxy;
+    }
+}
+
+struct OutputPoolSlot {
+    id<MTLSharedEvent> ready_event = nil;
+    uint64_t ready_sequence = 0;
+    uint64_t allocation_id = 0;
+    std::shared_ptr<SlotLeaseState> lease_state;
+
+    void Reset() noexcept {
+        COHAVORA_MTL_RELEASE(ready_event);
+        ready_sequence = 0;
+        allocation_id = 0;
+        if (lease_state) {
+            std::lock_guard<std::mutex> lock(lease_state->mutex);
+            if (lease_state->pending_release_pb) {
+                CVPixelBufferRelease(lease_state->pending_release_pb);
+                lease_state->pending_release_pb = nullptr;
+            }
+            for (auto& r : lease_state->readers) {
+                r.Reset();
+            }
+            lease_state->in_use = false;
+            lease_state->discard_buffer = false;
+        }
+        lease_state.reset();
+    }
+};
+
+std::atomic<uint64_t> g_next_allocation_id{1};
+
+void FillYuvMatrix(uint32_t color_matrix, uint32_t color_range, Pass1Uniforms& u) noexcept {
+    const uint32_t matrix = (color_matrix == 0) ? 1u : color_matrix;
+    const bool full_range = (color_range == 2u);
+
+    std::memset(u.yuv_row0, 0, sizeof(u.yuv_row0));
+    std::memset(u.yuv_row1, 0, sizeof(u.yuv_row1));
+    std::memset(u.yuv_row2, 0, sizeof(u.yuv_row2));
+    u.yuv_offset[0] = full_range ? 0.0f : -16.0f / 255.0f;
+    u.yuv_offset[1] = -0.5f;
+    u.yuv_offset[2] = -0.5f;
+    u.yuv_offset[3] = 0.0f;
+
+    switch (matrix) {
+        case 2: // BT.709
+            u.yuv_row0[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row0[2] = full_range ? 1.574800f : 1.792741f;
+            u.yuv_row1[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row1[1] = full_range ? -0.187324f : -0.213249f;
+            u.yuv_row1[2] = full_range ? -0.468124f : -0.532909f;
+            u.yuv_row2[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row2[1] = full_range ? 1.855600f : 2.112402f;
+            break;
+        case 3: // BT.2020 NCL
+            u.yuv_row0[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row0[2] = full_range ? 1.474600f : 1.678674f;
+            u.yuv_row1[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row1[1] = full_range ? -0.164553f : -0.187326f;
+            u.yuv_row1[2] = full_range ? -0.571353f : -0.650424f;
+            u.yuv_row2[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row2[1] = full_range ? 1.881400f : 2.141772f;
+            break;
+        case 1: // BT.601
+        default:
+            u.yuv_row0[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row0[2] = full_range ? 1.402000f : 1.596027f;
+            u.yuv_row1[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row1[1] = full_range ? -0.344136f : -0.391762f;
+            u.yuv_row1[2] = full_range ? -0.714136f : -0.812968f;
+            u.yuv_row2[0] = full_range ? 1.0f : 1.164383f;
+            u.yuv_row2[1] = full_range ? 1.772000f : 2.017232f;
+            break;
+    }
+}
+
+void WriteEllipse(
+    const FeatureProtectionEllipse& ell,
+    float* out_xyzw,
+    float* out_trig) noexcept {
+    out_xyzw[0] = ell.center_x;
+    out_xyzw[1] = ell.center_y;
+    out_xyzw[2] = ell.radius_x;
+    out_xyzw[3] = ell.radius_y;
+    if (ell.radius_x > 1e-5f && ell.radius_y > 1e-5f) {
+        out_trig[0] = std::cos(ell.angle_rad);
+        out_trig[1] = std::sin(ell.angle_rad);
+        out_trig[2] = 1.0f / ell.radius_x;
+        out_trig[3] = 1.0f / ell.radius_y;
+    } else {
+        out_trig[0] = 1.0f;
+        out_trig[1] = 0.0f;
+        out_trig[2] = 0.0f;
+        out_trig[3] = 0.0f;
+    }
+}
+
+uint32_t InferLutGridSize(const EffectImageInput& lut) noexcept {
+    if (lut.lut_grid_size >= 16u) {
+        return lut.lut_grid_size;
+    }
+    if (lut.width == 512u && lut.height == 512u) {
+        return 64u;
+    }
+    if (lut.height >= 16u && lut.width == lut.height * lut.height) {
+        return lut.height;
+    }
+    return 64u;
+}
+
+EffectFrameParams ConvertRenderInputToFrameParams(const VideoEffectRenderInput& in) noexcept {
+    EffectFrameParams p{};
+    p.config = in.config;
+    p.reshape_mesh = in.reshape_mesh;
+    p.segmentation_mask = {
+        in.segmentation_mask.data,
+        in.segmentation_mask.width,
+        in.segmentation_mask.height,
+        in.segmentation_mask.stride_bytes,
+        in.segmentation_mask.revision,
+    };
+    p.background_image = {
+        in.background_image.rgba_data,
+        in.background_image.width,
+        in.background_image.height,
+        in.background_image.stride_bytes,
+        in.background_image.revision,
+        0u,
+    };
+    p.lut_image = {
+        in.lut_image.rgba_data,
+        in.lut_image.width,
+        in.lut_image.height,
+        in.lut_image.stride_bytes,
+        in.lut_image.revision,
+        0u,
+    };
+    p.color_matrix = 1u;
+    p.color_range = 1u;
+    p.output_path = LK_NATIVE_PATH_ENCODE_INPUT;
+    return p;
+}
+
+} // namespace
+
+struct MetalEffectRenderer::Impl {
+    mutable std::mutex mutex;
+    bool initialized = false;
+    EffectRenderDiagnostics diag{};
+
+    id<MTLDevice> device = nil;
+    id<MTLCommandQueue> command_queue = nil;
+    id<MTLSamplerState> linear_clamp = nil;
+    CVMetalTextureCacheRef texture_cache = nullptr;
+
+    id<MTLRenderPipelineState> pso_pass1 = nil;
+    id<MTLRenderPipelineState> pso_pass2_color_only = nil;
+    id<MTLRenderPipelineState> pso_pass2_mrt = nil;
+    id<MTLRenderPipelineState> pso_mask_ema = nil;
+    id<MTLRenderPipelineState> pso_kawase_down = nil;
+    id<MTLRenderPipelineState> pso_kawase_up = nil;
+    id<MTLRenderPipelineState> pso_pass3_composite = nil;
+    id<MTLRenderPipelineState> pso_nv12_y = nil;
+    id<MTLRenderPipelineState> pso_nv12_uv = nil;
+
+    id<MTLBuffer> mesh_vb = nil;
+    id<MTLBuffer> mesh_ib = nil;
+
+    // GPU-only render targets (MTLStorageModePrivate)
+    RenderTarget2D rt_pass1{};
+    RenderTarget2D rt_pass2_color{};
+    RenderTarget2D rt_pass2_mask{};
+    RenderTarget2D rt_pass2_alt_color{};
+    RenderTarget2D rt_pass2_alt_mask{};
+    RenderTarget2D rt_mask_ema[2]{};
+    uint32_t mask_ema_index = 0;
+    bool mask_ema_valid = false;
+
+    RenderTarget2D rt_kawase_down1{};
+    RenderTarget2D rt_kawase_down2{};
+    RenderTarget2D rt_kawase_down3{};
+    RenderTarget2D rt_kawase_up2{};
+    RenderTarget2D rt_kawase_up1{};
+    RenderTarget2D rt_pass3_rgba{};
+
+    // CPU-uploaded dynamic textures (MTLStorageModeShared)
+    DynamicTexture2D tex_lut{};
+    DynamicTexture2D tex_seg_raw{};
+    DynamicTexture2D tex_bg_image{};
+    DynamicTexture2D cpu_upload_planes[3]{};
+
+    // Bounded 4-slot CVPixelBufferPool
+    CVPixelBufferPoolRef output_pool = nullptr;
+    uint32_t pool_width = 0;
+    uint32_t pool_height = 0;
+    OSType pool_pixel_format = 0;
+    std::array<OutputPoolSlot, kMaxPoolSlots> output_slots{};
+
+    id<MTLSharedEvent> input_retire_event = nil;
+    uint64_t input_retire_seq = 0;
+
+    // Lazy fallback staging buffer (only allocated if ProcessCpuToCpuFallback is called)
+    id<MTLTexture> staging_readback_tex = nil;
+    uint32_t staging_readback_w = 0;
+    uint32_t staging_readback_h = 0;
+    std::vector<uint8_t> fallback_cpu_buf;
+
+    bool InitializeInternal(id<MTLDevice> caller_device, std::string* out_error) {
+        @autoreleasepool {
+            if (caller_device != nil) {
+                device = COHAVORA_MTL_RETAIN(caller_device);
+            } else {
+#if TARGET_OS_IPHONE
+                device = MTLCreateSystemDefaultDevice();
+#elif TARGET_OS_OSX
+                // Prefer default Metal GPU on macOS (Apple Silicon unified or discrete/integrated).
+                device = MTLCreateSystemDefaultDevice();
+#else
+                device = MTLCreateSystemDefaultDevice();
+#endif
+            }
+            if (device == nil) {
+                if (out_error) *out_error = "No Metal device available";
+                return false;
+            }
+
+            command_queue = [device newCommandQueue];
+            if (command_queue == nil) {
+                if (out_error) *out_error = "Failed to create MTLCommandQueue";
+                ShutdownLocked();
+                return false;
+            }
+
+            CVReturn cv_ret = CVMetalTextureCacheCreate(
+                kCFAllocatorDefault, nil, device, nil, &texture_cache);
+            if (cv_ret != kCVReturnSuccess || texture_cache == nullptr) {
+                if (out_error) *out_error = "CVMetalTextureCacheCreate failed";
+                ShutdownLocked();
+                return false;
+            }
+
+            MTLSamplerDescriptor* samp_desc = [[MTLSamplerDescriptor alloc] init];
+            samp_desc.minFilter = MTLSamplerMinFilterLinear;
+            samp_desc.magFilter = MTLSamplerMagFilterLinear;
+            samp_desc.mipFilter = MTLSamplerMipFilterNotMipmapped;
+            samp_desc.sAddressMode = MTLSamplerAddressModeClampToEdge;
+            samp_desc.tAddressMode = MTLSamplerAddressModeClampToEdge;
+            linear_clamp = [device newSamplerStateWithDescriptor:samp_desc];
+            COHAVORA_MTL_RELEASE(samp_desc);
+            if (linear_clamp == nil) {
+                if (out_error) *out_error = "Failed to create MTLSamplerState";
+                ShutdownLocked();
+                return false;
+            }
+
+            if (!CompilePipelinesLocked(out_error)) {
+                ShutdownLocked();
+                return false;
+            }
+
+            // Static 264-triangle facial reshape mesh vertex/index buffers
+            mesh_vb = [device newBufferWithLength:kReshapeMeshVertexCount * sizeof(ReshapeMeshVertex)
+                                          options:MTLResourceStorageModeShared];
+            const auto& indices = FaceReshapeMeshSolver::TriangleIndices();
+            mesh_ib = [device newBufferWithBytes:indices.data()
+                                          length:indices.size() * sizeof(uint16_t)
+                                         options:MTLResourceStorageModeShared];
+            if (mesh_vb == nil || mesh_ib == nil) {
+                if (out_error) *out_error = "Failed to allocate Metal reshape mesh buffers";
+                ShutdownLocked();
+                return false;
+            }
+
+            input_retire_event = [device newSharedEvent];
+            for (auto& s : output_slots) {
+                s.ready_event = [device newSharedEvent];
+                s.lease_state = std::make_shared<SlotLeaseState>();
+            }
+
+            initialized = true;
+            diag.initialized = true;
+            diag.gpu_nv12_rtv_supported = true;
+            return true;
+        }
+    }
+
+    bool CompilePipelinesLocked(std::string* out_error) {
+        NSError* ns_err = nil;
+        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+        opts.fastMathEnabled = YES;
+        NSString* src = [NSString stringWithUTF8String:kMetalEffectMslSource];
+        id<MTLLibrary> lib = [device newLibraryWithSource:src options:opts error:&ns_err];
+        COHAVORA_MTL_RELEASE(opts);
+        if (lib == nil) {
+            // Fallback: try default metallib if bundled
+            lib = [device newDefaultLibrary];
+            if (lib == nil) {
+                if (out_error) {
+                    *out_error = ns_err ? std::string(ns_err.localizedDescription.UTF8String)
+                                        : "Failed to compile Metal effect shaders";
+                }
+                return false;
+            }
+        }
+
+        id<MTLFunction> vs_quad = [lib newFunctionWithName:@"vs_fullscreen"];
+        id<MTLFunction> vs_mesh = [lib newFunctionWithName:@"vs_mesh_warp"];
+        id<MTLFunction> fs_p1 = [lib newFunctionWithName:@"ps_pass1_beauty"];
+        id<MTLFunction> fs_p2_color = [lib newFunctionWithName:@"ps_pass2_reshape_color_only"];
+        id<MTLFunction> fs_p2_mrt = [lib newFunctionWithName:@"ps_pass2_reshape_mrt"];
+        id<MTLFunction> fs_ema = [lib newFunctionWithName:@"ps_mask_temporal_ema"];
+        id<MTLFunction> fs_kdown = [lib newFunctionWithName:@"ps_kawase_down"];
+        id<MTLFunction> fs_kup = [lib newFunctionWithName:@"ps_kawase_up"];
+        id<MTLFunction> fs_p3 = [lib newFunctionWithName:@"ps_pass3_composite"];
+        id<MTLFunction> fs_nv12_y = [lib newFunctionWithName:@"ps_rgba_to_nv12_y"];
+        id<MTLFunction> fs_nv12_uv = [lib newFunctionWithName:@"ps_rgba_to_nv12_uv"];
+        COHAVORA_MTL_RELEASE(lib);
+
+        auto make_pso = [&](id<MTLFunction> vs,
+                            id<MTLFunction> fs,
+                            MTLVertexDescriptor* vdesc,
+                            MTLPixelFormat c0,
+                            MTLPixelFormat c1) -> id<MTLRenderPipelineState> {
+            if (vs == nil || fs == nil) {
+                return nil;
+            }
+            MTLRenderPipelineDescriptor* pdesc = [[MTLRenderPipelineDescriptor alloc] init];
+            pdesc.vertexFunction = vs;
+            pdesc.fragmentFunction = fs;
+            if (vdesc != nil) {
+                pdesc.vertexDescriptor = vdesc;
+            }
+            pdesc.colorAttachments[0].pixelFormat = c0;
+            if (c1 != MTLPixelFormatInvalid) {
+                pdesc.colorAttachments[1].pixelFormat = c1;
+            }
+            NSError* p_err = nil;
+            id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:pdesc error:&p_err];
+            COHAVORA_MTL_RELEASE(pdesc);
+            if (pso == nil && out_error && out_error->empty() && p_err) {
+                *out_error = p_err.localizedDescription.UTF8String;
+            }
+            return pso;
+        };
+
+        MTLVertexDescriptor* mesh_vdesc = [[MTLVertexDescriptor alloc] init];
+        mesh_vdesc.attributes[0].format = MTLVertexFormatFloat2;
+        mesh_vdesc.attributes[0].offset = offsetof(ReshapeMeshVertex, dst_x);
+        mesh_vdesc.attributes[0].bufferIndex = 0;
+        mesh_vdesc.attributes[1].format = MTLVertexFormatFloat2;
+        mesh_vdesc.attributes[1].offset = offsetof(ReshapeMeshVertex, src_u);
+        mesh_vdesc.attributes[1].bufferIndex = 0;
+        mesh_vdesc.layouts[0].stride = sizeof(ReshapeMeshVertex);
+        mesh_vdesc.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
+
+        pso_pass1 = make_pso(vs_quad, fs_p1, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
+        pso_pass2_color_only = make_pso(vs_mesh, fs_p2_color, mesh_vdesc, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
+        pso_pass2_mrt = make_pso(vs_mesh, fs_p2_mrt, mesh_vdesc, MTLPixelFormatRGBA8Unorm, MTLPixelFormatR8Unorm);
+        pso_mask_ema = make_pso(vs_quad, fs_ema, nil, MTLPixelFormatR8Unorm, MTLPixelFormatInvalid);
+        pso_kawase_down = make_pso(vs_quad, fs_kdown, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
+        pso_kawase_up = make_pso(vs_quad, fs_kup, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
+        pso_pass3_composite = make_pso(vs_quad, fs_p3, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
+        pso_nv12_y = make_pso(vs_quad, fs_nv12_y, nil, MTLPixelFormatR8Unorm, MTLPixelFormatInvalid);
+        pso_nv12_uv = make_pso(vs_quad, fs_nv12_uv, nil, MTLPixelFormatRG8Unorm, MTLPixelFormatInvalid);
+
+        COHAVORA_MTL_RELEASE(mesh_vdesc);
+        COHAVORA_MTL_RELEASE(vs_quad);
+        COHAVORA_MTL_RELEASE(vs_mesh);
+        COHAVORA_MTL_RELEASE(fs_p1);
+        COHAVORA_MTL_RELEASE(fs_p2_color);
+        COHAVORA_MTL_RELEASE(fs_p2_mrt);
+        COHAVORA_MTL_RELEASE(fs_ema);
+        COHAVORA_MTL_RELEASE(fs_kdown);
+        COHAVORA_MTL_RELEASE(fs_kup);
+        COHAVORA_MTL_RELEASE(fs_p3);
+        COHAVORA_MTL_RELEASE(fs_nv12_y);
+        COHAVORA_MTL_RELEASE(fs_nv12_uv);
+
+        return pso_pass1 && pso_pass2_color_only && pso_pass2_mrt &&
+               pso_mask_ema && pso_kawase_down && pso_kawase_up &&
+               pso_pass3_composite && pso_nv12_y && pso_nv12_uv;
+    }
+
+    void ShutdownLocked() noexcept {
+        initialized = false;
+        diag.initialized = false;
+
+        if (output_pool) {
+            CVPixelBufferPoolFlush(output_pool, kCVPixelBufferPoolFlushExcessBuffers);
+            CVPixelBufferPoolRelease(output_pool);
+            output_pool = nullptr;
+        }
+        pool_width = 0;
+        pool_height = 0;
+        pool_pixel_format = 0;
+        for (auto& s : output_slots) {
+            s.Reset();
+        }
+        COHAVORA_MTL_RELEASE(input_retire_event);
+        input_retire_seq = 0;
+
+        rt_pass1.Reset();
+        rt_pass2_color.Reset();
+        rt_pass2_mask.Reset();
+        rt_pass2_alt_color.Reset();
+        rt_pass2_alt_mask.Reset();
+        rt_mask_ema[0].Reset();
+        rt_mask_ema[1].Reset();
+        mask_ema_index = 0;
+        mask_ema_valid = false;
+        rt_kawase_down1.Reset();
+        rt_kawase_down2.Reset();
+        rt_kawase_down3.Reset();
+        rt_kawase_up2.Reset();
+        rt_kawase_up1.Reset();
+        rt_pass3_rgba.Reset();
+
+        tex_lut.Reset();
+        tex_seg_raw.Reset();
+        tex_bg_image.Reset();
+        for (auto& t : cpu_upload_planes) {
+            t.Reset();
+        }
+
+        COHAVORA_MTL_RELEASE(staging_readback_tex);
+        staging_readback_w = 0;
+        staging_readback_h = 0;
+        std::vector<uint8_t>{}.swap(fallback_cpu_buf);
+
+        COHAVORA_MTL_RELEASE(mesh_vb);
+        COHAVORA_MTL_RELEASE(mesh_ib);
+        COHAVORA_MTL_RELEASE(pso_pass1);
+        COHAVORA_MTL_RELEASE(pso_pass2_color_only);
+        COHAVORA_MTL_RELEASE(pso_pass2_mrt);
+        COHAVORA_MTL_RELEASE(pso_mask_ema);
+        COHAVORA_MTL_RELEASE(pso_kawase_down);
+        COHAVORA_MTL_RELEASE(pso_kawase_up);
+        COHAVORA_MTL_RELEASE(pso_pass3_composite);
+        COHAVORA_MTL_RELEASE(pso_nv12_y);
+        COHAVORA_MTL_RELEASE(pso_nv12_uv);
+        COHAVORA_MTL_RELEASE(linear_clamp);
+
+        if (texture_cache) {
+            CVMetalTextureCacheFlush(texture_cache, 0);
+            CFRelease(texture_cache);
+            texture_cache = nullptr;
+        }
+        COHAVORA_MTL_RELEASE(command_queue);
+        COHAVORA_MTL_RELEASE(device);
+        diag.active_pool_slots = 0;
+    }
+
+    bool EnsureRenderTarget(
+        RenderTarget2D& rt,
+        uint32_t w,
+        uint32_t h,
+        MTLPixelFormat fmt) noexcept {
+        if (rt.texture != nil && rt.width == w && rt.height == h && rt.format == fmt) {
+            return true;
+        }
+        rt.Reset();
+        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                                      width:w
+                                                                                     height:h
+                                                                                  mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        rt.texture = [device newTextureWithDescriptor:td];
+        if (rt.texture == nil) {
+            return false;
+        }
+        rt.width = w;
+        rt.height = h;
+        rt.format = fmt;
+        return true;
+    }
+
+    bool EnsureAndUploadDynamicTexture(
+        DynamicTexture2D& dt,
+        const uint8_t* data,
+        uint32_t w,
+        uint32_t h,
+        uint32_t stride_bytes,
+        uint64_t revision,
+        MTLPixelFormat fmt) noexcept {
+        if (!data || w == 0 || h == 0) {
+            return false;
+        }
+        if (dt.texture != nil &&
+            dt.width == w &&
+            dt.height == h &&
+            dt.format == fmt &&
+            revision != 0 &&
+            dt.revision == revision) {
+            return true;
+        }
+        if (dt.texture == nil || dt.width != w || dt.height != h || dt.format != fmt) {
+            dt.Reset();
+            MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                                          width:w
+                                                                                         height:h
+                                                                                      mipmapped:NO];
+            td.usage = MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModeShared;
+            dt.texture = [device newTextureWithDescriptor:td];
+            if (dt.texture == nil) {
+                return false;
+            }
+            dt.width = w;
+            dt.height = h;
+            dt.format = fmt;
+        }
+        const MTLRegion region = MTLRegionMake2D(0, 0, w, h);
+        [dt.texture replaceRegion:region mipmapLevel:0 withBytes:data bytesPerRow:stride_bytes];
+        dt.revision = revision;
+        return true;
+    }
+
+    bool EnsureOutputPoolLocked(uint32_t w, uint32_t h, OSType pixel_format) noexcept {
+        if (output_pool && pool_width == w && pool_height == h && pool_pixel_format == pixel_format) {
+            return true;
+        }
+        if (output_pool) {
+            CVPixelBufferPoolFlush(output_pool, kCVPixelBufferPoolFlushExcessBuffers);
+            CVPixelBufferPoolRelease(output_pool);
+            output_pool = nullptr;
+        }
+        for (auto& s : output_slots) {
+            if (s.lease_state) {
+                std::lock_guard<std::mutex> lock(s.lease_state->mutex);
+                DrainSlotCompletedPendingLocked(*s.lease_state);
+                s.lease_state->in_use = false;
+                s.lease_state->discard_buffer = false;
+            }
+        }
+
+        NSDictionary* pool_attrs = @{
+            (__bridge NSString*)kCVPixelBufferPoolMinimumBufferCountKey : @(kMaxPoolSlots),
+        };
+        NSDictionary* pb_attrs = @{
+            (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey : @(pixel_format),
+            (__bridge NSString*)kCVPixelBufferWidthKey : @(w),
+            (__bridge NSString*)kCVPixelBufferHeightKey : @(h),
+            (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey : @YES,
+#if TARGET_OS_IPHONE
+            (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
+#elif TARGET_OS_OSX
+            (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
+#endif
+        };
+        CVReturn rc = CVPixelBufferPoolCreate(
+            kCFAllocatorDefault,
+            (__bridge CFDictionaryRef)pool_attrs,
+            (__bridge CFDictionaryRef)pb_attrs,
+            &output_pool);
+        if (rc != kCVReturnSuccess || !output_pool) {
+            output_pool = nullptr;
+            pool_width = 0;
+            pool_height = 0;
+            pool_pixel_format = 0;
+            return false;
+        }
+        pool_width = w;
+        pool_height = h;
+        pool_pixel_format = pixel_format;
+        diag.active_pool_slots = kMaxPoolSlots;
+        return true;
+    }
+
+    bool AcquireOutputSlotAndPixelBuffer(
+        uint32_t w,
+        uint32_t h,
+        OSType pixel_format,
+        id<MTLCommandBuffer> cmd,
+        OutputPoolSlot*& out_slot,
+        CVPixelBufferRef& out_pb) noexcept {
+        out_slot = nullptr;
+        out_pb = nullptr;
+        if (!EnsureOutputPoolLocked(w, h, pixel_format)) {
+            return false;
+        }
+
+        OutputPoolSlot* candidate = nullptr;
+        for (auto& s : output_slots) {
+            if (!s.lease_state) {
+                s.lease_state = std::make_shared<SlotLeaseState>();
+            }
+            std::lock_guard<std::mutex> lock(s.lease_state->mutex);
+            DrainSlotCompletedPendingLocked(*s.lease_state);
+            if (s.lease_state->in_use) {
+                continue;
+            }
+            // Wait on any pending consumer retirement MTLSharedEvent on the GPU queue (zero CPU stall).
+            if (s.lease_state->discard_buffer && s.ready_event != nil && s.ready_sequence > 0) {
+                if (s.ready_event.signaledValue < s.ready_sequence) {
+                    [cmd encodeWaitForEvent:s.ready_event value:s.ready_sequence];
+                }
+                s.lease_state->discard_buffer = false;
+            }
+            if (s.lease_state->pending_release_pb != nullptr) {
+                for (auto& r : s.lease_state->readers) {
+                    if (r.event != nil && r.event.signaledValue < r.value) {
+                        [cmd encodeWaitForEvent:r.event value:r.value];
+                    }
+                    r.Reset();
+                }
+                CVPixelBufferRelease(s.lease_state->pending_release_pb);
+                s.lease_state->pending_release_pb = nullptr;
+            }
+            s.lease_state->in_use = true;
+            candidate = &s;
+            break;
+        }
+
+        if (!candidate) {
+            ++diag.pool_exhausted_drops;
+            return false;
+        }
+
+        NSDictionary* aux = @{
+            (__bridge NSString*)kCVPixelBufferPoolAllocationThresholdKey : @(kMaxPoolSlots),
+        };
+        CVPixelBufferRef pb = nullptr;
+        CVReturn rc = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+            kCFAllocatorDefault,
+            output_pool,
+            (__bridge CFDictionaryRef)aux,
+            &pb);
+        if (rc != kCVReturnSuccess || !pb) {
+            std::lock_guard<std::mutex> lock(candidate->lease_state->mutex);
+            candidate->lease_state->in_use = false;
+            ++diag.pool_exhausted_drops;
+            return false;
+        }
+
+        candidate->allocation_id = g_next_allocation_id.fetch_add(1u, std::memory_order_relaxed);
+        out_slot = candidate;
+        out_pb = pb;
+        return true;
+    }
+
+    static void EncodeFullscreenDraw(
+        id<MTLRenderCommandEncoder> enc,
+        id<MTLRenderPipelineState> pso,
+        id<MTLSamplerState> sampler) noexcept {
+        [enc setRenderPipelineState:pso];
+        [enc setFragmentSamplerState:sampler atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+
+    bool ExecuteThreePassPipeline(
+        id<MTLCommandBuffer> cmd,
+        id<MTLTexture> in_tex0,
+        id<MTLTexture> in_tex1,
+        id<MTLTexture> in_tex2,
+        uint32_t input_format,
+        uint32_t width,
+        uint32_t height,
+        const EffectFrameParams& params,
+        RenderTarget2D*& out_final_rt,
+        std::string* out_error) noexcept {
+        out_final_rt = nullptr;
+
+        if (!EnsureRenderTarget(rt_pass1, width, height, MTLPixelFormatRGBA8Unorm)) {
+            if (out_error) *out_error = "Failed to allocate Pass 1 Metal render target";
+            return false;
+        }
+
+        bool has_lut = false;
+        uint32_t lut_grid = 64u;
+        if (params.lut_image.rgba_data &&
+            params.lut_image.width > 0 &&
+            params.lut_image.height > 0 &&
+            params.lut_image.stride_bytes >= params.lut_image.width * 4u) {
+            if (EnsureAndUploadDynamicTexture(
+                    tex_lut,
+                    params.lut_image.rgba_data,
+                    params.lut_image.width,
+                    params.lut_image.height,
+                    params.lut_image.stride_bytes,
+                    params.lut_image.revision,
+                    MTLPixelFormatRGBA8Unorm)) {
+                has_lut = true;
+                lut_grid = InferLutGridSize(params.lut_image);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Pass 1: YUV/BGRA/RGBA Decode + Skin Beauty + Feature Protection + LUT
+        // ---------------------------------------------------------------------
+        {
+            Pass1Uniforms u1{};
+            FillYuvMatrix(params.color_matrix, params.color_range, u1);
+            const auto& beauty = params.config.beauty;
+            u1.beauty_params[0] = std::clamp(beauty.smooth, 0.0f, 1.0f);
+            u1.beauty_params[1] = std::clamp(beauty.whiten, 0.0f, 1.0f);
+            u1.beauty_params[2] = std::clamp(beauty.rosiness, 0.0f, 1.0f);
+            u1.beauty_params[3] = std::clamp(beauty.sharpen, 0.0f, 1.0f);
+            u1.lut_params[0] = std::clamp(beauty.lut_strength, 0.0f, 1.0f);
+            u1.lut_params[1] = static_cast<float>(lut_grid);
+            u1.lut_params[2] = has_lut ? 1.0f : 0.0f;
+            u1.lut_params[3] = static_cast<float>(input_format);
+            u1.frame_size[0] = static_cast<float>(width);
+            u1.frame_size[1] = static_cast<float>(height);
+            u1.frame_size[2] = 1.0f / static_cast<float>(width);
+            u1.frame_size[3] = 1.0f / static_cast<float>(height);
+
+            uint32_t active_faces = 0;
+            if (params.reshape_mesh) {
+                active_faces = std::min(params.reshape_mesh->active_face_count, kMaxReshapeFaces);
+                for (uint32_t f = 0; f < active_faces; ++f) {
+                    const auto& prot = params.reshape_mesh->faces[f].protection;
+                    const uint32_t b = f * 6u;
+                    WriteEllipse(prot.left_eye, u1.ellipses[b + 0], u1.ellipse_trig[b + 0]);
+                    WriteEllipse(prot.right_eye, u1.ellipses[b + 1], u1.ellipse_trig[b + 1]);
+                    WriteEllipse(prot.left_brow, u1.ellipses[b + 2], u1.ellipse_trig[b + 2]);
+                    WriteEllipse(prot.right_brow, u1.ellipses[b + 3], u1.ellipse_trig[b + 3]);
+                    WriteEllipse(prot.mouth, u1.ellipses[b + 4], u1.ellipse_trig[b + 4]);
+                    WriteEllipse(prot.nostrils, u1.ellipses[b + 5], u1.ellipse_trig[b + 5]);
+                }
+            }
+            u1.meta_counts[0] = active_faces;
+            u1.meta_counts[1] = beauty.enabled ? 1u : 0u;
+
+            MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+            rpd.colorAttachments[0].texture = rt_pass1.texture;
+            rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+            id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+            [enc setViewport:(MTLViewport){0.0, 0.0, double(width), double(height), 0.0, 1.0}];
+            [enc setFragmentBytes:&u1 length:sizeof(u1) atIndex:0];
+            [enc setFragmentTexture:in_tex0 atIndex:0];
+            [enc setFragmentTexture:in_tex1 atIndex:1];
+            [enc setFragmentTexture:in_tex2 atIndex:2];
+            [enc setFragmentTexture:(has_lut ? tex_lut.texture : nil) atIndex:3];
+            EncodeFullscreenDraw(enc, pso_pass1, linear_clamp);
+            [enc endEncoding];
+        }
+
+        // ---------------------------------------------------------------------
+        // Segmentation Mask Upload & Temporal EMA Stabilization
+        // ---------------------------------------------------------------------
+        const bool need_bg =
+            (params.config.virtual_background.mode == VirtualBackgroundMode::Blur ||
+             params.config.virtual_background.mode == VirtualBackgroundMode::Image);
+        bool has_mask = false;
+        RenderTarget2D* active_mask_rt = nullptr;
+        if (need_bg &&
+            params.segmentation_mask.data &&
+            params.segmentation_mask.width > 0 &&
+            params.segmentation_mask.height > 0 &&
+            params.segmentation_mask.stride_bytes >= params.segmentation_mask.width) {
+            if (EnsureAndUploadDynamicTexture(
+                    tex_seg_raw,
+                    params.segmentation_mask.data,
+                    params.segmentation_mask.width,
+                    params.segmentation_mask.height,
+                    params.segmentation_mask.stride_bytes,
+                    params.segmentation_mask.revision,
+                    MTLPixelFormatR8Unorm)) {
+                const uint32_t mw = params.segmentation_mask.width;
+                const uint32_t mh = params.segmentation_mask.height;
+                if (!EnsureRenderTarget(rt_mask_ema[0], mw, mh, MTLPixelFormatR8Unorm) ||
+                    !EnsureRenderTarget(rt_mask_ema[1], mw, mh, MTLPixelFormatR8Unorm)) {
+                    if (out_error) *out_error = "Failed to allocate Metal EMA mask target";
+                    return false;
+                }
+                const uint32_t curr_idx = mask_ema_index & 1u;
+                const uint32_t prev_idx = curr_idx ^ 1u;
+                const bool prev_valid =
+                    mask_ema_valid &&
+                    rt_mask_ema[prev_idx].width == mw &&
+                    rt_mask_ema[prev_idx].height == mh;
+
+                KawaseUniforms ku{};
+                ku.k_params[0] = 1.0f / static_cast<float>(mw);
+                ku.k_params[1] = 1.0f / static_cast<float>(mh);
+                ku.k_params[2] = 1.0f;
+                ku.k_params[3] = prev_valid ? 1.0f : 0.0f;
+
+                MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                rpd.colorAttachments[0].texture = rt_mask_ema[curr_idx].texture;
+                rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [enc setViewport:(MTLViewport){0.0, 0.0, double(mw), double(mh), 0.0, 1.0}];
+                [enc setFragmentBytes:&ku length:sizeof(ku) atIndex:0];
+                [enc setFragmentTexture:tex_seg_raw.texture atIndex:0];
+                [enc setFragmentTexture:(prev_valid ? rt_mask_ema[prev_idx].texture : nil) atIndex:1];
+                EncodeFullscreenDraw(enc, pso_mask_ema, linear_clamp);
+                [enc endEncoding];
+
+                active_mask_rt = &rt_mask_ema[curr_idx];
+                mask_ema_index = prev_idx;
+                mask_ema_valid = true;
+                has_mask = true;
+            }
+        } else if (!need_bg) {
+            mask_ema_valid = false;
+        }
+
+        // ---------------------------------------------------------------------
+        // Pass 2: 264-Triangle Facial Reshape Mesh + Radial Eye Enlargement
+        // ---------------------------------------------------------------------
+        RenderTarget2D* post_pass2_color = &rt_pass1;
+        RenderTarget2D* post_pass2_mask = active_mask_rt;
+
+        const bool run_reshape =
+            params.config.reshape.enabled &&
+            params.reshape_mesh != nullptr &&
+            params.reshape_mesh->active_face_count > 0 &&
+            params.reshape_mesh->has_any_deformation;
+
+        if (run_reshape) {
+            if (!EnsureRenderTarget(rt_pass2_color, width, height, MTLPixelFormatRGBA8Unorm)) {
+                if (out_error) *out_error = "Failed to allocate Pass 2 color target";
+                return false;
+            }
+            if (has_mask && !EnsureRenderTarget(rt_pass2_mask, width, height, MTLPixelFormatR8Unorm)) {
+                if (out_error) *out_error = "Failed to allocate Pass 2 mask target";
+                return false;
+            }
+
+            const uint32_t active_faces =
+                std::min(params.reshape_mesh->active_face_count, kMaxReshapeFaces);
+
+            auto draw_face_mesh = [&](const SolvedFaceMesh& face,
+                                      uint32_t index_count,
+                                      id<MTLTexture> src_color,
+                                      id<MTLTexture> src_mask) {
+                Pass2Uniforms u2{};
+                u2.eye_warps[0][0] = face.left_eye.center_x;
+                u2.eye_warps[0][1] = face.left_eye.center_y;
+                u2.eye_warps[0][2] = face.left_eye.radius;
+                u2.eye_warps[0][3] = face.left_eye.strength;
+                u2.eye_warps[1][0] = face.right_eye.center_x;
+                u2.eye_warps[1][1] = face.right_eye.center_y;
+                u2.eye_warps[1][2] = face.right_eye.radius;
+                u2.eye_warps[1][3] = face.right_eye.strength;
+                u2.frame_info[0] = static_cast<float>(height) / static_cast<float>(width);
+                u2.frame_info[1] = has_mask ? 1.0f : 0.0f;
+
+                std::memcpy(
+                    [mesh_vb contents],
+                    face.vertices.data(),
+                    kReshapeMeshVertexCount * sizeof(ReshapeMeshVertex));
+
+                MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                rpd.colorAttachments[0].texture = rt_pass2_color.texture;
+                rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+                if (has_mask) {
+                    rpd.colorAttachments[1].texture = rt_pass2_mask.texture;
+                    rpd.colorAttachments[1].loadAction = MTLLoadActionDontCare;
+                    rpd.colorAttachments[1].storeAction = MTLStoreActionStore;
+                }
+
+                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [enc setViewport:(MTLViewport){0.0, 0.0, double(width), double(height), 0.0, 1.0}];
+                [enc setRenderPipelineState:(has_mask ? pso_pass2_mrt : pso_pass2_color_only)];
+                [enc setVertexBuffer:mesh_vb offset:0 atIndex:0];
+                [enc setFragmentBytes:&u2 length:sizeof(u2) atIndex:0];
+                [enc setFragmentTexture:src_color atIndex:0];
+                if (has_mask) {
+                    [enc setFragmentTexture:src_mask atIndex:1];
+                }
+                [enc setFragmentSamplerState:linear_clamp atIndex:0];
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:index_count
+                                 indexType:MTLIndexTypeUInt16
+                               indexBuffer:mesh_ib
+                         indexBufferOffset:0];
+                [enc endEncoding];
+            };
+
+            draw_face_mesh(
+                params.reshape_mesh->faces[0],
+                kReshapeMeshIndexCount,
+                rt_pass1.texture,
+                has_mask ? active_mask_rt->texture : nil);
+
+            if (active_faces > 1u && params.reshape_mesh->faces[1].has_deformation) {
+                if (!EnsureRenderTarget(rt_pass2_alt_color, width, height, MTLPixelFormatRGBA8Unorm)) {
+                    if (out_error) *out_error = "Failed to allocate Pass 2 alt color target";
+                    return false;
+                }
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                [blit copyFromTexture:rt_pass2_color.texture
+                          sourceSlice:0
+                          sourceLevel:0
+                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                           sourceSize:MTLSizeMake(width, height, 1)
+                            toTexture:rt_pass2_alt_color.texture
+                     destinationSlice:0
+                     destinationLevel:0
+                    destinationOrigin:MTLOriginMake(0, 0, 0)];
+                if (has_mask) {
+                    if (!EnsureRenderTarget(rt_pass2_alt_mask, width, height, MTLPixelFormatR8Unorm)) {
+                        [blit endEncoding];
+                        if (out_error) *out_error = "Failed to allocate Pass 2 alt mask target";
+                        return false;
+                    }
+                    [blit copyFromTexture:rt_pass2_mask.texture
+                              sourceSlice:0
+                              sourceLevel:0
+                             sourceOrigin:MTLOriginMake(0, 0, 0)
+                               sourceSize:MTLSizeMake(width, height, 1)
+                                toTexture:rt_pass2_alt_mask.texture
+                         destinationSlice:0
+                         destinationLevel:0
+                        destinationOrigin:MTLOriginMake(0, 0, 0)];
+                }
+                [blit endEncoding];
+
+                constexpr uint32_t kInnerRingsIndexCount =
+                    (kReshapeMeshSectors + kReshapeMeshSectors * 2u * 4u) * 3u;
+                draw_face_mesh(
+                    params.reshape_mesh->faces[1],
+                    kInnerRingsIndexCount,
+                    rt_pass2_alt_color.texture,
+                    has_mask ? rt_pass2_alt_mask.texture : nil);
+            }
+
+            post_pass2_color = &rt_pass2_color;
+            if (has_mask) {
+                post_pass2_mask = &rt_pass2_mask;
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Pass 3: Dual-Kawase Blur Pyramid + Guided Bilateral Mask + Compositing
+        // ---------------------------------------------------------------------
+        const auto bg_mode = params.config.virtual_background.mode;
+        if (bg_mode != VirtualBackgroundMode::Blur && bg_mode != VirtualBackgroundMode::Image) {
+            out_final_rt = post_pass2_color;
+            return true;
+        }
+
+        bool has_bg_image = false;
+        if (bg_mode == VirtualBackgroundMode::Image &&
+            params.background_image.rgba_data &&
+            params.background_image.width > 0 &&
+            params.background_image.height > 0 &&
+            params.background_image.stride_bytes >= params.background_image.width * 4u) {
+            if (EnsureAndUploadDynamicTexture(
+                    tex_bg_image,
+                    params.background_image.rgba_data,
+                    params.background_image.width,
+                    params.background_image.height,
+                    params.background_image.stride_bytes,
+                    params.background_image.revision,
+                    MTLPixelFormatRGBA8Unorm)) {
+                has_bg_image = true;
+            }
+        }
+
+        const bool need_kawase = (bg_mode == VirtualBackgroundMode::Blur) || !has_bg_image;
+        if (need_kawase) {
+            const uint32_t w2 = std::max(1u, width / 2u);
+            const uint32_t h2 = std::max(1u, height / 2u);
+            const uint32_t w4 = std::max(1u, width / 4u);
+            const uint32_t h4 = std::max(1u, height / 4u);
+            const uint32_t w8 = std::max(1u, width / 8u);
+            const uint32_t h8 = std::max(1u, height / 8u);
+
+            if (!EnsureRenderTarget(rt_kawase_down1, w2, h2, MTLPixelFormatRGBA8Unorm) ||
+                !EnsureRenderTarget(rt_kawase_down2, w4, h4, MTLPixelFormatRGBA8Unorm) ||
+                !EnsureRenderTarget(rt_kawase_down3, w8, h8, MTLPixelFormatRGBA8Unorm) ||
+                !EnsureRenderTarget(rt_kawase_up2, w4, h4, MTLPixelFormatRGBA8Unorm) ||
+                !EnsureRenderTarget(rt_kawase_up1, w2, h2, MTLPixelFormatRGBA8Unorm)) {
+                if (out_error) *out_error = "Failed to allocate Metal Kawase pyramid targets";
+                return false;
+            }
+
+            const float blur_scale =
+                0.75f + 1.50f * std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
+
+            auto run_kawase = [&](id<MTLRenderPipelineState> pso,
+                                  id<MTLTexture> src_tex,
+                                  const RenderTarget2D& dst_rt) {
+                KawaseUniforms ku{};
+                ku.k_params[0] = 1.0f / static_cast<float>(dst_rt.width);
+                ku.k_params[1] = 1.0f / static_cast<float>(dst_rt.height);
+                ku.k_params[2] = blur_scale;
+
+                MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                rpd.colorAttachments[0].texture = dst_rt.texture;
+                rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [enc setViewport:(MTLViewport){0.0, 0.0, double(dst_rt.width), double(dst_rt.height), 0.0, 1.0}];
+                [enc setFragmentBytes:&ku length:sizeof(ku) atIndex:0];
+                [enc setFragmentTexture:src_tex atIndex:0];
+                EncodeFullscreenDraw(enc, pso, linear_clamp);
+                [enc endEncoding];
+            };
+
+            run_kawase(pso_kawase_down, post_pass2_color->texture, rt_kawase_down1);
+            run_kawase(pso_kawase_down, rt_kawase_down1.texture, rt_kawase_down2);
+            run_kawase(pso_kawase_down, rt_kawase_down2.texture, rt_kawase_down3);
+            run_kawase(pso_kawase_up, rt_kawase_down3.texture, rt_kawase_up2);
+            run_kawase(pso_kawase_up, rt_kawase_up2.texture, rt_kawase_up1);
+        }
+
+        if (!EnsureRenderTarget(rt_pass3_rgba, width, height, MTLPixelFormatRGBA8Unorm)) {
+            if (out_error) *out_error = "Failed to allocate Pass 3 composite target";
+            return false;
+        }
+
+        Pass3Uniforms u3{};
+        u3.bg_params[0] = static_cast<float>(static_cast<int32_t>(bg_mode));
+        u3.bg_params[1] = std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
+        u3.bg_params[2] = std::clamp(params.config.virtual_background.edge_feather, 0.0f, 1.0f);
+        u3.bg_params[3] = has_mask ? 1.0f : 0.0f;
+        u3.tex_info[0] = static_cast<float>(width);
+        u3.tex_info[1] = static_cast<float>(height);
+        u3.tex_info[2] = static_cast<float>(post_pass2_mask ? post_pass2_mask->width : width);
+        u3.tex_info[3] = static_cast<float>(post_pass2_mask ? post_pass2_mask->height : height);
+        u3.bg_uv_xform[0] = 1.0f;
+        u3.bg_uv_xform[1] = 1.0f;
+        u3.bg_uv_xform[2] = 0.0f;
+        u3.bg_uv_xform[3] = 0.0f;
+        if (has_bg_image) {
+            const float frame_ar = static_cast<float>(width) / static_cast<float>(height);
+            const float bg_ar = static_cast<float>(tex_bg_image.width) / static_cast<float>(tex_bg_image.height);
+            if (bg_ar > frame_ar) {
+                const float sx = frame_ar / bg_ar;
+                u3.bg_uv_xform[0] = sx;
+                u3.bg_uv_xform[2] = 0.5f * (1.0f - sx);
+            } else if (bg_ar < frame_ar) {
+                const float sy = bg_ar / frame_ar;
+                u3.bg_uv_xform[1] = sy;
+                u3.bg_uv_xform[3] = 0.5f * (1.0f - sy);
+            }
+        }
+        u3.flags[0] = has_bg_image ? 1.0f : 0.0f;
+
+        MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = rt_pass3_rgba.texture;
+        rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+        [enc setViewport:(MTLViewport){0.0, 0.0, double(width), double(height), 0.0, 1.0}];
+        [enc setFragmentBytes:&u3 length:sizeof(u3) atIndex:0];
+        [enc setFragmentTexture:post_pass2_color->texture atIndex:0];
+        [enc setFragmentTexture:(has_mask && post_pass2_mask ? post_pass2_mask->texture : nil) atIndex:1];
+        [enc setFragmentTexture:(need_kawase ? rt_kawase_up1.texture : nil) atIndex:2];
+        [enc setFragmentTexture:(has_bg_image ? tex_bg_image.texture : nil) atIndex:3];
+        EncodeFullscreenDraw(enc, pso_pass3_composite, linear_clamp);
+        [enc endEncoding];
+
+        out_final_rt = &rt_pass3_rgba;
+        return true;
+    }
+
+    bool EncodeFinalRgbaToPooledNv12(
+        id<MTLCommandBuffer> cmd,
+        const RenderTarget2D& final_rgba,
+        uint32_t color_matrix,
+        uint32_t color_range,
+        uint32_t rotation_degrees,
+        int64_t timestamp_us,
+        lk_native_frame_path output_path,
+        lk_native_frame_descriptor* out_frame,
+        std::string* out_error) noexcept {
+        const uint32_t out_w = final_rgba.width & ~1u;
+        const uint32_t out_h = final_rgba.height & ~1u;
+        if (out_w < 2u || out_h < 2u) {
+            if (out_error) *out_error = "Output NV12 dimensions must be >= 2x2";
+            return false;
+        }
+        const OSType pb_fmt = (color_range == 2u)
+                                  ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                                  : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+
+        OutputPoolSlot* slot = nullptr;
+        CVPixelBufferRef out_pb = nullptr;
+        if (!AcquireOutputSlotAndPixelBuffer(out_w, out_h, pb_fmt, cmd, slot, out_pb)) {
+            if (out_error) *out_error = "Metal CVPixelBuffer pool exhausted (all 4 slots retained)";
+            return false;
+        }
+
+        CVMetalTextureRef cv_y_tex = nullptr;
+        CVMetalTextureRef cv_uv_tex = nullptr;
+        CVReturn rc_y = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, texture_cache, out_pb, nil,
+            MTLPixelFormatR8Unorm, out_w, out_h, 0, &cv_y_tex);
+        CVReturn rc_uv = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, texture_cache, out_pb, nil,
+            MTLPixelFormatRG8Unorm, out_w / 2u, out_h / 2u, 1, &cv_uv_tex);
+        id<MTLTexture> mtl_y = cv_y_tex ? CVMetalTextureGetTexture(cv_y_tex) : nil;
+        id<MTLTexture> mtl_uv = cv_uv_tex ? CVMetalTextureGetTexture(cv_uv_tex) : nil;
+
+        if (rc_y != kCVReturnSuccess || rc_uv != kCVReturnSuccess || mtl_y == nil || mtl_uv == nil) {
+            if (cv_y_tex) CFRelease(cv_y_tex);
+            if (cv_uv_tex) CFRelease(cv_uv_tex);
+            CVPixelBufferRelease(out_pb);
+            std::lock_guard<std::mutex> lock(slot->lease_state->mutex);
+            slot->lease_state->in_use = false;
+            if (out_error) *out_error = "Failed to bind CVPixelBuffer NV12 planes to Metal textures";
+            return false;
+        }
+
+        Nv12Uniforms nu{};
+        nu.nv12_params[0] = 1.0f / static_cast<float>(out_w);
+        nu.nv12_params[1] = 1.0f / static_cast<float>(out_h);
+        nu.nv12_params[2] = static_cast<float>(color_matrix == 0 ? 1u : color_matrix);
+        nu.nv12_params[3] = (color_range == 2u) ? 1.0f : 0.0f;
+
+        {
+            MTLRenderPassDescriptor* rpd_y = [MTLRenderPassDescriptor renderPassDescriptor];
+            rpd_y.colorAttachments[0].texture = mtl_y;
+            rpd_y.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rpd_y.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> enc_y = [cmd renderCommandEncoderWithDescriptor:rpd_y];
+            [enc_y setViewport:(MTLViewport){0.0, 0.0, double(out_w), double(out_h), 0.0, 1.0}];
+            [enc_y setFragmentBytes:&nu length:sizeof(nu) atIndex:0];
+            [enc_y setFragmentTexture:final_rgba.texture atIndex:0];
+            EncodeFullscreenDraw(enc_y, pso_nv12_y, linear_clamp);
+            [enc_y endEncoding];
+        }
+        {
+            MTLRenderPassDescriptor* rpd_uv = [MTLRenderPassDescriptor renderPassDescriptor];
+            rpd_uv.colorAttachments[0].texture = mtl_uv;
+            rpd_uv.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rpd_uv.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> enc_uv = [cmd renderCommandEncoderWithDescriptor:rpd_uv];
+            [enc_uv setViewport:(MTLViewport){0.0, 0.0, double(out_w / 2u), double(out_h / 2u), 0.0, 1.0}];
+            [enc_uv setFragmentBytes:&nu length:sizeof(nu) atIndex:0];
+            [enc_uv setFragmentTexture:final_rgba.texture atIndex:0];
+            EncodeFullscreenDraw(enc_uv, pso_nv12_uv, linear_clamp);
+            [enc_uv endEncoding];
+        }
+
+        const uint64_t ready_seq = ++slot->ready_sequence;
+        if (slot->ready_event != nil) {
+            [cmd encodeSignalEvent:slot->ready_event value:ready_seq];
+        }
+        if (input_retire_event != nil) {
+            const uint64_t retire_seq = ++input_retire_seq;
+            [cmd encodeSignalEvent:input_retire_event value:retire_seq];
+        }
+
+        [cmd commit];
+        CFRelease(cv_y_tex);
+        CFRelease(cv_uv_tex);
+        CVMetalTextureCacheFlush(texture_cache, 0);
+
+        auto* proxy = new SlotReleaseProxy();
+        proxy->state = slot->lease_state;
+        proxy->pixel_buffer = out_pb;
+        proxy->refcount.store(1u, std::memory_order_relaxed);
+
+        lk_native_frame_descriptor desc{};
+        desc.struct_size = sizeof(desc);
+        desc.frame_kind = LK_NATIVE_FRAME_METAL_CVPIXELBUFFER;
+        desc.path = static_cast<uint32_t>(output_path);
+        desc.width = out_w;
+        desc.height = out_h;
+        desc.rotation_degrees = rotation_degrees;
+        desc.color_matrix = color_matrix;
+        desc.color_range = color_range;
+        desc.timestamp_us = timestamp_us;
+        desc.allocation_id = slot->allocation_id;
+        desc.native_handle = reinterpret_cast<uintptr_t>(out_pb);
+        desc.ready_sync.struct_size = sizeof(desc.ready_sync);
+        desc.ready_sync.sync_kind =
+            slot->ready_event ? LK_NATIVE_SYNC_METAL_SHARED_EVENT : LK_NATIVE_SYNC_NONE;
+        desc.ready_sync.handle =
+            slot->ready_event ? reinterpret_cast<uintptr_t>((__bridge void*)slot->ready_event) : 0;
+        desc.ready_sync.value = ready_seq;
+        desc.ready_sync.fd = -1;
+        desc.release_fn = &ReleasePooledFrameCallback;
+        desc.release_owner = proxy;
+
+        *out_frame = desc;
+        return true;
+    }
+
+    bool UploadCpuFrameToTextures(
+        const cohavora_video_cpu_frame_v1& in_frame,
+        id<MTLTexture>& out_t0,
+        id<MTLTexture>& out_t1,
+        id<MTLTexture>& out_t2,
+        uint32_t& out_fmt_code,
+        std::string* out_error) noexcept {
+        out_t0 = nil;
+        out_t1 = nil;
+        out_t2 = nil;
+        if (in_frame.width < 2u || in_frame.height < 2u) {
+            if (out_error) *out_error = "Invalid CPU frame dimensions";
+            return false;
+        }
+        const uint32_t cap = in_frame.format_cap;
+        if (cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA) {
+            if (in_frame.plane_count < 1 || !in_frame.planes[0].data ||
+                in_frame.planes[0].stride_bytes < in_frame.width * 4u) {
+                if (out_error) *out_error = "Invalid CPU RGBA plane";
+                return false;
+            }
+            if (!EnsureAndUploadDynamicTexture(
+                    cpu_upload_planes[0],
+                    in_frame.planes[0].data,
+                    in_frame.width,
+                    in_frame.height,
+                    in_frame.planes[0].stride_bytes,
+                    0,
+                    MTLPixelFormatRGBA8Unorm)) {
+                return false;
+            }
+            out_t0 = cpu_upload_planes[0].texture;
+            out_fmt_code = 0u;
+            return true;
+        }
+        if (cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12) {
+            const uint32_t cw = (in_frame.width + 1u) / 2u;
+            const uint32_t ch = (in_frame.height + 1u) / 2u;
+            if (in_frame.plane_count < 2 ||
+                !in_frame.planes[0].data || !in_frame.planes[1].data ||
+                in_frame.planes[0].stride_bytes < in_frame.width ||
+                in_frame.planes[1].stride_bytes < cw * 2u) {
+                if (out_error) *out_error = "Invalid CPU NV12 planes";
+                return false;
+            }
+            if (!EnsureAndUploadDynamicTexture(
+                    cpu_upload_planes[0],
+                    in_frame.planes[0].data,
+                    in_frame.width,
+                    in_frame.height,
+                    in_frame.planes[0].stride_bytes,
+                    0,
+                    MTLPixelFormatR8Unorm) ||
+                !EnsureAndUploadDynamicTexture(
+                    cpu_upload_planes[1],
+                    in_frame.planes[1].data,
+                    cw,
+                    ch,
+                    in_frame.planes[1].stride_bytes,
+                    0,
+                    MTLPixelFormatRG8Unorm)) {
+                return false;
+            }
+            out_t0 = cpu_upload_planes[0].texture;
+            out_t1 = cpu_upload_planes[1].texture;
+            out_fmt_code = 1u;
+            return true;
+        }
+        if (cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_I420) {
+            const uint32_t cw = (in_frame.width + 1u) / 2u;
+            const uint32_t ch = (in_frame.height + 1u) / 2u;
+            if (in_frame.plane_count < 3 ||
+                !in_frame.planes[0].data || !in_frame.planes[1].data || !in_frame.planes[2].data ||
+                in_frame.planes[0].stride_bytes < in_frame.width ||
+                in_frame.planes[1].stride_bytes < cw ||
+                in_frame.planes[2].stride_bytes < cw) {
+                if (out_error) *out_error = "Invalid CPU I420 planes";
+                return false;
+            }
+            if (!EnsureAndUploadDynamicTexture(
+                    cpu_upload_planes[0],
+                    in_frame.planes[0].data,
+                    in_frame.width,
+                    in_frame.height,
+                    in_frame.planes[0].stride_bytes,
+                    0,
+                    MTLPixelFormatR8Unorm) ||
+                !EnsureAndUploadDynamicTexture(
+                    cpu_upload_planes[1],
+                    in_frame.planes[1].data,
+                    cw,
+                    ch,
+                    in_frame.planes[1].stride_bytes,
+                    0,
+                    MTLPixelFormatR8Unorm) ||
+                !EnsureAndUploadDynamicTexture(
+                    cpu_upload_planes[2],
+                    in_frame.planes[2].data,
+                    cw,
+                    ch,
+                    in_frame.planes[2].stride_bytes,
+                    0,
+                    MTLPixelFormatR8Unorm)) {
+                return false;
+            }
+            out_t0 = cpu_upload_planes[0].texture;
+            out_t1 = cpu_upload_planes[1].texture;
+            out_t2 = cpu_upload_planes[2].texture;
+            out_fmt_code = 2u;
+            return true;
+        }
+        if (out_error) *out_error = "Unsupported CPU pixel format";
+        return false;
+    }
+};
+
+MetalEffectRenderer::MetalEffectRenderer() : impl_(std::make_unique<Impl>()) {}
+MetalEffectRenderer::~MetalEffectRenderer() { Shutdown(); }
+
+bool MetalEffectRenderer::Initialize(std::string* out_error) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->ShutdownLocked();
+    return impl_->InitializeInternal(nil, out_error);
+}
+
+bool MetalEffectRenderer::InitializeWithDevice(void* mtl_device, std::string* out_error) {
+    if (!mtl_device) {
+        if (out_error) *out_error = "Null id<MTLDevice> pointer";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->ShutdownLocked();
+    id<MTLDevice> dev = (__bridge id<MTLDevice>)mtl_device;
+    return impl_->InitializeInternal(dev, out_error);
+}
+
+void MetalEffectRenderer::Shutdown() noexcept {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->ShutdownLocked();
+}
+
+void MetalEffectRenderer::ReleaseResources() noexcept {
+    Shutdown();
+}
+
+bool MetalEffectRenderer::IsInitialized() const noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->initialized;
+}
+
+void MetalEffectRenderer::ReleaseFallbackBuffers() noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    COHAVORA_MTL_RELEASE(impl_->staging_readback_tex);
+    impl_->staging_readback_w = 0;
+    impl_->staging_readback_h = 0;
+    std::vector<uint8_t>{}.swap(impl_->fallback_cpu_buf);
+}
+
+void MetalEffectRenderer::ResetTemporalState() noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->mask_ema_valid = false;
+    impl_->mask_ema_index = 0;
+}
+
+bool MetalEffectRenderer::GetLastInputRetirementToken(lk_native_sync_token* out_token) const noexcept {
+    if (!out_token) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->initialized || impl_->input_retire_event == nil || impl_->input_retire_seq == 0) {
+        return false;
+    }
+    *out_token = lk_native_sync_token{};
+    out_token->struct_size = sizeof(lk_native_sync_token);
+    out_token->sync_kind = LK_NATIVE_SYNC_METAL_SHARED_EVENT;
+    out_token->handle = reinterpret_cast<uintptr_t>((__bridge void*)impl_->input_retire_event);
+    out_token->value = impl_->input_retire_seq;
+    out_token->fd = -1;
+    return true;
+}
+
+EffectRenderDiagnostics MetalEffectRenderer::GetDiagnostics() const noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->diag;
+}
+
+bool MetalEffectRenderer::ProcessNativeFrame(
+    const lk_native_frame_descriptor& in_frame,
+    const VideoEffectRenderInput& input,
+    lk_native_frame_descriptor* out_frame,
+    std::string* out_error) {
+    return ProcessNativeFrame(in_frame, ConvertRenderInputToFrameParams(input), out_frame, out_error);
+}
+
+bool MetalEffectRenderer::ProcessNativeFrame(
+    const lk_native_frame_descriptor& in_frame,
+    const EffectFrameParams& params,
+    lk_native_frame_descriptor* out_frame,
+    std::string* out_error) {
+    if (!out_frame) {
+        if (out_error) *out_error = "Null out_frame";
+        return false;
+    }
+    if (in_frame.struct_size != sizeof(lk_native_frame_descriptor) ||
+        in_frame.frame_kind != LK_NATIVE_FRAME_METAL_CVPIXELBUFFER ||
+        in_frame.native_handle == 0 ||
+        in_frame.width < 2u || in_frame.height < 2u) {
+        if (out_error) *out_error = "Invalid METAL_CVPIXELBUFFER input descriptor";
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->initialized && !impl_->InitializeInternal(nil, out_error)) {
+        return false;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    @autoreleasepool {
+        CVPixelBufferRef in_pb = reinterpret_cast<CVPixelBufferRef>(in_frame.native_handle);
+        const OSType pix_fmt = CVPixelBufferGetPixelFormatType(in_pb);
+        const uint32_t width = static_cast<uint32_t>(CVPixelBufferGetWidth(in_pb));
+        const uint32_t height = static_cast<uint32_t>(CVPixelBufferGetHeight(in_pb));
+        if (width < 2u || height < 2u) {
+            if (out_error) *out_error = "Invalid CVPixelBuffer dimensions";
+            return false;
+        }
+
+        CVMetalTextureRef cv_in0 = nullptr;
+        CVMetalTextureRef cv_in1 = nullptr;
+        uint32_t input_fmt_code = 0;
+        uint32_t eff_range = (in_frame.color_range != 0) ? in_frame.color_range : params.color_range;
+
+        if (pix_fmt == kCVPixelFormatType_32BGRA) {
+            if (CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, impl_->texture_cache, in_pb, nil,
+                    MTLPixelFormatBGRA8Unorm, width, height, 0, &cv_in0) != kCVReturnSuccess) {
+                if (out_error) *out_error = "Failed to bind BGRA CVPixelBuffer to Metal";
+                return false;
+            }
+            input_fmt_code = 0u;
+        } else if (pix_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+                   pix_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+            if (CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, impl_->texture_cache, in_pb, nil,
+                    MTLPixelFormatR8Unorm, width, height, 0, &cv_in0) != kCVReturnSuccess ||
+                CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, impl_->texture_cache, in_pb, nil,
+                    MTLPixelFormatRG8Unorm, width / 2u, height / 2u, 1, &cv_in1) != kCVReturnSuccess) {
+                if (cv_in0) CFRelease(cv_in0);
+                if (cv_in1) CFRelease(cv_in1);
+                if (out_error) *out_error = "Failed to bind NV12 CVPixelBuffer planes to Metal";
+                return false;
+            }
+            input_fmt_code = 1u;
+            if (eff_range == 0u) {
+                eff_range = (pix_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ? 2u : 1u;
+            }
+        } else {
+            if (out_error) *out_error = "Unsupported CVPixelBuffer pixel format";
+            return false;
+        }
+
+        id<MTLTexture> tex0 = cv_in0 ? CVMetalTextureGetTexture(cv_in0) : nil;
+        id<MTLTexture> tex1 = cv_in1 ? CVMetalTextureGetTexture(cv_in1) : nil;
+        if (tex0 == nil || (input_fmt_code == 1u && tex1 == nil)) {
+            if (cv_in0) CFRelease(cv_in0);
+            if (cv_in1) CFRelease(cv_in1);
+            if (out_error) *out_error = "CVMetalTextureGetTexture returned nil";
+            return false;
+        }
+
+        id<MTLCommandBuffer> cmd = [impl_->command_queue commandBuffer];
+        if (cmd == nil) {
+            if (cv_in0) CFRelease(cv_in0);
+            if (cv_in1) CFRelease(cv_in1);
+            if (out_error) *out_error = "Failed to allocate MTLCommandBuffer";
+            return false;
+        }
+
+        if (in_frame.ready_sync.sync_kind == LK_NATIVE_SYNC_METAL_SHARED_EVENT &&
+            in_frame.ready_sync.handle != 0 &&
+            in_frame.ready_sync.value != 0) {
+            id<MTLSharedEvent> ready_ev =
+                (__bridge id<MTLSharedEvent>)reinterpret_cast<void*>(in_frame.ready_sync.handle);
+            [cmd encodeWaitForEvent:ready_ev value:in_frame.ready_sync.value];
+        }
+
+        EffectFrameParams eff_params = params;
+        eff_params.color_range = eff_range;
+        if (in_frame.color_matrix != 0) {
+            eff_params.color_matrix = in_frame.color_matrix;
+        }
+
+        RenderTarget2D* final_rgba = nullptr;
+        const bool pipe_ok = impl_->ExecuteThreePassPipeline(
+            cmd, tex0, tex1, nil, input_fmt_code, width, height, eff_params, final_rgba, out_error);
+        if (cv_in0) CFRelease(cv_in0);
+        if (cv_in1) CFRelease(cv_in1);
+        if (!pipe_ok || !final_rgba) {
+            return false;
+        }
+
+        if (!impl_->EncodeFinalRgbaToPooledNv12(
+                cmd,
+                *final_rgba,
+                eff_params.color_matrix,
+                eff_params.color_range,
+                in_frame.rotation_degrees,
+                in_frame.timestamp_us,
+                eff_params.output_path,
+                out_frame,
+                out_error)) {
+            return false;
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        impl_->diag.last_total_us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+        ++impl_->diag.frames_rendered;
+        ++impl_->diag.native_zero_copy_frames;
+        impl_->diag.last_error_code = 0;
+        return true;
+    }
+}
+
+bool MetalEffectRenderer::ProcessCpuToNative(
+    const cohavora_video_cpu_frame_v1& in_frame,
+    const EffectFrameParams& params,
+    lk_native_frame_descriptor* out_frame,
+    std::string* out_error) {
+    if (!out_frame) {
+        if (out_error) *out_error = "Null out_frame";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->initialized && !impl_->InitializeInternal(nil, out_error)) {
+        return false;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    @autoreleasepool {
+        id<MTLTexture> t0_tex = nil;
+        id<MTLTexture> t1_tex = nil;
+        id<MTLTexture> t2_tex = nil;
+        uint32_t fmt_code = 0;
+        if (!impl_->UploadCpuFrameToTextures(
+                in_frame, t0_tex, t1_tex, t2_tex, fmt_code, out_error)) {
+            return false;
+        }
+
+        id<MTLCommandBuffer> cmd = [impl_->command_queue commandBuffer];
+        if (cmd == nil) {
+            if (out_error) *out_error = "Failed to allocate MTLCommandBuffer";
+            return false;
+        }
+
+        RenderTarget2D* final_rgba = nullptr;
+        if (!impl_->ExecuteThreePassPipeline(
+                cmd, t0_tex, t1_tex, t2_tex, fmt_code,
+                in_frame.width, in_frame.height, params, final_rgba, out_error) ||
+            !final_rgba) {
+            return false;
+        }
+
+        if (!impl_->EncodeFinalRgbaToPooledNv12(
+                cmd,
+                *final_rgba,
+                params.color_matrix,
+                params.color_range,
+                in_frame.rotation_degrees,
+                in_frame.timestamp_us,
+                params.output_path,
+                out_frame,
+                out_error)) {
+            return false;
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        impl_->diag.last_total_us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+        ++impl_->diag.frames_rendered;
+        ++impl_->diag.cpu_upload_frames;
+        impl_->diag.last_error_code = 0;
+        return true;
+    }
+}
+
+bool MetalEffectRenderer::ProcessCpuFrame(
+    const cohavora_video_cpu_frame_v1& in_frame,
+    const VideoEffectRenderInput& input,
+    cohavora_video_cpu_frame_v1* out_frame,
+    std::string* out_error) {
+    return ProcessCpuToCpuFallback(
+        in_frame, ConvertRenderInputToFrameParams(input), out_frame, out_error);
+}
+
+bool MetalEffectRenderer::ProcessCpuToCpuFallback(
+    const cohavora_video_cpu_frame_v1& in_frame,
+    const EffectFrameParams& params,
+    cohavora_video_cpu_frame_v1* out_frame,
+    std::string* out_error) {
+    if (!out_frame) {
+        if (out_error) *out_error = "Null out_frame";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->initialized && !impl_->InitializeInternal(nil, out_error)) {
+        return false;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    @autoreleasepool {
+        id<MTLTexture> t0_tex = nil;
+        id<MTLTexture> t1_tex = nil;
+        id<MTLTexture> t2_tex = nil;
+        uint32_t fmt_code = 0;
+        if (!impl_->UploadCpuFrameToTextures(
+                in_frame, t0_tex, t1_tex, t2_tex, fmt_code, out_error)) {
+            return false;
+        }
+
+        id<MTLCommandBuffer> cmd = [impl_->command_queue commandBuffer];
+        if (cmd == nil) {
+            if (out_error) *out_error = "Failed to allocate MTLCommandBuffer";
+            return false;
+        }
+
+        RenderTarget2D* final_rgba = nullptr;
+        if (!impl_->ExecuteThreePassPipeline(
+                cmd, t0_tex, t1_tex, t2_tex, fmt_code,
+                in_frame.width, in_frame.height, params, final_rgba, out_error) ||
+            !final_rgba) {
+            return false;
+        }
+
+        const uint32_t dst_w = final_rgba->width;
+        const uint32_t dst_h = final_rgba->height;
+        if (impl_->staging_readback_tex == nil ||
+            impl_->staging_readback_w != dst_w ||
+            impl_->staging_readback_h != dst_h) {
+            COHAVORA_MTL_RELEASE(impl_->staging_readback_tex);
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:dst_w
+                                                                  height:dst_h
+                                                               mipmapped:NO];
+            td.usage = MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModeShared;
+            impl_->staging_readback_tex = [impl_->device newTextureWithDescriptor:td];
+            if (impl_->staging_readback_tex == nil) {
+                if (out_error) *out_error = "Failed to allocate lazy Metal readback texture";
+                return false;
+            }
+            impl_->staging_readback_w = dst_w;
+            impl_->staging_readback_h = dst_h;
+        }
+
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        [blit copyFromTexture:final_rgba->texture
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(dst_w, dst_h, 1)
+                    toTexture:impl_->staging_readback_tex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+
+        const uint32_t row_bytes = dst_w * 4u;
+        const MTLRegion region = MTLRegionMake2D(0, 0, dst_w, dst_h);
+        if (out_frame->planes[0].data != nullptr &&
+            out_frame->planes[0].stride_bytes >= row_bytes &&
+            out_frame->planes[0].height_samples >= dst_h) {
+            [impl_->staging_readback_tex getBytes:out_frame->planes[0].data
+                                      bytesPerRow:out_frame->planes[0].stride_bytes
+                                       fromRegion:region
+                                      mipmapLevel:0];
+        } else {
+            impl_->fallback_cpu_buf.resize(size_t{row_bytes} * dst_h);
+            [impl_->staging_readback_tex getBytes:impl_->fallback_cpu_buf.data()
+                                      bytesPerRow:row_bytes
+                                       fromRegion:region
+                                      mipmapLevel:0];
+            out_frame->planes[0].data = impl_->fallback_cpu_buf.data();
+            out_frame->planes[0].stride_bytes = row_bytes;
+            out_frame->planes[0].width_samples = dst_w;
+            out_frame->planes[0].height_samples = dst_h;
+        }
+
+        out_frame->struct_size = sizeof(cohavora_video_cpu_frame_v1);
+        out_frame->format_cap = COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA;
+        out_frame->width = dst_w;
+        out_frame->height = dst_h;
+        out_frame->rotation_degrees = in_frame.rotation_degrees;
+        out_frame->plane_count = 1u;
+        out_frame->timestamp_us = in_frame.timestamp_us;
+
+        const auto t1 = std::chrono::steady_clock::now();
+        impl_->diag.last_total_us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+        ++impl_->diag.frames_rendered;
+        ++impl_->diag.cpu_upload_frames;
+        ++impl_->diag.cpu_readback_frames;
+        impl_->diag.last_error_code = 0;
+        return true;
+    }
+}
+
+std::shared_ptr<IVideoEffectRenderer> CreateMetalVideoEffectRenderer() {
+    auto renderer = std::make_shared<MetalEffectRenderer>();
+    if (!renderer->Initialize()) {
+        return nullptr;
+    }
+    return renderer;
+}
+
+} // namespace cohavora::plugin
+
+#endif // __APPLE__

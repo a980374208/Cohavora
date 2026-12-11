@@ -111,6 +111,23 @@
     <string name="app_err_prefix_register">Registration failed</string>
     <string name="app_auth_err_saved_session_invalid">Saved encrypted session expired or is unavailable; please sign in with your password again</string>
     <string name="app_auth_err_saved_server_blocked">Saved server URL is blocked by policy: %s</string>
+    <string name="app_auth_err_biometric_required">This encrypted session is protected by biometrics; please verify with fingerprint or face to sign in</string>
+    <string name="app_auth_err_biometric_invalidated">System fingerprint or face data changed; saved biometric credentials have been invalidated. Please sign in with your password</string>
+    <string name="app_auth_err_biometric_unenrolled">No fingerprint or face detected on this device; quick sign-in has been disabled. Please sign in with your password</string>
+    <string name="app_biometric_enroll_title">Enable Fingerprint / Face Sign-In?</string>
+    <string name="app_biometric_enroll_body">Quickly unlock your account using device biometrics protected by hardware keystore. You can change this anytime in Security Settings.</string>
+    <string name="app_biometric_enroll_confirm">Enable Now</string>
+    <string name="app_biometric_enroll_dismiss">Not Now</string>
+    <string name="app_biometric_enroll_success">Fingerprint / Face quick sign-in enabled</string>
+    <string name="app_biometric_require_remember_session">Please sign in with Remember session enabled before turning on biometric sign-in</string>
+    <string name="app_biometric_err_not_enrolled">No fingerprint or face enrolled on this device; please enroll in system settings first</string>
+    <string name="app_biometric_err_unavailable">Biometric authentication is unavailable on this device</string>
+    <string name="app_biometric_err_enable_failed">Failed to enable biometric sign-in; please try again</string>
+    <string name="app_biometric_prompt_title">Biometric Verification</string>
+    <string name="app_biometric_prompt_subtitle">Verify your identity to sign in to Cohavora (%s)</string>
+    <string name="app_biometric_prompt_enroll_subtitle">Verify your identity to bind biometric hardware protection (%s)</string>
+    <string name="app_biometric_prompt_cancel">Cancel</string>
+    <string name="app_biometric_failed">Biometric verification failed; please try again</string>
     <string name="app_assistant_join_prefs_saved">Default join audio/video preferences saved.</string>
     <string name="app_assistant_prefs_updated">Client preferences updated.</string>
     <string name="app_meeting_already_in_leave_first">Already in a meeting; please leave the current meeting before joining or starting another.</string>
@@ -204,6 +221,8 @@
     <string name="app_call_answered_missing_media">Call was answered, but no room media credentials were returned</string>
     <string name="app_err_prefix_start_call">Failed to place call</string>
     <string name="app_err_prefix_accept_call">Failed to answer call</string>
+    <string name="app_invite_key_confirmation_failed">Meeting encryption key confirmation failed.</string>
+    <string name="app_invite_meeting_contacts">Invite contacts</string>
     <string name="app_session_kicked_other_device">Your account signed in on another device (%s); this session has been signed out</string>
     <string name="app_session_auth_rejected">Session credentials expired (%s); please sign in again</string>
     <string name="app_call_rejected">Call declined by peer</string>
@@ -223,4 +242,11 @@
     <string name="app_copilot_export_failed">Failed to export AI conversation.</string>
     <string name="app_copilot_image_limit_reached">At most %d images can be attached per message.</string>
     <string name="app_share_dnd_settings_failed">Unable to open Do Not Disturb settings</string>
+    <string name="app_password_unauthenticated">Sign in with your account before changing the login password.</string>
+    <string name="app_password_updated_status">Login password updated.</string>
+    <string name="app_err_prefix_update_password">Failed to update password</string>
+    <string name="app_session_revoked_generic">Current session has been signed out (%s); please sign in again</string>
+    <string name="app_session_refresh_expired">Long-lived session expired; please sign in again</string>
+    <string name="app_overlay_annotation">Markup</string>
+    <string name="app_overlay_annotation_viewers_only">Markup\nViewers only</string>
 </resources>

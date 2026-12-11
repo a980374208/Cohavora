@@ -3,7 +3,7 @@ import { JSON, util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { BusinessNativeBridge, NativeUpdateManifestInfo } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger, NativeUpdateManifestInfo } from 'core_kernel';
 import {
   AppUpdateCheckPhase,
   AppUpdateInfo,
@@ -19,6 +19,7 @@ const UPDATE_PUBKEY_METADATA_NAME: string = 'cohavora.update.ed25519PublicKeyHex
 const ZERO_PUBKEY_REGEX: RegExp = /^[0]+$/;
 const HEX64_REGEX: RegExp = /^[0-9a-f]{64}$/i;
 const SHA256_READ_CHUNK_BYTES: number = 64 * 1024;
+const LOG_TAG: string = 'OhosUpdateController';
 
 function bytesToHexLower(bytes: Uint8Array): string {
   const hexChars: string = '0123456789abcdef';
@@ -103,7 +104,8 @@ export class OhosUpdateController {
         if (appInfo !== undefined && (appInfo.debug === true || appInfo.appProvisionType === 'debug')) {
           return true;
         }
-      } catch (_err) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'isDebugBuild.context', CohavoraLogger.formatSafeError(err as Object));
       }
     }
     try {
@@ -116,7 +118,8 @@ export class OhosUpdateController {
       ) {
         return true;
       }
-    } catch (_bErr) {
+    } catch (bErr) {
+      CohavoraLogger.debug(LOG_TAG, 'isDebugBuild.bundle', CohavoraLogger.formatSafeError(bErr as Object));
     }
     return false;
   }
@@ -170,7 +173,8 @@ export class OhosUpdateController {
           }
         }
       }
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'resolvePublicKeyHex', err as Object);
     }
     return '';
   }
@@ -214,7 +218,8 @@ export class OhosUpdateController {
     let parsedObj: Record<string, Object> | null = null;
     try {
       parsedObj = JSON.parse(rawJson) as Record<string, Object>;
-    } catch (_pErr) {
+    } catch (pErr) {
+      CohavoraLogger.warn(LOG_TAG, 'manifest.parseJson', pErr as Object);
       throw new Error('Malformed update manifest JSON');
     }
     if (parsedObj === null) {
@@ -288,8 +293,9 @@ export class OhosUpdateController {
           this.emit(agState);
           return agState;
         }
-      } catch (_agErr) {
+      } catch (agErr) {
         // Unconfigured/sideloaded/non-AppGallery environment falls back cleanly to private manifest.
+        CohavoraLogger.debug(LOG_TAG, 'appGalleryCheck.fallback', CohavoraLogger.formatSafeError(agErr as Object));
       }
     }
 
@@ -391,6 +397,7 @@ export class OhosUpdateController {
       this.emit(noManifest);
       return noManifest;
     } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'checkForUpdate', err as Object);
       const failState: AppUpdateUiState = {
         phase: AppUpdateCheckPhase.ERROR,
         info: null,
@@ -405,7 +412,8 @@ export class OhosUpdateController {
     } finally {
       try {
         session.close();
-      } catch (_cErr) {
+      } catch (cErr) {
+        CohavoraLogger.debug(LOG_TAG, 'checkForUpdate.sessionClose', CohavoraLogger.formatSafeError(cErr as Object));
       }
     }
   }
@@ -417,11 +425,13 @@ export class OhosUpdateController {
     if (sess !== null) {
       try {
         sess.cancel();
-      } catch (_cErr) {
+      } catch (cErr) {
+        CohavoraLogger.debug(LOG_TAG, 'cancelDownload.cancel', CohavoraLogger.formatSafeError(cErr as Object));
       }
       try {
         sess.close();
-      } catch (_closeErr) {
+      } catch (closeErr) {
+        CohavoraLogger.debug(LOG_TAG, 'cancelDownload.close', CohavoraLogger.formatSafeError(closeErr as Object));
       }
     }
     if (this.state.phase === AppUpdateCheckPhase.DOWNLOADING) {
@@ -458,7 +468,8 @@ export class OhosUpdateController {
     } finally {
       try {
         await fs.close(file);
-      } catch (_closeErr) {
+      } catch (closeErr) {
+        CohavoraLogger.warn(LOG_TAG, 'computeSha256.close', closeErr as Object);
       }
     }
   }
@@ -505,7 +516,8 @@ export class OhosUpdateController {
     const destPath: string = `${context.cacheDir}/cohavora_update_${info.latestVersionCode}.hap`;
     try {
       await fs.unlink(destPath);
-    } catch (_uPreErr) {
+    } catch (uPreErr) {
+      CohavoraLogger.debug(LOG_TAG, 'download.preClean', CohavoraLogger.formatSafeError(uPreErr as Object));
     }
 
     let lastPct: number = -1;
@@ -554,7 +566,8 @@ export class OhosUpdateController {
       if (this.downloadCancelled) {
         try {
           await fs.unlink(destPath);
-        } catch (_uCancelErr) {
+        } catch (uCancelErr) {
+          CohavoraLogger.debug(LOG_TAG, 'download.cancelUnlink', CohavoraLogger.formatSafeError(uCancelErr as Object));
         }
         return;
       }
@@ -583,9 +596,11 @@ export class OhosUpdateController {
         sourceLabel: 'private'
       });
     } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'startPrivateDownload', err as Object);
       try {
         await fs.unlink(destPath);
-      } catch (_uErr) {
+      } catch (uErr) {
+        CohavoraLogger.debug(LOG_TAG, 'download.failUnlink', CohavoraLogger.formatSafeError(uErr as Object));
       }
       if (!this.downloadCancelled) {
         this.emit({
@@ -604,7 +619,8 @@ export class OhosUpdateController {
       }
       try {
         session.close();
-      } catch (_dErr) {
+      } catch (dErr) {
+        CohavoraLogger.debug(LOG_TAG, 'download.sessionClose', CohavoraLogger.formatSafeError(dErr as Object));
       }
     }
   }
@@ -614,7 +630,8 @@ export class OhosUpdateController {
       try {
         await updateManager.showUpdateDialog(context);
         return;
-      } catch (_agErr) {
+      } catch (agErr) {
+        CohavoraLogger.warn(LOG_TAG, 'appGallery.showUpdateDialog', agErr as Object);
       }
     }
 
@@ -646,7 +663,8 @@ export class OhosUpdateController {
           entities: ['entity.system.browsable'],
           uri: info.downloadUrl
         });
-      } catch (_err) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'triggerDownloadOrOpen.startAbility', err as Object);
       }
       if (!info.forceUpdate) {
         this.dismiss();

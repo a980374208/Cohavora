@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,7 @@ struct RenderFrameMetadata {
     std::uint64_t frame_token = 0;
     Clock::time_point decoded_at{};
     std::shared_ptr<RenderSubmitObserver> observer;
+    std::optional<VideoFrameMetadata> packet_metadata;
 
     bool valid() const noexcept {
         return !series_key.empty() && room_generation != 0 &&

@@ -48,8 +48,12 @@ data class CallSessionUi(
     val e2eeRequired: Boolean? = null,
     val state: CallSessionState = CallSessionState.Ringing,
     val createdAtMs: Long = 0L,
-    val expiresAtMs: Long = 0L
+    val expiresAtMs: Long = 0L,
+    val keyOffer: String = "",
+    val keyRoomSid: String = "",
 )
+
+data class InviteKeySignal(val step: String, val message: String, val proof: String)
 
 data class CallAcceptedPayload(
     val session: CallSessionUi,

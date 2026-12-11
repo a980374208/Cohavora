@@ -23,6 +23,7 @@
 #include "video_demand_types.h"
 #include "core/whiteboard/whiteboard_session_controller.h"
 #include "src/core/chat_attachment_core.h"
+#include "src/core/inbound_text_deduplicator.h"
 #include "src/telemetry/session_telemetry.h"
 
 namespace livekit {
@@ -119,15 +120,84 @@ public:
             completePendingRemoteMediaRecoveryOnStrand();
         }
     }
-    template <typename F> bool postRemoteControl(F&& callback) {
-        if (_remotePending.fetch_add(1) >= 128) {
-            --_remotePending; _remoteOverflow = true; revokeRemoteControl(); return false;
+    static constexpr unsigned kMaxRemoteOutboundPending = 128;
+    static constexpr unsigned kMaxRemoteBoundInboundPending = 128;
+    static constexpr unsigned kMaxRemoteUnboundPending = 8;
+
+    template <typename F> bool postLocalRemoteInput(F&& callback) {
+        if (_remoteOutboundPending.fetch_add(1, std::memory_order_relaxed) >= kMaxRemoteOutboundPending) {
+            _remoteOutboundPending.fetch_sub(1, std::memory_order_relaxed);
+            return false;
         }
         if (!post([this, fn = std::forward<F>(callback)]() mutable {
-            --_remotePending; fn();
-        })) { --_remotePending; return false; }
+            _remoteOutboundPending.fetch_sub(1, std::memory_order_relaxed);
+            fn();
+        })) {
+            _remoteOutboundPending.fetch_sub(1, std::memory_order_relaxed);
+            return false;
+        }
         return true;
     }
+
+    unsigned _remoteOutboundPendingCount() const {
+        return _remoteOutboundPending.load(std::memory_order_relaxed);
+    }
+
+    template <typename F> bool postBoundRemoteControl(const livekit::SenderContext& sender, F&& callback) {
+        {
+            std::lock_guard lock(_boundPeerMutex);
+            if (!_boundRemoteControlPeer.has_value() ||
+                _boundRemoteControlPeer->identity != sender.key.identity ||
+                _boundRemoteControlPeer->generation != sender.key.native_room_generation ||
+                _boundRemoteControlPeer->incarnation != sender.key.incarnation) {
+                return false;
+            }
+        }
+        if (_remoteBoundInboundPending.fetch_add(1, std::memory_order_relaxed) >= kMaxRemoteBoundInboundPending) {
+            _remoteBoundInboundPending.fetch_sub(1, std::memory_order_relaxed);
+            _remoteOverflow = true;
+            revokeRemoteControl();
+            return false;
+        }
+        if (!post([this, fn = std::forward<F>(callback)]() mutable {
+            _remoteBoundInboundPending.fetch_sub(1, std::memory_order_relaxed);
+            fn();
+        })) {
+            _remoteBoundInboundPending.fetch_sub(1, std::memory_order_relaxed);
+            return false;
+        }
+        return true;
+    }
+
+    template <typename F> bool postUnboundRemoteControlRequest(const livekit::SenderContext& sender, F&& callback) {
+        {
+            std::lock_guard lock(_boundPeerMutex);
+            if (_boundRemoteControlPeer.has_value()) {
+                return false;
+            }
+        }
+        if (!livekit::IsParticipantTicketActive(sender.ticket, sender.key)) {
+            return false;
+        }
+        if (_remoteUnboundPending.fetch_add(1, std::memory_order_relaxed) >= kMaxRemoteUnboundPending) {
+            _remoteUnboundPending.fetch_sub(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (!post([this, fn = std::forward<F>(callback)]() mutable {
+            _remoteUnboundPending.fetch_sub(1, std::memory_order_relaxed);
+            fn();
+        })) {
+            _remoteUnboundPending.fetch_sub(1, std::memory_order_relaxed);
+            return false;
+        }
+        return true;
+    }
+
+    void setBoundRemoteControlPeer(std::optional<livekit::remote_control::Peer> peer) {
+        std::lock_guard lock(_boundPeerMutex);
+        _boundRemoteControlPeer = std::move(peer);
+    }
+
     bool remoteControlOverflowed() const { return _remoteOverflow.load(); }
     uint64_t remoteControlEpoch() const { return _remoteEpoch.load(); }
     void revokeRemoteControl() { ++_remoteEpoch; }
@@ -166,6 +236,11 @@ public:
     cohavora::chat::InboundAttachmentAssembler &inboundAssemblerOnStrand() {
         assertOnStrand();
         return _inboundAssembler;
+    }
+
+    cohavora::chat::InboundTextDeduplicator &inboundTextDedupOnStrand() {
+        assertOnStrand();
+        return _inboundTextDedup;
     }
 
     std::map<cohavora::chat::InboundTransferKey, livekit::ParticipantTicket> &inboundTransferTicketsOnStrand() {
@@ -564,7 +639,11 @@ private:
     bool _callbacksAccepted = true;
     std::vector<livekit::ParticipantEvent> _pendingCatalogEvents;
     bool _catalogDrainPosted = false;
-    std::atomic<unsigned> _remotePending{0};
+    std::atomic<unsigned> _remoteOutboundPending{0};
+    std::atomic<unsigned> _remoteBoundInboundPending{0};
+    std::atomic<unsigned> _remoteUnboundPending{0};
+    mutable std::mutex _boundPeerMutex;
+    std::optional<livekit::remote_control::Peer> _boundRemoteControlPeer;
     std::atomic<bool> _remoteOverflow{false};
     std::atomic<uint64_t> _remoteEpoch{1};
     std::atomic<uint64_t> _remoteInputEpoch{1};
@@ -585,6 +664,7 @@ private:
     std::shared_ptr<livekit::telemetry::SessionTelemetry> _telemetry;
     bool _acceptingData = true;
     cohavora::chat::InboundAttachmentAssembler _inboundAssembler;
+    cohavora::chat::InboundTextDeduplicator _inboundTextDedup;
     std::map<cohavora::chat::InboundTransferKey, livekit::ParticipantTicket> _inboundTransferTickets;
     std::shared_ptr<livekit::ScreenShareSession> _screenShare;
     std::shared_ptr<livekit::remote_control::Runtime> _remoteControl;

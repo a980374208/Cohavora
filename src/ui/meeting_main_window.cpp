@@ -2,6 +2,7 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/app_branding.h"
 #include "src/ui/meeting_main_window.h"
+#include "src/ui/active_sessions_dialog.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/app_translation.h"
 #include "src/update/update_service.h"
@@ -13,6 +14,7 @@
 #include "src/ui/meeting_list_dialog.h"
 #include "src/ui/login_dialog.h"
 #include "src/ui/frameless_dialog_frame.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/settings_dialog.h"
 #include "src/ui/ui_timing_observer.h"
 #include "src/ui/shadow_helper.h"
@@ -105,6 +107,28 @@ void populateCopilotConfig(
 			owner->openSettingsAtPage(pageIndex, dialogParent, subTabIndex);
 		}
 	};
+}
+
+QString resolveCurrentUserAccountOrId(
+		const OpenMeeting::SessionManager &session,
+		const OpenMeeting::ContactCatalogController *catalog) {
+	if (!session.isGuestSession()) {
+		if (catalog) {
+			if (const auto &self = catalog->selfProfile();
+				self && !self->account.trimmed().isEmpty()) {
+				return self->account.trimmed();
+			}
+			if (const auto cached = catalog->findProfile(session.userId());
+				cached && !cached->account.trimmed().isEmpty()) {
+				return cached->account.trimmed();
+			}
+		}
+		const QString saved = session.savedAccount().trimmed();
+		if (!saved.isEmpty()) {
+			return saved;
+		}
+	}
+	return session.userId().trimmed();
 }
 
 class BrandBadgeWidget final : public QWidget {
@@ -608,8 +632,10 @@ JoinMeetingDialog::JoinMeetingDialog(
 }
 
 JoinMeetingDialog::~JoinMeetingDialog() {
+	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
 	clearEncryptionEditor();
 	revokeEncryptionRequest();
+	MeetingUI::Platform::ScheduleUiaIdleCleanup();
 }
 
 void JoinMeetingDialog::showEvent(QShowEvent *e) {
@@ -1177,6 +1203,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 			if (_trayController) _trayController->updateInMeetingState(false);
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
 			syncActiveMeetingBanner();
+			syncMultiDeviceBanner();
 			syncAccountBadge();
 			syncJoinPresets();
 			updateContactsNavBadge();
@@ -1185,8 +1212,13 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 		this, [this](const OpenMeeting::UserInfo &) {
 			syncAccountBadge();
 			syncJoinPresets();
+			syncMultiDeviceBanner();
 			startEventStreamForSession();
 			if (_contactCatalog) _contactCatalog->refreshAll();
+		});
+	connect(&session, &OpenMeeting::SessionManager::activeSessionsChanged,
+		this, [this](const QList<OpenMeeting::ActiveSessionInfo> &) {
+			syncMultiDeviceBanner();
 		});
 	connect(&session, &OpenMeeting::SessionManager::currentUserProfileChanged,
 		this, [this](const OpenMeeting::UserInfo &) {
@@ -1201,6 +1233,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 			if (_trayController) _trayController->updateInMeetingState(false);
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
 			syncActiveMeetingBanner();
+			syncMultiDeviceBanner();
 			syncAccountBadge();
 			syncJoinPresets();
 			updateContactsNavBadge();
@@ -2131,6 +2164,136 @@ void MeetingMainWindow::syncActiveMeetingBanner() {
 	}
 }
 
+QFrame *MeetingMainWindow::ensureMultiDeviceBanner() {
+	if (_multiDeviceBanner) {
+		return _multiDeviceBanner;
+	}
+	_multiDeviceBanner = new QFrame(this);
+	_multiDeviceBanner->setObjectName(QStringLiteral("mainMultiDeviceBanner"));
+	_multiDeviceBanner->setFixedHeight(kMultiDeviceBannerHeight);
+	_multiDeviceBanner->hide();
+
+	auto *row = new QHBoxLayout(_multiDeviceBanner);
+	row->setContentsMargins(18, 0, 18, 0);
+	row->setSpacing(8);
+
+	_multiDeviceIconLabel = new QLabel(_multiDeviceBanner);
+	_multiDeviceIconLabel->setFixedSize(16, 16);
+	_multiDeviceIconLabel->setAlignment(Qt::AlignCenter);
+	row->addWidget(_multiDeviceIconLabel, 0, Qt::AlignVCenter);
+
+	_multiDeviceBannerLabel = new QLabel(_multiDeviceBanner);
+	_multiDeviceBannerLabel->setObjectName(QStringLiteral("mainMultiDeviceLabel"));
+	QFont lf = QApplication::font();
+	lf.setPixelSize(12);
+	_multiDeviceBannerLabel->setFont(lf);
+	row->addWidget(_multiDeviceBannerLabel, 1, Qt::AlignVCenter);
+
+	_multiDeviceManageBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Manage Devices"),
+		_multiDeviceBanner);
+	_multiDeviceManageBtn->setObjectName(QStringLiteral("mainManageDevicesButton"));
+	_multiDeviceManageBtn->setCursor(Qt::PointingHandCursor);
+	_multiDeviceManageBtn->setFixedHeight(22);
+	QFont bf = QApplication::font();
+	bf.setPixelSize(11);
+	bf.setBold(true);
+	_multiDeviceManageBtn->setFont(bf);
+	connect(_multiDeviceManageBtn, &QPushButton::clicked, this, [this] {
+		openActiveSessionsDialog();
+	});
+	row->addWidget(_multiDeviceManageBtn, 0, Qt::AlignVCenter);
+
+	applyMultiDeviceBannerTheme();
+	return _multiDeviceBanner;
+}
+
+void MeetingMainWindow::applyMultiDeviceBannerTheme() {
+	if (!_multiDeviceBanner) {
+		return;
+	}
+	_multiDeviceBannerThemeRev = AppTheme::revision();
+	_multiDeviceBanner->setStyleSheet(QStringLiteral(
+		"QFrame#mainMultiDeviceBanner { background-color: %1; border: none; border-bottom: 1px solid %2; }")
+		.arg(Theme::color(Theme::ColorRole::SurfaceAlt).name(),
+		     Theme::color(Theme::ColorRole::Border).name()));
+	if (_multiDeviceIconLabel) {
+		_multiDeviceIconLabel->setPixmap(
+			Theme::icon(Theme::Icon::Shield, Theme::ColorRole::Accent).pixmap(14, 14));
+	}
+	if (_multiDeviceBannerLabel) {
+		_multiDeviceBannerLabel->setStyleSheet(QStringLiteral(
+			"color: %1; background: transparent;")
+			.arg(Theme::color(Theme::ColorRole::TextSecondary).name()));
+	}
+	if (_multiDeviceManageBtn) {
+		_multiDeviceManageBtn->setStyleSheet(QStringLiteral(
+			"QPushButton#mainManageDevicesButton { background-color: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 0 10px; }"
+			"QPushButton#mainManageDevicesButton:hover { background-color: %4; color: %5; }")
+			.arg(Theme::color(Theme::ColorRole::Surface).name(),
+			     Theme::color(Theme::ColorRole::Accent).name(),
+			     Theme::color(Theme::ColorRole::Border).name(),
+			     Theme::color(Theme::ColorRole::Hover).name(),
+			     Theme::color(Theme::ColorRole::Accent).name()));
+	}
+}
+
+void MeetingMainWindow::syncMultiDeviceBanner() {
+	auto &session = OpenMeeting::SessionManager::instance();
+	const int otherCount = session.otherOnlineSessionsCount();
+	if (otherCount <= 0 || !session.isLoggedIn() || session.isGuestSession()) {
+		if (_multiDeviceBanner && !_multiDeviceBanner->isHidden()) {
+			_multiDeviceBanner->hide();
+			layoutMainWorkspace();
+			update();
+		}
+		return;
+	}
+
+	ensureMultiDeviceBanner();
+	if (_multiDeviceBannerThemeRev != AppTheme::revision()) {
+		applyMultiDeviceBannerTheme();
+	}
+
+	QStringList platforms;
+	const QString currentSid = session.currentSessionId();
+	for (const auto &item : session.activeSessions()) {
+		if (item.isCurrent || (!currentSid.isEmpty() && item.sessionId == currentSid) || !item.online) {
+			continue;
+		}
+		const QString label = MeetingUI::ActiveSessionItemDelegate::platformDisplayName(item.platform);
+		if (!platforms.contains(label)) {
+			platforms.append(label);
+		}
+	}
+	const QString bannerText = platforms.isEmpty()
+		? QCoreApplication::translate("MeetingUI", "Signed in on %1 other device(s).").arg(otherCount)
+		: QCoreApplication::translate("MeetingUI", "Also signed in on %1 other device(s): %2")
+			.arg(otherCount)
+			.arg(platforms.join(QStringLiteral(", ")));
+	if (_multiDeviceBannerLabel && _multiDeviceBannerLabel->text() != bannerText) {
+		_multiDeviceBannerLabel->setText(bannerText);
+	}
+	const QString btnText = QCoreApplication::translate("MeetingUI", "Manage Devices");
+	if (_multiDeviceManageBtn && _multiDeviceManageBtn->text() != btnText) {
+		_multiDeviceManageBtn->setText(btnText);
+	}
+	if (_multiDeviceBanner->isHidden()) {
+		_multiDeviceBanner->show();
+		layoutMainWorkspace();
+		update();
+	}
+}
+
+void MeetingMainWindow::openActiveSessionsDialog() {
+	auto &session = OpenMeeting::SessionManager::instance();
+	if (!session.isLoggedIn() || session.isGuestSession()) {
+		return;
+	}
+	MeetingUI::ActiveSessionsDialog dlg(session, this);
+	dlg.exec();
+}
+
 QFrame *MeetingMainWindow::ensureIncomingCallBanner() {
 	if (_incomingCallBanner) {
 		return _incomingCallBanner;
@@ -2361,13 +2524,17 @@ void MeetingMainWindow::syncAccountBadge() {
 	if (!_accountButton) return;
 	const auto &session = OpenMeeting::SessionManager::instance();
 	const bool loggedIn = session.isLoggedIn();
+	const QString accountOrId = loggedIn
+		? resolveCurrentUserAccountOrId(session, _contactCatalog)
+		: QString();
+	const QString nick = session.nickname().trimmed();
 	const QString displayName = loggedIn
-		? (session.nickname().trimmed().isEmpty() ? session.userId() : session.nickname().trimmed())
+		? (nick.isEmpty() ? accountOrId : nick)
 		: QCoreApplication::translate("MeetingUI", "Not Signed In");
 	const QFontMetrics fm(_accountButton->font());
 	_accountButton->setText(fm.elidedText(displayName, Qt::ElideRight, 112));
 	_accountButton->setToolTip(loggedIn
-		? QCoreApplication::translate("MeetingUI", "Current User: %1 (%2)").arg(session.nickname(), session.userId())
+		? QCoreApplication::translate("MeetingUI", "Current User: %1 (%2)").arg(displayName, accountOrId)
 		: QCoreApplication::translate("MeetingUI", "Not Signed In"));
 	const qreal dpr = devicePixelRatioF();
 	const AvatarCacheKey nextKey{
@@ -2524,6 +2691,7 @@ void MeetingMainWindow::refreshThemeVisuals() {
 	if (_windowControls) _windowControls->update();
 	if (_contactsPage && !_contactsPage->isHidden()) _contactsPage->refreshTheme();
 	if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) applyActiveMeetingBannerTheme();
+	if (_multiDeviceBanner && !_multiDeviceBanner->isHidden()) applyMultiDeviceBannerTheme();
 	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) applyIncomingCallBannerTheme();
 	syncAccountBadge();
 	syncJoinPresets();
@@ -2539,8 +2707,13 @@ void MeetingMainWindow::showAccountMenu() {
 		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 			? AppTheme::Tone::Dark
 			: AppTheme::Tone::Light);
+	const QString accountOrId = session.isLoggedIn()
+		? resolveCurrentUserAccountOrId(session, _contactCatalog)
+		: QString();
+	const QString nick = session.nickname().trimmed();
+	const QString displayName = nick.isEmpty() ? accountOrId : nick;
 	QString statusStr = session.isLoggedIn()
-		? QCoreApplication::translate("MeetingUI", "Current User: %1 (%2)").arg(session.nickname(), session.userId())
+		? QCoreApplication::translate("MeetingUI", "Current User: %1 (%2)").arg(displayName, accountOrId)
 		: QCoreApplication::translate("MeetingUI", "Not Signed In");
 	menu->addAction(statusStr)->setEnabled(false);
 	menu->addSeparator();
@@ -2553,6 +2726,17 @@ void MeetingMainWindow::showAccountMenu() {
 			MeetingUI::UserProfileDialog dlg(*_contactCatalog, OpenMeeting::SessionManager::instance(), this);
 			dlg.exec();
 		}, Qt::QueuedConnection);
+		if (!session.isGuestSession()) {
+			const int count = session.activeSessions().size();
+			auto *devicesAction = menu->addAction(
+				count > 0
+					? QCoreApplication::translate("MeetingUI", "Signed-in Devices (%1)...").arg(count)
+					: QCoreApplication::translate("MeetingUI", "Signed-in Devices..."));
+			devicesAction->setObjectName(QStringLiteral("mainSignedInDevices"));
+			connect(devicesAction, &QAction::triggered, this, [this] {
+				openActiveSessionsDialog();
+			}, Qt::QueuedConnection);
+		}
 		menu->addSeparator();
 	}
 
@@ -2706,10 +2890,9 @@ void MeetingMainWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	hide();
 	hideLogConsole();
 
-	const bool duplicatedLogin =
-		reason == OpenMeeting::SessionInvalidationReason::DuplicatedLogin;
+	const auto &reasonRef = reason;
 	qWarning() << "[UI] Show session invalidation dialog, reason="
-	           << static_cast<int>(reason);
+	           << static_cast<int>(reasonRef);
 
 	// sessionInvalidated uses QueuedConnection across objects, so delivery order cannot be relied on
 	// to run meeting windows before this window. Synchronously close all top-level meeting windows
@@ -2717,17 +2900,30 @@ void MeetingMainWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	for (QWidget *widget : QApplication::topLevelWidgets()) {
 		auto *roomWindow = qobject_cast<MeetingRoomWindow *>(widget);
 		if (roomWindow) {
-			roomWindow->onSessionInvalidated(reason);
+			roomWindow->onSessionInvalidated(reasonRef);
 		}
 	}
 	MeetingRoomWindow::closeStandaloneNotices();
 
-	QMessageBox::warning(nullptr,
-	                     duplicatedLogin ? QCoreApplication::translate("MeetingUI", "Account Signed Out")
-	                                     : QCoreApplication::translate("MeetingUI", "Session Expired"),
-	                     duplicatedLogin
-	                         ? QCoreApplication::translate("MeetingUI", "Your account signed in on another device. This client has been signed out.")
-	                         : QCoreApplication::translate("MeetingUI", "Your session has expired. Please sign in again."));
+	QString title = QCoreApplication::translate("MeetingUI", "Session Expired");
+	QString body = QCoreApplication::translate("MeetingUI", "Your session has expired. Please sign in again.");
+	if (reasonRef == OpenMeeting::SessionInvalidationReason::DuplicatedLogin) {
+		title = QCoreApplication::translate("MeetingUI", "Account Signed Out");
+		body = QCoreApplication::translate("MeetingUI", "Your account signed in on another device. This client has been signed out.");
+	} else if (reasonRef == OpenMeeting::SessionInvalidationReason::PasswordChanged) {
+		title = QCoreApplication::translate("MeetingUI", "Password Changed");
+		body = QCoreApplication::translate("MeetingUI", "Your password was changed. Please sign in again with your new password.");
+	} else if (reasonRef == OpenMeeting::SessionInvalidationReason::AccountDisabled) {
+		title = QCoreApplication::translate("MeetingUI", "Account Disabled");
+		body = QCoreApplication::translate("MeetingUI", "This account has been disabled by an administrator.");
+	} else if (reasonRef == OpenMeeting::SessionInvalidationReason::TokenRevoked) {
+		title = QCoreApplication::translate("MeetingUI", "Device Signed Out");
+		body = QCoreApplication::translate("MeetingUI", "This device session was revoked. Please sign in again.");
+	} else if (reasonRef == OpenMeeting::SessionInvalidationReason::RefreshExpired) {
+		title = QCoreApplication::translate("MeetingUI", "Session Expired");
+		body = QCoreApplication::translate("MeetingUI", "Your long-lived sign-in session has expired. Please sign in again.");
+	}
+	QMessageBox::warning(nullptr, title, body);
 
 	// SessionManager already cleared the token and local user settings via logout(false) before emitting
 	// sessionInvalidated; this only returns the user to a UI where they can re-authenticate.
@@ -3219,19 +3415,34 @@ void MeetingMainWindow::setupContactsAndCallRuntime() {
 	connect(_eventStream, &OpenMeeting::UserEventStreamClient::meetingInvited, this, [this](const QJsonObject &) {
 		if (_meetingCatalog) _meetingCatalog->refreshUpcoming();
 	});
-	connect(_eventStream, &OpenMeeting::UserEventStreamClient::sessionKicked, this, [](const QString &reason) {
-		const auto invalidation = (reason == QStringLiteral("logout"))
-			? OpenMeeting::SessionInvalidationReason::TokenExpired
-			: OpenMeeting::SessionInvalidationReason::DuplicatedLogin;
-		OpenMeeting::SessionManager::instance().invalidateSession(invalidation);
-	});
-	connect(_eventStream, &OpenMeeting::UserEventStreamClient::sessionAuthRejected, this, [](const QString &) {
+	const auto mapWsInvalidation = [](const QString &reason, OpenMeeting::SessionInvalidationReason fallback) {
+		const QString r = reason.trimmed().toLower();
+		if (r == QStringLiteral("password_changed")) return OpenMeeting::SessionInvalidationReason::PasswordChanged;
+		if (r == QStringLiteral("account_disabled")) return OpenMeeting::SessionInvalidationReason::AccountDisabled;
+		if (r == QStringLiteral("refresh_expired")) return OpenMeeting::SessionInvalidationReason::RefreshExpired;
+		if (r == QStringLiteral("token_revoked") || r == QStringLiteral("reuse_detected") ||
+			r == QStringLiteral("admin_kick") || r == QStringLiteral("token_invalid") ||
+			r == QStringLiteral("logout")) {
+			return OpenMeeting::SessionInvalidationReason::TokenRevoked;
+		}
+		if (r == QStringLiteral("token_expired")) return OpenMeeting::SessionInvalidationReason::TokenExpired;
+		if (r == QStringLiteral("duplicated_login")) return OpenMeeting::SessionInvalidationReason::DuplicatedLogin;
+		return fallback;
+	};
+	connect(_eventStream, &OpenMeeting::UserEventStreamClient::sessionKicked, this, [mapWsInvalidation](const QString &reason) {
 		OpenMeeting::SessionManager::instance().invalidateSession(
-			OpenMeeting::SessionInvalidationReason::TokenExpired);
+			mapWsInvalidation(reason, OpenMeeting::SessionInvalidationReason::DuplicatedLogin));
+	});
+	connect(_eventStream, &OpenMeeting::UserEventStreamClient::sessionAuthRejected, this, [mapWsInvalidation](const QString &reason) {
+		OpenMeeting::SessionManager::instance().invalidateSession(
+			mapWsInvalidation(reason, OpenMeeting::SessionInvalidationReason::TokenExpired));
 	});
 
 	connect(_contactCatalog, &OpenMeeting::ContactCatalogController::pendingRequestCountChanged, this, [this](qint64) {
 		updateContactsNavBadge();
+	});
+	connect(_contactCatalog, &OpenMeeting::ContactCatalogController::selfProfileChanged, this, [this] {
+		syncAccountBadge();
 	});
 
 	_callInvite->setEntryArbitrationHooks(
@@ -3253,6 +3464,9 @@ void MeetingMainWindow::setupContactsAndCallRuntime() {
 		[this](OpenMeeting::CallJoinHandoff &&handoff) {
 			joinCallMeeting(std::move(handoff));
 		});
+	_callInvite->setInviteRoomProvider([this] {
+		return _activeMeetingCoordinator ? _activeMeetingCoordinator->room() : nullptr;
+	});
 
 	connect(_callInvite, &OpenMeeting::CallInviteController::incomingCallRinging,
 		this, [this](const OpenMeeting::CallSession &callSession) {
@@ -3420,7 +3634,13 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 
 	livekit::MeetingEncryptionRequest encryption;
 	try {
-		encryption = session.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::JoinMeeting);
+		if (handoff.confirmedKey) {
+			encryption.mode = livekit::MeetingEncryptionMode::Required;
+			encryption.secret = std::move(handoff.confirmedKey);
+			encryption.Validate();
+		} else {
+			encryption = session.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::JoinMeeting);
+		}
 	} catch (const livekit::EncryptionRequestException &) {
 		QMessageBox::warning(this, QCoreApplication::translate("MeetingUI", "Meeting Encryption"),
 			QCoreApplication::translate("MeetingUI", "Set an encryption key in Settings > Security before joining."));
@@ -3468,9 +3688,8 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 		}
 	}
 
-	auto preferences = session.mediaPreferences();
-	preferences.enableMicrophone = true;
-	preferences.enableVideo = !handoff.audioOnly;
+	const auto preferences = OpenMeeting::resolveCallJoinMediaPreferences(
+		session.mediaPreferences(), handoff);
 
 	MeetingRoomWindow::Config config;
 	config.serverUrl = handoff.liveKit.url;
@@ -3568,7 +3787,8 @@ void MeetingMainWindow::animateCopilotWidthTo(int targetWidth) {
 	if (clampedTarget > 0) {
 		const int bodyTop = kHeaderHeight
 			+ ((_incomingCallBanner && !_incomingCallBanner->isHidden()) ? kIncomingCallBannerHeight : 0)
-			+ ((_activeMeetingBanner && !_activeMeetingBanner->isHidden()) ? kActiveMeetingBannerHeight : 0);
+			+ ((_activeMeetingBanner && !_activeMeetingBanner->isHidden()) ? kActiveMeetingBannerHeight : 0)
+			+ ((_multiDeviceBanner && !_multiDeviceBanner->isHidden()) ? kMultiDeviceBannerHeight : 0);
 		_copilotSidebar->setGeometry(
 			width() - startWidth,
 			bodyTop,
@@ -3617,13 +3837,33 @@ void MeetingMainWindow::openSettingsAtPage(int pageIndex, QWidget *dialogParent,
 	QWidget *host = dialogParent ? dialogParent : this;
 	SettingsDialog dialog(OpenMeeting::SessionManager::instance(), host, clickedAt);
 	dialog.setAgentCoordinator(_agentCoordinator.get());
+#ifdef Q_OS_WIN
+	auto *room = qobject_cast<MeetingRoomWindow *>(host);
+	if (!room) room = findActiveMeetingRoomWindow();
+	if (room) {
+		dialog.setMeetingCameraSource(room->meetingCameraPreviewSource());
+		connect(&dialog, &SettingsDialog::cameraSelectionChanged,
+			room, &MeetingRoomWindow::applyMeetingCameraSettings);
+		connect(room, &QObject::destroyed, &dialog, [&dialog] { dialog.setMeetingCameraSource({}); });
+	}
+#endif
 	dialog.showPage(targetPage);
 	if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
 		dialog.setCopilotSubTab(copilotSubTab);
 	}
+	bool openDiagnosticConsole = false;
+	connect(&dialog, &SettingsDialog::diagnosticConsoleRequested, &dialog, [&] {
+		openDiagnosticConsole = true;
+		dialog.accept();
+	});
 	dialog.exec();
 	syncJoinPresets();
 	syncAccountBadge();
+	if (openDiagnosticConsole) {
+		MeetingLogConsoleWindow::Instance().show();
+		MeetingLogConsoleWindow::Instance().raise();
+		MeetingLogConsoleWindow::Instance().activateWindow();
+	}
 }
 
 void MeetingMainWindow::openCopilotSettings(QWidget *dialogParent) {
@@ -3680,6 +3920,9 @@ void MeetingMainWindow::retranslateUi() {
 	}
 	if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) {
 		syncActiveMeetingBanner();
+	}
+	if (_multiDeviceBanner && !_multiDeviceBanner->isHidden()) {
+		syncMultiDeviceBanner();
 	}
 	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) {
 		syncIncomingCallBanner();
@@ -3743,6 +3986,14 @@ void MeetingMainWindow::layoutMainWorkspace() {
 			std::max(0, w - borderInset * 2),
 			kActiveMeetingBannerHeight);
 		bodyTop += kActiveMeetingBannerHeight;
+	}
+	if (_multiDeviceBanner && !_multiDeviceBanner->isHidden()) {
+		_multiDeviceBanner->setGeometry(
+			borderInset,
+			bodyTop,
+			std::max(0, w - borderInset * 2),
+			kMultiDeviceBannerHeight);
+		bodyTop += kMultiDeviceBannerHeight;
 	}
 
 	// Optional right-hand Copilot drawer + left-side centered main workspace

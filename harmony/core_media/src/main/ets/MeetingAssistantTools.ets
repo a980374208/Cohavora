@@ -123,14 +123,13 @@ const CONFIRM_PROMPT_SUFFIX: string =
   ' (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)';
 
 const ALL_ASSISTANT_TOOLS: Array<AssistantToolMeta> = [
-  // 17 Read-only tools
+  // 16 Read-only tools
   { id: 'get_meeting_overview', description: 'Read current meeting status', write: false, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'list_participants', description: 'List current meeting participants', write: false, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'get_recent_chat', description: 'Read recent public meeting chat', write: false, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'get_recent_transcripts', description: 'Read recent meeting captions', write: false, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'get_telemetry_snapshot', description: 'Read projected network diagnostics', write: false, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'get_client_preferences', description: 'Read supported client preferences', write: false, account: false, hostOnly: false, availability: 'always' },
-  { id: 'get_join_media_preferences', description: 'Read join microphone, camera and camera mirror preferences', write: false, account: false, hostOnly: false, availability: 'always' },
   { id: 'list_media_devices', description: 'List available camera, microphone, and speaker devices along with active route', write: false, account: false, hostOnly: false, availability: 'always' },
   { id: 'get_app_update_status', description: 'Read app version and current software update status', write: false, account: false, hostOnly: false, availability: 'always' },
   { id: 'check_for_updates', description: 'Trigger a software update check and return the current update status', write: false, account: false, hostOnly: false, availability: 'always' },
@@ -142,7 +141,7 @@ const ALL_ASSISTANT_TOOLS: Array<AssistantToolMeta> = [
   { id: 'list_contact_requests', description: 'List pending or recent contact requests', write: false, account: true, hostOnly: false, availability: 'always' },
   { id: 'get_my_profile', description: 'Read the signed-in user profile and edit rules', write: false, account: true, hostOnly: false, availability: 'always' },
 
-  // 18 Confirmable write tools
+  // 17 Confirmable write tools
   { id: 'set_microphone_muted', description: 'Set your microphone mute state' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'set_camera_enabled', description: 'Set your camera enabled state' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'send_meeting_chat', description: 'Send public meeting chat message' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'in_meeting' },
@@ -150,7 +149,6 @@ const ALL_ASSISTANT_TOOLS: Array<AssistantToolMeta> = [
   { id: 'leave_meeting', description: 'Leave the meeting or, for host, end it for all' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'in_meeting' },
   { id: 'moderate_participants', description: 'Host only: mute all, request participant mic/camera, transfer host, remove participant, or update whiteboard permissions' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: true, availability: 'in_meeting' },
   { id: 'update_client_preferences', description: 'Update client preferences' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'always' },
-  { id: 'set_join_media_preferences', description: 'Update join microphone, camera, camera mirror, or preferred front camera preferences' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'always' },
   { id: 'control_app_update', description: 'Download, install, or cancel client software update' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'always' },
   { id: 'join_or_start_meeting', description: 'Join an existing meeting by ID or start an instant quick meeting when in lobby' + CONFIRM_PROMPT_SUFFIX, write: true, account: false, hostOnly: false, availability: 'lobby' },
   { id: 'schedule_meeting', description: 'Schedule a new one-time or recurring meeting' + CONFIRM_PROMPT_SUFFIX, write: true, account: true, hostOnly: false, availability: 'always' },
@@ -494,19 +492,6 @@ export class MeetingAssistantTools {
         rec['aiChatMode'] = s.aiChatMode;
         rec['captionDisplayMode'] = s.captionDisplayMode;
         rec['translationWorkingMode'] = s.translationWorkingMode;
-        return JSON.stringify(rec);
-      }
-      if (toolId === 'get_join_media_preferences') {
-        MeetingAssistantTools.assertOnlyKeys(args, []);
-        const s: UserSettings = executor.getSettings();
-        const rec: Record<string, Object> = {};
-        rec['autoMicOnJoin'] = s.defaultMicOn;
-        rec['autoCamOnJoin'] = s.defaultCameraOn;
-        rec['enable_microphone_on_join'] = s.defaultMicOn;
-        rec['defaultMutedOnJoin'] = !s.defaultMicOn;
-        rec['enable_camera_on_join'] = s.defaultCameraOn;
-        rec['cam_mirror'] = s.mirrorLocalCamera;
-        rec['prefer_front_camera'] = s.preferFrontCamera;
         return JSON.stringify(rec);
       }
       if (toolId === 'list_media_devices') {
@@ -895,8 +880,6 @@ export class MeetingAssistantTools {
         executor
       );
       return outcome;
-    } else if (toolId === 'set_join_media_preferences') {
-      return MeetingAssistantTools.prepareSetJoinMediaPreferences(args, toolCallId, executor);
     } else if (toolId === 'control_app_update') {
       MeetingAssistantTools.assertOnlyKeys(args, ['action']);
       const act: string = MeetingAssistantTools.requireTextArg(args, 'action', 16, false).toLowerCase();
@@ -1628,107 +1611,6 @@ export class MeetingAssistantTools {
     return {
       id: util.generateRandomUUID(true),
       toolId: 'update_client_preferences',
-      preview: `${header}\n${lines.join('\n')}`,
-      argsJson: JSON.stringify(norm),
-      toolCallId: toolCallId
-    };
-  }
-
-  private static prepareSetJoinMediaPreferences(
-    args: Record<string, Object>,
-    toolCallId: string,
-    executor: AssistantHostExecutor
-  ): PreparedAssistantAction {
-    MeetingAssistantTools.assertOnlyKeys(args, [
-      'enable_microphone_on_join',
-      'enable_camera_on_join',
-      'cam_mirror',
-      'mirror_mode',
-      'prefer_front_camera'
-    ]);
-    const hasCamMirror: boolean = MeetingAssistantTools.hasArg(args, 'cam_mirror');
-    const hasMirrorMode: boolean = MeetingAssistantTools.hasArg(args, 'mirror_mode');
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
-    if (hasCamMirror && hasMirrorMode) {
-      throw new AssistantPolicyError(isEn ? 'Specify either cam_mirror or mirror_mode, not both.' : 'cam_mirror 与 mirror_mode 不能同时传入。');
-    }
-
-    const cur: UserSettings = executor.getSettings();
-    const norm: Record<string, Object> = {};
-    const lines: Array<string> = [];
-
-    if (MeetingAssistantTools.hasArg(args, 'enable_microphone_on_join')) {
-      const v: boolean = MeetingAssistantTools.requireBoolArg(args, 'enable_microphone_on_join');
-      norm['enable_microphone_on_join'] = v;
-      lines.push(
-        MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Mic on join' : '入会默认开启麦克风',
-          MeetingAssistantTools.onOffLabel(cur.defaultMicOn),
-          MeetingAssistantTools.onOffLabel(v)
-        )
-      );
-    }
-    if (MeetingAssistantTools.hasArg(args, 'enable_camera_on_join')) {
-      const v: boolean = MeetingAssistantTools.requireBoolArg(args, 'enable_camera_on_join');
-      norm['enable_camera_on_join'] = v;
-      lines.push(
-        MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Camera on join' : '入会默认开启摄像头',
-          MeetingAssistantTools.onOffLabel(cur.defaultCameraOn),
-          MeetingAssistantTools.onOffLabel(v)
-        )
-      );
-    }
-    if (hasCamMirror) {
-      const v: boolean = MeetingAssistantTools.requireBoolArg(args, 'cam_mirror');
-      norm['cam_mirror'] = v;
-      lines.push(
-        MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Camera mirror' : '本地摄像头镜像',
-          MeetingAssistantTools.onOffLabel(cur.mirrorLocalCamera),
-          MeetingAssistantTools.onOffLabel(v)
-        )
-      );
-    }
-    if (hasMirrorMode) {
-      const raw: string = MeetingAssistantTools.requireTextArg(args, 'mirror_mode', 32, false).toLowerCase();
-      let mirror: boolean;
-      if (raw === 'off' || raw === 'none') {
-        mirror = false;
-      } else if (raw === 'local_only' || raw === 'local' || raw === 'local_and_remote' || raw === 'all' || raw === 'both') {
-        mirror = true;
-      } else {
-        throw new AssistantPolicyError(isEn ? 'Invalid mirror_mode value.' : '无效的镜像模式取值。');
-      }
-      norm['cam_mirror'] = mirror;
-      norm['mirror_mode'] = mirror ? 'local_only' : 'off';
-      lines.push(
-        MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Camera mirror' : '本地摄像头镜像',
-          MeetingAssistantTools.onOffLabel(cur.mirrorLocalCamera),
-          MeetingAssistantTools.onOffLabel(mirror)
-        )
-      );
-    }
-    if (MeetingAssistantTools.hasArg(args, 'prefer_front_camera')) {
-      const v: boolean = MeetingAssistantTools.requireBoolArg(args, 'prefer_front_camera');
-      norm['prefer_front_camera'] = v;
-      lines.push(
-        MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Prefer front camera' : '优先使用前置摄像头',
-          MeetingAssistantTools.onOffLabel(cur.preferFrontCamera),
-          MeetingAssistantTools.onOffLabel(v)
-        )
-      );
-    }
-
-    if (lines.length === 0) {
-      throw new AssistantPolicyError(isEn ? 'At least one join preference is required.' : '请至少提供一项入会媒体偏好。');
-    }
-    const header: string = isEn ? 'Update join media preferences:' : '更新入会音视频偏好：';
-    return {
-      id: util.generateRandomUUID(true),
-      toolId: 'set_join_media_preferences',
       preview: `${header}\n${lines.join('\n')}`,
       argsJson: JSON.stringify(norm),
       toolCallId: toolCallId
@@ -2918,7 +2800,7 @@ export class MeetingAssistantTools {
           continue;
         }
       }
-      const hay: string = `${c.userId} ${c.nickname} ${c.remark} ${c.departmentName} ${c.email} ${c.phoneNumber}`.toLowerCase();
+      const hay: string = `${c.account ?? ''} ${c.nickname} ${c.remark} ${c.departmentName} ${c.email} ${c.phoneNumber}`.toLowerCase();
       if (q.length > 0 && hay.indexOf(q) < 0) {
         continue;
       }
@@ -2945,7 +2827,7 @@ export class MeetingAssistantTools {
         if (seenIds.has(m.userId)) {
           continue;
         }
-        const hay: string = `${m.userId} ${m.nickname} ${m.departmentName} ${m.position} ${m.email} ${m.phoneNumber}`.toLowerCase();
+        const hay: string = `${m.account ?? ''} ${m.nickname} ${m.departmentName} ${m.position} ${m.email} ${m.phoneNumber}`.toLowerCase();
         if (q.length > 0 && hay.indexOf(q) < 0) {
           continue;
         }
@@ -3126,12 +3008,6 @@ export class MeetingAssistantTools {
       addField('copilot_auto_captions', 'boolean');
       addField('copilot_translate', 'boolean');
       addField('copilot_auto_minutes', 'boolean');
-    } else if (id === 'set_join_media_preferences') {
-      addField('enable_microphone_on_join', 'boolean');
-      addField('enable_camera_on_join', 'boolean');
-      addField('cam_mirror', 'boolean');
-      addField('mirror_mode', 'string', false, ['off', 'local_only', 'local_and_remote']);
-      addField('prefer_front_camera', 'boolean');
     } else if (id === 'control_app_update') {
       addField('action', 'string', true, ['download', 'install', 'cancel']);
     } else if (id === 'join_or_start_meeting') {

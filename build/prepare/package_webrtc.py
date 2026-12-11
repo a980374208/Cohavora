@@ -400,14 +400,20 @@ def build_prepared_package(args):
     profile = json.loads((sdk_root / "metadata/package.json").read_text(encoding="utf-8-sig"))
     raw_platform = profile.get("platform", "windows-x64")
     is_android = raw_platform == "android-arm64"
+    is_ohos = raw_platform in ("ohos-arm64", "ohos-x86_64")
+    is_posix_mobile = is_android or is_ohos
     expected_defs = [] if is_android else ["RTC_ENABLE_H265"]
     if (profile.get("schema_version") != 1 or profile.get("boringssl_prefix") != PREFIX_NAME
             or profile.get("compile_definitions") != expected_defs
-            or raw_platform not in ("win-x64", "windows-x64", "android-arm64")
+            or raw_platform not in ("win-x64", "windows-x64", "android-arm64",
+                                    "ohos-arm64", "ohos-x86_64")
             or set(profile.get("configurations", {})) != {"Debug", "Release"}):
         raise ValueError("Prepared SDK profile is not a supported dual-config prefixed SDK")
-    archive_prefix = "cohavora-webrtc-android-arm64" if is_android else ARCHIVE_PREFIX
-    platform_name = "android-arm64" if is_android else "windows-x64"
+    if is_posix_mobile:
+        archive_prefix = f"cohavora-webrtc-{raw_platform}"
+    else:
+        archive_prefix = ARCHIVE_PREFIX
+    platform_name = raw_platform if is_posix_mobile else "windows-x64"
     if run(["git", "status", "--porcelain", "--untracked-files=no"], source_root).strip():
         raise ValueError("Source checkout has uncommitted tracked changes")
     head_revision = git_revision(source_root)
@@ -447,7 +453,7 @@ def build_prepared_package(args):
 
     entries = {}
     seen = set()
-    payload_dirs = ("include", "generated", "prefix", "lib", "licenses") if is_android else ("include", "lib", "licenses")
+    payload_dirs = ("include", "generated", "prefix", "lib", "licenses") if is_posix_mobile else ("include", "lib", "licenses")
     for directory in payload_dirs:
         root = sdk_root / directory
         if not root.is_dir() or root.is_symlink():
@@ -483,7 +489,7 @@ def build_prepared_package(args):
 
     configuration_data = {}
     required_files = list(COMMON_REQUIRED_FILES)
-    if is_android:
+    if is_posix_mobile:
         required_files.append("licenses/webrtc/LICENSE")
     android_required_templates = (
         "lib/{config}/libwebrtc.a",
@@ -494,18 +500,30 @@ def build_prepared_package(args):
         "metadata/build/{config}/args.gn",
         "metadata/evidence/{config}/verification.json",
     )
+    if is_ohos:
+        android_required_templates += ("licenses/{config}/LICENSE.md",)
     for name in ("Debug", "Release"):
         cfg = dict(profile["configurations"][name])
-        if is_android:
+        if is_posix_mobile:
             library = f"lib/{name}/libwebrtc.a"
             if file_hashes.get(library) != cfg.get("library_sha256", "").lower():
-                raise ValueError(f"Prepared {name} Android WebRTC library hash mismatch")
+                raise ValueError(f"Prepared {name} {raw_platform} WebRTC library hash mismatch")
             configuration_data[name] = {
                 "library_sha256": file_hashes[library],
                 "library_size": (sdk_root / library).stat().st_size,
                 "is_debug": name == "Debug",
                 "symbol_level": 0,
             }
+            if is_ohos:
+                abi = cfg.get("abi", {})
+                expected_arch = "arm64" if raw_platform == "ohos-arm64" else "x86_64"
+                if (abi.get("stdlib") != "libc++" or abi.get("arch") != expected_arch
+                        or abi.get("rtti") is not True or abi.get("pic") is not True
+                        or cfg.get("external_static_libraries", {}) != {}):
+                    raise ValueError(f"Incorrect {name} OHOS ABI profile")
+                configuration_data[name]["abi"] = {
+                    key: abi[key] for key in ("arch", "pic", "rtti", "stdlib")}
+                configuration_data[name]["external_static_libraries"] = {}
         else:
             expected_abi = ("MTd_StaticDebug", 2) if name == "Debug" else ("MT_StaticRelease", 0)
             if (cfg.get("runtime_library"), cfg.get("iterator_debug_level")) != expected_abi:
@@ -554,7 +572,7 @@ def build_prepared_package(args):
         content = json_bytes(verification)
         add_bytes(entries, relative, content)
         file_hashes[relative] = bytes_hash(content)
-        templates = android_required_templates if is_android else CONFIGURATION_REQUIRED_FILES
+        templates = android_required_templates if is_posix_mobile else CONFIGURATION_REQUIRED_FILES
         required_files.extend(template.format(config=name, config_lower=name.lower())
                               for template in templates)
     missing = sorted(set(required_files) - set(entries))
@@ -599,7 +617,7 @@ def build_prepared_package(args):
     metadata_keys = [
         "schema_version", "package_id", "archive_prefix", "boringssl_prefix",
         "compile_definitions", "source", "configurations", "required_files", "required_files_sha256"]
-    if is_android:
+    if is_posix_mobile:
         metadata_keys.insert(3, "platform")
     metadata = {key: manifest[key] for key in metadata_keys}
     metadata.update({

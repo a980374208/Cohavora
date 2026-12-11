@@ -1,3 +1,4 @@
+import { NativeWhiteboardProjection } from 'core_kernel';
 import { JsonFieldReader } from 'core_network';
 import {
   WhiteboardPage,
@@ -66,6 +67,8 @@ export class WhiteboardSnapshotParser {
         pageId: activePageId,
         index: 0,
         title: 'Page 1',
+        width: DEFAULT_WHITEBOARD_PAGE_WIDTH,
+        height: DEFAULT_WHITEBOARD_PAGE_HEIGHT,
         strokes: topStrokes
       });
     } else {
@@ -93,6 +96,8 @@ export class WhiteboardSnapshotParser {
           pageId: pageId,
           index: JsonFieldReader.num(pRec, 'index', i),
           title: JsonFieldReader.str(pRec, 'title', `Page ${i + 1}`),
+          width: pageWidth,
+          height: pageHeight,
           strokes: strokes
         });
       }
@@ -103,6 +108,28 @@ export class WhiteboardSnapshotParser {
       activePageId: activePageId,
       pages: pages.length > 0 ? pages : createEmptyWhiteboardScene(boardId).pages,
       revision: revision
+    };
+  }
+
+  public static parseWithProjection(
+    proj: NativeWhiteboardProjection,
+    fallbackBoardId: string = 'default'
+  ): WhiteboardScene {
+    const base: WhiteboardScene = proj.snapshotJson.length > 0
+      ? WhiteboardSnapshotParser.parse(proj.snapshotJson, fallbackBoardId)
+      : createEmptyWhiteboardScene(fallbackBoardId);
+    return {
+      boardId: proj.documentId.length > 0 ? proj.documentId : base.boardId,
+      activePageId: proj.activePageId.length > 0 ? proj.activePageId : base.activePageId,
+      pages: base.pages,
+      revision: proj.sequence,
+      connectedToKernel: true,
+      state: proj.state,
+      canEdit: proj.canEdit,
+      canAdmin: proj.canAdmin,
+      locked: proj.locked,
+      writersOpen: proj.writersOpen,
+      authorityIdentity: proj.authorityIdentity
     };
   }
 

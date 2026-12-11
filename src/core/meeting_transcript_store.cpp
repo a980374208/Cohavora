@@ -274,6 +274,12 @@ MeetingTranscriptArchive MeetingTranscriptStore::loadArchive(
     result.meetingId = root.value(QStringLiteral("meetingId")).toString();
     result.meetingTitle = root.value(QStringLiteral("meetingTitle")).toString();
     result.updatedAtMs = readInt64(root, QStringLiteral("updatedAtMs"));
+    const QJsonValue e2eeVal = root.value(QStringLiteral("e2eeRequired"));
+    if (e2eeVal.isBool()) {
+        result.e2eeRequired = e2eeVal.toBool();
+    } else {
+        result.e2eeRequired = std::nullopt;
+    }
 
     const QJsonArray arr = root.value(QStringLiteral("entries")).toArray();
     result.entries.reserve(std::min(arr.size(), kMaxPersistedTranscriptEntries));
@@ -333,6 +339,9 @@ bool MeetingTranscriptStore::saveArchive(
         root.insert(QStringLiteral("meetingTitle"), archive.meetingTitle.trimmed());
     }
     root.insert(QStringLiteral("updatedAtMs"), archive.updatedAtMs > 0 ? archive.updatedAtMs : nowMs);
+    if (archive.e2eeRequired.has_value()) {
+        root.insert(QStringLiteral("e2eeRequired"), *archive.e2eeRequired);
+    }
     root.insert(QStringLiteral("entries"), array);
     if (!archive.minutes.isEmpty()) {
         root.insert(QStringLiteral("minutes"), serializeMinutes(archive.minutes));

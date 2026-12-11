@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <future>
+#include <optional>
 #include <string>
 #include <memory>
 #include <vector>
@@ -31,6 +32,7 @@ class VideoFrame;
 namespace livekit {
 
 namespace render {
+struct RenderFrameMetadata;
 class OwnedI420Frame;
 class RemoteVideoFrameEndpoint;
 }
@@ -144,13 +146,20 @@ struct SimulcastCodecSpec {
     bool operator==(const SimulcastCodecSpec&) const = default;
 };
 
+enum class VideoEncoderBackend {
+    Default = 0,
+    PreEncoded = 1,
+};
+
 struct VideoPublishOptions {
     TrackSource source = TrackSource::Camera;
+    VideoEncoderBackend video_encoder_backend = VideoEncoderBackend::Default;
     bool simulcast = true;
-    std::string video_codec = "vp8"; // "vp8", "h264", "vp9", "av1"
+    std::string video_codec; // "" (unspecified: "vp8" for normal tracks, source codec for EncodedVideoSource), "auto", "vp8", "h264", "vp9", "av1", "h265"
     std::string scalability_mode = ""; // e.g. "L3T3_KEY"
     std::vector<VideoLayerSetting> layers;
     std::optional<DegradationPreference> degradation_preference;
+    std::optional<FrameMetadataFeatures> frame_metadata_features;
     std::string stream;
 
     // GAP-03: Backup Codec & Multi-Codec Simulcast
@@ -167,6 +176,9 @@ struct VideoPublishOptions {
     // Resolved only: exact local H264 formats whose real layer parameters
     // passed hardware initialization and retirement before AddTrack.
     std::vector<webrtc::SdpVideoFormat> preflight_h264_formats;
+    // Resolved only: normalized codec of an attached EncodedVideoSource so
+    // ResolvePublishPlan rejects explicit video_codec conflicts before SDP.
+    std::string pre_encoded_source_codec;
     bool operator==(const VideoPublishOptions&) const = default;
 };
 
@@ -219,7 +231,7 @@ public:
     using AudioFrameSink = std::function<void(const AudioFrame&)>;
     using VideoFrameSink = std::function<void(const VideoFrame&, const VideoCaptureOptions&)>;
     using I420VideoFrameSink = std::function<void(std::shared_ptr<const render::OwnedI420Frame>)>;
-    using NativeVideoFrameSink = std::function<void(const webrtc::VideoFrame&)>;
+    using NativeVideoFrameSink = std::function<void(const webrtc::VideoFrame&, const render::RenderFrameMetadata&)>;
     using StatsProvider = std::function<std::optional<StatsReport>(std::chrono::milliseconds timeout)>;
 
 private:
@@ -259,13 +271,13 @@ public:
             }
             recipients_.clear();
         }
-        void DeliverNative(const webrtc::VideoFrame& frame) {
+        void DeliverNative(const webrtc::VideoFrame& frame, const render::RenderFrameMetadata& metadata) {
             for (auto& recipient : recipients_) {
                 if (!recipient.entry || !recipient.entry->native_sink) continue;
                 const auto entry = std::move(recipient.entry);
                 if ((!binding_valid || binding_valid()) &&
                     (!entry->valid || entry->valid()) && recipient.permit.Commit()) {
-                    entry->native_sink(frame);
+                    entry->native_sink(frame, metadata);
                 }
             }
         }

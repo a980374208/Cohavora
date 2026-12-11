@@ -1,5 +1,7 @@
 #include "accessible_combo_box.h"
 
+#include "src/platform/uia_window_cleanup.h"
+#include <QtCore/QCoreApplication>
 #include <QtCore/QPersistentModelIndex>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
@@ -58,7 +60,32 @@ protected:
         QTimer::singleShot(0, this, [this] {
             if (isVisible()) viewport()->update();
         });
+        queuePopupStatus(true);
     }
+
+    void hideEvent(QHideEvent *event) override {
+        QListView::hideEvent(event);
+        queuePopupStatus(false);
+    }
+
+private:
+    void queuePopupStatus(bool expanded) {
+#ifdef Q_OS_WIN
+        if (!QAccessible::isActive()) return;
+        const auto revision = ++popupRevision_;
+        QTimer::singleShot(0, this, [this, expanded, revision] {
+            if (revision != popupRevision_ || !combo || !combo->isVisible() || isVisible() != expanded) return;
+            const QString text = expanded ? QCoreApplication::translate("MeetingUI", "%1 expanded")
+                : QCoreApplication::translate("MeetingUI", "%1 collapsed");
+            MeetingUI::Platform::NotifyUiaStatus(combo, text.arg(combo->accessibleName()));
+        });
+#else
+        Q_UNUSED(expanded);
+#endif
+    }
+#ifdef Q_OS_WIN
+    quint64 popupRevision_ = 0;
+#endif
 };
 
 namespace {
@@ -315,7 +342,7 @@ QAccessibleInterface *choicesFactory(const QString &, QObject *object) {
 }
 } // namespace
 
-void configureAccessibleComboBox(QComboBox *combo) {
+static void configureAccessibleComboBox(QComboBox *combo) {
     static const bool installed = [] { QAccessible::installFactory(choicesFactory); return true; }();
     Q_UNUSED(installed);
     combo->setView(new WhiteboardSelectionView(combo));

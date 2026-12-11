@@ -5,7 +5,9 @@
 #include "video_source.h"
 #include "livekit_rtc.pb.h"
 #include "telemetry/diagnostic_pipeline.h"
+#include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <sstream>
 #include <random>
@@ -21,6 +23,40 @@ void EmitParticipantIssue(diagnostic::ParticipantIssueReason reason) noexcept {
     diagnostic::EmitBusinessEvent(event);
 }
 } // namespace
+
+std::string ResolveParticipantDisplayName(const ParticipantStateSnapshot& state) {
+    const auto usable = [](std::string_view value) -> std::string {
+        const auto first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string_view::npos) return {};
+        value = value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+        if (value == "participant-name" || value.starts_with("pa_") ||
+            value.find('\0') != std::string_view::npos) return {};
+        return std::string(value);
+    };
+    if (!state.metadata.empty()) {
+        const auto metadata = nlohmann::json::parse(state.metadata, nullptr, false);
+        if (metadata.is_object()) {
+            const auto read_name = [&usable](const auto& object) -> std::string {
+                for (const auto* key : {"nickname", "name"}) {
+                    const auto entry = object.find(key);
+                    if (entry == object.end() || !entry->is_string()) continue;
+                    auto name = usable(entry->template get_ref<const std::string&>());
+                    if (!name.empty()) return name;
+                }
+                return {};
+            };
+            const auto user = metadata.find("userInfo");
+            if (user != metadata.end() && user->is_object()) {
+                auto name = read_name(*user);
+                if (!name.empty()) return name;
+            }
+            auto name = read_name(metadata);
+            if (!name.empty()) return name;
+        }
+    }
+    auto name = usable(state.name);
+    return name.empty() ? state.identity : name;
+}
 
 Participant::Participant(const Participant& other) {
     std::lock_guard<std::mutex> lock(other.state_mutex_);
@@ -495,6 +531,14 @@ static proto::SignalRequest BuildAddTrackRequest(const std::shared_ptr<Track>& t
                 layer->set_height(h);
                 layer->set_bitrate(2500000);
             }
+            if (pub_opts.frame_metadata_features) {
+                if (pub_opts.frame_metadata_features->user_timestamp) {
+                    add_track->add_packet_trailer_features(proto::PacketTrailerFeature::PTF_USER_TIMESTAMP);
+                }
+                if (pub_opts.frame_metadata_features->frame_id) {
+                    add_track->add_packet_trailer_features(proto::PacketTrailerFeature::PTF_FRAME_ID);
+                }
+            }
         }
     }
 
@@ -665,6 +709,61 @@ void LocalParticipant::PublishData(const std::vector<uint8_t>& payload, bool rel
     } else {
         EmitParticipantIssue(diagnostic::ParticipantIssueReason::PublishDataHandlerMissing);
     }
+}
+
+std::optional<std::string> NormalizeSipDtmfDigit(uint32_t code, std::string_view digit) {
+    static constexpr const char* kRfc4733Digits = "0123456789*#ABCD";
+    if (code > 15u) {
+        return std::nullopt;
+    }
+    const char expected = kRfc4733Digits[code];
+    if (!digit.empty()) {
+        if (digit.size() != 1) {
+            return std::nullopt;
+        }
+        const unsigned char raw = static_cast<unsigned char>(digit[0]);
+        const char upper = static_cast<char>(std::toupper(raw));
+        if (upper != expected) {
+            return std::nullopt;
+        }
+    }
+    return std::string(1, expected);
+}
+
+bool LocalParticipant::PublishDtmf(uint32_t code,
+                                   const std::string& digit,
+                                   const std::vector<std::string>& destination_identities) {
+    if (!NormalizeSipDtmfDigit(code, digit)) {
+        return false;
+    }
+    if (!permission().can_publish_data) {
+        EmitParticipantIssue(diagnostic::ParticipantIssueReason::PublishDataDenied);
+        return false;
+    }
+    if (publish_dtmf_handler_) {
+        return publish_dtmf_handler_(code, digit, destination_identities);
+    }
+    EmitParticipantIssue(diagnostic::ParticipantIssueReason::PublishDataHandlerMissing);
+    return false;
+}
+
+asio::awaitable<bool> LocalParticipant::PublishDtmfAsync(
+    uint32_t code,
+    std::string digit,
+    std::vector<std::string> destination_identities) {
+    if (!NormalizeSipDtmfDigit(code, digit)) {
+        co_return false;
+    }
+    if (!permission().can_publish_data) {
+        EmitParticipantIssue(diagnostic::ParticipantIssueReason::PublishDataDenied);
+        co_return false;
+    }
+    AsyncPublishDtmfHandler handler = async_publish_dtmf_handler_;
+    if (!handler) {
+        EmitParticipantIssue(diagnostic::ParticipantIssueReason::PublishDataHandlerMissing);
+        co_return false;
+    }
+    co_return co_await handler(code, std::move(digit), std::move(destination_identities));
 }
 
 asio::awaitable<DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>

@@ -2,6 +2,7 @@ import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   APP_LANGUAGE_STORAGE_KEY,
+  ActiveSessionInfo,
   AiChatMode,
   AppearanceMode,
   AppLocale,
@@ -27,7 +28,9 @@ import {
   createDefaultUserSettings,
   createEmptyMeetingCatalog,
   createIdleCopilotConversationState,
-  createIdleVoiceInputState
+  createIdleVoiceInputState,
+  isScheduledMeetingE2eeEnabled,
+  resolveScheduledMeetingE2eeConfirmed
 } from 'core_model';
 import {
   AvatarCircle,
@@ -44,6 +47,8 @@ import {
   CohavoraTestTags,
   CopilotChatPanel,
   StatusBadgePill,
+  CohavoraComboBox,
+  CohavoraComboOptionItem,
   StatusBadgeTone,
   paletteForMode
 } from 'core_designsystem';
@@ -52,6 +57,8 @@ import {
   HomeActiveSheet,
   HomeCallbacks,
   HomeCountSyncListener,
+  activeSessionKey,
+  activeSessionSameContent,
   createDefaultHomeCallbacks,
   historyRecordKey,
   historyRecordSameContent,
@@ -70,32 +77,6 @@ import {
 } from './mvd/HomeCopilotDelegates';
 
 const HOME_SHEET_WIRELESS_SHARE: string = 'wireless_share';
-
-@Component
-struct HomeChoicePill {
-  @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
-
-  @Prop label: string = '';
-  @Prop selected: boolean = false;
-  onTap: () => void = () => {};
-
-  build() {
-    Text(this.label)
-      .fontSize(11.5)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(this.selected ? paletteForMode(this.themeMode).accent : paletteForMode(this.themeMode).textSub)
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-      .borderRadius(999)
-      .backgroundColor(this.selected ? paletteForMode(this.themeMode).accentSoft : paletteForMode(this.themeMode).surfaceAlt)
-      .border({
-        width: 1,
-        color: this.selected ? paletteForMode(this.themeMode).accent : paletteForMode(this.themeMode).border
-      })
-      .onClick(() => {
-        this.onTap();
-      })
-  }
-}
 
 @Component
 export struct HomeAssistantEntryCard {
@@ -265,6 +246,9 @@ export struct HomeScreen {
   @Prop @Watch('onSavedMinutesPropChanged') savedMinutesList: Array<SavedMeetingMinutesItem> = [];
   @Prop @Watch('onOpenMinutesHistorySignalChanged') openMinutesHistorySignal: number = 0;
   @Prop @Watch('onReopenCopilotNonceChanged') reopenCopilotNonce: number = 0;
+  @Prop @Watch('onActiveSessionsPropChanged') activeSessions: Array<ActiveSessionInfo> = [];
+  @Prop activeSessionsLoading: boolean = false;
+  @Prop revokingSessionId: string = '';
   callbacks: HomeCallbacks = createDefaultHomeCallbacks();
 
   onJoinMeetingAndShare: (
@@ -312,11 +296,14 @@ export struct HomeScreen {
     new CohavoraLazyDataSource<CopilotMessageUi>();
   savedMinutesDataSource: CohavoraLazyDataSource<SavedMeetingMinutesItem> =
     new CohavoraLazyDataSource<SavedMeetingMinutesItem>();
+  activeSessionsDataSource: CohavoraLazyDataSource<ActiveSessionInfo> =
+    new CohavoraLazyDataSource<ActiveSessionInfo>();
 
   @State scheduleCount: number = 0;
   @State historyCount: number = 0;
   @State copilotCount: number = 0;
   @State savedMinutesCount: number = 0;
+  @State activeSessionsCount: number = 0;
   @State copilotSnapshot: Array<CopilotMessageUi> = [];
   @State savedMinutesSnapshot: Array<SavedMeetingMinutesItem> = [];
   @State inspectedMinutes: SavedMeetingMinutesItem | null = null;
@@ -342,10 +329,13 @@ export struct HomeScreen {
   @State wsErrorText: string = '';
 
   @State scheduleTitleDraft: string = '';
+  @State scheduleCustomDelay: boolean = false;
+  @State scheduleCustomDuration: boolean = false;
   @State scheduleDelayMinDraft: string = '30';
   @State scheduleDurationMinDraft: string = '45';
   @State schedulePasswordDraft: string = '';
   @State scheduleE2eeOn: boolean = false;
+  @State editingScheduleE2eeConfirmed: boolean | null = null;
   @State scheduleRepeatType: string = 'None';
   @State selectedInviteeIds: Array<string> = [];
   @State editingMeetingId: string = '';
@@ -367,6 +357,7 @@ export struct HomeScreen {
 
   private scheduleListener: HomeCountSyncListener | null = null;
   private historyListener: HomeCountSyncListener | null = null;
+  private activeSessionsListener: HomeCountSyncListener | null = null;
   private lastHandledReopenCopilotNonce: number = 0;
 
   aboutToAppear(): void {
@@ -376,13 +367,18 @@ export struct HomeScreen {
     this.historyListener = new HomeCountSyncListener(() => {
       this.historyCount = this.historyDataSource.totalCount();
     });
+    this.activeSessionsListener = new HomeCountSyncListener(() => {
+      this.activeSessionsCount = this.activeSessionsDataSource.totalCount();
+    });
     this.scheduleDataSource.registerDataChangeListener(this.scheduleListener);
     this.historyDataSource.registerDataChangeListener(this.historyListener);
+    this.activeSessionsDataSource.registerDataChangeListener(this.activeSessionsListener);
 
     this.syncFallbackCatalogIfNeeded();
     this.scheduleCount = this.scheduleDataSource.totalCount();
     this.historyCount = this.historyDataSource.totalCount();
     this.syncCopilotAndMinutesDataSources();
+    this.syncActiveSessionsDataSource();
     this.lastHandledReopenCopilotNonce = this.reopenCopilotNonce;
   }
 
@@ -405,6 +401,19 @@ export struct HomeScreen {
     if (this.openMinutesHistorySignal > 0) {
       this.openMinutesHistorySheet();
     }
+  }
+
+  onActiveSessionsPropChanged(): void {
+    this.syncActiveSessionsDataSource();
+  }
+
+  private syncActiveSessionsDataSource(): void {
+    this.activeSessionsDataSource.updateItems(
+      this.activeSessions,
+      activeSessionKey,
+      activeSessionSameContent
+    );
+    this.activeSessionsCount = this.activeSessionsDataSource.totalCount();
   }
 
   private syncCopilotAndMinutesDataSources(): void {
@@ -444,6 +453,24 @@ export struct HomeScreen {
     this.inspectedMinutes = null;
     this.activeSheet = HomeActiveSheet.MINUTES_HISTORY;
     this.sheetVisible = true;
+  }
+
+  private onlineSessionsCount(): number {
+    let count: number = 0;
+    for (let i: number = 0; i < this.activeSessions.length; i++) {
+      const item: ActiveSessionInfo = this.activeSessions[i];
+      if (item.isCurrent || item.online) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private openActiveSessionsSheet(): void {
+    this.syncActiveSessionsDataSource();
+    this.activeSheet = HomeActiveSheet.ACTIVE_SESSIONS;
+    this.sheetVisible = true;
+    this.callbacks.onRefreshActiveSessions?.();
   }
 
   private formatBulletListText(items: Array<string>): string {
@@ -525,6 +552,10 @@ export struct HomeScreen {
     if (this.historyListener !== null) {
       this.historyDataSource.unregisterDataChangeListener(this.historyListener);
       this.historyListener = null;
+    }
+    if (this.activeSessionsListener !== null) {
+      this.activeSessionsDataSource.unregisterDataChangeListener(this.activeSessionsListener);
+      this.activeSessionsListener = null;
     }
   }
 
@@ -692,7 +723,10 @@ export struct HomeScreen {
 
   private openScheduleSheet(): void {
     this.editingMeetingId = '';
+    this.editingScheduleE2eeConfirmed = null;
     this.scheduleTitleDraft = this.t('schedule_default_title');
+    this.scheduleCustomDelay = false;
+    this.scheduleCustomDuration = false;
     this.scheduleDelayMinDraft = '30';
     this.scheduleDurationMinDraft = '45';
     this.schedulePasswordDraft = '';
@@ -708,15 +742,30 @@ export struct HomeScreen {
     this.editingMeetingId = item.meetingId;
     this.scheduleTitleDraft = item.title;
     const diffMin: number = Math.max(5, Math.round((item.startTimeMs - Date.now()) / 60000));
+    this.scheduleCustomDelay = false;
+    this.scheduleCustomDuration = false;
     this.scheduleDelayMinDraft = diffMin.toString();
     this.scheduleDurationMinDraft = Math.max(15, item.durationMinutes).toString();
     this.schedulePasswordDraft = item.password ?? '';
-    this.scheduleE2eeOn = item.e2eeRequired === true;
+    const confirmedE2ee: boolean | null = resolveScheduledMeetingE2eeConfirmed(item);
+    this.editingScheduleE2eeConfirmed = confirmedE2ee;
+    this.scheduleE2eeOn = isScheduledMeetingE2eeEnabled(item);
     this.scheduleRepeatType = item.repeatType && item.repeatType.length > 0 ? item.repeatType : 'None';
     this.selectedInviteeIds = item.inviteeIds ? item.inviteeIds.slice() : [];
     this.scheduleErrorText = '';
     this.activeSheet = HomeActiveSheet.SCHEDULE;
     this.sheetVisible = true;
+  }
+
+  private scheduledDetailE2eeLabel(item: ScheduledMeetingItem): string {
+    const confirmed: boolean | null = resolveScheduledMeetingE2eeConfirmed(item);
+    if (confirmed === true && isScheduledMeetingE2eeEnabled(item)) {
+      return this.t('detail_e2ee_on');
+    }
+    if (confirmed === false) {
+      return this.t('detail_e2ee_off');
+    }
+    return this.t('detail_e2ee_unknown');
   }
 
   private toggleInviteeSelection(userId: string): void {
@@ -963,6 +1012,7 @@ export struct HomeScreen {
         .onClick(() => {
           this.openEditProfileSheet();
         })
+        .accessibilityText(AppStrings.get('a11y_avatar_badge'))
         Column({ space: 3 }) {
           Text(this.displayName.length > 0 ? this.displayName : 'Cohavora')
             .fontSize(14.5)
@@ -984,13 +1034,6 @@ export struct HomeScreen {
                     HomeStrings.fmt('copied_code_toast', this.appLangCode, this.userMeetingCode)
                   );
                 })
-            }
-            if (this.accountLabel.length > 0) {
-              Text(this.accountLabel)
-                .fontSize(11)
-                .fontColor(this.palette().textMuted)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }
         }
@@ -1310,6 +1353,45 @@ export struct HomeScreen {
     .padding({ left: 18, right: 18, top: 8, bottom: 24 })
   }
 
+  private scheduleOptions(values: Array<string>, labels: Array<string>, selected: string):
+    Array<CohavoraComboOptionItem> {
+    return values.map((id: string, index: number): CohavoraComboOptionItem => ({
+      id: id,
+      title: this.t(labels[index]),
+      subtitle: '',
+      selected: selected === id,
+      badgeText: '',
+      badgeTone: StatusBadgeTone.NEUTRAL
+    }));
+  }
+
+  @Builder
+  private schedulePreset(label: string, values: Array<string>, labels: Array<string>, value: string,
+    custom: boolean, maxLength: number, onSelect: (id: string) => void, onInput: (input: string) => void) {
+    Column({ space: 4 }) {
+      Text(this.t(label)).fontSize(11.5).fontColor(this.palette().textSub)
+      CohavoraComboBox({
+        themeMode: this.themeMode,
+        selectedTitle: this.t(custom || values.indexOf(value) < 0 ? 'schedule_custom' : labels[values.indexOf(value)]),
+        items: this.scheduleOptions(values.concat(['']), labels.concat(['schedule_custom']),
+          custom || values.indexOf(value) < 0 ? '' : value),
+        onChoose: onSelect
+      })
+      if (custom || values.indexOf(value) < 0) {
+        TextInput({ text: value })
+          .width('100%')
+          .height(42)
+          .type(InputType.Number)
+          .borderRadius(12)
+          .backgroundColor(this.palette().surfaceAlt)
+          .fontColor(this.palette().text)
+          .onChange((input: string) => { onInput(input.replace(/[^0-9]/g, '').slice(0, maxLength)); })
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   private renderScheduleSheetContent() {
     Column({ space: 12 }) {
@@ -1338,128 +1420,24 @@ export struct HomeScreen {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
 
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-        Column() {
-          HomeChoicePill({
-            label: this.t('delay_15m'),
-            selected: this.scheduleDelayMinDraft === '15',
-            onTap: () => {
-              this.scheduleDelayMinDraft = '15';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-        Column() {
-          HomeChoicePill({
-            label: this.t('delay_30m'),
-            selected: this.scheduleDelayMinDraft === '30',
-            onTap: () => {
-              this.scheduleDelayMinDraft = '30';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-        Column() {
-          HomeChoicePill({
-            label: this.t('delay_1h'),
-            selected: this.scheduleDelayMinDraft === '60',
-            onTap: () => {
-              this.scheduleDelayMinDraft = '60';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-        Column() {
-          HomeChoicePill({
-            label: this.t('delay_2h'),
-            selected: this.scheduleDelayMinDraft === '120',
-            onTap: () => {
-              this.scheduleDelayMinDraft = '120';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-        Column() {
-          HomeChoicePill({
-            label: this.t('dur_30m'),
-            selected: this.scheduleDurationMinDraft === '30',
-            onTap: () => {
-              this.scheduleDurationMinDraft = '30';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-        Column() {
-          HomeChoicePill({
-            label: this.t('dur_45m'),
-            selected: this.scheduleDurationMinDraft === '45',
-            onTap: () => {
-              this.scheduleDurationMinDraft = '45';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-        Column() {
-          HomeChoicePill({
-            label: this.t('dur_60m'),
-            selected: this.scheduleDurationMinDraft === '60',
-            onTap: () => {
-              this.scheduleDurationMinDraft = '60';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-        Column() {
-          HomeChoicePill({
-            label: this.t('dur_90m'),
-            selected: this.scheduleDurationMinDraft === '90',
-            onTap: () => {
-              this.scheduleDurationMinDraft = '90';
-            }
-          })
-        }
-        .margin({ right: 6, bottom: 6 })
-      }
-      .width('100%')
-
-      Row({ space: 8 }) {
-        Column({ space: 4 }) {
-          Text(this.t('schedule_delay_label'))
-            .fontSize(11.5)
-            .fontColor(this.palette().textSub)
-          TextInput({ text: this.scheduleDelayMinDraft })
-            .width('100%')
-            .height(42)
-            .type(InputType.Number)
-            .borderRadius(12)
-            .backgroundColor(this.palette().surfaceAlt)
-            .fontColor(this.palette().text)
-            .onChange((val: string) => {
-              this.scheduleDelayMinDraft = val.replace(/[^0-9]/g, '').slice(0, 4);
-            })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        Column({ space: 4 }) {
-          Text(this.t('schedule_duration_label'))
-            .fontSize(11.5)
-            .fontColor(this.palette().textSub)
-          TextInput({ text: this.scheduleDurationMinDraft })
-            .width('100%')
-            .height(42)
-            .type(InputType.Number)
-            .borderRadius(12)
-            .backgroundColor(this.palette().surfaceAlt)
-            .fontColor(this.palette().text)
-            .onChange((val: string) => {
-              this.scheduleDurationMinDraft = val.replace(/[^0-9]/g, '').slice(0, 3);
-            })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-      }
-      .width('100%')
+      this.schedulePreset('schedule_delay_label', ['15', '30', '60', '120'],
+        ['delay_15m', 'delay_30m', 'delay_1h', 'delay_2h'], this.scheduleDelayMinDraft, this.scheduleCustomDelay, 4,
+        (id: string) => {
+          this.scheduleCustomDelay = id.length === 0;
+          if (id.length > 0) this.scheduleDelayMinDraft = id;
+        }, (input: string) => {
+          this.scheduleCustomDelay = true;
+          this.scheduleDelayMinDraft = input;
+        })
+      this.schedulePreset('schedule_duration_label', ['30', '45', '60', '90'],
+        ['dur_30m', 'dur_45m', 'dur_60m', 'dur_90m'], this.scheduleDurationMinDraft, this.scheduleCustomDuration, 3,
+        (id: string) => {
+          this.scheduleCustomDuration = id.length === 0;
+          if (id.length > 0) this.scheduleDurationMinDraft = id;
+        }, (input: string) => {
+          this.scheduleCustomDuration = true;
+          this.scheduleDurationMinDraft = input;
+        })
 
       Column({ space: 4 }) {
         Text(this.t('schedule_pwd_label'))
@@ -1481,9 +1459,18 @@ export struct HomeScreen {
       Column() {
         CohavoraSwitchRow({
           title: this.t('schedule_e2ee_on'),
+          subtitle: this.editingMeetingId.length > 0
+            ? (this.editingScheduleE2eeConfirmed === null
+                ? this.t('schedule_e2ee_unknown_sub')
+                : this.t('schedule_e2ee_locked_sub'))
+            : '',
           isOn: this.scheduleE2eeOn,
+          enabledState: this.editingMeetingId.length === 0,
+          switchTag: CohavoraTestTags.HOME_SCHEDULE_E2EE_SWITCH,
           onToggle: (nextValue: boolean) => {
-            this.scheduleE2eeOn = nextValue;
+            if (this.editingMeetingId.length === 0) {
+              this.scheduleE2eeOn = nextValue;
+            }
           }
         })
       }
@@ -1497,37 +1484,13 @@ export struct HomeScreen {
           .fontSize(12)
           .fontColor(this.palette().textSub)
           .width('100%')
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-          Column() {
-            HomeChoicePill({
-              label: this.t('repeat_none'),
-              selected: this.scheduleRepeatType === 'None',
-              onTap: () => { this.scheduleRepeatType = 'None'; }
-            })
-          }.margin({ right: 6, bottom: 4 })
-          Column() {
-            HomeChoicePill({
-              label: this.t('repeat_daily'),
-              selected: this.scheduleRepeatType === 'Daily',
-              onTap: () => { this.scheduleRepeatType = 'Daily'; }
-            })
-          }.margin({ right: 6, bottom: 4 })
-          Column() {
-            HomeChoicePill({
-              label: this.t('repeat_weekly'),
-              selected: this.scheduleRepeatType === 'Weekly',
-              onTap: () => { this.scheduleRepeatType = 'Weekly'; }
-            })
-          }.margin({ right: 6, bottom: 4 })
-          Column() {
-            HomeChoicePill({
-              label: this.t('repeat_monthly'),
-              selected: this.scheduleRepeatType === 'Monthly',
-              onTap: () => { this.scheduleRepeatType = 'Monthly'; }
-            })
-          }.margin({ right: 6, bottom: 4 })
-        }
-        .width('100%')
+        CohavoraComboBox({
+          themeMode: this.themeMode,
+          selectedTitle: this.t('repeat_' + this.scheduleRepeatType.toLowerCase()),
+          items: this.scheduleOptions(['None', 'Daily', 'Weekly', 'Monthly'],
+            ['repeat_none', 'repeat_daily', 'repeat_weekly', 'repeat_monthly'], this.scheduleRepeatType),
+          onChoose: (id: string) => { this.scheduleRepeatType = id; }
+        })
       }
       .width('100%')
 
@@ -1641,7 +1604,7 @@ export struct HomeScreen {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        if (this.inspectedMeeting.e2eeRequired === true) {
+        if (isScheduledMeetingE2eeEnabled(this.inspectedMeeting)) {
           StatusBadgePill({
             text: this.t('e2ee_ready'),
             tone: StatusBadgeTone.SUCCESS
@@ -1669,6 +1632,22 @@ export struct HomeScreen {
               Text(HomeStrings.fmt('duration_min', this.appLangCode, this.inspectedMeeting.durationMinutes))
                 .fontSize(12.5)
                 .fontColor(this.palette().text)
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.SpaceBetween)
+
+            Row() {
+              Text(this.t('detail_e2ee_label')).fontSize(12).fontColor(this.palette().textSub)
+              Text(this.scheduledDetailE2eeLabel(this.inspectedMeeting))
+                .fontSize(12.5)
+                .fontWeight(isScheduledMeetingE2eeEnabled(this.inspectedMeeting) ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(
+                  isScheduledMeetingE2eeEnabled(this.inspectedMeeting)
+                    ? this.palette().accent
+                    : (resolveScheduledMeetingE2eeConfirmed(this.inspectedMeeting) === false
+                        ? this.palette().text
+                        : this.palette().textSub)
+                )
             }
             .width('100%')
             .justifyContent(FlexAlign.SpaceBetween)
@@ -2299,6 +2278,7 @@ export struct HomeScreen {
           .fontSize(12)
           .fontColor(this.palette().textSub)
           .backgroundColor(this.palette().surfaceAlt)
+          .accessibilityText(AppStrings.get('a11y_btn_close'))
           .onClick(() => {
             this.closeSheet();
           })
@@ -2412,9 +2392,132 @@ export struct HomeScreen {
   }
 
   @Builder
+  private renderActiveSessionsSheetContent() {
+    Column({ space: 12 }) {
+      Row() {
+        Column({ space: 2 }) {
+          Text(this.t('sessions_sheet_title'))
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+          Text(this.t('sessions_sheet_subtitle'))
+            .fontSize(12)
+            .fontColor(this.palette().textSub)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Text(this.t('sessions_refresh'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.activeSessionsLoading ? this.palette().textMuted : this.palette().accent)
+          .onClick(() => {
+            if (!this.activeSessionsLoading) {
+              this.callbacks.onRefreshActiveSessions?.();
+            }
+          })
+      }
+      .width('100%')
+      .padding({ right: 44 })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.activeSessionsLoading && this.activeSessionsCount === 0) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(this.palette().accent)
+          Text(this.t('sessions_loading'))
+            .fontSize(13)
+            .fontColor(this.palette().textSub)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 24, bottom: 24 })
+      } else if (this.activeSessionsCount === 0) {
+        CohavoraCard({ cardPadding: 14, cardRadius: 14 }) {
+          Text(this.t('sessions_empty'))
+            .fontSize(13)
+            .fontColor(this.palette().textSub)
+            .width('100%')
+        }
+      } else {
+        List({ space: 10 }) {
+          LazyForEach(
+            this.activeSessionsDataSource,
+            (item: ActiveSessionInfo) => {
+              ListItem() {
+                CohavoraCard({ cardPadding: 12, cardRadius: 14 }) {
+                  Row({ space: 10 }) {
+                    Column({ space: 3 }) {
+                      Text(item.deviceName.length > 0 ? item.deviceName : this.t('sessions_unknown_device'))
+                        .fontSize(14)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette().text)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      Text(
+                        HomeStrings.fmt(
+                          'sessions_meta',
+                          this.appLangCode,
+                          formatSessionPlatformLabel(item.platform, item.platformGroup),
+                          (item.isCurrent || item.online)
+                            ? this.t('sessions_status_online')
+                            : this.t('sessions_status_offline'),
+                          formatSessionTimeLabel(item.lastActiveAtMs)
+                        )
+                      )
+                        .fontSize(11.5)
+                        .fontColor(this.palette().textSub)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+
+                    if (item.isCurrent) {
+                      StatusBadgePill({
+                        text: this.t('sessions_current_badge'),
+                        tone: StatusBadgeTone.SUCCESS
+                      })
+                    } else {
+                      CohavoraOutlineButton({
+                        label: this.t('sessions_sign_out_btn'),
+                        danger: true,
+                        fullWidth: false,
+                        btnHeight: 34,
+                        horizontalPadding: 12,
+                        enabledState: this.revokingSessionId !== item.sessionId,
+                        onAction: () => {
+                          this.callbacks.onRevokeRemoteSession?.(item.sessionId);
+                        }
+                      })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+              }
+            },
+            (item: ActiveSessionInfo) => activeSessionKey(item)
+          )
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 18, right: 18, top: 12, bottom: 24 })
+  }
+
+  @Builder
   private renderActiveSheetBuilder() {
     if (this.activeSheet === HomeActiveSheet.AI_COPILOT) {
       this.renderAiCopilotSheetContent()
+    } else if (this.activeSheet === HomeActiveSheet.ACTIVE_SESSIONS) {
+      this.renderActiveSessionsSheetContent()
     } else {
       Scroll() {
         if (this.activeSheet === HomeActiveSheet.JOIN) {
@@ -2613,6 +2716,28 @@ export struct HomeScreen {
         .backgroundColor(this.palette().accentSoft)
       }
 
+      if (this.onlineSessionsCount() > 1) {
+        Row({ space: 8 }) {
+          Text(HomeStrings.fmt('multi_device_banner', this.appLangCode, this.onlineSessionsCount()))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().text)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('>')
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().textSub)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .backgroundColor(this.palette().surfaceAlt)
+        .onClick(() => {
+          this.openActiveSessionsSheet();
+        })
+      }
+
       if (this.isWideLayout) {
         Row({ space: 16 }) {
           Scroll() {
@@ -2655,7 +2780,9 @@ export struct HomeScreen {
       }
     })
     .bindSheet($$this.sheetVisible, this.renderActiveSheetBuilder(), {
-      height: this.activeSheet === HomeActiveSheet.AI_COPILOT ? SheetSize.LARGE : SheetSize.FIT_CONTENT,
+      height: (this.activeSheet === HomeActiveSheet.AI_COPILOT || this.activeSheet === HomeActiveSheet.ACTIVE_SESSIONS)
+        ? SheetSize.LARGE
+        : SheetSize.FIT_CONTENT,
       dragBar: true,
       showClose: this.activeSheet !== HomeActiveSheet.AI_COPILOT && this.activeSheet !== HomeActiveSheet.MINUTES_HISTORY,
       backgroundColor: this.palette().surface,
@@ -2664,4 +2791,51 @@ export struct HomeScreen {
       }
     })
   }
+}
+
+function formatSessionTimeLabel(tsMs: number): string {
+  if (tsMs <= 0) {
+    return '--';
+  }
+  const d: Date = new Date(tsMs);
+  const mm: string = String(d.getMonth() + 1).padStart(2, '0');
+  const dd: string = String(d.getDate()).padStart(2, '0');
+  const hh: string = String(d.getHours()).padStart(2, '0');
+  const mi: string = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function formatSessionPlatformLabel(platform: string, platformGroup: string): string {
+  const clean: string = platform.trim().toLowerCase();
+  if (clean === 'windows') {
+    return 'Windows';
+  }
+  if (clean === 'macos') {
+    return 'macOS';
+  }
+  if (clean === 'linux') {
+    return 'Linux';
+  }
+  if (clean === 'android') {
+    return 'Android';
+  }
+  if (clean === 'ios') {
+    return 'iOS';
+  }
+  if (clean === 'harmonyos') {
+    return 'HarmonyOS';
+  }
+  if (clean === 'web') {
+    return 'Web';
+  }
+  if (clean === 'legacy') {
+    return 'Legacy';
+  }
+  if (platform.trim().length > 0) {
+    return platform.trim();
+  }
+  if (platformGroup.trim().length > 0) {
+    return platformGroup.trim();
+  }
+  return '-';
 }

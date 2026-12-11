@@ -40,27 +40,23 @@ cohavora_business_status cohavora_endpoint_evaluate(
     char* out_canonical,
     size_t out_cap,
     size_t* out_len) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         const auto res = EvaluateServiceEndpoint(
             SafeStringView(raw_url), debug_http_enabled != 0);
         if (out_status) {
             *out_status = static_cast<int32_t>(res.status);
         }
         return WriteStringBuffer(res.canonical_url, out_canonical, out_cap, out_len);
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 uint8_t cohavora_endpoint_is_same_origin(
     const char* base_url,
     const char* target_url) {
-    if (!base_url || !target_url) return 0u;
-    try {
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        if (!base_url || !target_url) return 0u;
         return IsSameOrigin(SafeStringView(base_url), SafeStringView(target_url)) ? 1u : 0u;
-    } catch (...) {
-        return 0u;
-    }
+    });
 }
 
 cohavora_business_status cohavora_endpoint_build_ws_url(
@@ -69,18 +65,16 @@ cohavora_business_status cohavora_endpoint_build_ws_url(
     char* out_url,
     size_t out_cap,
     size_t* out_len) {
-    if (IsNullOrEmpty(base_url)) {
-        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
-    }
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (IsNullOrEmpty(base_url)) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
         const std::string ws_url = BuildUserEventsWebSocketUrl(SafeStringView(base_url), since_seq);
         if (ws_url.empty()) {
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         return WriteStringBuffer(ws_url, out_url, out_cap, out_len);
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_redact_url(
@@ -88,12 +82,10 @@ cohavora_business_status cohavora_redact_url(
     char* out_buf,
     size_t out_cap,
     size_t* out_len) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
         const std::string redacted = cohavora::security::RedactUrl(SafeStringView(raw_url));
         return WriteStringBuffer(redacted, out_buf, out_cap, out_len);
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_business_status cohavora_redact_log_text(
@@ -102,20 +94,39 @@ cohavora_business_status cohavora_redact_log_text(
     char* out_buf,
     size_t out_cap,
     size_t* out_len) {
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!raw_text && raw_len > 0) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
         const std::string_view sv = raw_text ? std::string_view(raw_text, raw_len) : std::string_view();
         const std::string redacted = cohavora::security::RedactLogText(sv);
         return WriteStringBuffer(redacted, out_buf, out_cap, out_len);
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 int32_t cohavora_account_validate_credentials(
     const char* account,
     const char* password) {
-    return static_cast<int32_t>(
-        ValidateAccountCredentials(SafeStringView(account), SafeStringView(password)));
+    return GuardValue<int32_t>(
+        static_cast<int32_t>(CredentialValidationError::AccountLength),
+        [&]() -> int32_t {
+            return static_cast<int32_t>(
+                ValidateAccountCredentials(SafeStringView(account), SafeStringView(password)));
+        });
+}
+
+int32_t cohavora_account_validate_password_update(
+    const char* current_password,
+    const char* new_password,
+    const char* confirm_password) {
+    return GuardValue<int32_t>(
+        static_cast<int32_t>(PasswordUpdateValidationError::CurrentPasswordRequired),
+        [&]() -> int32_t {
+            return static_cast<int32_t>(ValidatePasswordUpdate(
+                SafeStringView(current_password),
+                SafeStringView(new_password),
+                SafeStringView(confirm_password)));
+        });
 }
 
 int32_t cohavora_om_classify_error(
@@ -124,25 +135,33 @@ int32_t cohavora_om_classify_error(
     int32_t business_code,
     const char* raw_message,
     uint8_t force_token_expired) {
-    if (failure_layer < static_cast<int32_t>(HttpFailureLayer::None) ||
-        failure_layer > static_cast<int32_t>(HttpFailureLayer::Parse)) {
-        return static_cast<int32_t>(BusinessErrorKey::Unknown);
-    }
-    return static_cast<int32_t>(ClassifyOpenMeetingError(
-        static_cast<HttpFailureLayer>(failure_layer),
-        client_code,
-        business_code,
-        SafeStringView(raw_message),
-        force_token_expired != 0));
+    return GuardValue<int32_t>(
+        static_cast<int32_t>(BusinessErrorKey::Unknown),
+        [&]() -> int32_t {
+            if (failure_layer < static_cast<int32_t>(HttpFailureLayer::None) ||
+                failure_layer > static_cast<int32_t>(HttpFailureLayer::Parse)) {
+                return static_cast<int32_t>(BusinessErrorKey::Unknown);
+            }
+            return static_cast<int32_t>(ClassifyOpenMeetingError(
+                static_cast<HttpFailureLayer>(failure_layer),
+                client_code,
+                business_code,
+                SafeStringView(raw_message),
+                force_token_expired != 0));
+        });
 }
 
 uint8_t cohavora_om_route_is_valid(const char* route_path) {
-    return FindHttpRouteSpec(SafeStringView(route_path)).has_value() ? 1u : 0u;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        return FindHttpRouteSpec(SafeStringView(route_path)).has_value() ? 1u : 0u;
+    });
 }
 
 uint8_t cohavora_om_route_requires_auth(const char* route_path) {
-    const auto spec = FindHttpRouteSpec(SafeStringView(route_path));
-    return (spec && spec->requires_auth) ? 1u : 0u;
+    return GuardValue<uint8_t>(0u, [&]() -> uint8_t {
+        const auto spec = FindHttpRouteSpec(SafeStringView(route_path));
+        return (spec && spec->requires_auth) ? 1u : 0u;
+    });
 }
 
 cohavora_business_status cohavora_om_parse_envelope(
@@ -152,12 +171,12 @@ cohavora_business_status cohavora_om_parse_envelope(
     int32_t transport_error,
     cohavora_om_envelope_fn visitor,
     void* user_data) {
-    if (!visitor ||
-        transport_error < static_cast<int32_t>(HttpTransportErrorKind::None) ||
-        transport_error > static_cast<int32_t>(HttpTransportErrorKind::Cancelled)) {
-        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
-    }
-    try {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!visitor || (!body && body_len > 0) ||
+            transport_error < static_cast<int32_t>(HttpTransportErrorKind::None) ||
+            transport_error > static_cast<int32_t>(HttpTransportErrorKind::Cancelled)) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
         const auto env = ParseOpenMeetingEnvelope(
             http_status, body, body_len, static_cast<HttpTransportErrorKind>(transport_error));
         cohavora_om_envelope_view view{};
@@ -173,9 +192,7 @@ cohavora_business_status cohavora_om_parse_envelope(
         view.data_json = env.data_json.c_str();
         visitor(&view, user_data);
         return COHAVORA_BIZ_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
-    }
+    });
 }
 
 cohavora_om_http_session* cohavora_om_http_session_create(
@@ -236,67 +253,87 @@ cohavora_om_http_session* cohavora_om_http_session_create(
                     };
             }
         }
-        return new (std::nothrow) cohavora_om_http_session(std::move(hooks));
+        return new cohavora_om_http_session(std::move(hooks));
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    } catch (const std::exception&) {
+        return nullptr;
     } catch (...) {
         return nullptr;
     }
 }
 
 void cohavora_om_http_session_destroy(cohavora_om_http_session* session) {
-    delete session;
+    GuardVoid([&]() {
+        delete session;
+    });
 }
 
 void cohavora_om_http_session_set_debug_http(
     cohavora_om_http_session* session,
     uint8_t enabled) {
-    if (!session) return;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    session->engine.SetDebugHttpEnabled(enabled != 0);
+    GuardVoid([&]() {
+        if (!session) return;
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->engine.SetDebugHttpEnabled(enabled != 0);
+    });
 }
 
 int32_t cohavora_om_http_session_set_base_url(
     cohavora_om_http_session* session,
     const char* url) {
-    if (!session) return COHAVORA_ENDPOINT_UNCONFIGURED;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    return static_cast<int32_t>(session->engine.SetBaseUrl(SafeStringView(url)).status);
+    return GuardValue<int32_t>(COHAVORA_ENDPOINT_UNCONFIGURED, [&]() -> int32_t {
+        if (!session) return COHAVORA_ENDPOINT_UNCONFIGURED;
+        std::lock_guard<std::mutex> lock(session->mutex);
+        return static_cast<int32_t>(session->engine.SetBaseUrl(SafeStringView(url)).status);
+    });
 }
 
 int32_t cohavora_om_http_session_set_registration_base_url(
     cohavora_om_http_session* session,
     const char* url) {
-    if (!session) return COHAVORA_ENDPOINT_UNCONFIGURED;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    return static_cast<int32_t>(
-        session->engine.SetRegistrationBaseUrl(SafeStringView(url)).status);
+    return GuardValue<int32_t>(COHAVORA_ENDPOINT_UNCONFIGURED, [&]() -> int32_t {
+        if (!session) return COHAVORA_ENDPOINT_UNCONFIGURED;
+        std::lock_guard<std::mutex> lock(session->mutex);
+        return static_cast<int32_t>(
+            session->engine.SetRegistrationBaseUrl(SafeStringView(url)).status);
+    });
 }
 
 void cohavora_om_http_session_set_credentials(
     cohavora_om_http_session* session,
     const char* token,
     const char* user_id) {
-    if (!session) return;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    session->engine.SetSessionCredentials(SafeStringView(token), SafeStringView(user_id));
+    GuardVoid([&]() {
+        if (!session) return;
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->engine.SetSessionCredentials(SafeStringView(token), SafeStringView(user_id));
+    });
 }
 
 uint64_t cohavora_om_http_session_begin_login(cohavora_om_http_session* session) {
-    if (!session) return 0;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    return session->engine.BeginLoginTransition();
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        if (!session) return 0u;
+        std::lock_guard<std::mutex> lock(session->mutex);
+        return session->engine.BeginLoginTransition();
+    });
 }
 
 void cohavora_om_http_session_clear_credentials(cohavora_om_http_session* session) {
-    if (!session) return;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    session->engine.ClearSessionCredentials();
+    GuardVoid([&]() {
+        if (!session) return;
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->engine.ClearSessionCredentials();
+    });
 }
 
 uint64_t cohavora_om_http_session_auth_revision(const cohavora_om_http_session* session) {
-    if (!session) return 0;
-    auto* mut = const_cast<cohavora_om_http_session*>(session);
-    std::lock_guard<std::mutex> lock(mut->mutex);
-    return mut->engine.AuthRevision();
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        if (!session) return 0u;
+        auto* mut = const_cast<cohavora_om_http_session*>(session);
+        std::lock_guard<std::mutex> lock(mut->mutex);
+        return mut->engine.AuthRevision();
+    });
 }
 
 uint64_t cohavora_om_http_session_submit_post(
@@ -306,9 +343,9 @@ uint64_t cohavora_om_http_session_submit_post(
     const cohavora_http_submit_options* options,
     cohavora_http_completion_fn on_complete,
     void* user_data) {
-    if (!session || !route_path) return 0;
-    if (options && !HasValidStructSize(options)) return 0;
-    try {
+    return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
+        if (!session || !route_path) return 0u;
+        if (options && !HasValidStructSize(options)) return 0u;
         HttpSubmitOptions opts;
         if (options) {
             opts.custom_base_url = SafeString(options->custom_base_url);
@@ -343,9 +380,7 @@ uint64_t cohavora_om_http_session_submit_post(
                 view.operation_id = r.operation_id.c_str();
                 on_complete(&view, user_data);
             });
-    } catch (...) {
-        return 0;
-    }
+    });
 }
 
 void cohavora_om_http_session_on_response(
@@ -356,27 +391,31 @@ void cohavora_om_http_session_on_response(
     uint8_t response_started,
     const uint8_t* body,
     size_t body_len) {
-    if (!session) return;
-    if (transport_error < static_cast<int32_t>(HttpTransportErrorKind::None) ||
-        transport_error > static_cast<int32_t>(HttpTransportErrorKind::Cancelled)) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(session->mutex);
-    session->engine.OnHttpResponse(
-        request_id,
-        http_status,
-        static_cast<HttpTransportErrorKind>(transport_error),
-        response_started != 0,
-        body,
-        body_len);
+    GuardVoid([&]() {
+        if (!session || (!body && body_len > 0)) return;
+        if (transport_error < static_cast<int32_t>(HttpTransportErrorKind::None) ||
+            transport_error > static_cast<int32_t>(HttpTransportErrorKind::Cancelled)) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->engine.OnHttpResponse(
+            request_id,
+            http_status,
+            static_cast<HttpTransportErrorKind>(transport_error),
+            response_started != 0,
+            body,
+            body_len);
+    });
 }
 
 void cohavora_om_http_session_on_timer_fired(
     cohavora_om_http_session* session,
     uint64_t timer_id) {
-    if (!session) return;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    session->engine.OnTimerFired(timer_id);
+    GuardVoid([&]() {
+        if (!session) return;
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->engine.OnTimerFired(timer_id);
+    });
 }
 
 cohavora_user_event_stream* cohavora_user_event_stream_create(
@@ -492,65 +531,83 @@ cohavora_user_event_stream* cohavora_user_event_stream_create(
                 };
             }
         }
-        return new (std::nothrow) cohavora_user_event_stream(std::move(hooks));
+        return new cohavora_user_event_stream(std::move(hooks));
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    } catch (const std::exception&) {
+        return nullptr;
     } catch (...) {
         return nullptr;
     }
 }
 
 void cohavora_user_event_stream_destroy(cohavora_user_event_stream* stream) {
-    delete stream;
+    GuardVoid([&]() {
+        delete stream;
+    });
 }
 
 void cohavora_user_event_stream_set_debug_http(
     cohavora_user_event_stream* stream,
     uint8_t enabled) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.SetDebugHttpEnabled(enabled != 0);
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.SetDebugHttpEnabled(enabled != 0);
+    });
 }
 
 void cohavora_user_event_stream_set_endpoint(
     cohavora_user_event_stream* stream,
     const char* http_base_url) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.SetEndpoint(SafeStringView(http_base_url));
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.SetEndpoint(SafeStringView(http_base_url));
+    });
 }
 
 void cohavora_user_event_stream_set_credentials(
     cohavora_user_event_stream* stream,
     const char* token,
     uint64_t auth_generation) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.SetCredentials(SafeStringView(token), auth_generation);
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.SetCredentials(SafeStringView(token), auth_generation);
+    });
 }
 
 void cohavora_user_event_stream_clear_credentials(cohavora_user_event_stream* stream) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.ClearCredentials();
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.ClearCredentials();
+    });
 }
 
 void cohavora_user_event_stream_set_initial_since_seq(
     cohavora_user_event_stream* stream,
     int64_t seq,
     uint8_t force_reset) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.SetInitialSinceSeq(seq, force_reset != 0);
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.SetInitialSinceSeq(seq, force_reset != 0);
+    });
 }
 
 void cohavora_user_event_stream_set_manual_status(
     cohavora_user_event_stream* stream,
     int32_t manual_status) {
-    if (!stream) return;
-    const auto st = manual_status == COHAVORA_MANUAL_PRESENCE_AWAY
-        ? ManualPresenceStatus::Away
-        : ManualPresenceStatus::Online;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.SetManualPresenceStatus(st);
+    GuardVoid([&]() {
+        if (!stream) return;
+        const auto st = manual_status == COHAVORA_MANUAL_PRESENCE_AWAY
+            ? ManualPresenceStatus::Away
+            : ManualPresenceStatus::Online;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.SetManualPresenceStatus(st);
+    });
 }
 
 void cohavora_user_event_stream_send_presence_watch(
@@ -559,59 +616,71 @@ void cohavora_user_event_stream_send_presence_watch(
     size_t fixed_count,
     const char* const* viewport_user_ids,
     size_t viewport_count) {
-    if (!stream) return;
-    std::vector<std::string> fixed_vec;
-    std::vector<std::string> viewport_vec;
-    const std::vector<std::string>* fixed_ptr = nullptr;
-    const std::vector<std::string>* viewport_ptr = nullptr;
-    if (fixed_user_ids) {
-        fixed_vec.reserve(fixed_count);
-        for (size_t i = 0; i < fixed_count; ++i) fixed_vec.push_back(SafeString(fixed_user_ids[i]));
-        fixed_ptr = &fixed_vec;
-    }
-    if (viewport_user_ids) {
-        viewport_vec.reserve(viewport_count);
-        for (size_t i = 0; i < viewport_count; ++i) {
-            viewport_vec.push_back(SafeString(viewport_user_ids[i]));
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::vector<std::string> fixed_vec;
+        std::vector<std::string> viewport_vec;
+        const std::vector<std::string>* fixed_ptr = nullptr;
+        const std::vector<std::string>* viewport_ptr = nullptr;
+        if (fixed_user_ids) {
+            fixed_vec.reserve(fixed_count);
+            for (size_t i = 0; i < fixed_count; ++i) fixed_vec.push_back(SafeString(fixed_user_ids[i]));
+            fixed_ptr = &fixed_vec;
         }
-        viewport_ptr = &viewport_vec;
-    }
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.SendPresenceWatch(fixed_ptr, viewport_ptr);
+        if (viewport_user_ids) {
+            viewport_vec.reserve(viewport_count);
+            for (size_t i = 0; i < viewport_count; ++i) {
+                viewport_vec.push_back(SafeString(viewport_user_ids[i]));
+            }
+            viewport_ptr = &viewport_vec;
+        }
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.SendPresenceWatch(fixed_ptr, viewport_ptr);
+    });
 }
 
 void cohavora_user_event_stream_start(cohavora_user_event_stream* stream) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.Start();
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.Start();
+    });
 }
 
 void cohavora_user_event_stream_stop(cohavora_user_event_stream* stream) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.Stop();
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.Stop();
+    });
 }
 
 void cohavora_user_event_stream_notify_foreground_resume(cohavora_user_event_stream* stream) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.NotifyForegroundResume();
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.NotifyForegroundResume();
+    });
 }
 
 void cohavora_user_event_stream_ack_event_delivered(
     cohavora_user_event_stream* stream,
     int64_t seq) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.AckEventDelivered(seq);
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.AckEventDelivered(seq);
+    });
 }
 
 void cohavora_user_event_stream_on_ws_open(
     cohavora_user_event_stream* stream,
     uint64_t connection_id) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.OnWsOpen(connection_id);
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.OnWsOpen(connection_id);
+    });
 }
 
 void cohavora_user_event_stream_on_ws_text(
@@ -619,9 +688,11 @@ void cohavora_user_event_stream_on_ws_text(
     uint64_t connection_id,
     const char* json_text,
     size_t json_len) {
-    if (!stream || !json_text) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.OnWsTextFrame(connection_id, std::string_view(json_text, json_len));
+    GuardVoid([&]() {
+        if (!stream || !json_text) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.OnWsTextFrame(connection_id, std::string_view(json_text, json_len));
+    });
 }
 
 void cohavora_user_event_stream_on_ws_closed(
@@ -629,9 +700,11 @@ void cohavora_user_event_stream_on_ws_closed(
     uint64_t connection_id,
     uint16_t close_code,
     const char* reason) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.OnWsClosed(connection_id, close_code, SafeStringView(reason));
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.OnWsClosed(connection_id, close_code, SafeStringView(reason));
+    });
 }
 
 void cohavora_user_event_stream_on_ws_error(
@@ -639,29 +712,37 @@ void cohavora_user_event_stream_on_ws_error(
     uint64_t connection_id,
     uint32_t http_status,
     const char* detail) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.OnWsError(connection_id, http_status, SafeStringView(detail));
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.OnWsError(connection_id, http_status, SafeStringView(detail));
+    });
 }
 
 void cohavora_user_event_stream_on_timer_fired(
     cohavora_user_event_stream* stream,
     uint64_t timer_id) {
-    if (!stream) return;
-    std::lock_guard<std::mutex> lock(stream->mutex);
-    stream->engine.OnTimerFired(timer_id);
+    GuardVoid([&]() {
+        if (!stream) return;
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        stream->engine.OnTimerFired(timer_id);
+    });
 }
 
 int32_t cohavora_user_event_stream_state(const cohavora_user_event_stream* stream) {
-    if (!stream) return COHAVORA_EVENT_STREAM_DISCONNECTED;
-    auto* mut = const_cast<cohavora_user_event_stream*>(stream);
-    std::lock_guard<std::mutex> lock(mut->mutex);
-    return static_cast<int32_t>(mut->engine.State());
+    return GuardValue<int32_t>(COHAVORA_EVENT_STREAM_DISCONNECTED, [&]() -> int32_t {
+        if (!stream) return COHAVORA_EVENT_STREAM_DISCONNECTED;
+        auto* mut = const_cast<cohavora_user_event_stream*>(stream);
+        std::lock_guard<std::mutex> lock(mut->mutex);
+        return static_cast<int32_t>(mut->engine.State());
+    });
 }
 
 int64_t cohavora_user_event_stream_last_seq(const cohavora_user_event_stream* stream) {
-    if (!stream) return 0;
-    auto* mut = const_cast<cohavora_user_event_stream*>(stream);
-    std::lock_guard<std::mutex> lock(mut->mutex);
-    return mut->engine.LastSeq();
+    return GuardValue<int64_t>(0, [&]() -> int64_t {
+        if (!stream) return 0;
+        auto* mut = const_cast<cohavora_user_event_stream*>(stream);
+        std::lock_guard<std::mutex> lock(mut->mutex);
+        return mut->engine.LastSeq();
+    });
 }

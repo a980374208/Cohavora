@@ -17,8 +17,8 @@ class CohavoraFcmMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
         val signal = PushWakeSignal.parse(remoteMessage.data) ?: return
-        Log.i(LOG_TAG, "[Push] FCM wake signal type=${signal.type} callId=${signal.callId}")
-        PushWakeManager.handleWakeSignalBlocking(applicationContext, signal)
+        val handled = PushWakeManager.handleWakeSignalBlocking(applicationContext, signal)
+        Log.i(LOG_TAG, "[Push] FCM wake signal event=${signal.eventKind} handled=$handled")
     }
 
     private companion object {

@@ -47,7 +47,6 @@ internal object MeetingAssistantTools {
         Transcript("get_recent_transcripts", "Read recent meeting captions"),
         Telemetry("get_telemetry_snapshot", "Read projected network diagnostics"),
         Preferences("get_client_preferences", "Read supported client preferences", availability = Availability.Always),
-        JoinPreferences("get_join_media_preferences", "Read join microphone, camera and camera mirror preferences", availability = Availability.Always),
         ListMediaDevices("list_media_devices", "List available camera, microphone, and speaker devices along with the currently selected camera preference and audio route", availability = Availability.Always),
         GetAppUpdateStatus("get_app_update_status", "Read the application name, current version, update channel support, and current software update status", availability = Availability.Always),
         CheckForUpdates("check_for_updates", "Trigger a software update check and return the current update status", availability = Availability.Always),
@@ -65,7 +64,6 @@ internal object MeetingAssistantTools {
         Leave("leave_meeting", "Leave the meeting or, for the host, end it for all (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
         Moderation("moderate_participants", "Host only. Mute all, request participant mic/camera, transfer host, remove participant, or update whiteboard permissions (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true),
         UpdatePreferences("update_client_preferences", "Update supported Android client preferences (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.Always),
-        SetJoinMediaPreferences("set_join_media_preferences", "Update join microphone, camera, camera mirror, or preferred front camera preferences (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.Always),
         ControlAppUpdate("control_app_update", "Download, install, or cancel a client software update (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.Always),
         JoinOrStartMeeting("join_or_start_meeting", "Join an existing meeting by ID or start an instant quick meeting when not currently in a meeting (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, availability = Availability.LobbyOnly),
         ScheduleMeeting("schedule_meeting", "Schedule a new one-time or recurring meeting (requires user confirmation — call this tool directly to show the Confirm/Cancel prompt)", true, account = true, availability = Availability.Always),
@@ -203,13 +201,6 @@ internal object MeetingAssistantTools {
                     field("copilot_auto_captions", "boolean")
                     field("copilot_translate", "boolean")
                     field("copilot_auto_minutes", "boolean")
-                }
-                Tool.SetJoinMediaPreferences -> {
-                    field("enable_microphone_on_join", "boolean")
-                    field("enable_camera_on_join", "boolean")
-                    field("cam_mirror", "boolean")
-                    field("mirror_mode", "string", choices = listOf("off", "local_only", "local_and_remote"))
-                    field("prefer_front_camera", "boolean")
                 }
                 Tool.ControlAppUpdate -> {
                     field("action", "string", true, listOf("download", "install", "cancel"))
@@ -425,7 +416,6 @@ internal object MeetingAssistantTools {
             }
             Tool.Moderation -> prepareModeration(args, state, host, context)
             Tool.UpdatePreferences -> prepareUpdatePreferences(args)
-            Tool.SetJoinMediaPreferences -> prepareSetJoinMediaPreferences(args, context)
             Tool.ControlAppUpdate -> prepareControlAppUpdate(args, state, context, inMeeting)
             Tool.JoinOrStartMeeting -> prepareJoinOrStartMeeting(args, state, context, inMeeting)
             Tool.ScheduleMeeting -> prepareScheduleMeeting(args, context, isUpdate = false)
@@ -698,100 +688,6 @@ internal object MeetingAssistantTools {
         return Action(
             Tool.UpdatePreferences,
             AppStrings.get(S.media_assistant_preview_update_prefs, lines.joinToString("\n")),
-            args = norm,
-        )
-    }
-
-    private fun prepareSetJoinMediaPreferences(
-        args: JSONObject,
-        context: MeetingAssistantReadContext,
-    ): Action {
-        onlyKeys(
-            args,
-            "enable_microphone_on_join",
-            "enable_camera_on_join",
-            "cam_mirror",
-            "mirror_mode",
-            "prefer_front_camera",
-        )
-        val hasCamMirror = args.has("cam_mirror") && !args.isNull("cam_mirror")
-        val hasMirrorMode = args.has("mirror_mode") && !args.isNull("mirror_mode")
-        require(!(hasCamMirror && hasMirrorMode))
-        val cur = context.preferences
-        val norm = JSONObject()
-        val lines = ArrayList<String>()
-        val onLabel = AppStrings.get(S.media_assistant_state_on)
-        val offLabel = AppStrings.get(S.media_assistant_state_off)
-        val offMutedLabel = AppStrings.get(S.media_assistant_state_off_muted)
-        if (args.has("enable_microphone_on_join") && !args.isNull("enable_microphone_on_join")) {
-            val v = boolArg(args, "enable_microphone_on_join")
-            norm.put("enable_microphone_on_join", v)
-            lines.add(
-                AppStrings.get(
-                    S.media_assistant_pref_transition,
-                    AppStrings.get(S.media_assistant_join_pref_mic),
-                    if (cur.autoMicOnJoin) onLabel else offMutedLabel,
-                    if (v) onLabel else offMutedLabel,
-                ),
-            )
-        }
-        if (args.has("enable_camera_on_join") && !args.isNull("enable_camera_on_join")) {
-            val v = boolArg(args, "enable_camera_on_join")
-            norm.put("enable_camera_on_join", v)
-            lines.add(
-                AppStrings.get(
-                    S.media_assistant_pref_transition,
-                    AppStrings.get(S.media_assistant_join_pref_cam),
-                    if (cur.autoCamOnJoin) onLabel else offLabel,
-                    if (v) onLabel else offLabel,
-                ),
-            )
-        }
-        if (hasCamMirror) {
-            val v = boolArg(args, "cam_mirror")
-            norm.put("cam_mirror", v)
-            lines.add(
-                AppStrings.get(
-                    S.media_assistant_pref_transition,
-                    AppStrings.get(S.media_assistant_pref_cam_mirror),
-                    if (cur.camMirror) onLabel else offLabel,
-                    if (v) onLabel else offLabel,
-                ),
-            )
-        }
-        if (hasMirrorMode) {
-            val raw = (args.opt("mirror_mode") as? String ?: error("invalid mirror_mode")).trim().lowercase(Locale.ROOT)
-            val mirror = when (raw) {
-                "off", "none" -> false
-                "local_only", "local", "local_and_remote", "all", "both" -> true
-                else -> error("invalid mirror_mode")
-            }
-            norm.put("cam_mirror", mirror)
-            lines.add(
-                AppStrings.get(
-                    S.media_assistant_pref_transition,
-                    AppStrings.get(S.media_assistant_pref_cam_mirror),
-                    if (cur.camMirror) onLabel else offLabel,
-                    if (mirror) onLabel else offLabel,
-                ),
-            )
-        }
-        if (args.has("prefer_front_camera") && !args.isNull("prefer_front_camera")) {
-            val v = boolArg(args, "prefer_front_camera")
-            norm.put("prefer_front_camera", v)
-            lines.add(
-                AppStrings.get(
-                    S.media_assistant_pref_transition,
-                    AppStrings.get(S.media_assistant_pref_prefer_front_cam),
-                    if (cur.preferFrontCamera) onLabel else offLabel,
-                    if (v) onLabel else offLabel,
-                ),
-            )
-        }
-        require(lines.isNotEmpty())
-        return Action(
-            Tool.SetJoinMediaPreferences,
-            AppStrings.get(S.media_assistant_preview_set_join_prefs, lines.joinToString("\n")),
             args = norm,
         )
     }
@@ -1470,12 +1366,6 @@ internal object MeetingAssistantTools {
                     .put("copilotTranslate", it.copilotTranslate)
                     .put("copilotAutoMinutes", it.copilotAutoMinutes)
             }
-            Tool.JoinPreferences -> context.preferences.let {
-                JSONObject().put("autoMicOnJoin", it.autoMicOnJoin).put("autoCamOnJoin", it.autoCamOnJoin)
-                    .put("enableMicrophoneOnJoin", it.autoMicOnJoin).put("defaultMutedOnJoin", !it.autoMicOnJoin)
-                    .put("enableCameraOnJoin", it.autoCamOnJoin)
-                    .put("preferFrontCamera", it.preferFrontCamera).put("camMirror", it.camMirror)
-            }
             Tool.ListMediaDevices -> {
                 val snap = context.mediaDevices
                 val cameras = JSONArray(snap.cameras.map { cam ->
@@ -1544,8 +1434,8 @@ internal object MeetingAssistantTools {
                     .filter {
                         query.isEmpty() || it.name.contains(query, true) || it.department.contains(query, true) ||
                             it.remark.contains(query, true) || it.email.contains(query, true) ||
-                            it.account.contains(query, true) || it.phone.contains(query, true) ||
-                            it.title.contains(query, true) || it.userId.contains(query, true)
+                            it.account.contains(query, true) || it.employeeNo.contains(query, true) ||
+                            it.phone.contains(query, true) || it.title.contains(query, true)
                     }
                     .filter { (resolvedGroupId.isEmpty() || resolvedGroupId in it.groupIds) && (!favorites || it.starred) }
                     .take(max).map {

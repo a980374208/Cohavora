@@ -5,6 +5,9 @@ import {
   RawNapiAttachmentRecoveryResult,
   RawNapiAttachmentStepListResult,
   RawNapiAttachmentValidation,
+  RawNapiBiometricLogoutEffect,
+  RawNapiBiometricPolicyDecision,
+  RawNapiBiometricPolicyInput,
   RawNapiCallInviteSnapshot,
   RawNapiCallLiveKitMeta,
   RawNapiCallSessionMeta,
@@ -159,6 +162,38 @@ class CallInviteRecord {
   constructor(selfUserId: string) {
     this.selfUserId = selfUserId;
   }
+}
+
+export interface NativeBiometricPolicyInput {
+  hasSavedToken: boolean;
+  biometricProtected: boolean;
+  deviceBiometricReady: boolean;
+  lockedByUser: boolean;
+  exitedFromError: boolean;
+  rememberAccount: boolean;
+  enrollPromptDismissed: boolean;
+  isGuest: boolean;
+  isColdStart: boolean;
+  biometricPromptActive: boolean;
+}
+
+export interface NativeBiometricPolicyDecision {
+  loginMode: number;
+  logoutMode: number;
+  shouldAutoPromptBiometric: boolean;
+  shouldInvalidateBiometricBinding: boolean;
+  shouldShowEnrollPrompt: boolean;
+  showPasswordFormAndBiometricCardOnly: boolean;
+  shouldHideUnprotectedResume: boolean;
+}
+
+export interface NativeBiometricLogoutEffect {
+  shouldRevokeServerToken: boolean;
+  shouldClearSavedCredentials: boolean;
+  shouldClearBiometricBinding: boolean;
+  shouldSetLockedByUser: boolean;
+  shouldStopEventStream: boolean;
+  shouldUnbindPushToken: boolean;
 }
 
 /**
@@ -783,6 +818,116 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge.mod('rcRuntimeStop').rcRuntimeStop(ext, reason);
   }
 
+  public static rcDecodeWireMessage(wire: ArrayBuffer): NativeRcMessage | null {
+    const res = BusinessNativeBridge.mod('rcDecodeMessage').rcDecodeMessage(wire);
+    if (res.status !== 0 || res.message === null) {
+      return null;
+    }
+    const m: RawNapiRcMessage = res.message;
+    const mappedInput: NativeRcInput = {
+      kind: m.input.kind,
+      x: m.input.x,
+      y: m.input.y,
+      code: m.input.code,
+      down: m.input.down,
+      extended: m.input.extended
+    };
+    return {
+      kind: m.kind,
+      request: m.request,
+      grant: m.grant,
+      track: m.track,
+      share: m.share,
+      epoch: m.epoch,
+      sequence: m.sequence,
+      challenge: m.challenge,
+      width: m.width,
+      height: m.height,
+      input: mappedInput,
+      inputEpoch: m.inputEpoch,
+      paused: m.paused
+    };
+  }
+
+  public static rcInputShaperCreate(): number {
+    const ext: Object | null = BusinessNativeBridge.mod('rcInputShaperCreate').rcInputShaperCreate();
+    if (ext === null) {
+      throw new CohavoraNativeAbiError('rcInputShaperCreate', 'Native RC input shaper was null.');
+    }
+    return KernelNativeBridge.registerExternalHandle(ext);
+  }
+
+  public static rcInputShaperDestroy(handle: number): void {
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(handle);
+    if (ext !== null) {
+      BusinessNativeBridge.mod('rcInputShaperDestroy').rcInputShaperDestroy(ext);
+    }
+  }
+
+  public static rcInputShaperReset(handle: number): void {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('rcInputShaperReset', handle);
+    BusinessNativeBridge.mod('rcInputShaperReset').rcInputShaperReset(ext);
+  }
+
+  public static rcInputShaperOffer(
+    handle: number,
+    input: NativeRcInput,
+    nowMs: number,
+    softBackpressure: boolean
+  ): Array<NativeRcInput> {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('rcInputShaperOffer', handle);
+    const rawIn: RawNapiRcInput = {
+      kind: input.kind,
+      x: input.x,
+      y: input.y,
+      code: input.code,
+      down: input.down,
+      extended: input.extended
+    };
+    const res = BusinessNativeBridge
+      .mod('rcInputShaperOffer')
+      .rcInputShaperOffer(ext, rawIn, nowMs, softBackpressure);
+    KernelNativeBridge.assertStatus('rcInputShaperOffer', res.status);
+    const out: Array<NativeRcInput> = [];
+    for (let i: number = 0; i < res.items.length; i++) {
+      const item: RawNapiRcInput = res.items[i];
+      out.push({
+        kind: item.kind,
+        x: item.x,
+        y: item.y,
+        code: item.code,
+        down: item.down,
+        extended: item.extended
+      });
+    }
+    return out;
+  }
+
+  public static rcInputShaperFlush(
+    handle: number,
+    nowMs: number,
+    softBackpressure: boolean
+  ): Array<NativeRcInput> {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('rcInputShaperFlush', handle);
+    const res = BusinessNativeBridge
+      .mod('rcInputShaperFlush')
+      .rcInputShaperFlush(ext, nowMs, softBackpressure);
+    KernelNativeBridge.assertStatus('rcInputShaperFlush', res.status);
+    const out: Array<NativeRcInput> = [];
+    for (let i: number = 0; i < res.items.length; i++) {
+      const item: RawNapiRcInput = res.items[i];
+      out.push({
+        kind: item.kind,
+        x: item.x,
+        y: item.y,
+        code: item.code,
+        down: item.down,
+        extended: item.extended
+      });
+    }
+    return out;
+  }
+
   public static remoteControlEncodeInputEvent(event: NativeControlInputEvent): ArrayBuffer {
     const mod: CohavoraOhosNapiModule = BusinessNativeBridge.mod('rcEncodeMessage');
     const msg: RawNapiRcMessage = {
@@ -968,17 +1113,79 @@ export class BusinessNativeBridge {
   public static userEventRetryNext(
     attempt: number,
     statusCode: number,
-    _errorMessage: string
+    errorMessage: string
   ): NativeRetrySchedule {
     const mod: CohavoraOhosNapiModule = BusinessNativeBridge.mod('eventsRetryDelayMs');
-    const rej: number = mod.authClassifyCredentialRejection(statusCode);
-    const terminal: boolean = rej !== 0 || statusCode === 401;
-    const delayMs: number = terminal ? 0 : mod.eventsRetryDelayMs(500, 15000, attempt, 0);
+    const rejV2: number = BusinessNativeBridge.authClassifyRejectionV2(statusCode, 0, errorMessage);
+    const recoverable: boolean = rejV2 === 0 || rejV2 === 1 || rejV2 === 7;
+    const delayMs: number = recoverable ? mod.eventsRetryDelayMs(500, 15000, attempt, 0) : 0;
     return {
-      shouldRetry: !terminal,
+      shouldRetry: recoverable,
       delayMs: Math.max(0, delayMs),
       attempt: attempt + 1,
-      terminal: terminal
+      terminal: !recoverable
+    };
+  }
+
+  public static biometricPolicyEvaluate(
+    input: NativeBiometricPolicyInput
+  ): NativeBiometricPolicyDecision {
+    const rawIn: RawNapiBiometricPolicyInput = {
+      hasSavedToken: input.hasSavedToken,
+      biometricProtected: input.biometricProtected,
+      deviceBiometricReady: input.deviceBiometricReady,
+      lockedByUser: input.lockedByUser,
+      exitedFromError: input.exitedFromError,
+      rememberAccount: input.rememberAccount,
+      enrollPromptDismissed: input.enrollPromptDismissed,
+      isGuest: input.isGuest,
+      isColdStart: input.isColdStart,
+      biometricPromptActive: input.biometricPromptActive
+    };
+    const res: RawNapiBiometricPolicyDecision = BusinessNativeBridge
+      .mod('biometricPolicyEvaluate')
+      .biometricPolicyEvaluate(rawIn);
+    return {
+      loginMode: res.loginMode,
+      logoutMode: res.logoutMode,
+      shouldAutoPromptBiometric: res.shouldAutoPromptBiometric,
+      shouldInvalidateBiometricBinding: res.shouldInvalidateBiometricBinding,
+      shouldShowEnrollPrompt: res.shouldShowEnrollPrompt,
+      showPasswordFormAndBiometricCardOnly: res.showPasswordFormAndBiometricCardOnly,
+      shouldHideUnprotectedResume: res.shouldHideUnprotectedResume
+    };
+  }
+
+  public static biometricPolicyOnLogoutChoice(
+    biometricProtected: boolean,
+    choice: number
+  ): NativeBiometricLogoutEffect {
+    const res: RawNapiBiometricLogoutEffect = BusinessNativeBridge
+      .mod('biometricPolicyOnLogoutChoice')
+      .biometricPolicyOnLogoutChoice(biometricProtected, choice);
+    return {
+      shouldRevokeServerToken: res.shouldRevokeServerToken,
+      shouldClearSavedCredentials: res.shouldClearSavedCredentials,
+      shouldClearBiometricBinding: res.shouldClearBiometricBinding,
+      shouldSetLockedByUser: res.shouldSetLockedByUser,
+      shouldStopEventStream: res.shouldStopEventStream,
+      shouldUnbindPushToken: res.shouldUnbindPushToken
+    };
+  }
+
+  public static biometricPolicyOnServerRejection(
+    rejectionV2: number
+  ): NativeBiometricLogoutEffect {
+    const res: RawNapiBiometricLogoutEffect = BusinessNativeBridge
+      .mod('biometricPolicyOnServerRejection')
+      .biometricPolicyOnServerRejection(rejectionV2);
+    return {
+      shouldRevokeServerToken: res.shouldRevokeServerToken,
+      shouldClearSavedCredentials: res.shouldClearSavedCredentials,
+      shouldClearBiometricBinding: res.shouldClearBiometricBinding,
+      shouldSetLockedByUser: res.shouldSetLockedByUser,
+      shouldStopEventStream: res.shouldStopEventStream,
+      shouldUnbindPushToken: res.shouldUnbindPushToken
     };
   }
 
@@ -1014,9 +1221,7 @@ export class BusinessNativeBridge {
       .callInviteReduceJson(ext, eventJson, nowMs, localInMeeting);
     const rec: CallInviteRecord | undefined = BusinessNativeBridge.callRecords.get(handle);
     if (rec !== undefined) {
-      if (res.activeCallId.length > 0) {
-        rec.activeCallId = res.activeCallId;
-      }
+      rec.activeCallId = res.activeCallId;
       rec.phaseName = res.phase;
     }
     return {
@@ -1285,6 +1490,74 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge
       .mod('chatBuildMediaResumeJson')
       .chatBuildMediaResumeJson(wireTransferId, missingChunks);
+  }
+
+  public static chatTextDedupCreate(): number {
+    const ext: Object | null = BusinessNativeBridge.mod('chatTextDedupCreate').chatTextDedupCreate();
+    if (ext === null) {
+      throw new CohavoraNativeAbiError('chatTextDedupCreate', 'Native chat text dedup was null.');
+    }
+    return KernelNativeBridge.registerExternalHandle(ext);
+  }
+
+  public static chatTextDedupDestroy(handle: number): void {
+    const ext: Object | null = KernelNativeBridge.releaseExternalHandle(handle);
+    if (ext !== null) {
+      BusinessNativeBridge.mod('chatTextDedupDestroy').chatTextDedupDestroy(ext);
+    }
+  }
+
+  public static chatTextDedupClear(handle: number): void {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('chatTextDedupClear', handle);
+    BusinessNativeBridge.mod('chatTextDedupClear').chatTextDedupClear(ext);
+  }
+
+  public static chatTextDedupTryAdmit(
+    handle: number,
+    coordinatorSession: number,
+    nativeRoomGeneration: number,
+    participantIncarnation: number,
+    encryptionRevision: number,
+    roomSid: string,
+    senderIdentity: string,
+    wireMsgId: string,
+    nowMs: number
+  ): boolean {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('chatTextDedupTryAdmit', handle);
+    return BusinessNativeBridge
+      .mod('chatTextDedupTryAdmit')
+      .chatTextDedupTryAdmit(
+        ext,
+        coordinatorSession,
+        nativeRoomGeneration,
+        participantIncarnation,
+        encryptionRevision,
+        roomSid,
+        senderIdentity,
+        wireMsgId,
+        nowMs
+      );
+  }
+
+  public static chatFormatRemoteUiId(
+    senderIdentity: string,
+    wireMsgId: string,
+    seq: number,
+    localCounter: number
+  ): string {
+    return BusinessNativeBridge
+      .mod('chatFormatRemoteUiId')
+      .chatFormatRemoteUiId(senderIdentity, wireMsgId, seq, localCounter);
+  }
+
+  public static chatCanRemoteRecall(
+    actorIdentity: string,
+    entryIsMine: boolean,
+    entrySenderIdentity: string
+  ): boolean {
+    return BusinessNativeBridge
+      .mod('chatCanRemoteRecall')
+      .chatCanRemoteRecall(actorIdentity, entryIsMine, entrySenderIdentity);
   }
 
   public static attachmentAssemblerCreate(): number {
@@ -2259,12 +2532,66 @@ export class BusinessNativeBridge {
       .accountEvaluateSavedSession(biometricEnabled, hasToken, autoLogin, allowedAfterLogout);
   }
 
+  public static readonly PASSWORD_UPDATE_OK: number = 0;
+  public static readonly PASSWORD_UPDATE_CURRENT_REQUIRED: number = 1;
+  public static readonly PASSWORD_UPDATE_NEW_LENGTH: number = 2;
+  public static readonly PASSWORD_UPDATE_CONFIRM_MISMATCH: number = 3;
+  public static readonly PASSWORD_UPDATE_SAME_AS_CURRENT: number = 4;
+
+  public static accountValidatePasswordUpdate(
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string
+  ): number {
+    return BusinessNativeBridge
+      .mod('accountValidatePasswordUpdate')
+      .accountValidatePasswordUpdate(currentPassword, newPassword, confirmPassword);
+  }
+
   public static authCanRetryWithoutResponse(path: string): boolean {
     return BusinessNativeBridge.mod('authCanRetryWithoutResponse').authCanRetryWithoutResponse(path);
   }
 
   public static authClassifyCredentialRejection(statusCode: number): number {
     return BusinessNativeBridge.mod('authClassifyCredentialRejection').authClassifyCredentialRejection(statusCode);
+  }
+
+  public static authClassifyRejectionV2(httpStatus: number, businessCode: number, reason: string): number {
+    return BusinessNativeBridge
+      .mod('authClassifyRejectionV2')
+      .authClassifyRejectionV2(httpStatus, businessCode, reason);
+  }
+
+  public static authCanReplayAfterRefresh(path: string): boolean {
+    return BusinessNativeBridge.mod('authCanReplayAfterRefresh').authCanReplayAfterRefresh(path);
+  }
+
+  public static authNextProactiveRefreshDelayMs(
+    clientNowMs: number,
+    serverClockOffsetMs: number,
+    accessIssuedAtMs: number,
+    accessExpiresAtMs: number,
+    jitterPermille: number
+  ): number {
+    return BusinessNativeBridge
+      .mod('authNextProactiveRefreshDelayMs')
+      .authNextProactiveRefreshDelayMs(
+        clientNowMs,
+        serverClockOffsetMs,
+        accessIssuedAtMs,
+        accessExpiresAtMs,
+        jitterPermille
+      );
+  }
+
+  public static authDecideRecoveryAction(
+    rejectionV2: number,
+    refreshTransportFailed: boolean,
+    hasRefreshToken: boolean
+  ): number {
+    return BusinessNativeBridge
+      .mod('authDecideRecoveryAction')
+      .authDecideRecoveryAction(rejectionV2, refreshTransportFailed, hasRefreshToken);
   }
 
   public static endpointEvaluate(rawUrl: string, debugHttp: boolean): NativeEndpointEvaluateResult {
@@ -2311,12 +2638,11 @@ export class BusinessNativeBridge {
 
   public static annotationPacketDecodeJson(
     senderIdentity: string,
-    rawJson: string,
-    scoped: boolean
+    rawJson: string
   ): string {
     return BusinessNativeBridge
       .mod('annotationPacketDecodeJson')
-      .annotationPacketDecodeJson(senderIdentity, rawJson, scoped);
+      .annotationPacketDecodeJson(senderIdentity, rawJson);
   }
 
   public static moderationEncodeJson(
@@ -2357,6 +2683,18 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge
       .mod('moderationDecodeStreamOperateLocal')
       .moderationDecodeStreamOperateLocal(payload, localUserId);
+  }
+
+  public static moderationEncodeHandJson(raised: boolean): string {
+    return BusinessNativeBridge
+      .mod('moderationEncodeHandJson')
+      .moderationEncodeHandJson(raised);
+  }
+
+  public static moderationDecodeHandJson(rawJson: string): number {
+    return BusinessNativeBridge
+      .mod('moderationDecodeHandJson')
+      .moderationDecodeHandJson(rawJson);
   }
 
   public static transcriptCreate(maxEntries: number): Object {

@@ -113,6 +113,15 @@ private:
 };
 
 /// Reader for incoming text streams.
+///
+/// Ordered/contiguous stream contract:
+/// - Streams are delivered over the reliable DataChannel with strictly
+///   monotonically increasing chunk_index values starting at 0.
+/// - Readers do NOT reorder or buffer gapped out-of-order chunks; any gap,
+///   duplicate, or out-of-order chunk_index immediately transitions the reader
+///   to failed/closed with kDataStreamChunkSequenceMismatch.
+/// - close_reason() returns the first terminal failure/close reason (or empty
+///   string on clean completion) and remains immutable once closed.
 class TextStreamReader {
 public:
     explicit TextStreamReader(TextStreamInfo info);
@@ -141,7 +150,7 @@ public:
     bool is_failed() const;
     std::string close_reason() const;
 
-    /// Called by Room when a new chunk arrives
+    /// Called by Room when a new chunk arrives (contiguous chunk_index == next_chunk_index_).
     void OnChunkUpdate(const std::string& text);
     bool TryOnChunkUpdate(const std::string& text);
     bool TryOnChunkUpdate(uint64_t chunk_index, const std::string& text);
@@ -175,6 +184,15 @@ private:
 };
 
 /// Reader for incoming byte streams.
+///
+/// Ordered/contiguous stream contract:
+/// - Streams are delivered over the reliable DataChannel with strictly
+///   monotonically increasing chunk_index values starting at 0.
+/// - Readers do NOT reorder or buffer gapped out-of-order chunks; any gap,
+///   duplicate, or out-of-order chunk_index immediately transitions the reader
+///   to failed/closed with kDataStreamChunkSequenceMismatch.
+/// - close_reason() returns the first terminal failure/close reason (or empty
+///   string on clean completion) and remains immutable once closed.
 class ByteStreamReader {
 public:
     explicit ByteStreamReader(ByteStreamInfo info);
@@ -204,7 +222,7 @@ public:
     bool is_failed() const;
     std::string close_reason() const;
 
-    /// Called by Room when a new chunk arrives
+    /// Called by Room when a new chunk arrives (contiguous chunk_index == next_chunk_index_).
     void OnChunkUpdate(const uint8_t* data, size_t size);
     bool TryOnChunkUpdate(const uint8_t* data, size_t size);
     bool TryOnChunkUpdate(uint64_t chunk_index,
@@ -245,6 +263,8 @@ private:
 // =========================================================================
 
 /// Callback function to emit a proto::DataPacket through the underlying DataChannel.
+/// DataStream writers always publish with reliable=true to preserve ordered,
+/// contiguous chunk delivery (chunk_index 0, 1, 2, ...).
 using StreamPacketPublisher = std::function<bool(const proto::DataPacket& packet, bool reliable)>;
 
 class BaseStreamWriter {

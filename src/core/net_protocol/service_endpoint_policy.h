@@ -17,6 +17,14 @@ enum class CredentialValidationError : int32_t {
     PasswordLength = 2,
 };
 
+enum class PasswordUpdateValidationError : int32_t {
+    None = 0,
+    CurrentPasswordRequired = 1,
+    NewPasswordLength = 2,
+    ConfirmMismatch = 3,
+    SameAsCurrent = 4,
+};
+
 enum class ServiceEndpointStatus : int32_t {
     Unconfigured = 0,
     InvalidUrl = 1,
@@ -61,6 +69,11 @@ bool IsGlobalDebugHttpEnabled() noexcept;
 CredentialValidationError ValidateAccountCredentials(
     std::string_view account,
     std::string_view password) noexcept;
+
+PasswordUpdateValidationError ValidatePasswordUpdate(
+    std::string_view current_password,
+    std::string_view new_password,
+    std::string_view confirm_password) noexcept;
 
 // Multi-round percent-decode check preventing encoded slash/backslash/dot traversal.
 bool HasSafeServicePath(std::string_view encoded_path) noexcept;

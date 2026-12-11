@@ -1,21 +1,13 @@
 import { JSON } from '@kit.ArkTS';
 import {
-  BusinessNativeBridge,
-  NativeAnnotationDrawEvent,
-  NativeAnnotationPoint
+  BusinessNativeBridge
 } from 'core_kernel';
 import {
-  AnnotationDrawAction,
   AnnotationPoint,
   AnnotationStroke,
   AnnotationTool
 } from 'core_model';
 import { JsonFieldReader } from 'core_network';
-
-export interface DecodedAnnotationPacket {
-  action: AnnotationDrawAction;
-  stroke: AnnotationStroke;
-}
 
 export interface DecodedAnnotationV2Packet {
   action: string;
@@ -45,13 +37,15 @@ export class AnnotationPacketCodec {
     text: string = '',
     laserPoint: AnnotationPoint | null = null
   ): string {
+    if (revision <= 0 || shareOwner.length === 0 || shareTrackSid.length === 0) {
+      return '';
+    }
     const req: Record<string, Object> = {};
     req['action'] = AnnotationPacketCodec.actionToInt(action);
     req['shareOwner'] = shareOwner;
     req['shareTrackSid'] = shareTrackSid;
     req['revision'] = revision;
     req['inVideo'] = inVideo;
-    req['scoped'] = revision > 0 && shareOwner.length > 0 && shareTrackSid.length > 0;
     req['authorId'] = stroke !== null ? stroke.authorId : '';
 
     const hasStroke: boolean = action === 'add' && stroke !== null;
@@ -97,14 +91,14 @@ export class AnnotationPacketCodec {
 
   public static decodeV2(
     rawJson: string,
-    senderIdentity: string = '',
-    scoped: boolean = false
+    senderIdentity: string = ''
   ): DecodedAnnotationV2Packet | null {
-    const cleanSender: string = senderIdentity.length > 0 ? senderIdentity : '__ohos_remote__';
+    if (senderIdentity.length === 0) {
+      return null;
+    }
     const normJson: string = BusinessNativeBridge.annotationPacketDecodeJson(
-      cleanSender,
-      rawJson,
-      scoped && senderIdentity.length > 0
+      senderIdentity,
+      rawJson
     );
     if (normJson.length === 0) {
       return null;
@@ -119,7 +113,9 @@ export class AnnotationPacketCodec {
     const shareTrackSid: string = JsonFieldReader.str(rec, 'shareTrackSid');
     const revision: number = JsonFieldReader.num(rec, 'revision', 0);
     const inVideo: boolean = JsonFieldReader.bool(rec, 'inVideo', false);
-    const rootAuthor: string = JsonFieldReader.str(rec, 'authorId');
+    const packetAuthor: string = JsonFieldReader.str(rec, 'authorId');
+    const senderOwnsStroke: boolean = action === 'add' || action === 'undo';
+    const rootAuthor: string = senderOwnsStroke || packetAuthor.length === 0 ? senderIdentity : packetAuthor;
 
     let laserPoint: AnnotationPoint | null = null;
     if (JsonFieldReader.bool(rec, 'hasLaser', false)) {
@@ -175,7 +171,9 @@ export class AnnotationPacketCodec {
         colorArgb: JsonFieldReader.num(strokeObj, 'colorArgb', AnnotationPacketCodec.DEFAULT_COLOR_ARGB),
         widthNormalized: widthNorm,
         points: pts,
-        targetStreamId: shareTrackSid
+        targetStreamId: shareTrackSid,
+        shapeTool: shapeTool,
+        text: text
       };
     } else if (rootAuthor.length > 0) {
       stroke = {
@@ -312,43 +310,5 @@ export class AnnotationPacketCodec {
       return AnnotationTool.ERASER;
     }
     return AnnotationTool.PEN;
-  }
-
-  public static encodeStroke(action: AnnotationDrawAction, stroke: AnnotationStroke): ArrayBuffer {
-    const wirePoints: Array<NativeAnnotationPoint> = [];
-    for (let i: number = 0; i < stroke.points.length; i++) {
-      wirePoints.push({ x: stroke.points[i].x, y: stroke.points[i].y });
-    }
-    const event: NativeAnnotationDrawEvent = {
-      strokeId: stroke.strokeId,
-      authorId: stroke.authorId,
-      action: action,
-      colorArgb: stroke.colorArgb,
-      widthNormalized: stroke.widthNormalized,
-      points: wirePoints,
-      targetStreamId: stroke.targetStreamId
-    };
-    return BusinessNativeBridge.annotationEncodeDrawEvent(event);
-  }
-
-  public static decodeStroke(payload: ArrayBuffer): DecodedAnnotationPacket {
-    const raw: NativeAnnotationDrawEvent = BusinessNativeBridge.annotationDecodeDrawEvent(payload);
-    const pts: Array<AnnotationPoint> = [];
-    for (let i: number = 0; i < raw.points.length; i++) {
-      pts.push({ x: raw.points[i].x, y: raw.points[i].y });
-    }
-    const stroke: AnnotationStroke = {
-      strokeId: raw.strokeId,
-      authorId: raw.authorId,
-      tool: AnnotationTool.PEN,
-      colorArgb: raw.colorArgb,
-      widthNormalized: raw.widthNormalized,
-      points: pts,
-      targetStreamId: raw.targetStreamId
-    };
-    return {
-      action: raw.action as AnnotationDrawAction,
-      stroke: stroke
-    };
   }
 }

@@ -217,7 +217,11 @@ nlohmann::json SerializePreferencesSnapshot(const OpenMeeting::SessionManager &s
 		{"pushToTalkWhenMuted", prefs.pushToTalkWhenMuted},
 		{"echoCancellation", prefs.echoCancellation},
 		{"noiseSuppression", prefs.noiseSuppression},
+		{"audioNoiseSuppressionMode", livekit::ToString(prefs.noiseSuppressionMode)},
+		{"audioDenoisePluginId", prefs.audioDenoisePluginId.toStdString()},
 		{"autoGainControl", prefs.autoGainControl},
+		{"videoEffectConfigJson", prefs.videoEffectConfigJson.toStdString()},
+		{"showDanmaku", prefs.showDanmaku},
 		{"videoEncoderPreference", prefs.videoEncoderPreference.toStdString()},
 		{"cameraVideoCodec", prefs.cameraVideoCodec.toStdString()},
 		{"screenShareVideoCodec", prefs.screenShareVideoCodec.toStdString()},
@@ -1059,6 +1063,7 @@ void AutomationHostBridge::dispatchOnUiThread(
 		setMediaBool("noiseSuppression", "noise_suppression", prefs.noiseSuppression);
 		setMediaBool("autoGainControl", "auto_gain_control", prefs.autoGainControl);
 		setMediaBool("showActiveSpeaker", "show_active_speaker", prefs.showActiveSpeaker);
+		setMediaBool("showDanmaku", "show_danmaku", prefs.showDanmaku);
 		setMediaBool("stayInMeetingWhenLocked", "stay_in_meeting_when_locked", prefs.stayInMeetingWhenLocked);
 		setMediaBool("quitOnMainWindowClose", "quit_on_main_window_close", prefs.quitOnMainWindowClose);
 
@@ -1096,6 +1101,19 @@ void AutomationHostBridge::dispatchOnUiThread(
 		}
 		if (HasJsonInt(requestData, "videoCaptureFps", "video_capture_fps", intVal)) {
 			prefs.videoCaptureFps = std::clamp(intVal, 5, 60);
+			mediaChanged = true;
+		}
+		if (HasJsonString(requestData, "audioNoiseSuppressionMode", "audio_noise_suppression_mode", strVal)) {
+			prefs.noiseSuppressionMode = livekit::ParseNoiseSuppressionMode(strVal);
+			prefs.noiseSuppression = (prefs.noiseSuppressionMode != livekit::NoiseSuppressionMode::Off);
+			mediaChanged = true;
+		}
+		if (HasJsonString(requestData, "audioDenoisePluginId", "audio_denoise_plugin_id", strVal)) {
+			prefs.audioDenoisePluginId = QString::fromStdString(strVal);
+			mediaChanged = true;
+		}
+		if (HasJsonString(requestData, "videoEffectConfigJson", "video_effect_config_json", strVal)) {
+			prefs.videoEffectConfigJson = QString::fromStdString(strVal);
 			mediaChanged = true;
 		}
 		if (mediaChanged) {
@@ -1946,6 +1964,292 @@ void AutomationHostBridge::dispatchOnUiThread(
 				guard->deleteLater();
 			});
 		coordinator->recoverEncryptionKey(std::move(secret));
+		return;
+	}
+
+	if (requestType == "GetMediaEffectsState") {
+		auto &session = OpenMeeting::SessionManager::instance();
+		const auto &prefs = session.mediaPreferences();
+		auto *coordinator = resolveCoordinator();
+		nlohmann::json result{
+			{"ok", true},
+			{"noiseSuppression", prefs.noiseSuppression},
+			{"audioNoiseSuppressionMode", livekit::ToString(prefs.noiseSuppressionMode)},
+			{"audioDenoisePluginId", prefs.audioDenoisePluginId.toStdString()},
+			{"videoEffectConfigJson", prefs.videoEffectConfigJson.toStdString()},
+		};
+		if (coordinator) {
+			result["liveVideoEffectConfigJson"] = coordinator->videoEffectConfigJson().toStdString();
+			auto plugins = nlohmann::json::parse(coordinator->listMediaPluginsJson().toStdString(), nullptr, false);
+			if (!plugins.is_discarded()) {
+				result["plugins"] = std::move(plugins);
+			}
+			result["audioDiagnostics"] = coordinator->audioSourceDiagnosticsSummary().toStdString();
+		}
+		complete(RequestOutcome::Success(std::move(result)));
+		return;
+	}
+
+	if (requestType == "SetMediaEffects") {
+		auto &session = OpenMeeting::SessionManager::instance();
+		auto *coordinator = resolveCoordinator();
+		std::string modeStr;
+		std::string denoisePid;
+		const bool hasMode = HasJsonString(requestData, "audioNoiseSuppressionMode", "noise_suppression_mode", modeStr);
+		const bool hasDenoisePid = HasJsonString(requestData, "audioDenoisePluginId", "audio_denoise_plugin_id", denoisePid);
+			if (hasMode || hasDenoisePid) {
+			const auto mode = hasMode
+				? livekit::ParseNoiseSuppressionMode(modeStr)
+				: session.mediaPreferences().noiseSuppressionMode;
+			const QString pid = hasDenoisePid
+				? QString::fromStdString(denoisePid)
+				: session.mediaPreferences().audioDenoisePluginId;
+			session.setAudioDenoiseSelection(mode, pid);
+			if (coordinator) {
+				coordinator->applyAudioDenoiseMode(mode, pid);
+			}
+		}
+		std::string effectJson;
+		if (HasJsonString(requestData, "videoEffectConfigJson", "video_effect_config_json", effectJson)) {
+			const QString qJson = QString::fromStdString(effectJson);
+			session.setVideoEffectConfigJson(qJson);
+			if (coordinator) {
+				QString err;
+				if (!coordinator->setVideoEffectConfigJson(qJson, &err)) {
+					complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, err.toStdString()));
+					return;
+				}
+			}
+		}
+		std::string pluginId;
+		if (HasJsonString(requestData, "pluginId", "plugin_id", pluginId) && !pluginId.empty()) {
+			bool active = false;
+			if (!HasJsonBool(requestData, "pluginActive", "plugin_active", active)) {
+				complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Boolean 'pluginActive' is required with 'pluginId'."));
+				return;
+			}
+			if (!coordinator) {
+				complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting coordinator is required."));
+				return;
+			}
+			QString err;
+			if (!coordinator->setMediaPluginActive(QString::fromStdString(pluginId), active, &err)) {
+				complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, err.toStdString()));
+				return;
+			}
+		}
+		complete(RequestOutcome::Success({{"ok", true}}));
+		return;
+	}
+
+	if (requestType == "ImportChvpack") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting coordinator is required."));
+			return;
+		}
+		std::string path;
+		if (!HasJsonString(requestData, "path", "chvpackPath", path) || path.empty()) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Non-empty 'path' is required."));
+			return;
+		}
+		QString packId;
+		QString err;
+		if (!coordinator->importChvpack(QString::fromStdString(path), &packId, &err)) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, err.toStdString()));
+			return;
+		}
+		complete(RequestOutcome::Success({{"ok", true}, {"packId", packId.toStdString()}}));
+		return;
+	}
+
+	if (requestType == "SendDanmaku") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator || coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting is required."));
+			return;
+		}
+		std::string text;
+		if (!HasJsonString(requestData, "text", "message", text) || text.empty()) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Non-empty 'text' is required."));
+			return;
+		}
+		cohavora::danmaku::DanmakuSendInput input;
+		input.text = text;
+		std::string style;
+		if (HasJsonString(requestData, "style", nullptr, style)) {
+			if (style == "top" || style == "top_pinned") input.style = cohavora::danmaku::DanmakuStyle::TopPinned;
+		}
+		int colorIdx = 0;
+		if (HasJsonInt(requestData, "colorIndex", "color_index", colorIdx)) {
+			input.color_index = std::clamp(colorIdx, 0, 7);
+		}
+		std::string tier;
+		if (HasJsonString(requestData, "sizeTier", "size_tier", tier)) {
+			if (tier == "large") input.size_tier = cohavora::danmaku::DanmakuSizeTier::Large;
+		}
+		coordinator->sendDanmaku(input);
+		complete(RequestOutcome::Success({{"ok", true}}));
+		return;
+	}
+
+	if (requestType == "SetDanmakuPolicy") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator || coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting is required."));
+			return;
+		}
+		bool enabled = coordinator->danmakuPolicyEnabled();
+		bool hostOnly = coordinator->danmakuHostOnly();
+		(void)HasJsonBool(requestData, "enabled", nullptr, enabled);
+		(void)HasJsonBool(requestData, "hostOnly", "host_only", hostOnly);
+		coordinator->setDanmakuPolicy(enabled, hostOnly);
+		complete(RequestOutcome::Success({{"ok", true}, {"enabled", enabled}, {"hostOnly", hostOnly}}));
+		return;
+	}
+
+	if (requestType == "SetDanmakuVisible") {
+		bool visible = true;
+		if (!HasJsonBool(requestData, "visible", "showDanmaku", visible)) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Boolean 'visible' is required."));
+			return;
+		}
+		OpenMeeting::SessionManager::instance().setShowDanmaku(visible);
+		if (auto *coordinator = resolveCoordinator()) {
+			coordinator->setDanmakuLocalVisible(visible);
+		}
+		complete(RequestOutcome::Success({{"ok", true}, {"visible", visible}}));
+		return;
+	}
+
+	if (requestType == "GetPollState") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting coordinator is required."));
+			return;
+		}
+		nlohmann::json stateJson = nlohmann::json::parse(coordinator->latestPollStateJson().toStdString(), nullptr, false);
+		if (stateJson.is_discarded()) {
+			stateJson = nlohmann::json::object();
+		}
+		complete(RequestOutcome::Success({
+			{"ok", true},
+			{"revision", coordinator->latestPollStateRevision()},
+			{"state", std::move(stateJson)},
+		}));
+		return;
+	}
+
+	if (requestType == "CreatePoll") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator || coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting is required."));
+			return;
+		}
+		std::string specJson;
+		if (requestData.contains("createSpec") && requestData["createSpec"].is_object()) {
+			specJson = requestData["createSpec"].dump();
+		} else if (requestData.contains("title") && requestData.contains("options")) {
+			specJson = requestData.dump();
+		} else {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Either 'createSpec' object or 'title'+'options' is required."));
+			return;
+		}
+		coordinator->createPoll(QString::fromStdString(specJson));
+		complete(RequestOutcome::Success({{"ok", true}}));
+		return;
+	}
+
+	if (requestType == "CastPollVote") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator || coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting is required."));
+			return;
+		}
+		std::string pollId;
+		if (!HasJsonString(requestData, "pollId", "poll_id", pollId) || pollId.empty()) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Non-empty 'pollId' is required."));
+			return;
+		}
+		const auto *arr = requestData.contains("optionIndices") ? &requestData["optionIndices"]
+			: (requestData.contains("option_indices") ? &requestData["option_indices"] : nullptr);
+		if (!arr || !arr->is_array() || arr->empty()) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Non-empty 'optionIndices' array is required."));
+			return;
+		}
+		std::vector<std::int32_t> indices;
+		for (const auto &el : *arr) {
+			if (!el.is_number_integer()) {
+				complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "'optionIndices' must contain integers."));
+				return;
+			}
+			indices.push_back(el.get<std::int32_t>());
+		}
+		coordinator->castPollVote(QString::fromStdString(pollId), indices);
+		complete(RequestOutcome::Success({{"ok", true}}));
+		return;
+	}
+
+	if (requestType == "ManagePoll") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator || coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting is required."));
+			return;
+		}
+		std::string pollId;
+		std::string actionStr;
+		if (!HasJsonString(requestData, "pollId", "poll_id", pollId) || pollId.empty() ||
+			!HasJsonString(requestData, "action", nullptr, actionStr) || actionStr.empty()) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "'pollId' and 'action' are required."));
+			return;
+		}
+		cohavora::poll::PollManageAction action = cohavora::poll::PollManageAction::Close;
+		if (actionStr == "close") action = cohavora::poll::PollManageAction::Close;
+		else if (actionStr == "publish") action = cohavora::poll::PollManageAction::Publish;
+		else if (actionStr == "unpublish") action = cohavora::poll::PollManageAction::Unpublish;
+		else if (actionStr == "cancel") action = cohavora::poll::PollManageAction::Cancel;
+		else if (actionStr == "archive") action = cohavora::poll::PollManageAction::Archive;
+		else {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Unsupported poll manage action: " + actionStr));
+			return;
+		}
+		coordinator->managePoll(QString::fromStdString(pollId), action);
+		complete(RequestOutcome::Success({{"ok", true}}));
+		return;
+	}
+
+	if (requestType == "ExportPollSnapshot") {
+		auto *coordinator = resolveCoordinator();
+		if (!coordinator) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting coordinator is required."));
+			return;
+		}
+		std::string pollId;
+		if (!HasJsonString(requestData, "pollId", "poll_id", pollId) || pollId.empty()) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Non-empty 'pollId' is required."));
+			return;
+		}
+		std::string formatStr = "json";
+		(void)HasJsonString(requestData, "format", nullptr, formatStr);
+		const auto format = (formatStr == "csv")
+			? cohavora::poll::PollExportFormat::Csv
+			: cohavora::poll::PollExportFormat::Json;
+		auto sharedComplete = std::make_shared<CompleteFn>(std::move(complete));
+		auto alive = alive_;
+		coordinator->exportPollSnapshot(QString::fromStdString(pollId), format,
+			[alive, sharedComplete](std::optional<QString> exported) {
+				if (!*sharedComplete) return;
+				auto fn = std::move(*sharedComplete);
+				if (!alive->load(std::memory_order_acquire)) {
+					fn(RequestOutcome::Failure(RequestStatusCode::ShuttingDown, "Application is shutting down."));
+					return;
+				}
+				if (!exported.has_value()) {
+					fn(RequestOutcome::Failure(RequestStatusCode::InvalidRequestField, "Poll export failed or poll not found."));
+					return;
+				}
+				fn(RequestOutcome::Success({{"ok", true}, {"content", exported->toStdString()}}));
+			});
 		return;
 	}
 

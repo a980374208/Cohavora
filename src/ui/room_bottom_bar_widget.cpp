@@ -9,9 +9,10 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QPalette>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMenu>
-#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QToolTip>
 
 #include <algorithm>
@@ -42,6 +43,7 @@ void loadDeviceMenu(QMenu *menu, Discovery &discovery, Apply apply) {
     });
 }
 
+#if COHAVORA_SHOW_CONSOLE_BUTTON
 template <typename OnTrigger>
 void populateSimulateScenarioActions(QMenu *targetMenu, QObject *receiver, OnTrigger &&onTrigger) {
 	if (!targetMenu) return;
@@ -69,6 +71,7 @@ void populateSimulateScenarioActions(QMenu *targetMenu, QObject *receiver, OnTri
 		});
 	}
 }
+#endif
 
 constexpr int kBottomBarHeight = 72;
 constexpr int kBottomBarPadding = 12;
@@ -96,33 +99,14 @@ QString formatRecordingDuration(int totalSeconds) {
 
 RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	: Ui::RpWidget(parent) {
-	AppTheme::observeChanges(*this, [this] { update(); });
+	AppTheme::observeChanges(*this, [this] {
+		updateDanmakuInputStyle();
+		update();
+	});
 	setMinimumHeight(kBottomBarHeight);
 	setMouseTracking(true);
 	setAttribute(Qt::WA_OpaquePaintEvent, false);
 
-	_chatInput = new QLineEdit(this);
-	_chatInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Type a message..."));
-	MeetingUI::AppTheme::setStyleVariant(*_chatInput, "meeting-room-window-chatinput");
-
-	_handBtn = new QPushButton(QString::fromUtf8("✋"), this);
-	_handBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Raise Hand to Speak"));
-	_handBtn->setFixedSize(32, 32);
-	MeetingUI::AppTheme::setStyleVariant(*_handBtn, "meeting-room-window-handbtn");
-
-	connect(_chatInput, &QLineEdit::returnPressed, [this] {
-		if (!_chatInput->text().trimmed().isEmpty()) {
-			_sendChatStream.fire_copy(_chatInput->text().trimmed());
-			_chatInput->clear();
-		}
-	});
-
-	connect(_handBtn, &QPushButton::clicked, [this] {
-		QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Raise Hand"), QCoreApplication::translate("MeetingUI", "The host has been notified that you would like to speak."));
-	});
-
-	_chatInput->hide();
-	_handBtn->hide();
 	const auto accessibleTool = [this](const char *id, const QString &name) {
 		auto *button = new QPushButton(this);
 		button->setObjectName(QString::fromLatin1(id));
@@ -136,6 +120,33 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	_uiaChat = accessibleTool("meetingChat", QCoreApplication::translate("MeetingUI", "Chat"));
 	_uiaTranscript = accessibleTool("meetingTranscript", QCoreApplication::translate("MeetingUI", "Transcript"));
 	_uiaWhiteboard = accessibleTool("meetingWhiteboard", QCoreApplication::translate("MeetingUI", "Whiteboard"));
+	_uiaPoll = accessibleTool("meetingPoll", QCoreApplication::translate("MeetingUI", "Polls"));
+	_uiaPoll->hide();
+	_danmakuInput = new QLineEdit(this);
+	_danmakuInput->setObjectName(QStringLiteral("meetingDanmakuInput"));
+	_danmakuInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Send Danmaku"));
+	_danmakuInput->setMaxLength(80);
+	_danmakuInput->setFrame(false);
+	{
+		QFont inputFont(QStringLiteral("Microsoft YaHei"));
+		inputFont.setPixelSize(12);
+		_danmakuInput->setFont(inputFont);
+	}
+	connect(_danmakuInput, &QLineEdit::returnPressed, this, [this] { submitInlineDanmaku(); });
+	connect(_danmakuInput, &QLineEdit::textChanged, this, [this] { update(); });
+	updateDanmakuInputStyle();
+	updateDanmakuInputState();
+
+	_uiaDanmaku = accessibleTool("meetingDanmaku", QCoreApplication::translate("MeetingUI", "Send Danmaku"));
+	_uiaDanmakuVisibility = accessibleTool(
+		"meetingDanmakuVisibility",
+		_danmakuVisible
+			? QCoreApplication::translate("MeetingUI", "Hide Danmaku")
+			: QCoreApplication::translate("MeetingUI", "Show Danmaku"));
+	_uiaDanmakuVisibility->setCheckable(true);
+	_uiaDanmakuVisibility->setChecked(_danmakuVisible);
+	_uiaEffects = accessibleTool("meetingEffects", QCoreApplication::translate("MeetingUI", "Beauty & Video Effects"));
+	_uiaEffects->hide();
 	_uiaCopilot = accessibleTool("meetingCopilot", QCoreApplication::translate("MeetingUI", "Copilot"));
 	_uiaAudio = accessibleTool("meetingMicrophone", QCoreApplication::translate("MeetingUI", "Microphone"));
 	_uiaVideo = accessibleTool("meetingCamera", QCoreApplication::translate("MeetingUI", "Camera"));
@@ -148,6 +159,15 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	connect(_uiaChat, &QPushButton::clicked, this, [this] { _chatStream.fire({}); });
 	connect(_uiaTranscript, &QPushButton::clicked, this, [this] { _transcriptStream.fire({}); });
 	connect(_uiaWhiteboard, &QPushButton::clicked, this, [this] { _whiteboardStream.fire({}); });
+	connect(_uiaPoll, &QPushButton::clicked, this, [this] { _pollStream.fire({}); });
+	connect(_uiaDanmaku, &QPushButton::clicked, this, [this] { submitInlineDanmaku(); });
+	connect(_uiaDanmakuVisibility, &QPushButton::toggled, this, [this](bool visible) {
+		if (visible == _danmakuVisible) {
+			return;
+		}
+		_danmakuVisibilityStream.fire(static_cast<bool>(visible));
+	});
+	connect(_uiaEffects, &QPushButton::clicked, this, [this] { _effectsStream.fire({}); });
 	connect(_uiaCopilot, &QPushButton::clicked, this, [this] { _copilotStream.fire({}); });
 	// Qt 5's accessibility Toggle action calls QAbstractButton::toggle(),
 	// which emits toggled but not clicked. Commit the same business action for
@@ -330,6 +350,13 @@ void RoomBottomBarWidget::setParticipantCount(int count) {
 	update();
 }
 
+void RoomBottomBarWidget::setRaisedHandCount(int count) {
+	if (_raisedHandCount != count) {
+		_raisedHandCount = count;
+		update();
+	}
+}
+
 void RoomBottomBarWidget::setChatUnreadCount(int count) {
 	_chatUnreadCount = count;
 	update();
@@ -369,6 +396,175 @@ void RoomBottomBarWidget::setLocalRecordingAvailable(bool available) {
 	update();
 }
 
+void RoomBottomBarWidget::setHandRaised(bool raised) {
+	if (_handRaised == raised) {
+		return;
+	}
+	_handRaised = raised;
+	update();
+}
+
+void RoomBottomBarWidget::setE2eeActive(bool active) {
+	if (_e2eeActive == active) {
+		return;
+	}
+	_e2eeActive = active;
+	update();
+}
+
+void RoomBottomBarWidget::setPollUnvotedCount(int count) {
+	const int normalized = std::max(0, count);
+	if (_pollUnvotedCount == normalized) {
+		return;
+	}
+	_pollUnvotedCount = normalized;
+	update();
+}
+
+void RoomBottomBarWidget::setDanmakuVisible(bool visible) {
+	if (_danmakuVisible == visible) {
+		return;
+	}
+	_danmakuVisible = visible;
+	if (_uiaDanmakuVisibility) {
+		const QSignalBlocker blocker(_uiaDanmakuVisibility);
+		_uiaDanmakuVisibility->setChecked(visible);
+		_uiaDanmakuVisibility->setAccessibleName(visible
+			? QCoreApplication::translate("MeetingUI", "Hide Danmaku")
+			: QCoreApplication::translate("MeetingUI", "Show Danmaku"));
+	}
+	update();
+}
+
+void RoomBottomBarWidget::setDanmakuComposerOpen(bool open) {
+	if (_danmakuComposerOpen == open) {
+		return;
+	}
+	_danmakuComposerOpen = open;
+	update();
+}
+
+void RoomBottomBarWidget::setDanmakuPolicyState(bool enabled, bool hostOnly) {
+	if (_danmakuPolicyEnabled == enabled && _danmakuHostOnly == hostOnly) {
+		return;
+	}
+	_danmakuPolicyEnabled = enabled;
+	_danmakuHostOnly = hostOnly;
+	updateDanmakuInputState();
+	update();
+}
+
+void RoomBottomBarWidget::setDanmakuLocalAuthority(bool isAuthority) {
+	if (_danmakuLocalIsAuthority == isAuthority) {
+		return;
+	}
+	_danmakuLocalIsAuthority = isAuthority;
+	updateDanmakuInputState();
+	update();
+}
+
+void RoomBottomBarWidget::showDanmakuHint(const QString &hint) {
+	if (hint.trimmed().isEmpty()) {
+		return;
+	}
+	QWidget *anchor = _danmakuInput ? static_cast<QWidget *>(_danmakuInput) : static_cast<QWidget *>(this);
+	const QPoint pos = anchor->mapToGlobal(QPoint(anchor->width() / 2, -6));
+	QToolTip::showText(pos, hint, anchor, anchor->rect(), 2500);
+}
+
+bool RoomBottomBarWidget::canSendInlineDanmaku() const {
+	return !_inRecovery && _danmakuPolicyEnabled && (!_danmakuHostOnly || _danmakuLocalIsAuthority);
+}
+
+void RoomBottomBarWidget::updateDanmakuInputState() {
+	const bool enabled = canSendInlineDanmaku();
+	if (_danmakuInput) {
+		_danmakuInput->setEnabled(enabled);
+		if (!_danmakuPolicyEnabled) {
+			_danmakuInput->setPlaceholderText(
+				QCoreApplication::translate("MeetingUI", "Danmaku disabled by host"));
+		} else if (_danmakuHostOnly && !_danmakuLocalIsAuthority) {
+			_danmakuInput->setPlaceholderText(
+				QCoreApplication::translate("MeetingUI", "Host Only"));
+		} else {
+			_danmakuInput->setPlaceholderText(
+				QCoreApplication::translate("MeetingUI", "Send Danmaku"));
+		}
+	}
+	if (_uiaDanmaku) {
+		_uiaDanmaku->setEnabled(enabled);
+	}
+}
+
+void RoomBottomBarWidget::updateDanmakuInputStyle() {
+	if (!_danmakuInput) {
+		return;
+	}
+	const QColor bg = themeColor(ColorRole::SurfaceAlt);
+	const QColor focusBg = themeColor(ColorRole::Surface);
+	const QColor border = themeColor(ColorRole::Border);
+	const QColor accent = themeColor(ColorRole::Accent);
+	const QColor text = themeColor(ColorRole::Text);
+	const QColor muted = themeColor(ColorRole::TextSecondary);
+	const QColor disabledText = themeColor(ColorRole::TextMuted);
+	_danmakuInput->setStyleSheet(QStringLiteral(
+		"QLineEdit#meetingDanmakuInput {"
+		" background: %1;"
+		" border: 1px solid %2;"
+		" border-radius: 10px;"
+		" padding: 0 10px;"
+		" color: %3;"
+		"}"
+		"QLineEdit#meetingDanmakuInput:focus {"
+		" background: %4;"
+		" border-color: %5;"
+		"}"
+		"QLineEdit#meetingDanmakuInput:disabled {"
+		" background: %1;"
+		" color: %6;"
+		" border-color: %2;"
+		"}")
+		.arg(bg.name(QColor::HexArgb),
+			border.name(QColor::HexArgb),
+			text.name(QColor::HexArgb),
+			focusBg.name(QColor::HexArgb),
+			accent.name(QColor::HexArgb),
+			disabledText.name(QColor::HexArgb)));
+	QPalette pal = _danmakuInput->palette();
+	pal.setColor(QPalette::PlaceholderText, muted);
+	_danmakuInput->setPalette(pal);
+}
+
+void RoomBottomBarWidget::submitInlineDanmaku() {
+	if (!canSendInlineDanmaku()) {
+		if (!_danmakuPolicyEnabled) {
+			showDanmakuHint(QCoreApplication::translate("MeetingUI", "Danmaku is disabled by host"));
+		} else if (_danmakuHostOnly && !_danmakuLocalIsAuthority) {
+			showDanmakuHint(QCoreApplication::translate("MeetingUI", "Only host can send danmaku"));
+		}
+		return;
+	}
+	if (!_danmakuInput) {
+		_danmakuStream.fire({});
+		return;
+	}
+	const QString trimmed = _danmakuInput->text().trimmed();
+	if (trimmed.isEmpty()) {
+		_danmakuInput->setFocus(Qt::OtherFocusReason);
+		return;
+	}
+	_danmakuInput->clear();
+	_danmakuSendStream.fire(QString(trimmed));
+}
+
+void RoomBottomBarWidget::setEffectsActive(bool active) {
+	if (_effectsActive == active) {
+		return;
+	}
+	_effectsActive = active;
+	update();
+}
+
 void RoomBottomBarWidget::setInRecovery(bool inRecovery) {
 	if (_inRecovery == inRecovery) return;
 	_inRecovery = inRecovery;
@@ -376,9 +572,10 @@ void RoomBottomBarWidget::setInRecovery(bool inRecovery) {
         for (auto kind : {DeviceKind::Microphone, DeviceKind::Speaker, DeviceKind::Camera}) cancelDeviceAction(kind);
         if (_deviceMenu) _deviceMenu->close();
     }
-	for (auto *button : {_uiaParticipants, _uiaChat, _uiaTranscript, _uiaWhiteboard, _uiaCopilot, _uiaAudio, _uiaVideo})
+	for (auto *button : {_uiaParticipants, _uiaChat, _uiaTranscript, _uiaWhiteboard, _uiaPoll, _uiaDanmaku, _uiaDanmakuVisibility, _uiaEffects, _uiaCopilot, _uiaAudio, _uiaVideo})
 		button->setEnabled(!inRecovery);
 	_uiaShare->setEnabled(screenShareControlEnabled());
+	updateDanmakuInputState();
 	update();
 }
 
@@ -392,26 +589,27 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 	const int w = width();
 	const int h = height();
 
-	// Option 1: 4 floating pill island docks (Media / Collaboration / Sidebars / Leave) blended with Stage background
+	// 5 floating pill island docks (Danmaku / Media / Collaboration / Sidebars / Leave) blended with Stage background
 	_toolItems = {
-		// Group 0: Media
+		// Group 0: Danmaku (Input + Send PaperPlane + Show/Hide Eye)
+		{ 15, QCoreApplication::translate("MeetingUI", "Send Danmaku"), QCoreApplication::translate("MeetingUI", "Send Danmaku"), QRect(), false },
+		{ 12, QCoreApplication::translate("MeetingUI", "Send Danmaku"), QCoreApplication::translate("MeetingUI", "Send Danmaku"), QRect(), false },
+		{ 13, QCoreApplication::translate("MeetingUI", "Show Danmaku"), QCoreApplication::translate("MeetingUI", "Hide Danmaku"), QRect(), false },
+		// Group 1: Media
 		{ 1, QCoreApplication::translate("MeetingUI", "Unmute"), QCoreApplication::translate("MeetingUI", "Mute"), QRect(), true },
 		{ 11, QCoreApplication::translate("MeetingUI", "Enable Speaker"), QCoreApplication::translate("MeetingUI", "Speaker"), QRect(), true },
 		{ 2, QCoreApplication::translate("MeetingUI", "Start Video"), QCoreApplication::translate("MeetingUI", "Stop Video"), QRect(), true },
-		// Group 1: Collaboration
+		// Group 2: Collaboration
 		{ 3, QCoreApplication::translate("MeetingUI", "Share Screen"), QCoreApplication::translate("MeetingUI", "Share Screen"), QRect(), false },
 		{ 7, QCoreApplication::translate("MeetingUI", "Whiteboard"), QCoreApplication::translate("MeetingUI", "Whiteboard"), QRect(), false },
 		{ 4, QCoreApplication::translate("MeetingUI", "Invite"), QCoreApplication::translate("MeetingUI", "Invite"), QRect(), false },
 		{ 10, QCoreApplication::translate("MeetingUI", "More"), QCoreApplication::translate("MeetingUI", "More"), QRect(), false },
-		// Group 2: Sidebars
+		// Group 3: Sidebars
 		{ 5, QCoreApplication::translate("MeetingUI", "Participants (%1)").arg(_participantCount), QCoreApplication::translate("MeetingUI", "Participants (%1)").arg(_participantCount), QRect(), false },
 		{ 6, QCoreApplication::translate("MeetingUI", "Chat"), QCoreApplication::translate("MeetingUI", "Chat"), QRect(), false },
 		{ 9, QCoreApplication::translate("MeetingUI", "Transcript"), QCoreApplication::translate("MeetingUI", "Transcript"), QRect(), false },
 		{ 8, QCoreApplication::translate("MeetingUI", "Copilot"), QCoreApplication::translate("MeetingUI", "Copilot"), QRect(), false },
 	};
-
-	_chatInput->hide();
-	_handBtn->hide();
 
 	constexpr int dockH = 46;
 	constexpr int btnH = 34;
@@ -423,11 +621,15 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 
 	const auto widthForItem = [](int id, bool compact) -> int {
 		switch (id) {
+		case 15: return compact ? 96 : 148;
+		case 12: return 34;
+		case 13: return 34;
 		case 1: return compact ? 52 : 88;
 		case 11: return compact ? 42 : 48;
 		case 2: return compact ? 52 : 88;
 		case 3: return compact ? 44 : 84;
 		case 7: return compact ? 38 : 68;
+		case 14: return 38;
 		case 4: return compact ? 38 : 64;
 		case 10: return 32;
 		case 5: return compact ? 50 : 60;
@@ -441,9 +643,9 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 	const auto computeTotal = [&](bool compact) -> int {
 		int sum = 0;
 		for (const auto &it : _toolItems) sum += widthForItem(it.id, compact);
-		sum += 8 * itemGap + 3 * (groupPad * 2);
+		sum += std::max(0, static_cast<int>(_toolItems.size()) - 4) * itemGap + 4 * (groupPad * 2);
 		sum += (compact ? 56 : 86);
-		sum += 3 * groupGap;
+		sum += 4 * groupGap;
 		return sum;
 	};
 
@@ -457,12 +659,12 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 	const int scaledGroupGap = std::max(4, static_cast<int>(std::round(groupGap * scale)));
 	const int scaledPad = std::max(4, static_cast<int>(std::round(groupPad * scale)));
 
-	constexpr std::array<std::pair<size_t, size_t>, 3> groupRanges = {{
-		{ 0, 3 }, { 3, 7 }, { 7, 11 }
+	constexpr std::array<std::pair<size_t, size_t>, 4> groupRanges = {{
+		{ 0, 3 }, { 3, 6 }, { 6, 10 }, { 10, 14 }
 	}};
-	std::array<int, 3> groupWidths{};
+	std::array<int, 4> groupWidths{};
 	int totalW = 0;
-	for (size_t g = 0; g < 3; ++g) {
+	for (size_t g = 0; g < 4; ++g) {
 		int gw = scaledPad * 2;
 		for (size_t i = groupRanges[g].first; i < groupRanges[g].second; ++i) {
 			gw += scaledW(widthForItem(_toolItems[i].id, _compactDockLabels));
@@ -472,16 +674,19 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 		totalW += gw;
 	}
 	const int endW = scaledW(_compactDockLabels ? 56 : 86);
-	totalW += endW + 3 * scaledGroupGap;
+	totalW += endW + 4 * scaledGroupGap;
 
 	int cursorX = std::max(12, (w - totalW) / 2);
-	for (size_t g = 0; g < 3; ++g) {
+	for (size_t g = 0; g < 4; ++g) {
 		_dockGroupRects[g] = QRect(cursorX, dockY, groupWidths[g], dockH);
 		int ix = cursorX + scaledPad;
 		for (size_t i = groupRanges[g].first; i < groupRanges[g].second; ++i) {
 			const int iw = scaledW(widthForItem(_toolItems[i].id, _compactDockLabels));
 			_toolItems[i].rect = QRect(ix, btnY, iw, btnH);
 			switch (_toolItems[i].id) {
+			case 15: if (_danmakuInput) _danmakuInput->setGeometry(_toolItems[i].rect); break;
+			case 12: _uiaDanmaku->setGeometry(_toolItems[i].rect); break;
+			case 13: _uiaDanmakuVisibility->setGeometry(_toolItems[i].rect); break;
 			case 1: _uiaAudio->setGeometry(_toolItems[i].rect); break;
 			case 2: _uiaVideo->setGeometry(_toolItems[i].rect); break;
 			case 3: _uiaShare->setGeometry(_toolItems[i].rect); break;
@@ -489,6 +694,7 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 			case 6: _uiaChat->setGeometry(_toolItems[i].rect); break;
 			case 9: _uiaTranscript->setGeometry(_toolItems[i].rect); break;
 			case 7: _uiaWhiteboard->setGeometry(_toolItems[i].rect); break;
+			case 14: _uiaEffects->setGeometry(_toolItems[i].rect); break;
 			case 8: _uiaCopilot->setGeometry(_toolItems[i].rect); break;
 			default: break;
 			}
@@ -531,10 +737,12 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 	// 3. Draw tool items inside each pill
 	for (const auto &item : _toolItems) {
 		const QRect r = item.rect;
-		if (r.isEmpty()) continue;
+		if (item.id == 15 || r.isEmpty()) continue;
 		const bool available = item.id == 3
 			? screenShareControlEnabled()
-			: (item.id == 10 ? moreControlEnabled() : !_inRecovery);
+			: (item.id == 10
+				? moreControlEnabled()
+				: (item.id == 12 ? canSendInlineDanmaku() : !_inRecovery));
 		const bool hovered = available && (_hoveredId == item.id);
 
 		p.save();
@@ -549,7 +757,32 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 		QString shortLabel;
 		bool boldLabel = false;
 
-		if (item.id == 1) {
+		if (item.id == 12) {
+			const bool hasDraft = _danmakuInput && !_danmakuInput->text().trimmed().isEmpty();
+			if (available && hasDraft) {
+				fill = themeColor(hovered ? ColorRole::AccentHover : ColorRole::Accent);
+				fg = themeColor(ColorRole::OnAccent);
+				iconRole = ColorRole::OnAccent;
+			} else if (_danmakuComposerOpen) {
+				fill = themeColor(ColorRole::AccentSoft);
+				fg = themeColor(ColorRole::Accent);
+				iconRole = ColorRole::Accent;
+			} else if (hovered) {
+				fill = themeColor(ColorRole::Hover);
+				fg = themeColor(ColorRole::Text);
+				iconRole = ColorRole::Text;
+			}
+		} else if (item.id == 13) {
+			if (_danmakuVisible) {
+				fill = themeColor(ColorRole::AccentSoft);
+				fg = themeColor(ColorRole::Accent);
+				iconRole = ColorRole::Accent;
+			} else if (hovered) {
+				fill = themeColor(ColorRole::Hover);
+				fg = themeColor(ColorRole::Text);
+				iconRole = ColorRole::Text;
+			}
+		} else if (item.id == 1) {
 			if (_audioMuted) {
 				fill = themeColor(ColorRole::Danger, hovered ? 52 : 34);
 				border = themeColor(ColorRole::Danger, 95);
@@ -627,6 +860,17 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 				iconRole = ColorRole::Text;
 			}
 			if (!_compactDockLabels) shortLabel = QCoreApplication::translate("MeetingUI", "Board");
+		} else if (item.id == 14) {
+			const bool active = (_activeSidebarId == 14) || _effectsActive;
+			if (active) {
+				fill = themeColor(ColorRole::AccentSoft);
+				fg = themeColor(ColorRole::Accent);
+				iconRole = ColorRole::Accent;
+			} else if (hovered) {
+				fill = themeColor(ColorRole::Hover);
+				fg = themeColor(ColorRole::Text);
+				iconRole = ColorRole::Text;
+			}
 		} else if (item.id == 4) {
 			if (hovered) {
 				fill = themeColor(ColorRole::Hover);
@@ -720,7 +964,12 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 		const int startX = contentRect.left() + std::max(0, (contentRect.width() - totalContentW) / 2);
 		const QRect iconRect(startX, contentRect.center().y() - iconSize / 2, iconSize, iconSize);
 
-		if (item.id == 1) {
+		if (item.id == 12) {
+			AppTheme::icon(AppTheme::Icon::PaperPlane, iconRole).paint(&p, iconRect);
+		} else if (item.id == 13) {
+			AppTheme::icon(_danmakuVisible ? AppTheme::Icon::Eye : AppTheme::Icon::EyeOff, iconRole)
+				.paint(&p, iconRect);
+		} else if (item.id == 1) {
 			AppTheme::icon(_audioMuted ? AppTheme::Icon::MicrophoneOff : AppTheme::Icon::Microphone, iconRole)
 				.paint(&p, iconRect);
 		} else if (item.id == 11) {
@@ -740,6 +989,11 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 			p.drawRoundedRect(iconRect.adjusted(1, 2, -1, -3), 2, 2);
 			p.drawLine(iconRect.left() + 4, iconRect.center().y() + 1, iconRect.center().x(), iconRect.center().y() - 2);
 			p.drawLine(iconRect.center().x(), iconRect.center().y() - 2, iconRect.right() - 4, iconRect.center().y() + 1);
+		} else if (item.id == 14) {
+			p.setPen(QPen(fg, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawLine(iconRect.bottomLeft() + QPoint(2, -2), iconRect.topRight() + QPoint(-3, 3));
+			p.drawLine(iconRect.left() + 4, iconRect.top() + 2, iconRect.left() + 4, iconRect.top() + 6);
+			p.drawLine(iconRect.left() + 2, iconRect.top() + 4, iconRect.left() + 6, iconRect.top() + 4);
 		} else if (item.id == 4) {
 			p.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 			p.setBrush(Qt::NoBrush);
@@ -756,20 +1010,6 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 			p.drawArc(QRectF(iconRect.right() - 7.5, iconRect.top() + 9.0, 6.5, 5.5), 0, 140 * 16);
 		} else if (item.id == 6) {
 			AppTheme::icon(AppTheme::Icon::ChatMode, iconRole).paint(&p, iconRect);
-			if (_chatUnreadCount > 0) {
-				p.save();
-				p.setPen(Qt::NoPen);
-				p.setBrush(themeColor(ColorRole::Danger));
-				const QRect badge(r.right() - 14, r.top() + 3, 12, 12);
-				p.drawEllipse(badge);
-				QFont bf(QStringLiteral("Microsoft YaHei"));
-				bf.setPixelSize(9);
-				bf.setBold(true);
-				p.setFont(bf);
-				p.setPen(themeColor(ColorRole::OnAccent));
-				p.drawText(badge, Qt::AlignCenter, _chatUnreadCount > 9 ? QStringLiteral("9+") : QString::number(_chatUnreadCount));
-				p.restore();
-			}
 		} else if (item.id == 9) {
 			p.setPen(QPen(fg, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 			p.setBrush(Qt::NoBrush);
@@ -797,7 +1037,36 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 						: ColorRole::Warning));
 				p.drawEllipse(QRect(r.right() - 10, r.top() + 5, 6, 6));
 				p.restore();
+			} else if (_pollUnvotedCount > 0) {
+				p.save();
+				p.setPen(Qt::NoPen);
+				p.setBrush(themeColor(ColorRole::Danger));
+				const QRect badge(r.right() - 12, r.top() + 2, 12, 12);
+				p.drawEllipse(badge);
+				QFont bf(QStringLiteral("Microsoft YaHei"));
+				bf.setPixelSize(9);
+				bf.setBold(true);
+				p.setFont(bf);
+				p.setPen(themeColor(ColorRole::OnAccent));
+				p.drawText(badge, Qt::AlignCenter, _pollUnvotedCount > 9 ? QStringLiteral("9+") : QString::number(_pollUnvotedCount));
+				p.restore();
 			}
+		}
+
+		const int badgeCount = item.id == 5 ? _raisedHandCount : item.id == 6 ? _chatUnreadCount : 0;
+		if (badgeCount > 0) {
+			p.save();
+			p.setPen(Qt::NoPen);
+			p.setBrush(themeColor(item.id == 5 ? ColorRole::Warning : ColorRole::Danger));
+			const QRect badge(r.right() - 14, r.top() + 3, 12, 12);
+			p.drawEllipse(badge);
+			QFont badgeFont(QStringLiteral("Microsoft YaHei"));
+			badgeFont.setPixelSize(9);
+			badgeFont.setBold(true);
+			p.setFont(badgeFont);
+			p.setPen(item.id == 5 ? QColor(17, 24, 39) : themeColor(ColorRole::OnAccent));
+			p.drawText(badge, Qt::AlignCenter, badgeCount > 9 ? QStringLiteral("9+") : QString::number(badgeCount));
+			p.restore();
 		}
 
 		if (!shortLabel.isEmpty()) {
@@ -1030,12 +1299,17 @@ void RoomBottomBarWidget::mouseMoveEvent(QMouseEvent *e) {
 
 	if (!_inRecovery || canStopScreenShare() || isLocalRecordingActive()) {
 		for (const auto &item : _toolItems) {
+			if (item.id == 15) continue;
 			const bool itemEnabled = item.id == 3
 				? screenShareControlEnabled()
-				: (item.id == 10 ? moreControlEnabled() : !_inRecovery);
+				: (item.id == 10
+					? moreControlEnabled()
+					: (item.id == 12 ? canSendInlineDanmaku() : !_inRecovery));
 			if (itemEnabled && item.rect.contains(pos)) {
 				nextId = item.id;
 				switch (item.id) {
+				case 12: tip = QCoreApplication::translate("MeetingUI", "Send Danmaku"); break;
+				case 13: tip = _danmakuVisible ? QCoreApplication::translate("MeetingUI", "Hide Danmaku") : QCoreApplication::translate("MeetingUI", "Show Danmaku"); break;
 				case 1: tip = _audioMuted ? QCoreApplication::translate("MeetingUI", "Unmute") : QCoreApplication::translate("MeetingUI", "Mute"); break;
 				case 11: tip = _speakerMuted ? QCoreApplication::translate("MeetingUI", "Enable Speaker") : QCoreApplication::translate("MeetingUI", "Speaker"); break;
 				case 2: tip = _videoEnabled ? QCoreApplication::translate("MeetingUI", "Stop Video") : QCoreApplication::translate("MeetingUI", "Start Video"); break;
@@ -1045,6 +1319,7 @@ void RoomBottomBarWidget::mouseMoveEvent(QMouseEvent *e) {
 				case 6: tip = QCoreApplication::translate("MeetingUI", "Chat"); break;
 				case 7: tip = QCoreApplication::translate("MeetingUI", "Whiteboard"); break;
 				case 8: tip = QCoreApplication::translate("MeetingUI", "AI Copilot"); break;
+				case 9: tip = QCoreApplication::translate("MeetingUI", "Transcript & Minutes"); break;
 				case 10:
 					if (_localRecordingState == cohavora::media::LocalRecordingState::Recording) {
 						tip = QCoreApplication::translate("MeetingUI", "More - Local Recording (%1)")
@@ -1052,6 +1327,10 @@ void RoomBottomBarWidget::mouseMoveEvent(QMouseEvent *e) {
 					} else if (_localRecordingState == cohavora::media::LocalRecordingState::Paused) {
 						tip = QCoreApplication::translate("MeetingUI", "More - Local Recording Paused (%1)")
 							.arg(formatRecordingDuration(_localRecordingElapsedSeconds));
+					} else if (_pollUnvotedCount > 0) {
+						tip = QStringLiteral("%1 - %2").arg(
+							QCoreApplication::translate("MeetingUI", "More"),
+							QCoreApplication::translate("MeetingUI", "Polls (%1)").arg(_pollUnvotedCount));
 					} else {
 						tip = QCoreApplication::translate("MeetingUI", "More");
 					}
@@ -1107,8 +1386,11 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 
 	if (e->button() == Qt::RightButton) {
 		for (const auto &item : _toolItems) {
-			if (item.rect.contains(e->pos())) {
-				if (item.id == 1) {
+			if (item.id != 15 && item.rect.contains(e->pos())) {
+				if (item.id == 12) {
+					_danmakuStream.fire({});
+					return;
+				} else if (item.id == 1) {
 					showAudioDeviceMenu(mapToGlobal(QPoint(item.rect.left(), item.rect.top() - 10)));
 					return;
 				} else if (item.id == 11) {
@@ -1129,8 +1411,14 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 		}
 
 		for (const auto &item : _toolItems) {
-			if (item.rect.contains(e->pos())) {
+			if (item.id != 15 && item.rect.contains(e->pos())) {
 				switch (item.id) {
+				case 12:
+					submitInlineDanmaku();
+					break;
+				case 13:
+					_danmakuVisibilityStream.fire(static_cast<bool>(!_danmakuVisible));
+					break;
 				case 1: {
 					// If the right-side dropdown triangle area (16px wide) was clicked
 					if (e->pos().x() > item.rect.right() - 16) {
@@ -1176,6 +1464,9 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 				case 7:
 					_whiteboardStream.fire({});
 					break;
+				case 14:
+					_effectsStream.fire({});
+					break;
 				case 8:
 					_copilotStream.fire({});
 					break;
@@ -1192,6 +1483,48 @@ void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
 void RoomBottomBarWidget::showMoreMenu(const QPoint &globalPos) {
 	auto *menu = createDeviceMenu("meetingMoreMenu");
 	if (!menu) return;
+
+	QAction *handAct = menu->addAction(_handRaised
+		? QCoreApplication::translate("MeetingUI", "Lower Hand")
+		: QCoreApplication::translate("MeetingUI", "Raise Hand"));
+	handAct->setObjectName(QStringLiteral("meetingToggleHandAction"));
+	handAct->setEnabled(!_inRecovery);
+	connect(handAct, &QAction::triggered, this, [this] {
+		if (_inRecovery) return;
+		_toggleHandStream.fire({});
+	});
+
+	QAction *pollAct = menu->addAction(_pollUnvotedCount > 0
+		? QCoreApplication::translate("MeetingUI", "Polls (%1)").arg(_pollUnvotedCount)
+		: QCoreApplication::translate("MeetingUI", "Polls"));
+	pollAct->setObjectName(QStringLiteral("meetingPollAction"));
+	pollAct->setEnabled(!_inRecovery);
+	connect(pollAct, &QAction::triggered, this, [this] {
+		if (_inRecovery) return;
+		_pollStream.fire({});
+	});
+
+	QAction *effectsAct = menu->addAction(_effectsActive
+		? QCoreApplication::translate("MeetingUI", "Beauty & Video Effects (On)...")
+		: QCoreApplication::translate("MeetingUI", "Beauty & Video Effects..."));
+	effectsAct->setObjectName(QStringLiteral("meetingEffectsAction"));
+	effectsAct->setEnabled(!_inRecovery);
+	connect(effectsAct, &QAction::triggered, this, [this] {
+		if (_inRecovery) return;
+		_effectsStream.fire({});
+	});
+
+	QAction *dtmfAct = menu->addAction(_e2eeActive
+		? QCoreApplication::translate("MeetingUI", "Keypad (DTMF) - Unavailable in E2EE")
+		: QCoreApplication::translate("MeetingUI", "Keypad (DTMF)..."));
+	dtmfAct->setObjectName(QStringLiteral("meetingDtmfKeypadAction"));
+	dtmfAct->setEnabled(!_inRecovery && !_e2eeActive);
+	connect(dtmfAct, &QAction::triggered, this, [this] {
+		if (_inRecovery || _e2eeActive) return;
+		_dtmfKeypadStream.fire({});
+	});
+
+	menu->addSeparator();
 
 	using RecState = cohavora::media::LocalRecordingState;
 	QString recHeaderText = QCoreApplication::translate("MeetingUI", "Local Recording");
@@ -1242,6 +1575,15 @@ void RoomBottomBarWidget::showMoreMenu(const QPoint &globalPos) {
 		});
 	}
 
+	menu->addSeparator();
+	QAction *diagAct = menu->addAction(
+		QCoreApplication::translate("MeetingUI", "Diagnostic Logs..."));
+	diagAct->setObjectName(QStringLiteral("meetingDiagnosticLogsAction"));
+	connect(diagAct, &QAction::triggered, this, [this] {
+		_openLogConsoleStream.fire({});
+	});
+
+#if COHAVORA_SHOW_CONSOLE_BUTTON
 	if (!_inRecovery) {
 		menu->addSeparator();
 		auto *simMenu = menu->addMenu(
@@ -1255,10 +1597,12 @@ void RoomBottomBarWidget::showMoreMenu(const QPoint &globalPos) {
 			_simulateScenarioStream.fire_copy(type);
 		});
 	}
+#endif
 
 	menu->popup(globalPos);
 }
 
+#if COHAVORA_SHOW_CONSOLE_BUTTON
 void RoomBottomBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
 	QMenu menu(this);
 	AppTheme::styleMenu(
@@ -1276,6 +1620,11 @@ void RoomBottomBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
 
 	menu.exec(globalPos);
 }
+#else
+void RoomBottomBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
+	Q_UNUSED(globalPos);
+}
+#endif
 
 void RoomBottomBarWidget::leaveEventHook(QEvent *e) {
 	_hoveredId = -1;

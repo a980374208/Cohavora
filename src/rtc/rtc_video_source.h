@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -12,6 +13,7 @@
 #include "rtc_base/ref_counted_object.h"
 #include "rtc_base/timestamp_aligner.h"
 #include "video_source.h"
+#include "telemetry/pipeline_latency.h"
 
 namespace livekit {
 
@@ -31,9 +33,12 @@ public:
     bool is_screencast() const override { return screencast_; }
     std::optional<bool> needs_denoising() const override { return false; }
 
+    double TakeCapturePreprocessMs() noexcept { return capture_preprocess_.TakeMs(); }
     VideoFrameDiagnostics frame_diagnostics() const noexcept;
     void SetTelemetryProbe(
         std::shared_ptr<telemetry::LocalVideoActivityProbe> probe) noexcept;
+    using FrameMetadataObserver = std::function<void(int64_t, const VideoFrameMetadata&)>;
+    void SetFrameMetadataObserver(FrameMetadataObserver observer);
 
 private:
     struct PendingFrame {
@@ -49,12 +54,20 @@ private:
 
     std::shared_ptr<VideoSource> lk_source_;
     const bool screencast_;
+#if defined(__ANDROID__)
+    const bool refresh_static_screen_;
+    // Owned by the capture worker and released when its RTC source is retired.
+    std::optional<webrtc::VideoFrame> static_screen_frame_;
+#endif
+    telemetry::PipelineFrameWindow capture_preprocess_;
     // Accessed exclusively on worker_thread_ after WorkerLoop starts.
     webrtc::TimestampAligner timestamp_aligner_;
     std::atomic<std::uint64_t> input_frames_{0};
     std::atomic<std::uint64_t> output_frames_{0};
     std::atomic<std::uint64_t> dropped_frames_{0};
     std::shared_ptr<telemetry::LocalVideoActivityProbe> telemetry_probe_;
+    mutable std::mutex metadata_observer_mutex_;
+    FrameMetadataObserver metadata_observer_;
     std::mutex mailbox_mutex_;
     std::condition_variable mailbox_cv_;
     std::optional<PendingFrame> pending_frame_;

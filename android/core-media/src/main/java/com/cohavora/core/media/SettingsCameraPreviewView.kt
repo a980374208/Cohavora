@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.cohavora.core.model.AppStrings
+import com.cohavora.core.model.CameraVideoPreset
 import kotlin.math.abs
 
 /**
@@ -39,19 +40,20 @@ fun SettingsCameraPreviewView(
     frontCamera: Boolean = true,
     modifier: Modifier = Modifier,
     onCapturedDevice: (String, Boolean) -> Unit = { _, _ -> },
+    preset: CameraVideoPreset = CameraVideoPreset.Hd,
     onStateChanged: (active: Boolean, resolutionLabel: String?, error: String?) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current.applicationContext
     val latestCallback = rememberUpdatedState(onStateChanged)
     val latestDevice = rememberUpdatedState(onCapturedDevice)
     val controller = remember(context) {
-        SettingsCameraController(context, { id, front -> latestDevice.value(id, front) }) { active, res, err ->
+        SettingsCameraController(context, frontCamera, preset, { id, front -> latestDevice.value(id, front) }) { active, res, err ->
             latestCallback.value(active, res, err)
         }
     }
 
-    LaunchedEffect(controller, frontCamera) {
-        controller.setFrontCamera(frontCamera)
+    LaunchedEffect(controller, frontCamera, preset) {
+        controller.setCapturePreferences(frontCamera, preset)
     }
 
     DisposableEffect(controller) {
@@ -88,6 +90,8 @@ fun SettingsCameraPreviewView(
 
 private class SettingsCameraController(
     private val appContext: Context,
+    frontCamera: Boolean,
+    preset: CameraVideoPreset,
     private val onCapturedDevice: (String, Boolean) -> Unit,
     private val onStateChanged: (Boolean, String?, String?) -> Unit
 ) {
@@ -99,7 +103,8 @@ private class SettingsCameraController(
 
     @Volatile
     private var released = false
-    private var desiredFrontCamera: Boolean = true
+    private var desiredFrontCamera = frontCamera
+    private var desiredPreset = preset
     @Volatile private var activeFrontCamera: Boolean = true
     @Volatile private var mirrorHorizontal: Boolean = true
     @Volatile private var openGeneration: Long = 0L
@@ -150,12 +155,13 @@ private class SettingsCameraController(
         }
     }
 
-    fun setFrontCamera(front: Boolean) {
+    fun setCapturePreferences(front: Boolean, preset: CameraVideoPreset) {
         if (released) return
         handler.post {
             if (released) return@post
-            if (desiredFrontCamera == front && cameraDevice != null) return@post
+            if (desiredFrontCamera == front && desiredPreset == preset) return@post
             desiredFrontCamera = front
+            desiredPreset = preset
             val st = boundSurfaceTexture ?: return@post
             val gen = ++openGeneration
             closeCameraOnly()
@@ -286,7 +292,7 @@ private class SettingsCameraController(
         val map = chars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val sizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
         previewSize = sizes.minByOrNull { s ->
-            abs(s.width * s.height - 1280 * 720) +
+            abs(s.width * s.height - desiredPreset.width * desiredPreset.height) +
                 if (abs(s.width * 9 - s.height * 16) <= 16) 0 else 400_000
         } ?: Size(1280, 720)
 

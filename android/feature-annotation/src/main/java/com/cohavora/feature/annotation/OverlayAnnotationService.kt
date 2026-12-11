@@ -131,7 +131,7 @@ class OverlayAnnotationService : Service() {
         Log.i("CohavoraE2E", "[Overlay] service started")
 
         serviceScope.launch {
-            combine(AnnotationSyncBus.captureStrokes, AnnotationSyncBus.captureLaser) { strokes, laser ->
+            combine(AnnotationSyncBus.strokes, AnnotationSyncBus.laserPoint) { strokes, laser ->
                 strokes to laser
             }.collect { (strokes, laser) ->
                 canvasView.updateScene(strokes, laser)
@@ -144,7 +144,10 @@ class OverlayAnnotationService : Service() {
             }
         }
         serviceScope.launch {
-            AnnotationSyncBus.captureDataOnly.collect { canvasView.invalidate() }
+            AnnotationSyncBus.vectorOnlyShare.collect {
+                canvasView.invalidate()
+                refreshControlLabels()
+            }
         }
     }
 
@@ -152,6 +155,11 @@ class OverlayAnnotationService : Service() {
         if (shouldStopOnStartCommand(intent?.action, intent != null, canvasAdded, controlAdded)) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.getBooleanExtra(EXTRA_DRAW_IMMEDIATELY, false) == true) {
+            expanded = true
+            syncControlExpansion()
+            AnnotationSyncBus.setOverlayPassthrough(false)
         }
         refreshControlLabels()
         return START_NOT_STICKY
@@ -307,9 +315,11 @@ class OverlayAnnotationService : Service() {
     private fun refreshControlLabels() {
         if (!::modeBtn.isInitialized) return
         val passthrough = AnnotationSyncBus.overlayPassthrough.value
-        modeBtn.text = AppStrings.get(
-            if (passthrough) S.anno_overlay_mode_passthrough else S.anno_overlay_mode_draw
-        )
+        modeBtn.text = AppStrings.get(when {
+            passthrough -> S.anno_overlay_mode_passthrough
+            AnnotationSyncBus.vectorOnlyShare.value -> S.anno_overlay_mode_viewers
+            else -> S.anno_overlay_mode_draw
+        })
         toolBtn.text = toolCycle[toolIndex].label
         colorBtn.text = "●${AppStrings.get(colorCycle[colorIndex].second)}"
         undoBtn.text = AppStrings.get(S.anno_overlay_undo)
@@ -322,9 +332,7 @@ class OverlayAnnotationService : Service() {
         if (!canvasAdded || !::canvasView.isInitialized) return
         if (!passthrough && !controlAdded) return
         canvasView.interactive = !passthrough
-        modeBtn.text = AppStrings.get(
-            if (passthrough) S.anno_overlay_mode_passthrough else S.anno_overlay_mode_draw
-        )
+        refreshControlLabels()
         modeBtn.setTextColor(if (passthrough) 0xFF4ADE80.toInt() else 0xFF58B4FF.toInt())
 
         canvasParams.flags = resolveCanvasWindowFlags(passthrough, controlAdded)
@@ -372,10 +380,13 @@ class OverlayAnnotationService : Service() {
             }
         }
 
-        fun start(context: Context): Boolean {
+        private const val EXTRA_DRAW_IMMEDIATELY = "draw_immediately"
+
+        fun start(context: Context, drawImmediately: Boolean = false): Boolean {
             if (!OverlayAnnotationContract.canDrawOverlays(context)) return false
             context.applicationContext.startService(
                 Intent(context.applicationContext, OverlayAnnotationService::class.java)
+                    .putExtra(EXTRA_DRAW_IMMEDIATELY, drawImmediately)
             )
             return true
         }

@@ -17,9 +17,14 @@ if(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
 else()
     set(cohavora_webrtc_is_ohos OFF)
 endif()
+if(WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT APPLE AND NOT ANDROID AND NOT cohavora_webrtc_is_ohos)
+    set(cohavora_webrtc_is_windows ON)
+else()
+    set(cohavora_webrtc_is_windows OFF)
+endif()
 set(cohavora_effective_webrtc_profile "${COHAVORA_WEBRTC_PACKAGE_PROFILE}")
 if(NOT cohavora_effective_webrtc_profile AND NOT CMAKE_SCRIPT_MODE_FILE)
-    if(WIN32
+    if(cohavora_webrtc_is_windows
             AND retained_vp8_sdk_hash STREQUAL "86fb139c202b0e6940751a26973c14f2c730efe3e210faa50705d94cf6e68716"
             AND EXISTS "${WEBRTC_ROOT}/lib/Release/vpl.lib"
             AND EXISTS "${WEBRTC_ROOT}/lib/Debug/vpld.lib")
@@ -35,6 +40,16 @@ if(NOT cohavora_effective_webrtc_profile AND NOT CMAKE_SCRIPT_MODE_FILE)
                  OR retained_vp8_sdk_hash STREQUAL "ed2603a8f1b150f4445120046884a1671098f8bc20a45e1dbdd75a0f04f30a64")
             AND EXISTS "${WEBRTC_ROOT}/metadata/package.json")
         set(cohavora_effective_webrtc_profile "${WEBRTC_ROOT}/metadata/package.json")
+    elseif(cohavora_webrtc_is_ohos
+            AND retained_vp8_sdk_hash STREQUAL "b70be7a5284dd187fd7e60cb14d300c4e191aa0571c20271f78e2ecd44139fec"
+            AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-arm64-profile.json")
+        set(cohavora_effective_webrtc_profile
+            "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-arm64-profile.json")
+    elseif(cohavora_webrtc_is_ohos
+            AND retained_vp8_sdk_hash STREQUAL "ec11ab8617ff2da02522d73a315bf105872c1dab09d23bd4bb1c05afaeb3962d"
+            AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-x86_64-profile.json")
+        set(cohavora_effective_webrtc_profile
+            "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-x86_64-profile.json")
     endif()
 endif()
 if(NOT cohavora_effective_webrtc_profile)
@@ -186,7 +201,7 @@ file(REAL_PATH "${WEBRTC_ROOT}" cohavora_webrtc_real_root)
 foreach(config Debug Release)
     string(JSON expected_library GET "${cohavora_webrtc_profile}"
         configurations "${config}" library_sha256)
-    if(WIN32)
+    if(cohavora_webrtc_is_windows)
         string(JSON runtime_library GET "${cohavora_webrtc_profile}"
             configurations "${config}" runtime_library)
         string(JSON iterator_debug_level GET "${cohavora_webrtc_profile}"
@@ -252,7 +267,7 @@ foreach(config Debug Release)
         string(JSON external_count LENGTH "${cohavora_webrtc_profile}"
             configurations "${config}" external_static_libraries)
     endif()
-    if(external_count LESS 1 AND WIN32)
+    if(external_count LESS 1 AND cohavora_webrtc_is_windows)
         message(FATAL_ERROR "Reviewed codec SDK ${config} has no external static libraries")
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND external_count GREATER 1)
@@ -404,7 +419,7 @@ endif()
 
 # Enable extension sources only after all reviewed SDK/dependency archives
 # have passed their fingerprint and ABI checks.
-if(WIN32)
+if(cohavora_webrtc_is_windows)
     set(COHAVORA_WEBRTC_HAS_BACKEND_ENCODERS ON)
     if(cohavora_webrtc_has_x265)
         set(COHAVORA_WEBRTC_HAS_X265_ENCODER ON)
@@ -429,7 +444,7 @@ if(TARGET cohavora_webrtc_sdk)
         # Carry only this header ABI requirement to application/test users.
         target_compile_definitions(cohavora_kernel_rtc PUBLIC ${cohavora_webrtc_public_definitions})
         if(NOT COHAVORA_BUILD_KERNEL_ONLY)
-            if(WIN32)
+            if(cohavora_webrtc_is_windows)
                 target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_HAS_BACKEND_ENCODERS=1)
                 if(COHAVORA_WEBRTC_HAS_X265_ENCODER)
                     target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_HAS_X265_ENCODER=1)
@@ -449,7 +464,7 @@ if(TARGET cohavora_webrtc_sdk)
             endif()
         endif()
     endif()
-    if(WIN32)
+    if(cohavora_webrtc_is_windows)
         foreach(archive IN LISTS cohavora_webrtc_debug_external_archives)
             target_link_libraries(cohavora_webrtc_sdk INTERFACE
                 "$<$<CONFIG:Debug>:${archive}>")

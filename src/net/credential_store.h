@@ -18,6 +18,14 @@ struct StoredSession {
     QString account;
     UserInfo user;
     bool autoLogin = false;
+    QString sessionId;
+    QString deviceId;
+    QString refreshToken;
+    qint64 tokenVersion = 0;
+    qint64 accessIssuedAtMs = 0;
+    qint64 accessTokenExpiresAtMs = 0;
+    qint64 refreshTokenExpiresAtMs = 0;
+    qint64 serverClockOffsetMs = 0;
 };
 
 struct CredentialLoadResult {
@@ -71,6 +79,14 @@ private:
 bool credentialPersistenceSupported();
 QString canonicalServiceUrl(const QString &url);
 QString credentialStatusMessage(CredentialStatus status);
+QByteArray serializeStoredSessionJson(const StoredSession &record);
+CredentialLoadResult deserializeStoredSessionJson(
+    const QByteArray &plain,
+    const QString &service,
+    const QString &account);
+#ifdef Q_OS_MACOS
+std::unique_ptr<CredentialStore> makeMacCredentialStore(QSettings &settings);
+#endif
 std::unique_ptr<CredentialStore> makeCredentialStore(QSettings &settings);
 
 } // namespace OpenMeeting

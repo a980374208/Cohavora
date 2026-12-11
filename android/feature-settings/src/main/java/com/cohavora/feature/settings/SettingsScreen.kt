@@ -59,6 +59,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -66,13 +67,16 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -85,6 +89,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -111,6 +116,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -124,6 +130,7 @@ import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraSwitchRow
 import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
+import com.cohavora.core.designsystem.CohavoraComboBox
 import com.cohavora.core.designsystem.LocalAppLanguage
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
@@ -133,13 +140,20 @@ import com.cohavora.core.kernel.KernelInfoProvider
 import com.cohavora.core.media.AiModelCapabilitiesResolver
 import com.cohavora.core.media.AiModelCatalogClient
 import com.cohavora.core.media.AiStreamingTransport
+import com.cohavora.core.media.AudioDenoiseModeUi
+import com.cohavora.core.media.MediaEffectsUiState
 import com.cohavora.core.media.MicrophoneLevelMonitor
 import com.cohavora.core.media.NativeSurfaceRendererBridge
 import com.cohavora.core.media.PrejoinDeviceChecks
 import com.cohavora.core.media.SettingsCameraPreviewView
 import com.cohavora.core.media.SpeakerTestPlayer
 import com.cohavora.core.media.SurfaceVideoCodecEncoder
+import com.cohavora.feature.settings.effects.AudioDenoiseSettingsCard
+import com.cohavora.feature.settings.effects.MediaDiagnosticsSummaryCard
+import com.cohavora.feature.settings.effects.MediaEffectsSettingsStrings
+import com.cohavora.feature.settings.effects.PluginPacksSettingsCard
 import com.cohavora.core.model.AiAgentProfile
+import com.cohavora.kernel.ProtocolNative
 import com.cohavora.core.model.AiCaptionDisplayMode
 import com.cohavora.core.model.AiChatMode
 import com.cohavora.core.model.AiKeyStoragePolicy
@@ -164,6 +178,7 @@ import com.cohavora.core.model.PresenceStatus
 import com.cohavora.core.model.ResolvedAppLanguage
 import com.cohavora.core.model.UserProfileDetail
 import com.cohavora.core.model.VideoCodecPreference
+import com.cohavora.core.model.CameraVideoPreset
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -172,6 +187,7 @@ private enum class SettingsPickerSheet {
     Codec,
     AudioRoute,
     ProfileEdit,
+    PasswordChange,
     AiModel,
     AiSpeechModel,
     AiProfile,
@@ -235,6 +251,15 @@ fun SettingsScreen(
     onExportDiagnostics: () -> String? = { null },
     onCopyDiagnosticSummary: () -> String? = { null },
     onUpdateProfile: (nickname: String, signature: String, email: String, phone: String) -> Unit = { _, _, _, _ -> },
+    canChangePassword: Boolean = false,
+    onChangePassword: (currentPassword: String, newPassword: String, onFinished: (Boolean, String?) -> Unit) -> Unit = { _, _, done -> done(false, null) },
+    biometricProtected: Boolean = false,
+    biometricDeviceReady: Boolean = false,
+    biometricStrongCrypto: Boolean = false,
+    biometricCanEnable: Boolean = false,
+    onToggleBiometric: (enable: Boolean, onFinished: (Boolean, String?) -> Unit) -> Unit = { _, done -> done(false, null) },
+    logoutRequiresTwoOptionSheet: Boolean = false,
+    onLogoutChoice: (keepBiometric: Boolean) -> Unit = {},
     onLogout: () -> Unit = {},
     bottomBarPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
@@ -471,6 +496,14 @@ fun SettingsScreen(
             )
         }
     },
+    mediaEffectsState: MediaEffectsUiState = MediaEffectsUiState(),
+    onSelectAudioDenoiseMode: (AudioDenoiseModeUi) -> Unit = {},
+    onToggleMediaPluginActive: (pluginId: String, active: Boolean) -> Unit = { _, _ -> },
+    onImportChvpack: (localFilePath: String) -> Unit = {},
+    onRefreshMediaPluginCatalog: () -> Unit = {},
+    onRefreshMediaAudioDiagnostics: () -> Unit = {},
+    onOpenVideoEffectsSheet: (() -> Unit)? = null,
+    onEnsureMediaEffectsBound: () -> Unit = {},
 ) {
     val p = CohavoraThemeTokens.palette
     val currentLanguage = LocalAppLanguage.current
@@ -531,6 +564,25 @@ fun SettingsScreen(
     var profileSig by rememberSaveable { mutableStateOf("") }
     var profileEmail by rememberSaveable { mutableStateOf("") }
     var profilePhone by rememberSaveable { mutableStateOf("") }
+    var pwdCurrent by remember { mutableStateOf("") }
+    var pwdNew by remember { mutableStateOf("") }
+    var pwdConfirm by remember { mutableStateOf("") }
+    var pwdBusy by remember { mutableStateOf(false) }
+    var pwdError by remember { mutableStateOf<String?>(null) }
+    var biometricBusy by remember { mutableStateOf(false) }
+    var biometricFeedback by remember { mutableStateOf<String?>(null) }
+    var biometricFeedbackError by remember { mutableStateOf(false) }
+    var showLogoutChoiceDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activePicker) {
+        if (activePicker != SettingsPickerSheet.PasswordChange) {
+            pwdCurrent = ""
+            pwdNew = ""
+            pwdConfirm = ""
+            pwdBusy = false
+            pwdError = null
+        }
+    }
 
     val latestSettings by rememberUpdatedState(settings)
     val aiProfiles = settings.effectiveAiProfiles()
@@ -834,6 +886,9 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(activeDetailPage, avSubTab) {
+        if (activeDetailPage == SettingsPage.AudioVideo) {
+            onEnsureMediaEffectsBound()
+        }
         val onVideoTab = activeDetailPage == SettingsPage.AudioVideo && avSubTab == AvSubTab.Video
         val onAudioTab = activeDetailPage == SettingsPage.AudioVideo && avSubTab == AvSubTab.Audio
         if (!onVideoTab && camPreviewEnabled) {
@@ -991,11 +1046,26 @@ fun SettingsScreen(
         activePicker = SettingsPickerSheet.ProfileEdit
     }
 
+    val openPasswordSheet: () -> Unit = {
+        pwdCurrent = ""
+        pwdNew = ""
+        pwdConfirm = ""
+        pwdBusy = false
+        pwdError = null
+        activePicker = SettingsPickerSheet.PasswordChange
+    }
+
     val navigateFromSearch: (SettingsSearchEntry) -> Unit = { entry ->
         commitAllPendingAiApiKeys()
         if (entry.opensProfileSheet) {
             currentPage = SettingsPage.Root
             openProfileSheet()
+        } else if (entry.opensPasswordSheet) {
+            if (canChangePassword) {
+                currentPage = SettingsPage.ShareSecurity
+                shareSecuritySubTab = ShareSecuritySubTab.E2ee
+                openPasswordSheet()
+            }
         } else {
             currentPage = entry.page
             entry.avSubTab?.let { avSubTab = it }
@@ -1745,9 +1815,20 @@ fun SettingsScreen(
                             cornerRadius = 14.dp
                         ) {
                             CohavoraOutlineButton(
-                                text = tr(S.settings_logout_btn),
-                                onClick = onLogout,
-                                modifier = Modifier.fillMaxWidth()
+                                text = tr(
+                                    if (logoutRequiresTwoOptionSheet) S.settings_logout_btn_biometric
+                                    else S.settings_logout_btn
+                                ),
+                                onClick = {
+                                    if (logoutRequiresTwoOptionSheet) {
+                                        showLogoutChoiceDialog = true
+                                    } else {
+                                        onLogout()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cohavora_settings_logout_btn")
                             )
                         }
                     }
@@ -1985,6 +2066,15 @@ fun SettingsScreen(
                                         tr(S.settings_auto_cam_sub),
                                         settings.autoCamOnJoin,
                                         { v -> onUpdateSettings { it.copy(autoCamOnJoin = v) } }
+                                    )
+                                }
+                                HorizontalDivider(color = p.border)
+                                HighlightRow(highlighted = highlightedItemId == "network_hud") {
+                                    CohavoraSwitchRow(
+                                        tr(S.settings_network_hud_title),
+                                        tr(S.settings_network_hud_sub),
+                                        settings.showNetworkHud,
+                                        { v -> onUpdateSettings { it.copy(showNetworkHud = v) } }
                                     )
                                 }
                                 HorizontalDivider(color = p.border)
@@ -2240,6 +2330,15 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+
+                            item(key = "audio_denoise") {
+                                val effectsStrings = rememberSettingsMediaEffectsStrings()
+                                AudioDenoiseSettingsCard(
+                                    effectsState = mediaEffectsState,
+                                    onSelectDenoiseMode = onSelectAudioDenoiseMode,
+                                    strings = effectsStrings
+                                )
+                            }
                         }
 
                         AvSubTab.Video -> {
@@ -2263,6 +2362,7 @@ fun SettingsScreen(
                                             SettingsCameraPreviewView(
                                                 mirror = settings.camMirror,
                                                 frontCamera = previewFrontCamera,
+                                                preset = settings.cameraVideoPreset,
                                                 onCapturedDevice = { id, front -> deviceChecks?.recordCamera(id, front) },
                                                 modifier = Modifier.fillMaxSize()
                                             ) { active, resLabel, err ->
@@ -2293,7 +2393,7 @@ fun SettingsScreen(
                                                 tr(
                                                     S.settings_camera_preview_overlay_idle,
                                                     lensLabel,
-                                                    settings.videoSpecLabel
+                                                    settings.cameraVideoPreset.label
                                                 )
                                             },
                                             color = Color(0xFFE2E8F0),
@@ -2338,20 +2438,32 @@ fun SettingsScreen(
                                                 )
                                             }
                                             Spacer(Modifier.width(8.dp))
-                                            SmallPillButton(
-                                                if (camPreviewEnabled) tr(S.settings_camera_stop_btn)
-                                                else tr(S.settings_camera_start_btn)
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                camPreviewStatus = null
-                                                camPreviewRes = null
-                                                if (isMeetingCameraActive) {
-                                                    camPreviewStatus = AppStrings.get(S.settings_camera_in_meeting_active)
-                                                } else if (camPreviewEnabled) {
-                                                    camPreviewEnabled = false
-                                                } else if (hasCamPermission) {
-                                                    camPreviewEnabled = true
-                                                } else {
-                                                    camPermLauncher.launch(Manifest.permission.CAMERA)
+                                                if (onOpenVideoEffectsSheet != null) {
+                                                    SmallPillButton(
+                                                        text = tr(S.settings_media_effects_open_video_btn),
+                                                        active = mediaEffectsState.videoConfig.hasAnyActiveEffect,
+                                                        onClick = onOpenVideoEffectsSheet
+                                                    )
+                                                }
+                                                SmallPillButton(
+                                                    if (camPreviewEnabled) tr(S.settings_camera_stop_btn)
+                                                    else tr(S.settings_camera_start_btn)
+                                                ) {
+                                                    camPreviewStatus = null
+                                                    camPreviewRes = null
+                                                    if (isMeetingCameraActive) {
+                                                        camPreviewStatus = AppStrings.get(S.settings_camera_in_meeting_active)
+                                                    } else if (camPreviewEnabled) {
+                                                        camPreviewEnabled = false
+                                                    } else if (hasCamPermission) {
+                                                        camPreviewEnabled = true
+                                                    } else {
+                                                        camPermLauncher.launch(Manifest.permission.CAMERA)
+                                                    }
                                                 }
                                             }
                                         }
@@ -2419,6 +2531,15 @@ fun SettingsScreen(
                                 }
                             }
 
+                            item(key = "camera_video_preset") {
+                                SectionLabel(tr(S.settings_camera_video_preset))
+                                CohavoraComboBox(
+                                    options = CameraVideoPreset.entries.map { it to it.label },
+                                    selected = settings.cameraVideoPreset,
+                                    onSelect = { preset -> onUpdateSettings { it.copy(cameraVideoPreset = preset) } },
+                                )
+                            }
+
                             item(key = "video_codec") {
                                 SectionLabel(tr(S.settings_video_codec_section))
                                 HighlightCard(
@@ -2442,6 +2563,27 @@ fun SettingsScreen(
                                         DropdownPillButton(tr(S.settings_select_btn)) { activePicker = SettingsPickerSheet.Codec }
                                     }
                                 }
+                            }
+
+                            item(key = "media_diagnostics") {
+                                val effectsStrings = rememberSettingsMediaEffectsStrings()
+                                MediaDiagnosticsSummaryCard(
+                                    effectsState = mediaEffectsState,
+                                    onRefreshDiagnostics = onRefreshMediaAudioDiagnostics,
+                                    onOpenVideoEffectsSheet = null,
+                                    strings = effectsStrings
+                                )
+                            }
+
+                            item(key = "plugin_packs") {
+                                val effectsStrings = rememberSettingsMediaEffectsStrings()
+                                PluginPacksSettingsCard(
+                                    effectsState = mediaEffectsState,
+                                    onTogglePluginActive = onToggleMediaPluginActive,
+                                    onImportChvpack = onImportChvpack,
+                                    onRefreshCatalog = onRefreshMediaPluginCatalog,
+                                    strings = effectsStrings
+                                )
                             }
                         }
                     }
@@ -2649,6 +2791,128 @@ fun SettingsScreen(
                                             }
                                             Spacer(Modifier.width(8.dp))
                                             StatusBadgePill(fpBadge, fpTone, Icons.Rounded.Shield)
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "account_biometric_card") {
+                                SectionLabel(tr(S.settings_account_security_section))
+                                HighlightContainer(
+                                    highlighted = highlightedItemId == "biometric_login",
+                                    cornerRadius = 18.dp
+                                ) {
+                                    CohavoraCard(
+                                        cornerRadius = 18.dp,
+                                        contentPadding = PaddingValues(14.dp)
+                                    ) {
+                                        val bioBadgeText = when {
+                                            biometricProtected -> tr(S.settings_biometric_badge_enabled)
+                                            biometricDeviceReady -> tr(S.settings_biometric_badge_off)
+                                            else -> tr(S.settings_biometric_badge_unavailable)
+                                        }
+                                        val bioBadgeTone = when {
+                                            biometricProtected -> BadgeTone.Success
+                                            biometricDeviceReady -> BadgeTone.Accent
+                                            else -> BadgeTone.Warning
+                                        }
+                                        val bioSubtitle = when {
+                                            biometricProtected && biometricStrongCrypto -> tr(S.settings_biometric_sub_strong)
+                                            biometricProtected -> tr(S.settings_biometric_sub_weak)
+                                            !biometricDeviceReady -> tr(S.settings_biometric_sub_not_enrolled)
+                                            !biometricCanEnable -> tr(S.settings_biometric_sub_no_remember)
+                                            else -> tr(S.settings_biometric_sub_off)
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Fingerprint,
+                                                    contentDescription = null,
+                                                    tint = p.accent,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                                Text(
+                                                    tr(S.settings_biometric_title),
+                                                    color = p.text,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.5.sp
+                                                )
+                                            }
+                                            StatusBadgePill(bioBadgeText, bioBadgeTone, Icons.Rounded.Fingerprint)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        CohavoraSwitchRow(
+                                            title = tr(S.settings_biometric_title),
+                                            subtitle = bioSubtitle,
+                                            checked = biometricProtected,
+                                            onCheckedChange = { enable ->
+                                                if (!biometricBusy) {
+                                                    biometricBusy = true
+                                                    biometricFeedback = null
+                                                    biometricFeedbackError = false
+                                                    onToggleBiometric(enable) { ok, err ->
+                                                        biometricBusy = false
+                                                        if (ok) {
+                                                            biometricFeedbackError = false
+                                                            biometricFeedback = AppStrings.get(
+                                                                if (enable) S.settings_biometric_enabled_toast
+                                                                else S.settings_biometric_disabled_toast
+                                                            )
+                                                        } else if (!err.isNullOrBlank()) {
+                                                            biometricFeedbackError = true
+                                                            biometricFeedback = err
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            switchTag = "cohavora_settings_biometric_switch",
+                                            enabled = !biometricBusy && (biometricProtected || biometricDeviceReady)
+                                        )
+                                        biometricFeedback?.let { msg ->
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = msg,
+                                                color = if (biometricFeedbackError) p.danger else p.success,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (canChangePassword) {
+                                item(key = "account_password_card") {
+                                    CohavoraCard(
+                                        cornerRadius = 18.dp,
+                                        onClick = openPasswordSheet,
+                                        contentPadding = PaddingValues(14.dp)
+                                    ) {
+                                        HighlightRow(highlighted = highlightedItemId == "password_change") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag(CohavoraTestTags.SETTINGS_CHANGE_PASSWORD_BTN),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = p.accent, modifier = Modifier.size(19.dp))
+                                                    Column {
+                                                        Text(tr(S.settings_password_change_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                                        Text(tr(S.settings_password_change_sub), color = p.textSub, fontSize = 11.5.sp)
+                                                    }
+                                                }
+                                                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.textMuted)
+                                            }
                                         }
                                     }
                                 }
@@ -3574,6 +3838,118 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (canChangePassword) {
+                            CohavoraOutlineButton(
+                                text = tr(S.settings_password_change_btn),
+                                icon = Icons.Rounded.Lock,
+                                onClick = openPasswordSheet,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(CohavoraTestTags.SETTINGS_CHANGE_PASSWORD_BTN)
+                            )
+                        }
+                    }
+
+                    SettingsPickerSheet.PasswordChange -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(CohavoraTestTags.SETTINGS_PASSWORD_SHEET),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(tr(S.settings_password_sheet_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(tr(S.settings_password_sheet_desc), color = p.textSub, fontSize = 12.sp)
+                            OutlinedTextField(
+                                value = pwdCurrent,
+                                onValueChange = {
+                                    pwdCurrent = it.take(16)
+                                    pwdError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text(tr(S.settings_password_current_label)) },
+                                singleLine = true,
+                                enabled = !pwdBusy,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            OutlinedTextField(
+                                value = pwdNew,
+                                onValueChange = {
+                                    pwdNew = it.take(16)
+                                    pwdError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text(tr(S.settings_password_new_label)) },
+                                singleLine = true,
+                                enabled = !pwdBusy,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            OutlinedTextField(
+                                value = pwdConfirm,
+                                onValueChange = {
+                                    pwdConfirm = it.take(16)
+                                    pwdError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text(tr(S.settings_password_confirm_label)) },
+                                singleLine = true,
+                                enabled = !pwdBusy,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            pwdError?.let { msg ->
+                                Text(msg, color = p.danger, fontSize = 12.sp)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CohavoraOutlineButton(
+                                    text = tr(S.settings_cancel),
+                                    onClick = { activePicker = null },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CohavoraPrimaryButton(
+                                    text = tr(if (pwdBusy) S.settings_password_updating else S.settings_password_submit_btn),
+                                    enabled = !pwdBusy,
+                                    onClick = {
+                                        val code = ProtocolNative.validatePasswordUpdate(pwdCurrent, pwdNew, pwdConfirm)
+                                        if (code != ProtocolNative.PASSWORD_UPDATE_OK) {
+                                            pwdError = AppStrings.get(
+                                                when (code) {
+                                                    ProtocolNative.PASSWORD_UPDATE_CURRENT_REQUIRED -> S.settings_password_err_current_required
+                                                    ProtocolNative.PASSWORD_UPDATE_NEW_LENGTH -> S.settings_password_err_length
+                                                    ProtocolNative.PASSWORD_UPDATE_CONFIRM_MISMATCH -> S.settings_password_err_mismatch
+                                                    else -> S.settings_password_err_same_as_current
+                                                }
+                                            )
+                                            return@CohavoraPrimaryButton
+                                        }
+                                        val curSnapshot = pwdCurrent
+                                        val newSnapshot = pwdNew
+                                        pwdBusy = true
+                                        pwdError = null
+                                        onChangePassword(curSnapshot, newSnapshot) { ok, err ->
+                                            pwdBusy = false
+                                            if (ok) {
+                                                profileToast = AppStrings.get(S.settings_password_updated_toast)
+                                                activePicker = null
+                                            } else {
+                                                pwdCurrent = ""
+                                                pwdNew = ""
+                                                pwdConfirm = ""
+                                                pwdError = err ?: AppStrings.get(S.settings_password_err_failed)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
 
                     SettingsPickerSheet.AiModel -> {
@@ -3708,12 +4084,63 @@ fun SettingsScreen(
             onDismiss = { activeAiInfoDialog = null },
         )
     }
+
+    if (showLogoutChoiceDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutChoiceDialog = false },
+            containerColor = p.surface,
+            title = {
+                Text(
+                    text = tr(S.settings_logout_sheet_title),
+                    color = p.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = tr(S.settings_logout_sheet_desc),
+                        color = p.textSub,
+                        fontSize = 13.sp
+                    )
+                    CohavoraPrimaryButton(
+                        text = tr(S.settings_logout_keep_biometric_btn),
+                        icon = Icons.Rounded.Fingerprint,
+                        onClick = {
+                            showLogoutChoiceDialog = false
+                            onLogoutChoice(true)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cohavora_logout_keep_biometric_btn")
+                    )
+                    CohavoraOutlineButton(
+                        text = tr(S.settings_logout_wipe_btn),
+                        onClick = {
+                            showLogoutChoiceDialog = false
+                            onLogoutChoice(false)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cohavora_logout_wipe_btn")
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showLogoutChoiceDialog = false }) {
+                    Text(tr(S.settings_cancel), color = p.textSub)
+                }
+            }
+        )
+    }
 }
 
 private fun scrollKeyForEntry(entryId: String): String = when (entryId) {
     "appearance_mode" -> "appearance_mode"
     "app_language" -> "app_language"
-    "auto_mic", "auto_cam", "keep_screen_on" -> "general_join_prefs"
+    "auto_mic", "auto_cam", "network_hud", "keep_screen_on" -> "general_join_prefs"
     "audio_route" -> "audio_route"
     "mic_test" -> "mic_test"
     "speaker_test" -> "speaker_test"
@@ -3722,6 +4149,8 @@ private fun scrollKeyForEntry(entryId: String): String = when (entryId) {
     "share_privacy_shield", "share_system_audio", "share_call_protection", "share_dnd_protection", "share_status_bar_mask" -> "share_privacy_card"
     "share_floating_bar", "share_pre_sheet" -> "share_overlay_card"
     "e2ee_default", "e2ee_key", "e2ee_status" -> "e2ee_config_card"
+    "biometric_login" -> "account_biometric_card"
+    "password_change" -> "account_password_card"
     "ai_profiles" -> "ai_profiles_card"
     "ai_endpoint", "ai_api_key", "ai_model", "ai_key_storage", "ai_reasoning_effort" -> "ai_connection_card"
     "ai_advanced_runtime", "ai_custom_headers", "ai_timeouts", "ai_context_history", "ai_clear_history" -> "ai_advanced_card"
@@ -3749,12 +4178,12 @@ private fun subPageScrollKeys(
     SettingsPage.Root -> emptyList()
     SettingsPage.General -> listOf("appearance_mode", "app_language", "general_join_prefs")
     SettingsPage.AudioVideo -> when (avSubTab) {
-        AvSubTab.Audio -> listOf("audio_route", "mic_test", "speaker_test")
-        AvSubTab.Video -> listOf("camera_card", "video_codec")
+        AvSubTab.Audio -> listOf("audio_route", "mic_test", "speaker_test", "audio_denoise")
+        AvSubTab.Video -> listOf("camera_card", "camera_video_preset", "video_codec", "media_diagnostics", "plugin_packs")
     }
     SettingsPage.ShareSecurity -> when (shareSecuritySubTab) {
         ShareSecuritySubTab.Share -> listOf("share_privacy_card", "share_overlay_card")
-        ShareSecuritySubTab.E2ee -> listOf("e2ee_config_card")
+        ShareSecuritySubTab.E2ee -> listOf("e2ee_config_card", "account_biometric_card", "account_password_card")
     }
     SettingsPage.AiAssistant -> when (aiSubTab) {
         AiSubTab.Config -> listOf(
@@ -3787,6 +4216,56 @@ private fun shortCodecSummary(pref: VideoCodecPreference): String = when (pref) 
     VideoCodecPreference.HevcPowerSave -> "HEVC"
     VideoCodecPreference.Av1Fallback -> "AV1"
 }
+
+@Composable
+private fun rememberSettingsMediaEffectsStrings(): MediaEffectsSettingsStrings = MediaEffectsSettingsStrings(
+    sectionDenoiseTitle = tr(S.settings_media_effects_denoise_title),
+    denoiseSubtitle = tr(S.settings_media_effects_denoise_sub),
+    modeOff = tr(S.settings_media_effects_mode_off),
+    modeRnnoise = tr(S.settings_media_effects_mode_rnnoise),
+    modeGtcrn = tr(S.settings_media_effects_mode_gtcrn),
+    modePlugin = tr(S.settings_media_effects_mode_plugin),
+    directiveKeepAec = tr(S.settings_media_effects_directive_keep_aec),
+    directiveDisableOsNs = tr(S.settings_media_effects_directive_disable_os_ns),
+    directiveKeepOsNs = tr(S.settings_media_effects_directive_keep_os_ns),
+    directiveKeepAgc = tr(S.settings_media_effects_directive_keep_agc),
+    backendLabel = tr(S.settings_media_effects_backend_label),
+    backendDisabled = tr(S.settings_media_effects_backend_disabled),
+    backendWebRtcHigh = tr(S.settings_media_effects_backend_webrtc_high),
+    backendWebRtcFallback = tr(S.settings_media_effects_backend_webrtc_fallback),
+    backendAiPlugin = tr(S.settings_media_effects_backend_ai_plugin),
+    sectionPluginsTitle = tr(S.settings_media_effects_plugins_title),
+    importChvpackBtn = tr(S.settings_media_effects_import_chvpack),
+    refreshCatalogBtn = tr(S.settings_media_effects_refresh_catalog),
+    e2eeRequiredBadge = tr(S.settings_media_effects_e2ee_required_badge),
+    standardModeBadge = tr(S.settings_media_effects_standard_mode_badge),
+    emptyPluginsHint = tr(S.settings_media_effects_empty_plugins_hint),
+    badgeBuiltin = tr(S.settings_media_effects_badge_builtin),
+    badgeSigned = tr(S.settings_media_effects_badge_signed),
+    badgeUnsigned = tr(S.settings_media_effects_badge_unsigned),
+    badgeE2eeBlocked = tr(S.settings_media_effects_badge_e2ee_blocked),
+    badgeAudio = tr(S.settings_media_effects_badge_audio),
+    badgeVideo = tr(S.settings_media_effects_badge_video),
+    sectionDiagnosticsTitle = tr(S.settings_media_effects_diag_title),
+    refreshDiagBtn = tr(S.settings_media_effects_refresh_diag),
+    diagNoAudioSource = tr(S.settings_media_effects_diag_no_audio),
+    diagFaultedBadge = tr(S.settings_media_effects_diag_faulted),
+    diagHealthyBadge = tr(S.settings_media_effects_diag_healthy),
+    diagFramesFormat = tr(S.settings_media_effects_diag_frames),
+    diagFrameLatencyFormat = tr(S.settings_media_effects_diag_frame_latency),
+    diagLockWaitFormat = tr(S.settings_media_effects_diag_lock_wait),
+    diagAuxSinkFormat = tr(S.settings_media_effects_diag_aux_sink),
+    diagVideoSummaryLabel = tr(S.settings_media_effects_diag_video_label),
+    diagVideoAttached = tr(S.settings_media_effects_diag_video_attached),
+    diagVideoDetached = tr(S.settings_media_effects_diag_video_detached),
+    videoBgOff = tr(S.settings_media_effects_video_bg_off),
+    videoBgBlur = tr(S.settings_media_effects_video_bg_blur),
+    videoBgImage = tr(S.settings_media_effects_video_bg_image),
+    videoBgPlugin = tr(S.settings_media_effects_video_bg_plugin),
+    beautyActiveTag = tr(S.settings_media_effects_beauty_active),
+    reshapeActiveTag = tr(S.settings_media_effects_reshape_active),
+    openVideoEffectsBtn = tr(S.settings_media_effects_open_video_btn),
+)
 
 @Composable
 private fun <T> SubTabCapsuleRow(
@@ -4057,15 +4536,25 @@ private fun SectionLabel(text: String) {
 
 @Composable
 private fun SmallPillButton(text: String, onClick: () -> Unit) {
+    SmallPillButton(text = text, active = false, onClick = onClick)
+}
+
+@Composable
+private fun SmallPillButton(text: String, active: Boolean, onClick: () -> Unit) {
     val p = CohavoraThemeTokens.palette
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(p.accentSoft)
+            .background(if (active) p.accent else p.accentSoft)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        Text(text, color = p.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text = text,
+            color = if (active) p.onAccent else p.accent,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 

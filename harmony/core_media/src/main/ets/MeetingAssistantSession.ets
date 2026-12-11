@@ -1,4 +1,5 @@
 import { JSON, util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import {
   AiAgentProfile,
   AiChatMode,
@@ -29,6 +30,7 @@ import {
   isValidCopilotImageAttachment
 } from 'core_model';
 import { JsonFieldReader, SafeLogRedactor } from 'core_network';
+import { CoreMediaStrings } from './CoreMediaStrings';
 import {
   AiEndpointResolver,
   StreamCancelHandle,
@@ -67,6 +69,20 @@ export type AssistantConversationListener = (
   state: CopilotConversationUiState,
   messages: Array<CopilotMessageUi>
 ) => void;
+
+export interface AssistantStateSnapshot {
+  messages: Array<CopilotMessageUi>;
+  busy: boolean;
+  conversationState: CopilotConversationUiState;
+}
+
+export type AssistantStateListener = (snapshot: AssistantStateSnapshot) => void;
+
+const LOG_TAG: string = 'MeetingAssistantSession';
+const STREAM_THROTTLE_MS: number = 100;
+const REDACTOR_TAIL_MAX_CHARS: number = 1024;
+const REDACTOR_COMMIT_TARGET_CHARS: number = 900;
+const REDACTOR_TAIL_MIN_KEEP_CHARS: number = 256;
 
 const MAX_SESSIONS: number = 20;
 const MAX_MESSAGES_PER_SESSION: number = 100;
@@ -194,6 +210,103 @@ interface ReadToolResultEntry {
   errorText: string;
 }
 
+class IncrementalRedactor {
+  private rawBuffer: string = '';
+  private committedRawEnd: number = 0;
+  private committedRedacted: string = '';
+  private cachedFullRedacted: string = '';
+  private dirty: boolean = false;
+
+  public append(delta: string): void {
+    if (delta.length === 0) {
+      return;
+    }
+    this.rawBuffer += delta;
+    this.dirty = true;
+  }
+
+  public rawText(): string {
+    return this.rawBuffer;
+  }
+
+  public rawLength(): number {
+    return this.rawBuffer.length;
+  }
+
+  public flush(): string {
+    if (!this.dirty) {
+      return this.cachedFullRedacted;
+    }
+    while (this.rawBuffer.length - this.committedRawEnd > REDACTOR_TAIL_MAX_CHARS) {
+      const minCut: number = this.committedRawEnd + REDACTOR_TAIL_MIN_KEEP_CHARS;
+      const maxCut: number = Math.min(
+        this.rawBuffer.length - REDACTOR_TAIL_MIN_KEEP_CHARS,
+        this.committedRawEnd + REDACTOR_COMMIT_TARGET_CHARS
+      );
+      const cut: number = IncrementalRedactor.findSafeBoundary(this.rawBuffer, minCut, maxCut);
+      const slice: string = this.rawBuffer.slice(this.committedRawEnd, cut);
+      if (slice.length > 0) {
+        this.committedRedacted += SafeLogRedactor.redactText(slice);
+      }
+      this.committedRawEnd = cut;
+    }
+    const tail: string = this.rawBuffer.slice(this.committedRawEnd);
+    const redactedTail: string = tail.length > 0 ? SafeLogRedactor.redactText(tail) : '';
+    this.cachedFullRedacted = this.committedRedacted + redactedTail;
+    this.dirty = false;
+    return this.cachedFullRedacted;
+  }
+
+  public static redactLinear(raw: string): string {
+    if (raw.length === 0) {
+      return '';
+    }
+    if (raw.length <= REDACTOR_TAIL_MAX_CHARS) {
+      return SafeLogRedactor.redactText(raw);
+    }
+    const redactor: IncrementalRedactor = new IncrementalRedactor();
+    redactor.append(raw);
+    return redactor.flush();
+  }
+
+  private static findSafeBoundary(text: string, minCut: number, maxCut: number): number {
+    if (maxCut <= minCut) {
+      return IncrementalRedactor.avoidSplitSurrogate(text, Math.max(1, maxCut));
+    }
+    for (let i: number = maxCut; i >= minCut; i--) {
+      if (text.charCodeAt(i - 1) === 10) {
+        return i;
+      }
+    }
+    for (let i: number = maxCut; i >= minCut; i--) {
+      const ch: string = text.charAt(i - 1);
+      if (ch === ' ' || ch === '\t') {
+        const prev: string = i >= 2 ? text.charAt(i - 2) : '';
+        if (prev === ':' || prev === '=' || prev === '"' || prev === '\'') {
+          continue;
+        }
+        const lookbackStart: number = Math.max(0, i - 16);
+        const prefixLower: string = text.slice(lookbackStart, i - 1).toLowerCase();
+        if (prefixLower.endsWith('bearer')) {
+          continue;
+        }
+        return i;
+      }
+    }
+    return IncrementalRedactor.avoidSplitSurrogate(text, maxCut);
+  }
+
+  private static avoidSplitSurrogate(text: string, cut: number): number {
+    if (cut > 0 && cut < text.length) {
+      const code: number = text.charCodeAt(cut - 1);
+      if (code >= 0xD800 && code <= 0xDBFF) {
+        return cut - 1;
+      }
+    }
+    return cut;
+  }
+}
+
 /**
  * Multi-session AI Copilot orchestrator supporting:
  * - Four SSE streaming dialects with real-time thinking & thinking-duration tracking
@@ -218,11 +331,16 @@ export class MeetingAssistantSession {
 
   private sessionGeneration: number = 0;
   private activeStreamHandle: StreamCancelHandle | null = null;
+  private streamFlushTimerId: number = -1;
   private busy: boolean = false;
 
   private listener: ((messages: Array<CopilotMessageUi>, busy: boolean) => void) | null = null;
   private conversationListener: AssistantConversationListener | null = null;
+  private stateListener: AssistantStateListener | null = null;
   private persistenceListener: ((state: PersistedCopilotState) => void) | null = null;
+
+  private cachedSessionSummaries: Array<CopilotSessionSummaryUi> = [];
+  private sessionSummariesDirty: boolean = true;
 
   constructor() {
     const initial: ManagedCopilotSession = this.createFreshSessionObject();
@@ -254,6 +372,17 @@ export class MeetingAssistantSession {
     this.conversationListener = cb;
     if (cb !== null) {
       cb(this.getConversationState(), this.getMessages());
+    }
+  }
+
+  public setStateListener(cb: AssistantStateListener | null): void {
+    this.stateListener = cb;
+    if (cb !== null) {
+      cb({
+        messages: this.getMessages(),
+        busy: this.isBusy(),
+        conversationState: this.getConversationState()
+      });
     }
   }
 
@@ -304,19 +433,7 @@ export class MeetingAssistantSession {
 
   public getConversationState(): CopilotConversationUiState {
     const active: ManagedCopilotSession = this.getCurrentSession();
-    const summaries: Array<CopilotSessionSummaryUi> = [];
-    const sorted: Array<ManagedCopilotSession> = this.sessions.slice().sort(
-      (a: ManagedCopilotSession, b: ManagedCopilotSession): number => b.updatedAtMs - a.updatedAtMs
-    );
-    for (let i: number = 0; i < sorted.length; i++) {
-      const s: ManagedCopilotSession = sorted[i];
-      summaries.push({
-        id: s.id,
-        title: s.title,
-        updatedAtMs: s.updatedAtMs,
-        messageCount: s.uiMessages.length
-      });
-    }
+    const summaries: Array<CopilotSessionSummaryUi> = this.getSessionSummaries();
     const activeActionIdsList: Array<string> = [];
     if (this.activePendingRound !== null) {
       this.activePendingRound.activeActionIds.forEach((aid: string): void => {
@@ -336,6 +453,31 @@ export class MeetingAssistantSession {
       statusText: this.statusText,
       activeActionIds: activeActionIdsList
     };
+  }
+
+  private invalidateSessionSummaries(): void {
+    this.sessionSummariesDirty = true;
+  }
+
+  private getSessionSummaries(): Array<CopilotSessionSummaryUi> {
+    if (this.sessionSummariesDirty) {
+      const sorted: Array<ManagedCopilotSession> = this.sessions.slice().sort(
+        (a: ManagedCopilotSession, b: ManagedCopilotSession): number => b.updatedAtMs - a.updatedAtMs
+      );
+      const next: Array<CopilotSessionSummaryUi> = [];
+      for (let i: number = 0; i < sorted.length; i++) {
+        const s: ManagedCopilotSession = sorted[i];
+        next.push({
+          id: s.id,
+          title: s.title,
+          updatedAtMs: s.updatedAtMs,
+          messageCount: s.uiMessages.length
+        });
+      }
+      this.cachedSessionSummaries = next;
+      this.sessionSummariesDirty = false;
+    }
+    return this.cachedSessionSummaries;
   }
 
   public exportPersistedState(): PersistedCopilotState {
@@ -405,6 +547,7 @@ export class MeetingAssistantSession {
     this.activeSessionId = matchedId;
     this.followupSuggestions = [];
     this.statusText = '';
+    this.invalidateSessionSummaries();
     this.notify();
   }
 
@@ -424,6 +567,7 @@ export class MeetingAssistantSession {
     this.activeSessionId = fresh.id;
     this.followupSuggestions = [];
     this.statusText = '';
+    this.invalidateSessionSummaries();
     this.notify();
     this.notifyPersistence();
     return fresh.id;
@@ -462,6 +606,7 @@ export class MeetingAssistantSession {
     }
     target.title = cleanTitle;
     target.updatedAtMs = Date.now();
+    this.invalidateSessionSummaries();
     this.notify();
     this.notifyPersistence();
     return true;
@@ -494,6 +639,7 @@ export class MeetingAssistantSession {
       this.followupSuggestions = [];
       this.statusText = '';
     }
+    this.invalidateSessionSummaries();
     this.notify();
     this.notifyPersistence();
     return true;
@@ -509,6 +655,7 @@ export class MeetingAssistantSession {
     active.updatedAtMs = Date.now();
     this.followupSuggestions = [];
     this.statusText = '';
+    this.invalidateSessionSummaries();
     this.notify();
     this.notifyPersistence();
   }
@@ -548,12 +695,11 @@ export class MeetingAssistantSession {
     }
     lines.push('');
 
-    const isZh: boolean = AppStrings.currentLanguageCode() === 'zh';
     for (let i: number = 0; i < session.uiMessages.length; i++) {
       const m: CopilotMessageUi = session.uiMessages[i];
       const who: string = m.role === 'user'
-        ? (isZh ? '### 我' : '### You')
-        : (m.role === 'error' ? (isZh ? '### 错误' : '### Error') : '### Cohavora Copilot');
+        ? CoreMediaStrings.mdRoleMe()
+        : (m.role === 'error' ? CoreMediaStrings.mdRoleError() : '### Cohavora Copilot');
       const timeSuffix: string = m.createdAtMs > 0
         ? ` (${MeetingAssistantSession.formatTimeOnly(m.createdAtMs)})`
         : '';
@@ -568,7 +714,7 @@ export class MeetingAssistantSession {
         lines.push('');
       }
       if (m.thinking !== undefined && m.thinking.trim().length > 0) {
-        const thinkLabel: string = isZh ? '思考过程' : 'Thinking';
+        const thinkLabel: string = CoreMediaStrings.mdThinkingLabel();
         lines.push(`<details><summary>${thinkLabel}</summary>\n\n${m.thinking.trim()}\n\n</details>`);
         lines.push('');
       }
@@ -589,11 +735,10 @@ export class MeetingAssistantSession {
 
   public getSlashCommands(prefix: string, inMeeting: boolean): Array<CopilotSlashCommand> {
     const cleanPrefix: string = prefix.trim().toLowerCase();
-    const isZh: boolean = AppStrings.currentLanguageCode() === 'zh';
     const all: Array<CopilotSlashCommand> = [
       {
         command: '/summary',
-        label: isZh ? '总结本场会议' : 'Summarize Meeting',
+        label: CoreMediaStrings.slashSummaryLabel(),
         description: AppStrings.get('copilot_slash_summary_desc'),
         inMeetingOnly: true,
         immediate: false,
@@ -602,7 +747,7 @@ export class MeetingAssistantSession {
       },
       {
         command: '/transcript',
-        label: isZh ? '分析最近字幕' : 'Review Transcript',
+        label: CoreMediaStrings.slashTranscriptLabel(),
         description: AppStrings.get('copilot_slash_transcript_desc'),
         inMeetingOnly: true,
         immediate: false,
@@ -611,7 +756,7 @@ export class MeetingAssistantSession {
       },
       {
         command: '/diagnose',
-        label: isZh ? '网络与媒体诊断' : 'Diagnose Network',
+        label: CoreMediaStrings.slashDiagnoseLabel(),
         description: AppStrings.get('copilot_slash_diagnose_desc'),
         inMeetingOnly: true,
         immediate: false,
@@ -620,7 +765,7 @@ export class MeetingAssistantSession {
       },
       {
         command: '/schedule',
-        label: isZh ? '查看或预约会议' : 'Schedule / Meetings',
+        label: CoreMediaStrings.slashScheduleLabel(),
         description: AppStrings.get('copilot_slash_schedule_desc'),
         inMeetingOnly: false,
         immediate: false,
@@ -629,7 +774,7 @@ export class MeetingAssistantSession {
       },
       {
         command: '/prefs',
-        label: isZh ? '查看偏好设置' : 'Preferences',
+        label: CoreMediaStrings.slashPrefsLabel(),
         description: AppStrings.get('copilot_slash_prefs_desc'),
         inMeetingOnly: false,
         immediate: false,
@@ -638,7 +783,7 @@ export class MeetingAssistantSession {
       },
       {
         command: '/ask',
-        label: isZh ? '切换到仅问答模式' : 'Switch to Ask Mode',
+        label: CoreMediaStrings.slashAskLabel(),
         description: AppStrings.get('copilot_slash_ask_desc'),
         inMeetingOnly: false,
         immediate: true,
@@ -647,7 +792,7 @@ export class MeetingAssistantSession {
       },
       {
         command: '/agent',
-        label: isZh ? '切换到智能体模式' : 'Switch to Agent Mode',
+        label: CoreMediaStrings.slashAgentLabel(),
         description: AppStrings.get('copilot_slash_agent_desc'),
         inMeetingOnly: false,
         immediate: true,
@@ -656,7 +801,7 @@ export class MeetingAssistantSession {
       },
       {
         command: '/clear',
-        label: isZh ? '清空当前对话' : 'Clear Conversation',
+        label: CoreMediaStrings.slashClearLabel(),
         description: AppStrings.get('copilot_slash_clear_desc'),
         inMeetingOnly: false,
         immediate: true,
@@ -755,6 +900,7 @@ export class MeetingAssistantSession {
     ) {
       session.title = this.deriveSessionTitle(session.uiMessages);
     }
+    this.invalidateSessionSummaries();
 
     if (!AiStreamingTransport.isValidProfileConfig(profile, apiKey)) {
       this.busy = false;
@@ -935,6 +1081,7 @@ export class MeetingAssistantSession {
         succeeded ? 'done' : 'failed'
       );
       session.updatedAtMs = Date.now();
+      this.invalidateSessionSummaries();
     }
 
     const round: PendingRoundState | null = this.activePendingRound;
@@ -1009,6 +1156,7 @@ export class MeetingAssistantSession {
         this.updateToolTurnByPendingId(session, actionId, '{"ok":false,"status":"rejected_by_user"}');
         this.updateUiPendingAndStep(session, assistantMsgId, actionId, 'rejected', '', 'rejected');
         session.updatedAtMs = Date.now();
+        this.invalidateSessionSummaries();
       }
       const round: PendingRoundState | null = this.activePendingRound;
       if (round !== null && round.roundId === ctx.roundId) {
@@ -1034,7 +1182,9 @@ export class MeetingAssistantSession {
               round.executor,
               round.toolRound + 1,
               round.assistantMsgId
-            ).catch(() => {});
+            ).catch((err: Object): void => {
+              CohavoraLogger.warn(LOG_TAG, 'rejectPendingAction.runToolLoop', err);
+            });
             return this.findUiMessageInSession(session, assistantMsgId);
           }
         }
@@ -1239,7 +1389,6 @@ export class MeetingAssistantSession {
     executor: AssistantHostExecutor,
     hasPendingConfirmation: boolean = false
   ): Array<CopilotFollowupUi> {
-    const isZh: boolean = AppStrings.currentLanguageCode() === 'zh';
     if (
       this.chatMode === AiChatMode.AGENT &&
       !hasPendingConfirmation &&
@@ -1247,13 +1396,13 @@ export class MeetingAssistantSession {
     ) {
       return [
         {
-          label: isZh ? '确认并执行' : 'Confirm & Execute',
-          prompt: isZh ? '请立即调用工具执行上述确认的操作。' : 'Please proceed and call the tool now to execute the confirmed action.',
+          label: CoreMediaStrings.followupConfirmLabel(),
+          prompt: CoreMediaStrings.followupConfirmPrompt(),
           primary: true
         },
         {
-          label: isZh ? '修改细节' : 'Modify Details',
-          prompt: isZh ? '我想修改上述参数细节：' : 'I want to modify those details: ',
+          label: CoreMediaStrings.followupModifyLabel(),
+          prompt: CoreMediaStrings.followupModifyPrompt(),
           primary: false
         }
       ];
@@ -1275,44 +1424,44 @@ export class MeetingAssistantSession {
     const inMeeting: boolean = executor.isInMeeting();
     const allowMeetingData: boolean = inMeeting && !MeetingAssistantTools.isE2eeBlocked(executor, this.e2eeContextAuthorized);
     const candidates: Array<CopilotFollowupUi> = [];
-    const addCandidate = (zhLabel: string, enLabel: string, zhPrompt: string, enPrompt: string): void => {
+    const addCandidate = (label: string, prompt: string): void => {
       candidates.push({
-        label: isZh ? zhLabel : enLabel,
-        prompt: isZh ? zhPrompt : enPrompt,
+        label: label,
+        prompt: prompt,
         primary: false
       });
     };
 
     if (ranTools.has('get_telemetry_snapshot')) {
-      addCandidate('查看参会者', 'List Participants', '列出当前参会者及音视频状态', 'List current participants and their mic/camera states');
-      addCandidate('入会媒体设置', 'Join Media Prefs', '查看入会麦克风与摄像头偏好', 'Check my join microphone and camera preferences');
-      addCandidate('客户端设置', 'Client Settings', '查看当前客户端偏好设置', 'Show my current client preferences');
+      addCandidate(CoreMediaStrings.followupListParticipantsLabel(), CoreMediaStrings.followupListParticipantsDetailedPrompt());
+      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
+      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
     } else if (ranTools.has('list_scheduled_meetings') || ranTools.has('schedule_meeting')) {
-      addCandidate('入会媒体设置', 'Join Media Prefs', '查看入会麦克风与摄像头偏好', 'Check my join microphone and camera preferences');
-      addCandidate('客户端设置', 'Client Settings', '查看当前客户端偏好设置', 'Show my current client preferences');
-      addCandidate('检查更新', 'Check Updates', '检查软件是否有新版本更新', 'Check if a software update is available');
+      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
+      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
+      addCandidate(CoreMediaStrings.followupCheckUpdatesLabel(), CoreMediaStrings.followupCheckUpdatesPrompt());
     } else if (ranTools.has('get_recent_chat') || ranTools.has('get_recent_transcripts')) {
-      addCandidate('提炼待办事项', 'Extract Actions', '根据当前内容列出所有待办事项和负责人', 'List all action items and owners from the meeting');
-      addCandidate('查看参会者', 'List Participants', '列出当前参会者状态', 'List current participants');
-      addCandidate('网络诊断', 'Diagnose Network', '检查当前会议网络质量诊断', 'Diagnose current meeting network telemetry');
+      addCandidate(CoreMediaStrings.followupExtractActionsLabel(), CoreMediaStrings.followupExtractActionsPrompt());
+      addCandidate(CoreMediaStrings.followupListParticipantsLabel(), CoreMediaStrings.followupListParticipantsShortPrompt());
+      addCandidate(CoreMediaStrings.followupDiagnoseLabel(), CoreMediaStrings.followupDiagnosePrompt());
     } else if (inMeeting && allowMeetingData) {
       if (!ranTools.has('get_telemetry_snapshot')) {
-        addCandidate('网络诊断', 'Diagnose Network', '检查当前会议网络质量与设备状态', 'Inspect current meeting network quality and devices');
+        addCandidate(CoreMediaStrings.followupDiagnoseLabel(), CoreMediaStrings.followupDiagnoseDevicesPrompt());
       }
       if (!ranTools.has('get_recent_chat')) {
-        addCandidate('总结聊天', 'Summarize Chat', '总结本场会议公屏聊天内容', 'Summarize the public meeting chat');
+        addCandidate(CoreMediaStrings.followupSummarizeChatLabel(), CoreMediaStrings.followupSummarizeChatPrompt());
       }
       if (!ranTools.has('get_recent_transcripts')) {
-        addCandidate('整理字幕', 'Summarize Captions', '根据实时字幕总结关键讨论内容', 'Summarize key discussion points from live captions');
+        addCandidate(CoreMediaStrings.followupSummarizeCaptionsLabel(), CoreMediaStrings.followupSummarizeCaptionsPrompt());
       }
     } else if (executor.areAccountToolsAllowed()) {
-      addCandidate('预约会议', 'Schedule Meeting', '帮我查看近期预约会议', 'Show my upcoming scheduled meetings');
-      addCandidate('入会媒体设置', 'Join Media Prefs', '查看入会麦克风与摄像头偏好', 'Check my join microphone and camera preferences');
-      addCandidate('客户端设置', 'Client Settings', '查看当前客户端偏好设置', 'Show my current client preferences');
+      addCandidate(CoreMediaStrings.followupScheduleLabel(), CoreMediaStrings.followupSchedulePrompt());
+      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
+      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
     } else {
-      addCandidate('入会媒体设置', 'Join Media Prefs', '查看入会麦克风与摄像头偏好', 'Check my join microphone and camera preferences');
-      addCandidate('客户端设置', 'Client Settings', '查看当前客户端偏好设置', 'Show my current client preferences');
-      addCandidate('检查更新', 'Check Updates', '检查软件是否有新版本更新', 'Check if a software update is available');
+      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
+      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
+      addCandidate(CoreMediaStrings.followupCheckUpdatesLabel(), CoreMediaStrings.followupCheckUpdatesPrompt());
     }
 
     const out: Array<CopilotFollowupUi> = [];
@@ -1396,7 +1545,8 @@ export class MeetingAssistantSession {
           turnsForReq,
           descriptors
         );
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'legacyAsk.executeNonStreaming', err as Object);
         break;
       }
 
@@ -1582,6 +1732,7 @@ export class MeetingAssistantSession {
       executor: executor
     };
     session.updatedAtMs = Date.now();
+    this.invalidateSessionSummaries();
     this.followupSuggestions = [];
     this.busy = true;
     this.notify();
@@ -1667,10 +1818,79 @@ export class MeetingAssistantSession {
       let thinkingStartMs: number = 0;
       let thinkingFrozen: boolean = false;
       let roundThinkingDurMs: number = 0;
-      let roundThinking: string = '';
-      let roundContent: string = '';
+      const thinkingRedactor: IncrementalRedactor = new IncrementalRedactor();
+      const contentRedactor: IncrementalRedactor = new IncrementalRedactor();
+      let thinkingDirty: boolean = false;
+      let contentDirty: boolean = false;
+      let toolStepsDirty: boolean = false;
+      let latestToolCalls: Array<StreamToolCall> = [];
+      let hasEmittedDelta: boolean = false;
+      let lastEmitMs: number = 0;
+      let streamSettled: boolean = false;
       let streamError: string = '';
       let completedMsg: StreamCompletedMessage | null = null;
+
+      const flushStreamDelta = (): void => {
+        if (streamSettled || myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
+          return;
+        }
+        if (!thinkingDirty && !contentDirty && !toolStepsDirty) {
+          return;
+        }
+        const cur: CopilotMessageUi | null = this.findUiMessageInSession(session, assistantMsgId);
+        if (cur === null) {
+          return;
+        }
+        let nextThinking: string = cur.thinking ?? '';
+        let nextThinkingDur: number = cur.thinkingDurationMs ?? 0;
+        let nextContent: string = cur.content;
+        let nextSteps: Array<CopilotToolStepUi> | undefined = cur.toolSteps;
+
+        if (thinkingDirty) {
+          const redactedThink: string = thinkingRedactor.flush();
+          nextThinking = this.mergeSegments(baselineThinking, redactedThink);
+          nextThinkingDur = baselineThinkingDurMs + roundThinkingDurMs;
+          thinkingDirty = false;
+        }
+        if (contentDirty) {
+          if (thinkingFrozen) {
+            nextThinkingDur = baselineThinkingDurMs + roundThinkingDurMs;
+          }
+          const redactedContent: string = contentRedactor.flush();
+          nextContent = this.mergeSegments(baselineContent, redactedContent);
+          contentDirty = false;
+        }
+        if (toolStepsDirty) {
+          const stepList: Array<CopilotToolStepUi> = baselineSteps.slice();
+          const cap: number = Math.min(latestToolCalls.length, MAX_TOOLS_PER_ROUND);
+          for (let t: number = 0; t < cap; t++) {
+            const tc: StreamToolCall = latestToolCalls[t];
+            stepList.push({
+              id: tc.id,
+              toolId: tc.name,
+              label: MeetingAssistantTools.formatToolDisplayName(tc.name),
+              status: 'running',
+              summary: ''
+            });
+          }
+          nextSteps = stepList;
+          toolStepsDirty = false;
+        }
+
+        this.updateUiMessageInSession(session, {
+          id: cur.id,
+          role: cur.role,
+          content: nextContent,
+          createdAtMs: cur.createdAtMs,
+          pendingAction: cur.pendingAction,
+          pendingActions: cur.pendingActions,
+          thinking: nextThinking,
+          thinkingDurationMs: nextThinkingDur,
+          toolSteps: nextSteps,
+          streaming: true
+        });
+        this.notify();
+      };
 
       await new Promise<void>((resolve): void => {
         const handle: StreamCancelHandle = AiStreamingTransport.executeStream(
@@ -1680,84 +1900,77 @@ export class MeetingAssistantSession {
           turnsForReq,
           descriptors.length > 0 ? descriptors : null,
           (delta: StreamDelta): void => {
-            if (myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
+            if (streamSettled || myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
               return;
             }
-            const cur: CopilotMessageUi | null = this.findUiMessageInSession(session, assistantMsgId);
-            if (cur === null) {
-              return;
-            }
-            let nextThinking: string = cur.thinking ?? '';
-            let nextThinkingDur: number = cur.thinkingDurationMs ?? 0;
-            let nextContent: string = cur.content;
-            let nextSteps: Array<CopilotToolStepUi> | undefined = cur.toolSteps;
-
+            let sawDelta: boolean = false;
             if (delta.thinkingDelta.length > 0) {
               if (thinkingStartMs === 0) {
                 thinkingStartMs = Date.now();
               }
-              roundThinking += delta.thinkingDelta;
+              thinkingRedactor.append(delta.thinkingDelta);
               if (!thinkingFrozen) {
                 roundThinkingDurMs = Math.max(1, Date.now() - thinkingStartMs);
               }
-              const redactedThink: string = SafeLogRedactor.redactText(roundThinking);
-              nextThinking = this.mergeSegments(baselineThinking, redactedThink);
-              nextThinkingDur = baselineThinkingDurMs + roundThinkingDurMs;
+              thinkingDirty = true;
+              sawDelta = true;
             }
             if (delta.contentDelta.length > 0) {
               if (thinkingStartMs > 0 && !thinkingFrozen) {
                 thinkingFrozen = true;
                 roundThinkingDurMs = Math.max(1, Date.now() - thinkingStartMs);
-                nextThinkingDur = baselineThinkingDurMs + roundThinkingDurMs;
               }
-              roundContent += delta.contentDelta;
-              const redactedContent: string = SafeLogRedactor.redactText(roundContent);
-              nextContent = this.mergeSegments(baselineContent, redactedContent);
+              contentRedactor.append(delta.contentDelta);
+              contentDirty = true;
+              sawDelta = true;
             }
             if (delta.toolCalls.length > 0) {
-              const stepList: Array<CopilotToolStepUi> = baselineSteps.slice();
-              const cap: number = Math.min(delta.toolCalls.length, MAX_TOOLS_PER_ROUND);
-              for (let t: number = 0; t < cap; t++) {
-                const tc: StreamToolCall = delta.toolCalls[t];
-                stepList.push({
-                  id: tc.id,
-                  toolId: tc.name,
-                  label: MeetingAssistantTools.formatToolDisplayName(tc.name),
-                  status: 'running',
-                  summary: ''
-                });
-              }
-              nextSteps = stepList;
+              latestToolCalls = delta.toolCalls;
+              toolStepsDirty = true;
+              sawDelta = true;
             }
-
-            this.updateUiMessageInSession(session, {
-              id: cur.id,
-              role: cur.role,
-              content: nextContent,
-              createdAtMs: cur.createdAtMs,
-              pendingAction: cur.pendingAction,
-              pendingActions: cur.pendingActions,
-              thinking: nextThinking,
-              thinkingDurationMs: nextThinkingDur,
-              toolSteps: nextSteps,
-              streaming: true
-            });
-            this.notify();
+            if (!sawDelta) {
+              return;
+            }
+            const now: number = Date.now();
+            const elapsed: number = hasEmittedDelta ? (now - lastEmitMs) : STREAM_THROTTLE_MS;
+            if (elapsed >= STREAM_THROTTLE_MS) {
+              this.cancelStreamFlushTimer();
+              hasEmittedDelta = true;
+              lastEmitMs = now;
+              flushStreamDelta();
+            } else if (this.streamFlushTimerId < 0) {
+              const waitMs: number = Math.max(1, STREAM_THROTTLE_MS - elapsed);
+              this.streamFlushTimerId = setTimeout((): void => {
+                this.streamFlushTimerId = -1;
+                if (streamSettled || myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
+                  return;
+                }
+                hasEmittedDelta = true;
+                lastEmitMs = Date.now();
+                flushStreamDelta();
+              }, waitMs);
+            }
           },
           (msg: StreamCompletedMessage | null, errText: string): void => {
+            streamSettled = true;
+            this.cancelStreamFlushTimer();
             this.activeStreamHandle = null;
             completedMsg = msg;
             streamError = errText;
             resolve();
           }
         );
-        if (myGen === this.sessionGeneration && session.id === this.activeSessionId) {
+        if (myGen === this.sessionGeneration && session.id === this.activeSessionId && !streamSettled) {
           this.activeStreamHandle = handle;
         } else {
+          this.cancelStreamFlushTimer();
           handle.cancel();
           resolve();
         }
       });
+
+      this.cancelStreamFlushTimer();
 
       if (myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
         return this.findUiMessageInSession(session, assistantMsgId) ??
@@ -1769,20 +1982,26 @@ export class MeetingAssistantSession {
           ? SafeLogRedactor.redactText(streamError.trim())
           : AppStrings.get('error_request_timeout');
         const cur: CopilotMessageUi | null = this.findUiMessageInSession(session, assistantMsgId);
+        const partialThinking: string = thinkingDirty
+          ? this.mergeSegments(baselineThinking, thinkingRedactor.flush())
+          : (cur?.thinking ?? '');
+        const partialContent: string = contentDirty
+          ? this.mergeSegments(baselineContent, contentRedactor.flush())
+          : (cur !== null ? cur.content : '');
         const finalRoundDur: number = roundThinkingDurMs > 0
           ? roundThinkingDurMs
-          : (roundThinking.length > 0 && thinkingStartMs > 0 ? Math.max(1, Date.now() - thinkingStartMs) : 0);
-        const errContent: string = cur !== null && cur.content.trim().length > 0
-          ? this.mergeSegments(cur.content, finalErr)
+          : (thinkingRedactor.rawLength() > 0 && thinkingStartMs > 0 ? Math.max(1, Date.now() - thinkingStartMs) : 0);
+        const errContent: string = partialContent.trim().length > 0
+          ? this.mergeSegments(partialContent, finalErr)
           : finalErr;
         const errTurn: CopilotMessageUi = {
           id: assistantMsgId,
-          role: cur !== null && cur.content.trim().length > 0 ? 'assistant' : 'error',
+          role: partialContent.trim().length > 0 ? 'assistant' : 'error',
           content: errContent,
           createdAtMs: cur !== null ? cur.createdAtMs : Date.now(),
           pendingAction: cur?.pendingAction,
           pendingActions: cur?.pendingActions,
-          thinking: cur?.thinking,
+          thinking: partialThinking,
           thinkingDurationMs: baselineThinkingDurMs + finalRoundDur,
           toolSteps: cur?.toolSteps,
           streaming: false,
@@ -1791,18 +2010,27 @@ export class MeetingAssistantSession {
         this.updateUiMessageInSession(session, errTurn);
         this.busy = false;
         session.updatedAtMs = Date.now();
+        this.invalidateSessionSummaries();
         this.notify();
         this.notifyPersistence();
         return errTurn;
       }
 
       const comp: StreamCompletedMessage = completedMsg;
-      const finalRoundText: string = SafeLogRedactor.redactText(
-        comp.content.trim().length > 0 ? comp.content : roundContent
-      ).trim().slice(0, 8000);
-      const finalRoundThink: string = SafeLogRedactor.redactText(
-        comp.thinking.trim().length > 0 ? comp.thinking : roundThinking
-      ).trim();
+      const rawStreamedContent: string = contentRedactor.rawText();
+      const rawStreamedThinking: string = thinkingRedactor.rawText();
+      const finalRoundTextRaw: string = (
+        comp.content.trim().length === 0 || comp.content === rawStreamedContent
+          ? contentRedactor.flush()
+          : IncrementalRedactor.redactLinear(comp.content)
+      );
+      const finalRoundText: string = finalRoundTextRaw.trim().slice(0, 8000);
+      const finalRoundThinkRaw: string = (
+        comp.thinking.trim().length === 0 || comp.thinking === rawStreamedThinking
+          ? thinkingRedactor.flush()
+          : IncrementalRedactor.redactLinear(comp.thinking)
+      );
+      const finalRoundThink: string = finalRoundThinkRaw.trim();
       const finalRoundDur: number = roundThinkingDurMs > 0
         ? roundThinkingDurMs
         : (finalRoundThink.length > 0 && thinkingStartMs > 0 ? Math.max(1, Date.now() - thinkingStartMs) : 0);
@@ -1850,6 +2078,7 @@ export class MeetingAssistantSession {
         this.updateUiMessageInSession(session, finalMsg);
         this.busy = false;
         session.updatedAtMs = Date.now();
+        this.invalidateSessionSummaries();
         this.notify();
         this.notifyPersistence();
         return finalMsg;
@@ -2179,6 +2408,7 @@ export class MeetingAssistantSession {
         this.updateUiMessageInSession(session, pausedMsg);
         this.busy = false;
         session.updatedAtMs = Date.now();
+        this.invalidateSessionSummaries();
         this.notify();
         this.notifyPersistence();
         return pausedMsg;
@@ -2202,9 +2432,7 @@ export class MeetingAssistantSession {
 
     // Reached MAX_TOOL_ROUNDS
     const cur: CopilotMessageUi | null = this.findUiMessageInSession(session, assistantMsgId);
-    const limitNote: string = AppStrings.currentLanguageCode() === 'zh'
-      ? `已达到单轮最大工具调用次数（${MAX_TOOL_ROUNDS}）。`
-      : `Reached maximum tool rounds (${MAX_TOOL_ROUNDS}).`;
+    const limitNote: string = AppStrings.format('copilot_message_limit_note', MAX_TOOL_ROUNDS);
     const finalMsg: CopilotMessageUi = {
       id: assistantMsgId,
       role: 'assistant',
@@ -2222,6 +2450,7 @@ export class MeetingAssistantSession {
     this.updateUiMessageInSession(session, finalMsg);
     this.busy = false;
     session.updatedAtMs = Date.now();
+    this.invalidateSessionSummaries();
     this.notify();
     this.notifyPersistence();
     return finalMsg;
@@ -2430,7 +2659,7 @@ export class MeetingAssistantSession {
       `Current Local Time: ${localIso} (${dowName}, ${utcOffset})\n` +
       `Current Unix Timestamp (seconds): ${unixSec}\n` +
       'Convert relative schedule expressions (e.g. tomorrow at 3pm, next Monday 10:00) into exact ISO-8601 local datetime with timezone offset before calling schedule_meeting or update_scheduled_meeting. ' +
-      'For default join mic/camera preferences, use get_client_preferences/update_client_preferences or set_join_media_preferences rather than update_scheduled_meeting. ' +
+      'For default join mic/camera preferences, use get_client_preferences/update_client_preferences rather than update_scheduled_meeting. ' +
       'In the lobby, call_contact starts a 1v1 audio/video call; during a meeting, call_contact invites the contact into the active room.'
     );
   }
@@ -2503,11 +2732,21 @@ export class MeetingAssistantSession {
     }
   }
 
+  private cancelStreamFlushTimer(): void {
+    if (this.streamFlushTimerId >= 0) {
+      clearTimeout(this.streamFlushTimerId);
+      this.streamFlushTimerId = -1;
+    }
+  }
+
   private abortActiveStreamOnly(): void {
+    this.cancelStreamFlushTimer();
     if (this.activeStreamHandle !== null) {
       try {
         this.activeStreamHandle.cancel();
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'abortActiveStreamOnly.cancel', CohavoraLogger.formatSafeError(err as Object));
+      }
       this.activeStreamHandle = null;
     }
   }
@@ -2765,6 +3004,7 @@ export class MeetingAssistantSession {
     while (session.uiMessages.length > MAX_MESSAGES_PER_SESSION) {
       session.uiMessages.shift();
     }
+    this.invalidateSessionSummaries();
   }
 
   private updateUiMessageInSession(session: ManagedCopilotSession, updated: CopilotMessageUi): void {
@@ -2993,9 +3233,19 @@ export class MeetingAssistantSession {
 
   private notify(): void {
     const msgs: Array<CopilotMessageUi> = this.getMessages();
-    this.listener?.(msgs, this.isBusy());
-    if (this.conversationListener !== null) {
-      this.conversationListener(this.getConversationState(), msgs);
+    const busyFlag: boolean = this.isBusy();
+    const needsConvState: boolean = this.conversationListener !== null || this.stateListener !== null;
+    const convState: CopilotConversationUiState | null = needsConvState ? this.getConversationState() : null;
+    this.listener?.(msgs, busyFlag);
+    if (this.conversationListener !== null && convState !== null) {
+      this.conversationListener(convState, msgs);
+    }
+    if (this.stateListener !== null && convState !== null) {
+      this.stateListener({
+        messages: msgs,
+        busy: busyFlag,
+        conversationState: convState
+      });
     }
   }
 
@@ -3006,11 +3256,11 @@ export class MeetingAssistantSession {
   }
 
   private static defaultSessionTitle(): string {
-    return AppStrings.currentLanguageCode() === 'zh' ? '新对话' : 'New Chat';
+    return AppStrings.get('copilot_new_chat_title');
   }
 
   private static stoppedLabel(): string {
-    return AppStrings.currentLanguageCode() === 'zh' ? '已停止生成' : 'Generation stopped';
+    return AppStrings.get('copilot_generation_stopped');
   }
 
   private static pad2(n: number): string {

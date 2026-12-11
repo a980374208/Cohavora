@@ -1,6 +1,9 @@
 #include "src/core/call_invite_controller.h"
 
 #include "src/net/openmeeting_http_client.h"
+#include "src/core/room.h"
+#include "src/e2ee/frame_cryptor.h"
+#include "src/e2ee/meeting_encryption.h"
 #include "src/net/server_error_messages.h"
 #include "src/net/session_manager.h"
 #include "src/net/user_event_stream_client.h"
@@ -9,6 +12,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QPointer>
+#include <QtCore/qscopeguard.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -17,6 +21,32 @@
 namespace OpenMeeting {
 
 namespace {
+
+using KeyMessage = livekit::InviteKeyConfirmation::Message;
+
+QString encodeKeyMessage(const KeyMessage& bytes) {
+    return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(bytes.data()), bytes.size()).toBase64());
+}
+
+std::optional<KeyMessage> decodeKeyMessage(const QString &value) {
+    const auto text = value.toLatin1();
+    const auto bytes = QByteArray::fromBase64(text);
+    KeyMessage decoded{};
+    if (bytes.size() != decoded.size() || bytes.toBase64() != text) return std::nullopt;
+    std::copy(bytes.begin(), bytes.end(), decoded.begin());
+    return decoded;
+}
+
+std::string inviteBinding(const CallSession &session) {
+    return livekit::InviteKeyConfirmation::Binding({session.callId.toStdString(), session.meetingId.toStdString(),
+        session.keyRoomSid.toStdString(), session.callerUserId.toStdString(), session.calleeUserId.toStdString()});
+}
+
+HttpError inviteKeyFailure() {
+    HttpError failure;
+    failure.message = QCoreApplication::translate("MeetingUI", "Meeting encryption key confirmation failed.");
+    return failure;
+}
 
 cohavora::call::CallSessionMeta toCoreSession(const CallSession &s) {
     cohavora::call::CallSessionMeta out;
@@ -96,6 +126,8 @@ CallInviteController::CallInviteController(
     connect(&_eventStream, &UserEventStreamClient::callRejected, this, &CallInviteController::handleCallRejectedEvent);
     connect(&_eventStream, &UserEventStreamClient::callCancelled, this, &CallInviteController::handleCallCancelledEvent);
     connect(&_eventStream, &UserEventStreamClient::callTimeout, this, &CallInviteController::handleCallTimeoutEvent);
+    connect(&_eventStream, &UserEventStreamClient::callHandledElsewhere,
+            this, &CallInviteController::handleCallHandledElsewhereEvent);
 
     connect(&_session, &SessionManager::authenticationReset, this, [this](quint64) { resetForAuthChange(); });
     connect(&_session, &SessionManager::loggedIn, this, [this](const UserInfo &) {
@@ -268,6 +300,72 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
     return true;
 }
 
+struct CallInviteController::InviteHandshake {
+    CallSession call;
+    quint64 authGeneration = 0;
+    bool inviter = false;
+    std::unique_ptr<livekit::InviteKeyConfirmation> exchange;
+    std::weak_ptr<livekit::Room> room;
+    std::shared_ptr<const std::atomic<uint64_t>> mediaEpoch;
+    uint64_t epoch = 0;
+    ResultCallback<AcceptCallResponse> completion;
+};
+
+void CallInviteController::pollInviteKey(const std::shared_ptr<InviteHandshake>& handshake) {
+    const auto fail = [&] {
+        if (handshake->completion) handshake->completion(false, {}, inviteKeyFailure());
+    };
+    if (_session.authGeneration() != handshake->authGeneration) return;
+    if ((!handshake->inviter && (!_activeCall || _activeCall->callId != handshake->call.callId ||
+                                   _state != CallControllerState::Accepting)) ||
+        (handshake->inviter && (!_inviteRoomProvider || !_inviteRoomProvider() ||
+                               _inviteRoomProvider() != handshake->room.lock() ||
+                               !handshake->mediaEpoch ||
+                               handshake->mediaEpoch->load() != handshake->epoch))) return;
+    if (QDateTime::currentMSecsSinceEpoch() >= handshake->call.expiresAtMs) {
+        fail();
+        return;
+    }
+    const QPointer<CallInviteController> self(this);
+    _session.httpClient().advanceInviteKey(handshake->call.callId, {{"keyStep", "status"}},
+        [self, handshake](bool ok, const AcceptCallResponse &reply, const HttpError &) {
+            if (!self || self->_session.authGeneration() != handshake->authGeneration) return;
+            const auto fail = [&] {
+                if (handshake->completion) handshake->completion(false, {}, inviteKeyFailure());
+            };
+            const auto step = reply.keyState.value("step").toString();
+            if (!ok || step == "denied") { fail(); return; }
+            if (handshake->inviter && step == "proved") {
+                if (!self->_inviteRoomProvider || !self->_inviteRoomProvider() ||
+                    self->_inviteRoomProvider() != handshake->room.lock() ||
+                    handshake->mediaEpoch->load() != handshake->epoch) return;
+                const auto message = decodeKeyMessage(reply.keyState.value("message").toString());
+                const auto proof = decodeKeyMessage(reply.keyState.value("proof").toString());
+                const auto binding = inviteBinding(handshake->call);
+                const bool matched = message && proof && handshake->exchange->Process(*message) &&
+                    handshake->exchange->Verify(false, binding, *proof);
+                QJsonObject result{{"keyStep", matched ? "confirm" : "deny"}};
+                if (matched) result["keyProof"] = encodeKeyMessage(handshake->exchange->Proof(true, binding));
+                self->_session.httpClient().advanceInviteKey(handshake->call.callId, std::move(result), {});
+                return;
+            }
+            if (!handshake->inviter && step == "confirmed") {
+                if (!self->_activeCall || self->_activeCall->callId != handshake->call.callId ||
+                    self->_state != CallControllerState::Accepting) return;
+                const auto proof = decodeKeyMessage(reply.keyState.value("proof").toString());
+                if (!proof || !handshake->exchange->Verify(true, inviteBinding(handshake->call), *proof)) {
+                    fail();
+                    return;
+                }
+                self->_backend.acceptCall(handshake->call.callId, std::move(handshake->completion));
+                return;
+            }
+            QTimer::singleShot(400, self.data(), [self, handshake] {
+                if (self) self->pollInviteKey(handshake);
+            });
+        });
+}
+
 bool CallInviteController::inviteToActiveMeeting(const QString &calleeUserId, ResultCallback<CallSession> callback) {
     if (!_session.isLoggedIn() || calleeUserId.trimmed().isEmpty()) return false;
     const QString meetingId = _backend.activeMeetingId ? _backend.activeMeetingId() : QString();
@@ -287,9 +385,35 @@ bool CallInviteController::inviteToActiveMeeting(const QString &calleeUserId, Re
     req.e2eeRequired = _backend.isActiveMeetingE2ee && _backend.isActiveMeetingE2ee();
 
     const quint64 authGen = _session.authGeneration();
+    std::shared_ptr<InviteHandshake> handshake;
+    if (req.e2eeRequired) {
+        auto room = _inviteRoomProvider ? _inviteRoomProvider() : nullptr;
+        const auto manager = room ? room->e2ee_manager() : nullptr;
+        if (!manager || !manager->enabled() || !manager->key_provider()) return false;
+        auto epoch = manager->key_provider()->MediaInstallEpoch();
+        const auto currentEpoch = epoch->load();
+        if (currentEpoch % 2) return false;
+        auto key = manager->ExportSharedKey();
+        const auto wipe = qScopeGuard([&] { if (!key.empty()) OPENSSL_cleanse(key.data(), key.size()); });
+        auto exchange = livekit::InviteKeyConfirmation::Create(true, key);
+        if (!exchange || epoch->load() != currentEpoch) return false;
+        req.keyRoomSid = QString::fromStdString(room->room_info().sid);
+        req.keyOffer = encodeKeyMessage(exchange->message());
+        handshake = std::make_shared<InviteHandshake>();
+        handshake->authGeneration = authGen;
+        handshake->inviter = true;
+        handshake->exchange = std::move(exchange);
+        handshake->room = room;
+        handshake->mediaEpoch = std::move(epoch);
+        handshake->epoch = currentEpoch;
+    }
     const QPointer<CallInviteController> self(this);
-    _backend.startCall(req, [self, authGen, cb = std::move(callback)](bool ok, const CallSession &sess, const HttpError &err) {
+    _backend.startCall(req, [self, authGen, handshake, cb = std::move(callback)](bool ok, const CallSession &sess, const HttpError &err) {
         if (!self || self->_session.authGeneration() != authGen) return;
+        if (ok && handshake) {
+            handshake->call = sess;
+            self->pollInviteKey(handshake);
+        }
         if (cb) cb(ok, sess, err);
     });
     return true;
@@ -297,6 +421,30 @@ bool CallInviteController::inviteToActiveMeeting(const QString &calleeUserId, Re
 
 bool CallInviteController::acceptIncomingCall() {
     if (_state != CallControllerState::IncomingRinging || !_activeCall) return false;
+    std::shared_ptr<livekit::MeetingSecretHandle> confirmedKey;
+    std::shared_ptr<InviteHandshake> handshake;
+    if (_activeCall->mode == CallMode::MeetingInvite && _activeCall->e2eeRequired) {
+        try {
+            auto encryption = _session.meetingEncryptionRequest(MeetingEncryptionEntry::JoinMeeting);
+            if (!_session.applyRoomEncryptionPolicy(true, encryption) || !encryption.secret)
+                throw livekit::EncryptionRequestException(livekit::EncryptionRequestError::MissingKey);
+            auto exchange = encryption.secret->ConfirmInvite();
+            const auto offer = decodeKeyMessage(_activeCall->keyOffer);
+            if (!exchange || !offer || !exchange->Process(*offer) || _activeCall->keyRoomSid.isEmpty()) {
+                emit errorMessage(inviteKeyFailure().message);
+                return false;
+            }
+            confirmedKey = std::move(encryption.secret);
+            handshake = std::make_shared<InviteHandshake>();
+            handshake->call = *_activeCall;
+            handshake->authGeneration = _session.authGeneration();
+            handshake->exchange = std::move(exchange);
+        } catch (const livekit::EncryptionRequestException &) {
+            rejectIncomingCall();
+            emit errorMessage(QCoreApplication::translate("MeetingUI", "Set an encryption key in Settings > Security before joining."));
+            return false;
+        }
+    }
     // Always stop ringtone synchronously BEFORE acquiring audio hardware for the meeting.
     _ringtone.stop();
     stopCountdown();
@@ -322,7 +470,7 @@ bool CallInviteController::acceptIncomingCall() {
     emit stateChanged(_state, _activeCall);
 
     const QPointer<CallInviteController> self(this);
-    _backend.acceptCall(callId, [self, authGen, callGen, callId](bool ok, const AcceptCallResponse &resp, const HttpError &err) {
+    auto completed = [self, authGen, callGen, callId, confirmedKey](bool ok, const AcceptCallResponse &resp, const HttpError &err) {
         if (!self) return;
         const bool validResp = ok && !resp.liveKit.url.isEmpty() && !resp.liveKit.token.isEmpty();
         const auto doneRes = self->_coordinator.OnIncomingAccepted(
@@ -334,6 +482,7 @@ bool CallInviteController::acceptIncomingCall() {
             err.message.toStdString());
         if (doneRes.ignored_stale) return;
         if (!validResp) {
+            if (confirmedKey && self->_backend.rejectCall) self->_backend.rejectCall(callId, QStringLiteral("rejected"), {});
             const QString msg = (err.businessCode == kCallAlreadyEndedCode || err.code == kCallAlreadyEndedCode)
                 ? QCoreApplication::translate("MeetingUI", "The caller cancelled or the call timed out.")
                 : OpenMeeting::localizedServerErrorMessage(
@@ -344,7 +493,11 @@ bool CallInviteController::acceptIncomingCall() {
         }
         CallJoinHandoff handoff;
         handoff.session = resp.session;
+        if (self->_activeCall && self->_activeCall->mode == CallMode::MeetingInvite) {
+            handoff.session.mode = CallMode::MeetingInvite;
+        }
         handoff.liveKit = resp.liveKit;
+        handoff.confirmedKey = confirmedKey;
         handoff.entryReservation = std::move(self->_entryReservation);
         handoff.audioOnly = (resp.session.mediaType == CallMediaType::Audio);
         self->_coordinator.CompleteMeetingHandoff(authGen, callGen);
@@ -354,6 +507,20 @@ bool CallInviteController::acceptIncomingCall() {
         if (self->_backend.joinCallMeeting) {
             self->_backend.joinCallMeeting(std::move(handoff));
         }
+    };
+    if (!handshake) {
+        _backend.acceptCall(callId, std::move(completed));
+        return true;
+    }
+    handshake->completion = std::move(completed);
+    _session.httpClient().advanceInviteKey(callId, {
+        {"keyStep", "prove"},
+        {"keyMessage", encodeKeyMessage(handshake->exchange->message())},
+        {"keyProof", encodeKeyMessage(handshake->exchange->Proof(false, inviteBinding(handshake->call)))},
+    }, [self, handshake](bool ok, const AcceptCallResponse &, const HttpError &err) {
+        if (!self) return;
+        if (ok) self->pollInviteKey(handshake);
+        else handshake->completion(false, {}, err);
     });
     return true;
 }
@@ -538,6 +705,22 @@ void CallInviteController::handleCallEndedEvent(const CallSession &session, Call
     transitionToIdle(session.callId, wasOutgoing ? reason : CallEndReason::Dismissed);
 }
 
+void CallInviteController::handleCallHandledElsewhereEvent(
+    const QString &callId,
+    const QString &action,
+    const QString &handledSessionId) {
+    Q_UNUSED(action);
+    if (callId.isEmpty() || _state != CallControllerState::IncomingRinging ||
+        !_activeCall || _activeCall->callId != callId) {
+        return;
+    }
+    if (!handledSessionId.isEmpty() && !_session.currentSessionId().isEmpty() &&
+        handledSessionId == _session.currentSessionId()) {
+        return;
+    }
+    transitionToIdle(callId, CallEndReason::Dismissed);
+}
+
 void CallInviteController::handleCountdownTimer() {
     const int rem = remainingSeconds();
     emit countdownTick(rem);
@@ -595,6 +778,17 @@ void CallInviteController::startCountdown(qint64 expiresAtMs) {
 void CallInviteController::stopCountdown() {
     _countdownTimer.stop();
     _countdownDeadlineMs = 0;
+}
+
+MediaPreferences resolveCallJoinMediaPreferences(const MediaPreferences &userDefaults,
+                                                 const CallJoinHandoff &handoff) {
+    if (handoff.session.mode == CallMode::MeetingInvite) {
+        return userDefaults;
+    }
+    auto resolved = userDefaults;
+    resolved.enableMicrophone = true;
+    resolved.enableVideo = !handoff.audioOnly;
+    return resolved;
 }
 
 } // namespace OpenMeeting

@@ -697,6 +697,7 @@ export struct ContactsScreen {
     }
     this.selectedContact = {
       userId: this.selectedContact.userId,
+      account: this.selectedContact.account,
       nickname: this.selectedContact.nickname,
       remark: this.selectedContact.remark,
       faceUrl: this.selectedContact.faceUrl,
@@ -844,7 +845,14 @@ export struct ContactsScreen {
           Column({ space: 8 }) {
             Row() {
               Text(this.t('detail_user_id')).fontSize(12).fontColor(this.palette().textSub)
-              Text(this.selectedContact.userId).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.palette().text)
+              Text(
+                this.selectedContact.account !== undefined && this.selectedContact.account.trim().length > 0
+                  ? this.selectedContact.account
+                  : '--'
+              )
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().text)
             }
             .width('100%')
             .justifyContent(FlexAlign.SpaceBetween)

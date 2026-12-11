@@ -1,28 +1,42 @@
 package com.cohavora.feature.whiteboard
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +56,7 @@ import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Redo
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.AlertDialog
@@ -62,6 +77,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,24 +86,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cohavora.core.designsystem.CohavoraThemeTokens
@@ -100,11 +125,15 @@ import com.cohavora.core.model.WhiteboardStrokeUi
 import com.cohavora.core.model.WhiteboardTool
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
-import kotlin.math.sin
+import kotlin.math.roundToInt
+
+private const val DEFAULT_WB_PAGE_WIDTH = 1920f
+private const val DEFAULT_WB_PAGE_HEIGHT = 1080f
+private const val MIN_WB_SCALE = 1f
+private const val MAX_WB_SCALE = 4f
+private const val MAX_OFFSCREEN_SIDE_PX = 1920
 
 private val INK_PALETTE = listOf(
     0xFF1F2329,
@@ -129,16 +158,31 @@ fun WhiteboardScreen(
     onSetLocked: (Boolean) -> Unit = {},
     onCloseWhiteboardSession: () -> Unit = {},
     onExportWhiteboardFile: ((File) -> String?)? = null,
+    onToggleOrientation: () -> Unit = {},
+    onRestorePortrait: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
     val context = LocalContext.current
+    val composeDensity = LocalDensity.current
+    val density = composeDensity.density
+    val layoutDirection = LocalLayoutDirection.current
+    val viewConfiguration = LocalViewConfiguration.current
     val textMeasurer = rememberTextMeasurer()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val initialLandscape = remember { isLandscape }
+    val enteredLandscapeHereState = rememberSaveable { mutableStateOf(false) }
+    var lastIsLandscape by rememberSaveable { mutableStateOf(isLandscape) }
 
     LaunchedEffect(Unit) { onOpenWhiteboardSession() }
     DisposableEffect(Unit) {
-        onDispose { onCloseWhiteboardSession() }
+        onDispose {
+            onCloseWhiteboardSession()
+            if (enteredLandscapeHereState.value && !initialLandscape) {
+                onRestorePortrait()
+            }
+        }
     }
 
     if (!wbState.connectedToKernel && !wbState.canEdit && !wbState.canAdmin) {
@@ -205,29 +249,58 @@ fun WhiteboardScreen(
         -1
     }
     val kernelPageStrokes = if (activeKernelPageIdx >= 0) kernelPages[activeKernelPageIdx].strokes else null
+    val activePageW = (if (activeKernelPageIdx >= 0) kernelPages[activeKernelPageIdx].width else DEFAULT_WB_PAGE_WIDTH.toDouble())
+        .coerceAtLeast(1.0)
+        .toFloat()
+    val activePageH = (if (activeKernelPageIdx >= 0) kernelPages[activeKernelPageIdx].height else DEFAULT_WB_PAGE_HEIGHT.toDouble())
+        .coerceAtLeast(1.0)
+        .toFloat()
     val effectiveLocked = if (wbState.connectedToKernel) wbState.isLocked else locked
-    val canEditNow = if (wbState.connectedToKernel) (!wbState.isLocked && wbState.canEdit) else !locked
-    val totalPageCount = if (wbState.connectedToKernel && kernelPages.isNotEmpty()) kernelPages.size else 3
+    val canEditNow = if (wbState.connectedToKernel) (!wbState.isFrozen && wbState.canEdit) else (wbState.canAdmin || !locked)
+    val totalPageCount = if (wbState.connectedToKernel) maxOf(1, kernelPages.size) else 3
     val displayPageNumber = if (activeKernelPageIdx >= 0) activeKernelPageIdx + 1 else currentPage + 1
     var draftStroke by remember { mutableStateOf<WhiteboardStrokeUi?>(null) }
     val draftPoints = remember { mutableListOf<NormalizedPoint>() }
     var draftRevision by remember { mutableIntStateOf(0) }
+    val committedCache = remember { CommittedWhiteboardCache() }
+    DisposableEffect(committedCache) {
+        onDispose { committedCache.release() }
+    }
+
+    LaunchedEffect(isLandscape) {
+        if (lastIsLandscape != isLandscape) {
+            canvasScale = MIN_WB_SCALE
+            canvasOffsetX = 0f
+            canvasOffsetY = 0f
+            lastIsLandscape = isLandscape
+        }
+    }
+
+    val stagePadPx = (if (isLandscape) 6f else 10f) * density
+    val outerInsets = if (isLandscape) {
+        WindowInsets.displayCutout
+            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            .union(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+    } else {
+        WindowInsets.statusBars
+            .union(WindowInsets.navigationBars)
+            .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(p.bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(outerInsets)
     ) {
         // Top collaboration action bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.surface)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = if (isLandscape) 3.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier.weight(1f),
@@ -235,7 +308,7 @@ fun WhiteboardScreen(
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(if (isLandscape) 32.dp else 34.dp)
                 ) {
                     Icon(Icons.Rounded.ChevronLeft, contentDescription = tr(S.wb_back_cd), tint = p.text)
                 }
@@ -244,28 +317,31 @@ fun WhiteboardScreen(
                         text = tr(S.wb_title),
                         color = p.text,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
+                        fontSize = if (isLandscape) 13.sp else 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = when {
-                            effectiveLocked -> tr(S.wb_subtitle_locked)
-                            wbState.connectedToKernel && !wbState.canEdit -> tr(S.wb_subtitle_readonly, wbState.stateLabel)
-                            wbState.connectedToKernel -> "${wbState.stateLabel} · ${wbState.documentId.take(12)}"
-                            else -> tr(S.wb_subtitle_local)
-                        },
-                        color = p.textSub,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!isLandscape) {
+                        Text(
+                            text = when {
+                                effectiveLocked && canEditNow -> tr(S.wb_subtitle_locked_host)
+                                effectiveLocked -> tr(S.wb_subtitle_locked)
+                                wbState.connectedToKernel && !wbState.canEdit -> tr(S.wb_subtitle_readonly, wbState.stateLabel)
+                                wbState.connectedToKernel -> "${wbState.stateLabel} · ${wbState.documentId.take(12)}"
+                                else -> tr(S.wb_subtitle_local)
+                            },
+                            color = p.textSub,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 IconButton(
                     onClick = {
@@ -277,9 +353,9 @@ fun WhiteboardScreen(
                             currentRedo.add(currentList.removeAt(currentList.lastIndex))
                         }
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(Icons.Rounded.Undo, contentDescription = tr(S.wb_undo_cd), tint = p.text, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.Undo, contentDescription = tr(S.wb_undo_cd), tint = p.text, modifier = Modifier.size(18.dp))
                 }
                 IconButton(
                     onClick = {
@@ -291,9 +367,9 @@ fun WhiteboardScreen(
                             currentList.add(currentRedo.removeAt(currentRedo.lastIndex))
                         }
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(Icons.Rounded.Redo, contentDescription = tr(S.wb_redo_cd), tint = p.text, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.Redo, contentDescription = tr(S.wb_redo_cd), tint = p.text, modifier = Modifier.size(18.dp))
                 }
                 IconButton(
                     onClick = {
@@ -303,17 +379,47 @@ fun WhiteboardScreen(
                             } else {
                                 toastMsg = AppStrings.get(S.wb_err_only_host_lock)
                             }
-                        } else {
+                        } else if (wbState.canAdmin) {
                             locked = !locked
                         }
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(32.dp)
                 ) {
                     Icon(
                         if (effectiveLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                         contentDescription = tr(S.wb_lock_cd),
                         tint = if (effectiveLocked) p.warning else p.text,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isLandscape) p.accent else p.surfaceAlt)
+                        .border(1.dp, if (isLandscape) p.accent else p.border, RoundedCornerShape(999.dp))
+                        .clickable {
+                            if (!isLandscape && !initialLandscape) {
+                                enteredLandscapeHereState.value = true
+                            }
+                            onToggleOrientation()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.ScreenRotation,
+                        contentDescription = tr(S.wb_orientation_cd),
+                        tint = if (isLandscape) Color.White else p.text,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = tr(if (isLandscape) S.wb_portrait_btn else S.wb_landscape_btn),
+                        color = if (isLandscape) Color.White else p.text,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Box(
@@ -321,13 +427,15 @@ fun WhiteboardScreen(
                         .clip(RoundedCornerShape(999.dp))
                         .background(p.accentSoft)
                         .clickable {
-                            val strokesToExport = kernelPageStrokes ?: currentList.toList()
+                            val strokesToExport = if (wbState.connectedToKernel) kernelPageStrokes.orEmpty() else currentList.toList()
                             toastMsg = runCatching {
                                 val file = exportWhiteboardPagePng(
                                     context = context,
                                     pageNumber = displayPageNumber,
                                     strokes = strokesToExport,
-                                    chalkboard = chalkboardMode
+                                    chalkboard = chalkboardMode,
+                                    pageWidth = activePageW.toDouble(),
+                                    pageHeight = activePageH.toDouble()
                                 )
                                 onExportWhiteboardFile?.invoke(file)
                                     ?: AppStrings.get(
@@ -340,12 +448,12 @@ fun WhiteboardScreen(
                                 AppStrings.get(S.wb_export_failed, ex.message ?: ex.javaClass.simpleName)
                             }
                         }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = tr(S.wb_export_btn),
                         color = p.accent,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
@@ -354,191 +462,342 @@ fun WhiteboardScreen(
             }
         }
 
-        // Canvas area (supports panning, pinch zoom, full vector tools, and kernel sync)
+        val latestTool by rememberUpdatedState(activeTool)
+        val latestColor by rememberUpdatedState(activeColor)
+        val latestStrokeWidthDp by rememberUpdatedState(strokeWidthDp)
+        val latestCanEditNow by rememberUpdatedState(canEditNow)
+        val latestEffectiveLocked by rememberUpdatedState(effectiveLocked)
+        val latestConnected by rememberUpdatedState(wbState.connectedToKernel)
+        val latestKernelStrokes by rememberUpdatedState(kernelPageStrokes)
+        val latestCurrentList by rememberUpdatedState(currentList)
+        val latestCurrentRedo by rememberUpdatedState(currentRedo)
+        val latestStageSize by rememberUpdatedState(stageSize)
+        val latestPageW by rememberUpdatedState(activePageW)
+        val latestPageH by rememberUpdatedState(activePageH)
+        val latestStagePadPx by rememberUpdatedState(stagePadPx)
+        val latestOnSubmitStroke by rememberUpdatedState(onSubmitStroke)
+        val latestOnEraseObject by rememberUpdatedState(onEraseObject)
+
+        // Aspect-preserving canvas stage with anytime 2-finger pinch zoom & pan + single-finger drawing
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .clipToBounds()
-                .background(if (chalkboardMode) Color(0xFF111822) else Color.White)
+                .background(if (chalkboardMode) Color(0xFF070B12) else p.surfaceAlt)
                 .onSizeChanged { stageSize = it }
-                .pointerInput(
-                    currentPage,
-                    kernelPageStrokes,
-                    wbState.connectedToKernel,
-                    effectiveLocked,
-                    canEditNow,
-                    activeTool,
-                    activeColor,
-                    strokeWidthDp,
-                    stageSize
-                ) {
-                    detectTapGestures { pos ->
-                        if (activeTool == WhiteboardTool.Pan) return@detectTapGestures
-                        if (!canEditNow) {
-                            toastMsg = AppStrings.get(
-                                if (effectiveLocked) S.wb_err_locked_edit else S.wb_err_readonly_mode
-                            )
-                            return@detectTapGestures
-                        }
-                        val normPt = toNormalizedCanvasPoint(pos, stageSize, canvasScale, canvasOffsetX, canvasOffsetY)
-                        if (activeTool == WhiteboardTool.Text) {
-                            pendingTextPos = normPt
-                            pendingTextDraft = ""
-                        } else if (activeTool == WhiteboardTool.Eraser) {
-                            val sourceList = kernelPageStrokes ?: currentList
-                            val hitStroke = sourceList.lastOrNull { isHit(it, normPt.x, normPt.y) }
-                            if (hitStroke != null) {
-                                if (wbState.connectedToKernel) {
-                                    onEraseObject(hitStroke.id)
-                                } else {
-                                    currentList.remove(hitStroke)
-                                    currentRedo.add(hitStroke)
-                                }
-                            }
-                        }
-                    }
-                }
-                .pointerInput(activeTool == WhiteboardTool.Pan, stageSize) {
-                    if (activeTool == WhiteboardTool.Pan) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (canvasScale * zoom).coerceIn(1f, 3f)
-                            canvasScale = nextScale
-                            if (nextScale <= 1.01f) {
-                                canvasOffsetX = 0f
-                                canvasOffsetY = 0f
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        val stageW = maxOf(1, latestStageSize.width).toFloat()
+                        val stageH = maxOf(1, latestStageSize.height).toFloat()
+                        val padPx = latestStagePadPx
+                        val pageW = latestPageW
+                        val pageH = latestPageH
+                        val toolAtDown = latestTool
+                        val canEditAtDown = latestCanEditNow
+                        val lockedAtDown = latestEffectiveLocked
+                        val initialRect = computeWhiteboardPageRect(
+                            stageW = stageW,
+                            stageH = stageH,
+                            pageW = pageW,
+                            pageH = pageH,
+                            scale = canvasScale,
+                            offsetX = canvasOffsetX,
+                            offsetY = canvasOffsetY,
+                            padPx = padPx
+                        )
+                        val downNorm = toNormalizedPagePoint(firstDown.position, initialRect, clamp = false)
+                        val eraserTolPx = 18f * density
+                        val erasedInGesture = mutableSetOf<String>()
+
+                        var multiTouchActive = false
+                        var movedBeyondSlop = false
+                        var drawingActive = false
+                        var toastShown = false
+
+                        val isDrawingTool = toolAtDown != WhiteboardTool.Pan &&
+                            toolAtDown != WhiteboardTool.Eraser &&
+                            toolAtDown != WhiteboardTool.Text
+                        if (isDrawingTool && canEditAtDown && downNorm != null) {
+                            val isFreehand = toolAtDown == WhiteboardTool.Pen ||
+                                toolAtDown == WhiteboardTool.Highlighter ||
+                                toolAtDown == WhiteboardTool.Laser
+                            draftPoints.clear()
+                            if (isFreehand) draftPoints.add(downNorm)
+                            draftStroke = if (isFreehand) {
+                                WhiteboardStrokeUi(
+                                    id = "d-${System.currentTimeMillis()}",
+                                    tool = toolAtDown,
+                                    colorArgb = latestColor,
+                                    strokeWidthDp = latestStrokeWidthDp,
+                                    points = emptyList()
+                                )
                             } else {
-                                val maxX = stageSize.width * (nextScale - 1f) / 2f
-                                val maxY = stageSize.height * (nextScale - 1f) / 2f
-                                canvasOffsetX = (canvasOffsetX + pan.x).coerceIn(-maxX, maxX)
-                                canvasOffsetY = (canvasOffsetY + pan.y).coerceIn(-maxY, maxY)
+                                WhiteboardStrokeUi(
+                                    id = "d-${System.currentTimeMillis()}",
+                                    tool = toolAtDown,
+                                    colorArgb = latestColor,
+                                    strokeWidthDp = latestStrokeWidthDp,
+                                    start = downNorm,
+                                    end = downNorm
+                                )
                             }
+                            draftRevision++
+                            drawingActive = true
                         }
-                    }
-                }
-                .pointerInput(
-                    currentPage,
-                    wbState.connectedToKernel,
-                    effectiveLocked,
-                    canEditNow,
-                    activeTool,
-                    activeColor,
-                    strokeWidthDp,
-                    stageSize
-                ) {
-                    if (activeTool != WhiteboardTool.Pan &&
-                        activeTool != WhiteboardTool.Eraser &&
-                        activeTool != WhiteboardTool.Text
-                    ) {
-                        detectDragGestures(
-                            onDragStart = { startOffset ->
-                                if (!canEditNow) {
-                                    toastMsg = AppStrings.get(
-                                        if (effectiveLocked) S.wb_err_locked_draw else S.wb_err_readonly_mode
-                                    )
-                                    return@detectDragGestures
-                                }
-                                val pt = toNormalizedCanvasPoint(startOffset, stageSize, canvasScale, canvasOffsetX, canvasOffsetY)
-                                val isFreehand = activeTool == WhiteboardTool.Pen || activeTool == WhiteboardTool.Highlighter || activeTool == WhiteboardTool.Laser
-                                draftPoints.clear()
-                                if (isFreehand) draftPoints.add(pt)
-                                draftStroke = if (isFreehand) {
-                                    WhiteboardStrokeUi(
-                                        id = "d-${System.currentTimeMillis()}",
-                                        tool = activeTool,
-                                        colorArgb = activeColor,
-                                        strokeWidthDp = strokeWidthDp,
-                                        points = emptyList()
-                                    )
-                                } else {
-                                    WhiteboardStrokeUi(
-                                        id = "d-${System.currentTimeMillis()}",
-                                        tool = activeTool,
-                                        colorArgb = activeColor,
-                                        strokeWidthDp = strokeWidthDp,
-                                        start = pt,
-                                        end = pt
-                                    )
-                                }
-                                draftRevision++
-                            },
-                            onDrag = { change, _ ->
-                                val d = draftStroke ?: return@detectDragGestures
-                                val pt = toNormalizedCanvasPoint(change.position, stageSize, canvasScale, canvasOffsetX, canvasOffsetY)
-                                if (d.tool == WhiteboardTool.Pen || d.tool == WhiteboardTool.Highlighter || d.tool == WhiteboardTool.Laser) {
-                                    draftPoints.add(pt)
-                                    draftRevision++
-                                } else {
-                                    draftStroke = d.copy(end = pt)
-                                }
-                            },
-                            onDragEnd = {
-                                val d = draftStroke ?: return@detectDragGestures
-                                val isFreehand = d.tool == WhiteboardTool.Pen || d.tool == WhiteboardTool.Highlighter || d.tool == WhiteboardTool.Laser
-                                val finalized = if (isFreehand) d.copy(points = draftPoints.toList()) else d
-                                draftPoints.clear()
-                                draftStroke = null
-                                draftRevision++
-                                if (finalized.tool != WhiteboardTool.Laser) {
-                                    if (!wbState.connectedToKernel) {
-                                        currentList.add(finalized)
-                                        currentRedo.clear()
-                                    } else {
-                                        onSubmitStroke(finalized)
+
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val pressed = event.changes.filter { it.pressed }
+
+                            if (pressed.size >= 2) {
+                                if (!multiTouchActive) {
+                                    multiTouchActive = true
+                                    if (drawingActive || draftStroke != null) {
+                                        drawingActive = false
+                                        draftPoints.clear()
+                                        draftStroke = null
+                                        draftRevision++
                                     }
                                 }
-                            },
-                            onDragCancel = {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val fx = if (centroid != Offset.Unspecified) centroid.x else stageW / 2f
+                                val fy = if (centroid != Offset.Unspecified) centroid.y else stageH / 2f
+                                val curScale = canvasScale
+                                val curOffX = canvasOffsetX
+                                val curOffY = canvasOffsetY
+                                val nextScale = (curScale * zoomChange).coerceIn(MIN_WB_SCALE, MAX_WB_SCALE)
+                                if (nextScale <= 1.01f) {
+                                    canvasScale = MIN_WB_SCALE
+                                    canvasOffsetX = 0f
+                                    canvasOffsetY = 0f
+                                } else {
+                                    val ratio = nextScale / curScale.coerceAtLeast(MIN_WB_SCALE)
+                                    val (maxX, maxY) = computeMaxPan(stageW, stageH, pageW, pageH, nextScale, padPx)
+                                    val rawOx = (curOffX + stageW / 2f - fx) * ratio + fx - stageW / 2f + panChange.x
+                                    val rawOy = (curOffY + stageH / 2f - fy) * ratio + fy - stageH / 2f + panChange.y
+                                    canvasScale = nextScale
+                                    canvasOffsetX = rawOx.coerceIn(-maxX, maxX)
+                                    canvasOffsetY = rawOy.coerceIn(-maxY, maxY)
+                                }
+                                event.changes.forEach { ch ->
+                                    if (ch.positionChanged() || ch.pressed) ch.consume()
+                                }
+                            } else if (pressed.size == 1 && !multiTouchActive) {
+                                val ch = pressed.first()
+                                if (!movedBeyondSlop && (ch.position - firstDown.position).getDistance() > viewConfiguration.touchSlop) {
+                                    movedBeyondSlop = true
+                                }
+                                if (toolAtDown == WhiteboardTool.Pan) {
+                                    val step = ch.position - ch.previousPosition
+                                    if (step != Offset.Zero) {
+                                        val (maxX, maxY) = computeMaxPan(stageW, stageH, pageW, pageH, canvasScale, padPx)
+                                        canvasOffsetX = (canvasOffsetX + step.x).coerceIn(-maxX, maxX)
+                                        canvasOffsetY = (canvasOffsetY + step.y).coerceIn(-maxY, maxY)
+                                        ch.consume()
+                                    }
+                                } else if (toolAtDown == WhiteboardTool.Eraser) {
+                                    if (canEditAtDown && movedBeyondSlop) {
+                                        val rectNow = computeWhiteboardPageRect(stageW, stageH, pageW, pageH, canvasScale, canvasOffsetX, canvasOffsetY, padPx)
+                                        toNormalizedPagePoint(ch.position, rectNow, clamp = false)?.let { pt ->
+                                            val sourceList = if (latestConnected) latestKernelStrokes.orEmpty() else latestCurrentList
+                                            val hit = sourceList.lastOrNull {
+                                                !erasedInGesture.contains(it.id) && isHit(it, pt.x, pt.y, rectNow, eraserTolPx)
+                                            }
+                                            if (hit != null) {
+                                                erasedInGesture.add(hit.id)
+                                                if (latestConnected) {
+                                                    latestOnEraseObject(hit.id)
+                                                } else {
+                                                    latestCurrentList.remove(hit)
+                                                    latestCurrentRedo.add(hit)
+                                                }
+                                            }
+                                        }
+                                        ch.consume()
+                                    } else if (!canEditAtDown && movedBeyondSlop && !toastShown && downNorm != null) {
+                                        toastShown = true
+                                        toastMsg = AppStrings.get(if (lockedAtDown) S.wb_err_locked_edit else S.wb_err_readonly_mode)
+                                    }
+                                } else if (drawingActive) {
+                                    val rectNow = computeWhiteboardPageRect(stageW, stageH, pageW, pageH, canvasScale, canvasOffsetX, canvasOffsetY, padPx)
+                                    val pt = toNormalizedPagePoint(ch.position, rectNow, clamp = true)
+                                    val d = draftStroke
+                                    if (pt != null && d != null) {
+                                        if (d.tool == WhiteboardTool.Pen || d.tool == WhiteboardTool.Highlighter || d.tool == WhiteboardTool.Laser) {
+                                            val lastPt = draftPoints.lastOrNull()
+                                            if (lastPt == null || hypot((pt.x - lastPt.x) * rectNow.width, (pt.y - lastPt.y) * rectNow.height) >= 1.5f) {
+                                                draftPoints.add(pt)
+                                                draftRevision++
+                                            }
+                                        } else {
+                                            draftStroke = d.copy(end = pt)
+                                        }
+                                    }
+                                    ch.consume()
+                                } else if (!canEditAtDown && movedBeyondSlop && toolAtDown != WhiteboardTool.Text && !toastShown && downNorm != null) {
+                                    toastShown = true
+                                    toastMsg = AppStrings.get(if (lockedAtDown) S.wb_err_locked_draw else S.wb_err_readonly_mode)
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+
+                        if (!multiTouchActive) {
+                            if (drawingActive) {
+                                val d = draftStroke
+                                val isFreehand = d != null && (d.tool == WhiteboardTool.Pen || d.tool == WhiteboardTool.Highlighter || d.tool == WhiteboardTool.Laser)
+                                val finalized = if (d == null) null else if (isFreehand) d.copy(points = draftPoints.toList()) else d
                                 draftPoints.clear()
                                 draftStroke = null
                                 draftRevision++
+                                if (finalized != null && finalized.tool != WhiteboardTool.Laser) {
+                                    if (!latestConnected) {
+                                        latestCurrentList.add(finalized)
+                                        latestCurrentRedo.clear()
+                                    } else {
+                                        latestOnSubmitStroke(finalized)
+                                    }
+                                }
+                            } else if (!movedBeyondSlop && downNorm != null) {
+                                if (!canEditAtDown && toolAtDown != WhiteboardTool.Pan) {
+                                    if (!toastShown) {
+                                        toastMsg = AppStrings.get(if (lockedAtDown) S.wb_err_locked_edit else S.wb_err_readonly_mode)
+                                    }
+                                } else if (toolAtDown == WhiteboardTool.Text) {
+                                    pendingTextPos = downNorm
+                                    pendingTextDraft = ""
+                                } else if (toolAtDown == WhiteboardTool.Eraser) {
+                                    val rectNow = computeWhiteboardPageRect(stageW, stageH, pageW, pageH, canvasScale, canvasOffsetX, canvasOffsetY, padPx)
+                                    val sourceList = if (latestConnected) latestKernelStrokes.orEmpty() else latestCurrentList
+                                    val hit = sourceList.lastOrNull { isHit(it, downNorm.x, downNorm.y, rectNow, eraserTolPx) }
+                                    if (hit != null) {
+                                        if (latestConnected) {
+                                            latestOnEraseObject(hit.id)
+                                        } else {
+                                            latestCurrentList.remove(hit)
+                                            latestCurrentRedo.add(hit)
+                                        }
+                                    }
+                                }
                             }
-                        )
+                        }
                     }
                 }
         ) {
             val defaultAnnotationText = tr(S.wb_default_annotation_text)
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = canvasScale
-                        scaleY = canvasScale
-                        translationX = canvasOffsetX
-                        translationY = canvasOffsetY
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val pageRect = computeWhiteboardPageRect(
+                    stageW = size.width,
+                    stageH = size.height,
+                    pageW = activePageW,
+                    pageH = activePageH,
+                    scale = canvasScale,
+                    offsetX = canvasOffsetX,
+                    offsetY = canvasOffsetY,
+                    padPx = stagePadPx
+                )
+                drawRect(
+                    color = if (chalkboardMode) Color(0xFF070B12) else p.surfaceAlt,
+                    topLeft = Offset.Zero,
+                    size = size
+                )
+                if (pageRect.width > 1f && pageRect.height > 1f) {
+                    val displayed = if (wbState.connectedToKernel) kernelPageStrokes.orEmpty() else currentList
+                    val pageKey = if (wbState.connectedToKernel) {
+                        val activePage = if (activeKernelPageIdx >= 0) kernelPages[activeKernelPageIdx] else null
+                        "k:${wbState.documentId}:${activePage?.pageId ?: wbState.activePageId}:${activePage?.pageEpoch ?: wbState.activePageEpoch}"
+                    } else {
+                        "local:$currentPage"
                     }
-            ) {
-                drawCanvasGrid(chalkboardMode)
-                val activeDraftRevision = draftRevision
-                val displayed = kernelPageStrokes ?: currentList
-                val resolveColor = { stItem: WhiteboardStrokeUi ->
-                    if (chalkboardMode && stItem.colorArgb == 0xFF1F2329) Color(0xFFF8FAFC) else Color(stItem.colorArgb)
-                }
-                displayed.forEach { stItem ->
-                    drawVectorStroke(
-                        stroke = stItem,
-                        color = resolveColor(stItem),
-                        textMeasurer = textMeasurer,
-                        highlightMultiplier = 3.5f,
-                        highlightAlpha = 0.34f,
-                        textFontSp = 13f,
-                        defaultText = defaultAnnotationText
+                    val targetOffscreenSize = computeOffscreenBitmapSize(
+                        pageWidth = activePageW,
+                        pageHeight = activePageH,
+                        stageWidth = size.width,
+                        stageHeight = size.height,
+                        padPx = stagePadPx
                     )
-                }
-                draftStroke?.let { d ->
-                    val isFreehand = d.tool == WhiteboardTool.Pen || d.tool == WhiteboardTool.Highlighter || d.tool == WhiteboardTool.Laser
-                    if (activeDraftRevision >= 0) {
-                        drawVectorStroke(
-                            stroke = d,
-                            color = resolveColor(d),
-                            textMeasurer = textMeasurer,
-                            pointsOverride = if (isFreehand) draftPoints else null,
-                            highlightMultiplier = 3.5f,
-                            highlightAlpha = 0.34f,
-                            textFontSp = 13f,
-                            defaultText = defaultAnnotationText
-                        )
+                    val committedBitmap = committedCache.syncAndGetBitmap(
+                        strokes = displayed,
+                        isMutableStateList = !wbState.connectedToKernel,
+                        pageKey = pageKey,
+                        chalkboardMode = chalkboardMode,
+                        targetSize = targetOffscreenSize,
+                        composeDensity = composeDensity,
+                        layoutDirection = layoutDirection,
+                        textMeasurer = textMeasurer,
+                        defaultAnnotationText = defaultAnnotationText
+                    )
+                    drawRect(
+                        color = if (chalkboardMode) Color(0xFF111822) else Color.White,
+                        topLeft = Offset(pageRect.left, pageRect.top),
+                        size = Size(pageRect.width, pageRect.height)
+                    )
+                    clipRect(
+                        left = pageRect.left,
+                        top = pageRect.top,
+                        right = pageRect.right,
+                        bottom = pageRect.bottom
+                    ) {
+                        if (committedBitmap != null) {
+                            drawImage(
+                                image = committedBitmap,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(committedBitmap.width, committedBitmap.height),
+                                dstOffset = IntOffset(pageRect.left.roundToInt(), pageRect.top.roundToInt()),
+                                dstSize = IntSize(
+                                    pageRect.width.roundToInt().coerceAtLeast(1),
+                                    pageRect.height.roundToInt().coerceAtLeast(1)
+                                ),
+                                filterQuality = FilterQuality.High
+                            )
+                        } else {
+                            drawCanvasGrid(chalkboardMode, pageRect)
+                            drawWhiteboardStrokeList(
+                                strokes = displayed,
+                                pageRect = pageRect,
+                                chalkboardMode = chalkboardMode,
+                                textMeasurer = textMeasurer,
+                                defaultAnnotationText = defaultAnnotationText
+                            )
+                        }
+                        val activeDraftRevision = draftRevision
+                        draftStroke?.let { d ->
+                            val isFreehand = d.tool == WhiteboardTool.Pen ||
+                                d.tool == WhiteboardTool.Highlighter ||
+                                d.tool == WhiteboardTool.Laser
+                            if (activeDraftRevision >= 0) {
+                                val pointMapper = { pt: NormalizedPoint ->
+                                    Offset(
+                                        pageRect.left + pt.x * pageRect.width,
+                                        pageRect.top + pt.y * pageRect.height
+                                    )
+                                }
+                                val pageMinDimDp = minOf(pageRect.width, pageRect.height) / density.coerceAtLeast(1f)
+                                val strokeScale = (pageMinDimDp / 360f).coerceAtLeast(0.35f)
+                                drawVectorStroke(
+                                    stroke = d,
+                                    color = Color(resolveWhiteboardInkArgb(d.colorArgb, chalkboardMode)),
+                                    textMeasurer = textMeasurer,
+                                    pointsOverride = if (isFreehand) draftPoints else null,
+                                    pointMapper = pointMapper,
+                                    strokeScale = strokeScale,
+                                    highlightMultiplier = 3.5f,
+                                    highlightAlpha = 0.34f,
+                                    textFontSp = 22f,
+                                    defaultText = defaultAnnotationText
+                                )
+                            }
+                        }
                     }
+                    drawRect(
+                        color = if (chalkboardMode) Color(0xFF2B3B52) else Color(0xFFCBD5E1),
+                        topLeft = Offset(pageRect.left, pageRect.top),
+                        size = Size(pageRect.width, pageRect.height),
+                        style = Stroke(width = 1.2f * density)
+                    )
                 }
             }
 
@@ -637,17 +896,97 @@ fun WhiteboardScreen(
                 }
             }
 
-            // Variant C bottom-centered floating glass tool island
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = p.glassBg,
-                border = BorderStroke(1.dp, p.glassBorder),
-                shadowElevation = 10.dp
-            ) {
+        }
+
+        // Bottom tool dock (compact single-row in landscape; 2-row card in portrait; never overlaps the page stage)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isLandscape) 8.dp else 10.dp, vertical = if (isLandscape) 4.dp else 6.dp),
+            shape = RoundedCornerShape(if (isLandscape) 14.dp else 18.dp),
+            color = p.surface,
+            border = BorderStroke(1.dp, p.border),
+            shadowElevation = 6.dp
+        ) {
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    WhiteboardTool.entries.forEach { tool ->
+                        val selected = activeTool == tool
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) p.accentSoft else Color.Transparent)
+                                .border(1.dp, if (selected) p.accent else Color.Transparent, RoundedCornerShape(8.dp))
+                                .clickable { activeTool = tool },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                toolIcon(tool),
+                                contentDescription = tool.label,
+                                tint = if (selected) p.accent else p.textSub,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.width(1.dp).height(20.dp).background(p.border))
+                    INK_PALETTE.forEach { hex ->
+                        val selected = activeColor == hex
+                        val displayHex = if (chalkboardMode && hex == 0xFF1F2329L) 0xFFF8FAFC else hex
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color(displayHex))
+                                .border(if (selected) 2.dp else 1.dp, if (selected) p.accent else Color.White, CircleShape)
+                                .clickable { activeColor = hex }
+                        )
+                    }
+                    Box(modifier = Modifier.width(1.dp).height(20.dp).background(p.border))
+                    listOf(
+                        2f to tr(S.wb_stroke_thin),
+                        3.5f to tr(S.wb_stroke_medium),
+                        6f to tr(S.wb_stroke_thick)
+                    ).forEach { (wVal, wLabel) ->
+                        val wSelected = strokeWidthDp == wVal
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (wSelected) p.accentSoft else Color.Transparent)
+                                .border(1.dp, if (wSelected) p.accent else p.border, RoundedCornerShape(999.dp))
+                                .clickable { strokeWidthDp = wVal }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(wLabel, color = if (wSelected) p.accent else p.textSub, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            if (wbState.connectedToKernel) {
+                                if (wbState.canAdmin) {
+                                    onClearPage()
+                                } else {
+                                    toastMsg = AppStrings.get(S.wb_err_only_host_clear)
+                                }
+                            } else {
+                                currentList.clear()
+                                currentRedo.clear()
+                                toastMsg = AppStrings.get(S.wb_cleared_toast)
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = tr(S.wb_clear_cd), tint = p.danger, modifier = Modifier.size(16.dp))
+                    }
+                }
+            } else {
                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         items(WhiteboardTool.entries) { tool ->
@@ -679,11 +1018,12 @@ fun WhiteboardScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             INK_PALETTE.forEach { hex ->
                                 val selected = activeColor == hex
+                                val displayHex = if (chalkboardMode && hex == 0xFF1F2329L) 0xFFF8FAFC else hex
                                 Box(
                                     modifier = Modifier
                                         .size(20.dp)
                                         .clip(CircleShape)
-                                        .background(Color(hex))
+                                        .background(Color(displayHex))
                                         .border(if (selected) 2.dp else 1.dp, if (selected) p.accent else Color.White, CircleShape)
                                         .clickable { activeColor = hex }
                                 )
@@ -781,28 +1121,347 @@ fun WhiteboardScreen(
     }
 }
 
-private fun toNormalizedCanvasPoint(
-    pos: Offset,
-    stageSize: IntSize,
+private data class WhiteboardPageRect(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float
+) {
+    val right: Float get() = left + width
+    val bottom: Float get() = top + height
+}
+
+internal enum class WhiteboardCacheAction {
+    Hit,
+    Append,
+    Rebuild
+}
+
+internal data class WhiteboardCachePlan(
+    val action: WhiteboardCacheAction,
+    val appendFromIndex: Int = 0
+)
+
+internal fun computeOffscreenBitmapSize(
+    pageWidth: Float,
+    pageHeight: Float,
+    stageWidth: Float,
+    stageHeight: Float,
+    padPx: Float
+): IntSize {
+    if (stageWidth <= 1f || stageHeight <= 1f) return IntSize.Zero
+    val safePW = pageWidth.coerceAtLeast(1f)
+    val safePH = pageHeight.coerceAtLeast(1f)
+    val (baseW, baseH) = computeBasePageSize(stageWidth, stageHeight, safePW, safePH, padPx)
+    val desiredMaxDim = (maxOf(baseW, baseH) * 2f).coerceIn(64f, MAX_OFFSCREEN_SIDE_PX.toFloat())
+    val scale = minOf(desiredMaxDim / safePW, desiredMaxDim / safePH)
+    val w = (safePW * scale).roundToInt().coerceIn(64, MAX_OFFSCREEN_SIDE_PX)
+    val h = (safePH * scale).roundToInt().coerceIn(64, MAX_OFFSCREEN_SIDE_PX)
+    return IntSize(w, h)
+}
+
+internal class CommittedWhiteboardCache {
+    private val drawScope = CanvasDrawScope()
+    private var bitmap: ImageBitmap? = null
+    private var offscreenCanvas: androidx.compose.ui.graphics.Canvas? = null
+    private val cachedStrokes = ArrayList<WhiteboardStrokeUi>()
+    private var lastImmutableListRef: List<WhiteboardStrokeUi>? = null
+    private var cachedWidthPx: Int = 0
+    private var cachedHeightPx: Int = 0
+    private var cachedPageKey: String = ""
+    private var cachedChalkboard: Boolean = false
+    private var cachedDensity: Float = 0f
+    private var cachedFontScale: Float = 0f
+    private var cachedDefaultText: String = ""
+
+    fun syncAndGetBitmap(
+        strokes: List<WhiteboardStrokeUi>,
+        isMutableStateList: Boolean,
+        pageKey: String,
+        chalkboardMode: Boolean,
+        targetSize: IntSize,
+        composeDensity: Density,
+        layoutDirection: LayoutDirection,
+        textMeasurer: TextMeasurer,
+        defaultAnnotationText: String
+    ): ImageBitmap? {
+        if (targetSize.width <= 1 || targetSize.height <= 1) return null
+
+        val plan = planUpdate(
+            strokes = strokes,
+            isMutableStateList = isMutableStateList,
+            pageKey = pageKey,
+            chalkboardMode = chalkboardMode,
+            targetSize = targetSize,
+            composeDensity = composeDensity,
+            defaultAnnotationText = defaultAnnotationText
+        )
+
+        when (plan.action) {
+            WhiteboardCacheAction.Hit -> return bitmap
+            WhiteboardCacheAction.Append -> {
+                val targetBitmap = bitmap ?: return null
+                val targetCanvas = offscreenCanvas ?: return null
+                val offRect = WhiteboardPageRect(0f, 0f, cachedWidthPx.toFloat(), cachedHeightPx.toFloat())
+                val delta = strokes.subList(plan.appendFromIndex, strokes.size)
+                drawScope.draw(
+                    density = composeDensity,
+                    layoutDirection = layoutDirection,
+                    canvas = targetCanvas,
+                    size = Size(cachedWidthPx.toFloat(), cachedHeightPx.toFloat())
+                ) {
+                    drawWhiteboardStrokeList(
+                        strokes = delta,
+                        pageRect = offRect,
+                        chalkboardMode = chalkboardMode,
+                        textMeasurer = textMeasurer,
+                        defaultAnnotationText = defaultAnnotationText
+                    )
+                }
+                for (i in plan.appendFromIndex until strokes.size) {
+                    cachedStrokes.add(strokes[i])
+                }
+                lastImmutableListRef = if (isMutableStateList) null else strokes
+                return targetBitmap
+            }
+            WhiteboardCacheAction.Rebuild -> {
+                val sizeChanged = bitmap == null ||
+                    offscreenCanvas == null ||
+                    cachedWidthPx != targetSize.width ||
+                    cachedHeightPx != targetSize.height
+                val targetBitmap: ImageBitmap
+                val targetCanvas: androidx.compose.ui.graphics.Canvas
+                if (sizeChanged) {
+                    targetBitmap = ImageBitmap(
+                        width = targetSize.width,
+                        height = targetSize.height,
+                        config = ImageBitmapConfig.Argb8888
+                    )
+                    targetCanvas = androidx.compose.ui.graphics.Canvas(targetBitmap)
+                    bitmap = targetBitmap
+                    offscreenCanvas = targetCanvas
+                } else {
+                    targetBitmap = bitmap!!
+                    targetCanvas = offscreenCanvas!!
+                }
+
+                val wF = targetSize.width.toFloat()
+                val hF = targetSize.height.toFloat()
+                val offRect = WhiteboardPageRect(0f, 0f, wF, hF)
+                val bgColor = if (chalkboardMode) Color(0xFF111822) else Color.White
+                drawScope.draw(
+                    density = composeDensity,
+                    layoutDirection = layoutDirection,
+                    canvas = targetCanvas,
+                    size = Size(wF, hF)
+                ) {
+                    drawRect(
+                        color = bgColor,
+                        topLeft = Offset.Zero,
+                        size = Size(wF, hF),
+                        blendMode = BlendMode.Src
+                    )
+                    drawCanvasGrid(chalkboardMode, offRect)
+                    drawWhiteboardStrokeList(
+                        strokes = strokes,
+                        pageRect = offRect,
+                        chalkboardMode = chalkboardMode,
+                        textMeasurer = textMeasurer,
+                        defaultAnnotationText = defaultAnnotationText
+                    )
+                }
+
+                cachedStrokes.clear()
+                cachedStrokes.addAll(strokes)
+                lastImmutableListRef = if (isMutableStateList) null else strokes
+                cachedWidthPx = targetSize.width
+                cachedHeightPx = targetSize.height
+                cachedPageKey = pageKey
+                cachedChalkboard = chalkboardMode
+                cachedDensity = composeDensity.density
+                cachedFontScale = composeDensity.fontScale
+                cachedDefaultText = defaultAnnotationText
+                return targetBitmap
+            }
+        }
+    }
+
+    internal fun planUpdate(
+        strokes: List<WhiteboardStrokeUi>,
+        isMutableStateList: Boolean,
+        pageKey: String,
+        chalkboardMode: Boolean,
+        targetSize: IntSize,
+        composeDensity: Density,
+        defaultAnnotationText: String
+    ): WhiteboardCachePlan {
+        if (bitmap == null ||
+            offscreenCanvas == null ||
+            cachedWidthPx != targetSize.width ||
+            cachedHeightPx != targetSize.height ||
+            cachedPageKey != pageKey ||
+            cachedChalkboard != chalkboardMode ||
+            cachedDensity != composeDensity.density ||
+            cachedFontScale != composeDensity.fontScale ||
+            cachedDefaultText != defaultAnnotationText
+        ) {
+            return WhiteboardCachePlan(WhiteboardCacheAction.Rebuild)
+        }
+
+        if (!isMutableStateList && lastImmutableListRef === strokes) {
+            return WhiteboardCachePlan(WhiteboardCacheAction.Hit)
+        }
+
+        val prevSize = cachedStrokes.size
+        val nextSize = strokes.size
+        if (nextSize < prevSize) {
+            return WhiteboardCachePlan(WhiteboardCacheAction.Rebuild)
+        }
+
+        for (i in 0 until prevSize) {
+            val prev = cachedStrokes[i]
+            val next = strokes[i]
+            if (prev !== next && prev != next) {
+                return WhiteboardCachePlan(WhiteboardCacheAction.Rebuild)
+            }
+        }
+
+        return if (nextSize == prevSize) {
+            lastImmutableListRef = if (isMutableStateList) null else strokes
+            WhiteboardCachePlan(WhiteboardCacheAction.Hit)
+        } else {
+            WhiteboardCachePlan(WhiteboardCacheAction.Append, appendFromIndex = prevSize)
+        }
+    }
+
+    fun release() {
+        bitmap = null
+        offscreenCanvas = null
+        cachedStrokes.clear()
+        lastImmutableListRef = null
+        cachedWidthPx = 0
+        cachedHeightPx = 0
+        cachedPageKey = ""
+    }
+}
+
+private fun DrawScope.drawWhiteboardStrokeList(
+    strokes: List<WhiteboardStrokeUi>,
+    pageRect: WhiteboardPageRect,
+    chalkboardMode: Boolean,
+    textMeasurer: TextMeasurer,
+    defaultAnnotationText: String
+) {
+    val pointMapper = { pt: NormalizedPoint ->
+        Offset(
+            pageRect.left + pt.x * pageRect.width,
+            pageRect.top + pt.y * pageRect.height
+        )
+    }
+    val pageMinDimDp = minOf(pageRect.width, pageRect.height) / density.coerceAtLeast(1f)
+    val strokeScale = (pageMinDimDp / 360f).coerceAtLeast(0.35f)
+    for (i in strokes.indices) {
+        val stItem = strokes[i]
+        drawVectorStroke(
+            stroke = stItem,
+            color = Color(resolveWhiteboardInkArgb(stItem.colorArgb, chalkboardMode)),
+            textMeasurer = textMeasurer,
+            pointMapper = pointMapper,
+            strokeScale = strokeScale,
+            highlightMultiplier = 3.5f,
+            highlightAlpha = 0.34f,
+            textFontSp = 22f,
+            defaultText = defaultAnnotationText
+        )
+    }
+}
+
+private fun computeBasePageSize(
+    stageW: Float,
+    stageH: Float,
+    pageW: Float,
+    pageH: Float,
+    padPx: Float
+): Pair<Float, Float> {
+    val availW = (stageW - padPx * 2f).coerceAtLeast(1f)
+    val availH = (stageH - padPx * 2f).coerceAtLeast(1f)
+    val safePageW = pageW.coerceAtLeast(1f)
+    val safePageH = pageH.coerceAtLeast(1f)
+    val fit = min(availW / safePageW, availH / safePageH)
+    return Pair(safePageW * fit, safePageH * fit)
+}
+
+private fun computeMaxPan(
+    stageW: Float,
+    stageH: Float,
+    pageW: Float,
+    pageH: Float,
+    scale: Float,
+    padPx: Float
+): Pair<Float, Float> {
+    val (baseW, baseH) = computeBasePageSize(stageW, stageH, pageW, pageH, padPx)
+    val scaledW = baseW * scale.coerceAtLeast(MIN_WB_SCALE)
+    val scaledH = baseH * scale.coerceAtLeast(MIN_WB_SCALE)
+    val maxX = maxOf(0f, (scaledW - stageW) / 2f + padPx)
+    val maxY = maxOf(0f, (scaledH - stageH) / 2f + padPx)
+    return Pair(maxX, maxY)
+}
+
+private fun computeWhiteboardPageRect(
+    stageW: Float,
+    stageH: Float,
+    pageW: Float,
+    pageH: Float,
     scale: Float,
     offsetX: Float,
-    offsetY: Float
-): NormalizedPoint {
-    val w = maxOf(1, stageSize.width).toFloat()
-    val h = maxOf(1, stageSize.height).toFloat()
-    val lx = (pos.x - w / 2f - offsetX) / scale.coerceAtLeast(1f) + w / 2f
-    val ly = (pos.y - h / 2f - offsetY) / scale.coerceAtLeast(1f) + h / 2f
-    return NormalizedPoint((lx / w).coerceIn(0f, 1f), (ly / h).coerceIn(0f, 1f))
+    offsetY: Float,
+    padPx: Float
+): WhiteboardPageRect {
+    val safeScale = scale.coerceIn(MIN_WB_SCALE, MAX_WB_SCALE)
+    val (baseW, baseH) = computeBasePageSize(stageW, stageH, pageW, pageH, padPx)
+    val scaledW = baseW * safeScale
+    val scaledH = baseH * safeScale
+    val maxX = maxOf(0f, (scaledW - stageW) / 2f + padPx)
+    val maxY = maxOf(0f, (scaledH - stageH) / 2f + padPx)
+    val clampedX = offsetX.coerceIn(-maxX, maxX)
+    val clampedY = offsetY.coerceIn(-maxY, maxY)
+    return WhiteboardPageRect(
+        left = (stageW - scaledW) / 2f + clampedX,
+        top = (stageH - scaledH) / 2f + clampedY,
+        width = scaledW,
+        height = scaledH
+    )
+}
+
+private fun toNormalizedPagePoint(
+    pos: Offset,
+    pageRect: WhiteboardPageRect,
+    clamp: Boolean
+): NormalizedPoint? {
+    if (pageRect.width <= 1f || pageRect.height <= 1f) return null
+    val rawX = (pos.x - pageRect.left) / pageRect.width
+    val rawY = (pos.y - pageRect.top) / pageRect.height
+    if (!clamp && (rawX < 0f || rawX > 1f || rawY < 0f || rawY > 1f)) {
+        return null
+    }
+    return NormalizedPoint(rawX.coerceIn(0f, 1f), rawY.coerceIn(0f, 1f))
 }
 
 private fun exportWhiteboardPagePng(
     context: Context,
     pageNumber: Int,
     strokes: List<WhiteboardStrokeUi>,
-    chalkboard: Boolean
+    chalkboard: Boolean,
+    pageWidth: Double = DEFAULT_WB_PAGE_WIDTH.toDouble(),
+    pageHeight: Double = DEFAULT_WB_PAGE_HEIGHT.toDouble()
 ): File {
-    val w = 1280
-    val h = 720
+    val safePW = pageWidth.coerceAtLeast(1.0)
+    val safePH = pageHeight.coerceAtLeast(1.0)
+    val maxExportDim = 1280.0
+    val scale = minOf(maxExportDim / safePW, maxExportDim / safePH)
+    val w = maxOf(64, (safePW * scale).roundToInt())
+    val h = maxOf(64, (safePH * scale).roundToInt())
+    val exportScale = (minOf(w, h) / 720f).coerceAtLeast(0.5f)
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     try {
         val canvas = android.graphics.Canvas(bitmap)
@@ -810,23 +1469,24 @@ private fun exportWhiteboardPagePng(
         val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = if (chalkboard) 0x1AFFFFFF else 0xFFD5DDE6.toInt()
         }
-        var gx = 44f
+        val gridStep = (w / 28f).coerceAtLeast(24f)
+        var gx = gridStep
         while (gx < w) {
-            var gy = 44f
+            var gy = gridStep
             while (gy < h) {
-                canvas.drawCircle(gx, gy, 2.2f, dotPaint)
-                gy += 44f
+                canvas.drawCircle(gx, gy, 2.2f * exportScale, dotPaint)
+                gy += gridStep
             }
-            gx += 44f
+            gx += gridStep
         }
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         for (st in strokes) {
-            val baseColor = if (chalkboard && st.colorArgb == 0xFF1F2329) 0xFFF8FAFC.toInt() else st.colorArgb.toInt()
+            val baseColor = resolveWhiteboardInkArgb(st.colorArgb, chalkboard).toInt()
             paint.color = baseColor
             paint.style = android.graphics.Paint.Style.STROKE
             paint.strokeCap = android.graphics.Paint.Cap.ROUND
             paint.strokeJoin = android.graphics.Paint.Join.ROUND
-            val strokePx = st.strokeWidthDp * 2f
+            val strokePx = st.strokeWidthDp * 2f * exportScale
             paint.strokeWidth = if (st.tool == WhiteboardTool.Highlighter) strokePx * 3.5f else strokePx
             paint.alpha = if (st.tool == WhiteboardTool.Highlighter) 90 else 255
 
@@ -866,15 +1526,15 @@ private fun exportWhiteboardPagePng(
                     val y2 = e.y * h
                     canvas.drawLine(x1, y1, x2, y2, paint)
                     val angle = kotlin.math.atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
-                    val head = 22.0
+                    val head = 22.0 * exportScale
                     canvas.drawLine(x2, y2, (x2 - head * kotlin.math.cos(angle - 0.52)).toFloat(), (y2 - head * kotlin.math.sin(angle - 0.52)).toFloat(), paint)
                     canvas.drawLine(x2, y2, (x2 - head * kotlin.math.cos(angle + 0.52)).toFloat(), (y2 - head * kotlin.math.sin(angle + 0.52)).toFloat(), paint)
                 }
                 WhiteboardTool.Text -> {
                     val s = st.start ?: continue
                     paint.style = android.graphics.Paint.Style.FILL
-                    paint.textSize = 28f
-                    canvas.drawText(st.text ?: "", s.x * w, s.y * h + 28f, paint)
+                    paint.textSize = 28f * exportScale
+                    canvas.drawText(st.text ?: "", s.x * w, s.y * h + 28f * exportScale, paint)
                 }
                 else -> Unit
             }
@@ -909,27 +1569,84 @@ private fun toolIcon(tool: WhiteboardTool): ImageVector = when (tool) {
     WhiteboardTool.Pan -> Icons.Rounded.PanTool
 }
 
-private fun DrawScope.drawCanvasGrid(chalkboard: Boolean) {
+private fun DrawScope.drawCanvasGrid(chalkboard: Boolean, pageRect: WhiteboardPageRect) {
     val dotColor = if (chalkboard) Color(0x1AFFFFFF) else Color(0xFFD5DDE6)
-    val step = 22.dp.toPx()
-    var x = step
-    while (x < size.width) {
-        var y = step
-        while (y < size.height) {
-            drawCircle(color = dotColor, radius = 1.2.dp.toPx(), center = Offset(x, y))
+    val step = (pageRect.width / 24f).coerceAtLeast(10.dp.toPx())
+    val dotRadius = (step * 0.055f).coerceIn(0.8.dp.toPx(), 1.6.dp.toPx())
+    var x = pageRect.left + step
+    while (x < pageRect.right - step * 0.25f) {
+        var y = pageRect.top + step
+        while (y < pageRect.bottom - step * 0.25f) {
+            drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, y))
             y += step
         }
         x += step
     }
 }
 
-private fun isHit(s: WhiteboardStrokeUi, nx: Float, ny: Float): Boolean {
-    val tol = 0.05f
+private fun resolveWhiteboardInkArgb(colorArgb: Long, chalkboard: Boolean): Long {
+    val rgb = colorArgb and 0x00FFFFFFL
+    val r = ((rgb ushr 16) and 0xFFL).toDouble()
+    val g = ((rgb ushr 8) and 0xFFL).toDouble()
+    val b = (rgb and 0xFFL).toDouble()
+    val luma = 0.299 * r + 0.587 * g + 0.114 * b
+    return when {
+        chalkboard && luma < 60.0 -> 0xFFF8FAFC
+        !chalkboard && luma > 235.0 -> 0xFF1F2329
+        else -> (0xFF000000L or rgb)
+    }
+}
+
+private fun distancePointToSegment(
+    px: Float,
+    py: Float,
+    ax: Float,
+    ay: Float,
+    bx: Float,
+    by: Float
+): Float {
+    val dx = bx - ax
+    val dy = by - ay
+    val lenSq = dx * dx + dy * dy
+    if (lenSq <= 0.0001f) return hypot(px - ax, py - ay)
+    val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
+    return hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
+
+private fun isHit(
+    s: WhiteboardStrokeUi,
+    nx: Float,
+    ny: Float,
+    pageRect: WhiteboardPageRect,
+    tolPx: Float
+): Boolean {
+    val px = nx * pageRect.width
+    val py = ny * pageRect.height
     if (s.points.isNotEmpty()) {
-        return s.points.any { hypot(it.x - nx, it.y - ny) < tol }
+        if (s.points.size == 1) {
+            val pt = s.points[0]
+            return hypot(pt.x * pageRect.width - px, pt.y * pageRect.height - py) <= tolPx
+        }
+        for (i in 0 until s.points.size - 1) {
+            val a = s.points[i]
+            val b = s.points[i + 1]
+            if (distancePointToSegment(
+                    px, py,
+                    a.x * pageRect.width, a.y * pageRect.height,
+                    b.x * pageRect.width, b.y * pageRect.height
+                ) <= tolPx
+            ) {
+                return true
+            }
+        }
+        return false
     }
     val st = s.start ?: return false
-    val en = s.end ?: return hypot(st.x - nx, st.y - ny) < 0.14f
-    return nx in (min(st.x, en.x) - tol)..(kotlin.math.max(st.x, en.x) + tol) &&
-        ny in (min(st.y, en.y) - tol)..(kotlin.math.max(st.y, en.y) + tol)
+    val en = s.end ?: return hypot(st.x * pageRect.width - px, st.y * pageRect.height - py) <= (tolPx * 2.5f)
+    val sx = st.x * pageRect.width
+    val sy = st.y * pageRect.height
+    val ex = en.x * pageRect.width
+    val ey = en.y * pageRect.height
+    return px in (min(sx, ex) - tolPx)..(maxOf(sx, ex) + tolPx) &&
+        py in (min(sy, ey) - tolPx)..(maxOf(sy, ey) + tolPx)
 }

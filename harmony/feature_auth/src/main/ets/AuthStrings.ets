@@ -24,6 +24,11 @@ addAuthStr('biometric_btn', '指纹 / 面容一键登录', 'Biometric Quick Sign
 addAuthStr('biometric_prompt', '验证身份以恢复 Cohavora 会话', 'Verify identity to unlock Cohavora session');
 addAuthStr('biometric_unavailable', '当前设备未启用或未录入生物识别凭据', 'Biometric authentication is unavailable or not enrolled on this device');
 addAuthStr('biometric_failed', '生物识别验证未通过，请重试或使用密码登录', 'Biometric verification failed. Please retry or sign in with password.');
+addAuthStr('biometric_locked_out', '生物识别尝试次数过多已被锁定，请使用密码登录', 'Biometric authentication is locked out due to too many attempts. Please sign in with password.');
+addAuthStr('biometric_timeout', '生物识别验证超时，请重试', 'Biometric verification timed out. Please try again.');
+addAuthStr('biometric_card_title', '指纹 / 面容快捷解锁', 'Biometric Quick Unlock');
+addAuthStr('biometric_card_badge', '已启用生物识别硬件保护', 'Biometric Protection Active');
+addAuthStr('biometric_switch_clear_btn', '切换账号 / 清除本机凭据', 'Switch Account / Clear Credentials');
 addAuthStr('reg_account_label', '企业邮箱 / 手机号', 'Work Email / Phone');
 addAuthStr('reg_account_placeholder', '请输入新账号或手机号', 'Enter account ID or phone');
 addAuthStr('reg_nickname_label', '显示昵称', 'Display Name');

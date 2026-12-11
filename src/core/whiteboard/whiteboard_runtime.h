@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace livekit::whiteboard {
@@ -23,6 +24,10 @@ struct PeerInstance {
     std::uint64_t nativeRoomGeneration = 0;
     std::uint64_t incarnation = 0;
     bool operator==(const PeerInstance &other) const = default;
+    bool operator<(const PeerInstance &other) const noexcept {
+        return std::tie(identity, nativeRoomGeneration, incarnation) <
+            std::tie(other.identity, other.nativeRoomGeneration, other.incarnation);
+    }
 };
 
 struct Projection {
@@ -60,6 +65,7 @@ public:
     static constexpr std::uint64_t RateWindowMs = 10000;
     static constexpr std::uint64_t HeartbeatIntervalMs = 2000;
     static constexpr std::uint64_t AuthorityTimeoutMs = 8000;
+    static constexpr std::uint64_t SyncRequestThrottleMs = 1000;
 
     Runtime(RuntimeConfig config, Send send, Project project);
     const Document &document() const { return document_; }
@@ -131,7 +137,7 @@ private:
                           bool *responseSent = nullptr);
     void appendAndBroadcast(CommitEntry entry);
     bool applyEntry(const CommitEntry &entry);
-    void requestSync();
+    void requestSync(std::uint64_t nowMs, bool force = false);
     void finishAuthorityTransfer(std::uint64_t nowMs);
     void sendDescriptor(const std::vector<std::string> &destination);
     void sendRecovery(std::uint64_t fromSequence, const std::vector<std::string> &destination);
@@ -166,6 +172,7 @@ private:
     std::uint64_t lastHeartbeatSent_ = 0;
     std::uint64_t lastAuthoritySeen_ = 0;
     std::uint64_t lastSyncRequest_ = 0;
+    std::map<PeerInstance, std::uint64_t> lastSyncRequestByPeer_;
     std::deque<CommitEntry> log_;
     std::map<std::string, CommitEntry> proposals_;
     std::deque<std::string> proposalOrder_;

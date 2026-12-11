@@ -214,10 +214,11 @@ export default class EntryAbility extends UIAbility {
     };
     PushRegistrationStore.bindForegroundVoipPush(
       this,
-      (callId: string, callerName: string, callType: CallType) => {
+      (callId: string, callerUserId: string, callerName: string, callType: CallType) => {
         const pushCmd: EntryAbilityWantCommand = this.createEmptyWantCommand();
         pushCmd.voipPushCallId = callId;
         pushCmd.voipPushCallerName = callerName;
+        pushCmd.voipPushCallerUserId = callerUserId;
         pushCmd.voipPushCallType = callType === CallType.AUDIO ? 'audio' : 'video';
         EntryRuntimeBridge.dispatchWantCommand(pushCmd);
       }

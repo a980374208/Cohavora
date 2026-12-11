@@ -315,7 +315,7 @@ std::optional<Document> Document::fromJson(std::string_view bytes) {
         });
         if (!value.at("version").is_number_integer()) return std::nullopt;
         const auto version = value.at("version").get<int>();
-        if (version != 1 && version != 2) return std::nullopt;
+        if (version != 2) return std::nullopt;
         Document result(value.at("id").get<std::string>(), value.at("owner").get<std::string>());
         result.pages_.clear();
         result.interactionEpoch_ = counter(value.at("interactionEpoch"));
@@ -331,7 +331,7 @@ std::optional<Document> Document::fromJson(std::string_view bytes) {
             page.epoch = counter(p.at("epoch"));
             page.width = p.at("width").get<double>();
             page.height = p.at("height").get<double>();
-            if (version >= 2) page.backgroundAssetId = p.at("backgroundAssetId").get<std::string>();
+            page.backgroundAssetId = p.at("backgroundAssetId").get<std::string>();
             if (!identifier(page.id) || !pageIds.insert(page.id).second ||
                 !pageSize(page.width, page.height) ||
                 (!page.backgroundAssetId.empty() && !validAssetId(page.backgroundAssetId)))

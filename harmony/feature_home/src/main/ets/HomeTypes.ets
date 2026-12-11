@@ -1,4 +1,5 @@
 import {
+  ActiveSessionInfo,
   CopilotMessageUi,
   MeetingRecordItem,
   MeetingRecordStatus,
@@ -55,6 +56,8 @@ export interface HomeCallbacks {
   onClearCopilot?: () => void;
   onExportMinutesMarkdown?: (item: SavedMeetingMinutesItem) => void;
   onDeleteSavedMinutes?: (id: string) => void;
+  onRefreshActiveSessions?: () => void;
+  onRevokeRemoteSession?: (sessionId: string) => void;
 }
 
 export enum HomeActiveSheet {
@@ -66,7 +69,8 @@ export enum HomeActiveSheet {
   SCHEDULE_PASSWORD = 'schedule_password',
   EDIT_PROFILE = 'edit_profile',
   AI_COPILOT = 'ai_copilot',
-  MINUTES_HISTORY = 'minutes_history'
+  MINUTES_HISTORY = 'minutes_history',
+  ACTIVE_SESSIONS = 'active_sessions'
 }
 
 export function createDefaultHomeCallbacks(): HomeCallbacks {
@@ -150,6 +154,24 @@ export function scheduleItemSameContent(a: ScheduledMeetingItem, b: ScheduledMee
 
 export function historyRecordKey(item: MeetingRecordItem): string {
   return item.recordId.length > 0 ? item.recordId : item.meetingId;
+}
+
+export function activeSessionKey(item: ActiveSessionInfo): string {
+  return item.sessionId;
+}
+
+export function activeSessionSameContent(a: ActiveSessionInfo, b: ActiveSessionInfo): boolean {
+  return (
+    a.sessionId === b.sessionId &&
+    a.deviceId === b.deviceId &&
+    a.deviceName === b.deviceName &&
+    a.appVersion === b.appVersion &&
+    a.platform === b.platform &&
+    a.platformGroup === b.platformGroup &&
+    a.lastActiveAtMs === b.lastActiveAtMs &&
+    a.isCurrent === b.isCurrent &&
+    a.online === b.online
+  );
 }
 
 export function historyRecordSameContent(a: MeetingRecordItem, b: MeetingRecordItem): boolean {

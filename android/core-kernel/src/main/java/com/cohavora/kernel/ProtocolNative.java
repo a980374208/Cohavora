@@ -9,6 +9,17 @@ public final class ProtocolNative {
     public static native String buildUserEventsWebSocketUrl(String baseUrl, long sinceSeq);
     public static native String redactUrl(String rawUrl);
     public static native String redactLogText(String rawText);
+    public static final int PASSWORD_UPDATE_OK = 0;
+    public static final int PASSWORD_UPDATE_CURRENT_REQUIRED = 1;
+    public static final int PASSWORD_UPDATE_NEW_LENGTH = 2;
+    public static final int PASSWORD_UPDATE_CONFIRM_MISMATCH = 3;
+    public static final int PASSWORD_UPDATE_SAME_AS_CURRENT = 4;
+
+    public static native int validatePasswordUpdate(
+        String currentPassword,
+        String newPassword,
+        String confirmPassword);
+
     public static native int classifyOpenMeetingError(
         int failureLayer,
         int clientCode,
@@ -22,7 +33,6 @@ public final class ProtocolNative {
         String shareTrackSid,
         long revision,
         boolean inVideo,
-        boolean scoped,
         String authorId,
         boolean hasStroke,
         String strokeId,
@@ -41,7 +51,7 @@ public final class ProtocolNative {
         float laserX,
         float laserY);
 
-    public static native String annotationDecodeJson(String senderIdentity, byte[] payload, boolean scoped);
+    public static native String annotationDecodeJson(String senderIdentity, byte[] payload);
 
     public static native byte[] moderationEncodeStreamOperate(
         String operatorUserId,
@@ -51,6 +61,8 @@ public final class ProtocolNative {
         boolean hasMic,
         boolean micOn);
 
+    public static native String moderationEncodeLocalHand(String identity, boolean raised, long nowMs);
+    public static native String moderationDecodeHandCommand(byte[] payload, long nowMs);
     public static native String moderationDecodeStreamOperateLocalJson(byte[] payload, String localUserId);
 
     public static native long transcriptCreate(int maxEntries);

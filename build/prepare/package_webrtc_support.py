@@ -393,7 +393,75 @@ packaging 包含 SDK 打包入口、匹配下载 metadata 和 ABI profile。
 离线计划/归档校验不等于设备、真实会议、长稳或 Production Ready。
 请保留各源码仓库和本包 licenses 中的版权及授权声明。
 """
-    entries["README.md"] = readme.encode("utf-8")
+    mobile_platforms = {}
+    mobile_readme = ""
+    if args.android_sdk_root or args.ohos_arm64_sdk_root or args.ohos_x86_64_sdk_root:
+        tool_dir = source / "tools_webrtc/cohavora_sdk"
+        prefix_names = ("boringssl_prefix_symbols.h", "boringssl_prefix_symbols_asm.h",
+                        "boringssl_prefix_symbols_nasm.inc")
+
+        def sanitize_gn_args(path):
+            lines = []
+            for line in path.read_text(encoding="utf-8-sig").splitlines():
+                match = re.match(r'^(\s*)(\w+)\s*=\s*"([^"\n]*)"\s*$', line)
+                if match:
+                    indent, key, value = match.groups()
+                    if re.match(r"^[A-Za-z]:[/\\]", value) or (
+                            value.startswith(("/", "\\")) and not value.startswith("//")):
+                        line = f'{indent}{key} = "@{key.upper()}@"'
+                lines.append(line)
+            text = "\n".join(lines) + "\n"
+            if re.search(r"[A-Za-z]:[/\\]", text):
+                raise ValueError("Machine path remains in GN args: " + str(path))
+            return text.encode("utf-8")
+
+        def add_mobile(label, sdk_root, sdk_metadata, profile, config_dir):
+            if not (sdk_root and sdk_metadata and profile):
+                raise ValueError(f"{label} needs --sdk-root, --sdk-metadata and --profile")
+            meta = json.loads(sdk_metadata.read_text(encoding="utf-8-sig"))
+            add_file(f"packaging/webrtc-{label}-package.json", sdk_metadata)
+            add_file(f"packaging/webrtc-{label}-profile.json", profile)
+            for config in ("Debug", "Release"):
+                entries[f"{config_dir}/configs/{config}/args.gn"] = sanitize_gn_args(
+                    sdk_root / "metadata/build" / config / "args.gn")
+                for name in prefix_names:
+                    add_file(f"{config_dir}/prefix-headers/{config}/{name}",
+                             sdk_root / "prefix" / config / name)
+            mobile_platforms[label] = {
+                "package_id": meta["package_id"], "platform": meta.get("platform", label),
+                "libraries": {c: meta["configurations"][c]["library_sha256"]
+                              for c in ("Debug", "Release")}}
+
+        if args.android_sdk_root:
+            for name in ("build_sdk.py", "android.gn.in", "source.json", "README.md"):
+                add_file("android/" + name, tool_dir / name)
+            add_mobile("android-arm64", args.android_sdk_root, args.android_sdk_metadata,
+                       args.android_profile, "android")
+            mobile_readme += (
+                "\n## Android arm64-v8a\n\n"
+                "`android/` 含 `build_sdk.py`、`source.json`、`android.gn.in`、去路径化 GN 参数和前缀头。"
+                "在 WSL 中准备 NDK、Chromium Clang wrapper 和前缀头后执行 "
+                "`python3 android/build_sdk.py --platform android-arm64 --workspace <workspace> --sdk-root <sdk> --execute`。"
+                "`packaging/webrtc-android-arm64-*.json` 为下载元数据与审查 profile。\n")
+        if args.ohos_arm64_sdk_root or args.ohos_x86_64_sdk_root:
+            add_file("ohos/build_webrtc_ohos.py", project / "build/prepare/build_webrtc_ohos.py")
+            add_file("ohos/WEBRTC-OHOS.md", project / "build/prepare/WEBRTC-OHOS.md")
+            for patch in ("0002-ohos-musl-platform-thread-types.patch",
+                          "0003-ohos-musl-dav1d-cpu.patch"):
+                add_file("ohos/patches/" + patch, project / "build/prepare/webrtc-patches" / patch)
+            add_mobile("ohos-arm64", args.ohos_arm64_sdk_root, args.ohos_arm64_sdk_metadata,
+                       args.ohos_arm64_profile, "ohos/arm64")
+            add_mobile("ohos-x86_64", args.ohos_x86_64_sdk_root, args.ohos_x86_64_sdk_metadata,
+                       args.ohos_x86_64_profile, "ohos/x86_64")
+            mobile_readme += (
+                "\n## HarmonyOS NEXT (ohos-arm64 / ohos-x86_64)\n\n"
+                "`ohos/` 含 `build_webrtc_ohos.py`、musl 补丁、去路径化 GN 参数和前缀头，详见 "
+                "`ohos/WEBRTC-OHOS.md`。在 WSL 中准备 WebRTC 工作区后执行 "
+                "`python build_webrtc_ohos.py --patches-dir ohos/patches --sdk-base <sdk> --execute`；"
+                "`OHOS_SDK_NATIVE` 指向 DevEco 的 native 目录。"
+                "`packaging/webrtc-ohos-*-package.json` 与 profile 供 CMake 与 prepare.py 校验。"
+                "HarmonyOS 真机运行验证为 NOT_RUN。\n")
+    entries["README.md"] = (readme + mobile_readme).encode("utf-8")
     hashes = {name: sha256(content) for name, content in sorted(entries.items())}
     manifest = {
         "schema_version": 1, "support_format": "fork-build-v4",
@@ -405,6 +473,8 @@ packaging 包含 SDK 打包入口、匹配下载 metadata 和 ABI profile。
                       "cmake_recommended": "3.31.x", "python_minimum": "3.8"},
         "fresh_checkout_rebuild": "NOT_RUN", "files": hashes,
     }
+    if mobile_platforms:
+        manifest["mobile_platforms"] = mobile_platforms
     entries["metadata/package.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
     entries["metadata/checksums.sha256"] = "".join(
         sha256(content) + "  " + name + "\n" for name, content in sorted(entries.items())).encode("ascii")
@@ -448,6 +518,9 @@ def parse_args():
     parser.add_argument("--archive-root",
                         default="cohavora-webrtc-build-support-m144-cohavora-bssl-dual-v4")
     parser.add_argument("--release-label", default="v4")
+    for prefix in ("android", "ohos-arm64", "ohos-x86_64"):
+        for suffix in ("sdk-root", "sdk-metadata", "profile"):
+            parser.add_argument(f"--{prefix}-{suffix}", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     required = ("sdk_root", "sdk_metadata") if args.v4 else (

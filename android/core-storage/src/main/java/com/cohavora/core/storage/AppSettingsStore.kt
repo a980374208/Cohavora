@@ -18,6 +18,8 @@ import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.AudioRoute
 import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.core.model.VideoCodecPreference
+import com.cohavora.core.model.CameraVideoPreset
+import com.cohavora.kernel.runCatchingLogged
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,33 +42,8 @@ class AppSettingsStore internal constructor(
     val state: StateFlow<AppSettingsState> = mutableState.asStateFlow()
 
     private fun loadInitial(): AppSettingsState {
-        val storedSchemaVersion = prefs.getInt(KEY_PREFS_SCHEMA_VERSION, 1)
-        if (storedSchemaVersion < CURRENT_SCHEMA_VERSION) {
-            val editor = prefs.edit()
-            if (storedSchemaVersion < 2) {
-                editor.putBoolean(KEY_E2EE_DEFAULT, false)
-            }
-            if (storedSchemaVersion < 3) {
-                editor.putString(KEY_AUDIO_ROUTE, AudioRoute.SystemDefault.name)
-            }
-            editor.putInt(KEY_PREFS_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
-            editor.apply()
-        }
-
-        val legacyEndpoint = prefs.getString(KEY_AI_ASSISTANT_ENDPOINT, "").orEmpty()
-        val legacyModel = prefs.getString(KEY_AI_ASSISTANT_MODEL, "").orEmpty()
         val parsedProfiles = parseProfilesJson(prefs.getString(KEY_AI_PROFILES_JSON, "").orEmpty())
-        val profiles = when {
-            parsedProfiles.isNotEmpty() -> parsedProfiles
-            legacyEndpoint.isNotBlank() || legacyModel.isNotBlank() -> listOf(
-                AiAgentProfile(
-                    id = AiAgentProfile.DEFAULT_PROFILE_ID,
-                    endpoint = legacyEndpoint,
-                    model = legacyModel,
-                )
-            )
-            else -> emptyList()
-        }
+        val profiles = parsedProfiles
 
         val rawActiveProfileId = prefs.getString(
             KEY_ACTIVE_AI_PROFILE_ID,
@@ -83,38 +60,17 @@ class AppSettingsStore internal constructor(
             effectiveModel = active.model
         } else {
             resolvedActiveId = AiAgentProfile.DEFAULT_PROFILE_ID
-            effectiveEndpoint = legacyEndpoint
-            effectiveModel = legacyModel
+            effectiveEndpoint = ""
+            effectiveModel = ""
         }
 
-        val legacyVoiceEndpoint = prefs.getString(KEY_AI_VOICE_INPUT_ENDPOINT, "").orEmpty()
-        val legacyVoiceModel = prefs.getString(KEY_AI_VOICE_INPUT_MODEL, "").orEmpty()
-        val rawVoiceLanguage = prefs.getString(KEY_AI_VOICE_INPUT_LANGUAGE, "auto")
-            .orEmpty().trim().ifBlank { "auto" }
-        val rawVoicePrompt = prefs.getString(KEY_AI_VOICE_INPUT_PROMPT, "").orEmpty()
-        val speechSourceMode = if (prefs.contains(KEY_AI_SPEECH_SOURCE_MODE)) {
-            AiSpeechSourceMode.fromWire(prefs.getString(KEY_AI_SPEECH_SOURCE_MODE, null))
-        } else if (legacyVoiceEndpoint.isNotBlank()) {
-            AiSpeechSourceMode.CustomProfile
-        } else {
-            AiSpeechSourceMode.FollowChat
-        }
+        val speechSourceMode = AiSpeechSourceMode.fromWire(
+            prefs.getString(KEY_AI_SPEECH_SOURCE_MODE, null)
+        )
         val parsedSpeechProfiles = parseSpeechProfilesJson(
             prefs.getString(KEY_AI_SPEECH_PROFILES_JSON, "").orEmpty()
         )
-        val speechProfiles = when {
-            parsedSpeechProfiles.isNotEmpty() -> parsedSpeechProfiles
-            legacyVoiceEndpoint.isNotBlank() || legacyVoiceModel.isNotBlank() -> listOf(
-                AiSpeechProfile(
-                    id = AiSpeechProfile.DEFAULT_SPEECH_PROFILE_ID,
-                    endpoint = legacyVoiceEndpoint,
-                    model = legacyVoiceModel,
-                    language = rawVoiceLanguage,
-                    prompt = rawVoicePrompt,
-                )
-            )
-            else -> emptyList()
-        }
+        val speechProfiles = parsedSpeechProfiles
         val rawActiveSpeechProfileId = prefs.getString(
             KEY_ACTIVE_AI_SPEECH_PROFILE_ID,
             AiSpeechProfile.DEFAULT_SPEECH_PROFILE_ID
@@ -135,10 +91,10 @@ class AppSettingsStore internal constructor(
             effectiveVoicePrompt = activeSpeech.prompt
         } else {
             resolvedActiveSpeechId = AiSpeechProfile.DEFAULT_SPEECH_PROFILE_ID
-            effectiveVoiceEndpoint = legacyVoiceEndpoint
-            effectiveVoiceModel = legacyVoiceModel
-            effectiveVoiceLanguage = rawVoiceLanguage
-            effectiveVoicePrompt = rawVoicePrompt
+            effectiveVoiceEndpoint = ""
+            effectiveVoiceModel = ""
+            effectiveVoiceLanguage = "auto"
+            effectiveVoicePrompt = ""
         }
 
         return AppSettingsState(
@@ -146,9 +102,13 @@ class AppSettingsStore internal constructor(
             appLanguage = AppLanguage.fromId(prefs.getString(KEY_APP_LANGUAGE, AppLanguage.System.id)),
             autoMicOnJoin = prefs.getBoolean("auto_mic", false),
             autoCamOnJoin = prefs.getBoolean("auto_cam", true),
+            showNetworkHud = prefs.getBoolean("show_network_hud", true),
             keepScreenOn = prefs.getBoolean("keep_screen_on", true),
             camMirror = prefs.getBoolean("cam_mirror", true),
             preferFrontCamera = prefs.getBoolean(KEY_PREFER_FRONT_CAMERA, true),
+            cameraVideoPreset = CameraVideoPreset.entries.firstOrNull {
+                it.name == prefs.getString(KEY_CAMERA_VIDEO_PRESET, null)
+            } ?: CameraVideoPreset.Hd,
             codecPreference = VideoCodecPreference.entries.firstOrNull {
                 it.name == prefs.getString(KEY_CODEC_PREF, VideoCodecPreference.H264Hardware.name)
             } ?: VideoCodecPreference.H264Hardware,
@@ -255,9 +215,11 @@ class AppSettingsStore internal constructor(
                     .putString(KEY_APP_LANGUAGE, next.appLanguage.id)
                     .putBoolean("auto_mic", next.autoMicOnJoin)
                     .putBoolean("auto_cam", next.autoCamOnJoin)
+                    .putBoolean("show_network_hud", next.showNetworkHud)
                     .putBoolean("keep_screen_on", next.keepScreenOn)
                     .putBoolean("cam_mirror", next.camMirror)
                     .putBoolean(KEY_PREFER_FRONT_CAMERA, next.preferFrontCamera)
+                    .putString(KEY_CAMERA_VIDEO_PRESET, next.cameraVideoPreset.name)
                     .putString(KEY_CODEC_PREF, next.codecPreference.name)
                     .putString(KEY_AUDIO_ROUTE, next.audioRoute.name)
                     .putBoolean(KEY_E2EE_DEFAULT, next.e2eeDefault)
@@ -272,20 +234,14 @@ class AppSettingsStore internal constructor(
                     .putBoolean("copilot_captions", next.copilotAutoCaptions)
                     .putBoolean("copilot_translate", next.copilotTranslate)
                     .putBoolean("copilot_minutes", next.copilotAutoMinutes)
-                    .putString(KEY_AI_ASSISTANT_ENDPOINT, next.aiAssistantEndpoint)
-                    .putString(KEY_AI_ASSISTANT_MODEL, next.aiAssistantModel)
                     .putBoolean(KEY_AI_ASSISTANT_ALLOW_ACTIONS, next.aiAssistantAllowActions)
                     .putBoolean(KEY_AI_ASSISTANT_ALLOW_DIRECTORY, next.aiAssistantAllowDirectory)
                     .putString(KEY_AI_VOICE_INPUT_MODE, next.aiVoiceInputMode.name)
-                    .putString(KEY_AI_VOICE_INPUT_ENDPOINT, next.aiVoiceInputEndpoint)
-                    .putString(KEY_AI_VOICE_INPUT_MODEL, next.aiVoiceInputModel)
                     .putString(KEY_ACTIVE_AI_PROFILE_ID, next.activeAiProfileId)
                     .putString(KEY_AI_CHAT_MODE, next.aiChatMode.name)
                     .putBoolean(KEY_AI_VAD_AUTO_SEGMENT, next.aiVadAutoSegment)
                     .putInt(KEY_AI_VAD_THRESHOLD_DB, next.aiVadThresholdDb)
                     .putInt(KEY_AI_VAD_SILENCE_COMMIT_MS, next.aiVadSilenceCommitMs)
-                    .putString(KEY_AI_VOICE_INPUT_LANGUAGE, next.aiVoiceInputLanguage)
-                    .putString(KEY_AI_VOICE_INPUT_PROMPT, next.aiVoiceInputPrompt)
                     .putString(KEY_AI_SPEECH_SOURCE_MODE, next.aiSpeechSourceMode.wireValue)
                     .putString(KEY_ACTIVE_AI_SPEECH_PROFILE_ID, next.activeAiSpeechProfileId)
                     .putString(KEY_AI_CAPTION_DISPLAY_MODE, next.aiCaptionDisplayMode.wireValue)
@@ -1045,7 +1001,7 @@ class AppSettingsStore internal constructor(
 
     private fun parseProfilesJson(raw: String): List<AiAgentProfile> {
         if (raw.isBlank()) return emptyList()
-        return runCatching {
+        return runCatchingLogged(LOG_TAG, "parseProfilesJson") {
             val arr = JSONArray(raw)
             val seenIds = HashSet<String>()
             val parsed = ArrayList<AiAgentProfile>(arr.length().coerceAtMost(MAX_AI_PROFILES))
@@ -1108,7 +1064,7 @@ class AppSettingsStore internal constructor(
 
     private fun parseSpeechProfilesJson(raw: String): List<AiSpeechProfile> {
         if (raw.isBlank()) return emptyList()
-        return runCatching {
+        return runCatchingLogged(LOG_TAG, "parseSpeechProfilesJson") {
             val arr = JSONArray(raw)
             val seenIds = HashSet<String>()
             val parsed = ArrayList<AiSpeechProfile>(arr.length().coerceAtMost(MAX_AI_SPEECH_PROFILES))
@@ -1147,11 +1103,13 @@ class AppSettingsStore internal constructor(
         if (!has(key) || isNull(key)) fallback else optInt(key, fallback)
 
     private companion object {
+        const val LOG_TAG = "AppSettingsStore"
         const val PREFS_NAME = "cohavora_app_settings"
         const val KEY_APPEARANCE = "appearance_mode"
         const val KEY_APP_LANGUAGE = "ui_language"
         const val KEY_PREFER_FRONT_CAMERA = "prefer_front_camera"
         const val KEY_CODEC_PREF = "codec_pref"
+        const val KEY_CAMERA_VIDEO_PRESET = "camera_video_preset"
         const val KEY_AUDIO_ROUTE = "audio_route"
         const val KEY_E2EE_DEFAULT = "e2ee_default"
         const val KEY_SHARE_QUALITY_MODE = "share_quality_mode"
@@ -1161,21 +1119,15 @@ class AppSettingsStore internal constructor(
         const val KEY_SKIP_SHARE_PRE_SHEET = "skip_share_pre_sheet"
         const val KEY_SHARE_DND_PROTECTION = "share_dnd_protection"
         const val KEY_SHARE_STATUS_BAR_MASK = "share_status_bar_mask"
-        const val KEY_AI_ASSISTANT_ENDPOINT = "ai_assistant_endpoint"
-        const val KEY_AI_ASSISTANT_MODEL = "ai_assistant_model"
         const val KEY_AI_ASSISTANT_ALLOW_ACTIONS = "ai_assistant_allow_actions"
         const val KEY_AI_ASSISTANT_ALLOW_DIRECTORY = "ai_assistant_allow_directory"
         const val KEY_AI_VOICE_INPUT_MODE = "ai_voice_input_mode"
-        const val KEY_AI_VOICE_INPUT_ENDPOINT = "ai_voice_input_endpoint"
-        const val KEY_AI_VOICE_INPUT_MODEL = "ai_voice_input_model"
         const val KEY_AI_PROFILES_JSON = "ai_profiles_json"
         const val KEY_ACTIVE_AI_PROFILE_ID = "active_ai_profile_id"
         const val KEY_AI_CHAT_MODE = "ai_chat_mode"
         const val KEY_AI_VAD_AUTO_SEGMENT = "ai_vad_auto_segment"
         const val KEY_AI_VAD_THRESHOLD_DB = "ai_vad_threshold_db"
         const val KEY_AI_VAD_SILENCE_COMMIT_MS = "ai_vad_silence_commit_ms"
-        const val KEY_AI_VOICE_INPUT_LANGUAGE = "ai_voice_input_language"
-        const val KEY_AI_VOICE_INPUT_PROMPT = "ai_voice_input_prompt"
         const val KEY_AI_SPEECH_SOURCE_MODE = "ai_speech_source_mode"
         const val KEY_AI_SPEECH_PROFILES_JSON = "ai_speech_profiles_json"
         const val KEY_ACTIVE_AI_SPEECH_PROFILE_ID = "active_ai_speech_profile_id"

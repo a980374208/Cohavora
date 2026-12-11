@@ -34,6 +34,7 @@
 #include "operation.h"
 #include "screen_share_quality.h"
 #include "telemetry/diagnostic_event.h"
+#include "telemetry/pipeline_latency.h"
 #include "telemetry/sdp_negotiation_trace.h"
 #include "telemetry/received_frame_diagnostic.h"
 #include "livekit_rtc.pb.h"
@@ -68,6 +69,7 @@ struct PublishedSenderBundle {
     std::vector<webrtc::scoped_refptr<webrtc::RtpSenderInterface>> senders;
     std::vector<std::string> scalability_modes;
     std::vector<std::string> track_ids;
+    std::vector<std::function<void()>> retire_cryptors;
     std::optional<DegradationPreference> degradation_preference;
     bool screen_share = false;
 
@@ -256,6 +258,14 @@ public:
         (void)transcribed_participant;
         (void)publication;
     }
+    virtual void OnSipDtmfReceived(
+        uint32_t code,
+        const std::string& digit,
+        std::shared_ptr<RemoteParticipant> participant) {
+        (void)code;
+        (void)digit;
+        (void)participant;
+    }
 
     virtual void OnActiveSpeakersChanged(const std::vector<std::shared_ptr<Participant>>& speakers) {}
     virtual void OnParticipantEvent(const ParticipantEvent& event) {}
@@ -370,9 +380,29 @@ public:
     asio::awaitable<void> SimulateScenarioAsync(SimulateScenarioType scenario);
 
     // === Advanced messaging and DataChannel backpressure flow control ===
+    static constexpr std::chrono::milliseconds kDefaultDtmfMinInterval{70};
+    enum class PublishDtmfStatus {
+        Accepted,
+        InvalidArgument,
+        EncryptionUnsupported,
+        Unavailable,
+    };
     bool PublishData(const std::vector<uint8_t>& payload, bool reliable = true,
                      const std::vector<std::string>& destination_identities = {}, const std::string& topic = "");
     bool PublishDataPacket(const proto::DataPacket& packet, bool reliable = true);
+    PublishDtmfStatus PublishDtmfDetailed(
+        uint32_t code,
+        const std::string& digit = "",
+        const std::vector<std::string>& destination_identities = {});
+    bool PublishDtmf(
+        uint32_t code,
+        const std::string& digit = "",
+        const std::vector<std::string>& destination_identities = {});
+    asio::awaitable<bool> PublishDtmfAsync(
+        uint32_t code,
+        std::string digit = "",
+        std::vector<std::string> destination_identities = {},
+        std::chrono::milliseconds min_interval = kDefaultDtmfMinInterval);
     void SetDataChannelBufferedAmountLowThreshold(uint64_t threshold, bool reliable = true);
     uint64_t GetDataChannelBufferedAmount(bool reliable = true) const;
 
@@ -407,6 +437,8 @@ public:
     asio::awaitable<RoomStatsReport> GetStats(
         std::function<void()> late_completion = {});
     RoomStatsReport GetStatsSync();
+    std::string PipelineLatencySnapshotJson() const;
+
     static webrtc::PeerConnectionInterface::RTCConfiguration BuildRtcConfiguration(
         const std::optional<RtcConfig>& user_cfg,
         const proto::ClientConfiguration* server_client_cfg,
@@ -700,6 +732,26 @@ private:
     bool PublishData(const std::vector<uint8_t>& payload, bool reliable,
                      const std::vector<std::string>& destinations, const std::string& topic, uint64_t generation,
                      const LocalParticipant* expected_sender = nullptr);
+    PublishDtmfStatus DispatchSipDtmfPacket(
+        uint32_t code,
+        const std::string& canonical_digit,
+        const std::vector<std::string>& destinations,
+        uint64_t generation,
+        const LocalParticipant* expected_sender,
+        bool advance_throttle);
+    PublishDtmfStatus PublishDtmfDetailed(
+        uint32_t code,
+        const std::string& digit,
+        const std::vector<std::string>& destinations,
+        uint64_t generation,
+        const LocalParticipant* expected_sender = nullptr);
+    asio::awaitable<bool> PublishDtmfAsync(
+        uint32_t code,
+        std::string digit,
+        std::vector<std::string> destinations,
+        std::chrono::milliseconds min_interval,
+        uint64_t generation,
+        const LocalParticipant* expected_sender = nullptr);
     enum class DataPacketSendResult {
         Accepted,
         SessionInvalid,
@@ -754,6 +806,12 @@ private:
     void RollbackPublishedSenderBundle(
         const webrtc::scoped_refptr<webrtc::PeerConnectionInterface>& pc,
         const PublishedSenderBundle& bundle);
+    static void RetireSenderBundleControls(
+        const std::shared_ptr<E2eeManager>& e2ee,
+        const std::string& identity,
+        const PublishedSenderBundle& bundle,
+        uint64_t generation,
+        const std::string& track_sid = {});
     asio::awaitable<void> ApplyPublishedSenderScalabilityModesAsync(
         PublishedSenderBundle bundle,
         uint64_t generation);
@@ -932,10 +990,13 @@ private:
     struct QueuedParticipantEvent : ParticipantEvent {
         std::shared_ptr<E2eeManager> e2ee_owner;
         std::optional<uint64_t> encryption_revision;
+        std::chrono::steady_clock::time_point enqueued_at{std::chrono::steady_clock::now()};
         QueuedParticipantEvent(ParticipantEvent event, std::shared_ptr<E2eeManager> owner,
                                std::optional<uint64_t> revision)
             : ParticipantEvent(std::move(event)), e2ee_owner(std::move(owner)), encryption_revision(revision) {}
     };
+    static constexpr std::size_t kParticipantEventQueueWarnDepth = 512;
+    static constexpr std::chrono::milliseconds kParticipantEventDwellWarnThreshold{500};
     void RetireAllMembershipsLocked(std::deque<QueuedParticipantEvent>& retired_events);
     void EnqueueParticipantEventLocked(ParticipantEvent event,
                                       std::shared_ptr<E2eeManager> e2ee_owner = {},
@@ -1131,6 +1192,9 @@ private:
     std::unordered_map<const TrackPublication*, std::shared_ptr<TrackMembershipState>> track_memberships_;
     std::deque<QueuedParticipantEvent> participant_events_;
     bool participant_event_drain_scheduled_ = false;
+    std::chrono::steady_clock::time_point last_event_queue_depth_warn_at_{};
+    std::chrono::steady_clock::time_point last_event_queue_depth_log_at_{};
+    std::chrono::steady_clock::time_point last_event_queue_dwell_warn_at_{};
     // Private deterministic inspection seam: delay taking a native batch without
     // blocking the session worker or changing queue/retirement decisions.
     bool participant_event_drain_paused_ = false;
@@ -1164,14 +1228,45 @@ private:
     // Subscriber PC negotiation state used by the legacy dual-PC answer router.
     bool subscriber_negotiating_ = false;
 
-    // Early ICE Candidate staging queue entry
+    // Early ICE Candidate staging queue entry (bound to ICE epoch + 4-dimension limits)
+    static constexpr std::size_t kMaxPendingIceCandidates = 128;
+    static constexpr std::size_t kMaxPendingIceCandidateBytes = 2048;
+    static constexpr std::size_t kMaxPendingIceBufferBytes = 64 * 1024;
+    static constexpr std::chrono::seconds kPendingIceCandidateTtl{30};
     struct PendingIceCandidate {
         std::string sdp_mid;
         int sdp_mline_index = 0;
         std::string sdp;
+        uint64_t epoch = 0;
+        std::size_t byte_size = 0;
+        std::chrono::steady_clock::time_point enqueued_at{};
     };
-    std::vector<PendingIceCandidate> pending_sub_ice_candidates_;
-    std::vector<PendingIceCandidate> pending_pub_ice_candidates_;
+    std::deque<PendingIceCandidate> pending_sub_ice_candidates_;
+    std::deque<PendingIceCandidate> pending_pub_ice_candidates_;
+    std::size_t pending_sub_ice_bytes_ = 0;
+    std::size_t pending_pub_ice_bytes_ = 0;
+    uint64_t pub_ice_epoch_ = 1;
+    uint64_t sub_ice_epoch_ = 1;
+    std::string last_sub_remote_ice_ufrag_;
+    void ResetIceCandidateStateLocked(bool bump_pub = true, bool bump_sub = true);
+    static void PurgeExpiredPendingIceLocked(
+        std::deque<PendingIceCandidate>& queue,
+        std::size_t& total_bytes,
+        uint64_t current_epoch,
+        std::chrono::steady_clock::time_point now);
+    bool EnqueuePendingIceCandidateLocked(
+        bool is_publisher,
+        uint64_t expected_epoch,
+        std::string sdp_mid,
+        int sdp_mline_index,
+        std::string sdp,
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+    void ReplayPendingIceCandidates(
+        const webrtc::scoped_refptr<webrtc::PeerConnectionInterface>& pc,
+        bool is_publisher,
+        uint64_t expected_epoch,
+        uint64_t generation,
+        const char* log_tag);
 
     // DataChannel handles and backpressure watermarks
     webrtc::scoped_refptr<webrtc::DataChannelInterface> reliable_dc_;
@@ -1202,6 +1297,31 @@ private:
         std::shared_ptr<telemetry::ReceivedFrameDiagnostic> received_frame_diagnostic;
 #endif
     };
+    void InvalidatePipelineSamplingLocked();
+    bool SamplePipelineLatency(RoomStatsReport& report, uint64_t generation,
+                               std::chrono::steady_clock::time_point requested_at);
+    void ReceivePipelineLatency(std::shared_ptr<RemoteParticipant> sender,
+                                const std::vector<uint8_t>& payload, uint64_t generation);
+    struct PipelineCounter {
+        double total = -1.0;
+        uint64_t count = 0;
+    };
+    using PipelineCounters = std::array<PipelineCounter, 6>;
+    struct PublisherLatency {
+        telemetry::PipelineLatencyRow row;
+        std::string participant_sid;
+        uint64_t sequence = 0;
+        std::chrono::steady_clock::time_point received_at;
+    };
+    mutable std::mutex pipeline_latency_mutex_;
+    uint64_t pipeline_latency_generation_ = 0;
+    std::chrono::steady_clock::time_point pipeline_not_before_{};
+    std::chrono::steady_clock::time_point pipeline_sample_at_{};
+    unsigned pipeline_peer_coverage_ = 0;
+    std::unordered_map<std::string, PipelineCounters> pipeline_baselines_;
+    std::unordered_map<std::string, PublisherLatency> pipeline_publishers_;
+    std::vector<telemetry::PipelineLatencyRow> pipeline_rows_;
+    double pipeline_audio_playout_ms_ = -1.0;
     std::vector<RemoteTrackSinkBinding> remote_track_sinks_;
     std::weak_ptr<render::RemoteVideoFramePipeline> remote_video_pipeline_;
     std::unordered_map<const RemoteTrackPublication*, uint64_t>
@@ -1227,6 +1347,22 @@ private:
     std::unordered_map<std::string, uint32_t> reliable_rx_states_;
     bool pending_reliable_retransmit_ = false;
     uint32_t pending_reliable_retransmit_from_seq_ = 0;
+    static constexpr std::size_t kMaxPendingDtmfQueueSize = 256;
+    struct PendingDtmfSend {
+        std::chrono::steady_clock::time_point scheduled_at{};
+        uint32_t code = 0;
+        std::string canonical_digit;
+        std::vector<std::string> destinations;
+        uint64_t generation = 0;
+        std::weak_ptr<LocalParticipant> expected_sender;
+        bool require_expected_sender = false;
+    };
+    std::chrono::steady_clock::time_point next_dtmf_send_at_{};
+    std::deque<PendingDtmfSend> pending_dtmf_sends_;
+    std::shared_ptr<asio::steady_timer> pending_dtmf_timer_;
+    uint64_t pending_dtmf_timer_seq_ = 0;
+    void SchedulePendingDtmfDrainLocked();
+    void CancelPendingDtmfLocked();
 
     // === Pending RPC tracking data structures ===
     struct PendingRpcCall {
@@ -1241,6 +1377,40 @@ private:
     };
     mutable std::mutex pending_rpc_mutex_;
     std::unordered_map<std::string, std::shared_ptr<PendingRpcCall>> pending_rpc_calls_;
+
+    // === Inbound RPC admission & fixed-capacity deduplication ===
+    static constexpr std::size_t kMaxInboundRpcGlobalInFlight = 64;
+    static constexpr std::size_t kMaxInboundRpcPerSenderInFlight = 8;
+    static constexpr std::size_t kInboundRpcDedupSlots = 512;
+    static constexpr std::chrono::milliseconds kInboundRpcDedupTtl{5 * 60 * 1000};
+    struct InboundRpcDedupSlot {
+        enum class State : std::uint8_t { Empty = 0, Occupied = 1, Tombstone = 2 };
+        State state = State::Empty;
+        std::array<std::uint8_t, 32> sender_digest{};
+        std::array<std::uint8_t, 32> request_id_digest{};
+        std::int64_t expires_at_ms = 0;
+        std::uint64_t insert_order = 0;
+    };
+    struct InboundRpcSenderCount {
+        std::array<std::uint8_t, 32> sender_digest{};
+        std::size_t count = 0;
+    };
+    struct InboundRpcAdmissionState {
+        std::mutex mutex;
+        std::size_t global_in_flight = 0;
+        std::vector<InboundRpcSenderCount> sender_in_flight;
+        std::vector<InboundRpcDedupSlot> dedup_slots;
+        std::uint64_t dedup_order = 0;
+
+        void ResetDedup() noexcept {
+            std::lock_guard lock(mutex);
+            std::vector<InboundRpcDedupSlot>{}.swap(dedup_slots);
+            dedup_order = 0;
+        }
+    };
+    std::shared_ptr<InboundRpcAdmissionState> inbound_rpc_admission_ =
+        std::make_shared<InboundRpcAdmissionState>();
+    class InboundRpcAdmissionGuard;
 
     // Thread-safety lock
     mutable std::recursive_mutex room_mutex_;
@@ -1340,6 +1510,8 @@ private:
         std::shared_ptr<AwaitableState<proto::TrackPublishedResponse>>> pending_track_publishes_;
     std::unordered_map<const Track*, std::vector<std::string>>
         published_sender_track_ids_;
+    std::unordered_map<const Track*, std::vector<std::function<void()>>>
+        published_sender_crypto_retires_;
     std::set<const Track*> reconnect_republish_tracks_;
     std::atomic<unsigned> media_publish_admissions_{0};
     // Keep even Off publications on their admitted policy, including restart.
@@ -1464,6 +1636,7 @@ private:
 
     std::optional<RtcConfig> session_rtc_config_;
     std::string session_signal_url_;
+    bool session_enable_packet_trailer_ = false;
 
 private:
     // Protected by room_mutex_ together with the native generation check.

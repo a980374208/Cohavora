@@ -112,7 +112,13 @@ std::optional<AbsolutePoint> MapAbsolute(uint16_t x, uint16_t y,
 }
 
 Runtime::Runtime(Hooks hooks) : hooks_(std::move(hooks)) {}
-Runtime::~Runtime() { if (lease_) lease_->valid = false; if (hooks_.input) hooks_.input->stop(); }
+Runtime::~Runtime() {
+    if (lease_) lease_->valid = false;
+    if (hooks_.input) hooks_.input->stop();
+    if (hooks_.onPeerBound) {
+        try { hooks_.onPeerBound(std::nullopt); } catch (...) {}
+    }
+}
 Message Runtime::message(Kind k) const { auto m = scope_; m.kind = k; return m; }
 Capabilities Runtime::capabilities() const {
     try {
@@ -140,6 +146,9 @@ void Runtime::finish(Reason reason, bool notify) {
     if (hooks_.input) hooks_.input->stop();
     if (notify) (void)send(message(Kind::End));
     state_ = State::Idle;
+    if (hooks_.onPeerBound) {
+        try { hooks_.onPeerBound(std::nullopt); } catch (...) {}
+    }
     project(reason);
     peer_ = {}; peerCurrent_ = {}; surface_.reset(); lease_.reset(); scope_ = {};
     tx_ = rx_ = 0; pingOutstanding_ = false; host_ = false;
@@ -162,17 +171,30 @@ bool Runtime::current(uint64_t now) {
 }
 void Runtime::request(Peer peer, Current check, std::string track, uint64_t now) {
     if (state_ != State::Idle || peer.identity.empty() || !check || !check() || track.empty()) return;
-    if (!capabilities().canControl()) { project(Reason::Unavailable); return; }
+    const auto local = capabilities();
+    if (!local.canControl()) { project(Reason::Unavailable); return; }
     peer_ = std::move(peer); peerCurrent_ = std::move(check);
     scope_ = {}; scope_.request = hooks_.newId(); scope_.track = std::move(track);
+    if (local.controllerKeys == NativeKeyEncoding::UsbHid) {
+        scope_.negotiatedKeys = NativeKeyEncoding::UsbHid;
+    }
     state_ = State::Requesting; host_ = false; deadline_ = now + RequestMs;
     tx_ = rx_ = 0;
+    if (hooks_.onPeerBound) {
+        try { hooks_.onPeerBound(peer_); } catch (...) {}
+    }
     if (!send(message(Kind::Request))) { finish(Reason::Transport,false); return; }
     project();
 }
 void Runtime::consent(std::string_view id, bool allow, uint64_t now) {
     if (state_ != State::AwaitingConsent || id != scope_.request || !current(now)) return;
-    if (!allow) { finish(Reason::Declined,true); return; }
+    if (!allow) {
+        auto denied = message(Kind::Deny);
+        denied.challenge = static_cast<uint64_t>(Reason::Declined);
+        (void)send(denied);
+        finish(Reason::Declined, false);
+        return;
+    }
     scope_.grant = hooks_.newId();
     state_ = State::AwaitingReady; deadline_ = now + RequestMs;
     if (!send(message(Kind::Grant))) { finish(Reason::Transport,false); return; }
@@ -214,14 +236,23 @@ bool Runtime::rate(uint64_t now) {
 void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) {
     if (peer.identity.empty() || peer.generation == 0 || peer.incarnation == 0 || !check || !check()) return;
     if (m.kind == Kind::Request) {
-        if ((lastRequest_ && now - lastRequest_ < 2000) ||
-            m.request.empty() || !m.grant.empty() || m.sequence != 0) return;
+        if (m.request.empty() || !m.grant.empty() || m.sequence != 0) return;
+        const auto sendStatelessDeny = [&](Reason reason) {
+            if (lastReject_ && now >= lastReject_ && now - lastReject_ < 1000) return;
+            lastReject_ = now;
+            auto denied = m;
+            denied.kind = Kind::Deny;
+            denied.challenge = static_cast<uint64_t>(reason);
+            try { if (hooks_.send) (void)hooks_.send(peer.identity, Encode(denied)); } catch (...) {}
+        };
         if (!capabilities().host.available()) {
+            if (lastRequest_ && now >= lastRequest_ && now - lastRequest_ < 2000) return;
             // A missing safety capability is rejected before consent, even if
             // the platform cannot produce a Windows screen binding at all.
             lastRequest_ = now;
             auto denied = m;
             denied.kind = Kind::Deny;
+            denied.challenge = static_cast<uint64_t>(Reason::Unavailable);
             try { if (hooks_.send) (void)hooks_.send(peer.identity,Encode(denied)); } catch (...) { }
             if (state_ == State::Idle && hooks_.project) {
                 Projection unavailable;
@@ -235,10 +266,17 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
             }
             return;
         }
-        if (state_ != State::Idle) return;
+        if (state_ != State::Idle) {
+            sendStatelessDeny(Reason::Busy);
+            return;
+        }
+        if (lastRequest_ && now >= lastRequest_ && now - lastRequest_ < 2000) return;
         const auto surface = hooks_.surface ? hooks_.surface() : std::nullopt;
         if (!surface || surface->track != m.track || surface->binding.share_session_id.empty() ||
-            !surface->binding.source_epoch) return;
+            !surface->binding.source_epoch) {
+            sendStatelessDeny(Reason::Unavailable);
+            return;
+        }
         lastRequest_ = now;
         surface_ = surface; host_ = true; peer_ = std::move(peer); peerCurrent_ = std::move(check);
         scope_ = {}; scope_.request = m.request; scope_.track = m.track;
@@ -248,13 +286,27 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
             scope_.negotiatedKeys = NativeKeyEncoding::UsbHid;
         }
         state_ = State::AwaitingConsent; deadline_ = now + RequestMs; tx_ = rx_ = 0;
+        if (hooks_.onPeerBound) {
+            try { hooks_.onPeerBound(peer_); } catch (...) {}
+        }
         project(); return;
     }
     if (!matches(m,peer) || !current(now)) return;
     if (m.kind == Kind::End || m.kind == Kind::Deny) {
         // Cancelling a pending request may precede receipt of the host's Grant.
-        if (m.grant == scope_.grant || (host_ && state_ != State::Controlled && m.grant.empty()))
-            finish(m.kind == Kind::Deny ? Reason::Unavailable : Reason::Cancelled,false);
+        if (m.grant == scope_.grant || (host_ && state_ != State::Controlled && m.grant.empty())) {
+            Reason reason = Reason::Cancelled;
+            if (m.kind == Kind::Deny) {
+                if (m.challenge == static_cast<uint64_t>(Reason::Declined)) {
+                    reason = Reason::Declined;
+                } else if (m.challenge == static_cast<uint64_t>(Reason::Busy)) {
+                    reason = Reason::Busy;
+                } else {
+                    reason = Reason::Unavailable;
+                }
+            }
+            finish(reason, false);
+        }
         return;
     }
     if (state_ == State::Requesting && m.kind == Kind::Grant) {
@@ -290,9 +342,16 @@ void Runtime::receive(const Message& m, Peer peer, Current check, uint64_t now) 
         auto reply = message(Kind::Pong); reply.challenge = m.challenge;
         if (!send(reply)) finish(Reason::Transport,false);
     } else if (m.kind == Kind::Pong) {
-        if (pingOutstanding_ && m.challenge == challenge_ && now - pingSent_ < LeaseMs/2) {
-            pingOutstanding_ = false; deadline_ = now + LeaseMs;
-            if (lease_) lease_->deadline = deadline_;
+        if (pingOutstanding_ && m.challenge == challenge_) {
+            pingOutstanding_ = false;
+            if (now >= pingSent_ && now - pingSent_ < LeaseMs / 2) {
+                deadline_ = now + LeaseMs;
+                if (lease_) lease_->deadline = deadline_;
+            } else {
+                // Slow Pong cannot extend the old deadline, but clears in-flight state
+                // so the next tick can issue a fresh challenge to recover the session.
+                nextPing_ = now;
+            }
         }
     } else if ((m.kind == Kind::Pause || m.kind == Kind::Resume) && state_ == State::Controlled) {
         if (m.challenge != focusRevision_ + 1) { finish(Reason::Protocol,true); return; }
@@ -322,10 +381,113 @@ void Runtime::tick(uint64_t now) {
     if (!current(now) || (state_ != State::Controlled && state_ != State::Controlling)) return;
     if (state_ == State::Controlled) syncInputStatus();
     if (state_ == State::Idle) return;
-    if (now >= nextPing_ && !pingOutstanding_) {
+    const bool staleInFlightPing =
+        pingOutstanding_ && now >= pingSent_ && (now - pingSent_ >= LeaseMs / 2);
+    if ((now >= nextPing_ && !pingOutstanding_) || staleInFlightPing) {
         auto m = message(Kind::Ping); m.challenge = ++challenge_;
         pingOutstanding_ = true; pingSent_ = now; nextPing_ = now + HeartbeatMs;
         if (!send(m)) finish(Reason::Transport,false);
     }
+}
+
+void ControllerInputShaper::reset() noexcept {
+    pendingMove_.reset();
+    pendingWheel_.reset();
+    lastMoveMs_.reset();
+    lastWheelMs_.reset();
+}
+
+void ControllerInputShaper::emitMove(Batch& batch, uint64_t nowMs) {
+    if (!pendingMove_ || batch.count >= MaxBatchItems) return;
+    batch.items[batch.count++] = *pendingMove_;
+    pendingMove_.reset();
+    lastMoveMs_ = nowMs;
+}
+
+void ControllerInputShaper::emitWheelSlice(Batch& batch, uint64_t nowMs) {
+    if (!pendingWheel_ || pendingWheel_->delta == 0 || batch.count >= MaxBatchItems) return;
+    const int slice = std::clamp(pendingWheel_->delta, -WheelSliceMax, WheelSliceMax);
+    Input out;
+    out.kind = InputKind::Wheel;
+    out.x = pendingWheel_->x;
+    out.y = pendingWheel_->y;
+    out.code = slice;
+    batch.items[batch.count++] = out;
+    pendingWheel_->delta -= slice;
+    if (pendingWheel_->delta == 0) {
+        pendingWheel_.reset();
+    }
+    lastWheelMs_ = nowMs;
+}
+
+ControllerInputShaper::Batch ControllerInputShaper::flushBeforeEdge(uint64_t nowMs) {
+    Batch batch;
+    if (pendingMove_) {
+        emitMove(batch, nowMs);
+    }
+    if (pendingWheel_ && pendingWheel_->delta != 0) {
+        emitWheelSlice(batch, nowMs);
+    }
+    return batch;
+}
+
+ControllerInputShaper::Batch ControllerInputShaper::offer(
+        const Input& input, uint64_t nowMs, bool softBackpressure) {
+    Batch batch;
+    switch (input.kind) {
+    case InputKind::Move: {
+        if (!input.valid()) return batch;
+        pendingMove_ = input;
+        if (!softBackpressure &&
+            (!lastMoveMs_ || (nowMs >= *lastMoveMs_ && nowMs - *lastMoveMs_ >= MoveIntervalMs))) {
+            emitMove(batch, nowMs);
+        }
+        return batch;
+    }
+    case InputKind::Wheel: {
+        if (input.down || input.extended || input.code == 0) return batch;
+        const int prev = pendingWheel_ ? pendingWheel_->delta : 0;
+        const int64_t sum = static_cast<int64_t>(prev) + static_cast<int64_t>(input.code);
+        const int clamped = static_cast<int>(std::clamp<int64_t>(sum, -WheelAccumMax, WheelAccumMax));
+        if (clamped == 0) {
+            pendingWheel_.reset();
+            return batch;
+        }
+        pendingWheel_ = PendingWheel{input.x, input.y, clamped};
+        if (!softBackpressure &&
+            (!lastWheelMs_ || (nowMs >= *lastWheelMs_ && nowMs - *lastWheelMs_ >= WheelIntervalMs))) {
+            emitWheelSlice(batch, nowMs);
+        }
+        return batch;
+    }
+    case InputKind::Button:
+    case InputKind::Key: {
+        if (!input.valid()) return batch;
+        batch = flushBeforeEdge(nowMs);
+        if (batch.count < MaxBatchItems) {
+            batch.items[batch.count++] = input;
+            if (input.kind == InputKind::Button) {
+                lastMoveMs_ = nowMs;
+            }
+        }
+        return batch;
+    }
+    }
+    return batch;
+}
+
+ControllerInputShaper::Batch ControllerInputShaper::flush(
+        uint64_t nowMs, bool softBackpressure) {
+    Batch batch;
+    if (softBackpressure) return batch;
+    if (pendingMove_ &&
+        (!lastMoveMs_ || (nowMs >= *lastMoveMs_ && nowMs - *lastMoveMs_ >= MoveIntervalMs))) {
+        emitMove(batch, nowMs);
+    }
+    if (pendingWheel_ && pendingWheel_->delta != 0 &&
+        (!lastWheelMs_ || (nowMs >= *lastWheelMs_ && nowMs - *lastWheelMs_ >= WheelIntervalMs))) {
+        emitWheelSlice(batch, nowMs);
+    }
+    return batch;
 }
 } // namespace livekit::remote_control

@@ -39,6 +39,10 @@ RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 #endif
 	_layoutButton = new MeetingLayoutButton(this);
 	connect(_layoutButton, &QToolButton::clicked, this, &RoomTopBarWidget::layoutMenuRequested);
+	_raisedHandsButton = new QPushButton(this);
+	_raisedHandsButton->setObjectName(QStringLiteral("meetingRaisedHands"));
+	_raisedHandsButton->hide();
+	connect(_raisedHandsButton, &QPushButton::clicked, this, &RoomTopBarWidget::raisedHandsRequested);
 	_uiaTelemetry = new QPushButton(this);
 	_uiaTelemetry->setObjectName(QStringLiteral("meetingTelemetry"));
 	_uiaTelemetry->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting telemetry"));
@@ -48,6 +52,27 @@ RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 	connect(_uiaTelemetry, &QPushButton::clicked, this, [this] {
 		emit telemetryDetailsRequested();
 	});
+}
+
+void RoomTopBarWidget::setRaisedHandCount(int count) {
+	if (_raisedHandCount == count) return;
+	_raisedHandCount = count;
+	if (count > 0) {
+		_raisedHandsButton->setText(QCoreApplication::translate("MeetingUI", "Hands raised: %1").arg(count));
+	}
+	QResizeEvent ev(size(), size());
+	resizeEvent(&ev);
+	update();
+}
+
+void RoomTopBarWidget::showRaisedHandsNotice(const QString &name, int count) {
+	if (!isVisible() || count <= 0) return;
+	const QString message = count == 1
+		? QCoreApplication::translate("MeetingUI", "%1 raised a hand").arg(name.toHtmlEscaped())
+		: QCoreApplication::translate("MeetingUI", "%1 participants raised a hand").arg(count);
+	const QPoint anchor = _raisedHandsButton->isVisible()
+		? _raisedHandsButton->geometry().bottomLeft() : QPoint(14, height());
+	QToolTip::showText(mapToGlobal(anchor), message, this, rect(), 4500);
 }
 
 void RoomTopBarWidget::updateDuration(int seconds) {
@@ -211,8 +236,8 @@ int RoomTopBarWidget::heightForWidth(int width) const {
 	const int toolsWidth = _layoutButton->sizeHint().width()
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 		+ metrics.horizontalAdvance(QCoreApplication::translate("MeetingUI", "Console")) + 22
-#endif
 		+ metrics.horizontalAdvance(QCoreApplication::translate("MeetingUI", "Simulate")) + 22
+#endif
 		+ 132;
 	const QString idSample = _meetingId.isEmpty() ? QStringLiteral("000-000-000") : _meetingId;
 	const int pillWidth = 32 + metrics.horizontalAdvance(idSample) + 26 + 52 + (_encrypted ? 22 : 0);
@@ -247,16 +272,17 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	const QFontMetrics metrics(btnFont);
 	const auto buttonWidth = [&](const QString &text) { return metrics.horizontalAdvance(text) + 20; };
 
+#if COHAVORA_SHOW_CONSOLE_BUTTON
 	const int simulateW = buttonWidth(QCoreApplication::translate("MeetingUI", "Simulate"));
 	_simulateRect = QRect(rightX - simulateW, rowY, simulateW, 28);
 	rightX -= simulateW + 6;
 
-#if COHAVORA_SHOW_CONSOLE_BUTTON
 	const int consoleW = buttonWidth(QCoreApplication::translate("MeetingUI", "Console"));
 	_consoleRect = QRect(rightX - consoleW, rowY, consoleW, 28);
 	_uiaConsole->setGeometry(_consoleRect);
 	rightX -= consoleW + 6;
 #else
+	_simulateRect = QRect();
 	_consoleRect = QRect();
 #endif
 
@@ -272,7 +298,10 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	// Left unified meeting info pill: [ Signal Quality | Meeting ID + Copy | Duration | E2EE Shield ]
 	const int pillY = (rowHeight - 30) / 2;
 	const int pillLeft = 14;
-	const int maxPillW = std::max(110, (twoRows ? (_minRect.left() - 16) : rightX) - pillLeft - 8);
+	const int topRight = twoRows ? (_minRect.left() - 12) : (rightX - 8);
+	const int handsWidth = _raisedHandCount > 0 ? _raisedHandsButton->sizeHint().width() : 0;
+	const int handsReserve = handsWidth > 0 && topRight - pillLeft >= handsWidth + 126 ? handsWidth + 8 : 0;
+	const int maxPillW = std::max(110, topRight - handsReserve - pillLeft - 8);
 
 	QFont idFont(QStringLiteral("Microsoft YaHei"));
 	idFont.setPixelSize(12);
@@ -302,7 +331,7 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 
 	// 1e. LiveKit Agent online status pill (immediately to the right of the meeting info pill)
 	const int agentLeft = _infoPillRect.right() + 8;
-	const int agentRightLimit = (twoRows ? (_minRect.left() - 12) : (rightX - 8));
+	const int agentRightLimit = topRight - handsReserve;
 	const int availForAgent = agentRightLimit - agentLeft;
 	const QString agentText = agentBadgeText();
 	const int idealAgentW = 10 + 7 + 6 + metrics.horizontalAdvance(agentText) + 10;
@@ -314,7 +343,14 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	}
 
 	// Center active speaker pill (drawn only when someone is speaking and space permits)
-	const int leftContentRight = _agentPillRect.isEmpty() ? _infoPillRect.right() : _agentPillRect.right();
+	int leftContentRight = _agentPillRect.isEmpty() ? _infoPillRect.right() : _agentPillRect.right();
+	if (handsReserve > 0) {
+		_raisedHandsButton->setGeometry(leftContentRight + 8, (rowHeight - 26) / 2, handsWidth, 26);
+		_raisedHandsButton->show();
+		leftContentRight = _raisedHandsButton->geometry().right();
+	} else {
+		_raisedHandsButton->hide();
+	}
 	const int leftBoundary = twoRows ? 14 : (leftContentRight + 10);
 	const int rightButtonsLeft = rightX;
 	const int availCenterW = rightButtonsLeft - leftBoundary - 12;
@@ -509,12 +545,21 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 	drawChipBtn(_consoleRect, QCoreApplication::translate("MeetingUI", "Console"),
 		_hoverBtn == HoverBtn::Console, ColorRole::TextSecondary);
-#endif
 	drawChipBtn(_simulateRect, QCoreApplication::translate("MeetingUI", "Simulate"),
 		_hoverBtn == HoverBtn::Simulate, ColorRole::TextSecondary);
+#endif
 
 	// Divider
-	if (_minRect.left() > _simulateRect.right() + 6) {
+	QRect rightMostTool = _layoutRect;
+#if COHAVORA_SHOW_CONSOLE_BUTTON
+	if (!_simulateRect.isEmpty()) {
+		rightMostTool = _simulateRect;
+	} else
+#endif
+	if (!_consoleRect.isEmpty()) {
+		rightMostTool = _consoleRect;
+	}
+	if (!rightMostTool.isEmpty() && _minRect.left() > rightMostTool.right() + 6) {
 		const int divX = _minRect.left() - 7;
 		p.setPen(themeColor(ColorRole::Border));
 		p.drawLine(divX, _minRect.center().y() - 8, divX, _minRect.center().y() + 8);
@@ -566,8 +611,10 @@ void RoomTopBarWidget::mouseMoveEvent(QMouseEvent *e) {
 	else if (_minRect.contains(pos)) next = HoverBtn::Min;
 	else if (_qualityRect.contains(pos)) next = HoverBtn::Quality;
 	else if (!_agentPillRect.isEmpty() && _agentPillRect.contains(pos)) next = HoverBtn::Agent;
+#if COHAVORA_SHOW_CONSOLE_BUTTON
 	else if (_simulateRect.contains(pos)) next = HoverBtn::Simulate;
 	else if (_consoleRect.contains(pos)) next = HoverBtn::Console;
+#endif
 	else if (_layoutRect.contains(pos)) next = HoverBtn::Layout;
 
 	if (!_meetingIdRect.isEmpty() && _meetingIdRect.contains(pos)) {
@@ -630,9 +677,13 @@ bool RoomTopBarWidget::isWindowDragArea(const QPoint &position) const {
 	return rect().contains(position) &&
 		!_qualityRect.contains(position) && !_meetingIdRect.contains(position) &&
 		!_agentPillRect.contains(position) &&
+		(_raisedHandsButton->isHidden() || !_raisedHandsButton->geometry().contains(position)) &&
 		!_minRect.contains(position) && !_maxRect.contains(position) &&
 		!_closeRect.contains(position) && !_consoleRect.contains(position) &&
-		!_simulateRect.contains(position) && !_layoutRect.contains(position);
+#if COHAVORA_SHOW_CONSOLE_BUTTON
+		!_simulateRect.contains(position) &&
+#endif
+		!_layoutRect.contains(position);
 }
 
 void RoomTopBarWidget::mousePressEvent(QMouseEvent *e) {
@@ -659,10 +710,12 @@ void RoomTopBarWidget::mousePressEvent(QMouseEvent *e) {
 			_maxStream.fire({});
 		} else if (_closeRect.contains(e->pos())) {
 			_closeStream.fire({});
+#if COHAVORA_SHOW_CONSOLE_BUTTON
 		} else if (_consoleRect.contains(e->pos())) {
 			_consoleStream.fire({});
 		} else if (_simulateRect.contains(e->pos())) {
 			showSimulateScenarioMenu(mapToGlobal(QPoint(_simulateRect.left(), _simulateRect.bottom() + 4)));
+#endif
 		} else if (_layoutRect.contains(e->pos())) {
 			emit layoutMenuRequested();
 		} else {
@@ -674,6 +727,7 @@ void RoomTopBarWidget::mousePressEvent(QMouseEvent *e) {
 	Ui::RpWidget::mousePressEvent(e);
 }
 
+#if COHAVORA_SHOW_CONSOLE_BUTTON
 void RoomTopBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
 	QMenu menu(this);
 	AppTheme::styleMenu(
@@ -714,6 +768,11 @@ void RoomTopBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
 
 	menu.exec(globalPos);
 }
+#else
+void RoomTopBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
+	Q_UNUSED(globalPos);
+}
+#endif
 
 void RoomTopBarWidget::leaveEventHook(QEvent *e) {
 	_hoverBtn = HoverBtn::None;

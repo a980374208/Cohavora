@@ -11,6 +11,7 @@
 #include <QtCore/QVector>
 #include <QtWidgets/QDialog>
 #include <array>
+#include <memory>
 #include <vector>
 
 class QCheckBox;
@@ -30,7 +31,8 @@ namespace OpenMeeting {
 template <typename T> class QtCallbackGate;
 class AgentCoordinator;
 }
-namespace livekit { struct VideoEncoderCapabilities; }
+namespace livekit { class VideoSource; struct VideoEncoderCapabilities; }
+namespace cohavora::plugin { class VideoEffectController; }
 namespace Cohavora::Update { class UpdateService; }
 
 namespace MeetingUI {
@@ -38,7 +40,9 @@ namespace MeetingUI {
 class AudioDeviceTestController;
 class CameraPreviewWidget;
 class CopilotSettingsPage;
+class EffectsSchemaFormWidget;
 class SettingsNavModel;
+class VideoEffectsDialog;
 
 class SettingsDialog final : public QDialog {
 	Q_OBJECT
@@ -73,6 +77,7 @@ public:
 	int currentCopilotSubTab() const;
 	void setPreferences(const OpenMeeting::MediaPreferences &preferences);
 	void setVideoPreviewWidget(QWidget *previewWidget);
+	void setMeetingCameraSource(std::shared_ptr<livekit::VideoSource> source);
 
 public slots:
 	void done(int result) override;
@@ -101,6 +106,7 @@ signals:
 	void microphoneTestStopped();
 	void speakerTestRequested(const QString &deviceId);
 	void languageChanged();
+	void diagnosticConsoleRequested();
 
 protected:
 	void changeEvent(QEvent *event) override;
@@ -146,6 +152,8 @@ private:
 	void updateSecurityKeyControls();
 	void saveSecurityKey();
 	void clearSecurityEditor();
+	void handleChangePassword();
+	void syncAccountPasswordCard();
 	void connectPreferenceControls();
 	void connectDeviceControllers();
 	void prepareDevicePlaceholders();
@@ -160,6 +168,10 @@ private:
 	void updateHighDefinitionControls();
 	void updateScreenSharePresentationControls();
 	void updateNoiseSuppressionControls();
+	void updateAudioDenoiseAdvancedLabels();
+	void installAudioDenoiseSchemaEventFilters();
+	void openVideoEffectsDialog();
+	void updateVideoEffectsSummaryUi();
 	void commitPreferences();
 	void emitCameraSelection();
 	void requestPreviewIfVisible();
@@ -213,6 +225,7 @@ private:
 	QFrame *_previewHost = nullptr;
 	QLabel *_previewMessage = nullptr;
 	CameraPreviewWidget *_cameraPreview = nullptr;
+	std::weak_ptr<livekit::VideoSource> _meetingCameraSource;
 	QComboBox *_cameraCombo = nullptr;
 	QComboBox *_resolutionCombo = nullptr;
 	QComboBox *_cameraCodecCombo = nullptr;
@@ -228,6 +241,13 @@ private:
 	QCheckBox *_mirrorEnabled = nullptr;
 	QRadioButton *_localMirror = nullptr;
 	QRadioButton *_remoteMirror = nullptr;
+	QLabel *_effectsSummaryLabel = nullptr;
+	QPushButton *_openEffectsDialogBtn = nullptr;
+	QPointer<VideoEffectsDialog> _effectsDialog;
+	std::shared_ptr<cohavora::plugin::VideoEffectController> _effectsController;
+	QString _audioDenoisePluginId;
+	QString _audioDenoiseOptionsJson;
+	QString _audioDenoiseSchemaJson;
 
 	QComboBox *_speakerCombo = nullptr;
 	QComboBox *_microphoneCombo = nullptr;
@@ -243,6 +263,12 @@ private:
 	QComboBox *_noiseSuppressionModeCombo = nullptr;
 	QLabel *_noiseSuppressionBackendHint = nullptr;
 	QCheckBox *_autoGainControl = nullptr;
+	QPushButton *_audioDenoiseAdvancedToggleBtn = nullptr;
+	QWidget *_audioDenoiseAdvancedBody = nullptr;
+	QLabel *_audioDenoiseAdvancedTitle = nullptr;
+	QLabel *_audioDenoiseAdvancedHint = nullptr;
+	QPushButton *_audioDenoiseResetBtn = nullptr;
+	EffectsSchemaFormWidget *_audioDenoiseSchemaForm = nullptr;
 	AudioDeviceTestController *_audioTestController = nullptr;
 
 	QCheckBox *_quickE2ee = nullptr;
@@ -252,11 +278,21 @@ private:
 	QLineEdit *_e2eeKey = nullptr;
 	QPushButton *_e2eeSaveKey = nullptr;
 	QPushButton *_e2eeClearKey = nullptr;
+	QWidget *_passwordCard = nullptr;
+	QPushButton *_passwordToggleBtn = nullptr;
+	QWidget *_passwordBody = nullptr;
+	QLineEdit *_pwdCurrentEdit = nullptr;
+	QLineEdit *_pwdNewEdit = nullptr;
+	QLineEdit *_pwdConfirmEdit = nullptr;
+	QLabel *_pwdStatusLabel = nullptr;
+	QPushButton *_pwdSubmitBtn = nullptr;
+	bool _updatingPassword = false;
 
 	CopilotSettingsPage *_copilotPage = nullptr;
 	QLabel *_e2eeStatus = nullptr;
 	Cohavora::Update::UpdateService *_updateService = nullptr;
 	QPushButton *_updateCheck = nullptr;
+	QPushButton *_diagnosticConsoleBtn = nullptr;
 	QPushButton *_updateAction = nullptr;
 	QPushButton *_updateCancel = nullptr;
 	QLabel *_updateStatus = nullptr;

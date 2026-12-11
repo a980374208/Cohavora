@@ -12,6 +12,16 @@
     <string name="auth_auto_resume_login">自动恢复登录</string>
     <string name="auth_login_btn">登录 Cohavora</string>
     <string name="auth_biometric_login_btn">指纹 / 面容一键登录</string>
+    <string name="auth_biometric_prompt_title">指纹 / 面容验证</string>
+    <string name="auth_biometric_prompt_subtitle">验证身份以登录 Cohavora（%s）</string>
+    <string name="auth_biometric_prompt_cancel">取消</string>
+    <string name="auth_biometric_not_enrolled">当前设备尚未录入指纹或面容，请先在系统设置中开启</string>
+    <string name="auth_biometric_unavailable">当前设备不支持指纹或面容认证，请使用账号密码登录</string>
+    <string name="auth_biometric_failed">指纹或面容验证未通过，请重试或使用密码登录</string>
+    <string name="auth_biometric_hardware_protected_badge">已启用指纹 / 面容硬件保护</string>
+    <string name="auth_biometric_use_password">使用密码登录</string>
+    <string name="auth_biometric_switch_account_clear">切换账号 / 清除本机凭据</string>
+    <string name="auth_biometric_back_to_unlock">返回指纹 / 面容快捷登录</string>
     <string name="auth_reg_account_label">企业邮箱 / 手机号</string>
     <string name="auth_reg_nickname_label">显示昵称</string>
     <string name="auth_reg_password_label">设置密码（不少于 6 位）</string>

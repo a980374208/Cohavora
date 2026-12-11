@@ -236,7 +236,7 @@ std::string MakeSchema(json props, std::initializer_list<const char*> required =
 
 std::vector<MeetingToolSpec> BuildCatalog() {
     std::vector<MeetingToolSpec> v;
-    v.reserve(35);
+    v.reserve(33);
 
     auto add = [&](std::string id,
                    std::string desc,
@@ -276,14 +276,9 @@ std::vector<MeetingToolSpec> BuildCatalog() {
         false, false, false, ToolAvailability::InMeeting, ToolScope::ActiveMeeting,
         MakeSchema(json::object()));
 
-    // 6-10: Client settings & update read-only tools
+    // 6-9: Client settings & update read-only tools
     add("get_client_preferences",
         "Read supported client preferences",
-        false, false, false, ToolAvailability::Always, ToolScope::ClientGlobal,
-        MakeSchema(json::object()));
-
-    add("get_join_media_preferences",
-        "Read join microphone, camera and camera mirror preferences",
         false, false, false, ToolAvailability::Always, ToolScope::ClientGlobal,
         MakeSchema(json::object()));
 
@@ -448,17 +443,6 @@ std::vector<MeetingToolSpec> BuildCatalog() {
             {"copilot_temperature", MakeProp("number", "Copilot sampling temperature (0.0-2.0).")},
             {"copilot_max_context_messages", MakeProp("integer", "Maximum history messages (2-64).")},
             {"copilot_send_context_by_default", MakeProp("boolean", "Attach context on meeting join.")}
-        }));
-
-    add("set_join_media_preferences",
-        "Update join microphone, camera, camera mirror, or preferred front camera preferences (requires user confirmation)",
-        true, false, false, ToolAvailability::Always, ToolScope::ClientGlobal,
-        MakeSchema(json{
-            {"enable_microphone_on_join", MakeProp("boolean", "Enable microphone when joining.")},
-            {"enable_camera_on_join", MakeProp("boolean", "Enable camera when joining.")},
-            {"cam_mirror", MakeProp("boolean", "Mirror local camera preview.")},
-            {"mirror_mode", MakeProp("string", "Mirror mode ('off', 'none', 'local_only', 'local_and_remote').")},
-            {"prefer_front_camera", MakeProp("boolean", "Prefer front camera on join.")}
         }));
 
     add("control_app_update",
@@ -763,8 +747,8 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
 
     if (id == "get_meeting_overview" || id == "list_participants" ||
         id == "get_telemetry_snapshot" || id == "get_client_preferences" ||
-        id == "get_join_media_preferences" || id == "list_media_devices" ||
-        id == "get_app_update_status" || id == "check_for_updates") {
+        id == "list_media_devices" || id == "get_app_update_status" ||
+        id == "check_for_updates") {
         return OnlyKeys(args, {}, err);
     }
 
@@ -1177,41 +1161,6 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
         }
         if (norm.empty()) {
             if (err) *err = "Specify at least one preference to update.";
-            return false;
-        }
-        return true;
-    }
-
-    if (id == "set_join_media_preferences") {
-        if (!OnlyKeys(args,
-                      {"enable_microphone_on_join", "enable_camera_on_join",
-                       "cam_mirror", "mirror_mode", "prefer_front_camera"},
-                      err)) {
-            return false;
-        }
-        if (HasNonNull(args, "cam_mirror") && HasNonNull(args, "mirror_mode")) {
-            if (err) *err = "Cannot specify both cam_mirror and mirror_mode.";
-            return false;
-        }
-        for (const char* key : {"enable_microphone_on_join", "enable_camera_on_join", "cam_mirror", "prefer_front_camera"}) {
-            bool has = false, val = false;
-            if (!ReadOptionalBool(args, key, has, val, err)) return false;
-            if (has) norm[key] = val;
-        }
-        if (HasNonNull(args, "mirror_mode")) {
-            std::string raw;
-            bool has = false;
-            if (!ReadOptionalText(args, "mirror_mode", 32, has, raw, err)) return false;
-            raw = ToLowerAscii(raw);
-            if (raw != "off" && raw != "none" && raw != "local_only" && raw != "local" &&
-                raw != "local_and_remote" && raw != "all" && raw != "both") {
-                if (err) *err = "Invalid mirror_mode.";
-                return false;
-            }
-            norm["cam_mirror"] = (raw != "off" && raw != "none");
-        }
-        if (norm.empty()) {
-            if (err) *err = "Specify at least one join media preference.";
             return false;
         }
         return true;

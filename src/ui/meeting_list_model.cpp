@@ -84,11 +84,25 @@ QVariant MeetingListModel::data(const QModelIndex &index, int role) const {
 	const auto &meeting = row.meeting;
 	switch (role) {
 	case Qt::DisplayRole:
-	case MeetingTitleRole:
-		return displayTitle(meeting);
-	case Qt::ToolTipRole:
-		return QCoreApplication::translate("MeetingUI", "%1\nMeeting ID: %2")
-			.arg(displayTitle(meeting), meeting.meetingId);
+	case MeetingTitleRole: {
+		QString title = displayTitle(meeting);
+		if (meeting.e2eeRequired.has_value() && *meeting.e2eeRequired) {
+			title += QCoreApplication::translate("MeetingUI", " · E2EE");
+		}
+		return title;
+	}
+	case Qt::ToolTipRole: {
+		const QString encStatus = !meeting.e2eeRequired.has_value()
+			? QCoreApplication::translate("MeetingUI", "Not specified")
+			: (*meeting.e2eeRequired
+				? QCoreApplication::translate("MeetingUI", "End-to-End Encrypted (E2EE)")
+				: QCoreApplication::translate("MeetingUI", "Standard Transport Encryption"));
+		return QStringLiteral("%1\n%2: %3").arg(
+			QCoreApplication::translate("MeetingUI", "%1\nMeeting ID: %2")
+				.arg(displayTitle(meeting), meeting.meetingId),
+			QCoreApplication::translate("MeetingUI", "Encryption"),
+			encStatus);
+	}
 	case MeetingIdRole:
 		return meeting.meetingId;
 	case MeetingCreatorRole:

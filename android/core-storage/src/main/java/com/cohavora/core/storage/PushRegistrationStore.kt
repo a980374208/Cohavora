@@ -3,13 +3,16 @@ package com.cohavora.core.storage
 import android.content.Context
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 /**
  * Persistent device push registration state:
  * - Generates and retains a stable installation-scoped deviceId;
- * - Stores local transport token and synced account/endpoint fingerprint to prevent redundant uploads;
- * - Clears synced fingerprint on logout / kick so subsequent logins re-bind the device to the new account.
+ * - Isolates local transport tokens and synced account/endpoint fingerprints per normalized provider
+ *   so inactive background channel callbacks (e.g. FCM onNewToken while MiPush is selected) cannot
+ *   clobber the active channel slot or synced record;
+ * - Tracks all server-synced providers so logout / kick unregisters every `(deviceId, provider)` entry.
  */
 class PushRegistrationStore internal constructor(
     private val backing: KeyValueBacking,
@@ -32,22 +35,38 @@ class PushRegistrationStore internal constructor(
 
     @Synchronized
     fun saveLocalToken(provider: String, token: String) {
-        val cleanProvider = provider.trim().lowercase()
+        val cleanProvider = normalizeProvider(provider)
         val cleanToken = token.trim()
         if (cleanProvider.isEmpty() || cleanToken.isEmpty()) return
+        val known = LinkedHashSet(readProviderList(KEY_KNOWN_PROVIDERS)).apply { add(cleanProvider) }
         backing.editStringsAndBooleans(
             strings = mapOf(
-                KEY_LOCAL_PROVIDER to cleanProvider,
-                KEY_LOCAL_TOKEN to cleanToken
+                localTokenKey(cleanProvider) to cleanToken,
+                KEY_LAST_LOCAL_PROVIDER to cleanProvider,
+                KEY_KNOWN_PROVIDERS to encodeProviderList(known)
             )
         )
     }
 
     @Synchronized
+    fun loadLocalToken(provider: String): String? {
+        val cleanProvider = normalizeProvider(provider)
+        if (cleanProvider.isEmpty()) return null
+        return backing.getString(localTokenKey(cleanProvider), "").trim().ifEmpty { null }
+    }
+
+    @Synchronized
     fun loadLocalToken(): Pair<String, String>? {
-        val provider = backing.getString(KEY_LOCAL_PROVIDER, "").trim().lowercase()
-        val token = backing.getString(KEY_LOCAL_TOKEN, "").trim()
-        return if (provider.isNotEmpty() && token.isNotEmpty()) provider to token else null
+        val lastProvider = normalizeProvider(backing.getString(KEY_LAST_LOCAL_PROVIDER, ""))
+        if (lastProvider.isNotEmpty()) {
+            val token = backing.getString(localTokenKey(lastProvider), "").trim()
+            if (token.isNotEmpty()) return lastProvider to token
+        }
+        for (candidate in candidateProviders()) {
+            val token = backing.getString(localTokenKey(candidate), "").trim()
+            if (token.isNotEmpty()) return candidate to token
+        }
+        return null
     }
 
     @Synchronized
@@ -57,8 +76,9 @@ class PushRegistrationStore internal constructor(
         provider: String,
         token: String
     ): Boolean {
-        val fp = buildFingerprint(userId, serverBaseUrl, provider, token) ?: return false
-        return backing.getString(KEY_SYNC_FINGERPRINT, "") != fp
+        val cleanProvider = normalizeProvider(provider)
+        val fp = buildFingerprint(userId, serverBaseUrl, cleanProvider, token) ?: return false
+        return backing.getString(syncFingerprintKey(cleanProvider), "") != fp
     }
 
     @Synchronized
@@ -68,14 +88,73 @@ class PushRegistrationStore internal constructor(
         provider: String,
         token: String
     ) {
-        val fp = buildFingerprint(userId, serverBaseUrl, provider, token) ?: return
-        backing.editStringsAndBooleans(strings = mapOf(KEY_SYNC_FINGERPRINT to fp))
+        val cleanProvider = normalizeProvider(provider)
+        val fp = buildFingerprint(userId, serverBaseUrl, cleanProvider, token) ?: return
+        val synced = LinkedHashSet(readProviderList(KEY_SYNCED_PROVIDERS)).apply { add(cleanProvider) }
+        val known = LinkedHashSet(readProviderList(KEY_KNOWN_PROVIDERS)).apply { add(cleanProvider) }
+        backing.editStringsAndBooleans(
+            strings = mapOf(
+                syncFingerprintKey(cleanProvider) to fp,
+                KEY_SYNCED_PROVIDERS to encodeProviderList(synced),
+                KEY_KNOWN_PROVIDERS to encodeProviderList(known)
+            )
+        )
+    }
+
+    @Synchronized
+    fun loadSyncedProviders(): List<String> {
+        val candidates = LinkedHashSet<String>().apply {
+            addAll(readProviderList(KEY_SYNCED_PROVIDERS))
+            addAll(candidateProviders())
+        }
+        return candidates.filter { backing.getString(syncFingerprintKey(it), "").isNotBlank() }
+    }
+
+    @Synchronized
+    fun clearSyncedFingerprints() {
+        val candidates = LinkedHashSet<String>().apply {
+            addAll(readProviderList(KEY_SYNCED_PROVIDERS))
+            addAll(candidateProviders())
+        }
+        val keysToRemove = ArrayList<String>(candidates.size + 1).apply {
+            add(KEY_SYNCED_PROVIDERS)
+            candidates.forEach { add(syncFingerprintKey(it)) }
+        }
+        backing.editStringsAndBooleans(removeKeys = keysToRemove)
     }
 
     @Synchronized
     fun clearSyncedFingerprint() {
-        backing.editStringsAndBooleans(removeKeys = listOf(KEY_SYNC_FINGERPRINT))
+        clearSyncedFingerprints()
     }
+
+    private fun candidateProviders(): Set<String> = LinkedHashSet<String>().apply {
+        addAll(readProviderList(KEY_KNOWN_PROVIDERS))
+        addAll(WELL_KNOWN_PROVIDERS)
+    }
+
+    private fun readProviderList(key: String): List<String> {
+        val raw = backing.getString(key, "").trim()
+        if (raw.isEmpty()) return emptyList()
+        return raw.split(',')
+            .map(::normalizeProvider)
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun encodeProviderList(providers: Iterable<String>): String =
+        providers.map(::normalizeProvider)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(",")
+
+    private fun normalizeProvider(provider: String): String =
+        provider.trim().lowercase(Locale.ROOT)
+
+    private fun localTokenKey(cleanProvider: String): String =
+        "$PREFIX_LOCAL_TOKEN$cleanProvider"
+
+    private fun syncFingerprintKey(cleanProvider: String): String =
+        "$PREFIX_SYNC_FINGERPRINT$cleanProvider"
 
     private fun buildFingerprint(
         userId: String,
@@ -85,7 +164,7 @@ class PushRegistrationStore internal constructor(
     ): String? {
         val uid = userId.trim()
         val base = serverBaseUrl.trim().trimEnd('/')
-        val prov = provider.trim().lowercase()
+        val prov = normalizeProvider(provider)
         val tok = token.trim()
         if (uid.isEmpty() || base.isEmpty() || prov.isEmpty() || tok.isEmpty()) return null
         return "$uid|$base|$prov|${sha256Hex(tok)}"
@@ -105,8 +184,19 @@ class PushRegistrationStore internal constructor(
     private companion object {
         const val PREFS_NAME = "cohavora_push_registration"
         const val KEY_DEVICE_ID = "device_id"
-        const val KEY_LOCAL_PROVIDER = "local_provider"
-        const val KEY_LOCAL_TOKEN = "local_token"
-        const val KEY_SYNC_FINGERPRINT = "sync_fingerprint"
+        const val KEY_LAST_LOCAL_PROVIDER = "last_local_provider"
+        const val KEY_KNOWN_PROVIDERS = "known_providers"
+        const val KEY_SYNCED_PROVIDERS = "synced_providers"
+        const val PREFIX_LOCAL_TOKEN = "local_token_"
+        const val PREFIX_SYNC_FINGERPRINT = "sync_fingerprint_"
+        val WELL_KNOWN_PROVIDERS = listOf(
+            "mipush",
+            "fcm",
+            "hms",
+            "oppo",
+            "vivo",
+            "honor",
+            "webhook"
+        )
     }
 }

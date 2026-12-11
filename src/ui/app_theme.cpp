@@ -1,4 +1,5 @@
 #include "src/ui/app_theme.h"
+#include "src/ui/frameless_dialog_frame.h"
 
 #include <QtCore/QEasingCurve>
 #include <QtCore/QVariantAnimation>
@@ -16,7 +17,10 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtGui/QCursor>
+#include <QtGui/QFontMetrics>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QPaintEvent>
+#include <QtGui/QPainter>
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
 #include <QtWidgets/QAbstractItemView>
@@ -63,8 +67,12 @@ constexpr auto kInstalledProperty = "meetingUiThemeInstalled";
 constexpr auto kMenuStyledToneProperty = "meetingUiMenuStyledTone";
 constexpr auto kDialogStyledToneProperty = "meetingUiDialogStyledTone";
 constexpr auto kCenteredProperty = "meetingUiCentered";
+constexpr auto kAdaptiveSizedProperty = "meetingUiAdaptiveSized";
 constexpr auto kSurfacePaletteProperty = "meetingUiSurfacePalette";
 constexpr auto kComboPopupCleanupProperty = "meetingUiComboPopupCleanup";
+constexpr auto kAutoChromeProperty = "meetingUiAutoChrome";
+constexpr auto kNoAutoChromeProperty = "meetingUiNoAutoChrome";
+constexpr int kAutoTitleBarHeight = 40;
 constexpr auto kThemeSetting = "ui/theme";
 
 class ThemeRuntime;
@@ -313,12 +321,12 @@ void prepareMessageBoxLabels(QMessageBox &box) {
 
 void syncMessageBoxLayout(QMessageBox &box, const QSize &requestedMinimum) {
 	prepareMessageBoxLabels(box);
-	// QMessageBoxPrivate::updateSize() sets a fixed size and resets wordWrap to
-	// false when layoutMinimumWidth() falls under its soft limit. Unlock the
-	// size constraint and re-activate with wordWrap enabled so long or CJK text
-	// wraps cleanly without right-edge or bottom-edge clipping.
+	const bool autoChrome = box.property(kAutoChromeProperty).toBool();
 	box.setMaximumSize(QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));
 	if (auto *layout = box.layout()) {
+		if (autoChrome) {
+			layout->setContentsMargins(20, 14, 20, 18);
+		}
 		layout->invalidate();
 		layout->activate();
 	}
@@ -328,6 +336,9 @@ void syncMessageBoxLayout(QMessageBox &box, const QSize &requestedMinimum) {
 	if (auto *layout = box.layout(); layout && layout->hasHeightForWidth()) {
 		target.setHeight(std::max(target.height(),
 		                          layout->totalHeightForWidth(target.width())));
+	}
+	if (auto *layout = box.layout(); autoChrome && layout) {
+		target = target.expandedTo(layout->totalMinimumSize());
 	}
 	if (const auto *screen = box.screen() ? box.screen() : QGuiApplication::primaryScreen()) {
 		const QSize limit = screen->availableGeometry().size() - QSize(32, 32);
@@ -351,6 +362,9 @@ void syncMessageBoxLayout(QMessageBox &box, const QSize &requestedMinimum) {
 }
 
 void configureMessageBox(QMessageBox &box, Tone tone) {
+	if (box.accessibleName().isEmpty()) {
+		box.setAccessibleName(box.windowTitle());
+	}
 	box.setProperty(kToneProperty, toneName(tone));
 	// QMessageBox may already have fixed its size. Keep each intermediate
 	// constraint valid, including when restyling an exposed Wayland window.
@@ -441,6 +455,416 @@ void centerOnParentOrScreen(QWidget &window) {
 		qBound(available.top(), desiredY, maxY));
 }
 
+class DialogChromeButton final : public QAbstractButton {
+public:
+	enum class Kind { Minimize, Maximize, Close };
+
+	DialogChromeButton(Kind kind, QWidget *parent = nullptr)
+		: QAbstractButton(parent)
+		, kind_(kind) {
+		setObjectName(kind == Kind::Minimize
+			? QStringLiteral("autoDialogMinBtn")
+			: (kind == Kind::Maximize
+				? QStringLiteral("autoDialogMaxBtn")
+				: QStringLiteral("autoDialogCloseBtn")));
+		setFixedSize(28, 28);
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::NoFocus);
+		setAttribute(Qt::WA_StyledBackground, false);
+		updateAccessibleName();
+	}
+
+	void setMaximized(bool maximized) {
+		if (maximized_ == maximized) {
+			return;
+		}
+		maximized_ = maximized;
+		updateAccessibleName();
+		update();
+	}
+
+protected:
+	void enterEvent(QEvent *event) override {
+		hovered_ = true;
+		update();
+		QAbstractButton::enterEvent(event);
+	}
+
+	void leaveEvent(QEvent *event) override {
+		hovered_ = false;
+		update();
+		QAbstractButton::leaveEvent(event);
+	}
+
+	void paintEvent(QPaintEvent *event) override {
+		Q_UNUSED(event);
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		if (isDown()) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(color(ColorRole::Pressed));
+			p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
+		} else if (hovered_) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(color(ColorRole::Hover));
+			p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
+		}
+		const QColor fg = (hovered_ || isDown())
+			? color(ColorRole::Text)
+			: color(ColorRole::TextSecondary);
+		p.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(Qt::NoBrush);
+		const QPointF c = rect().center() + QPointF(0.5, 0.5);
+		if (kind_ == Kind::Close) {
+			p.drawLine(c + QPointF(-4.2, -4.2), c + QPointF(4.2, 4.2));
+			p.drawLine(c + QPointF(4.2, -4.2), c + QPointF(-4.2, 4.2));
+		} else if (kind_ == Kind::Minimize) {
+			p.drawLine(c + QPointF(-4.5, 0.5), c + QPointF(4.5, 0.5));
+		} else if (maximized_) {
+			p.drawRect(QRectF(c.x() - 4.0, c.y() - 2.0, 6.2, 6.2));
+			p.drawLine(QPointF(c.x() - 2.0, c.y() - 4.0), QPointF(c.x() + 4.2, c.y() - 4.0));
+			p.drawLine(QPointF(c.x() + 4.2, c.y() - 4.0), QPointF(c.x() + 4.2, c.y() + 2.2));
+		} else {
+			p.drawRect(QRectF(c.x() - 4.2, c.y() - 4.2, 8.4, 8.4));
+		}
+	}
+
+private:
+	void updateAccessibleName() {
+		if (kind_ == Kind::Close) {
+			setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
+		} else if (kind_ == Kind::Minimize) {
+			setAccessibleName(QCoreApplication::translate("MeetingUI", "Minimize"));
+		} else {
+			setAccessibleName(QCoreApplication::translate("MeetingUI", maximized_ ? "Restore" : "Maximize"));
+		}
+	}
+
+	Kind kind_;
+	bool hovered_ = false;
+	bool maximized_ = false;
+};
+
+class DialogChromeTitleBar final : public QWidget {
+public:
+	DialogChromeTitleBar(QDialog *dialog, bool showMin, bool showMax, bool showClose)
+		: QWidget(dialog)
+		, dialog_(dialog) {
+		setObjectName(QStringLiteral("autoDialogTitleBar"));
+		setAttribute(Qt::WA_StyledBackground, false);
+		setFixedHeight(kAutoTitleBarHeight);
+		if (showMin) {
+			minBtn_ = new DialogChromeButton(DialogChromeButton::Kind::Minimize, this);
+			connect(minBtn_, &QAbstractButton::clicked, dialog, &QWidget::showMinimized);
+		}
+		if (showMax) {
+			maxBtn_ = new DialogChromeButton(DialogChromeButton::Kind::Maximize, this);
+			connect(maxBtn_, &QAbstractButton::clicked, dialog, [dialog] {
+				if (dialog->isMaximized()) {
+					dialog->showNormal();
+				} else {
+					dialog->showMaximized();
+				}
+			});
+		}
+		if (showClose) {
+			closeBtn_ = new DialogChromeButton(DialogChromeButton::Kind::Close, this);
+			connect(closeBtn_, &QAbstractButton::clicked, dialog, &QWidget::close);
+		}
+		layoutButtons();
+	}
+
+	void syncState() {
+		if (maxBtn_ && dialog_) {
+			maxBtn_->setMaximized(dialog_->isMaximized());
+		}
+		update();
+		for (auto *btn : {minBtn_.data(), maxBtn_.data(), closeBtn_.data()}) {
+			if (btn) btn->update();
+		}
+	}
+
+	bool isCaptionPoint(QPoint localPt) const {
+		if (!rect().contains(localPt)) {
+			return false;
+		}
+		for (const auto *btn : {minBtn_.data(), maxBtn_.data(), closeBtn_.data()}) {
+			if (btn && btn->isVisibleTo(this) && btn->geometry().contains(localPt)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+protected:
+	void resizeEvent(QResizeEvent *event) override {
+		QWidget::resizeEvent(event);
+		layoutButtons();
+	}
+
+	void paintEvent(QPaintEvent *event) override {
+		Q_UNUSED(event);
+		QPainter p(this);
+		p.fillRect(rect(), color(ColorRole::Surface));
+		p.setPen(QPen(color(ColorRole::Border), 1.0));
+		p.drawLine(0, height() - 1, width(), height() - 1);
+
+		int textLeft = 14;
+		QIcon icon = dialog_ ? dialog_->windowIcon() : QIcon();
+		if (icon.isNull()) {
+			icon = QApplication::windowIcon();
+		}
+		if (!icon.isNull()) {
+			const QRect iconRect(14, (height() - 16) / 2, 16, 16);
+			icon.paint(&p, iconRect);
+			textLeft = 38;
+		}
+		int rightLimit = width() - 12;
+		for (const auto *btn : {minBtn_.data(), maxBtn_.data(), closeBtn_.data()}) {
+			if (btn && btn->isVisibleTo(this)) {
+				rightLimit = std::min(rightLimit, btn->x() - 8);
+			}
+		}
+		const QString title = (dialog_ && !dialog_->windowTitle().trimmed().isEmpty())
+			? dialog_->windowTitle().trimmed()
+			: QCoreApplication::applicationName();
+		if (!title.isEmpty() && rightLimit > textLeft) {
+			QFont font(QStringLiteral("Microsoft YaHei"));
+			font.setPixelSize(13);
+			font.setWeight(QFont::DemiBold);
+			p.setFont(font);
+			p.setPen(color(ColorRole::Text));
+			const QString elided = QFontMetrics(font).elidedText(title, Qt::ElideRight, rightLimit - textLeft);
+			p.drawText(QRect(textLeft, 0, rightLimit - textLeft, height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
+		}
+	}
+
+private:
+	void layoutButtons() {
+		constexpr int rightPad = 8;
+		constexpr int gap = 4;
+		int right = width() - rightPad;
+		const std::array<DialogChromeButton *, 3> ordered = {closeBtn_.data(), maxBtn_.data(), minBtn_.data()};
+		for (auto *btn : ordered) {
+			if (!btn) continue;
+			const int y = std::max(0, (height() - btn->height()) / 2);
+			right -= btn->width();
+			btn->move(right, y);
+			right -= gap;
+		}
+	}
+
+	QPointer<QDialog> dialog_;
+	QPointer<DialogChromeButton> minBtn_;
+	QPointer<DialogChromeButton> maxBtn_;
+	QPointer<DialogChromeButton> closeBtn_;
+};
+
+class DialogChromeController final : public QObject {
+public:
+	explicit DialogChromeController(QDialog &dialog)
+		: QObject(&dialog)
+		, dialog_(&dialog)
+		, isProgress_(qobject_cast<QProgressDialog *>(&dialog) != nullptr) {
+		setObjectName(QStringLiteral("meetingUiDialogChromeController"));
+
+		const Qt::WindowFlags initialFlags = dialog.windowFlags();
+		const bool hadMin = initialFlags.testFlag(Qt::WindowMinimizeButtonHint);
+		const bool hadMax = initialFlags.testFlag(Qt::WindowMaximizeButtonHint);
+		const bool showClose = !initialFlags.testFlag(Qt::CustomizeWindowHint)
+			|| initialFlags.testFlag(Qt::WindowCloseButtonHint);
+
+		Qt::WindowFlags updatedFlags = initialFlags;
+		updatedFlags &= ~Qt::WindowContextHelpButtonHint;
+		updatedFlags |= Qt::FramelessWindowHint;
+		if (!dialog.testAttribute(Qt::WA_WState_Created)) {
+			dialog.overrideWindowFlags(updatedFlags);
+		}
+		dialog.setSizeGripEnabled(false);
+		dialog.setProperty(kAutoChromeProperty, true);
+
+		const bool isFixedDialogKind = (qobject_cast<QMessageBox *>(&dialog) != nullptr)
+			|| (qobject_cast<QInputDialog *>(&dialog) != nullptr)
+			|| isProgress_;
+		if (!isProgress_) {
+			const QMargins m = dialog.contentsMargins();
+			dialog.setContentsMargins(m.left(), m.top() + kAutoTitleBarHeight, m.right(), m.bottom());
+			if (dialog.maximumHeight() < QWIDGETSIZE_MAX) {
+				dialog.setMaximumHeight(dialog.maximumHeight() + kAutoTitleBarHeight);
+			}
+			if (dialog.minimumHeight() > 0 && dialog.minimumHeight() < QWIDGETSIZE_MAX) {
+				dialog.setMinimumHeight(dialog.minimumHeight() + kAutoTitleBarHeight);
+			}
+			if (dialog.testAttribute(Qt::WA_Resized)) {
+				dialog.resize(
+					dialog.width(),
+					std::min(dialog.maximumHeight(), dialog.height() + kAutoTitleBarHeight));
+			}
+		}
+
+		titleBar_ = new DialogChromeTitleBar(&dialog, hadMin, hadMax, showClose);
+
+		const QPointer<DialogChromeTitleBar> titleBarGuard(titleBar_);
+		const QPointer<QDialog> dialogGuard(&dialog);
+		FramelessDialogFrameOptions frameOptions;
+		frameOptions.radius = 12;
+		frameOptions.resizable = !isFixedDialogKind
+			&& (dialog.minimumWidth() < dialog.maximumWidth() || dialog.minimumHeight() < dialog.maximumHeight());
+		frameOptions.resizeMargin = frameOptions.resizable ? 6 : 0;
+		frameOptions.captionHitTest = [dialogGuard, titleBarGuard](QPoint point) {
+			if (!dialogGuard || !titleBarGuard || !titleBarGuard->isVisibleTo(dialogGuard)) {
+				return false;
+			}
+			const QPoint local = titleBarGuard->mapFrom(dialogGuard, point);
+			return titleBarGuard->isCaptionPoint(local);
+		};
+		MeetingUI::installFramelessDialogFrame(dialog, std::move(frameOptions));
+
+		dialog.installEventFilter(this);
+		observeChanges(*this, [this] {
+			if (titleBar_) {
+				titleBar_->syncState();
+			}
+		});
+		syncTitleBarGeometry();
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override {
+		if (watched == dialog_ && dialog_ && titleBar_) {
+			switch (event->type()) {
+			case QEvent::Show:
+				syncTitleBarGeometry();
+				if (isProgress_) {
+					scheduleProgressSync();
+				}
+				break;
+			case QEvent::Resize:
+			case QEvent::WindowStateChange:
+				syncTitleBarGeometry();
+				if (isProgress_) {
+					syncProgressChildren();
+				}
+				break;
+			case QEvent::LayoutRequest:
+				if (isProgress_) {
+					scheduleProgressSync();
+				}
+				titleBar_->raise();
+				break;
+			case QEvent::WindowTitleChange:
+			case QEvent::WindowIconChange:
+				titleBar_->syncState();
+				break;
+			case QEvent::DynamicPropertyChange: {
+				const auto *propEvent = static_cast<QDynamicPropertyChangeEvent *>(event);
+				if (propEvent && propEvent->propertyName() == "framelessSquareBorder") {
+					syncTitleBarGeometry();
+				}
+				break;
+			}
+			default:
+				break;
+			}
+		}
+		return QObject::eventFilter(watched, event);
+	}
+
+private:
+	void syncTitleBarGeometry() {
+		if (!dialog_ || !titleBar_) {
+			return;
+		}
+		const int inset = dialog_->property("framelessSquareBorder").toBool() ? 1 : 0;
+		const int w = std::max(0, dialog_->width() - inset * 2);
+		const int h = std::max(0, kAutoTitleBarHeight - inset);
+		titleBar_->setGeometry(inset, inset, w, h);
+		titleBar_->raise();
+		titleBar_->show();
+		titleBar_->syncState();
+	}
+
+	void scheduleProgressSync() {
+		if (progressSyncQueued_) {
+			return;
+		}
+		progressSyncQueued_ = true;
+		QTimer::singleShot(0, this, [this] {
+			progressSyncQueued_ = false;
+			syncProgressChildren();
+		});
+	}
+
+	void syncProgressChildren() {
+		if (!dialog_ || !isProgress_) {
+			return;
+		}
+		int minY = QWIDGETSIZE_MAX;
+		int maxBottom = 0;
+		for (auto *child : dialog_->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+			if (!child || child == titleBar_ || !child->isVisibleTo(dialog_)) {
+				continue;
+			}
+			minY = std::min(minY, child->y());
+			maxBottom = std::max(maxBottom, child->geometry().bottom() + 1);
+		}
+		if (minY != QWIDGETSIZE_MAX && minY < kAutoTitleBarHeight + 6) {
+			const int shift = kAutoTitleBarHeight;
+			for (auto *child : dialog_->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+				if (!child || child == titleBar_) continue;
+				child->move(child->x(), child->y() + shift);
+			}
+			const int neededH = maxBottom + shift + 12;
+			if (dialog_->height() < neededH) {
+				if (dialog_->maximumHeight() < neededH) {
+					dialog_->setMaximumHeight(QWIDGETSIZE_MAX);
+				}
+				if (dialog_->minimumHeight() > 0 && dialog_->minimumHeight() < neededH) {
+					dialog_->setMinimumHeight(neededH);
+				}
+				dialog_->resize(dialog_->width(), neededH);
+			}
+		}
+		syncTitleBarGeometry();
+	}
+
+	QPointer<QDialog> dialog_;
+	QPointer<DialogChromeTitleBar> titleBar_;
+	bool isProgress_ = false;
+	bool progressSyncQueued_ = false;
+};
+
+bool shouldInstallAutoChrome(QDialog &dialog) {
+	if (dialog.property(kAutoChromeProperty).toBool()
+		|| dialog.property(kNoAutoChromeProperty).toBool()
+		|| dialog.property("nativeOpaqueFrameless").toBool()) {
+		return false;
+	}
+	if (qobject_cast<QFileDialog *>(&dialog)) {
+		return false;
+	}
+	const auto flags = dialog.windowFlags();
+	if (flags.testFlag(Qt::FramelessWindowHint) || flags.testFlag(Qt::Popup)) {
+		return false;
+	}
+	const auto type = flags & Qt::WindowType_Mask;
+	if (type == Qt::Popup || type == Qt::ToolTip || type == Qt::SplashScreen) {
+		return false;
+	}
+	if (dialog.findChild<QObject *>(QStringLiteral("winFramelessDialogFrame"), Qt::FindDirectChildrenOnly)
+		|| dialog.findChild<QObject *>(QStringLiteral("meetingUiDialogChromeController"), Qt::FindDirectChildrenOnly)) {
+		return false;
+	}
+	return true;
+}
+
+void installAutoDialogChrome(QDialog &dialog) {
+	if (!shouldInstallAutoChrome(dialog)) {
+		return;
+	}
+	new DialogChromeController(dialog);
+}
+
 class ThemeEventFilter final : public QObject {
 public:
 	using QObject::QObject;
@@ -486,6 +910,14 @@ protected:
 			return QObject::eventFilter(watched, event);
 		}
 
+		if (dialog->windowFlags().testFlag(Qt::WindowContextHelpButtonHint)
+			&& !dialog->testAttribute(Qt::WA_WState_Created)) {
+			dialog->overrideWindowFlags(dialog->windowFlags() & ~Qt::WindowContextHelpButtonHint);
+		}
+		if (event->type() == QEvent::Polish || (event->type() == QEvent::Show && !dialog->testAttribute(Qt::WA_WState_Created))) {
+			installAutoDialogChrome(*dialog);
+		}
+
 		// Static file-dialog helpers create their own buttons. Pair their text
 		// with themed surfaces instead of retaining the Windows native background.
 		if (qobject_cast<QFileDialog *>(dialog) && !dialog->property("uiStyle").isValid()) {
@@ -526,14 +958,18 @@ protected:
 			dialog->setProperty(kToneProperty, toneName(tone));
 		}
 		if (event->type() == QEvent::Show) {
-			if (dialog->property("meetingUiAdaptive").toBool()) {
+			if (dialog->property("meetingUiAdaptive").toBool()
+				&& !dialog->property(kAdaptiveSizedProperty).toBool()) {
 				auto *content = dialog->findChild<QWidget *>(QStringLiteral("adaptiveDialogContent"));
 				auto desired = dialog->property("meetingUiPreferredSize").toSize();
 				if (content) desired = desired.expandedTo(content->sizeHint());
+				const QMargins cm = dialog->contentsMargins();
+				desired += QSize(cm.left() + cm.right(), cm.top() + cm.bottom());
 				if (auto *screen = screenForWindow(*dialog)) {
 					desired = desired.boundedTo(screen->availableGeometry().size() - QSize(32, 64));
 				}
 				dialog->resize(desired);
+				dialog->setProperty(kAdaptiveSizedProperty, true);
 			}
 			applyNativeCorners(*dialog, tone);
 			if (!dialog->property(kCenteredProperty).toBool()) {

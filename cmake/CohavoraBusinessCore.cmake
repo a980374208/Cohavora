@@ -4,6 +4,17 @@ include_guard(GLOBAL)
 # mobile hosts; zero Qt, JNI, WebRTC, or ASIO dependencies.
 add_library(cohavora_business_core STATIC
     ${PROJECT_SOURCE_DIR}/src/core/account_scope.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/inbound_text_deduplicator.h
+    ${PROJECT_SOURCE_DIR}/src/core/auth/biometric_auth_policy.h
+    ${PROJECT_SOURCE_DIR}/src/core/auth/biometric_auth_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/danmaku/danmaku_protocol.h
+    ${PROJECT_SOURCE_DIR}/src/core/danmaku/danmaku_protocol.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/danmaku/danmaku_runtime.h
+    ${PROJECT_SOURCE_DIR}/src/core/danmaku/danmaku_runtime.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/poll/poll_protocol.h
+    ${PROJECT_SOURCE_DIR}/src/core/poll/poll_protocol.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/poll/poll_runtime.h
+    ${PROJECT_SOURCE_DIR}/src/core/poll/poll_runtime.cpp
     ${PROJECT_SOURCE_DIR}/src/core/call_invite_policy.h
     ${PROJECT_SOURCE_DIR}/src/core/call_invite_policy.cpp
     ${PROJECT_SOURCE_DIR}/src/core/chat_attachment_core.h

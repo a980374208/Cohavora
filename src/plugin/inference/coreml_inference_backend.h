@@ -1,0 +1,48 @@
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "src/plugin/inference/inference_backend.h"
+
+namespace cohavora::plugin {
+
+// Apple (iOS 13+ / macOS 13+) CoreML (ANE -> GPU -> CPU) + Apple Vision Inference Backend.
+// - Uses MLModel with MLComputeUnitsAll when .mlmodelc / .mlmodel assets are provided via .chvpack.
+// - Falls back to Apple Vision (VNGeneratePersonSegmentationRequest / VNDetectFaceLandmarksRequest)
+//   when compiled CoreML models are not loaded, and to deterministic CPU heuristics if unavailable.
+// - Honors shared FaceRoiTracker (first frame / every 15 frames / <0.55 confidence / +25% ROI).
+// - Zero external dlopen on iOS (App Store Gap-5 compliant); releases all buffers via swap() on Shutdown.
+class CoreMlInferenceBackend final : public IInferenceBackend {
+public:
+    CoreMlInferenceBackend();
+    ~CoreMlInferenceBackend() override;
+
+    CoreMlInferenceBackend(const CoreMlInferenceBackend&) = delete;
+    CoreMlInferenceBackend& operator=(const CoreMlInferenceBackend&) = delete;
+
+    [[nodiscard]] InferenceBackendInfo Info() const override;
+
+    bool Initialize(const InferenceSessionOptions& options,
+                    const InferenceModelAssets& assets,
+                    std::string* error_out = nullptr) override;
+
+    void Shutdown() noexcept override;
+    void ResetTracking() noexcept override;
+
+    bool RunSegmentation(const InferenceFrameView& frame,
+                         SegmentationResult& out_result,
+                         std::string* error_out = nullptr) override;
+
+    bool RunFaceLandmarks(const InferenceFrameView& frame,
+                          FaceLandmarksResult& out_result,
+                          std::string* error_out = nullptr) override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+[[nodiscard]] std::unique_ptr<IInferenceBackend> CreateCoreMlInferenceBackend();
+
+} // namespace cohavora::plugin

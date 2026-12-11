@@ -1,6 +1,7 @@
 #pragma once
 
 #include "key_provider.h"
+#include "invite_key_confirmation.h"
 #include "../core/sensitive_memory_policy.h"
 #include <openssl/crypto.h>
 #include <stdexcept>
@@ -44,6 +45,10 @@ public:
     bool available() const {
         std::lock_guard lock(mutex_);
         return !material_.empty();
+    }
+    std::unique_ptr<InviteKeyConfirmation> ConfirmInvite() const {
+        std::lock_guard lock(mutex_);
+        return InviteKeyConfirmation::Create(false, material_);
     }
     void Revoke() {
         std::lock_guard lock(mutex_);

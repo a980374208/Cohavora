@@ -31,6 +31,8 @@ export interface WhiteboardPage {
   pageId: string;
   index: number;
   title: string;
+  width?: number;
+  height?: number;
   strokes: Array<WhiteboardStroke>;
 }
 
@@ -39,6 +41,13 @@ export interface WhiteboardScene {
   activePageId: string;
   pages: Array<WhiteboardPage>;
   revision: number;
+  connectedToKernel?: boolean;
+  state?: number;
+  canEdit?: boolean;
+  canAdmin?: boolean;
+  locked?: boolean;
+  writersOpen?: boolean;
+  authorityIdentity?: string;
 }
 
 export enum WhiteboardPermission {
@@ -67,9 +76,18 @@ export function createEmptyWhiteboardScene(boardId: string = 'default'): Whitebo
         pageId: 'page-1',
         index: 0,
         title: 'Page 1',
+        width: 1920,
+        height: 1080,
         strokes: []
       }
     ],
-    revision: 0
+    revision: 0,
+    connectedToKernel: false,
+    state: 0,
+    canEdit: false,
+    canAdmin: false,
+    locked: false,
+    writersOpen: true,
+    authorityIdentity: ''
   };
 }

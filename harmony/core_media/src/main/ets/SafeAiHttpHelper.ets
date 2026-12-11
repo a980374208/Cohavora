@@ -1,7 +1,10 @@
 import { http } from '@kit.NetworkKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import { JsonFieldReader } from 'core_network';
+
+const LOG_TAG: string = 'SafeAiHttpHelper';
 
 const MAX_URL_LEN: number = 2048;
 
@@ -114,7 +117,8 @@ export class SafeAiHttpHelper {
       try {
         decodedKey = decodeURIComponent(rawKey);
         decodedVal = decodeURIComponent(rawVal);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'validateQuery.decode', CohavoraLogger.formatSafeError(err as Object));
         return false;
       }
       const keyLower: string = decodedKey.trim().toLowerCase();
@@ -214,7 +218,8 @@ export class SafeAiHttpHelper {
         let decodedSeg: string = segments[i];
         try {
           decodedSeg = decodeURIComponent(segments[i]);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'validatePathSeg.decode', CohavoraLogger.formatSafeError(err as Object));
           return false;
         }
         if (decodedSeg === '.' || decodedSeg === '..' || decodedSeg.indexOf('/') >= 0 || decodedSeg.indexOf('\\') >= 0) {
@@ -224,7 +229,8 @@ export class SafeAiHttpHelper {
       let nextDecoded: string = current;
       try {
         nextDecoded = decodeURIComponent(current);
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'validatePath.decode', CohavoraLogger.formatSafeError(err as Object));
         return false;
       }
       if (nextDecoded === current) {
@@ -261,7 +267,9 @@ export class SafeAiHttpHelper {
           redirectBlocked = true;
           try {
             req.destroy();
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.debug(LOG_TAG, 'request.redirectLocationDestroy', CohavoraLogger.formatSafeError(err as Object));
+          }
           return;
         }
         const statusFromHeader: number = SafeAiHttpHelper.extractStatusFromHeaders(rec);
@@ -270,7 +278,9 @@ export class SafeAiHttpHelper {
           redirectCode = statusFromHeader;
           try {
             req.destroy();
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.debug(LOG_TAG, 'request.redirectStatusDestroy', CohavoraLogger.formatSafeError(err as Object));
+          }
         }
       }
     };
@@ -293,11 +303,15 @@ export class SafeAiHttpHelper {
     } finally {
       try {
         req.off('headersReceive', onHeadersReceive);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'request.offHeaders', CohavoraLogger.formatSafeError(err as Object));
+      }
       onHandle?.(null);
       try {
         req.destroy();
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'request.finallyDestroy', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 
@@ -332,7 +346,9 @@ export class SafeAiHttpHelper {
           redirectBlocked = true;
           try {
             req.destroy();
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.debug(LOG_TAG, 'requestStream.redirectLocationDestroy', CohavoraLogger.formatSafeError(err as Object));
+          }
           return;
         }
         const parsedStatus: number = SafeAiHttpHelper.extractStatusFromHeaders(rec);
@@ -341,7 +357,9 @@ export class SafeAiHttpHelper {
           redirectCode = parsedStatus;
           try {
             req.destroy();
-          } catch (_) {}
+          } catch (err) {
+            CohavoraLogger.debug(LOG_TAG, 'requestStream.redirectStatusDestroy', CohavoraLogger.formatSafeError(err as Object));
+          }
           return;
         }
         headerStatusCode = parsedStatus;
@@ -401,17 +419,25 @@ export class SafeAiHttpHelper {
     } finally {
       try {
         req.off('headersReceive', onHeadersReceive);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'requestStream.offHeaders', CohavoraLogger.formatSafeError(err as Object));
+      }
       try {
         req.off('dataReceive', onDataReceive);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'requestStream.offData', CohavoraLogger.formatSafeError(err as Object));
+      }
       try {
         req.off('dataEnd', onDataEnd);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'requestStream.offEnd', CohavoraLogger.formatSafeError(err as Object));
+      }
       onHandle?.(null);
       try {
         req.destroy();
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'requestStream.finallyDestroy', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 

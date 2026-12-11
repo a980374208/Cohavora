@@ -84,6 +84,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
+import com.cohavora.core.designsystem.CohavoraComboBox
+import com.cohavora.core.designsystem.CohavoraPresetComboBox
 import com.cohavora.core.designsystem.CohavoraSwitchRow
 import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
@@ -1898,6 +1900,15 @@ internal fun <T> AiSegmentedChoiceRow(
     tagOf: ((T) -> String)? = null,
     onSelect: (T) -> Unit,
 ) {
+    if (options.size >= 3) {
+        CohavoraComboBox(
+            options = options.map { it to labelOf(it) },
+            selected = selected,
+            onSelect = onSelect,
+            optionTag = tagOf,
+        )
+        return
+    }
     val p = CohavoraThemeTokens.palette
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -2628,42 +2639,24 @@ internal fun AiSpeechAdvancedCard(
                         "ja" to tr(S.settings_ai_lang_ja),
                         "ko" to tr(S.settings_ai_lang_ko),
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        presetLangs.forEach { (code, label) ->
-                            val selected = currentLanguage.trim().equals(code, ignoreCase = true)
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onSetLanguageAndPrompt(code, currentPrompt) },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (selected) p.accent else p.surfaceAlt,
-                                border = BorderStroke(1.dp, if (selected) p.accent else p.border),
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (selected) p.onAccent else p.textSub,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
+                    CohavoraPresetComboBox(
+                        options = presetLangs,
                         value = currentLanguage,
-                        onValueChange = { raw ->
-                            onSetLanguageAndPrompt(raw.take(24), currentPrompt)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text(tr(S.settings_ai_speech_lang_label)) },
-                        placeholder = { Text(tr(S.settings_ai_speech_lang_placeholder), fontSize = 11.5.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                    )
+                        customLabel = tr(S.settings_combo_custom),
+                        onSelect = { onSetLanguageAndPrompt(it, currentPrompt) },
+                    ) {
+                        OutlinedTextField(
+                            value = currentLanguage,
+                            onValueChange = { raw ->
+                                onSetLanguageAndPrompt(raw.take(24), currentPrompt)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(tr(S.settings_ai_speech_lang_label)) },
+                            placeholder = { Text(tr(S.settings_ai_speech_lang_placeholder), fontSize = 11.5.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = currentPrompt,
@@ -2918,54 +2911,29 @@ internal fun AiLiveTranslationCard(
             "ja" to tr(S.settings_ai_lang_ja),
             "ko" to tr(S.settings_ai_lang_ko),
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            targetLangPresets.forEach { (code, label) ->
-                val selected = settings.aiTranslationTargetLanguage.trim().equals(code, ignoreCase = true)
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable {
-                            onUpdateTranslationConfig(
-                                code,
-                                currentMode,
-                                derivedPreferRoomAgent,
-                                settings.aiTranslationIncludeLocalMic,
-                            )
-                        },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (selected) p.accent else p.surfaceAlt,
-                    border = BorderStroke(1.dp, if (selected) p.accent else p.border),
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) p.onAccent else p.textSub,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
+        CohavoraPresetComboBox(
+            options = targetLangPresets,
             value = settings.aiTranslationTargetLanguage,
-            onValueChange = { raw ->
-                onUpdateTranslationConfig(
-                    raw.take(24),
-                    currentMode,
-                    derivedPreferRoomAgent,
-                    settings.aiTranslationIncludeLocalMic,
-                )
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text(tr(S.settings_ai_translation_lang_label)) },
-            placeholder = { Text(tr(S.settings_ai_translation_lang_placeholder), fontSize = 11.5.sp) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-        )
+            customLabel = tr(S.settings_combo_custom),
+            onSelect = { onUpdateTranslationConfig(it, currentMode, derivedPreferRoomAgent, settings.aiTranslationIncludeLocalMic) },
+        ) {
+            OutlinedTextField(
+                value = settings.aiTranslationTargetLanguage,
+                onValueChange = { raw ->
+                    onUpdateTranslationConfig(
+                        raw.take(24),
+                        currentMode,
+                        derivedPreferRoomAgent,
+                        settings.aiTranslationIncludeLocalMic,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(tr(S.settings_ai_translation_lang_label)) },
+                placeholder = { Text(tr(S.settings_ai_translation_lang_placeholder), fontSize = 11.5.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+            )
+        }
 
         Spacer(Modifier.height(10.dp))
 
@@ -3122,40 +3090,6 @@ internal fun AiTranslationOverrideCard(
 
             Spacer(Modifier.height(10.dp))
 
-            OutlinedTextField(
-                value = settings.aiTranslationModelOverride,
-                onValueChange = { raw ->
-                    onUpdateOverride(
-                        settings.aiTranslationProfileId,
-                        raw.take(160),
-                        settings.aiTranslationSystemPrompt,
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(tr(S.settings_ai_translation_model_label)) },
-                placeholder = { Text(tr(S.settings_ai_translation_model_placeholder), fontSize = 11.5.sp) },
-                trailingIcon = {
-                    if (settings.aiTranslationModelOverride.isNotEmpty()) {
-                        IconButton(onClick = {
-                            onUpdateOverride(
-                                settings.aiTranslationProfileId,
-                                "",
-                                settings.aiTranslationSystemPrompt,
-                            )
-                        }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = tr(S.settings_ai_clear_text_cd),
-                                tint = p.textSub,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-            )
-
             val suggestedModels = remember(fetchedModels, selectedProfile, settings) {
                 val baseList = if (fetchedModels.isNotEmpty()) fetchedModels.take(6) else listOfNotNull(
                     selectedProfile?.model?.trim()?.takeIf { it.isNotEmpty() },
@@ -3163,40 +3097,48 @@ internal fun AiTranslationOverrideCard(
                 )
                 baseList.distinct()
             }
-            if (suggestedModels.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    suggestedModels.forEach { candidate ->
-                        val active = modelOverrideTrimmed == candidate
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable {
-                                    onUpdateOverride(
-                                        settings.aiTranslationProfileId,
-                                        candidate,
-                                        settings.aiTranslationSystemPrompt,
-                                    )
-                                },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (active) p.accentSoft else p.surfaceAlt,
-                            border = BorderStroke(1.dp, if (active) p.accent else p.border),
-                        ) {
-                            Text(
-                                text = candidate,
-                                color = if (active) p.accent else p.textSub,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
+            Text(tr(S.settings_ai_translation_model_label), color = p.text, fontSize = 12.sp)
+            CohavoraPresetComboBox(
+                options = listOf("" to tr(S.settings_ai_model_default_tag)) + suggestedModels.map { it to it },
+                value = settings.aiTranslationModelOverride,
+                customLabel = tr(S.settings_combo_custom),
+                onSelect = { model ->
+                    onUpdateOverride(settings.aiTranslationProfileId, model, settings.aiTranslationSystemPrompt)
+                },
+            ) {
+                OutlinedTextField(
+                    value = settings.aiTranslationModelOverride,
+                    onValueChange = { raw ->
+                        onUpdateOverride(
+                            settings.aiTranslationProfileId,
+                            raw.take(160),
+                            settings.aiTranslationSystemPrompt,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(tr(S.settings_ai_translation_model_label)) },
+                    placeholder = { Text(tr(S.settings_ai_translation_model_placeholder), fontSize = 11.5.sp) },
+                    trailingIcon = {
+                        if (settings.aiTranslationModelOverride.isNotEmpty()) {
+                            IconButton(onClick = {
+                                onUpdateOverride(
+                                    settings.aiTranslationProfileId,
+                                    "",
+                                    settings.aiTranslationSystemPrompt,
+                                )
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = tr(S.settings_ai_clear_text_cd),
+                                    tint = p.textSub,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
-                    }
-                }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                )
             }
 
             Spacer(Modifier.height(10.dp))

@@ -2,22 +2,41 @@
 
 #include "business_c/cohavora_business_c.h"
 #include "kernel_c/cohavora_kernel_c.h"
+#include "kernel_c/kernel_c_internal.h"
+#include "kernel_c/cohavora_media_effect_c.h"
 #include "rtc/ohos/audio_device_ohos.h"
 #include "rtc/ohos/ohos_camera_capture.h"
 #include "rtc/ohos/ohos_log.h"
 #include "rtc/ohos/ohos_screen_capture.h"
 #include "rtc/ohos/ohos_xcomponent_renderer.h"
+#include "rtc/video_frame.h"
+#include "rtc/video_source.h"
+#include "api/video/video_frame.h"
 
 #include <atomic>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
+
+namespace livekit::ohos {
+bool ApplyOhosMicCapture3aDirective(OhosMicCapture* capture,
+                                    bool keep_platform_aec,
+                                    bool disable_platform_ns,
+                                    bool keep_platform_agc);
+}
+
+namespace livekit::c_abi_internal_test {
+cohavora_video_frame* WrapNativeDescriptor(const lk_native_frame_descriptor& desc);
+}
 
 namespace cohavora::ohos_napi {
 
@@ -26,14 +45,357 @@ cohavora_room* ExtractRoomFromNapiArg(napi_env env, napi_value val);
 
 namespace {
 
+class LocalCameraPreviewBridge {
+public:
+    static LocalCameraPreviewBridge& Instance() {
+        static auto* inst = new LocalCameraPreviewBridge();
+        return *inst;
+    }
+
+    bool HasActiveCameraSource() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return !active_source_.expired();
+    }
+
+    bool BindVideoSource(const std::string& xcomponent_id,
+                         const std::shared_ptr<livekit::VideoSource>& source,
+                         cohavora_room* room = nullptr,
+                         bool auto_upgraded = false) {
+        if (xcomponent_id.empty() || !source) return false;
+        std::shared_ptr<livekit::VideoSource::Subscription> old_sub;
+        uint64_t bind_gen = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_local_.erase(xcomponent_id);
+            auto it = bindings_.find(xcomponent_id);
+            if (it != bindings_.end()) {
+                old_sub = std::move(it->second.sub);
+                bindings_.erase(it);
+            }
+            bind_gen = ++generation_;
+            bindings_[xcomponent_id] = Binding{nullptr, room, auto_upgraded, bind_gen};
+        }
+        if (old_sub) {
+            old_sub->disconnect();
+        }
+        livekit::ohos::OhosXComponentRendererRegistry::Instance().UnbindTrackTarget(xcomponent_id);
+
+        auto sub = source->subscribe(
+            [xcomponent_id](const livekit::VideoFrame& frame,
+                            const livekit::VideoCaptureOptions& options) {
+                DeliverPostEffectFrame(
+                    xcomponent_id,
+                    frame,
+                    options.timestamp_us,
+                    static_cast<uint32_t>(options.rotation));
+            });
+        bool keep_sub = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = bindings_.find(xcomponent_id);
+            if (it != bindings_.end() && it->second.gen == bind_gen) {
+                it->second.sub = sub;
+                keep_sub = true;
+            }
+        }
+        if (!keep_sub && sub) {
+            sub->disconnect();
+        }
+        return keep_sub;
+    }
+
+    void RegisterPendingLocalCamera(const std::string& xcomponent_id, cohavora_room* room) {
+        std::shared_ptr<livekit::VideoSource> active_src;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active_src = active_source_.lock();
+            if (!active_src) {
+                pending_local_[xcomponent_id] = room;
+                return;
+            }
+        }
+        BindVideoSource(xcomponent_id, active_src, room, /*auto_upgraded=*/true);
+    }
+
+    void Unbind(const std::string& xcomponent_id) {
+        if (xcomponent_id.empty()) return;
+        std::shared_ptr<livekit::VideoSource::Subscription> old_sub;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_local_.erase(xcomponent_id);
+            auto it = bindings_.find(xcomponent_id);
+            if (it != bindings_.end()) {
+                old_sub = std::move(it->second.sub);
+                bindings_.erase(it);
+            }
+        }
+        if (old_sub) {
+            old_sub->disconnect();
+        }
+    }
+
+    void UnbindForRoom(const cohavora_room* room) {
+        if (!room) return;
+        std::vector<std::shared_ptr<livekit::VideoSource::Subscription>> to_disconnect;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto it = pending_local_.begin(); it != pending_local_.end();) {
+                if (it->second == room) {
+                    it = pending_local_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = bindings_.begin(); it != bindings_.end();) {
+                if (it->second.room == room) {
+                    if (it->second.sub) {
+                        to_disconnect.push_back(std::move(it->second.sub));
+                    }
+                    it = bindings_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (auto& sub : to_disconnect) {
+            sub->disconnect();
+        }
+    }
+
+    void OnCameraSourceCreated(cohavora_video_source* c_source,
+                               const std::shared_ptr<livekit::VideoSource>& source) {
+        if (!source) return;
+        std::vector<std::pair<std::string, cohavora_room*>> targets;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active_source_handle_ = c_source;
+            active_source_ = source;
+            for (const auto& kv : pending_local_) {
+                targets.emplace_back(kv.first, kv.second);
+            }
+            for (const auto& kv : bindings_) {
+                if (kv.second.auto_upgraded) {
+                    targets.emplace_back(kv.first, kv.second.room);
+                }
+            }
+        }
+        for (const auto& target : targets) {
+            BindVideoSource(target.first, source, target.second, /*auto_upgraded=*/true);
+        }
+    }
+
+    void OnCameraSourceDestroyed(cohavora_video_source* c_source) {
+        std::vector<std::shared_ptr<livekit::VideoSource::Subscription>> to_disconnect;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (active_source_handle_ != c_source) {
+                return;
+            }
+            active_source_handle_ = nullptr;
+            active_source_.reset();
+            for (auto it = bindings_.begin(); it != bindings_.end();) {
+                if (it->second.auto_upgraded) {
+                    pending_local_[it->first] = it->second.room;
+                    if (it->second.sub) {
+                        to_disconnect.push_back(std::move(it->second.sub));
+                    }
+                    it = bindings_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (auto& sub : to_disconnect) {
+            sub->disconnect();
+        }
+    }
+
+private:
+    struct Binding {
+        std::shared_ptr<livekit::VideoSource::Subscription> sub;
+        cohavora_room* room = nullptr;
+        bool auto_upgraded = false;
+        uint64_t gen = 0;
+    };
+
+    static void DeliverPostEffectFrame(const std::string& xcomponent_id,
+                                       const livekit::VideoFrame& frame,
+                                       int64_t timestamp_us,
+                                       uint32_t rotation_degrees) {
+        auto& registry = livekit::ohos::OhosXComponentRendererRegistry::Instance();
+        auto to_webrtc_rot = [](uint32_t deg) noexcept {
+            switch (deg % 360u) {
+                case 90u: return webrtc::kVideoRotation_90;
+                case 180u: return webrtc::kVideoRotation_180;
+                case 270u: return webrtc::kVideoRotation_270;
+                default: return webrtc::kVideoRotation_0;
+            }
+        };
+        if (frame.hasNativeBuffer()) {
+            auto extractor = livekit::GetNativeVideoFrameExtractor();
+            if (extractor && frame.videoFrameBuffer()) {
+                auto rtc_frame = webrtc::VideoFrame::Builder()
+                    .set_video_frame_buffer(frame.videoFrameBuffer())
+                    .set_timestamp_us(timestamp_us)
+                    .set_rotation(to_webrtc_rot(rotation_degrees))
+                    .build();
+                lk_native_frame_descriptor desc{};
+                desc.struct_size = sizeof(desc);
+                if (extractor(rtc_frame, &desc)) {
+                    if (desc.frame_kind == LK_NATIVE_FRAME_OHOS_NATIVEBUFFER) {
+                        cohavora_video_frame* wrapped =
+                            livekit::c_abi_internal_test::WrapNativeDescriptor(desc);
+                        if (wrapped) {
+                            registry.SubmitFrame(xcomponent_id, wrapped);
+                            cohavora_video_frame_release(wrapped);
+                            return;
+                        }
+                    }
+                    if (desc.release_fn) {
+                        desc.release_fn(desc.release_owner, nullptr);
+                    }
+                }
+            }
+            if (frame.videoFrameBuffer()) {
+                if (auto i420 = frame.videoFrameBuffer()->ToI420()) {
+                    const int w = i420->width();
+                    const int h = i420->height();
+                    const int sy = i420->StrideY();
+                    const int su = i420->StrideU();
+                    const int sv = i420->StrideV();
+                    if (w > 0 && h > 0 && sy > 0 && su > 0 && sv > 0) {
+                        const uint32_t chroma_w = static_cast<uint32_t>((w + 1) / 2);
+                        const uint32_t chroma_h = static_cast<uint32_t>((h + 1) / 2);
+                        cohavora_video_frame_view view{};
+                        view.struct_size = sizeof(view);
+                        view.pixel_format = COHAVORA_PIXEL_FORMAT_I420;
+                        view.width = static_cast<uint32_t>(w);
+                        view.height = static_cast<uint32_t>(h);
+                        view.rotation_degrees = rotation_degrees;
+                        view.timestamp_us = timestamp_us;
+                        view.plane_count = 3;
+                        view.planes[0].data = i420->DataY();
+                        view.planes[0].stride_bytes = static_cast<uint32_t>(sy);
+                        view.planes[0].byte_count =
+                            static_cast<uint32_t>(sy) * static_cast<uint32_t>(h);
+                        view.planes[0].width_samples = static_cast<uint32_t>(w);
+                        view.planes[0].height_samples = static_cast<uint32_t>(h);
+                        view.planes[1].data = i420->DataU();
+                        view.planes[1].stride_bytes = static_cast<uint32_t>(su);
+                        view.planes[1].byte_count = static_cast<uint32_t>(su) * chroma_h;
+                        view.planes[1].width_samples = chroma_w;
+                        view.planes[1].height_samples = chroma_h;
+                        view.planes[2].data = i420->DataV();
+                        view.planes[2].stride_bytes = static_cast<uint32_t>(sv);
+                        view.planes[2].byte_count = static_cast<uint32_t>(sv) * chroma_h;
+                        view.planes[2].width_samples = chroma_w;
+                        view.planes[2].height_samples = chroma_h;
+                        registry.SubmitFrameView(xcomponent_id, view);
+                    }
+                }
+            }
+            return;
+        }
+
+        if (frame.width() <= 0 || frame.height() <= 0) return;
+        livekit::VideoFrame normalized = frame;
+        cohavora_pixel_format fmt = COHAVORA_PIXEL_FORMAT_I420;
+        switch (frame.type()) {
+            case livekit::VideoBufferType::I420:
+                fmt = COHAVORA_PIXEL_FORMAT_I420;
+                break;
+            case livekit::VideoBufferType::NV12:
+                fmt = COHAVORA_PIXEL_FORMAT_NV12;
+                break;
+            case livekit::VideoBufferType::RGBA:
+                fmt = COHAVORA_PIXEL_FORMAT_RGBA;
+                break;
+            case livekit::VideoBufferType::BGRA:
+                fmt = COHAVORA_PIXEL_FORMAT_BGRA;
+                break;
+            default:
+                normalized = frame.convert(livekit::VideoBufferType::I420);
+                fmt = COHAVORA_PIXEL_FORMAT_I420;
+                break;
+        }
+        const auto planes = normalized.planeInfos();
+        if (planes.empty()) return;
+        cohavora_video_frame_view view{};
+        view.struct_size = sizeof(view);
+        view.pixel_format = fmt;
+        view.width = static_cast<uint32_t>(normalized.width());
+        view.height = static_cast<uint32_t>(normalized.height());
+        view.rotation_degrees = rotation_degrees;
+        view.timestamp_us = timestamp_us;
+        view.plane_count = static_cast<uint32_t>(std::min<size_t>(planes.size(), 4));
+        for (uint32_t i = 0; i < view.plane_count; ++i) {
+            view.planes[i].data = reinterpret_cast<const uint8_t*>(planes[i].data_ptr);
+            view.planes[i].stride_bytes = static_cast<uint32_t>(planes[i].stride);
+            view.planes[i].byte_count = static_cast<uint32_t>(planes[i].size);
+        }
+        registry.SubmitFrameView(xcomponent_id, view);
+    }
+
+    mutable std::mutex mutex_;
+    std::unordered_map<std::string, Binding> bindings_;
+    std::unordered_map<std::string, cohavora_room*> pending_local_;
+    cohavora_video_source* active_source_handle_ = nullptr;
+    std::weak_ptr<livekit::VideoSource> active_source_;
+    uint64_t generation_ = 0;
+};
+
+struct Decoded3aDirective {
+    bool keep_aec = true;
+    bool disable_ns = false;
+    bool keep_agc = true;
+    uint8_t packed = 0x05; // keep_aec(1) | keep_agc(4)
+};
+
+Decoded3aDirective QueryAudioSource3aDirectiveLocked(const cohavora_audio_source* src) {
+    Decoded3aDirective out{};
+    if (!src) return out;
+    cohavora_platform_3a_directive dir{};
+    dir.struct_size = sizeof(dir);
+    if (cohavora_audio_denoise_get_3a_directive(src, &dir) == COHAVORA_STATUS_OK &&
+        dir.disable_platform_ns != 0) {
+        out.keep_aec = (dir.keep_platform_aec != 0);
+        out.disable_ns = true;
+        out.keep_agc = (dir.keep_platform_agc != 0);
+    } else {
+        out.keep_aec = true;
+        out.disable_ns = false;
+        out.keep_agc = true;
+    }
+    out.packed = static_cast<uint8_t>(
+        (out.keep_aec ? 1u : 0u) |
+        (out.disable_ns ? 2u : 0u) |
+        (out.keep_agc ? 4u : 0u));
+    return out;
+}
+
 struct ScreenCaptureStatePayload {
     int32_t state_code = 0;
     int32_t error_code = 0;
 };
 
+cohavora_video_frame_view BuildNativeVideoFrameView(const lk_native_frame_descriptor& desc) {
+    cohavora_video_frame_view view{};
+    view.struct_size = sizeof(view);
+    view.pixel_format = COHAVORA_PIXEL_FORMAT_NATIVE;
+    view.width = desc.width;
+    view.height = desc.height;
+    view.rotation_degrees = desc.rotation_degrees;
+    view.color_matrix = desc.color_matrix;
+    view.color_range = desc.color_range;
+    view.timestamp_us = desc.timestamp_us;
+    view.has_native_descriptor = 1;
+    view.native_descriptor = desc;
+    return view;
+}
+
 struct ScreenCaptureBox {
     std::unique_ptr<livekit::ohos::OhosScreenCapture> capture;
-    cohavora_video_source* video_source = nullptr;
+    std::weak_ptr<SafeVideoSourceBox> video_box;
     cohavora_audio_source* audio_source = nullptr;
     std::string preview_xcomponent_id;
     std::mutex tsfn_mutex;
@@ -126,9 +488,54 @@ napi_value NapiXComponentBindTrackTarget(napi_env env, napi_callback_info info) 
     GetOptionalUtf8(env, argv[2], &participant_identity);
     GetOptionalUtf8(env, argv[3], &track_sid);
 
+    if (is_local_camera) {
+        if (LocalCameraPreviewBridge::Instance().HasActiveCameraSource()) {
+            LocalCameraPreviewBridge::Instance().RegisterPendingLocalCamera(xcomponent_id, room);
+            return MakeUndefined(env);
+        }
+        LocalCameraPreviewBridge::Instance().RegisterPendingLocalCamera(xcomponent_id, room);
+    } else {
+        LocalCameraPreviewBridge::Instance().Unbind(xcomponent_id);
+    }
+
     livekit::ohos::OhosXComponentRendererRegistry::Instance().BindTrackTarget(
         xcomponent_id, room, participant_identity, track_sid, is_local_camera);
     return MakeUndefined(env);
+}
+
+napi_value NapiXComponentBindVideoSource(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 1) return MakeBool(env, false);
+
+    std::string xcomponent_id;
+    if (!GetUtf8(env, argv[0], &xcomponent_id) || xcomponent_id.empty()) {
+        return MakeBool(env, false);
+    }
+    if (argc < 2 || IsNullOrUndefined(env, argv[1])) {
+        LocalCameraPreviewBridge::Instance().Unbind(xcomponent_id);
+        livekit::ohos::OhosXComponentRendererRegistry::Instance().UnbindTrackTarget(xcomponent_id);
+        return MakeBool(env, true);
+    }
+    auto v_box = ExtractVideoSourceBox(env, argv[1]);
+    if (!v_box) {
+        return MakeBool(env, false);
+    }
+    std::shared_ptr<livekit::VideoSource> live_src;
+    {
+        std::lock_guard<std::mutex> lock(v_box->mutex);
+        if (v_box->source) {
+            live_src = v_box->source->source;
+        }
+    }
+    if (!live_src) {
+        return MakeBool(env, false);
+    }
+    return MakeBool(
+        env,
+        LocalCameraPreviewBridge::Instance().BindVideoSource(
+            xcomponent_id, live_src));
 }
 
 napi_value NapiXComponentUnbindTrackTarget(napi_env env, napi_callback_info info) {
@@ -138,6 +545,7 @@ napi_value NapiXComponentUnbindTrackTarget(napi_env env, napi_callback_info info
     if (argc < 1) return MakeUndefined(env);
     std::string xcomponent_id;
     if (GetUtf8(env, argv[0], &xcomponent_id)) {
+        LocalCameraPreviewBridge::Instance().Unbind(xcomponent_id);
         livekit::ohos::OhosXComponentRendererRegistry::Instance().UnbindTrackTarget(xcomponent_id);
     }
     return MakeUndefined(env);
@@ -150,6 +558,7 @@ napi_value NapiXComponentUnbindAllForRoom(napi_env env, napi_callback_info info)
     if (argc < 1) return MakeUndefined(env);
     cohavora_room* room = ExtractRoomFromNapiArg(env, argv[0]);
     if (room) {
+        LocalCameraPreviewBridge::Instance().UnbindForRoom(room);
         livekit::ohos::OhosXComponentRendererRegistry::Instance().UnbindAllForRoom(room);
     }
     return MakeUndefined(env);
@@ -162,7 +571,7 @@ napi_value NapiXComponentUnregister(napi_env env, napi_callback_info info) {
     if (argc < 1) return MakeUndefined(env);
     std::string xcomponent_id;
     if (GetUtf8(env, argv[0], &xcomponent_id)) {
-        livekit::ohos::OhosXComponentRendererRegistry::Instance().SetFrameSizeCallback(xcomponent_id, nullptr);
+        LocalCameraPreviewBridge::Instance().Unbind(xcomponent_id);
         livekit::ohos::OhosXComponentRendererRegistry::Instance().UnregisterXComponent(xcomponent_id);
     }
     return MakeUndefined(env);
@@ -360,6 +769,7 @@ napi_value NapiXComponentGetStats(napi_env env, napi_callback_info info) {
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
     SetProp(env, obj, "surfaceReady", MakeBool(env, st.surface_ready));
+    SetProp(env, obj, "activeSurfaces", MakeUint64Number(env, st.active_surfaces));
     SetProp(env, obj, "width", MakeInt32(env, st.width));
     SetProp(env, obj, "height", MakeInt32(env, st.height));
     SetProp(env, obj, "framesSubmitted", MakeUint64Number(env, st.frames_submitted));
@@ -415,16 +825,19 @@ napi_value NapiScreenCaptureCreate(napi_env env, napi_callback_info info) {
     }
     cfg.preview_xcomponent_id = preview_id;
 
-    auto* video_source = IsNullOrUndefined(env, argv[1])
+    std::shared_ptr<SafeVideoSourceBox> video_box = IsNullOrUndefined(env, argv[1])
         ? nullptr
-        : UnwrapHandle<cohavora_video_source>(env, argv[1], HandleMagic::kVideoSource);
+        : ExtractVideoSourceBox(env, argv[1]);
+    if (!IsNullOrUndefined(env, argv[1]) && !video_box) {
+        return MakeNull(env);
+    }
     std::shared_ptr<SafeAudioSourceBox> audio_box = (argc >= 3 && !IsNullOrUndefined(env, argv[2]))
         ? ExtractAudioSourceBox(env, argv[2])
         : nullptr;
     cohavora_audio_source* audio_source = audio_box ? audio_box->source : nullptr;
 
     auto box = std::make_unique<ScreenCaptureBox>();
-    box->video_source = video_source;
+    box->video_box = video_box;
     box->audio_source = audio_source;
     box->preview_xcomponent_id = std::move(preview_id);
 
@@ -435,30 +848,26 @@ napi_value NapiScreenCaptureCreate(napi_env env, napi_callback_info info) {
     }
 
     ScreenCaptureBox* raw_box = box.get();
-    auto on_video = [raw_box](const lk_native_frame_descriptor& desc) {
+    std::weak_ptr<SafeVideoSourceBox> weak_video = video_box;
+    auto on_video = [raw_box, weak_video](const lk_native_frame_descriptor& desc) {
         if (!raw_box || !raw_box->active.load(std::memory_order_acquire)) {
             if (desc.release_fn) desc.release_fn(desc.release_owner, nullptr);
             return;
         }
-        cohavora_video_frame_view view{};
-        view.struct_size = sizeof(view);
-        view.pixel_format = COHAVORA_PIXEL_FORMAT_NATIVE;
-        view.width = desc.width;
-        view.height = desc.height;
-        view.rotation_degrees = desc.rotation_degrees;
-        view.color_matrix = desc.color_matrix;
-        view.color_range = desc.color_range;
-        view.timestamp_us = desc.timestamp_us;
-        view.has_native_descriptor = 1;
-        view.native_descriptor = desc;
-
-        if (raw_box->video_source) {
-            const cohavora_status st =
-                cohavora_video_source_push_frame(raw_box->video_source, &view);
-            if (st != COHAVORA_STATUS_OK && desc.release_fn) {
-                desc.release_fn(desc.release_owner, nullptr);
-            }
-        } else if (desc.release_fn) {
+        auto v_box = weak_video.lock();
+        if (!v_box) {
+            if (desc.release_fn) desc.release_fn(desc.release_owner, nullptr);
+            return;
+        }
+        std::lock_guard<std::mutex> lock(v_box->mutex);
+        if (!v_box->source) {
+            if (desc.release_fn) desc.release_fn(desc.release_owner, nullptr);
+            return;
+        }
+        const cohavora_video_frame_view view = BuildNativeVideoFrameView(desc);
+        const cohavora_status st =
+            cohavora_video_source_push_frame(v_box->source, &view);
+        if (st != COHAVORA_STATUS_OK && desc.release_fn) {
             desc.release_fn(desc.release_owner, nullptr);
         }
     };
@@ -631,6 +1040,7 @@ napi_value NapiDetachXComponentSurface(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     std::string component_id;
     if (argc >= 1 && GetUtf8(env, argv[0], &component_id) && !component_id.empty()) {
+        LocalCameraPreviewBridge::Instance().Unbind(component_id);
         livekit::ohos::OhosXComponentRendererRegistry::Instance().DetachSurface(component_id);
     }
     return MakeUndefined(env);
@@ -638,7 +1048,9 @@ napi_value NapiDetachXComponentSurface(napi_env env, napi_callback_info info) {
 
 struct CameraCaptureBox {
     std::unique_ptr<livekit::ohos::OhosCameraCapture> capture;
-    cohavora_video_source* video_source = nullptr;
+    std::weak_ptr<SafeVideoSourceBox> video_box;
+    // Opaque handle key for LocalCameraPreviewBridge identity matching; never dereferenced.
+    cohavora_video_source* preview_handle_id = nullptr;
     std::mutex tsfn_mutex;
     napi_threadsafe_function state_tsfn = nullptr;
     std::atomic<bool> active{true};
@@ -651,6 +1063,9 @@ struct CameraCaptureBox {
 
     void Shutdown() {
         active.store(false, std::memory_order_release);
+        if (preview_handle_id) {
+            LocalCameraPreviewBridge::Instance().OnCameraSourceDestroyed(preview_handle_id);
+        }
         if (capture) {
             capture->Stop();
             capture.reset();
@@ -674,17 +1089,25 @@ napi_value NapiCameraCaptureCreate(napi_env env, napi_callback_info info) {
         cfg.front_camera = GetPropBool(env, argv[0], "frontCamera", true);
     }
 
-    cohavora_video_source* video_source = nullptr;
+    std::shared_ptr<SafeVideoSourceBox> video_box;
+    cohavora_video_source* preview_id = nullptr;
+    std::shared_ptr<livekit::VideoSource> live_video_src;
     if (argc >= 2 && !IsNullOrUndefined(env, argv[1])) {
-        video_source = UnwrapHandle<cohavora_video_source>(
-            env, argv[1], HandleMagic::kVideoSource);
-        if (!video_source) {
+        video_box = ExtractVideoSourceBox(env, argv[1]);
+        if (!video_box) {
             return MakeNull(env);
         }
+        std::lock_guard<std::mutex> lock(video_box->mutex);
+        if (!video_box->source) {
+            return MakeNull(env);
+        }
+        preview_id = video_box->source;
+        live_video_src = video_box->source->source;
     }
 
     auto box = std::make_unique<CameraCaptureBox>();
-    box->video_source = video_source;
+    box->video_box = video_box;
+    box->preview_handle_id = preview_id;
 
     if (argc >= 3 && !IsNullOrUndefined(env, argv[2])) {
         CreateThreadsafeCallback(
@@ -693,44 +1116,40 @@ napi_value NapiCameraCaptureCreate(napi_env env, napi_callback_info info) {
     }
 
     CameraCaptureBox* raw_box = box.get();
-    auto on_video = [raw_box](const lk_native_frame_descriptor& desc) {
+    std::weak_ptr<SafeVideoSourceBox> weak_video = video_box;
+    auto on_video = [raw_box, weak_video](const lk_native_frame_descriptor& desc) {
         if (!raw_box || !raw_box->active.load(std::memory_order_acquire)) {
             if (desc.release_fn) desc.release_fn(desc.release_owner, nullptr);
             return;
         }
-        cohavora_video_frame_view view{};
-        view.struct_size = sizeof(view);
-        view.pixel_format = COHAVORA_PIXEL_FORMAT_NATIVE;
-        view.width = desc.width;
-        view.height = desc.height;
-        view.rotation_degrees = desc.rotation_degrees;
-        view.color_matrix = desc.color_matrix;
-        view.color_range = desc.color_range;
-        view.timestamp_us = desc.timestamp_us;
-        view.has_native_descriptor = 1;
-        view.native_descriptor = desc;
-
-        if (raw_box->video_source) {
-            const cohavora_status st = cohavora_video_source_push_frame(
-                raw_box->video_source, &view);
-            if (!raw_box->logged_first_push.exchange(true, std::memory_order_acq_rel)) {
-                OH_LOG_INFO(LOG_APP,
-                    "Camera push_frame first: st=%{public}d %{public}ux%{public}u",
-                    static_cast<int>(st), view.width, view.height);
+        auto v_box = weak_video.lock();
+        if (!v_box) {
+            if (desc.release_fn) desc.release_fn(desc.release_owner, nullptr);
+            return;
+        }
+        std::lock_guard<std::mutex> lock(v_box->mutex);
+        if (!v_box->source) {
+            if (desc.release_fn) desc.release_fn(desc.release_owner, nullptr);
+            return;
+        }
+        const cohavora_video_frame_view view = BuildNativeVideoFrameView(desc);
+        const cohavora_status st = cohavora_video_source_push_frame(
+            v_box->source, &view);
+        if (!raw_box->logged_first_push.exchange(true, std::memory_order_acq_rel)) {
+            COHAVORA_OHOS_LOGI(
+                "Camera push_frame first: st=%{public}d %{public}ux%{public}u",
+                static_cast<int>(st), view.width, view.height);
+        }
+        if (st != COHAVORA_STATUS_OK) {
+            const uint64_t en = raw_box->push_err_count.fetch_add(1, std::memory_order_relaxed);
+            if ((en % 60ULL) == 0ULL) {
+                COHAVORA_OHOS_LOGW(
+                    "Camera push_frame error: st=%{public}d count=%{public}llu",
+                    static_cast<int>(st), static_cast<unsigned long long>(en + 1ULL));
             }
-            if (st != COHAVORA_STATUS_OK) {
-                const uint64_t en = raw_box->push_err_count.fetch_add(1, std::memory_order_relaxed);
-                if ((en % 60ULL) == 0ULL) {
-                    OH_LOG_WARN(LOG_APP,
-                        "Camera push_frame error: st=%{public}d count=%{public}llu",
-                        static_cast<int>(st), static_cast<unsigned long long>(en + 1ULL));
-                }
-            }
-            if ((st == COHAVORA_STATUS_INVALID_ARGUMENT || st == COHAVORA_STATUS_UNSUPPORTED) &&
-                desc.release_fn) {
-                desc.release_fn(desc.release_owner, nullptr);
-            }
-        } else if (desc.release_fn) {
+        }
+        if ((st == COHAVORA_STATUS_INVALID_ARGUMENT || st == COHAVORA_STATUS_UNSUPPORTED) &&
+            desc.release_fn) {
             desc.release_fn(desc.release_owner, nullptr);
         }
     };
@@ -758,6 +1177,10 @@ napi_value NapiCameraCaptureCreate(napi_env env, napi_callback_info info) {
         cfg, std::move(on_video), std::move(on_state));
     if (!box->capture) {
         return MakeNull(env);
+    }
+    if (preview_id && live_video_src) {
+        LocalCameraPreviewBridge::Instance().OnCameraSourceCreated(
+            preview_id, live_video_src);
     }
 
     return WrapHandle(
@@ -861,14 +1284,69 @@ void CallMicPcm16kJs(napi_env env, napi_value js_cb, void*, void* data) {
 
 struct MicCaptureBox {
     std::unique_ptr<livekit::ohos::OhosMicCapture> capture;
+    std::weak_ptr<SafeAudioSourceBox> audio_box;
     std::mutex state_tsfn_mutex;
     napi_threadsafe_function state_tsfn = nullptr;
     std::mutex pcm16k_tsfn_mutex;
     napi_threadsafe_function pcm16k_tsfn = nullptr;
     std::atomic<bool> active{true};
+    std::atomic<uint8_t> last_directive_flags{0x05};
+    std::atomic<uint32_t> poll_counter{0};
+
+    std::mutex directive_mutex;
+    std::condition_variable directive_cv;
+    bool directive_pending = false;
+    bool directive_stopping = false;
+    Decoded3aDirective pending_directive{};
+    std::thread directive_thread;
 
     ~MicCaptureBox() {
         Shutdown();
+    }
+
+    void StartDirectiveWorker() {
+        if (directive_thread.joinable()) return;
+        directive_thread = std::thread([this]() {
+            while (true) {
+                Decoded3aDirective work{};
+                {
+                    std::unique_lock<std::mutex> lock(directive_mutex);
+                    directive_cv.wait(lock, [this]() {
+                        return directive_stopping || directive_pending;
+                    });
+                    if (directive_stopping) break;
+                    work = pending_directive;
+                    directive_pending = false;
+                }
+                if (active.load(std::memory_order_acquire) && capture) {
+                    livekit::ohos::ApplyOhosMicCapture3aDirective(
+                        capture.get(), work.keep_aec, work.disable_ns, work.keep_agc);
+                }
+            }
+        });
+    }
+
+    void EnqueueDirective(const Decoded3aDirective& dir) {
+        if (!active.load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> lock(directive_mutex);
+        if (directive_stopping) return;
+        pending_directive = dir;
+        directive_pending = true;
+        directive_cv.notify_one();
+    }
+
+    void SyncDirectiveNow() {
+        auto a_box = audio_box.lock();
+        if (!a_box || !capture) return;
+        Decoded3aDirective dir{};
+        {
+            std::lock_guard<std::mutex> lock(a_box->mutex);
+            if (!a_box->source) return;
+            dir = QueryAudioSource3aDirectiveLocked(a_box->source);
+        }
+        last_directive_flags.store(dir.packed, std::memory_order_release);
+        livekit::ohos::ApplyOhosMicCapture3aDirective(
+            capture.get(), dir.keep_aec, dir.disable_ns, dir.keep_agc);
     }
 
     void Shutdown() {
@@ -878,6 +1356,17 @@ struct MicCaptureBox {
             capture->SetRecorderSink(nullptr);
             capture->SetOfflineAsrSink(nullptr);
             capture->SetPcm16kSink(nullptr);
+        }
+        {
+            std::lock_guard<std::mutex> lock(directive_mutex);
+            directive_stopping = true;
+            directive_pending = false;
+        }
+        directive_cv.notify_all();
+        if (directive_thread.joinable()) {
+            directive_thread.join();
+        }
+        if (capture) {
             capture->Stop();
             capture.reset();
         }
@@ -945,24 +1434,45 @@ napi_value NapiMicCaptureCreate(napi_env env, napi_callback_info info) {
     if (!box->capture) {
         return MakeNull(env);
     }
+    box->audio_box = audio_box;
+    box->SyncDirectiveNow();
 
     if (audio_box) {
+        box->StartDirectiveWorker();
         std::weak_ptr<SafeAudioSourceBox> weak_audio = audio_box;
-        box->capture->SetWebRtcAudioSink([weak_audio](const int16_t* pcm,
-                                                      size_t frames,
-                                                      int32_t sample_rate,
-                                                      int32_t channels) {
+        box->capture->SetWebRtcAudioSink([weak_audio, raw_box](const int16_t* pcm,
+                                                               size_t frames,
+                                                               int32_t sample_rate,
+                                                               int32_t channels) {
             auto a_box = weak_audio.lock();
             if (!a_box || !pcm || frames == 0) return;
-            std::lock_guard<std::mutex> lock(a_box->mutex);
-            if (!a_box->source) return;
-            cohavora_audio_frame_view af{};
-            af.struct_size = sizeof(af);
-            af.samples = pcm;
-            af.samples_per_channel = frames;
-            af.sample_rate = sample_rate;
-            af.num_channels = channels;
-            cohavora_audio_source_push_pcm(a_box->source, &af, 0);
+            Decoded3aDirective polled_dir{};
+            bool check_directive = false;
+            if (raw_box && raw_box->active.load(std::memory_order_acquire)) {
+                const uint32_t count = raw_box->poll_counter.fetch_add(1, std::memory_order_relaxed);
+                check_directive = ((count % 10u) == 0u);
+            }
+            {
+                std::lock_guard<std::mutex> lock(a_box->mutex);
+                if (!a_box->source) return;
+                cohavora_audio_frame_view af{};
+                af.struct_size = sizeof(af);
+                af.samples = pcm;
+                af.samples_per_channel = frames;
+                af.sample_rate = sample_rate;
+                af.num_channels = channels;
+                cohavora_audio_source_push_pcm(a_box->source, &af, 0);
+                if (check_directive) {
+                    polled_dir = QueryAudioSource3aDirectiveLocked(a_box->source);
+                }
+            }
+            if (check_directive && raw_box && raw_box->active.load(std::memory_order_acquire)) {
+                const uint8_t prev = raw_box->last_directive_flags.exchange(
+                    polled_dir.packed, std::memory_order_acq_rel);
+                if (prev != polled_dir.packed) {
+                    raw_box->EnqueueDirective(polled_dir);
+                }
+            }
         });
     }
 
@@ -977,7 +1487,9 @@ napi_value NapiMicCaptureStart(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 1) return MakeBool(env, false);
     auto* box = UnwrapHandle<MicCaptureBox>(env, argv[0], HandleMagic::kMicCapture);
-    return MakeBool(env, box && box->capture && box->capture->Start());
+    if (!box || !box->capture) return MakeBool(env, false);
+    box->SyncDirectiveNow();
+    return MakeBool(env, box->capture->Start());
 }
 
 napi_value NapiMicCaptureStop(napi_env env, napi_callback_info info) {
@@ -1038,6 +1550,7 @@ napi_value NapiMicCaptureSetHardware3A(napi_env env, napi_callback_info info) {
     if (!box || !box->capture || !GetBool(env, argv[1], &enabled)) {
         return MakeBool(env, false);
     }
+    box->SyncDirectiveNow();
     return MakeBool(env, box->capture->SetHardware3A(enabled));
 }
 
@@ -1165,8 +1678,15 @@ napi_value NapiMicCaptureSetPcm16kCallback(napi_env env, napi_callback_info info
 
 } // namespace
 
+void NotifyCameraPreviewVideoSourceDestroyed(cohavora_video_source* c_source) {
+    if (c_source) {
+        LocalCameraPreviewBridge::Instance().OnCameraSourceDestroyed(c_source);
+    }
+}
+
 void RegisterXComponentRenderNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("xcomponentBindTrackTarget", &NapiXComponentBindTrackTarget));
+    out.push_back(MakeMethod("xcomponentBindVideoSource", &NapiXComponentBindVideoSource));
     out.push_back(MakeMethod("xcomponentUnbindTrackTarget", &NapiXComponentUnbindTrackTarget));
     out.push_back(MakeMethod("xcomponentUnbindAllForRoom", &NapiXComponentUnbindAllForRoom));
     out.push_back(MakeMethod("xcomponentUnregister", &NapiXComponentUnregister));

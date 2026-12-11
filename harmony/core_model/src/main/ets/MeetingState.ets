@@ -28,6 +28,7 @@ export interface ParticipantUiState {
   handRaised: boolean;
   quality: TileQuality;
   joinedAtMs: number;
+  isSip?: boolean;
 }
 
 export interface ChatAttachmentMetadata {
@@ -48,6 +49,9 @@ export interface ChatMessage {
   timestampMs: number;
   isLocal: boolean;
   attachment: ChatAttachmentMetadata | null;
+  displayOrder: number;
+  wireMessageId?: string;
+  wireSeq?: number;
   isPrivate?: boolean;
   recipientIdentity?: string;
   recalled?: boolean;
@@ -140,6 +144,8 @@ export interface MeetingUiState {
   captionSettings: CaptionSettings;
   recordingStatus: RecordingStatus;
   errorBanner: string;
+  chatVersion?: number;
+  participantsVersion?: number;
 }
 
 export function createInitialMeetingUiState(): MeetingUiState {
@@ -189,7 +195,9 @@ export function createInitialMeetingUiState(): MeetingUiState {
       outputPath: '',
       errorMessage: ''
     },
-    errorBanner: ''
+    errorBanner: '',
+    chatVersion: 0,
+    participantsVersion: 0
   };
 }
 
@@ -209,7 +217,8 @@ function cloneParticipantUiState(p: ParticipantUiState): ParticipantUiState {
     screenShareTrackSid: p.screenShareTrackSid,
     handRaised: p.handRaised,
     quality: p.quality,
-    joinedAtMs: p.joinedAtMs
+    joinedAtMs: p.joinedAtMs,
+    isSip: p.isSip === true
   };
 }
 
@@ -237,6 +246,9 @@ function cloneChatMessage(m: ChatMessage): ChatMessage {
     timestampMs: m.timestampMs,
     isLocal: m.isLocal,
     attachment: cloneChatAttachment(m.attachment),
+    displayOrder: m.displayOrder,
+    wireMessageId: m.wireMessageId,
+    wireSeq: m.wireSeq,
     isPrivate: m.isPrivate,
     recipientIdentity: m.recipientIdentity,
     recalled: m.recalled,
@@ -245,37 +257,26 @@ function cloneChatMessage(m: ChatMessage): ChatMessage {
   };
 }
 
-function cloneTranscriptSegment(t: TranscriptSegment): TranscriptSegment {
-  return {
-    segmentId: t.segmentId,
-    speakerIdentity: t.speakerIdentity,
-    speakerName: t.speakerName,
-    text: t.text,
-    language: t.language,
-    isFinal: t.isFinal,
-    startTimeMs: t.startTimeMs,
-    endTimeMs: t.endTimeMs,
-    translatedText: t.translatedText,
-    sourceText: t.sourceText,
-    sourceLanguage: t.sourceLanguage,
-    isTranslated: t.isTranslated,
-    isLocal: t.isLocal
-  };
+export function cloneChatMessages(src: Array<ChatMessage>): Array<ChatMessage> {
+  const chatCopy: Array<ChatMessage> = [];
+  for (let i: number = 0; i < src.length; i++) {
+    chatCopy.push(cloneChatMessage(src[i]));
+  }
+  return chatCopy;
 }
 
-export function cloneMeetingUiState(src: MeetingUiState): MeetingUiState {
+export function cloneMeetingUiState(
+  src: MeetingUiState,
+  sharedChatMessages?: Array<ChatMessage>
+): MeetingUiState {
   const participantsCopy: Array<ParticipantUiState> = [];
   for (let i: number = 0; i < src.participants.length; i++) {
     participantsCopy.push(cloneParticipantUiState(src.participants[i]));
   }
-  const chatCopy: Array<ChatMessage> = [];
-  for (let i: number = 0; i < src.chatMessages.length; i++) {
-    chatCopy.push(cloneChatMessage(src.chatMessages[i]));
-  }
-  const transcriptsCopy: Array<TranscriptSegment> = [];
-  for (let i: number = 0; i < src.transcripts.length; i++) {
-    transcriptsCopy.push(cloneTranscriptSegment(src.transcripts[i]));
-  }
+  const chatCopy: Array<ChatMessage> = sharedChatMessages !== undefined
+    ? sharedChatMessages
+    : cloneChatMessages(src.chatMessages);
+  const transcriptsCopy: Array<TranscriptSegment> = src.transcripts.slice();
   return {
     meetingId: src.meetingId,
     meetingNumber: src.meetingNumber,
@@ -322,7 +323,9 @@ export function cloneMeetingUiState(src: MeetingUiState): MeetingUiState {
       outputPath: src.recordingStatus.outputPath,
       errorMessage: src.recordingStatus.errorMessage
     },
-    errorBanner: src.errorBanner
+    errorBanner: src.errorBanner,
+    chatVersion: src.chatVersion ?? 0,
+    participantsVersion: src.participantsVersion ?? 0
   };
 }
 

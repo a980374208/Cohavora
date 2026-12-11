@@ -2,11 +2,15 @@ import { speechRecognizer } from '@kit.CoreSpeechKit';
 import { audio } from '@kit.AudioKit';
 import { http } from '@kit.NetworkKit';
 import { taskpool, util } from '@kit.ArkTS';
+import { CohavoraLogger } from 'core_kernel';
 import { AppStrings } from 'core_model';
 import { SafeLogRedactor } from 'core_network';
 import { AiModelCapabilitiesResolver } from './AiModelCapabilities';
+import { CoreMediaStrings } from './CoreMediaStrings';
 import { SpeechTranscriptionResult, VoiceSpeechSupport } from './StreamingSpeechClient';
 import { buildWavFileTask } from './SpeechWavWorker';
+
+const SPEECH_LOG_TAG: string = 'SpeechEngine';
 
 export enum SpeechEngineBackend {
   IDLE = 'idle',
@@ -580,16 +584,13 @@ export class SpeechEngine {
       ? await this.tryStartCoreSpeechKit(sessionId)
       : false;
     if (!this.running || sessionId !== this.activeSessionId) return this.backend;
-    const isZhUi: boolean = AppStrings.currentLanguageCode() === 'zh';
     if (coreReady) {
       this.backend = SpeechEngineBackend.CORE_SPEECH_KIT;
       this.emitStatus(this.backend, AppStrings.get('speech_core_kit'));
     } else if (this.allowCloud() && this.whisperUrl.length > 0) {
       this.backend = SpeechEngineBackend.WHISPER_HTTP_STREAM;
       const fallbackLabel: string = isEnglish
-        ? (isZhUi
-            ? `系统 CoreSpeechKit 暂不支持英文离线识别，已切换云端 ASR (${AppStrings.get('speech_fallback_whisper')})`
-            : `CoreSpeechKit does not support English ('en'); switched to cloud ASR (${AppStrings.get('speech_fallback_whisper')}).`)
+        ? CoreMediaStrings.speechEnFallbackWhisper(AppStrings.get('speech_fallback_whisper'))
         : AppStrings.get('speech_fallback_whisper');
       this.emitStatus(this.backend, fallbackLabel);
     } else {
@@ -598,13 +599,9 @@ export class SpeechEngine {
       let idleReason: string = AppStrings.get('speech_idle');
       if (isEnglish) {
         if (!this.allowCloud()) {
-          idleReason = isZhUi
-            ? '系统 CoreSpeechKit 仅支持中文，且当前会议限制或禁用了云端语音转写'
-            : "CoreSpeechKit does not support English ('en'), and cloud ASR is disabled in this session.";
+          idleReason = CoreMediaStrings.speechEnCloudDisabled();
         } else {
-          idleReason = isZhUi
-            ? '系统 CoreSpeechKit 仅支持中文，且未配置可用的云端或离线英文 ASR 服务'
-            : "CoreSpeechKit does not support English ('en'), and no cloud or offline English ASR endpoint is configured.";
+          idleReason = CoreMediaStrings.speechEnNotConfigured();
         }
       }
       this.emitStatus(this.backend, idleReason);
@@ -664,7 +661,9 @@ export class SpeechEngine {
         if (this.coreSpeechPendingBytes.byteLength - pendingOffset >= 640) {
           eng.writeAudio(sid, this.coreSpeechPendingBytes.subarray(pendingOffset, pendingOffset + 640));
         }
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(SPEECH_LOG_TAG, 'stop.flushCoreSpeech', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
     this.coreSpeechPendingBytes = new Uint8Array(0);
 
@@ -675,7 +674,9 @@ export class SpeechEngine {
     if (this.activeWhisperReq !== null) {
       try {
         this.activeWhisperReq.destroy();
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(SPEECH_LOG_TAG, 'stop.destroyWhisperReq', CohavoraLogger.formatSafeError(err as Object));
+      }
       this.activeWhisperReq = null;
     }
     if (eng !== null) {
@@ -685,7 +686,9 @@ export class SpeechEngine {
             eng.finish(sid);
           }
           eng.shutdown();
-        } catch (_) {}
+        } catch (err) {
+          CohavoraLogger.debug(SPEECH_LOG_TAG, 'stop.shutdownCoreSpeech', CohavoraLogger.formatSafeError(err as Object));
+        }
         SpeechEngine.adjustCoreSpeechBusy(-1);
       });
     }
@@ -712,7 +715,9 @@ export class SpeechEngine {
           if (!this.running || this.activeSessionId !== sessionId) {
             try {
               eng.shutdown();
-            } catch (_) {}
+            } catch (err) {
+              CohavoraLogger.debug(SPEECH_LOG_TAG, 'tryStartCoreSpeech.staleShutdown', CohavoraLogger.formatSafeError(err as Object));
+            }
             return null;
           }
           return eng;
@@ -765,12 +770,17 @@ export class SpeechEngine {
 
       this.startCoreSpeechListening(created, this.activeSessionId);
       return true;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(SPEECH_LOG_TAG, 'tryStartCoreSpeech', err as Object);
       if (this.activeSessionId === sessionId && this.engine !== null) {
         const leftover: speechRecognizer.SpeechRecognitionEngine = this.engine;
         this.engine = null;
         await SpeechEngine.enqueueLifecycle(async (): Promise<void> => {
-          try { leftover.shutdown(); } catch (_) {}
+          try {
+            leftover.shutdown();
+          } catch (shutErr) {
+            CohavoraLogger.debug(SPEECH_LOG_TAG, 'tryStartCoreSpeech.leftoverShutdown', CohavoraLogger.formatSafeError(shutErr as Object));
+          }
           SpeechEngine.adjustCoreSpeechBusy(-1);
         });
       }
@@ -787,13 +797,16 @@ export class SpeechEngine {
     if (finishCurrent && prevSid.length > 0) {
       try {
         eng.finish(prevSid);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(SPEECH_LOG_TAG, 'rotateCoreSpeech.finishPrev', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
     try {
       const nextSid: string = util.generateRandomUUID(true);
       this.activeSessionId = nextSid;
       this.startCoreSpeechListening(eng, nextSid);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(SPEECH_LOG_TAG, 'rotateCoreSpeech.restart', err as Object);
       this.handleRecognitionFailure();
     }
   }
@@ -803,7 +816,9 @@ export class SpeechEngine {
       this.backend = SpeechEngineBackend.WHISPER_HTTP_STREAM;
       this.emitStatus(this.backend, AppStrings.get('speech_fallback_whisper'));
     } else {
-      this.stop().catch(() => {});
+      this.stop().catch((err: Object): void => {
+        CohavoraLogger.warn(SPEECH_LOG_TAG, 'handleRecognitionFailure.stop', err);
+      });
     }
   }
 
@@ -861,7 +876,8 @@ export class SpeechEngine {
       try {
         eng.writeAudio(this.activeSessionId, slice);
         this.sessionAudioBytes += slice.byteLength;
-      } catch (_) {
+      } catch (err) {
+        CohavoraLogger.warn(SPEECH_LOG_TAG, 'writeChunksToCoreSpeech', err as Object);
         this.coreSpeechPendingBytes = new Uint8Array(0);
         this.handleRecognitionFailure();
         if (this.backend === SpeechEngineBackend.WHISPER_HTTP_STREAM) {
@@ -891,7 +907,9 @@ export class SpeechEngine {
           this.enqueueVadSegment(segments[i]);
         }
         if (!this.whisperUploading && this.whisperPumpPromise === null) {
-          this.pumpVadWhisperQueue(false).catch(() => {});
+          this.pumpVadWhisperQueue(false).catch((err: Object): void => {
+            CohavoraLogger.warn(SPEECH_LOG_TAG, 'appendForWhisper.pumpVad', err);
+          });
         }
       }
       return;
@@ -901,7 +919,9 @@ export class SpeechEngine {
     this.pcmChunks.push(copy);
     this.pcmBufferedBytes += copy.byteLength;
     if (this.pcmBufferedBytes >= WHISPER_FLUSH_BYTES && !this.whisperUploading) {
-      this.flushWhisperBuffer(false).catch(() => {});
+      this.flushWhisperBuffer(false).catch((err: Object): void => {
+        CohavoraLogger.warn(SPEECH_LOG_TAG, 'appendForWhisper.flush', err);
+      });
     }
   }
 
@@ -1112,8 +1132,8 @@ export class SpeechEngine {
       this.capturer = cap;
       cap.on('readData', this.onCapturerReadData);
       await cap.start();
-    } catch (_) {
-      // External frames can still be fed via pushPcm16Frame when microphone capture isn't available.
+    } catch (err) {
+      CohavoraLogger.warn(SPEECH_LOG_TAG, 'startPcmCapturer', err as Object);
     }
   }
 
@@ -1123,11 +1143,19 @@ export class SpeechEngine {
     if (cap !== null) {
       try {
         cap.off('readData', this.onCapturerReadData);
-      } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(SPEECH_LOG_TAG, 'stopPcmCapturer.offReadData', CohavoraLogger.formatSafeError(err as Object));
+      }
       try {
         await cap.stop();
-      } catch (_) {}
-      try { await cap.release(); } catch (_) {}
+      } catch (err) {
+        CohavoraLogger.debug(SPEECH_LOG_TAG, 'stopPcmCapturer.stop', CohavoraLogger.formatSafeError(err as Object));
+      }
+      try {
+        await cap.release();
+      } catch (err) {
+        CohavoraLogger.debug(SPEECH_LOG_TAG, 'stopPcmCapturer.release', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
   }
 

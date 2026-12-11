@@ -2,8 +2,10 @@
 
 #include "src/net/call_types.h"
 #include "src/net/contact_types.h"
+#include "src/net/http_types.h"
 
 #include <QtCore/QJsonObject>
+#include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -30,6 +32,7 @@ struct EventStreamHello {
     std::vector<QJsonObject> missedEvents;
     std::optional<CallSession> activeIncomingCall;
     std::optional<UserPresence> selfPresence;
+    QList<ActiveSessionInfo> activeSessions;
 };
 
 struct ParsedEventFrame {
@@ -81,6 +84,10 @@ signals:
     void syncResetRequired();
     void sessionKicked(const QString &reason);
     void sessionAuthRejected(const QString &reason);
+    void sessionDevicesChanged(const QList<OpenMeeting::ActiveSessionInfo> &sessions);
+    void callHandledElsewhere(const QString &callId,
+                              const QString &action,
+                              const QString &handledSessionId);
     void contactRelationUpdated(const QJsonObject &payload);
     void contactRequestReceived(const QJsonObject &payload);
     void contactRequestHandled(const QJsonObject &payload);
@@ -99,6 +106,10 @@ private:
 
     void handleSessionReset();
     void handleSessionLoggedIn();
+    void handleRecoverableWsAuthExpired(quint64 authGen,
+                                        uint64_t serial,
+                                        std::weak_ptr<TransportImpl> transport,
+                                        const QString &usedToken);
     void setState(EventStreamState next);
     void dispatchFrameOnUiThread(const QString &text, quint64 authGen);
     void dispatchSingleEvent(const ParsedEventFrame &frame, quint64 authGen);

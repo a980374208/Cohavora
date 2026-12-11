@@ -21,8 +21,30 @@ export interface ScheduledMeetingItem {
   isInstant: boolean;
   repeatType?: string;
   password?: string;
+  e2eeConfirmed?: boolean | null;
+  e2eeEnabled?: boolean;
   e2eeRequired?: boolean;
   inviteeIds?: Array<string>;
+}
+
+export function resolveScheduledMeetingE2eeConfirmed(item: ScheduledMeetingItem): boolean | null {
+  if (item.e2eeConfirmed === true || item.e2eeConfirmed === false) {
+    return item.e2eeConfirmed;
+  }
+  if (item.e2eeConfirmed === null) {
+    return null;
+  }
+  if (item.e2eeEnabled === true || item.e2eeRequired === true) {
+    return true;
+  }
+  if (item.e2eeRequired === false) {
+    return false;
+  }
+  return null;
+}
+
+export function isScheduledMeetingE2eeEnabled(item: ScheduledMeetingItem): boolean {
+  return resolveScheduledMeetingE2eeConfirmed(item) === true && item.e2eeEnabled !== false;
 }
 
 export interface MeetingRecordItem {

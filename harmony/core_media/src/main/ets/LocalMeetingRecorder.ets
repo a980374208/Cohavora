@@ -1,11 +1,14 @@
 import { fileIo } from '@kit.CoreFileKit';
 import {
   BusinessNativeBridge,
+  CohavoraLogger,
   KernelNativeBridge,
   NativeRecorderConfig,
   NativeRecorderStats
 } from 'core_kernel';
 import { RecordingPhase, RecordingStatus } from 'core_model';
+
+const LOG_TAG: string = 'LocalMeetingRecorder';
 
 interface RecordingFileEntry {
   path: string;
@@ -42,7 +45,8 @@ export class LocalMeetingRecorder {
     try {
       KernelNativeBridge.roomAttachRecorder(roomHandle, this.handle);
       this.attachedRoomHandle = roomHandle;
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'rebindRoom', err as Object);
     }
   }
 
@@ -55,7 +59,9 @@ export class LocalMeetingRecorder {
 
   public start(roomHandle: number, filePrefix: string, recordAudio: boolean = true, recordVideo: boolean = false): void {
     this.stop();
-    this.pruneOldRecordingsAsync(9).catch(() => {});
+    this.pruneOldRecordingsAsync(9).catch((err: Object): void => {
+      CohavoraLogger.debug(LOG_TAG, 'start.pruneOld', CohavoraLogger.formatSafeError(err));
+    });
     const config: NativeRecorderConfig = {
       outputDir: this.outputDir,
       filePrefix: filePrefix,
@@ -139,11 +145,13 @@ export class LocalMeetingRecorder {
     this.paused = false;
     try {
       BusinessNativeBridge.recorderFlushPendingFrames(h, 0);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'stop.flush', CohavoraLogger.formatSafeError(err as Object));
     }
     try {
       BusinessNativeBridge.recorderSetStateCallback(h, null);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'stop.clearCallback', CohavoraLogger.formatSafeError(err as Object));
     }
     try {
       BusinessNativeBridge.recorderStop(h);
@@ -151,18 +159,22 @@ export class LocalMeetingRecorder {
       if (this.attachedRoomHandle > 0) {
         try {
           KernelNativeBridge.roomAttachRecorder(this.attachedRoomHandle, 0);
-        } catch (_) {
-          // Room might already be closing.
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'stop.detachRoom', CohavoraLogger.formatSafeError(err as Object));
         }
         this.attachedRoomHandle = 0;
       }
       BusinessNativeBridge.recorderDestroy(h);
-      this.pruneOldRecordingsAsync(10).catch(() => {});
+      this.pruneOldRecordingsAsync(10).catch((err: Object): void => {
+        CohavoraLogger.debug(LOG_TAG, 'stop.pruneOld', CohavoraLogger.formatSafeError(err));
+      });
     }
   }
 
   public pruneOldRecordings(maxKeep: number = 10): void {
-    this.pruneOldRecordingsAsync(maxKeep).catch(() => {});
+    this.pruneOldRecordingsAsync(maxKeep).catch((err: Object): void => {
+      CohavoraLogger.debug(LOG_TAG, 'pruneOldRecordings', CohavoraLogger.formatSafeError(err));
+    });
   }
 
   public async pruneOldRecordingsAsync(maxKeep: number = 10): Promise<void> {
@@ -181,7 +193,8 @@ export class LocalMeetingRecorder {
         try {
           const st: fileIo.Stat = await fileIo.stat(fullPath);
           wavs.push({ path: fullPath, mtime: st.mtime });
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'pruneOld.stat', CohavoraLogger.formatSafeError(err as Object));
         }
       }
       if (wavs.length <= maxKeep) {
@@ -191,10 +204,12 @@ export class LocalMeetingRecorder {
       for (let i: number = maxKeep; i < wavs.length; i++) {
         try {
           await fileIo.unlink(wavs[i].path);
-        } catch (_) {
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'pruneOld.unlink', CohavoraLogger.formatSafeError(err as Object));
         }
       }
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'pruneOldRecordingsAsync', err as Object);
     }
   }
 

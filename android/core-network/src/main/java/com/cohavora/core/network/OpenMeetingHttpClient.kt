@@ -1,26 +1,33 @@
 package com.cohavora.core.network
 
+import com.cohavora.core.model.ActiveSessionInfo
 import com.cohavora.core.model.ApiError
 import com.cohavora.core.model.ApiFailureLayer
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.mergeEncryptionRequirement
 import com.cohavora.core.model.ApiResult
 import com.cohavora.core.model.AuthUserSession
+import com.cohavora.core.model.RefreshTokenResult
 import com.cohavora.core.model.CallAcceptedPayload
 import com.cohavora.core.model.CallMediaType
 import com.cohavora.core.model.CallMode
 import com.cohavora.core.model.CallSessionUi
+import com.cohavora.core.model.InviteKeySignal
 import com.cohavora.core.model.ContactGroupUi
 import com.cohavora.core.model.ContactRequestUi
 import com.cohavora.core.model.ContactSnapshotData
 import com.cohavora.core.model.ContactUi
 import com.cohavora.core.model.DeptMembersPage
+import com.cohavora.core.model.E2eePolicyState
 import com.cohavora.core.model.LiveKitAuthCredentials
 import com.cohavora.core.model.MeetingScheduleItem
 import com.cohavora.core.model.OpenMeetingErrorCodes
 import com.cohavora.core.model.OrgTreeData
 import com.cohavora.core.model.UserProfileDetail
 import com.cohavora.core.model.normalizeMeetingId
+import com.cohavora.kernel.CohavoraLog
+import com.cohavora.kernel.ProtocolNative
+import com.cohavora.kernel.runCatchingLogged
 import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
@@ -40,6 +47,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
+
+sealed class TokenRefreshOutcome {
+    data class Refreshed(val newToken: String) : TokenRefreshOutcome()
+    data object TransientFailure : TokenRefreshOutcome()
+    data object TerminalFailure : TokenRefreshOutcome()
+}
 
 /**
  * Native Kotlin OpenMeeting REST client (built on OkHttp + Coroutines).
@@ -88,6 +101,12 @@ class OpenMeetingHttpClient internal constructor(
     private var configuredEndpointEval: ServiceEndpointEvaluation =
         ServiceEndpointEvaluation(ServiceEndpointStatus.Unconfigured, "")
 
+    @Volatile
+    var onTokenRefreshNeeded: (suspend (failedToken: String) -> TokenRefreshOutcome)? = null
+
+    @Volatile
+    var onCredentialRejectedV2: ((Long, CredentialRejectionV2) -> Unit)? = null
+
     fun currentAuthRevision(): Long = authRevisionCounter.get()
     fun currentBaseUrl(): String = baseUrl
     fun currentSession(): AuthUserSession? = currentSession
@@ -122,10 +141,19 @@ class OpenMeetingHttpClient internal constructor(
         currentSession = session
     }
 
+    @Synchronized
+    fun updateRefreshedSession(session: AuthUserSession) {
+        currentSession = session
+        credentialRejectedRevision = -1L
+    }
+
     suspend fun login(
         account: String,
         password: String,
-        registrationBaseUrl: String = ""
+        registrationBaseUrl: String = "",
+        deviceId: String = "",
+        deviceName: String = "",
+        appVersion: String = ""
     ): ApiResult<AuthUserSession> {
         val trimmedAccount = account.trim()
         if (trimmedAccount.isEmpty() || password.isEmpty()) {
@@ -143,6 +171,10 @@ class OpenMeetingHttpClient internal constructor(
         val body = JSONObject()
             .put("account", trimmedAccount)
             .put("password", password)
+            .put("platform", "android")
+        if (deviceId.isNotBlank()) body.put("deviceID", deviceId)
+        if (deviceName.isNotBlank()) body.put("deviceName", deviceName)
+        if (appVersion.isNotBlank()) body.put("appVersion", appVersion)
 
         return when (val res = sendPost(endpoint, OpenMeetingEndpoints.LOGIN, body, authenticated = false, capturedRev = rev)) {
             is ApiResult.Failure -> res
@@ -163,6 +195,69 @@ class OpenMeetingHttpClient internal constructor(
                 }
                 ApiResult.Success(parsed)
             }
+        }
+    }
+
+    suspend fun refreshToken(
+        refreshToken: String,
+        deviceId: String,
+        platform: String = "android"
+    ): ApiResult<RefreshTokenResult> {
+        val (rev, endpoint) = synchronized(this) {
+            authRevisionCounter.get() to baseUrl
+        }
+        val body = JSONObject()
+            .put("refreshToken", refreshToken)
+            .put("deviceID", deviceId)
+            .put("platform", platform)
+        return when (val res = sendPost(
+            endpointBaseUrl = endpoint,
+            path = OpenMeetingEndpoints.REFRESH_TOKEN,
+            body = body,
+            authenticated = false,
+            capturedRev = rev
+        )) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> {
+                val parsed = OpenMeetingJsonParsers.parseRefreshTokenResult(res.data)
+                    ?: return ApiResult.Failure(
+                        ApiError(
+                            code = OpenMeetingErrorCodes.PARSE_ERROR,
+                            message = AppStrings.get(S.net_err_parse_json_response),
+                            layer = ApiFailureLayer.Parse
+                        )
+                    )
+                ApiResult.Success(parsed)
+            }
+        }
+    }
+
+    suspend fun listUserSessions(): ApiResult<List<ActiveSessionInfo>> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        return when (val res = sendPost(
+            session.serverBaseUrl,
+            OpenMeetingEndpoints.USER_SESSIONS,
+            JSONObject(),
+            sessionSnapshot = session
+        )) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                OpenMeetingJsonParsers.parseActiveSessionArray(res.data.optJSONArray("sessions"))
+            )
+        }
+    }
+
+    suspend fun revokeSession(sessionId: String): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject().put("sessionID", sessionId)
+        return when (val res = sendPost(
+            session.serverBaseUrl,
+            OpenMeetingEndpoints.USER_REVOKE_SESSION,
+            body,
+            sessionSnapshot = session
+        )) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(res.data.optBoolean("revoked", true))
         }
     }
 
@@ -369,9 +464,14 @@ class OpenMeetingHttpClient internal constructor(
                 val detailObj = res.data.optJSONObject("meetingDetail")
                     ?: res.data.optJSONObject("detail")
                     ?: res.data
-                val item = OpenMeetingJsonParsers.parseMeetingDetail(detailObj)
+                val parsed = OpenMeetingJsonParsers.parseMeetingDetail(detailObj)
                     ?: return ApiResult.Failure(ApiError(OpenMeetingErrorCodes.PARSE_ERROR, AppStrings.get(S.net_err_parse_meeting_detail), layer = ApiFailureLayer.Parse))
-                ApiResult.Success(item)
+                val resolvedState = if (parsed.e2eeState != E2eePolicyState.UNKNOWN) {
+                    parsed.e2eeState
+                } else {
+                    OpenMeetingJsonParsers.parseExplicitE2eePolicyState(res.data)
+                }
+                ApiResult.Success(parsed.withE2eeState(resolvedState))
             }
         }
     }
@@ -440,9 +540,14 @@ class OpenMeetingHttpClient internal constructor(
             is ApiResult.Failure -> res
             is ApiResult.Success -> {
                 val detailObj = res.data.optJSONObject("detail") ?: res.data
-                val item = OpenMeetingJsonParsers.parseMeetingDetail(detailObj)
+                val parsed = OpenMeetingJsonParsers.parseMeetingDetail(detailObj)
                     ?: return ApiResult.Failure(ApiError(OpenMeetingErrorCodes.PARSE_ERROR, AppStrings.get(S.net_err_parse_booking_response), layer = ApiFailureLayer.Parse))
-                ApiResult.Success(item)
+                val resolvedState = if (parsed.e2eeState != E2eePolicyState.UNKNOWN) {
+                    parsed.e2eeState
+                } else {
+                    OpenMeetingJsonParsers.parseExplicitE2eePolicyState(res.data)
+                }
+                ApiResult.Success(parsed.withE2eeState(resolvedState))
             }
         }
     }
@@ -648,6 +753,38 @@ class OpenMeetingHttpClient internal constructor(
         }
     }
 
+    suspend fun updateUserPassword(
+        currentPassword: String,
+        newPassword: String
+    ): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val validation = ProtocolNative.validatePasswordUpdate(currentPassword, newPassword, newPassword)
+        if (validation != ProtocolNative.PASSWORD_UPDATE_OK) {
+            val msg = when (validation) {
+                ProtocolNative.PASSWORD_UPDATE_CURRENT_REQUIRED -> AppStrings.get(S.net_pwd_err_current_required)
+                ProtocolNative.PASSWORD_UPDATE_NEW_LENGTH -> AppStrings.get(S.net_pwd_err_length)
+                ProtocolNative.PASSWORD_UPDATE_CONFIRM_MISMATCH -> AppStrings.get(S.net_pwd_err_mismatch)
+                else -> AppStrings.get(S.net_pwd_err_same_as_current)
+            }
+            return ApiResult.Failure(
+                ApiError(OpenMeetingErrorCodes.INVALID_CREDENTIALS, msg, layer = ApiFailureLayer.Policy)
+            )
+        }
+        val body = JSONObject()
+            .put("userID", session.userId)
+            .put("currentPassword", currentPassword)
+            .put("password", newPassword)
+        return when (val res = sendPost(
+            session.serverBaseUrl,
+            OpenMeetingEndpoints.USER_UPDATE_PASSWORD,
+            body,
+            sessionSnapshot = session
+        )) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
     suspend fun upsertContactRelation(
         targetUserId: String,
         remark: String? = null,
@@ -753,7 +890,9 @@ class OpenMeetingHttpClient internal constructor(
         mode: CallMode = CallMode.Direct,
         mediaType: CallMediaType = CallMediaType.Video,
         meetingId: String = "",
-        e2eeRequired: Boolean = false
+        e2eeRequired: Boolean = false,
+        keyOffer: String = "",
+        keyRoomSid: String = "",
     ): ApiResult<CallSessionUi> {
         val session = currentSession ?: return unauthenticatedFailure()
         val body = JSONObject()
@@ -762,6 +901,7 @@ class OpenMeetingHttpClient internal constructor(
             .put("mediaType", mediaType.wire)
         if (meetingId.isNotBlank()) body.put("meetingID", meetingId)
         if (e2eeRequired) body.put("e2eeRequired", true)
+        if (keyOffer.isNotEmpty()) body.put("keyOffer", keyOffer).put("keyRoomSID", keyRoomSid)
 
         return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CALL_START, body, sessionSnapshot = session)) {
             is ApiResult.Failure -> res
@@ -778,6 +918,21 @@ class OpenMeetingHttpClient internal constructor(
         return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CALL_ACCEPT, body, sessionSnapshot = session)) {
             is ApiResult.Failure -> res
             is ApiResult.Success -> ApiResult.Success(OpenMeetingJsonParsers.parseAcceptCallResponse(res.data))
+        }
+    }
+
+    suspend fun advanceInviteKey(callId: String, step: String, message: String? = null, proof: String? = null): ApiResult<InviteKeySignal> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject().put("callID", callId).put("keyStep", step)
+        if (message != null) body.put("keyMessage", message)
+        if (proof != null) body.put("keyProof", proof)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CALL_ACCEPT, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> {
+                val state = res.data.optJSONObject("keyState")
+                ApiResult.Success(InviteKeySignal(state?.optString("step").orEmpty(),
+                    state?.optString("message").orEmpty(), state?.optString("proof").orEmpty()))
+            }
         }
     }
 
@@ -941,12 +1096,13 @@ class OpenMeetingHttpClient internal constructor(
             return@withContext ApiResult.Failure(ApiError(code = code, message = msg, layer = ApiFailureLayer.Policy))
         }
 
-        val opId = System.currentTimeMillis().toString()
-        val token = if (authenticated) sessionSnapshot?.token.orEmpty() else ""
+        var opId = System.currentTimeMillis().toString()
+        var effectiveSession = sessionSnapshot
+        var currentAuthToken = if (authenticated) effectiveSession?.token.orEmpty() else ""
         val bodyBytes = body.toString().toRequestBody(JSON_MEDIA_TYPE)
         // The application loop owns replay. Prevent OkHttp follow-ups from
         // sending a POST again even when a gateway requests an immediate retry.
-        val jsonPayload = object : RequestBody() {
+        fun buildOneShotPayload(): RequestBody = object : RequestBody() {
             override fun contentType() = bodyBytes.contentType()
             override fun contentLength() = bodyBytes.contentLength()
             override fun isOneShot() = true
@@ -954,27 +1110,30 @@ class OpenMeetingHttpClient internal constructor(
         }
         val retryable = AuthRequestPolicy.canRetry(path)
         val maxAttempts = if (retryable) 2 else 1
+        var attempt = 1
+        var replayedAfterRefresh = false
 
         var lastError: ApiError? = null
-        for (attempt in 1..maxAttempts) {
-            if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, sessionSnapshot))
+        while (attempt <= maxAttempts) {
+            if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, effectiveSession))
                 return@withContext supersededFailure()
             var responseStarted = false
             val reqBuilder = Request.Builder()
                 .url(targetEval.canonicalUrl)
-                .post(jsonPayload)
+                .post(buildOneShotPayload())
                 .header("Content-Type", "application/json")
                 .header("operationID", opId)
             creationEncryption?.let { reqBuilder.header("X-Meeting-E2EE-Required", it.toString()) }
-            if (authenticated && token.isNotEmpty()) {
-                reqBuilder.header("token", token)
+            if (authenticated && currentAuthToken.isNotEmpty()) {
+                reqBuilder.header("token", currentAuthToken)
             }
 
+            var refreshAndReplayErr: ApiError? = null
             try {
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     responseStarted = true
                     val httpCode = resp.code
-                    if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, sessionSnapshot))
+                    if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, effectiveSession))
                         return@withContext supersededFailure()
 
                     if (httpCode in 300..399) {
@@ -989,18 +1148,18 @@ class OpenMeetingHttpClient internal constructor(
                         )
                     }
 
-                    val body = resp.body
-                    if (body != null && body.source().request(4L * 1024 * 1024 + 1)) {
+                    val respBody = resp.body
+                    if (respBody != null && respBody.source().request(4L * 1024 * 1024 + 1)) {
                         return@withContext ApiResult.Failure(ApiError(
                             OpenMeetingErrorCodes.RESPONSE_TOO_LARGE, AppStrings.get(S.net_err_response_too_large),
                             httpStatus = httpCode, layer = ApiFailureLayer.Http, operationId = opId
                         ))
                     }
-                    val rawBody = body?.string().orEmpty()
-                    if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, sessionSnapshot))
+                    val rawBody = respBody?.string().orEmpty()
+                    if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, effectiveSession))
                         return@withContext supersededFailure()
 
-                    val parsedRoot = runCatching { JSONObject(rawBody) }.getOrNull()
+                    val parsedRoot = runCatchingLogged(LOG_TAG, "parseHttpResponseJson") { JSONObject(rawBody) }.getOrNull()
                     if (parsedRoot != null) {
                         val errCode = if (parsedRoot.has("errCode") && !parsedRoot.isNull("errCode")) {
                             parsedRoot.optInt("errCode", -1)
@@ -1023,40 +1182,64 @@ class OpenMeetingHttpClient internal constructor(
                                 layer = if (errCode != -1) ApiFailureLayer.Business else ApiFailureLayer.Network,
                                 operationId = opId
                             )
-                            val rejection = AuthRequestPolicy.rejection(errCode)
-                            if (!detachedTokenRevocation && authenticated && rejection != CredentialRejection.None && token.isNotEmpty() &&
-                                claimCredentialRejection(capturedRev, sessionSnapshot)) {
-                                onCredentialRejected?.invoke(capturedRev, rejection)
-                                onTokenExpired?.invoke(capturedRev)
+                            val rejV2 = AuthRequestPolicy.classifyV2(httpCode, effectiveCode, "")
+                            val canReplay = !detachedTokenRevocation && authenticated && !replayedAfterRefresh &&
+                                onTokenRefreshNeeded != null && AuthRequestPolicy.canReplayAfterRefresh(path)
+                            val recoveryAction = AuthRequestPolicy.decideRecoveryAction(rejV2, false, canReplay)
+                            if (recoveryAction == SessionRecoveryAction.SilentRefreshAndReplay) {
+                                refreshAndReplayErr = apiErr
+                            } else {
+                                val legacyRejection = AuthRequestPolicy.rejection(errCode)
+                                if (!detachedTokenRevocation && authenticated &&
+                                    rejV2 != CredentialRejectionV2.None &&
+                                    rejV2 != CredentialRejectionV2.TransientBackendUnavailable &&
+                                    currentAuthToken.isNotEmpty() &&
+                                    claimCredentialRejection(capturedRev, effectiveSession)
+                                ) {
+                                    onCredentialRejectedV2?.invoke(capturedRev, rejV2)
+                                    if (legacyRejection != CredentialRejection.None) {
+                                        onCredentialRejected?.invoke(capturedRev, legacyRejection)
+                                    }
+                                    onTokenExpired?.invoke(capturedRev)
+                                }
+                                return@withContext ApiResult.Failure(apiErr)
                             }
+                        }
+                    }
+
+                    if (refreshAndReplayErr == null && !resp.isSuccessful) {
+                        val apiErr = ApiError(
+                            code = OpenMeetingErrorCodes.NETWORK_ERROR,
+                            message = AppStrings.get(S.net_err_http_service_error, httpCode),
+                            httpStatus = httpCode,
+                            layer = ApiFailureLayer.Http,
+                            operationId = opId
+                        )
+                        val rejV2 = AuthRequestPolicy.classifyV2(httpCode, 0, "")
+                        val canReplay = !detachedTokenRevocation && authenticated && !replayedAfterRefresh &&
+                            onTokenRefreshNeeded != null && AuthRequestPolicy.canReplayAfterRefresh(path)
+                        if (AuthRequestPolicy.decideRecoveryAction(rejV2, false, canReplay) == SessionRecoveryAction.SilentRefreshAndReplay) {
+                            refreshAndReplayErr = apiErr
+                        } else {
                             return@withContext ApiResult.Failure(apiErr)
                         }
                     }
 
-                    if (!resp.isSuccessful) {
+                    if (refreshAndReplayErr == null) {
                         return@withContext ApiResult.Failure(
                             ApiError(
-                                code = OpenMeetingErrorCodes.NETWORK_ERROR,
-                                message = AppStrings.get(S.net_err_http_service_error, httpCode),
+                                code = OpenMeetingErrorCodes.PARSE_ERROR,
+                                message = AppStrings.get(S.net_err_parse_json_response),
                                 httpStatus = httpCode,
-                                layer = ApiFailureLayer.Http,
+                                layer = ApiFailureLayer.Parse,
                                 operationId = opId
                             )
                         )
                     }
-
-                    return@withContext ApiResult.Failure(
-                        ApiError(
-                            code = OpenMeetingErrorCodes.PARSE_ERROR,
-                            message = AppStrings.get(S.net_err_parse_json_response),
-                            httpStatus = httpCode,
-                            layer = ApiFailureLayer.Parse,
-                            operationId = opId
-                        )
-                    )
                 }
             } catch (ioe: IOException) {
-                if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, sessionSnapshot))
+                CohavoraLog.w(LOG_TAG, "sendPostIo:$path", ioe)
+                if (!detachedTokenRevocation && !requestIsCurrent(capturedRev, authenticated, effectiveSession))
                     return@withContext supersededFailure()
                 lastError = ApiError(
                     code = OpenMeetingErrorCodes.NETWORK_ERROR,
@@ -1070,9 +1253,38 @@ class OpenMeetingHttpClient internal constructor(
                 }
                 if (attempt < maxAttempts && !responseStarted && transient) {
                     if (retryDelayMs > 0L) kotlinx.coroutines.delay(retryDelayMs)
+                    attempt++
                     continue
                 }
+                break
             }
+
+            val replayErr = refreshAndReplayErr
+            if (replayErr != null) {
+                val handler = onTokenRefreshNeeded
+                if (handler != null) {
+                    when (val outcome = handler.invoke(currentAuthToken)) {
+                        is TokenRefreshOutcome.Refreshed -> {
+                            val updatedSession = synchronized(this@OpenMeetingHttpClient) {
+                                if (authRevisionCounter.get() != capturedRev) null else currentSession
+                            }
+                            if (updatedSession != null && outcome.newToken.isNotEmpty()) {
+                                replayedAfterRefresh = true
+                                effectiveSession = updatedSession
+                                currentAuthToken = outcome.newToken
+                                opId = System.currentTimeMillis().toString()
+                                attempt = 1
+                                continue
+                            }
+                            return@withContext supersededFailure()
+                        }
+                        TokenRefreshOutcome.TransientFailure,
+                        TokenRefreshOutcome.TerminalFailure -> return@withContext ApiResult.Failure(replayErr)
+                    }
+                }
+                return@withContext ApiResult.Failure(replayErr)
+            }
+            attempt++
         }
 
         ApiResult.Failure(lastError ?: ApiError(OpenMeetingErrorCodes.NETWORK_ERROR, AppStrings.get(S.net_err_network_request_failed), layer = ApiFailureLayer.Network))
@@ -1093,6 +1305,7 @@ class OpenMeetingHttpClient internal constructor(
     }
 
     private companion object {
+        const val LOG_TAG = "OpenMeetingHttpClient"
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     }

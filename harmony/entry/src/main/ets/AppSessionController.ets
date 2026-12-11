@@ -1,39 +1,30 @@
 import { bundleManager, common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { window } from '@kit.ArkUI';
-import { http } from '@kit.NetworkKit';
-import { notificationManager } from '@kit.NotificationKit';
-import { voipCall } from '@kit.CallServiceKit';
 import { preferences } from '@kit.ArkData';
 import { JSON, util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { i18n } from '@kit.LocalizationKit';
+import { notificationManager } from '@kit.NotificationKit';
 import {
   APP_LANGUAGE_STORAGE_KEY,
+  ActiveSessionInfo,
   AiAgentProfile,
   AiCaptionDisplayMode,
   AiChatMode,
   AiKeyEndpointMismatch,
-  AiKeyEndpointMismatchKind,
-  AiKeyEndpointMismatchSeverity,
-  AiProtocolDialect,
   AiSecretStoragePolicy,
-  AiSpeechProfile,
-  AiSpeechSourceMode,
-  AiTranslationWorkingMode,
-  AiVoiceInputMode,
+  AppearanceMode,
   AppLanguage,
   AppStrings,
-  AppUpdateCheckPhase,
   AppUpdateUiState,
-  AppearanceMode,
   AuthSession,
-  CallInviteMessage,
   CallPhase,
   CallSession,
   CallType,
   CohavoraLazyDataSource,
   ContactDirectorySnapshot,
-  ContactPresenceEntry,
   ContactPresenceSnapshot,
   ContactUser,
   CopilotContextChipKind,
@@ -45,82 +36,67 @@ import {
   FriendRequestItem,
   GroupInfo,
   IncomingCallBannerState,
-  MAX_AI_PROFILES,
-  MAX_COPILOT_IMAGES_PER_MESSAGE,
   MediaIntentOutcome,
-  MeetingMinutesSource,
   MeetingOrientationPolicy,
   MeetingRecordItem,
-  MeetingRecordStatus,
   MeetingScheduleCatalog,
   MeetingUiState,
   MeetingWindowOrientationMode,
   OrgDepartment,
   OrgMember,
   OrgTreeLazyModel,
-  OrgTreeModel,
   ParticipantRole,
   PipPolicy,
   QosMetricsSnapshot,
+  RefreshTokenResult,
   RemoteControlSessionState,
   SavedMeetingMinutesItem,
   ScheduledMeetingItem,
-  UserPresenceStatus,
   UserProfile,
   UserSettings,
-  VideoCodecPreference,
   VideoEncoderMode,
-  VideoQualityPreset,
-  VoiceInputPhase,
   VoiceInputTarget,
   VoiceInputUiState,
-  cloneAiAgentProfile,
-  cloneAiSpeechProfile,
   copyUserSettings,
-  createDefaultAiAgentProfile,
-  createDefaultAiSpeechProfile,
   createDefaultUserSettings,
   createEmptyMeetingCatalog,
   createEmptyOrgTree,
-  createEmptyQosSnapshot,
   createIdleAppUpdateUiState,
-  createIdleCallSession,
   createIdleCopilotConversationState,
   createIdleVoiceInputState,
   createInitialMeetingUiState,
-  normalizeVideoCodecPreference,
-  resolveSpeechProfileForRuntime
+  isScheduledMeetingE2eeEnabled,
+  resolveScheduledMeetingE2eeConfirmed
 } from 'core_model';
 import {
   BusinessNativeBridge,
+  CohavoraLogger,
   KernelCapabilitySummary,
   KernelInfoProvider,
   KernelNativeBridge,
   KernelVideoEncoderPreference,
-  NativeCallInviteSnapshot,
   NativeE2eeStatus,
   NativeXComponentMetrics
 } from 'core_kernel';
 import { CohavoraTheme } from 'core_designsystem';
 import {
+  AccountScope,
   AiSecretStore,
   AiSessionHistoryStore,
   AppSettingsStore,
-  AccountScope,
   ContactSnapshotCache,
   CredentialStore,
   LoginPrefs,
-  PersistedCopilotHistory,
-  PersistedCopilotSession as StorageCopilotSession,
-  ScopedContactsCacheEntry,
-  removeChatProfileAndCleanRefs
+  ScopedContactsCacheEntry
 } from 'core_storage';
 import {
   AgentTokenResult,
-  CallInviteCoordinatorBridge,
+  AuthRequestPolicy,
   CredentialRejection,
-  DeptMembersPageResult,
+  CredentialRejectionV2,
   EventStreamConnectionState,
+  HttpApiResult,
+  InviteKeySignal,
   JsonFieldReader,
   LiveKitJoinCredentials,
   MeetingCatalogCoordinatorBridge,
@@ -128,37 +104,26 @@ import {
   OpenMeetingEndpoints,
   OpenMeetingHttpClient,
   OpenMeetingJsonParsers,
-  PresenceWatchCoordinatorBridge,
   ServiceEndpointEvaluation,
   ServiceEndpointPolicy,
+  SessionRecoveryAction,
+  TokenRefreshOutcome,
+  TokenRefreshStatus,
   UserEventStreamClient,
   UserStreamEvent,
   UserStreamEventKind
 } from 'core_network';
 import {
-  AiImageAttachmentProcessor,
-  AiMeetingMinutes,
-  AiModelCapabilitiesResolver,
-  AiModelCatalogClient,
-  AiModelListResult,
-  AiStreamingTransport,
+  AggregateXComponentRenderStats,
   AssistantHostExecutor,
-  AssistantMediaDeviceEntry,
   AssistantMediaDeviceSummary,
-  AssistantVoiceInputController,
-  AudioRouteKind,
+  AudioDenoiseModeUi,
   CrashEvidenceStore,
   DiagnosticsSupport,
-  MeetingAssistantSession,
-  MeetingMinutesHistoryStore,
+  MediaEffectsController,
   MeetingRoomEngine,
-  ModerationCommandType,
-  OhosFileExporter,
-  PersistedCopilotSession as MediaCopilotSession,
-  PersistedCopilotState,
-  StreamCancelHandle,
   StructuredMeetingMinutes,
-  detectKeyEndpointMismatch,
+  getAggregateBoundXComponentRenderStats,
   resolveSharePresetOptions
 } from 'core_media';
 import {
@@ -166,9 +131,7 @@ import {
   copyShareProtectionOptions,
   createDefaultShareProtectionOptions
 } from 'feature_share';
-import {
-  ContactsCallbacks
-} from 'feature_contacts';
+import { ContactsCallbacks } from 'feature_contacts';
 import { HomeCallbacks } from 'feature_home';
 import { AuthBiometricHelper, BiometricTokenResult, LoginCallbacks } from 'feature_auth';
 import {
@@ -178,11 +141,7 @@ import {
   SettingsNavRequest,
   SettingsPage,
   SettingsShareProtectionConfig,
-  activeChatProfile,
-  activeSpeechProfile,
-  createIdleCopilotProbeResult,
-  effectiveChatProfiles,
-  effectiveSpeechProfiles
+  createIdleCopilotProbeResult
 } from 'feature_settings';
 import {
   AUTOMATION_SUB_AUTH,
@@ -204,16 +163,21 @@ import { EntryStrings } from './EntryStrings';
 import { MeetingContinuousTask } from './MeetingContinuousTask';
 import { DEFAULT_UPDATE_PUBKEY_HEX, OhosUpdateController } from './OhosUpdateController';
 import { PipAndSubWindowController } from './PipAndSubWindowController';
-import {
-  PUSH_WAKE_TYPE_CALL_CANCELLED,
-  PUSH_WAKE_TYPE_CALL_ENDED,
-  PUSH_WAKE_TYPE_CALL_INCOMING,
-  PUSH_WAKE_TYPE_CALL_TIMEOUT,
-  PushRegistrationStore,
-  PushWakeSignal,
-  isPushWakeSignalExpired
-} from './PushRegistrationStore';
+import { PushRegistrationStore, PushWakeSignal } from './PushRegistrationStore';
 import { ScreenShareFloatingController } from './ScreenShareFloatingController';
+import { CallStatePatch, CallVoipCoordinator, CallVoipHost } from './coordinators/CallVoipCoordinator';
+import {
+  ContactsDirectoryCoordinator,
+  ContactsDirectoryHost,
+  ContactsDirectoryPatch
+} from './coordinators/ContactsDirectoryCoordinator';
+import {
+  CopilotSessionCoordinator,
+  CopilotSessionHost,
+  CopilotStatePatch
+} from './coordinators/CopilotSessionCoordinator';
+
+const LOG_TAG: string = 'AppSessionController';
 
 function createEmptyContactDirectory(): ContactDirectorySnapshot {
   return {
@@ -226,7 +190,6 @@ function createEmptyContactDirectory(): ContactDirectorySnapshot {
 
 export enum AppSecondaryRoute {
   NONE = 'none',
-  SHARE_CONSOLE = 'share_console',
   WHITEBOARD = 'whiteboard',
   ANNOTATION = 'annotation'
 }
@@ -239,6 +202,12 @@ export interface SessionUiSnapshot {
   hasSavedToken: boolean;
   biometricAvailable: boolean;
   biometricProtected: boolean;
+  biometricLoginMode: number;
+  shouldAutoPromptBiometric: boolean;
+  shouldHideUnprotectedResume: boolean;
+  showBiometricCardOnly: boolean;
+  biometricEnrollPromptVisible: boolean;
+  biometricToggleBusy: boolean;
   rememberAccount: boolean;
   autoLogin: boolean;
   regUrl: string;
@@ -269,6 +238,7 @@ export interface SessionUiSnapshot {
   callCamOn: boolean;
   updateState: AppUpdateUiState;
   statusBannerText: string;
+  statusBannerNonce: number;
   disconnectNoticeMessage: string;
   appVersion: string;
   copilotMessages: Array<CopilotMessageUi>;
@@ -293,6 +263,13 @@ export interface SessionUiSnapshot {
   shareAutoLaunchNonce: number;
   savedMinutesList: Array<SavedMeetingMinutesItem>;
   openMinutesHistorySignal: number;
+  activeSessions: Array<ActiveSessionInfo>;
+  activeSessionsLoading: boolean;
+  revokingSessionId: string;
+  viewportPageSyncPage: number;
+  viewportPageSyncPageSize: number;
+  viewportPageSyncLayoutMode: string;
+  viewportPageSyncNonce: number;
 }
 
 const ENTRY_PREFS_NAME: string = 'cohavora_entry_host';
@@ -316,6 +293,12 @@ export interface SessionUiPatch {
   hasSavedToken?: boolean;
   biometricAvailable?: boolean;
   biometricProtected?: boolean;
+  biometricLoginMode?: number;
+  shouldAutoPromptBiometric?: boolean;
+  shouldHideUnprotectedResume?: boolean;
+  showBiometricCardOnly?: boolean;
+  biometricEnrollPromptVisible?: boolean;
+  biometricToggleBusy?: boolean;
   rememberAccount?: boolean;
   autoLogin?: boolean;
   regUrl?: string;
@@ -346,6 +329,7 @@ export interface SessionUiPatch {
   callCamOn?: boolean;
   updateState?: AppUpdateUiState;
   statusBannerText?: string;
+  statusBannerNonce?: number;
   disconnectNoticeMessage?: string;
   appVersion?: string;
   copilotMessages?: Array<CopilotMessageUi>;
@@ -370,9 +354,17 @@ export interface SessionUiPatch {
   shareAutoLaunchNonce?: number;
   savedMinutesList?: Array<SavedMeetingMinutesItem>;
   openMinutesHistorySignal?: number;
+  activeSessions?: Array<ActiveSessionInfo>;
+  activeSessionsLoading?: boolean;
+  revokingSessionId?: string;
+  viewportPageSyncPage?: number;
+  viewportPageSyncPageSize?: number;
+  viewportPageSyncLayoutMode?: string;
+  viewportPageSyncNonce?: number;
 }
 
-export class AppSessionController implements EntryHostListener, AssistantHostExecutor {
+export class AppSessionController
+  implements EntryHostListener, AssistantHostExecutor, ContactsDirectoryHost, CallVoipHost, CopilotSessionHost {
   private static instance: AppSessionController | null = null;
 
   public static getOrCreate(context: common.UIAbilityContext): AppSessionController {
@@ -397,7 +389,6 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   private readonly httpClient: OpenMeetingHttpClient;
   private readonly eventStream: UserEventStreamClient = new UserEventStreamClient();
   private readonly meetingEngine: MeetingRoomEngine;
-  private activeCallId: string = '';
   private readonly ringtonePlayer: CallRingtonePlayer;
   private readonly callNotification: CallNotificationController;
   private readonly continuousTask: MeetingContinuousTask;
@@ -406,38 +397,35 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   private readonly shareFloatingController: ScreenShareFloatingController;
   private readonly updateController: OhosUpdateController = new OhosUpdateController();
   private readonly networkBoost: MeetingNetworkBoostController = new MeetingNetworkBoostController();
+  private readonly automationHost: AutomationWsHost = new AutomationWsHost();
+
+  private readonly contactsCoord: ContactsDirectoryCoordinator;
+  private readonly callCoord: CallVoipCoordinator;
+  private readonly copilotCoord: CopilotSessionCoordinator;
+
   private lastMicTaskMuted: boolean = false;
   private lastShareTaskActive: boolean = false;
-  private lastReportedCallActiveId: string = '';
-  private lastReportedCallAudioMicOn: boolean | null = null;
-  private lastReportedCallAudioSpeakerOn: boolean | null = null;
-  private systemVoipUiCallId: string = '';
-  private readonly automationHost: AutomationWsHost = new AutomationWsHost();
-  private readonly assistantSession: MeetingAssistantSession = new MeetingAssistantSession();
-  private readonly minutesHistoryStore: MeetingMinutesHistoryStore = new MeetingMinutesHistoryStore();
-  private latestOrgTree: OrgTreeModel = createEmptyOrgTree();
-
-  private callCoordinator: CallInviteCoordinatorBridge | null = null;
+  private meetingJoinOpGen: number = 0;
   private catalogCoordinator: MeetingCatalogCoordinatorBridge | null = null;
-  private presenceCoordinator: PresenceWatchCoordinatorBridge | null = null;
 
   public readonly scheduleDataSource: CohavoraLazyDataSource<ScheduledMeetingItem> =
     new CohavoraLazyDataSource<ScheduledMeetingItem>();
   public readonly historyDataSource: CohavoraLazyDataSource<MeetingRecordItem> =
     new CohavoraLazyDataSource<MeetingRecordItem>();
-  public readonly contactsDataSource: CohavoraLazyDataSource<ContactUser> =
-    new CohavoraLazyDataSource<ContactUser>();
-  public readonly friendRequestsDataSource: CohavoraLazyDataSource<FriendRequestItem> =
-    new CohavoraLazyDataSource<FriendRequestItem>();
-  public readonly starredDataSource: CohavoraLazyDataSource<ContactUser> =
-    new CohavoraLazyDataSource<ContactUser>();
-  public readonly orgTreeModel: OrgTreeLazyModel = new OrgTreeLazyModel();
+  public readonly contactsDataSource: CohavoraLazyDataSource<ContactUser>;
+  public readonly friendRequestsDataSource: CohavoraLazyDataSource<FriendRequestItem>;
+  public readonly starredDataSource: CohavoraLazyDataSource<ContactUser>;
+  public readonly orgTreeModel: OrgTreeLazyModel;
 
-  private starredIds: Set<string> = new Set<string>();
   private snapshot: SessionUiSnapshot;
   private listeners: Array<(snap: SessionUiSnapshot) => void> = [];
+  private snapshotBatchDepth: number = 0;
+  private snapshotBatchDirty: boolean = false;
   private settingsBackHandler: (() => boolean) | null = null;
   private appInForeground: boolean = true;
+  private isColdStartLogin: boolean = true;
+  private exitedFromError: boolean = false;
+  private biometricPromptActive: boolean = false;
   private bootstrapped: boolean = false;
   private authRevision: number = 0;
   private lastSyncedMeetingId: string = '';
@@ -449,37 +437,39 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   private lastSyncedCanParticipantsShare: boolean = true;
   private lastShareElapsedMs: number = 0;
   private pendingWirelessShareNonce: number = 0;
-  private historySaveTimerId: number = -1;
-  private callerBeforeAiSettings: 'lobby' | 'meeting' | null = null;
-  private readonly voiceInputController: AssistantVoiceInputController;
-  private voiceInputUnsub: (() => void) | null = null;
-  private autoMinutesDebounceTimerId: number = -1;
-  private autoMinutesCancelHandle: StreamCancelHandle | null = null;
-  private autoMinutesInFlight: boolean = false;
-  private lastAutoMinutesContentCount: number = 0;
-  private lastAutoMinutesMeetingId: string = '';
+  private returnToMeetingFromSettings: boolean = false;
   private notificationPromptAttempted: boolean = false;
-  private lastPushWakeSignature: string = '';
-  private lastPushWakeAtMs: number = 0;
-  private activeChatProbeReq: http.HttpRequest | null = null;
-  private activeSpeechProbeReq: http.HttpRequest | null = null;
-  private chatProbeEpoch: number = 0;
-  private speechProbeEpoch: number = 0;
   private lastSyncedActiveShareParticipantId: string = '';
   private lastSyncedActiveShareTrackSid: string = '';
   private lastSyncedLocalIdentity: string = '';
   private lastSyncedMicEnabled: boolean = false;
   private lastSyncedInMeeting: boolean = false;
   private lastSyncedReconnecting: boolean = false;
+  private lastSyncedHostIdentity: string = '';
+  private lastSyncedLocalRole: ParticipantRole = ParticipantRole.ATTENDEE;
+  private lastSyncedE2eeRecoveryNeeded: boolean = false;
   private cachedAccountScope: AccountScope | null = null;
   private pendingSinceSeq: number = 0;
   private lastFlushedSinceSeq: number = 0;
   private sinceSeqFlushTimerId: number = -1;
-  private contactSearchTimerId: number = -1;
-  private inFlightContactsRefresh: Promise<void> | null = null;
-  private inFlightContactsRev: number = -1;
+  private hostRefreshTimerId: number = -1;
+  private hostRefreshGeneration: number = 0;
+  private inFlightRefreshPromise: Promise<TokenRefreshOutcome> | null = null;
+  private proactiveRefreshTimerId: number = -1;
   private runtimeVersionName: string = DEFAULT_APP_VERSION_NAME;
   private runtimeVersionCode: number = DEFAULT_APP_VERSION_CODE;
+
+  private viewportLayoutModeName: string = 'speaker';
+  private viewportPageIndex: number = 0;
+  private viewportPageSize: number = 9;
+  private lastAutomationCamEnabled: boolean = false;
+  private lastAutomationE2eeEnabled: boolean = false;
+  private lastAutomationE2eeStatus: string = '';
+
+  private cachedLoginCallbacks: LoginCallbacks | null = null;
+  private cachedHomeCallbacks: HomeCallbacks | null = null;
+  private cachedContactsCallbacks: ContactsCallbacks | null = null;
+  private cachedSettingsCallbacks: SettingsCallbacks | null = null;
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -491,18 +481,30 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     this.credentialStore = new CredentialStore(context);
     this.contactsCache = new ContactSnapshotCache(context);
 
+    this.ensureLoggerNativeReady();
+
     this.httpClient = new OpenMeetingHttpClient(
       (authRev: number) => {
         if (authRev === this.httpClient.currentAuthRevision()) {
-          this.handleSessionRevoked(AppStrings.get('auth_token_expired'));
+          this.handleSessionRevoked(AppStrings.get('auth_token_expired')).catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'http.tokenExpiredRevoke', err);
+          });
         }
       },
       (authRev: number, rejection: CredentialRejection) => {
         if (authRev === this.httpClient.currentAuthRevision()) {
-          this.handleSessionRevoked(String(rejection));
+          this.handleSessionRevoked(String(rejection)).catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'http.credRejectedRevoke', err);
+          });
         }
       }
     );
+    this.httpClient.setTokenRefreshHandler((failedToken: string) => {
+      return this.refreshAccessTokenSingleFlight(failedToken);
+    });
+    this.httpClient.setCredentialRejectedV2Handler((authRev: number, rejectionV2: CredentialRejectionV2) => {
+      this.handleCredentialRejectedV2(authRev, rejectionV2);
+    });
 
     this.meetingEngine = new MeetingRoomEngine(context);
     this.ringtonePlayer = new CallRingtonePlayer(context);
@@ -511,11 +513,38 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     this.pipAndSubWindow = new PipAndSubWindowController(context);
     this.pushStore = new PushRegistrationStore(context);
     this.shareFloatingController = new ScreenShareFloatingController(context);
-    this.voiceInputController = new AssistantVoiceInputController(
+
+    this.contactsCoord = new ContactsDirectoryCoordinator(
+      this.httpClient,
+      this.eventStream,
+      this.contactsCache,
+      this
+    );
+    this.contactsDataSource = this.contactsCoord.contactsDataSource;
+    this.friendRequestsDataSource = this.contactsCoord.friendRequestsDataSource;
+    this.starredDataSource = this.contactsCoord.starredDataSource;
+    this.orgTreeModel = this.contactsCoord.orgTreeModel;
+
+    this.callCoord = new CallVoipCoordinator(
+      this.httpClient,
+      this.eventStream,
+      this.meetingEngine,
+      this.ringtonePlayer,
+      this.callNotification,
+      this.continuousTask,
+      this.pushStore,
+      this.networkBoost,
+      this.credentialStore,
+      this
+    );
+
+    this.copilotCoord = new CopilotSessionCoordinator(
       context,
-      (tap: ((pcm16k: ArrayBuffer) => void) | null) => {
-        this.meetingEngine.setVoiceInputPcmTap(tap);
-      }
+      this.aiSecretStore,
+      this.aiHistoryStore,
+      this.httpClient,
+      this.meetingEngine,
+      this
     );
 
     const initialSettings: UserSettings = this.settingsStore.load();
@@ -528,7 +557,8 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       if (bInfo.versionCode > 0) {
         this.runtimeVersionCode = bInfo.versionCode;
       }
-    } catch (_bErr) {
+    } catch (bErr) {
+      CohavoraLogger.debug(LOG_TAG, 'bundleInfo.init', CohavoraLogger.formatSafeError(bErr as Object));
     }
 
     this.snapshot = {
@@ -539,6 +569,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       hasSavedToken: false,
       biometricAvailable: false,
       biometricProtected: false,
+      biometricLoginMode: 0,
+      shouldAutoPromptBiometric: false,
+      shouldHideUnprotectedResume: false,
+      showBiometricCardOnly: false,
+      biometricEnrollPromptVisible: false,
+      biometricToggleBusy: false,
       rememberAccount: true,
       autoLogin: true,
       regUrl: String(this.hostPrefs.getSync(KEY_SAVED_REG_URL, '')),
@@ -569,6 +605,7 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       callCamOn: true,
       updateState: createIdleAppUpdateUiState(),
       statusBannerText: '',
+      statusBannerNonce: 0,
       disconnectNoticeMessage: '',
       appVersion: this.runtimeVersionName,
       copilotMessages: [],
@@ -591,38 +628,33 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       reopenLobbyCopilotNonce: 0,
       reopenMeetingCopilotNonce: 0,
       shareAutoLaunchNonce: 0,
-      savedMinutesList: this.minutesHistoryStore.load(context.filesDir),
-      openMinutesHistorySignal: 0
+      savedMinutesList: this.copilotCoord.loadInitialSavedMinutes(),
+      openMinutesHistorySignal: 0,
+      activeSessions: [],
+      activeSessionsLoading: false,
+      revokingSessionId: '',
+      viewportPageSyncPage: 0,
+      viewportPageSyncPageSize: 0,
+      viewportPageSyncLayoutMode: '',
+      viewportPageSyncNonce: 0
     };
+    this.eventStream.setRecoverableAccessExpiredHandler((failedToken: string) => {
+      return this.refreshAccessTokenSingleFlight(failedToken);
+    });
 
     const fgVal: boolean | undefined = AppStorage.get<boolean>(COHAVORA_APP_FOREGROUND_KEY);
     this.appInForeground = fgVal !== undefined ? fgVal : true;
 
     this.pushStore.onWakeSignal = (signal: PushWakeSignal) => {
-      this.handlePushWakeSignal(signal).catch(() => {});
+      this.callCoord.handlePushWakeSignal(signal).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'pushWakeSignal', err);
+      });
     };
-    this.bindCallDeclineReceiver();
-
+    this.callCoord.bindCallDeclineReceiver();
     this.wireEngineCallbacks();
-    this.wireVoipUiEvents();
-    this.voiceInputUnsub = this.voiceInputController.subscribe((st: VoiceInputUiState) => {
-      this.patchSnapshot({ voiceInputState: st });
-    });
-    this.assistantSession.setListener((msgs: Array<CopilotMessageUi>, busy: boolean) => {
-      this.patchSnapshot({
-        copilotMessages: msgs,
-        copilotBusy: busy
-      });
-    });
-    this.assistantSession.setConversationListener((convState: CopilotConversationUiState) => {
-      this.patchSnapshot({
-        copilotConversationState: convState,
-        copilotBusy: convState.streaming
-      });
-    });
-    this.assistantSession.setPersistenceListener((_state: PersistedCopilotState) => {
-      this.scheduleAiHistorySave();
-    });
+    this.callCoord.wireVoipUiEvents();
+    this.copilotCoord.bindListeners();
+
     this.meetingEngine.setCaptionAgentCredRequester(
       async (meetingId: string, forceTakeover: boolean, targetLanguage: string): Promise<Record<string, Object> | null> => {
         const res = await this.httpClient.requestRoomCaptionAgent(meetingId, forceTakeover, targetLanguage);
@@ -640,135 +672,63 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       }
     );
     this.meetingEngine.setParticipantNameResolver((identity: string): string => {
-      return this.resolveDirectoryDisplayName(identity);
+      return this.contactsCoord.resolveDirectoryDisplayName(identity);
     });
     this.meetingEngine.setPreLeaveTranscriptHook((snap: MeetingUiState) => {
-      this.autoSaveMeetingMinutesIfEnabled(snap);
+      this.copilotCoord.autoSaveMeetingMinutesIfEnabled(snap);
     });
     EntryRuntimeBridge.setHostListener(this);
   }
 
-  private viewportLayoutModeName: string = 'grid';
-  private viewportPageIndex: number = 0;
-  private viewportPageSize: number = 9;
-  private lastAutomationCamEnabled: boolean = false;
-  private lastAutomationE2eeEnabled: boolean = false;
-  private lastAutomationE2eeStatus: string = '';
-
-  private wireVoipUiEvents(): void {
-    PushRegistrationStore.bindVoipCallUiEvents((info: voipCall.VoipCallUiEventInfo) => {
-      const evt: voipCall.VoipCallUiEvent = info.voipCallUiEvent;
-      if (
-        evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_VOICE_ANSWER ||
-        evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_VIDEO_ANSWER
-      ) {
-        if (info.callId.length > 0) {
-          this.acceptIncomingCall(info.callId).catch(() => {});
-        }
-      } else if (evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_REJECT) {
-        if (info.callId.length > 0) {
-          this.declineIncomingCall(info.callId).catch(() => {});
-        }
-      } else if (evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_HANGUP) {
-        this.hangupCall().catch(() => {});
-      } else if (evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_MUTED) {
-        if (this.meetingEngine.getState().micEnabled) {
-          this.meetingEngine.toggleMicrophone(true).catch(() => {});
-        }
-      } else if (evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_UNMUTED) {
-        if (!this.meetingEngine.getState().micEnabled) {
-          this.meetingEngine.toggleMicrophone(true).catch(() => {});
-        }
-      } else if (evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_SPEAKER_ON) {
-        if (!this.meetingEngine.getState().speakerEnabled) {
-          this.meetingEngine.toggleSpeaker();
-        }
-      } else if (evt === voipCall.VoipCallUiEvent.VOIP_CALL_EVENT_SPEAKER_OFF) {
-        if (this.meetingEngine.getState().speakerEnabled) {
-          this.meetingEngine.toggleSpeaker();
-        }
+  private ensureLoggerNativeReady(): void {
+    if (CohavoraLogger.isNativeReady()) {
+      return;
+    }
+    try {
+      if (KernelNativeBridge.ensureRuntimeInitialized() > 0) {
+        CohavoraLogger.setNativeReady(true);
       }
-    });
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'ensureLoggerNativeReady', CohavoraLogger.formatSafeError(err as Object));
+    }
+  }
+
+  private buildDefaultAiProfileName(useZh: boolean, scope: AiSettingsProfileScope, index: number): string {
+    if (scope === 'chat') {
+      return useZh ? `配置 ${index}` : `Profile ${index}`;
+    }
+    return useZh ? `语音配置 ${index}` : `Speech Profile ${index}`;
+  }
+
+  private buildCopilotQuickPromptHints(useZh: boolean, inMeeting: boolean): Array<string> {
+    if (inMeeting) {
+      return useZh
+        ? ['总结刚才讨论的重点与待办', '检查当前会议网络与音视频状态', '列出参会人员与未静音成员']
+        : ['Summarize recent discussion and action items', 'Diagnose current meeting network and media', 'List participants and active microphones'];
+    }
+    return useZh
+      ? ['查看我接下来的预约会议', '帮我查找联系人并拨打视频通话', '检查入会默认音视频与字幕偏好']
+      : ['Show my upcoming scheduled meetings', 'Find a contact and start a video call', 'Check my default join media preferences'];
   }
 
   private wireEngineCallbacks(): void {
     this.meetingEngine.addStateListener((mState: MeetingUiState) => {
-      const isDirectCall: boolean = this.activeCallId.length > 0;
-      const nextInMeeting: boolean = mState.meetingId.length > 0 && !isDirectCall;
-
-      if (isDirectCall) {
-        const nextHandle: number = this.meetingEngine.getRoomHandle();
-        let updatedSession: CallSession | null = this.snapshot.callSession;
-        if (updatedSession !== null && mState.connected && updatedSession.phase === CallPhase.CONNECTING) {
-          updatedSession = {
-            callId: updatedSession.callId,
-            roomName: updatedSession.roomName,
-            livekitUrl: updatedSession.livekitUrl,
-            livekitToken: updatedSession.livekitToken,
-            e2eeRequired: updatedSession.e2eeRequired,
-            peerUserId: updatedSession.peerUserId,
-            peerNickname: updatedSession.peerNickname,
-            peerFaceUrl: updatedSession.peerFaceUrl,
-            callType: updatedSession.callType,
-            phase: CallPhase.CONNECTED,
-            isIncoming: updatedSession.isIncoming,
-            startedAtMs: updatedSession.startedAtMs,
-            connectedAtMs: Date.now(),
-            endReason: ''
-          };
-          if (this.lastReportedCallActiveId !== updatedSession.callId) {
-            this.lastReportedCallActiveId = updatedSession.callId;
-            PushRegistrationStore.reportCallState(
-              updatedSession.callId,
-              voipCall.VoipCallState.VOIP_CALL_STATE_ACTIVE,
-              updatedSession.callType === CallType.VIDEO
-            ).catch(() => {});
+      if (
+        this.callCoord.handleEngineStateForDirectCall(
+          mState,
+          this.lastSyncedScreenShareEnabled,
+          this.lastSyncedActiveShareParticipantId,
+          (enabled: boolean, participantId: string) => {
+            this.lastSyncedScreenShareEnabled = enabled;
+            this.lastSyncedActiveShareParticipantId = participantId;
           }
-        }
-        if (this.activeCallId.length > 0 && this.lastReportedCallAudioMicOn !== mState.micEnabled) {
-          this.lastReportedCallAudioMicOn = mState.micEnabled;
-          PushRegistrationStore.reportCallAudio(
-            this.activeCallId,
-            mState.micEnabled
-              ? voipCall.CallAudioEvent.AUDIO_EVENT_UNMUTED
-              : voipCall.CallAudioEvent.AUDIO_EVENT_MUTED
-          ).catch(() => {});
-        }
-        if (this.activeCallId.length > 0 && this.lastReportedCallAudioSpeakerOn !== mState.speakerEnabled) {
-          this.lastReportedCallAudioSpeakerOn = mState.speakerEnabled;
-          PushRegistrationStore.reportCallAudio(
-            this.activeCallId,
-            mState.speakerEnabled
-              ? voipCall.CallAudioEvent.AUDIO_EVENT_SPEAKER_ON
-              : voipCall.CallAudioEvent.AUDIO_EVENT_SPEAKER_OFF
-          ).catch(() => {});
-        }
-        const snap: SessionUiSnapshot = this.snapshot;
-        const callChanged: boolean =
-          snap.inMeeting !== false ||
-          snap.callSession !== updatedSession ||
-          snap.callRoomHandle !== nextHandle ||
-          snap.callMicOn !== mState.micEnabled ||
-          snap.callSpeakerOn !== mState.speakerEnabled ||
-          snap.callCamOn !== mState.cameraEnabled ||
-          mState.screenShareEnabled !== this.lastSyncedScreenShareEnabled ||
-          mState.activeShareParticipantId !== this.lastSyncedActiveShareParticipantId;
-        if (!callChanged) {
-          return;
-        }
-        this.lastSyncedScreenShareEnabled = mState.screenShareEnabled;
-        this.lastSyncedActiveShareParticipantId = mState.activeShareParticipantId;
-        this.patchSnapshot({
-          inMeeting: false,
-          callSession: updatedSession,
-          callRoomHandle: nextHandle,
-          callMicOn: mState.micEnabled,
-          callSpeakerOn: mState.speakerEnabled,
-          callCamOn: mState.cameraEnabled
-        });
-        this.syncMeetingAndCallPlatformState();
+        )
+      ) {
         return;
       }
+
+      const nextInMeeting: boolean = mState.meetingId.length > 0 && this.callCoord.getActiveCallId().length === 0;
+      this.copilotCoord.handleChatActivityForAutoMinutes(mState, nextInMeeting);
 
       const prevConnected: boolean = this.lastSyncedMeetingConnected;
       const prevShare: boolean = this.lastSyncedScreenShareEnabled;
@@ -798,25 +758,10 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         mState.e2eeEnabled !== prevE2eeEnabled ||
         mState.e2eeStatusText !== prevE2eeStatus ||
         nextInMeeting !== prevInMeeting ||
-        mState.reconnecting !== prevReconnecting;
-      if (nextInMeeting && mState.connected && this.snapshot.settings.copilotAutoMinutes) {
-        const curCount: number = mState.transcripts.length + mState.chatMessages.length;
-        if (mState.meetingId !== this.lastAutoMinutesMeetingId) {
-          this.lastAutoMinutesMeetingId = mState.meetingId;
-          this.lastAutoMinutesContentCount = 0;
-        }
-        if (curCount > 0 && curCount > this.lastAutoMinutesContentCount) {
-          this.lastAutoMinutesContentCount = curCount;
-          this.scheduleAutoMeetingMinutesRefresh(mState);
-        }
-      } else if (!nextInMeeting) {
-        this.lastAutoMinutesMeetingId = '';
-        this.lastAutoMinutesContentCount = 0;
-        if (this.autoMinutesDebounceTimerId >= 0) {
-          clearTimeout(this.autoMinutesDebounceTimerId);
-          this.autoMinutesDebounceTimerId = -1;
-        }
-      }
+        mState.reconnecting !== prevReconnecting ||
+        mState.hostIdentity !== this.lastSyncedHostIdentity ||
+        mState.localRole !== this.lastSyncedLocalRole ||
+        mState.e2eeRecoveryNeeded !== this.lastSyncedE2eeRecoveryNeeded;
 
       if (!changed) {
         return;
@@ -834,6 +779,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       this.lastSyncedMicEnabled = mState.micEnabled;
       this.lastSyncedInMeeting = nextInMeeting;
       this.lastSyncedReconnecting = mState.reconnecting;
+      this.lastSyncedHostIdentity = mState.hostIdentity;
+      this.lastSyncedLocalRole = mState.localRole;
+      this.lastSyncedE2eeRecoveryNeeded = mState.e2eeRecoveryNeeded;
       this.lastAutomationCamEnabled = mState.cameraEnabled;
       this.lastAutomationE2eeEnabled = mState.e2eeEnabled;
       this.lastAutomationE2eeStatus = mState.e2eeStatusText;
@@ -863,15 +811,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         meetingState: mState,
         inMeeting: nextInMeeting,
         callRoomHandle: 0,
-        activeRoute: consumeShareNonce > 0 ? AppSecondaryRoute.SHARE_CONSOLE : undefined,
+        activeRoute: consumeShareNonce > 0 ? AppSecondaryRoute.NONE : undefined,
         shareAutoLaunchNonce: consumeShareNonce > 0 ? consumeShareNonce : undefined
       });
       this.syncMeetingAndCallPlatformState();
 
-      if (
-        nextInMeeting !== prevInMeeting ||
-        mState.connected !== prevConnected
-      ) {
+      if (nextInMeeting !== prevInMeeting || mState.connected !== prevConnected) {
         const lcOut: Record<string, Object> = {};
         lcOut['inMeeting'] = nextInMeeting;
         lcOut['connected'] = mState.connected;
@@ -917,22 +862,19 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     });
 
     this.meetingEngine.setDisconnectNoticeListener((_reasonCode: string, message: string) => {
-      if (this.snapshot.inMeeting || this.activeCallId.length > 0) {
-        const endedCallId: string = this.activeCallId;
-        this.activeCallId = '';
+      if (this.snapshot.inMeeting || this.callCoord.getActiveCallId().length > 0) {
+        const endedCallId: string = this.callCoord.handleEngineDisconnectForCall();
         this.networkBoost.deactivate();
-        if (endedCallId.length > 0) {
-          this.lastReportedCallActiveId = '';
-          this.lastReportedCallAudioMicOn = null;
-          this.lastReportedCallAudioSpeakerOn = null;
-          PushRegistrationStore.reportCallState(
-            endedCallId,
-            voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
-          ).catch(() => {});
-        }
-        this.pipAndSubWindow.cleanupAll().catch(() => {});
-        this.shareFloatingController.hide().catch(() => {});
-        this.continuousTask.stop().catch(() => {});
+        this.pipAndSubWindow.cleanupAll().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'disconnect.cleanupPip', err);
+        });
+        this.shareFloatingController.hide().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'disconnect.hideShareBar', err);
+        });
+        this.continuousTask.stop().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'disconnect.stopTask', err);
+        });
+        this.viewportPageIndex = 0;
         this.patchSnapshot({
           inMeeting: false,
           pipActive: false,
@@ -941,11 +883,18 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           callRoomHandle: endedCallId.length > 0 ? 0 : this.snapshot.callRoomHandle,
           activeRoute: AppSecondaryRoute.NONE,
           activeTab: 'home',
-          disconnectNoticeMessage: message
+          disconnectNoticeMessage: message,
+          viewportPageSyncPage: 0,
+          viewportPageSyncPageSize: 0,
+          viewportPageSyncLayoutMode: '',
+          viewportPageSyncNonce: 0
         });
         if (this.meetingEngine.getRoomHandle() > 0) {
-          this.meetingEngine.leaveMeeting('disconnected').catch(() => {});
+          this.meetingEngine.leaveMeeting('disconnected').catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'disconnect.leaveMeeting', err);
+          });
         }
+        this.stopMeetingHostRefresh();
         this.syncMeetingAndCallPlatformState();
       }
     });
@@ -957,13 +906,17 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       if (connState === EventStreamConnectionState.CONNECTED) {
         const s: AuthSession | null = this.snapshot.session;
         if (s !== null && s.userId.length > 0) {
-          this.pushStore.syncToServer(this.httpClient, s.userId, s.serverBaseUrl).catch(() => {});
+          this.pushStore.syncToServer(this.httpClient, s.userId, s.serverBaseUrl).catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'eventStream.syncPush', err);
+          });
         }
       } else if (
         connState === EventStreamConnectionState.DISCONNECTED ||
         connState === EventStreamConnectionState.RECONNECTING
       ) {
-        this.flushPendingSinceSeq().catch(() => {});
+        this.flushPendingSinceSeq().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'eventStream.flushSinceSeq', err);
+        });
       }
     });
 
@@ -972,16 +925,24 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     });
 
     this.pipAndSubWindow.onPipMicToggle = () => {
-      this.meetingEngine.toggleMicrophone(true);
+      this.meetingEngine.toggleMicrophone(true).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'pip.micToggle', err);
+      });
     };
     this.pipAndSubWindow.onPipCameraSwitch = () => {
-      this.meetingEngine.toggleCamera(true);
+      this.meetingEngine.toggleCamera(true).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'pip.camToggle', err);
+      });
     };
     this.pipAndSubWindow.onPipHangup = () => {
-      if (this.activeCallId.length > 0) {
-        this.hangupCall();
+      if (this.callCoord.getActiveCallId().length > 0) {
+        this.hangupCall().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'pip.hangupCall', err);
+        });
       } else {
-        this.leaveOrEndMeeting(false);
+        this.leaveOrEndMeeting(false).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'pip.leaveMeeting', err);
+        });
       }
     };
     this.pipAndSubWindow.onPipActiveChanged = (active: boolean) => {
@@ -990,18 +951,26 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       }
     };
     this.continuousTask.onToggleMute = () => {
-      this.meetingEngine.toggleMicrophone(true);
+      this.meetingEngine.toggleMicrophone(true).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'task.micToggle', err);
+      });
     };
     this.continuousTask.onAnswer = () => {
       if (this.snapshot.incomingBanner !== null && this.snapshot.incomingBanner.callId.length > 0) {
-        this.acceptIncomingCall(this.snapshot.incomingBanner.callId);
+        this.acceptIncomingCall(this.snapshot.incomingBanner.callId).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.answer', err);
+        });
       }
     };
     this.continuousTask.onHangup = () => {
-      if (this.activeCallId.length > 0) {
-        this.hangupCall();
+      if (this.callCoord.getActiveCallId().length > 0) {
+        this.hangupCall().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.hangupCall', err);
+        });
       } else if (this.snapshot.inMeeting) {
-        this.leaveOrEndMeeting(false);
+        this.leaveOrEndMeeting(false).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.leaveMeeting', err);
+        });
       }
     };
   }
@@ -1047,7 +1016,8 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     const leavingOrEnteringSettings: boolean =
       this.snapshot.activeTab === 'settings' || safeTab === 'settings';
     if (leavingOrEnteringSettings) {
-      this.callerBeforeAiSettings = null;
+      this.copilotCoord.clearCallerBeforeAiSettings();
+      this.returnToMeetingFromSettings = false;
     }
     this.patchSnapshot({
       activeTab: safeTab,
@@ -1060,17 +1030,32 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     });
   }
 
+  public openMeetingSettings(): void {
+    this.selectTab('settings');
+    this.returnToMeetingFromSettings = this.snapshot.inMeeting;
+  }
+
   public consumeSettingsNavRequest(): void {
     if (this.snapshot.settingsNavRequest !== null) {
       this.patchSnapshot({ settingsNavRequest: null });
     }
   }
 
+  public consumeWirelessShareLaunch(nonce: number): void {
+    if (this.snapshot.shareAutoLaunchNonce === nonce) {
+      this.patchSnapshot({ shareAutoLaunchNonce: 0 });
+    }
+  }
+
   public openSecondaryRoute(route: AppSecondaryRoute): void {
+    if (route !== AppSecondaryRoute.NONE) {
+      this.meetingEngine.setRemoteControlViewVisible(false);
+    }
     this.patchSnapshot({ activeRoute: route });
   }
 
   public dismissSecondaryRoute(): void {
+    this.meetingEngine.setRemoteControlViewVisible(false);
     this.patchSnapshot({ activeRoute: AppSecondaryRoute.NONE });
   }
 
@@ -1088,7 +1073,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   }
 
   public requestManualPip(): void {
-    this.pipAndSubWindow.startManualPip().catch(() => {});
+    this.pipAndSubWindow.startManualPip().catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'requestManualPip', err);
+    });
   }
 
   public dismissDisconnectNotice(): void {
@@ -1113,53 +1100,101 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       return;
     }
     this.bootstrapped = true;
+    this.ensureLoggerNativeReady();
 
     try {
       if (this.hostPrefs.hasSync(KEY_LOCAL_E2EE_KEY)) {
         this.hostPrefs.deleteSync(KEY_LOCAL_E2EE_KEY);
         await this.hostPrefs.flush();
       }
-      await this.settingsStore.loadServiceKeys();
-    } catch (_) {
-      this.patchSnapshot({ statusBannerText: AppStrings.get('storage_credential_save_failed') });
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'bootstrap.clearHostE2eeKey', err as Object);
     }
     const settings: UserSettings = this.settingsStore.load();
-    await this.preloadProfileSecrets(settings);
-    this.patchSnapshot({ settings: settings });
-    this.applySettingsSideEffects(settings);
-    this.httpClient.configureEndpoint(settings.serverUrl, settings.allowHttpCleartext);
-    this.syncSecretAndEngineSettings(settings);
-    this.loadAiHistoryForCurrentAccount();
+    await this.copilotCoord.preloadProfileSecrets(settings);
+    this.runSnapshotBatch(() => {
+      this.patchSnapshot({ settings: settings });
+      this.applySettingsSideEffects(settings);
+      this.httpClient.configureEndpoint(settings.serverUrl, settings.allowHttpCleartext);
+      this.copilotCoord.syncSecretAndEngineSettings(settings);
+      this.copilotCoord.loadAiHistoryForCurrentAccount();
+    });
 
     try {
       const loginPrefs: LoginPrefs = this.credentialStore.getLoginPrefs();
       const bioAvailable: boolean = AuthBiometricHelper.isDeviceBiometricReady();
-      const bioProtected: boolean = this.credentialStore.isBiometricProtected();
+      let bioProtected: boolean = this.credentialStore.isBiometricProtected();
+      let lockedByUser: boolean = this.credentialStore.isLockedByUser();
       const saved: AuthSession | null = bioProtected ? null : await this.credentialStore.loadActiveSession();
-      const hasValidSaved: boolean = bioProtected
+      let hasValidSaved: boolean = bioProtected
         ? await this.credentialStore.hasSavedSessionAvailable()
         : (saved !== null && !this.credentialStore.isSessionExpired(saved));
+      let decision = BusinessNativeBridge.biometricPolicyEvaluate({
+        hasSavedToken: hasValidSaved,
+        biometricProtected: bioProtected,
+        deviceBiometricReady: bioAvailable,
+        lockedByUser: lockedByUser,
+        exitedFromError: this.exitedFromError,
+        rememberAccount: loginPrefs.rememberAccount,
+        enrollPromptDismissed: false,
+        isGuest: false,
+        isColdStart: true,
+        biometricPromptActive: this.biometricPromptActive
+      });
+      let bootstrapInfo: string = '';
+      if (decision.shouldInvalidateBiometricBinding) {
+        await this.credentialStore.clearActiveSession();
+        bioProtected = false;
+        lockedByUser = false;
+        hasValidSaved = false;
+        bootstrapInfo = EntryStrings.biometricInvalidatedBanner();
+        decision = BusinessNativeBridge.biometricPolicyEvaluate({
+          hasSavedToken: false,
+          biometricProtected: false,
+          deviceBiometricReady: bioAvailable,
+          lockedByUser: false,
+          exitedFromError: this.exitedFromError,
+          rememberAccount: loginPrefs.rememberAccount,
+          enrollPromptDismissed: false,
+          isGuest: false,
+          isColdStart: true,
+          biometricPromptActive: this.biometricPromptActive
+        });
+      }
       const restoreDecision: number = BusinessNativeBridge.accountEvaluateSavedSession(
         loginPrefs.rememberAccount,
         hasValidSaved && !bioProtected,
         true,
         loginPrefs.autoLogin
       );
+      const savedAcc: string = saved !== null && saved.account !== undefined ? saved.account.trim() : '';
       const resolvedSavedAcc: string = loginPrefs.rememberAccount
-        ? (saved !== null ? saved.userId : (loginPrefs.lastAccount.length > 0 ? loginPrefs.lastAccount : this.snapshot.savedAccount))
+        ? (savedAcc.length > 0
+            ? savedAcc
+            : (loginPrefs.lastAccount.length > 0
+                ? loginPrefs.lastAccount
+                : (this.snapshot.savedAccount.length > 0
+                    ? this.snapshot.savedAccount
+                    : (saved !== null ? saved.userId : ''))))
         : '';
       this.patchSnapshot({
         hasSavedToken: hasValidSaved,
         biometricAvailable: bioAvailable,
         biometricProtected: bioProtected && hasValidSaved,
+        biometricLoginMode: decision.loginMode,
+        shouldAutoPromptBiometric: decision.shouldAutoPromptBiometric,
+        shouldHideUnprotectedResume: decision.shouldHideUnprotectedResume,
+        showBiometricCardOnly: decision.showPasswordFormAndBiometricCardOnly,
         rememberAccount: loginPrefs.rememberAccount,
         autoLogin: loginPrefs.autoLogin,
-        savedAccount: resolvedSavedAcc
+        savedAccount: resolvedSavedAcc,
+        authInfo: bootstrapInfo
       });
-      if (!bioProtected && restoreDecision === 2 && hasValidSaved && saved !== null) {
-        await this.completeAuthenticatedLogin(saved, false);
+      if (decision.loginMode === 1 && restoreDecision === 2 && hasValidSaved && saved !== null) {
+        await this.completeAuthenticatedLogin(saved, false, false);
       }
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'bootstrap.sessionRestore', err as Object);
     } finally {
       this.patchSnapshot({ initialized: true });
     }
@@ -1186,102 +1221,340 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       this.hostPrefs.putSync(KEY_SHARE_CLARITY, opts.highClarity);
       this.hostPrefs.putSync(KEY_SHARE_SKIP, opts.skipPromptNextTime);
       this.hostPrefs.flush();
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'saveShareOptions', err as Object);
+    }
+  }
+
+  public runSnapshotBatch(fn: () => void): void {
+    this.snapshotBatchDepth += 1;
+    try {
+      fn();
+    } finally {
+      this.snapshotBatchDepth -= 1;
+      if (this.snapshotBatchDepth === 0 && this.snapshotBatchDirty) {
+        this.snapshotBatchDirty = false;
+        this.emitSnapshot();
+      }
+    }
+  }
+
+  private emitSnapshot(): void {
+    const snap: SessionUiSnapshot = this.snapshot;
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i](snap);
     }
   }
 
   private patchSnapshot(patch: SessionUiPatch): void {
     const s: SessionUiSnapshot = this.snapshot;
-    const next: SessionUiSnapshot = {
-      initialized: patch.initialized !== undefined ? patch.initialized : s.initialized,
-      session: patch.session !== undefined ? patch.session : s.session,
-      profile: patch.profile !== undefined ? patch.profile : s.profile,
-      savedAccount: patch.savedAccount !== undefined ? patch.savedAccount : s.savedAccount,
-      hasSavedToken: patch.hasSavedToken !== undefined ? patch.hasSavedToken : s.hasSavedToken,
-      biometricAvailable: patch.biometricAvailable !== undefined ? patch.biometricAvailable : s.biometricAvailable,
-      biometricProtected: patch.biometricProtected !== undefined ? patch.biometricProtected : s.biometricProtected,
-      rememberAccount: patch.rememberAccount !== undefined ? patch.rememberAccount : s.rememberAccount,
-      autoLogin: patch.autoLogin !== undefined ? patch.autoLogin : s.autoLogin,
-      regUrl: patch.regUrl !== undefined ? patch.regUrl : s.regUrl,
-      authBusy: patch.authBusy !== undefined ? patch.authBusy : s.authBusy,
-      authError: patch.authError !== undefined ? patch.authError : s.authError,
-      authInfo: patch.authInfo !== undefined ? patch.authInfo : s.authInfo,
-      settings: patch.settings !== undefined ? patch.settings : s.settings,
-      activeTab: patch.activeTab !== undefined ? patch.activeTab : s.activeTab,
-      activeRoute: patch.activeRoute !== undefined ? patch.activeRoute : s.activeRoute,
-      settingsInSubPage: patch.settingsInSubPage !== undefined ? patch.settingsInSubPage : s.settingsInSubPage,
-      settingsNavRequest: patch.settingsNavRequest !== undefined ? patch.settingsNavRequest : s.settingsNavRequest,
-      settingsResetToRootNonce: patch.settingsResetToRootNonce !== undefined
-        ? patch.settingsResetToRootNonce
-        : s.settingsResetToRootNonce,
-      catalog: patch.catalog !== undefined ? patch.catalog : s.catalog,
-      directory: patch.directory !== undefined ? patch.directory : s.directory,
-      presence: patch.presence !== undefined ? patch.presence : s.presence,
-      contactSearchQuery: patch.contactSearchQuery !== undefined ? patch.contactSearchQuery : s.contactSearchQuery,
-      contactsBusy: patch.contactsBusy !== undefined ? patch.contactsBusy : s.contactsBusy,
-      inMeeting: patch.inMeeting !== undefined ? patch.inMeeting : s.inMeeting,
-      pipActive: patch.pipActive !== undefined ? patch.pipActive : s.pipActive,
-      meetingState: patch.meetingState !== undefined ? patch.meetingState : s.meetingState,
-      shareOptions: patch.shareOptions !== undefined ? patch.shareOptions : s.shareOptions,
-      landscapeShareRequested: patch.landscapeShareRequested !== undefined
-        ? patch.landscapeShareRequested
-        : s.landscapeShareRequested,
-      incomingBanner: patch.incomingBanner !== undefined ? patch.incomingBanner : s.incomingBanner,
-      callSession: patch.callSession !== undefined ? patch.callSession : s.callSession,
-      callRoomHandle: patch.callRoomHandle !== undefined ? patch.callRoomHandle : s.callRoomHandle,
-      callMicOn: patch.callMicOn !== undefined ? patch.callMicOn : s.callMicOn,
-      callSpeakerOn: patch.callSpeakerOn !== undefined ? patch.callSpeakerOn : s.callSpeakerOn,
-      callCamOn: patch.callCamOn !== undefined ? patch.callCamOn : s.callCamOn,
-      updateState: patch.updateState !== undefined ? patch.updateState : s.updateState,
-      statusBannerText: patch.statusBannerText !== undefined ? patch.statusBannerText : s.statusBannerText,
-      disconnectNoticeMessage: patch.disconnectNoticeMessage !== undefined
-        ? patch.disconnectNoticeMessage
-        : s.disconnectNoticeMessage,
-      appVersion: patch.appVersion !== undefined ? patch.appVersion : s.appVersion,
-      copilotMessages: patch.copilotMessages !== undefined ? patch.copilotMessages : s.copilotMessages,
-      copilotBusy: patch.copilotBusy !== undefined ? patch.copilotBusy : s.copilotBusy,
-      copilotConversationState: patch.copilotConversationState !== undefined
-        ? patch.copilotConversationState
-        : s.copilotConversationState,
-      copilotEndpointConfigured: patch.copilotEndpointConfigured !== undefined
-        ? patch.copilotEndpointConfigured
-        : s.copilotEndpointConfigured,
-      copilotProfileSummary: patch.copilotProfileSummary !== undefined
-        ? patch.copilotProfileSummary
-        : s.copilotProfileSummary,
-      copilotPendingImages: patch.copilotPendingImages !== undefined
-        ? patch.copilotPendingImages
-        : s.copilotPendingImages,
-      voiceInputState: patch.voiceInputState !== undefined ? patch.voiceInputState : s.voiceInputState,
-      hasChatSecret: patch.hasChatSecret !== undefined ? patch.hasChatSecret : s.hasChatSecret,
-      hasSpeechSecret: patch.hasSpeechSecret !== undefined ? patch.hasSpeechSecret : s.hasSpeechSecret,
-      savedChatKeyMismatch: patch.savedChatKeyMismatch !== undefined
-        ? patch.savedChatKeyMismatch
-        : s.savedChatKeyMismatch,
-      chatProbeResult: patch.chatProbeResult !== undefined ? patch.chatProbeResult : s.chatProbeResult,
-      speechProbeResult: patch.speechProbeResult !== undefined ? patch.speechProbeResult : s.speechProbeResult,
-      minutesGenerating: patch.minutesGenerating !== undefined ? patch.minutesGenerating : s.minutesGenerating,
-      minutesErrorText: patch.minutesErrorText !== undefined ? patch.minutesErrorText : s.minutesErrorText,
-      minutesSourceLabel: patch.minutesSourceLabel !== undefined ? patch.minutesSourceLabel : s.minutesSourceLabel,
-      catalogLoading: patch.catalogLoading !== undefined ? patch.catalogLoading : s.catalogLoading,
-      actionBusy: patch.actionBusy !== undefined ? patch.actionBusy : s.actionBusy,
-      reopenLobbyCopilotNonce: patch.reopenLobbyCopilotNonce !== undefined
-        ? patch.reopenLobbyCopilotNonce
-        : s.reopenLobbyCopilotNonce,
-      reopenMeetingCopilotNonce: patch.reopenMeetingCopilotNonce !== undefined
-        ? patch.reopenMeetingCopilotNonce
-        : s.reopenMeetingCopilotNonce,
-      shareAutoLaunchNonce: patch.shareAutoLaunchNonce !== undefined
-        ? patch.shareAutoLaunchNonce
-        : s.shareAutoLaunchNonce,
-      savedMinutesList: patch.savedMinutesList !== undefined ? patch.savedMinutesList : s.savedMinutesList,
-      openMinutesHistorySignal: patch.openMinutesHistorySignal !== undefined
-        ? patch.openMinutesHistorySignal
-        : s.openMinutesHistorySignal
+    const hasNewBannerText: boolean =
+      patch.statusBannerText !== undefined && patch.statusBannerText.length > 0;
+
+    const nextInitialized: boolean = patch.initialized !== undefined ? patch.initialized : s.initialized;
+    const nextSession: AuthSession | null = patch.session !== undefined ? patch.session : s.session;
+    const nextProfile: UserProfile | null = patch.profile !== undefined ? patch.profile : s.profile;
+    const nextSavedAccount: string = patch.savedAccount !== undefined ? patch.savedAccount : s.savedAccount;
+    const nextHasSavedToken: boolean = patch.hasSavedToken !== undefined ? patch.hasSavedToken : s.hasSavedToken;
+    const nextBiometricAvailable: boolean = patch.biometricAvailable !== undefined ? patch.biometricAvailable : s.biometricAvailable;
+    const nextBiometricProtected: boolean = patch.biometricProtected !== undefined ? patch.biometricProtected : s.biometricProtected;
+    const nextBiometricLoginMode: number = patch.biometricLoginMode !== undefined ? patch.biometricLoginMode : s.biometricLoginMode;
+    const nextShouldAutoPromptBiometric: boolean = patch.shouldAutoPromptBiometric !== undefined
+      ? patch.shouldAutoPromptBiometric
+      : s.shouldAutoPromptBiometric;
+    const nextShouldHideUnprotectedResume: boolean = patch.shouldHideUnprotectedResume !== undefined
+      ? patch.shouldHideUnprotectedResume
+      : s.shouldHideUnprotectedResume;
+    const nextShowBiometricCardOnly: boolean = patch.showBiometricCardOnly !== undefined
+      ? patch.showBiometricCardOnly
+      : s.showBiometricCardOnly;
+    const nextBiometricEnrollPromptVisible: boolean = patch.biometricEnrollPromptVisible !== undefined
+      ? patch.biometricEnrollPromptVisible
+      : s.biometricEnrollPromptVisible;
+    const nextBiometricToggleBusy: boolean = patch.biometricToggleBusy !== undefined
+      ? patch.biometricToggleBusy
+      : s.biometricToggleBusy;
+    const nextRememberAccount: boolean = patch.rememberAccount !== undefined ? patch.rememberAccount : s.rememberAccount;
+    const nextAutoLogin: boolean = patch.autoLogin !== undefined ? patch.autoLogin : s.autoLogin;
+    const nextRegUrl: string = patch.regUrl !== undefined ? patch.regUrl : s.regUrl;
+    const nextAuthBusy: boolean = patch.authBusy !== undefined ? patch.authBusy : s.authBusy;
+    const nextAuthError: string = patch.authError !== undefined ? patch.authError : s.authError;
+    const nextAuthInfo: string = patch.authInfo !== undefined ? patch.authInfo : s.authInfo;
+    const nextSettings: UserSettings = patch.settings !== undefined ? patch.settings : s.settings;
+    const nextActiveTab: string = patch.activeTab !== undefined ? patch.activeTab : s.activeTab;
+    const nextActiveRoute: AppSecondaryRoute = patch.activeRoute !== undefined ? patch.activeRoute : s.activeRoute;
+    const nextSettingsInSubPage: boolean = patch.settingsInSubPage !== undefined ? patch.settingsInSubPage : s.settingsInSubPage;
+    const nextSettingsNavRequest: SettingsNavRequest | null = patch.settingsNavRequest !== undefined
+      ? patch.settingsNavRequest
+      : s.settingsNavRequest;
+    const nextSettingsResetToRootNonce: number = patch.settingsResetToRootNonce !== undefined
+      ? patch.settingsResetToRootNonce
+      : s.settingsResetToRootNonce;
+    const nextCatalog: MeetingScheduleCatalog = patch.catalog !== undefined ? patch.catalog : s.catalog;
+    const nextDirectory: ContactDirectorySnapshot = patch.directory !== undefined ? patch.directory : s.directory;
+    const nextPresence: ContactPresenceSnapshot = patch.presence !== undefined ? patch.presence : s.presence;
+    const nextContactSearchQuery: string = patch.contactSearchQuery !== undefined ? patch.contactSearchQuery : s.contactSearchQuery;
+    const nextContactsBusy: boolean = patch.contactsBusy !== undefined ? patch.contactsBusy : s.contactsBusy;
+    const nextInMeeting: boolean = patch.inMeeting !== undefined ? patch.inMeeting : s.inMeeting;
+    const nextPipActive: boolean = patch.pipActive !== undefined ? patch.pipActive : s.pipActive;
+    const nextMeetingState: MeetingUiState = patch.meetingState !== undefined ? patch.meetingState : s.meetingState;
+    const nextShareOptions: ShareProtectionOptions = patch.shareOptions !== undefined ? patch.shareOptions : s.shareOptions;
+    const nextLandscapeShareRequested: boolean = patch.landscapeShareRequested !== undefined
+      ? patch.landscapeShareRequested
+      : s.landscapeShareRequested;
+    const nextIncomingBanner: IncomingCallBannerState | null = patch.incomingBanner !== undefined
+      ? patch.incomingBanner
+      : s.incomingBanner;
+    const nextCallSession: CallSession | null = patch.callSession !== undefined ? patch.callSession : s.callSession;
+    const nextCallRoomHandle: number = patch.callRoomHandle !== undefined ? patch.callRoomHandle : s.callRoomHandle;
+    const nextCallMicOn: boolean = patch.callMicOn !== undefined ? patch.callMicOn : s.callMicOn;
+    const nextCallSpeakerOn: boolean = patch.callSpeakerOn !== undefined ? patch.callSpeakerOn : s.callSpeakerOn;
+    const nextCallCamOn: boolean = patch.callCamOn !== undefined ? patch.callCamOn : s.callCamOn;
+    const nextUpdateState: AppUpdateUiState = patch.updateState !== undefined ? patch.updateState : s.updateState;
+    const nextStatusBannerText: string = patch.statusBannerText !== undefined ? patch.statusBannerText : s.statusBannerText;
+    const nextStatusBannerNonce: number = patch.statusBannerNonce !== undefined
+      ? patch.statusBannerNonce
+      : (hasNewBannerText ? s.statusBannerNonce + 1 : s.statusBannerNonce);
+    const nextDisconnectNoticeMessage: string = patch.disconnectNoticeMessage !== undefined
+      ? patch.disconnectNoticeMessage
+      : s.disconnectNoticeMessage;
+    const nextAppVersion: string = patch.appVersion !== undefined ? patch.appVersion : s.appVersion;
+    const nextCopilotMessages: Array<CopilotMessageUi> = patch.copilotMessages !== undefined
+      ? patch.copilotMessages
+      : s.copilotMessages;
+    const nextCopilotBusy: boolean = patch.copilotBusy !== undefined ? patch.copilotBusy : s.copilotBusy;
+    const nextCopilotConversationState: CopilotConversationUiState = patch.copilotConversationState !== undefined
+      ? patch.copilotConversationState
+      : s.copilotConversationState;
+    const nextCopilotEndpointConfigured: boolean = patch.copilotEndpointConfigured !== undefined
+      ? patch.copilotEndpointConfigured
+      : s.copilotEndpointConfigured;
+    const nextCopilotProfileSummary: string = patch.copilotProfileSummary !== undefined
+      ? patch.copilotProfileSummary
+      : s.copilotProfileSummary;
+    const nextCopilotPendingImages: Array<CopilotImageAttachment> = patch.copilotPendingImages !== undefined
+      ? patch.copilotPendingImages
+      : s.copilotPendingImages;
+    const nextVoiceInputState: VoiceInputUiState = patch.voiceInputState !== undefined
+      ? patch.voiceInputState
+      : s.voiceInputState;
+    const nextHasChatSecret: boolean = patch.hasChatSecret !== undefined ? patch.hasChatSecret : s.hasChatSecret;
+    const nextHasSpeechSecret: boolean = patch.hasSpeechSecret !== undefined ? patch.hasSpeechSecret : s.hasSpeechSecret;
+    const nextSavedChatKeyMismatch: AiKeyEndpointMismatch | null = patch.savedChatKeyMismatch !== undefined
+      ? patch.savedChatKeyMismatch
+      : s.savedChatKeyMismatch;
+    const nextChatProbeResult: CopilotProbeResultUi = patch.chatProbeResult !== undefined
+      ? patch.chatProbeResult
+      : s.chatProbeResult;
+    const nextSpeechProbeResult: CopilotProbeResultUi = patch.speechProbeResult !== undefined
+      ? patch.speechProbeResult
+      : s.speechProbeResult;
+    const nextMinutesGenerating: boolean = patch.minutesGenerating !== undefined ? patch.minutesGenerating : s.minutesGenerating;
+    const nextMinutesErrorText: string = patch.minutesErrorText !== undefined ? patch.minutesErrorText : s.minutesErrorText;
+    const nextMinutesSourceLabel: string = patch.minutesSourceLabel !== undefined
+      ? patch.minutesSourceLabel
+      : s.minutesSourceLabel;
+    const nextCatalogLoading: boolean = patch.catalogLoading !== undefined ? patch.catalogLoading : s.catalogLoading;
+    const nextActionBusy: boolean = patch.actionBusy !== undefined ? patch.actionBusy : s.actionBusy;
+    const nextReopenLobbyCopilotNonce: number = patch.reopenLobbyCopilotNonce !== undefined
+      ? patch.reopenLobbyCopilotNonce
+      : s.reopenLobbyCopilotNonce;
+    const nextReopenMeetingCopilotNonce: number = patch.reopenMeetingCopilotNonce !== undefined
+      ? patch.reopenMeetingCopilotNonce
+      : s.reopenMeetingCopilotNonce;
+    const nextShareAutoLaunchNonce: number = patch.shareAutoLaunchNonce !== undefined
+      ? patch.shareAutoLaunchNonce
+      : s.shareAutoLaunchNonce;
+    const nextSavedMinutesList: Array<SavedMeetingMinutesItem> = patch.savedMinutesList !== undefined
+      ? patch.savedMinutesList
+      : s.savedMinutesList;
+    const nextOpenMinutesHistorySignal: number = patch.openMinutesHistorySignal !== undefined
+      ? patch.openMinutesHistorySignal
+      : s.openMinutesHistorySignal;
+    const nextActiveSessions: Array<ActiveSessionInfo> = patch.activeSessions !== undefined
+      ? patch.activeSessions
+      : s.activeSessions;
+    const nextActiveSessionsLoading: boolean = patch.activeSessionsLoading !== undefined
+      ? patch.activeSessionsLoading
+      : s.activeSessionsLoading;
+    const nextRevokingSessionId: string = patch.revokingSessionId !== undefined
+      ? patch.revokingSessionId
+      : s.revokingSessionId;
+    const nextViewportPageSyncPage: number = patch.viewportPageSyncPage !== undefined
+      ? patch.viewportPageSyncPage
+      : s.viewportPageSyncPage;
+    const nextViewportPageSyncPageSize: number = patch.viewportPageSyncPageSize !== undefined
+      ? patch.viewportPageSyncPageSize
+      : s.viewportPageSyncPageSize;
+    const nextViewportPageSyncLayoutMode: string = patch.viewportPageSyncLayoutMode !== undefined
+      ? patch.viewportPageSyncLayoutMode
+      : s.viewportPageSyncLayoutMode;
+    const nextViewportPageSyncNonce: number = patch.viewportPageSyncNonce !== undefined
+      ? patch.viewportPageSyncNonce
+      : s.viewportPageSyncNonce;
+
+    if (
+      nextInitialized === s.initialized &&
+      nextSession === s.session &&
+      nextProfile === s.profile &&
+      nextSavedAccount === s.savedAccount &&
+      nextHasSavedToken === s.hasSavedToken &&
+      nextBiometricAvailable === s.biometricAvailable &&
+      nextBiometricProtected === s.biometricProtected &&
+      nextBiometricLoginMode === s.biometricLoginMode &&
+      nextShouldAutoPromptBiometric === s.shouldAutoPromptBiometric &&
+      nextShouldHideUnprotectedResume === s.shouldHideUnprotectedResume &&
+      nextShowBiometricCardOnly === s.showBiometricCardOnly &&
+      nextBiometricEnrollPromptVisible === s.biometricEnrollPromptVisible &&
+      nextBiometricToggleBusy === s.biometricToggleBusy &&
+      nextRememberAccount === s.rememberAccount &&
+      nextAutoLogin === s.autoLogin &&
+      nextRegUrl === s.regUrl &&
+      nextAuthBusy === s.authBusy &&
+      nextAuthError === s.authError &&
+      nextAuthInfo === s.authInfo &&
+      nextSettings === s.settings &&
+      nextActiveTab === s.activeTab &&
+      nextActiveRoute === s.activeRoute &&
+      nextSettingsInSubPage === s.settingsInSubPage &&
+      nextSettingsNavRequest === s.settingsNavRequest &&
+      nextSettingsResetToRootNonce === s.settingsResetToRootNonce &&
+      nextCatalog === s.catalog &&
+      nextDirectory === s.directory &&
+      nextPresence === s.presence &&
+      nextContactSearchQuery === s.contactSearchQuery &&
+      nextContactsBusy === s.contactsBusy &&
+      nextInMeeting === s.inMeeting &&
+      nextPipActive === s.pipActive &&
+      nextMeetingState === s.meetingState &&
+      nextShareOptions === s.shareOptions &&
+      nextLandscapeShareRequested === s.landscapeShareRequested &&
+      nextIncomingBanner === s.incomingBanner &&
+      nextCallSession === s.callSession &&
+      nextCallRoomHandle === s.callRoomHandle &&
+      nextCallMicOn === s.callMicOn &&
+      nextCallSpeakerOn === s.callSpeakerOn &&
+      nextCallCamOn === s.callCamOn &&
+      nextUpdateState === s.updateState &&
+      nextStatusBannerText === s.statusBannerText &&
+      nextStatusBannerNonce === s.statusBannerNonce &&
+      nextDisconnectNoticeMessage === s.disconnectNoticeMessage &&
+      nextAppVersion === s.appVersion &&
+      nextCopilotMessages === s.copilotMessages &&
+      nextCopilotBusy === s.copilotBusy &&
+      nextCopilotConversationState === s.copilotConversationState &&
+      nextCopilotEndpointConfigured === s.copilotEndpointConfigured &&
+      nextCopilotProfileSummary === s.copilotProfileSummary &&
+      nextCopilotPendingImages === s.copilotPendingImages &&
+      nextVoiceInputState === s.voiceInputState &&
+      nextHasChatSecret === s.hasChatSecret &&
+      nextHasSpeechSecret === s.hasSpeechSecret &&
+      nextSavedChatKeyMismatch === s.savedChatKeyMismatch &&
+      nextChatProbeResult === s.chatProbeResult &&
+      nextSpeechProbeResult === s.speechProbeResult &&
+      nextMinutesGenerating === s.minutesGenerating &&
+      nextMinutesErrorText === s.minutesErrorText &&
+      nextMinutesSourceLabel === s.minutesSourceLabel &&
+      nextCatalogLoading === s.catalogLoading &&
+      nextActionBusy === s.actionBusy &&
+      nextReopenLobbyCopilotNonce === s.reopenLobbyCopilotNonce &&
+      nextReopenMeetingCopilotNonce === s.reopenMeetingCopilotNonce &&
+      nextShareAutoLaunchNonce === s.shareAutoLaunchNonce &&
+      nextSavedMinutesList === s.savedMinutesList &&
+      nextOpenMinutesHistorySignal === s.openMinutesHistorySignal &&
+      nextActiveSessions === s.activeSessions &&
+      nextActiveSessionsLoading === s.activeSessionsLoading &&
+      nextRevokingSessionId === s.revokingSessionId &&
+      nextViewportPageSyncPage === s.viewportPageSyncPage &&
+      nextViewportPageSyncPageSize === s.viewportPageSyncPageSize &&
+      nextViewportPageSyncLayoutMode === s.viewportPageSyncLayoutMode &&
+      nextViewportPageSyncNonce === s.viewportPageSyncNonce
+    ) {
+      return;
+    }
+
+    this.snapshot = {
+      initialized: nextInitialized,
+      session: nextSession,
+      profile: nextProfile,
+      savedAccount: nextSavedAccount,
+      hasSavedToken: nextHasSavedToken,
+      biometricAvailable: nextBiometricAvailable,
+      biometricProtected: nextBiometricProtected,
+      biometricLoginMode: nextBiometricLoginMode,
+      shouldAutoPromptBiometric: nextShouldAutoPromptBiometric,
+      shouldHideUnprotectedResume: nextShouldHideUnprotectedResume,
+      showBiometricCardOnly: nextShowBiometricCardOnly,
+      biometricEnrollPromptVisible: nextBiometricEnrollPromptVisible,
+      biometricToggleBusy: nextBiometricToggleBusy,
+      rememberAccount: nextRememberAccount,
+      autoLogin: nextAutoLogin,
+      regUrl: nextRegUrl,
+      authBusy: nextAuthBusy,
+      authError: nextAuthError,
+      authInfo: nextAuthInfo,
+      settings: nextSettings,
+      activeTab: nextActiveTab,
+      activeRoute: nextActiveRoute,
+      settingsInSubPage: nextSettingsInSubPage,
+      settingsNavRequest: nextSettingsNavRequest,
+      settingsResetToRootNonce: nextSettingsResetToRootNonce,
+      catalog: nextCatalog,
+      directory: nextDirectory,
+      presence: nextPresence,
+      contactSearchQuery: nextContactSearchQuery,
+      contactsBusy: nextContactsBusy,
+      inMeeting: nextInMeeting,
+      pipActive: nextPipActive,
+      meetingState: nextMeetingState,
+      shareOptions: nextShareOptions,
+      landscapeShareRequested: nextLandscapeShareRequested,
+      incomingBanner: nextIncomingBanner,
+      callSession: nextCallSession,
+      callRoomHandle: nextCallRoomHandle,
+      callMicOn: nextCallMicOn,
+      callSpeakerOn: nextCallSpeakerOn,
+      callCamOn: nextCallCamOn,
+      updateState: nextUpdateState,
+      statusBannerText: nextStatusBannerText,
+      statusBannerNonce: nextStatusBannerNonce,
+      disconnectNoticeMessage: nextDisconnectNoticeMessage,
+      appVersion: nextAppVersion,
+      copilotMessages: nextCopilotMessages,
+      copilotBusy: nextCopilotBusy,
+      copilotConversationState: nextCopilotConversationState,
+      copilotEndpointConfigured: nextCopilotEndpointConfigured,
+      copilotProfileSummary: nextCopilotProfileSummary,
+      copilotPendingImages: nextCopilotPendingImages,
+      voiceInputState: nextVoiceInputState,
+      hasChatSecret: nextHasChatSecret,
+      hasSpeechSecret: nextHasSpeechSecret,
+      savedChatKeyMismatch: nextSavedChatKeyMismatch,
+      chatProbeResult: nextChatProbeResult,
+      speechProbeResult: nextSpeechProbeResult,
+      minutesGenerating: nextMinutesGenerating,
+      minutesErrorText: nextMinutesErrorText,
+      minutesSourceLabel: nextMinutesSourceLabel,
+      catalogLoading: nextCatalogLoading,
+      actionBusy: nextActionBusy,
+      reopenLobbyCopilotNonce: nextReopenLobbyCopilotNonce,
+      reopenMeetingCopilotNonce: nextReopenMeetingCopilotNonce,
+      shareAutoLaunchNonce: nextShareAutoLaunchNonce,
+      savedMinutesList: nextSavedMinutesList,
+      openMinutesHistorySignal: nextOpenMinutesHistorySignal,
+      activeSessions: nextActiveSessions,
+      activeSessionsLoading: nextActiveSessionsLoading,
+      revokingSessionId: nextRevokingSessionId,
+      viewportPageSyncPage: nextViewportPageSyncPage,
+      viewportPageSyncPageSize: nextViewportPageSyncPageSize,
+      viewportPageSyncLayoutMode: nextViewportPageSyncLayoutMode,
+      viewportPageSyncNonce: nextViewportPageSyncNonce
     };
-    this.snapshot = next;
-    for (let i: number = 0; i < this.listeners.length; i++) {
-      this.listeners[i](next);
+
+    if (this.snapshotBatchDepth > 0) {
+      this.snapshotBatchDirty = true;
+    } else {
+      this.emitSnapshot();
     }
   }
 
@@ -1290,7 +1563,8 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     let systemLang: string = '';
     try {
       systemLang = i18n.System.getSystemLanguage();
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'getSystemLanguage', CohavoraLogger.formatSafeError(err as Object));
       systemLang = '';
     }
     AppStrings.setLanguagePreference(next.appLanguage, systemLang);
@@ -1303,14 +1577,17 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       } else {
         i18n.System.setAppPreferredLanguage('default');
       }
-    } catch (_langErr) {
+    } catch (langErr) {
+      CohavoraLogger.debug(LOG_TAG, 'setAppPreferredLanguage', CohavoraLogger.formatSafeError(langErr as Object));
     }
     const palette = CohavoraTheme.currentPalette();
     EntryRuntimeBridge.updateSystemBarAppearance(this.snapshot.inMeeting || palette.isDark);
     this.httpClient.setTrustUserCa(next.trustUserCa);
     try {
       KernelNativeBridge.setTrustUserCa(next.trustUserCa);
-    } catch (_caErr) {}
+    } catch (caErr) {
+      CohavoraLogger.warn(LOG_TAG, 'setTrustUserCa', caErr as Object);
+    }
     try {
       if (next.videoEncoderMode === VideoEncoderMode.HARDWARE_FIRST) {
         KernelInfoProvider.setVideoEncoderPreference(KernelVideoEncoderPreference.HARDWARE_FIRST);
@@ -1319,32 +1596,106 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       } else {
         KernelInfoProvider.setVideoEncoderPreference(KernelVideoEncoderPreference.AUTO);
       }
-    } catch (_encErr) {}
+    } catch (encErr) {
+      CohavoraLogger.warn(LOG_TAG, 'setVideoEncoderPreference', encErr as Object);
+    }
   }
 
   // --- EntryHostListener ---
 
   public onForegroundChanged(foreground: boolean): void {
     this.appInForeground = foreground;
+    this.meetingEngine.setRemoteControlForeground(foreground);
     const s: SessionUiSnapshot = this.snapshot;
     if (foreground) {
       if (s.pipActive) {
         this.patchSnapshot({ pipActive: false });
       }
+      if (s.session === null && s.initialized && this.credentialStore.isBiometricProtected()) {
+        const bioReadyNow: boolean = AuthBiometricHelper.isDeviceBiometricReady();
+        const fgDecision = BusinessNativeBridge.biometricPolicyEvaluate({
+          hasSavedToken: s.hasSavedToken,
+          biometricProtected: true,
+          deviceBiometricReady: bioReadyNow,
+          lockedByUser: this.credentialStore.isLockedByUser(),
+          exitedFromError: this.exitedFromError,
+          rememberAccount: s.rememberAccount,
+          enrollPromptDismissed: false,
+          isGuest: false,
+          isColdStart: false,
+          biometricPromptActive: this.biometricPromptActive
+        });
+        if (fgDecision.shouldInvalidateBiometricBinding) {
+          this.credentialStore.clearActiveSession().then(() => {
+            const postClear = BusinessNativeBridge.biometricPolicyEvaluate({
+              hasSavedToken: false,
+              biometricProtected: false,
+              deviceBiometricReady: bioReadyNow,
+              lockedByUser: false,
+              exitedFromError: this.exitedFromError,
+              rememberAccount: s.rememberAccount,
+              enrollPromptDismissed: false,
+              isGuest: false,
+              isColdStart: false,
+              biometricPromptActive: false
+            });
+            this.patchSnapshot({
+              hasSavedToken: false,
+              biometricAvailable: bioReadyNow,
+              biometricProtected: false,
+              biometricLoginMode: postClear.loginMode,
+              shouldAutoPromptBiometric: postClear.shouldAutoPromptBiometric,
+              shouldHideUnprotectedResume: postClear.shouldHideUnprotectedResume,
+              showBiometricCardOnly: postClear.showPasswordFormAndBiometricCardOnly,
+              authInfo: EntryStrings.biometricInvalidatedBanner()
+            });
+          }).catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'foreground.clearInvalidBio', err);
+          });
+        } else if (!s.biometricAvailable && bioReadyNow) {
+          this.patchSnapshot({ biometricAvailable: true });
+        }
+      }
       if (s.session !== null && s.session.imToken.length > 0) {
         this.httpClient.evictIdleConnections();
-        this.eventStream.reconnectNow(true);
-        this.checkActiveIncomingCall();
+        const refreshDelayMs: number = (
+          (s.session.refreshToken ?? '').length > 0 && (s.session.accessTokenExpiresAtMs ?? 0) > 0
+        )
+          ? AuthRequestPolicy.nextProactiveRefreshDelayMs(
+              Date.now(),
+              s.session.serverClockOffsetMs ?? 0,
+              s.session.accessIssuedAtMs ?? 0,
+              s.session.accessTokenExpiresAtMs ?? 0,
+              0
+            )
+          : -1;
+        if (refreshDelayMs >= 0 && refreshDelayMs <= 60000) {
+          this.refreshAccessTokenSingleFlight('').then(() => {
+            this.eventStream.reconnectNow(true);
+          }).catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'foreground.proactiveRefresh', err);
+            this.eventStream.reconnectNow(true);
+          });
+        } else {
+          this.eventStream.reconnectNow(true);
+        }
+        this.callCoord.checkActiveIncomingCall().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'foreground.checkActiveCall', err);
+        });
         this.pushStore.syncToServer(this.httpClient, s.session.userId, s.session.serverBaseUrl).then((synced: boolean) => {
           if (!synced) {
             return this.pushStore.refreshTokenAndRegister(this.httpClient, s.session!.userId, s.session!.serverBaseUrl);
           }
           return '';
-        }).catch(() => {});
+        }).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'foreground.syncPush', err);
+        });
       }
     } else {
-      this.voiceInputController.onAppBackgrounded();
-      this.flushPendingSinceSeq().catch(() => {});
+      this.copilotCoord.onAppBackgrounded();
+      this.flushPendingSinceSeq().catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'background.flushSinceSeq', err);
+      });
       const shouldAutoPip: boolean = PipPolicy.shouldEnterPipOnBackground(
         s.inMeeting,
         s.meetingState.connected,
@@ -1370,30 +1721,36 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     const sess: AuthSession | null = this.snapshot.session;
     const uid: string = sess !== null ? sess.userId : '';
     const baseUrl: string = sess !== null ? sess.serverBaseUrl : '';
-    this.pushStore.handleUpdatedToken(token, this.httpClient, uid, baseUrl).catch(() => {});
+    this.pushStore.handleUpdatedToken(token, this.httpClient, uid, baseUrl).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'onPushTokenUpdated', err);
+    });
   }
 
   public onWantCommand(cmd: EntryAbilityWantCommand): void {
     if (cmd.debugPushWakeJson !== undefined && cmd.debugPushWakeJson.length > 0) {
       const dbgSignal: PushWakeSignal | null = PushRegistrationStore.parseWakeSignal(cmd.debugPushWakeJson);
       if (dbgSignal !== null) {
-        this.handlePushWakeSignal(dbgSignal).catch(() => {});
+        this.callCoord.handlePushWakeSignal(dbgSignal).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'want.debugPushWake', err);
+        });
       }
     }
     if (cmd.voipPushSignalJson !== undefined && cmd.voipPushSignalJson.length > 0) {
       const pushSignal: PushWakeSignal | null = PushRegistrationStore.parseWakeSignal(cmd.voipPushSignalJson);
       if (pushSignal !== null) {
-        this.handlePushWakeSignal(pushSignal).catch(() => {});
+        this.callCoord.handlePushWakeSignal(pushSignal).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'want.voipPushSignal', err);
+        });
       }
     }
     if (cmd.voipPushCallId.length > 0) {
-      const voipInvite: CallInviteMessage = {
+      this.callCoord.presentIncomingCallInvite({
         callId: cmd.voipPushCallId,
         roomName: '',
         livekitUrl: '',
         livekitToken: '',
         e2eeRequired: false,
-        callerUserId: cmd.voipPushCallerName.length > 0 ? cmd.voipPushCallerName : 'caller',
+        callerUserId: cmd.voipPushCallerUserId ?? '',
         callerNickname: cmd.voipPushCallerName.length > 0 ? cmd.voipPushCallerName : 'Incoming Call',
         callerFaceUrl: '',
         calleeUserId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
@@ -1402,13 +1759,14 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         createdAtMs: Date.now(),
         timeoutSeconds: 45,
         endReason: ''
-      };
-      this.presentIncomingCallInvite(voipInvite);
+      });
       this.httpClient.evictIdleConnections();
       if (this.snapshot.session !== null && this.snapshot.session.imToken.length > 0) {
         this.eventStream.reconnectNow(true);
       }
-      this.checkActiveIncomingCall().catch(() => {});
+      this.callCoord.checkActiveIncomingCall().catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'want.checkActiveCall', err);
+      });
     }
     if (cmd.automationPort > 0 && cmd.automationSecret.length > 0) {
       this.startAutomationWs(cmd.automationPort, cmd.automationSecret, cmd.automationReadyFile);
@@ -1420,14 +1778,20 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         this.snapshot.settings.serverUrl,
         this.snapshot.regUrl,
         this.snapshot.settings.allowHttpCleartext
-      );
+      ).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'want.autoLogin', err);
+      });
     }
     if (cmd.callAction === 'accept' && cmd.callId.length > 0) {
-      this.acceptIncomingCall(cmd.callId);
+      this.acceptIncomingCall(cmd.callId).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'want.acceptCall', err);
+      });
     } else if (cmd.callAction === 'decline' && cmd.callId.length > 0) {
-      this.declineIncomingCall(cmd.callId);
+      this.declineIncomingCall(cmd.callId).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'want.declineCall', err);
+      });
     } else if (cmd.debugIncomingCallId.length > 0) {
-      const debugInvite: CallInviteMessage = {
+      this.callCoord.presentIncomingCallInvite({
         callId: cmd.debugIncomingCallId,
         roomName: '',
         livekitUrl: '',
@@ -1442,10 +1806,11 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         createdAtMs: Date.now(),
         timeoutSeconds: 45,
         endReason: ''
-      };
-      this.presentIncomingCallInvite(debugInvite);
+      });
     } else if (cmd.shareAction === 'stop') {
-      this.meetingEngine.stopScreenShare().catch(() => {});
+      this.meetingEngine.stopScreenShare().catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'want.stopShare', err);
+      });
     } else if (cmd.shareAction === 'toggle_audio') {
       const nextOpts: ShareProtectionOptions = copyShareProtectionOptions(this.snapshot.shareOptions);
       nextOpts.captureSystemAudio = !nextOpts.captureSystemAudio;
@@ -1463,7 +1828,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         this.snapshot.settings.defaultCameraOn,
         this.snapshot.settings.e2eeEnabled,
         ''
-      );
+      ).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'want.joinMeeting', err);
+      });
     }
   }
 
@@ -1485,6 +1852,18 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         return true;
       }
     }
+    if (
+      this.snapshot.activeTab === 'settings' &&
+      this.returnToMeetingFromSettings &&
+      this.snapshot.inMeeting
+    ) {
+      this.returnToMeetingFromSettings = false;
+      this.patchSnapshot({
+        activeTab: 'meeting',
+        activeRoute: AppSecondaryRoute.NONE
+      });
+      return true;
+    }
     if (this.snapshot.inMeeting && this.snapshot.activeTab === 'meeting') {
       this.patchSnapshot({ activeTab: 'home' });
       return true;
@@ -1495,9 +1874,14 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   // --- Auth & Session ---
 
   public getLoginCallbacks(): LoginCallbacks {
-    return {
+    if (this.cachedLoginCallbacks !== null) {
+      return this.cachedLoginCallbacks;
+    }
+    this.cachedLoginCallbacks = {
       onLogin: (account: string, password: string, serverUrl: string, regUrl: string, allowHttp: boolean) => {
-        this.login(account, password, serverUrl, regUrl, allowHttp);
+        this.login(account, password, serverUrl, regUrl, allowHttp).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'loginCb.onLogin', err);
+        });
       },
       onRegister: (
         account: string,
@@ -1507,20 +1891,30 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         regUrl: string,
         allowHttp: boolean
       ) => {
-        this.registerAccount(account, nickname, password, serverUrl, regUrl, allowHttp);
+        this.registerAccount(account, nickname, password, serverUrl, regUrl, allowHttp).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'loginCb.onRegister', err);
+        });
       },
       onGuestLogin: (nickname: string, serverUrl: string, allowHttp: boolean) => {
-        this.guestLogin(nickname, serverUrl, allowHttp);
+        this.guestLogin(nickname, serverUrl, allowHttp).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'loginCb.onGuestLogin', err);
+        });
       },
       onResumeSession: () => {
         if (this.credentialStore.isBiometricProtected()) {
-          this.biometricResumeSavedSession();
+          this.biometricResumeSavedSession().catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'loginCb.biometricResume', err);
+          });
         } else {
-          this.resumeSavedSession();
+          this.resumeSavedSession().catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'loginCb.resumeSession', err);
+          });
         }
       },
       onBiometricLogin: () => {
-        this.biometricResumeSavedSession();
+        this.biometricResumeSavedSession().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'loginCb.onBiometricLogin', err);
+        });
       },
       onLoginPrefsChange: (rememberAccount: boolean, autoLogin: boolean) => {
         this.patchSnapshot({
@@ -1531,9 +1925,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           rememberAccount: rememberAccount,
           autoLogin: autoLogin,
           lastAccount: rememberAccount ? this.snapshot.savedAccount : ''
-        }).catch(() => {});
+        }).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'loginCb.savePrefs', err);
+        });
       }
     };
+    return this.cachedLoginCallbacks;
   }
 
   public async login(
@@ -1567,7 +1964,8 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         autoLogin: this.snapshot.autoLogin,
         lastAccount: accToSave
       });
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'login.persistPrefs', err as Object);
     }
 
     this.patchSnapshot({
@@ -1582,10 +1980,19 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     const body: Record<string, Object> = {};
     body['account'] = trimmedAccount;
     body['password'] = password;
+    body['deviceID'] = this.credentialStore.getOrCreateDeviceId();
+    body['platform'] = 'harmonyos';
+    const resolvedDevName: string = (deviceInfo.marketName && deviceInfo.marketName.length > 0)
+      ? deviceInfo.marketName
+      : ((deviceInfo.productModel && deviceInfo.productModel.length > 0)
+          ? deviceInfo.productModel
+          : (deviceInfo.brand && deviceInfo.brand.length > 0 ? deviceInfo.brand : 'HarmonyOS'));
+    body['deviceName'] = resolvedDevName;
+    body['appVersion'] = this.runtimeVersionName;
     const res = await this.httpClient.postJson<AuthSession>(
       OpenMeetingEndpoints.LOGIN,
       body,
-      (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseAuthSession(rec, canonicalServer, allowHttp),
+      (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseAuthSession(rec, canonicalServer, allowHttp, trimmedAccount),
       canonicalServer
     );
     if (!res.ok || res.data === null) {
@@ -1595,7 +2002,21 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       });
       return false;
     }
-    await this.completeAuthenticatedLogin(res.data, true);
+    await this.credentialStore.setLockedByUser(false);
+    this.exitedFromError = false;
+    this.isColdStartLogin = false;
+    const prevScope: string = this.credentialStore.getActiveScopeKey();
+    const nextScope: string = AccountScope.create(res.data.serverBaseUrl, res.data.userId).scopeKey;
+    const keepExistingBio: boolean =
+      this.snapshot.rememberAccount &&
+      this.credentialStore.isBiometricProtected() &&
+      prevScope === nextScope;
+    await this.completeAuthenticatedLogin(
+      res.data,
+      this.snapshot.rememberAccount,
+      true,
+      keepExistingBio
+    );
     return true;
   }
 
@@ -1659,11 +2080,217 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     await this.completeAuthenticatedLogin(saved, false);
   }
 
+  public consumeBiometricAutoPrompt(): void {
+    this.isColdStartLogin = false;
+    if (this.snapshot.shouldAutoPromptBiometric) {
+      this.patchSnapshot({ shouldAutoPromptBiometric: false });
+    }
+  }
+
+  public async clearSavedCredentialsFromLogin(): Promise<void> {
+    await this.credentialStore.clearActiveSession();
+    this.exitedFromError = false;
+    this.isColdStartLogin = false;
+    const bioAvailable: boolean = AuthBiometricHelper.isDeviceBiometricReady();
+    const decision = BusinessNativeBridge.biometricPolicyEvaluate({
+      hasSavedToken: false,
+      biometricProtected: false,
+      deviceBiometricReady: bioAvailable,
+      lockedByUser: false,
+      exitedFromError: false,
+      rememberAccount: this.snapshot.rememberAccount,
+      enrollPromptDismissed: false,
+      isGuest: false,
+      isColdStart: false,
+      biometricPromptActive: false
+    });
+    this.patchSnapshot({
+      hasSavedToken: false,
+      biometricAvailable: bioAvailable,
+      biometricProtected: false,
+      biometricLoginMode: decision.loginMode,
+      shouldAutoPromptBiometric: decision.shouldAutoPromptBiometric,
+      shouldHideUnprotectedResume: decision.shouldHideUnprotectedResume,
+      showBiometricCardOnly: decision.showPasswordFormAndBiometricCardOnly,
+      authInfo: '',
+      authError: ''
+    });
+  }
+
+  public async confirmBiometricEnrollment(): Promise<void> {
+    this.patchSnapshot({ biometricEnrollPromptVisible: false });
+    const sess: AuthSession | null = this.snapshot.session;
+    if (sess === null || sess.imToken.length === 0) {
+      return;
+    }
+    if (!AuthBiometricHelper.isDeviceBiometricReady()) {
+      this.patchSnapshot({
+        biometricAvailable: false,
+        statusBannerText: EntryStrings.biometricUnavailableToast()
+      });
+      return;
+    }
+    let challenge: Uint8Array;
+    try {
+      challenge = cryptoFramework.createRandom().generateRandomSync(16).data;
+    } catch (rngErr) {
+      CohavoraLogger.warn(LOG_TAG, 'biometricEnroll.rng', rngErr as Object);
+      this.patchSnapshot({ statusBannerText: EntryStrings.biometricUnavailableToast() });
+      return;
+    }
+    this.biometricPromptActive = true;
+    try {
+      const authRes: BiometricTokenResult = await AuthBiometricHelper.authenticateWithChallenge(
+        challenge,
+        EntryStrings.biometricEnableVerifyTitle(),
+        AppStrings.currentLanguageCode()
+      );
+      if (authRes.status === 'success') {
+        await this.credentialStore.saveLoginPrefs({
+          rememberAccount: true,
+          autoLogin: this.snapshot.autoLogin,
+          lastAccount: sess.account ?? sess.userId
+        });
+        await this.credentialStore.saveSession(sess, true);
+        await this.credentialStore.setEnrollPromptDismissed(sess.serverBaseUrl, sess.userId, false);
+        const nowProtected: boolean = this.credentialStore.isBiometricProtected();
+        this.patchSnapshot({
+          rememberAccount: true,
+          hasSavedToken: true,
+          biometricAvailable: true,
+          biometricProtected: nowProtected,
+          statusBannerText: nowProtected
+            ? EntryStrings.biometricEnabledToast()
+            : AppStrings.get('storage_credential_save_failed')
+        });
+      } else {
+        await this.credentialStore.setEnrollPromptDismissed(sess.serverBaseUrl, sess.userId, true);
+        if (authRes.status === 'error' && authRes.errorMessage.length > 0) {
+          this.patchSnapshot({ statusBannerText: authRes.errorMessage });
+        }
+      }
+    } finally {
+      this.biometricPromptActive = false;
+    }
+  }
+
+  public async dismissBiometricEnrollPrompt(): Promise<void> {
+    this.patchSnapshot({ biometricEnrollPromptVisible: false });
+    const sess: AuthSession | null = this.snapshot.session;
+    if (sess !== null && sess.imToken.length > 0) {
+      await this.credentialStore.setEnrollPromptDismissed(sess.serverBaseUrl, sess.userId, true);
+    }
+  }
+
+  public async toggleBiometricProtection(enabled: boolean): Promise<void> {
+    if (this.snapshot.biometricToggleBusy) {
+      return;
+    }
+    const sess: AuthSession | null = this.snapshot.session;
+    if (sess === null || sess.imToken.length === 0) {
+      return;
+    }
+    if (enabled) {
+      if (!AuthBiometricHelper.isDeviceBiometricReady()) {
+        this.patchSnapshot({
+          biometricAvailable: false,
+          statusBannerText: EntryStrings.biometricUnavailableToast()
+        });
+        return;
+      }
+      let challenge: Uint8Array;
+      try {
+        challenge = cryptoFramework.createRandom().generateRandomSync(16).data;
+      } catch (rngErr) {
+        CohavoraLogger.warn(LOG_TAG, 'biometricToggle.rng', rngErr as Object);
+        this.patchSnapshot({ statusBannerText: EntryStrings.biometricUnavailableToast() });
+        return;
+      }
+      this.patchSnapshot({ biometricToggleBusy: true });
+      this.biometricPromptActive = true;
+      try {
+        const authRes: BiometricTokenResult = await AuthBiometricHelper.authenticateWithChallenge(
+          challenge,
+          EntryStrings.biometricEnableVerifyTitle(),
+          AppStrings.currentLanguageCode()
+        );
+        if (authRes.status === 'success') {
+          await this.credentialStore.saveLoginPrefs({
+            rememberAccount: true,
+            autoLogin: this.snapshot.autoLogin,
+            lastAccount: sess.account ?? sess.userId
+          });
+          await this.credentialStore.saveSession(sess, true);
+          await this.credentialStore.setEnrollPromptDismissed(sess.serverBaseUrl, sess.userId, false);
+          const nowProtected: boolean = this.credentialStore.isBiometricProtected();
+          this.patchSnapshot({
+            biometricToggleBusy: false,
+            rememberAccount: true,
+            hasSavedToken: true,
+            biometricAvailable: true,
+            biometricProtected: nowProtected,
+            statusBannerText: nowProtected
+              ? EntryStrings.biometricEnabledToast()
+              : AppStrings.get('storage_credential_save_failed')
+          });
+        } else {
+          this.patchSnapshot({
+            biometricToggleBusy: false,
+            statusBannerText: authRes.status === 'error' ? authRes.errorMessage : ''
+          });
+        }
+      } finally {
+        this.biometricPromptActive = false;
+      }
+      return;
+    }
+
+    this.patchSnapshot({ biometricToggleBusy: true });
+    try {
+      if (this.snapshot.rememberAccount) {
+        await this.credentialStore.saveSession(sess, false);
+      } else {
+        await this.credentialStore.clearSession(sess.serverBaseUrl, sess.userId);
+      }
+      this.patchSnapshot({
+        biometricToggleBusy: false,
+        biometricProtected: false,
+        hasSavedToken: this.snapshot.rememberAccount,
+        statusBannerText: EntryStrings.biometricDisabledToast()
+      });
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'toggleBiometricProtection.disable', err as Object);
+      this.patchSnapshot({ biometricToggleBusy: false });
+    }
+  }
+
   public async biometricResumeSavedSession(): Promise<void> {
-    this.patchSnapshot({ authBusy: true, authError: '' });
+    if (this.biometricPromptActive) {
+      return;
+    }
+    const isProtected: boolean = this.credentialStore.isBiometricProtected();
+    if (!AuthBiometricHelper.isDeviceBiometricReady()) {
+      if (isProtected) {
+        await this.credentialStore.clearActiveSession();
+        this.isColdStartLogin = false;
+        this.patchSnapshot({
+          authBusy: false,
+          hasSavedToken: false,
+          biometricAvailable: false,
+          biometricProtected: false,
+          biometricLoginMode: 0,
+          shouldAutoPromptBiometric: false,
+          shouldHideUnprotectedResume: false,
+          showBiometricCardOnly: false,
+          authInfo: EntryStrings.biometricInvalidatedBanner()
+        });
+      }
+      return;
+    }
+    this.biometricPromptActive = true;
+    this.patchSnapshot({ authBusy: true, authError: '', shouldAutoPromptBiometric: false });
     let lastBioErr: string = '';
     let lastCanceled: boolean = false;
-    const isProtected: boolean = this.credentialStore.isBiometricProtected();
     try {
       const saved: AuthSession | null = await this.credentialStore.loadActiveSessionWithBiometric(
         async (challenge: Uint8Array): Promise<Uint8Array | null> => {
@@ -1683,7 +2310,7 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           if (authRes.token !== null && authRes.token.byteLength > 0) {
             return authRes.token;
           }
-          return isProtected ? null : new Uint8Array([1]);
+          return new Uint8Array([1]);
         }
       );
       if (lastCanceled) {
@@ -1695,25 +2322,39 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         return;
       }
       if (saved === null || this.credentialStore.isSessionExpired(saved)) {
+        await this.credentialStore.clearActiveSession();
         this.patchSnapshot({
           authBusy: false,
           hasSavedToken: false,
           biometricProtected: false,
+          biometricLoginMode: 0,
+          shouldHideUnprotectedResume: false,
+          showBiometricCardOnly: false,
           authError: AppStrings.get('auth_token_expired')
         });
         return;
       }
-      const upgradeBio: boolean = !isProtected && AuthBiometricHelper.isDeviceBiometricReady();
-      await this.completeAuthenticatedLogin(saved, upgradeBio);
-    } catch (_err) {
+      await this.credentialStore.setLockedByUser(false);
+      this.exitedFromError = false;
+      this.isColdStartLogin = false;
+      await this.completeAuthenticatedLogin(saved, false, false);
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'biometricResumeSavedSession', err as Object);
       this.patchSnapshot({
         authBusy: false,
         authError: lastBioErr.length > 0 ? lastBioErr : AppStrings.get('auth_token_expired')
       });
+    } finally {
+      this.biometricPromptActive = false;
     }
   }
 
-  private async completeAuthenticatedLogin(session: AuthSession, persistToken: boolean): Promise<void> {
+  private async completeAuthenticatedLogin(
+    session: AuthSession,
+    persistToken: boolean,
+    fromPasswordLogin: boolean = false,
+    protectWithBiometricOverride?: boolean
+  ): Promise<void> {
     this.authRevision += 1;
     const rev: number = this.authRevision;
 
@@ -1721,16 +2362,26 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     this.httpClient.setTrustUserCa(this.snapshot.settings.trustUserCa);
     this.httpClient.setSession(session);
     if (persistToken && session.imToken.length > 0) {
-      await this.credentialStore.saveSession(session);
+      await this.credentialStore.saveSession(
+        session,
+        protectWithBiometricOverride !== undefined
+          ? protectWithBiometricOverride
+          : this.credentialStore.isBiometricProtected()
+      );
+    } else if (fromPasswordLogin && !this.snapshot.rememberAccount) {
+      await this.credentialStore.clearActiveSession();
     }
 
-    this.callCoordinator = new CallInviteCoordinatorBridge(session.userId);
+    this.callCoord.initForSession(session.userId);
     this.catalogCoordinator = new MeetingCatalogCoordinatorBridge();
-    this.presenceCoordinator = new PresenceWatchCoordinatorBridge();
+    this.contactsCoord.initForSession();
 
-    const cachedEntry: ScopedContactsCacheEntry | null = await this.loadCachedContacts(session);
+    const cachedEntry: ScopedContactsCacheEntry | null = await this.contactsCoord.loadCachedContacts(
+      session.serverBaseUrl,
+      session.userId
+    );
     if (cachedEntry !== null) {
-      this.applyContactsAndTree(cachedEntry.directory, cachedEntry.orgTree);
+      this.contactsCoord.applyContactsAndTree(cachedEntry.directory, cachedEntry.orgTree);
     }
 
     const scope: AccountScope = AccountScope.create(session.serverBaseUrl, session.userId);
@@ -1739,30 +2390,66 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     this.pendingSinceSeq = sinceSeq;
     this.lastFlushedSinceSeq = sinceSeq;
 
-    this.patchSnapshot({
-      session: session,
-      hasSavedToken: session.imToken.length > 0,
-      biometricProtected: this.credentialStore.isBiometricProtected(),
-      authBusy: false,
-      authError: '',
-      authInfo: '',
-      activeTab: 'home'
+    const bioAvailable: boolean = AuthBiometricHelper.isDeviceBiometricReady();
+    const bioProtected: boolean = this.credentialStore.isBiometricProtected();
+    const enrollDismissed: boolean = session.imToken.length > 0
+      ? this.credentialStore.isEnrollPromptDismissed(session.serverBaseUrl, session.userId)
+      : true;
+    const policyDecision = BusinessNativeBridge.biometricPolicyEvaluate({
+      hasSavedToken: persistToken ? session.imToken.length > 0 : this.snapshot.hasSavedToken,
+      biometricProtected: bioProtected,
+      deviceBiometricReady: bioAvailable,
+      lockedByUser: false,
+      exitedFromError: false,
+      rememberAccount: this.snapshot.rememberAccount,
+      enrollPromptDismissed: enrollDismissed,
+      isGuest: session.imToken.length === 0,
+      isColdStart: false,
+      biometricPromptActive: this.biometricPromptActive
     });
-    this.bindCallDeclineReceiver();
-    this.voiceInputController.cancel().catch(() => {});
-    this.assistantSession.setE2eeAuthorized(false);
-    this.aiSecretStore.clearAllMemoryCache();
-    this.patchSnapshot({
-      copilotPendingImages: [],
-      minutesErrorText: ''
+
+    this.runSnapshotBatch(() => {
+      this.patchSnapshot({
+        session: session,
+        hasSavedToken: session.imToken.length > 0 && (persistToken || this.snapshot.hasSavedToken),
+        biometricAvailable: bioAvailable,
+        biometricProtected: bioProtected,
+        biometricLoginMode: policyDecision.loginMode,
+        shouldAutoPromptBiometric: false,
+        shouldHideUnprotectedResume: policyDecision.shouldHideUnprotectedResume,
+        showBiometricCardOnly: policyDecision.showPasswordFormAndBiometricCardOnly,
+        biometricEnrollPromptVisible: fromPasswordLogin && policyDecision.shouldShowEnrollPrompt,
+        authBusy: false,
+        authError: '',
+        authInfo: '',
+        activeTab: 'home',
+        activeSessions: this.normalizeActiveSessions(session.initialActiveSessions ?? [], session.sessionId ?? ''),
+        activeSessionsLoading: false,
+        revokingSessionId: '',
+        copilotPendingImages: [],
+        minutesErrorText: ''
+      });
+      this.scheduleProactiveRefresh(session);
+      this.callCoord.bindCallDeclineReceiver();
+      this.copilotCoord.cancelVoiceInputQuietly();
+      this.copilotCoord.setE2eeAuthorized(false);
+      this.aiSecretStore.clearAllMemoryCache();
     });
-    await this.preloadProfileSecrets(this.snapshot.settings);
-    this.loadAiHistoryForCurrentAccount();
-    this.syncSecretAndEngineSettings(this.snapshot.settings);
+    await this.copilotCoord.preloadProfileSecrets(this.snapshot.settings);
+    this.runSnapshotBatch(() => {
+      this.copilotCoord.loadAiHistoryForCurrentAccount();
+      this.copilotCoord.syncSecretAndEngineSettings(this.snapshot.settings);
+    });
 
     if (this.appInForeground && !this.notificationPromptAttempted) {
       this.notificationPromptAttempted = true;
-      notificationManager.requestEnableNotification(this.context).catch(() => {});
+      try {
+        notificationManager.requestEnableNotification(this.context).catch((err: Object) => {
+          CohavoraLogger.debug(LOG_TAG, 'requestNotification', CohavoraLogger.formatSafeError(err));
+        });
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'requestNotificationSync', CohavoraLogger.formatSafeError(err));
+      }
     }
 
     const authEvt: Record<string, Object> = {};
@@ -1778,43 +2465,263 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         this.httpClient.currentAuthRevision()
       );
       await this.refreshProfileAndCatalog(rev);
-      await this.refreshContactsAndOrg(rev);
-      await this.checkActiveIncomingCall();
+      await this.contactsCoord.refreshContactsAndOrg(rev);
+      await this.callCoord.checkActiveIncomingCall();
       this.pushStore.syncToServer(this.httpClient, session.userId, session.serverBaseUrl).then((synced: boolean) => {
         if (!synced) {
           return this.pushStore.refreshTokenAndRegister(this.httpClient, session.userId, session.serverBaseUrl);
         }
         return '';
-      }).catch(() => {});
-    }
-  }
-
-  private async loadCachedContacts(session: AuthSession): Promise<ScopedContactsCacheEntry | null> {
-    try {
-      const scope: AccountScope = AccountScope.create(session.serverBaseUrl, session.userId);
-      return await this.contactsCache.loadSnapshot(scope);
-    } catch (_err) {
-      return null;
+      }).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'login.syncPush', err);
+      });
     }
   }
 
   private async handleSessionRevoked(reason: string): Promise<void> {
-    await this.performLogout(reason.length > 0 ? reason : AppStrings.get('auth_token_expired'));
+    this.exitedFromError = true;
+    this.isColdStartLogin = false;
+    await this.performLogout(reason.length > 0 ? reason : AppStrings.get('auth_token_expired'), false);
   }
 
-  public async performLogout(infoBanner: string = ''): Promise<void> {
+  private resolveRejectionMessage(rejectionV2: CredentialRejectionV2, rawReason: string = ''): string {
+    if (rejectionV2 === CredentialRejectionV2.TERMINAL_DUPLICATED_LOGIN) {
+      return AppStrings.format('session_kicked_duplicated', rawReason.length > 0 ? rawReason : 'duplicated_login');
+    }
+    if (rejectionV2 === CredentialRejectionV2.TERMINAL_PASSWORD_CHANGED) {
+      return AppStrings.get('session_kicked_password_changed');
+    }
+    if (rejectionV2 === CredentialRejectionV2.TERMINAL_ACCOUNT_DISABLED) {
+      return AppStrings.get('session_kicked_account_disabled');
+    }
+    if (rejectionV2 === CredentialRejectionV2.TERMINAL_SESSION_REVOKED) {
+      return AppStrings.get('session_kicked_revoked');
+    }
+    if (rejectionV2 === CredentialRejectionV2.TERMINAL_REFRESH_EXPIRED) {
+      return AppStrings.get('session_refresh_expired');
+    }
+    if (rawReason.length > 0) {
+      return rawReason;
+    }
+    return AppStrings.get('auth_token_expired');
+  }
+
+  private handleCredentialRejectedV2(authRev: number, rejectionV2: CredentialRejectionV2): void {
+    if (authRev !== this.httpClient.currentAuthRevision()) {
+      return;
+    }
+    const effect = BusinessNativeBridge.biometricPolicyOnServerRejection(rejectionV2);
+    if (!effect.shouldClearSavedCredentials && !effect.shouldStopEventStream) {
+      return;
+    }
+    this.exitedFromError = true;
+    this.isColdStartLogin = false;
+    this.executeLogoutFlow(
+      this.resolveRejectionMessage(rejectionV2),
+      effect.shouldRevokeServerToken,
+      effect.shouldClearSavedCredentials,
+      effect.shouldClearBiometricBinding,
+      effect.shouldSetLockedByUser,
+      effect.shouldUnbindPushToken
+    ).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'handleCredentialRejectedV2.logout', err);
+    });
+  }
+
+  private scheduleProactiveRefresh(session: AuthSession): void {
+    if (this.proactiveRefreshTimerId >= 0) {
+      clearTimeout(this.proactiveRefreshTimerId);
+      this.proactiveRefreshTimerId = -1;
+    }
+    if ((session.refreshToken ?? '').length === 0 || (session.accessTokenExpiresAtMs ?? 0) <= 0) {
+      return;
+    }
+    const jitter: number = Date.now() % 1000;
+    const delayMs: number = AuthRequestPolicy.nextProactiveRefreshDelayMs(
+      Date.now(),
+      session.serverClockOffsetMs ?? 0,
+      session.accessIssuedAtMs ?? 0,
+      session.accessTokenExpiresAtMs ?? 0,
+      jitter
+    );
+    if (delayMs < 0) {
+      return;
+    }
+    const authRev: number = this.authRevision;
+    this.proactiveRefreshTimerId = setTimeout(() => {
+      this.proactiveRefreshTimerId = -1;
+      if (authRev !== this.authRevision || this.snapshot.session === null) {
+        return;
+      }
+      this.refreshAccessTokenSingleFlight('').catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'proactiveRefresh', err);
+      });
+    }, delayMs);
+  }
+
+  private async refreshAccessTokenSingleFlight(failedToken: string): Promise<TokenRefreshOutcome> {
+    const current: AuthSession | null = this.httpClient.currentSession();
+    if (current === null) {
+      return { status: TokenRefreshStatus.TERMINAL_FAILURE, newToken: '' };
+    }
+    if (failedToken.length > 0 && current.imToken !== failedToken && current.imToken.length > 0) {
+      return { status: TokenRefreshStatus.REFRESHED, newToken: current.imToken };
+    }
+    if (this.inFlightRefreshPromise !== null) {
+      return this.inFlightRefreshPromise;
+    }
+    const rt: string = current.refreshToken ?? '';
+    if (rt.length === 0) {
+      return { status: TokenRefreshStatus.TERMINAL_FAILURE, newToken: '' };
+    }
+    const capturedAuthRev: number = this.authRevision;
+    const capturedHttpRev: number = this.httpClient.currentAuthRevision();
+    const deviceId: string = this.credentialStore.getOrCreateDeviceId();
+
+    let settled: boolean = false;
+    let task: Promise<TokenRefreshOutcome> | null = null;
+    task = (async (): Promise<TokenRefreshOutcome> => {
+      try {
+        const res = await this.httpClient.refreshToken(rt, deviceId, 'harmonyos');
+        const latest: AuthSession | null = this.httpClient.currentSession();
+        if (
+          this.authRevision !== capturedAuthRev ||
+          this.httpClient.currentAuthRevision() !== capturedHttpRev ||
+          latest === null
+        ) {
+          return { status: TokenRefreshStatus.TERMINAL_FAILURE, newToken: '' };
+        }
+        if (res.ok && res.data !== null) {
+          const d: RefreshTokenResult = res.data;
+          if (d.tokenVersion > 0 && (latest.tokenVersion ?? 0) > 0 && d.tokenVersion < (latest.tokenVersion ?? 0)) {
+            return { status: TokenRefreshStatus.REFRESHED, newToken: latest.imToken };
+          }
+          const nowMs: number = Date.now();
+          const nextClockOffset: number = d.serverTimeMs > 0
+            ? d.serverTimeMs - nowMs
+            : (latest.serverClockOffsetMs ?? 0);
+          const nextAccessExp: number = d.accessTokenExpiresAtMs > 0
+            ? d.accessTokenExpiresAtMs
+            : (latest.accessTokenExpiresAtMs ?? latest.expiresAtMs);
+          const nextRefreshExp: number = d.refreshTokenExpiresAtMs > 0
+            ? d.refreshTokenExpiresAtMs
+            : (latest.refreshTokenExpiresAtMs ?? 0);
+          const nextVer: number = Math.max(d.tokenVersion, latest.tokenVersion ?? 0);
+          const updated: AuthSession = {
+            serverBaseUrl: latest.serverBaseUrl,
+            userId: latest.userId,
+            account: latest.account,
+            imToken: d.accessToken,
+            chatToken: d.accessToken,
+            nickname: latest.nickname,
+            faceUrl: latest.faceUrl,
+            expiresAtMs: nextAccessExp,
+            allowHttpCleartext: latest.allowHttpCleartext,
+            refreshToken: d.refreshToken.length > 0 ? d.refreshToken : (latest.refreshToken ?? ''),
+            sessionId: d.sessionId.length > 0 ? d.sessionId : (latest.sessionId ?? ''),
+            tokenVersion: nextVer,
+            accessIssuedAtMs: nowMs,
+            accessTokenExpiresAtMs: nextAccessExp,
+            refreshTokenExpiresAtMs: nextRefreshExp,
+            serverClockOffsetMs: nextClockOffset,
+            initialActiveSessions: latest.initialActiveSessions
+          };
+          this.httpClient.updateRefreshedSession(updated);
+          this.eventStream.updateToken(updated.imToken);
+          if (this.snapshot.rememberAccount) {
+            try {
+              await this.credentialStore.saveSession(updated);
+            } catch (saveErr) {
+              CohavoraLogger.warn(LOG_TAG, 'refreshToken.saveSession', saveErr as Object);
+            }
+          }
+          this.patchSnapshot({ session: updated });
+          this.scheduleProactiveRefresh(updated);
+          return { status: TokenRefreshStatus.REFRESHED, newToken: updated.imToken };
+        }
+
+        const rejV2: CredentialRejectionV2 = AuthRequestPolicy.classifyRejectionV2(
+          res.httpStatus,
+          res.errCode,
+          res.errMsg
+        );
+        const transportFailed: boolean =
+          res.httpStatus === 0 ||
+          res.httpStatus === 429 ||
+          res.httpStatus === 502 ||
+          res.httpStatus === 503 ||
+          res.httpStatus === 504 ||
+          res.errCode < 0;
+        const action: SessionRecoveryAction = AuthRequestPolicy.decideRecoveryAction(
+          rejV2,
+          transportFailed,
+          false
+        );
+        if (action === SessionRecoveryAction.FORCE_LOGOUT) {
+          this.handleCredentialRejectedV2(capturedHttpRev, rejV2);
+          return { status: TokenRefreshStatus.TERMINAL_FAILURE, newToken: '' };
+        }
+        return { status: TokenRefreshStatus.TRANSIENT_FAILURE, newToken: '' };
+      } catch (err) {
+        CohavoraLogger.warn(LOG_TAG, 'refreshTokenSingleFlight', err as Object);
+        return { status: TokenRefreshStatus.TRANSIENT_FAILURE, newToken: '' };
+      } finally {
+        settled = true;
+        if (task !== null && this.inFlightRefreshPromise === task) {
+          this.inFlightRefreshPromise = null;
+        }
+      }
+    })();
+
+    if (!settled) {
+      this.inFlightRefreshPromise = task;
+    }
+    return task;
+  }
+
+  public async logoutWithChoice(choice: number): Promise<void> {
+    const bioProtected: boolean = this.credentialStore.isBiometricProtected();
+    const effect = BusinessNativeBridge.biometricPolicyOnLogoutChoice(bioProtected, choice);
+    this.exitedFromError = false;
+    this.isColdStartLogin = false;
+    const banner: string = (choice === 0 && effect.shouldSetLockedByUser)
+      ? EntryStrings.biometricLockedKeepInfo()
+      : '';
+    await this.executeLogoutFlow(
+      banner,
+      effect.shouldRevokeServerToken,
+      effect.shouldClearSavedCredentials,
+      effect.shouldClearBiometricBinding,
+      effect.shouldSetLockedByUser,
+      effect.shouldUnbindPushToken
+    );
+  }
+
+  public async performLogout(infoBanner: string = '', notifyServer: boolean = true): Promise<void> {
+    await this.executeLogoutFlow(infoBanner, notifyServer, true, true, false, true);
+  }
+
+  private async executeLogoutFlow(
+    infoBanner: string,
+    notifyServer: boolean,
+    clearSavedCredentials: boolean,
+    clearBiometricBinding: boolean,
+    setLockedByUser: boolean,
+    unbindPush: boolean
+  ): Promise<void> {
     this.authRevision += 1;
-    this.flushAiHistoryNow();
+    this.meetingJoinOpGen += 1;
+    this.inFlightRefreshPromise = null;
+    this.copilotCoord.flushAiHistoryNow();
     this.clearSessionTimers();
     this.pendingSinceSeq = 0;
     this.lastFlushedSinceSeq = 0;
     this.cachedAccountScope = null;
-    this.inFlightContactsRefresh = null;
-    this.inFlightContactsRev = -1;
     this.pendingWirelessShareNonce = 0;
     this.lastShareElapsedMs = 0;
-    this.callerBeforeAiSettings = null;
-    this.callNotification.unregisterDeclineReceiver();
+    this.viewportPageIndex = 0;
+    this.copilotCoord.clearCallerBeforeAiSettings();
+    this.callCoord.unregisterDeclineReceiver();
     const oldSession: AuthSession | null = this.snapshot.session;
     this.networkBoost.deactivate();
     this.eventStream.stop();
@@ -1824,7 +2731,7 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     await this.pipAndSubWindow.cleanupAll();
     await this.shareFloatingController.hide();
 
-    if (oldSession !== null) {
+    if (oldSession !== null && unbindPush) {
       this.pushStore.unregisterDetached(
         this.httpClient,
         oldSession.serverBaseUrl,
@@ -1834,33 +2741,36 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     }
 
     if (oldSession !== null && oldSession.imToken.length > 0) {
-      const body: Record<string, Object> = {};
-      body['userID'] = oldSession.userId;
-      this.httpClient.postJson<boolean>(
-        OpenMeetingEndpoints.LOGOUT,
-        body,
-        (_r: Record<string, Object>) => true,
-        oldSession.serverBaseUrl
-      );
-      await this.credentialStore.clearSession(oldSession.serverBaseUrl, oldSession.userId);
-      try {
-        await this.contactsCache.clearScope(AccountScope.create(oldSession.serverBaseUrl, oldSession.userId));
-      } catch (_clearErr) {
+      if (notifyServer) {
+        const body: Record<string, Object> = {};
+        body['userID'] = oldSession.userId;
+        this.httpClient.postJson<boolean>(
+          OpenMeetingEndpoints.LOGOUT,
+          body,
+          (_r: Record<string, Object>) => true,
+          oldSession.serverBaseUrl
+        ).catch((err: Object) => {
+          CohavoraLogger.debug(LOG_TAG, 'logout.notifyServer', CohavoraLogger.formatSafeError(err));
+        });
       }
+      if (clearSavedCredentials || clearBiometricBinding) {
+        await this.credentialStore.clearSession(oldSession.serverBaseUrl, oldSession.userId);
+        try {
+          await this.contactsCache.clearScope(AccountScope.create(oldSession.serverBaseUrl, oldSession.userId));
+        } catch (clearErr) {
+          CohavoraLogger.warn(LOG_TAG, 'logout.clearContactsScope', clearErr as Object);
+        }
+      }
+    } else if (clearSavedCredentials || clearBiometricBinding) {
+      await this.credentialStore.clearActiveSession();
     }
+    await this.credentialStore.setLockedByUser(setLockedByUser);
     this.httpClient.setSession(null);
 
-    if (this.callCoordinator !== null) {
-      this.callCoordinator.close();
-      this.callCoordinator = null;
-    }
+    this.callCoord.closeForLogout();
     if (this.catalogCoordinator !== null) {
       this.catalogCoordinator.close();
       this.catalogCoordinator = null;
-    }
-    if (this.presenceCoordinator !== null) {
-      this.presenceCoordinator.close();
-      this.presenceCoordinator = null;
     }
 
     this.scheduleDataSource.updateItems([], (s: ScheduledMeetingItem) => s.meetingId, (a, b) => a.meetingId === b.meetingId);
@@ -1870,57 +2780,91 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     logoutEvt['userId'] = '';
     logoutEvt['reason'] = infoBanner;
     this.automationHost.publishEvent(AUTOMATION_SUB_AUTH, 'AuthStateChanged', JSON.stringify(logoutEvt));
-    this.contactsDataSource.updateItems([], (c: ContactUser) => c.userId, (a, b) => a.userId === b.userId);
-    this.friendRequestsDataSource.updateItems([], (r: FriendRequestItem) => r.requestId, (a, b) => a.requestId === b.requestId);
-    this.starredDataSource.updateItems([], (c: ContactUser) => c.userId, (a, b) => a.userId === b.userId);
-    this.orgTreeModel.setTree(createEmptyOrgTree(), false);
 
-    this.voiceInputController.cancel().catch(() => {});
-    this.cancelAiMeetingMinutes();
-    this.clearMemoryOnlyProfileSecrets();
+    this.contactsCoord.resetForLogout();
+    this.copilotCoord.cancelVoiceInputQuietly();
+    this.copilotCoord.cancelAiMeetingMinutes();
+    this.copilotCoord.clearMemoryOnlyProfileSecrets();
     this.aiSecretStore.clearAllMemoryCache();
-    this.assistantSession.setE2eeAuthorized(false);
+    this.copilotCoord.setE2eeAuthorized(false);
 
-    this.patchSnapshot({
-      session: null,
-      profile: null,
-      hasSavedToken: false,
-      biometricProtected: false,
-      authBusy: false,
-      actionBusy: false,
-      catalogLoading: false,
-      authInfo: infoBanner,
-      catalog: createEmptyMeetingCatalog(),
-      directory: createEmptyContactDirectory(),
-      presence: new ContactPresenceSnapshot(),
-      inMeeting: false,
-      pipActive: false,
-      meetingState: createInitialMeetingUiState(),
-      incomingBanner: null,
-      callSession: null,
-      shareAutoLaunchNonce: 0,
-      copilotPendingImages: [],
-      minutesGenerating: false,
-      minutesErrorText: '',
-      minutesSourceLabel: '',
-      chatProbeResult: createIdleCopilotProbeResult(),
-      speechProbeResult: createIdleCopilotProbeResult(),
-      activeRoute: AppSecondaryRoute.NONE,
-      activeTab: 'home',
-      settingsNavRequest: null,
-      settingsInSubPage: false
+    const bioAvailable: boolean = AuthBiometricHelper.isDeviceBiometricReady();
+    const bioProtected: boolean = !clearBiometricBinding && this.credentialStore.isBiometricProtected();
+    const hasSaved: boolean = !clearSavedCredentials && await this.credentialStore.hasSavedSessionAvailable();
+    const decision = BusinessNativeBridge.biometricPolicyEvaluate({
+      hasSavedToken: hasSaved,
+      biometricProtected: bioProtected,
+      deviceBiometricReady: bioAvailable,
+      lockedByUser: setLockedByUser,
+      exitedFromError: this.exitedFromError,
+      rememberAccount: this.snapshot.rememberAccount,
+      enrollPromptDismissed: false,
+      isGuest: false,
+      isColdStart: false,
+      biometricPromptActive: false
     });
-    this.loadAiHistoryForCurrentAccount();
-    this.syncSecretAndEngineSettings(this.snapshot.settings);
+
+    this.runSnapshotBatch(() => {
+      this.patchSnapshot({
+        session: null,
+        profile: null,
+        hasSavedToken: hasSaved,
+        biometricAvailable: bioAvailable,
+        biometricProtected: bioProtected && hasSaved,
+        biometricLoginMode: decision.loginMode,
+        shouldAutoPromptBiometric: decision.shouldAutoPromptBiometric,
+        shouldHideUnprotectedResume: decision.shouldHideUnprotectedResume,
+        showBiometricCardOnly: decision.showPasswordFormAndBiometricCardOnly,
+        biometricEnrollPromptVisible: false,
+        biometricToggleBusy: false,
+        authBusy: false,
+        actionBusy: false,
+        catalogLoading: false,
+        authInfo: infoBanner,
+        catalog: createEmptyMeetingCatalog(),
+        directory: createEmptyContactDirectory(),
+        presence: new ContactPresenceSnapshot(),
+        inMeeting: false,
+        pipActive: false,
+        meetingState: createInitialMeetingUiState(),
+        incomingBanner: null,
+        callSession: null,
+        shareAutoLaunchNonce: 0,
+        copilotPendingImages: [],
+        minutesGenerating: false,
+        minutesErrorText: '',
+        minutesSourceLabel: '',
+        chatProbeResult: createIdleCopilotProbeResult(),
+        speechProbeResult: createIdleCopilotProbeResult(),
+        activeRoute: AppSecondaryRoute.NONE,
+        activeTab: 'home',
+        settingsNavRequest: null,
+        settingsInSubPage: false,
+        activeSessions: [],
+        activeSessionsLoading: false,
+        revokingSessionId: '',
+        viewportPageSyncPage: 0,
+        viewportPageSyncPageSize: 0,
+        viewportPageSyncLayoutMode: '',
+        viewportPageSyncNonce: 0
+      });
+      this.copilotCoord.loadAiHistoryForCurrentAccount();
+      this.copilotCoord.syncSecretAndEngineSettings(this.snapshot.settings);
+    });
     this.syncMeetingAndCallPlatformState();
   }
 
   // --- Home / Meetings ---
 
   public getHomeCallbacks(): HomeCallbacks {
-    return {
+    if (this.cachedHomeCallbacks !== null) {
+      return this.cachedHomeCallbacks;
+    }
+    this.cachedHomeCallbacks = {
       onQuickMeeting: () => {
-        this.createImmediateMeeting();
+        this.createImmediateMeeting().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.quickMeeting', err);
+        });
       },
       onJoinMeeting: (
         code: string,
@@ -1930,7 +2874,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         e2eeEnabled: boolean,
         e2eeKey: string
       ) => {
-        this.joinMeeting(code, password, micOn, camOn, e2eeEnabled, e2eeKey);
+        this.joinMeeting(code, password, micOn, camOn, e2eeEnabled, e2eeKey).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.joinMeeting', err);
+        });
       },
       onScheduleMeeting: (
         title: string,
@@ -1949,7 +2895,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           e2eeEnabled,
           repeatType !== undefined ? repeatType : 'None',
           inviteeUserIds !== undefined ? inviteeUserIds : []
-        );
+        ).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.scheduleMeeting', err);
+        });
       },
       onUpdateScheduledMeeting: (
         meetingId: string,
@@ -1968,7 +2916,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           password,
           repeatType,
           inviteeUserIds
-        );
+        ).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.updateScheduled', err);
+        });
       },
       onFetchMeetingDetail: async (meetingId: string): Promise<ScheduledMeetingItem | null> => {
         return this.fetchMeetingDetail(meetingId);
@@ -1982,17 +2932,22 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         return this.updateUserProfile(nickname, email, phone, signature);
       },
       onCancelMeeting: (meetingId: string) => {
-        this.cancelScheduledMeeting(meetingId);
+        this.cancelScheduledMeeting(meetingId).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.cancelMeeting', err);
+        });
       },
       onEnterScheduledMeeting: (item: ScheduledMeetingItem, password?: string) => {
+        const joinWithE2ee: boolean = isScheduledMeetingE2eeEnabled(item);
         this.joinMeeting(
           item.meetingNumber.length > 0 ? item.meetingNumber : item.meetingId,
           password !== undefined ? password : '',
           this.snapshot.settings.defaultMicOn,
           this.snapshot.settings.defaultCameraOn,
-          this.snapshot.settings.e2eeEnabled,
+          joinWithE2ee,
           ''
-        );
+        ).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.enterScheduled', err);
+        });
       },
       onMatchesActiveMeeting: (item: ScheduledMeetingItem): boolean => {
         if (!this.snapshot.inMeeting) {
@@ -2008,10 +2963,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         );
       },
       onRefreshCatalog: () => {
-        this.refreshProfileAndCatalog(this.authRevision);
+        this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.refreshCatalog', err);
+        });
       },
       onOpenWirelessShare: () => {
-        this.openSecondaryRoute(AppSecondaryRoute.SHARE_CONSOLE);
+        this.startWirelessShareQuickMeeting(this.snapshot.settings.defaultMicOn, false);
       },
       onOpenAiMinutes: () => {
         this.patchSnapshot({
@@ -2046,8 +3003,107 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       },
       onDeleteSavedMinutes: (id: string) => {
         this.deleteSavedMinutes(id);
+      },
+      onRefreshActiveSessions: () => {
+        this.refreshActiveSessions().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.refreshSessions', err);
+        });
+      },
+      onRevokeRemoteSession: (sessionId: string) => {
+        this.revokeRemoteSession(sessionId).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'homeCb.revokeSession', err);
+        });
       }
     };
+    return this.cachedHomeCallbacks;
+  }
+
+  private normalizeActiveSessions(
+    items: Array<ActiveSessionInfo>,
+    currentSessionId: string
+  ): Array<ActiveSessionInfo> {
+    const cleanSid: string = currentSessionId.trim();
+    const out: Array<ActiveSessionInfo> = [];
+    for (let i: number = 0; i < items.length; i++) {
+      const item: ActiveSessionInfo = items[i];
+      const isCur: boolean = cleanSid.length > 0
+        ? item.sessionId === cleanSid
+        : item.isCurrent;
+      out.push({
+        sessionId: item.sessionId,
+        deviceId: item.deviceId,
+        deviceName: item.deviceName,
+        appVersion: item.appVersion,
+        platform: item.platform,
+        platformGroup: item.platformGroup,
+        createdAtMs: item.createdAtMs,
+        lastActiveAtMs: item.lastActiveAtMs,
+        isCurrent: isCur,
+        online: isCur ? true : item.online
+      });
+    }
+    out.sort((a: ActiveSessionInfo, b: ActiveSessionInfo) => {
+      if (a.isCurrent !== b.isCurrent) {
+        return a.isCurrent ? -1 : 1;
+      }
+      if (a.online !== b.online) {
+        return a.online ? -1 : 1;
+      }
+      return b.lastActiveAtMs - a.lastActiveAtMs;
+    });
+    return out;
+  }
+
+  public async refreshActiveSessions(): Promise<void> {
+    const s: AuthSession | null = this.snapshot.session;
+    if (s === null || s.imToken.length === 0) {
+      return;
+    }
+    this.patchSnapshot({ activeSessionsLoading: true });
+    try {
+      const res = await this.httpClient.listUserSessions();
+      if (res.ok && res.data !== null) {
+        this.patchSnapshot({
+          activeSessions: this.normalizeActiveSessions(res.data, s.sessionId ?? ''),
+          activeSessionsLoading: false
+        });
+      } else {
+        this.patchSnapshot({ activeSessionsLoading: false });
+      }
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'refreshActiveSessions', err as Object);
+      this.patchSnapshot({ activeSessionsLoading: false });
+    }
+  }
+
+  public async revokeRemoteSession(sessionId: string): Promise<void> {
+    const cleanId: string = sessionId.trim();
+    if (cleanId.length === 0 || this.snapshot.session === null) {
+      return;
+    }
+    this.patchSnapshot({ revokingSessionId: cleanId });
+    try {
+      const res = await this.httpClient.revokeSession(cleanId);
+      if (res.ok) {
+        const filtered: Array<ActiveSessionInfo> = [];
+        for (let i: number = 0; i < this.snapshot.activeSessions.length; i++) {
+          const item: ActiveSessionInfo = this.snapshot.activeSessions[i];
+          if (item.sessionId !== cleanId) {
+            filtered.push(item);
+          }
+        }
+        this.patchSnapshot({
+          activeSessions: filtered,
+          revokingSessionId: ''
+        });
+        await this.refreshActiveSessions();
+      } else {
+        this.patchSnapshot({ revokingSessionId: '' });
+      }
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'revokeRemoteSession', err as Object);
+      this.patchSnapshot({ revokingSessionId: '' });
+    }
   }
 
   private async refreshProfileAndCatalog(rev: number): Promise<void> {
@@ -2096,14 +3152,23 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         const catPayload: Record<string, Object> = {};
         catPayload['meetings'] = cat.upcomingMeetings;
         this.catalogCoordinator.applyJson(JSON.stringify(catPayload));
-      } catch (_catErr) {}
+      } catch (catErr) {
+        CohavoraLogger.warn(LOG_TAG, 'applyMeetingCatalog.nativeSync', catErr as Object);
+      }
     }
     this.patchSnapshot({ catalog: cat });
     this.scheduleDataSource.updateItems(
       cat.upcomingMeetings,
       (m: ScheduledMeetingItem) => m.meetingId,
       (a: ScheduledMeetingItem, b: ScheduledMeetingItem) =>
-        a.meetingId === b.meetingId && a.title === b.title && a.status === b.status && a.startTimeMs === b.startTimeMs
+        a.meetingId === b.meetingId &&
+        a.title === b.title &&
+        a.status === b.status &&
+        a.startTimeMs === b.startTimeMs &&
+        a.durationMinutes === b.durationMinutes &&
+        a.hasPassword === b.hasPassword &&
+        resolveScheduledMeetingE2eeConfirmed(a) === resolveScheduledMeetingE2eeConfirmed(b) &&
+        isScheduledMeetingE2eeEnabled(a) === isScheduledMeetingE2eeEnabled(b)
     );
     this.historyDataSource.updateItems(
       cat.meetingRecords,
@@ -2130,7 +3195,8 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     if (this.snapshot.inMeeting) {
       const nonce: number = Date.now();
       this.patchSnapshot({
-        activeRoute: AppSecondaryRoute.SHARE_CONSOLE,
+        activeTab: 'meeting',
+        activeRoute: AppSecondaryRoute.NONE,
         shareAutoLaunchNonce: nonce
       });
       return true;
@@ -2182,13 +3248,15 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     if (session === null) {
       return false;
     }
+    this.meetingJoinOpGen += 1;
+    const opGen: number = this.meetingJoinOpGen;
     let resolvedKey: string = key.trim();
     if (e2eeRequired && resolvedKey.length === 0 && this.snapshot.settings.presetE2eeKey.trim().length > 0) {
       resolvedKey = this.snapshot.settings.presetE2eeKey.trim();
     }
     if (e2eeRequired && resolvedKey.length === 0) {
       resolvedKey = await this.askForRoomKey(EntryStrings.startQuickMeeting());
-      if (resolvedKey.length === 0 || this.snapshot.session !== session) {
+      if (resolvedKey.length === 0 || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
         return false;
       }
     }
@@ -2218,8 +3286,13 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       const res = await this.httpClient.postJson<LiveKitJoinCredentials>(
         OpenMeetingEndpoints.CREATE_IMMEDIATE_MEETING,
         body,
-        (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseLiveKitCredentials(rec), '', e2eeRequired
+        (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseLiveKitCredentials(rec),
+        '',
+        e2eeRequired
       );
+      if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
+        return false;
+      }
       if (!res.ok || res.data === null) {
         this.patchSnapshot({ statusBannerText: res.errMsg });
         return false;
@@ -2229,12 +3302,17 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         micOn,
         camOn,
         e2eeRequired,
-        resolvedKey
+        resolvedKey,
+        opGen
       );
-      this.refreshProfileAndCatalog(this.authRevision);
+      this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'createImmediate.refreshCatalog', err);
+      });
       return entered;
     } finally {
-      this.patchSnapshot({ actionBusy: false });
+      if (opGen === this.meetingJoinOpGen) {
+        this.patchSnapshot({ actionBusy: false });
+      }
     }
   }
 
@@ -2251,6 +3329,8 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     if (session === null || cleanCode.length === 0) {
       return false;
     }
+    this.meetingJoinOpGen += 1;
+    const opGen: number = this.meetingJoinOpGen;
     this.patchSnapshot({ actionBusy: true });
     try {
       const joinBody: Record<string, Object> = {};
@@ -2264,6 +3344,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         joinBody,
         (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseLiveKitCredentials(rec, cleanCode)
       );
+      if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
+        return false;
+      }
       if (!joinRes.ok) {
         this.patchSnapshot({ statusBannerText: joinRes.errMsg });
         return false;
@@ -2279,6 +3362,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           tokBody,
           (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseLiveKitCredentials(rec, cleanCode)
         );
+        if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
+          return false;
+        }
         if (!tokRes.ok || tokRes.data === null) {
           this.patchSnapshot({ statusBannerText: tokRes.errMsg });
           return false;
@@ -2291,14 +3377,17 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         micOn,
         camOn,
         e2eeEnabled || joinRes.data?.e2eeRequired === true,
-        e2eeKey.trim()
+        e2eeKey.trim(),
+        opGen
       );
     } finally {
-      this.patchSnapshot({ actionBusy: false });
+      if (opGen === this.meetingJoinOpGen) {
+        this.patchSnapshot({ actionBusy: false });
+      }
     }
   }
 
-  private async askForRoomKey(label: string): Promise<string> {
+  public async askForRoomKey(label: string): Promise<string> {
     if (this.requestRoomKey === null || !KernelNativeBridge.e2eeBackendAvailable()) {
       this.patchSnapshot({ statusBannerText: AppStrings.get('error_encrypted_join') });
       return '';
@@ -2311,22 +3400,35 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     micOn: boolean,
     camOn: boolean,
     e2eeEnabled: boolean,
-    e2eePassphrase: string
+    e2eePassphrase: string,
+    expectedOpGen: number = -1
   ): Promise<boolean> {
-    const session: AuthSession = this.snapshot.session as AuthSession;
+    const session: AuthSession | null = this.snapshot.session;
+    if (session === null) {
+      return false;
+    }
+    let opGen: number = expectedOpGen;
+    if (opGen >= 0) {
+      if (opGen !== this.meetingJoinOpGen) {
+        return false;
+      }
+    } else {
+      this.meetingJoinOpGen += 1;
+      opGen = this.meetingJoinOpGen;
+    }
     if ((creds.e2eeRequired || e2eeEnabled) && !e2eePassphrase && this.snapshot.settings.presetE2eeKey.trim().length > 0) {
       e2eePassphrase = this.snapshot.settings.presetE2eeKey.trim();
     }
     if ((creds.e2eeRequired || e2eeEnabled) && !e2eePassphrase) {
       e2eePassphrase = await this.askForRoomKey(creds.title || creds.meetingId);
-      if (!e2eePassphrase || this.snapshot.session !== session) return false;
+      if (!e2eePassphrase || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) return false;
     }
+    let joined: boolean = false;
     try {
-      if (this.activeCallId.length > 0 || this.snapshot.callSession !== null) {
-        this.activeCallId = '';
-        this.patchSnapshot({ callSession: null, callRoomHandle: 0 });
+      if (this.callCoord.hasActiveOrSessionCall()) {
+        this.callCoord.clearBeforeJoiningMeeting();
       }
-      await this.meetingEngine.joinMeeting({
+      joined = await this.meetingEngine.joinMeeting({
         meetingId: creds.meetingId,
         meetingNumber: creds.meetingNumber.length > 0 ? creds.meetingNumber : creds.meetingId,
         title: creds.title.length > 0 ? creds.title : creds.meetingId,
@@ -2340,8 +3442,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         e2eeEnabled: e2eeEnabled || creds.e2eeRequired,
         e2eePassphrase: e2eePassphrase
       });
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'enterMeeting.join', err as Object);
       this.patchSnapshot({ statusBannerText: AppStrings.get(e2eeEnabled || creds.e2eeRequired ? 'error_encrypted_join' : 'error_media_join') });
+      return false;
+    }
+    if (!joined || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
       return false;
     }
     await this.continuousTask.ensureStarted(
@@ -2350,6 +3456,10 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       camOn,
       !micOn
     );
+    if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
+      await this.continuousTask.stop();
+      return false;
+    }
     this.lastMicTaskMuted = !micOn;
     this.networkBoost.activate(camOn, (_pathChanged: boolean) => {
       if (this.snapshot.session !== null && this.snapshot.session.imToken.length > 0) {
@@ -2366,39 +3476,29 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     }
     this.patchSnapshot({
       activeTab: 'meeting',
-      activeRoute: consumeShareNonce > 0 ? AppSecondaryRoute.SHARE_CONSOLE : AppSecondaryRoute.NONE,
+      activeRoute: AppSecondaryRoute.NONE,
       inMeeting: true,
       shareAutoLaunchNonce: consumeShareNonce > 0 ? consumeShareNonce : undefined
     });
-    this.assistantSession.resetForMeetingChange();
+    this.copilotCoord.resetForMeetingChange();
+    this.startMeetingHostRefresh(creds.meetingId);
     this.syncMeetingAndCallPlatformState();
     return true;
   }
 
   public async leaveOrEndMeeting(endAllForRoom: boolean): Promise<void> {
+    this.meetingJoinOpGen += 1;
     const liveStateId: string = this.meetingEngine.getState().meetingId;
     const snapId: string = this.snapshot.meetingState.meetingId;
     const callRoomId: string = this.snapshot.callSession !== null ? this.snapshot.callSession.roomName : '';
     const currentId: string = snapId.length > 0 ? snapId : (liveStateId.length > 0 ? liveStateId : callRoomId);
     const session: AuthSession | null = this.snapshot.session;
-    const wasDirectCall: boolean = this.activeCallId.length > 0 || this.snapshot.callSession !== null;
-    const prevCallId: string = this.activeCallId.length > 0
-      ? this.activeCallId
-      : (this.snapshot.callSession !== null ? this.snapshot.callSession.callId : '');
+    const wasDirectCall: boolean = this.callCoord.hasActiveOrSessionCall();
     if (wasDirectCall) {
-      await this.ringtonePlayer.stop();
-      this.activeCallId = '';
-      this.lastReportedCallActiveId = '';
-      this.lastReportedCallAudioMicOn = null;
-      this.lastReportedCallAudioSpeakerOn = null;
-      if (prevCallId.length > 0) {
-        PushRegistrationStore.reportCallState(
-          prevCallId,
-          voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
-        ).catch(() => {});
-      }
+      await this.callCoord.prepareLeaveForCall();
     }
     this.networkBoost.deactivate();
+    this.stopMeetingHostRefresh();
     await this.pipAndSubWindow.cleanupAll();
     await this.shareFloatingController.hide();
     await this.meetingEngine.leaveMeeting(endAllForRoom ? 'host_ended' : 'user_left');
@@ -2424,14 +3524,18 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           (_r: Record<string, Object>) => true
         );
       }
-      this.refreshProfileAndCatalog(this.authRevision);
+      this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'leaveOrEnd.refreshCatalog', err);
+      });
     }
 
     await this.continuousTask.stop();
     this.pendingWirelessShareNonce = 0;
     this.lastShareElapsedMs = 0;
-    this.assistantSession.resetForMeetingChange();
+    this.viewportPageIndex = 0;
+    this.copilotCoord.resetForMeetingChange();
     this.patchSnapshot({
+      actionBusy: false,
       inMeeting: false,
       pipActive: false,
       landscapeShareRequested: false,
@@ -2439,7 +3543,11 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       callSession: wasDirectCall ? null : this.snapshot.callSession,
       callRoomHandle: wasDirectCall ? 0 : this.snapshot.callRoomHandle,
       activeRoute: AppSecondaryRoute.NONE,
-      activeTab: 'home'
+      activeTab: 'home',
+      viewportPageSyncPage: 0,
+      viewportPageSyncPageSize: 0,
+      viewportPageSyncLayoutMode: '',
+      viewportPageSyncNonce: 0
     });
     this.syncMeetingAndCallPlatformState();
   }
@@ -2490,7 +3598,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     await this.httpClient.postJson<boolean>(
       OpenMeetingEndpoints.BOOK_MEETING,
       body,
-      (_r: Record<string, Object>) => true, '', e2eeEnabled
+      (_r: Record<string, Object>) => true,
+      '',
+      e2eeEnabled
     );
     await this.refreshProfileAndCatalog(this.authRevision);
   }
@@ -2550,7 +3660,16 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       (rec: Record<string, Object>) => {
         const detailObj: Record<string, Object> =
           JsonFieldReader.obj(rec, 'meetingDetail') ?? JsonFieldReader.obj(rec, 'detail') ?? rec;
-        return OpenMeetingJsonParsers.parseScheduledMeeting(detailObj);
+        const parsed: ScheduledMeetingItem = OpenMeetingJsonParsers.parseScheduledMeeting(detailObj);
+        if (parsed.e2eeConfirmed === null && detailObj !== rec) {
+          const topConfirmed: boolean | null = JsonFieldReader.optBool(rec, 'e2eeRequired');
+          if (topConfirmed !== null) {
+            parsed.e2eeConfirmed = topConfirmed;
+            parsed.e2eeEnabled = topConfirmed === true;
+            parsed.e2eeRequired = topConfirmed === true;
+          }
+        }
+        return parsed;
       }
     );
     return res.ok ? res.data : null;
@@ -2583,6 +3702,47 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     return true;
   }
 
+  public async updateUserPassword(currentPassword: string, newPassword: string): Promise<string> {
+    const session: AuthSession | null = this.snapshot.session;
+    if (session === null || session.imToken.length === 0) {
+      return EntryStrings.guestAuthRequired();
+    }
+    const validation: number = BusinessNativeBridge.accountValidatePasswordUpdate(
+      currentPassword,
+      newPassword,
+      newPassword
+    );
+    if (validation !== BusinessNativeBridge.PASSWORD_UPDATE_OK) {
+      return EntryStrings.passwordUpdateFailed();
+    }
+    const body: Record<string, Object> = {};
+    body['userID'] = session.userId;
+    body['currentPassword'] = currentPassword;
+    body['password'] = newPassword;
+    const res = await this.httpClient.postJson<boolean>(
+      OpenMeetingEndpoints.USER_UPDATE_PASSWORD,
+      body,
+      (_r: Record<string, Object>) => true
+    );
+    if (!res.ok) {
+      return res.errMsg.length > 0 ? res.errMsg : EntryStrings.passwordUpdateFailed();
+    }
+    const effect = BusinessNativeBridge.biometricPolicyOnServerRejection(
+      CredentialRejectionV2.TERMINAL_PASSWORD_CHANGED
+    );
+    this.exitedFromError = true;
+    this.isColdStartLogin = false;
+    await this.executeLogoutFlow(
+      AppStrings.get('session_kicked_password_changed'),
+      effect.shouldRevokeServerToken,
+      effect.shouldClearSavedCredentials,
+      effect.shouldClearBiometricBinding,
+      effect.shouldSetLockedByUser,
+      effect.shouldUnbindPushToken
+    );
+    return '';
+  }
+
   private async cancelScheduledMeeting(meetingId: string): Promise<void> {
     const session: AuthSession | null = this.snapshot.session;
     if (session === null || meetingId.length === 0) {
@@ -2600,54 +3760,74 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     await this.refreshProfileAndCatalog(this.authRevision);
   }
 
-  // --- Contacts & OrgTree ---
+  // --- Contacts & OrgTree (delegated to ContactsDirectoryCoordinator) ---
 
   public getContactsCallbacks(): ContactsCallbacks {
-    return {
+    if (this.cachedContactsCallbacks !== null) {
+      return this.cachedContactsCallbacks;
+    }
+    this.cachedContactsCallbacks = {
       onSearchChange: (query: string) => {
-        this.handleContactSearch(query);
+        this.contactsCoord.handleContactSearch(query);
       },
       onRefresh: () => {
-        this.refreshContactsAndOrg(this.authRevision);
+        this.contactsCoord.refreshContactsAndOrg(this.authRevision).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.refresh', err);
+        });
       },
       onSendFriendRequest: (targetAccountOrId: string, remark: string) => {
-        this.sendFriendRequest(targetAccountOrId, remark);
+        this.contactsCoord.sendFriendRequest(targetAccountOrId, remark).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.sendRequest', err);
+        });
       },
       onRespondFriendRequest: (requestId: string, accept: boolean) => {
-        this.respondFriendRequest(requestId, accept);
+        this.contactsCoord.respondFriendRequest(requestId, accept).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.respondRequest', err);
+        });
       },
       onToggleStarred: (userId: string, starred: boolean) => {
-        this.toggleStarredContact(userId, starred);
+        this.contactsCoord.toggleStarredContact(userId, starred).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.toggleStarred', err);
+        });
       },
       onUpdateRemark: (userId: string, remark: string) => {
-        this.updateContactRemark(userId, remark);
+        this.contactsCoord.updateContactRemark(userId, remark).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.updateRemark', err);
+        });
       },
       onToggleOrgFolder: (deptId: string) => {
-        this.orgTreeModel.toggleDepartment(deptId);
-        if (this.orgTreeModel.isExpanded(deptId) && this.orgTreeModel.getDepartmentLoadedCount(deptId) === 0) {
-          this.loadDeptMembersPage(deptId, false);
-        }
+        this.contactsCoord.toggleOrgFolder(deptId);
       },
       onStartCall: (targetUserId: string, targetName: string, callType: CallType) => {
-        this.startDirectCall(targetUserId, targetName, callType);
+        this.callCoord.startDirectCall(targetUserId, targetName, callType).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.startCall', err);
+        });
       },
       onInviteToMeeting: (targetUserId: string) => {
-        this.inviteContactToCurrentMeeting(targetUserId);
+        this.inviteContactToCurrentMeeting(targetUserId).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.inviteToMeeting', err);
+        });
       },
       onRemoveContact: (userId: string) => {
-        this.removeContactRelation(userId);
+        this.contactsCoord.removeContactRelation(userId).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.removeContact', err);
+        });
       },
       onManageGroup: async (action: string, groupId: string, name: string): Promise<void> => {
-        await this.manageContactGroup(action, groupId, name);
+        await this.contactsCoord.manageContactGroup(action, groupId, name);
       },
       onUpdateContactGroups: (userId: string, groupIds: Array<string>) => {
-        this.updateContactGroups(userId, groupIds);
+        this.contactsCoord.updateContactGroups(userId, groupIds).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.updateGroups', err);
+        });
       },
       onLoadDeptMembers: (deptId: string, loadMore: boolean) => {
-        this.loadDeptMembersPage(deptId, loadMore);
+        this.contactsCoord.loadDeptMembersPage(deptId, loadMore).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'contactsCb.loadDeptMembers', err);
+        });
       },
       onRemoteDirectorySearch: async (query: string): Promise<Array<ContactUser>> => {
-        return this.searchRemoteDirectory(query);
+        return this.contactsCoord.searchRemoteDirectory(query);
       },
       onVisibleContactsChanged: (visibleUserIds: Array<string>) => {
         const allIds: Array<string> = [];
@@ -2655,41 +3835,79 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         for (let i: number = 0; i < friends.length; i++) {
           allIds.push(friends[i].userId);
         }
-        this.watchVisibleContacts(visibleUserIds, allIds);
+        this.contactsCoord.watchVisibleContacts(visibleUserIds, allIds);
       }
     };
+    return this.cachedContactsCallbacks;
+  }
+
+  public watchVisibleContacts(viewportIds: Array<string>, fixedIds: Array<string> = []): void {
+    this.contactsCoord.watchVisibleContacts(viewportIds, fixedIds);
   }
 
   private clearSessionTimers(): void {
+    if (this.proactiveRefreshTimerId >= 0) {
+      clearTimeout(this.proactiveRefreshTimerId);
+      this.proactiveRefreshTimerId = -1;
+    }
     if (this.sinceSeqFlushTimerId >= 0) {
       clearTimeout(this.sinceSeqFlushTimerId);
       this.sinceSeqFlushTimerId = -1;
     }
-    if (this.contactSearchTimerId >= 0) {
-      clearTimeout(this.contactSearchTimerId);
-      this.contactSearchTimerId = -1;
-    }
-    if (this.historySaveTimerId >= 0) {
-      clearTimeout(this.historySaveTimerId);
-      this.historySaveTimerId = -1;
-    }
-    if (this.autoMinutesDebounceTimerId >= 0) {
-      clearTimeout(this.autoMinutesDebounceTimerId);
-      this.autoMinutesDebounceTimerId = -1;
+    this.contactsCoord.clearTimers();
+    this.copilotCoord.clearTimers();
+    this.stopMeetingHostRefresh();
+  }
+
+  private stopMeetingHostRefresh(): void {
+    this.hostRefreshGeneration += 1;
+    if (this.hostRefreshTimerId >= 0) {
+      clearInterval(this.hostRefreshTimerId);
+      this.hostRefreshTimerId = -1;
     }
   }
 
-  public destroy(): void {
-    this.flushAiHistoryNow();
-    this.clearSessionTimers();
-    this.cancelAiMeetingMinutes();
-    if (this.voiceInputUnsub !== null) {
-      this.voiceInputUnsub();
-      this.voiceInputUnsub = null;
+  private startMeetingHostRefresh(meetingId: string): void {
+    this.stopMeetingHostRefresh();
+    const cleanId: string = meetingId.trim();
+    if (cleanId.length === 0) {
+      return;
     }
-    this.voiceInputController.release().catch(() => {});
-    this.abortPendingProbes();
-    this.callNotification.unregisterDeclineReceiver();
+    const pollGen: number = this.hostRefreshGeneration;
+    const pollOnce = async (): Promise<void> => {
+      if (pollGen !== this.hostRefreshGeneration) {
+        return;
+      }
+      const session: AuthSession | null = this.snapshot.session;
+      if (session === null || session.imToken.length === 0) {
+        return;
+      }
+      if (this.snapshot.meetingState.meetingId !== cleanId && this.meetingEngine.getState().meetingId !== cleanId) {
+        return;
+      }
+      const detail: ScheduledMeetingItem | null = await this.fetchMeetingDetail(cleanId);
+      if (pollGen !== this.hostRefreshGeneration || detail === null) {
+        return;
+      }
+      const resolvedHost: string = detail.hostUserId.trim();
+      if (resolvedHost.length > 0) {
+        this.meetingEngine.updateMeetingHost(cleanId, resolvedHost);
+      }
+    };
+    pollOnce().catch((err: Object) => {
+      CohavoraLogger.debug(LOG_TAG, 'hostRefresh.initial', CohavoraLogger.formatSafeError(err));
+    });
+    this.hostRefreshTimerId = setInterval(() => {
+      pollOnce().catch((err: Object) => {
+        CohavoraLogger.debug(LOG_TAG, 'hostRefresh.tick', CohavoraLogger.formatSafeError(err));
+      });
+    }, 4000);
+  }
+
+  public destroy(): void {
+    this.clearSessionTimers();
+    this.copilotCoord.destroy();
+    this.callCoord.unregisterDeclineReceiver();
     this.pushStore.onWakeSignal = null;
   }
 
@@ -2715,7 +3933,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     }
     this.sinceSeqFlushTimerId = setTimeout(() => {
       this.sinceSeqFlushTimerId = -1;
-      this.flushPendingSinceSeq().catch(() => {});
+      this.flushPendingSinceSeq().catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'sinceSeqFlush.timer', err);
+      });
     }, 2000);
   }
 
@@ -2732,613 +3952,200 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     this.lastFlushedSinceSeq = seq;
     try {
       await this.contactsCache.saveSinceSeq(scope, seq);
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'flushPendingSinceSeq', err as Object);
+    }
+  }
+
+  private static encodeInviteBase64(bytes: Uint8Array): string {
+    return new util.Base64Helper().encodeToStringSync(bytes);
+  }
+
+  private static decodeInviteBase64(text: string): Uint8Array | null {
+    if (text.length !== 44) {
+      return null;
+    }
+    try {
+      const helper: util.Base64Helper = new util.Base64Helper();
+      const decoded: Uint8Array = helper.decodeSync(text);
+      if (decoded.length !== 32 || helper.encodeToStringSync(decoded) !== text) {
+        return null;
+      }
+      return decoded;
     } catch (_err) {
+      return null;
     }
   }
 
-  private handleContactSearch(query: string): void {
-    this.patchSnapshot({ contactSearchQuery: query });
-    if (this.contactSearchTimerId >= 0) {
-      clearTimeout(this.contactSearchTimerId);
-    }
-    const rev: number = this.authRevision;
-    this.contactSearchTimerId = setTimeout(() => {
-      this.contactSearchTimerId = -1;
-      if (rev !== this.authRevision) {
-        return;
-      }
-      this.orgTreeModel.setSearchFilter(query);
-      this.applyFilteredContacts(query, false);
-    }, 120);
-  }
-
-  private applyFilteredContacts(query: string, updateStarred: boolean = true): void {
-    const q: string = query.trim().toLowerCase();
-    const filtered: Array<ContactUser> = [];
-    const starred: Array<ContactUser> = [];
-    const friends: Array<ContactUser> = this.snapshot.directory.friends;
-    for (let i: number = 0; i < friends.length; i++) {
-      const f = friends[i];
-      if (updateStarred && this.starredIds.has(f.userId)) {
-        starred.push(f);
-      }
-      if (
-        q.length === 0 ||
-        f.nickname.toLowerCase().includes(q) ||
-        f.remark.toLowerCase().includes(q) ||
-        f.userId.toLowerCase().includes(q) ||
-        f.departmentName.toLowerCase().includes(q)
+  private async confirmOutgoingInviteKeyAsync(
+    exchange: number,
+    authRev: number,
+    callId: string,
+    meetingId: string,
+    keyRoomSid: string,
+    callerId: string,
+    calleeId: string,
+    expiresAtMs: number
+  ): Promise<void> {
+    try {
+      const deadlineMs: number = expiresAtMs > 0 ? expiresAtMs : (Date.now() + 60000);
+      while (
+        authRev === this.authRevision &&
+        Date.now() < deadlineMs &&
+        this.snapshot.inMeeting &&
+        this.snapshot.meetingState.meetingId === meetingId &&
+        KernelNativeBridge.inviteKeyRoomSid(exchange) === keyRoomSid
       ) {
-        filtered.push(f);
-      }
-    }
-    this.contactsDataSource.updateItems(
-      filtered,
-      (u: ContactUser) => u.userId,
-      (a: ContactUser, b: ContactUser) =>
-        a.userId === b.userId && a.remark === b.remark && a.nickname === b.nickname
-    );
-    if (updateStarred) {
-      this.starredDataSource.updateItems(
-        starred,
-        (u: ContactUser) => u.userId,
-        (a: ContactUser, b: ContactUser) => a.userId === b.userId && a.remark === b.remark
-      );
-    }
-  }
-
-  private applyContactsAndTree(dir: ContactDirectorySnapshot, tree: OrgTreeModel): void {
-    this.latestOrgTree = tree;
-    this.patchSnapshot({ directory: dir });
-    this.applyFilteredContacts(this.snapshot.contactSearchQuery, true);
-    this.friendRequestsDataSource.updateItems(
-      dir.friendRequests,
-      (r: FriendRequestItem) => r.requestId,
-      (a: FriendRequestItem, b: FriendRequestItem) =>
-        a.requestId === b.requestId && a.handleResult === b.handleResult
-    );
-    this.orgTreeModel.setTree(tree, true);
-  }
-
-  private async refreshContactsAndOrg(rev: number): Promise<void> {
-    const session: AuthSession | null = this.snapshot.session;
-    if (session === null || session.imToken.length === 0) {
-      return;
-    }
-    if (this.inFlightContactsRefresh !== null && this.inFlightContactsRev === rev) {
-      return this.inFlightContactsRefresh;
-    }
-    const runPromise: Promise<void> = (async () => {
-      this.patchSnapshot({ contactsBusy: true });
-      try {
-        const emptyReqBody: Record<string, Object> = {};
-        const snapPromise = this.httpClient.postJson<ContactDirectorySnapshot>(
-          OpenMeetingEndpoints.CONTACT_SYNC_SNAPSHOT,
-          emptyReqBody,
-          OpenMeetingJsonParsers.parseContactSnapshot
-        );
-        const treePromise = this.httpClient.postJson<OrgTreeModel>(
-          OpenMeetingEndpoints.DIRECTORY_GET_ORG_TREE,
-          emptyReqBody,
-          OpenMeetingJsonParsers.parseOrgTree
-        );
-        const reqPromise = this.httpClient.postJson<Array<FriendRequestItem>>(
-          OpenMeetingEndpoints.CONTACT_LIST_REQUESTS,
-          emptyReqBody,
-          OpenMeetingJsonParsers.parseFriendRequestList
-        );
-        const snapRes = await snapPromise;
-        const treeRes = await treePromise;
-        const reqRes = await reqPromise;
-        if (rev !== this.authRevision) {
+        const res: HttpApiResult<InviteKeySignal> = await this.httpClient.advanceInviteKey(callId, 'status');
+        if (!res.ok || res.data === null) {
           return;
         }
-        const nextDir: ContactDirectorySnapshot =
-          snapRes.ok && snapRes.data !== null ? snapRes.data : this.snapshot.directory;
-        if (reqRes.ok && reqRes.data !== null && reqRes.data.length > 0) {
-          nextDir.friendRequests = reqRes.data;
+        if (
+          authRev !== this.authRevision ||
+          !this.snapshot.inMeeting ||
+          this.snapshot.meetingState.meetingId !== meetingId ||
+          KernelNativeBridge.inviteKeyRoomSid(exchange) !== keyRoomSid
+        ) {
+          return;
         }
-        const nextTree: OrgTreeModel =
-          treeRes.ok && treeRes.data !== null ? treeRes.data : this.orgTreeModel.getTree();
-        this.applyContactsAndTree(nextDir, nextTree);
-
-        const watchIds: Array<string> = [];
-        for (let i: number = 0; i < nextDir.friends.length; i++) {
-          watchIds.push(nextDir.friends[i].userId);
+        const state: InviteKeySignal = res.data;
+        if (state.step === 'offered') {
+          await new Promise<void>((resolve: () => void) => setTimeout(resolve, 400));
+          continue;
         }
-        this.watchVisibleContacts(watchIds.slice(0, 40), watchIds);
-
-        try {
-          const scope: AccountScope | null = this.resolveActiveAccountScope();
-          if (scope !== null) {
-            await this.contactsCache.saveSnapshot(scope, nextDir, nextTree);
+        if (state.step === 'proved') {
+          const peer: Uint8Array | null = AppSessionController.decodeInviteBase64(state.message);
+          const peerProof: Uint8Array | null = AppSessionController.decodeInviteBase64(state.proof);
+          const fields: Array<string> = [callId, meetingId, keyRoomSid, callerId, calleeId];
+          const confirmation: Uint8Array | null = (peer !== null && peerProof !== null)
+            ? KernelNativeBridge.inviteKeyRespond(exchange, fields, peer, peerProof)
+            : null;
+          if (confirmation !== null) {
+            await this.httpClient.advanceInviteKey(
+              callId,
+              'confirm',
+              '',
+              AppSessionController.encodeInviteBase64(confirmation)
+            );
+          } else {
+            await this.httpClient.advanceInviteKey(callId, 'deny');
           }
-        } catch (_cacheErr) {
+          return;
         }
-      } finally {
-        if (rev === this.authRevision) {
-          this.patchSnapshot({ contactsBusy: false });
-        }
+        return;
       }
-    })();
-    this.inFlightContactsRefresh = runPromise;
-    this.inFlightContactsRev = rev;
-    try {
-      await runPromise;
     } finally {
-      if (this.inFlightContactsRefresh === runPromise) {
-        this.inFlightContactsRefresh = null;
-        this.inFlightContactsRev = -1;
-      }
+      KernelNativeBridge.destroyInviteKey(exchange);
     }
   }
 
-  private async sendFriendRequest(targetAccountOrId: string, remark: string): Promise<void> {
-    const body: Record<string, Object> = {};
-    body['toUserID'] = targetAccountOrId.trim();
-    if (remark.trim().length > 0) {
-      body['greeting'] = remark.trim();
-    }
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_SEND_REQUEST,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async respondFriendRequest(requestId: string, accept: boolean): Promise<void> {
-    const body: Record<string, Object> = {};
-    body['requestID'] = requestId;
-    body['accept'] = accept;
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_HANDLE_REQUEST,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async toggleStarredContact(userId: string, starred: boolean): Promise<void> {
-    if (starred) {
-      this.starredIds.add(userId);
-    } else {
-      this.starredIds.delete(userId);
-    }
-    this.applyFilteredContacts(this.snapshot.contactSearchQuery);
-    const body: Record<string, Object> = {};
-    body['targetUserID'] = userId;
-    body['isFavorite'] = starred;
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_UPSERT_RELATION,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async updateContactRemark(userId: string, remark: string): Promise<void> {
-    const body: Record<string, Object> = {};
-    body['targetUserID'] = userId;
-    body['remark'] = remark;
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_UPSERT_RELATION,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async removeContactRelation(userId: string): Promise<void> {
-    if (userId.trim().length === 0) {
-      return;
-    }
-    const body: Record<string, Object> = {};
-    body['targetUserID'] = userId.trim();
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_REMOVE_RELATION,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async manageContactGroup(
-    action: string,
-    groupId: string,
-    name: string,
-    sortOrder: number = 0
-  ): Promise<void> {
-    const body: Record<string, Object> = {};
-    body['action'] = action;
-    body['sortOrder'] = sortOrder;
-    if (groupId.trim().length > 0) {
-      body['groupID'] = groupId.trim();
-    }
-    if (name.trim().length > 0) {
-      body['name'] = name.trim();
-    }
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_MANAGE_GROUP,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async updateContactBlocked(userId: string, blocked: boolean): Promise<void> {
-    const body: Record<string, Object> = {};
-    body['targetUserID'] = userId;
-    body['isBlocked'] = blocked;
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_UPSERT_RELATION,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async updateContactGroups(userId: string, groupIds: Array<string>): Promise<void> {
-    const body: Record<string, Object> = {};
-    body['targetUserID'] = userId;
-    body['groupIDs'] = groupIds;
-    body['hasGroupIDs'] = true;
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CONTACT_UPSERT_RELATION,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshContactsAndOrg(this.authRevision);
-  }
-
-  private async loadDeptMembersPage(deptId: string, loadMore: boolean): Promise<void> {
-    const session: AuthSession | null = this.snapshot.session;
-    if (session === null || session.imToken.length === 0 || deptId.length === 0) {
-      return;
-    }
-    const offset: number = loadMore ? this.orgTreeModel.getDepartmentLoadedCount(deptId) : 0;
-    const limit: number = 50;
-    this.orgTreeModel.setDepartmentLoading(deptId, true);
-    const body: Record<string, Object> = {};
-    body['deptID'] = deptId;
-    body['offset'] = offset;
-    body['limit'] = limit;
-    const res = await this.httpClient.postJson<DeptMembersPageResult>(
-      OpenMeetingEndpoints.DIRECTORY_GET_DEPT_MEMBERS,
-      body,
-      (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseDeptMembersPage(rec, deptId, '')
-    );
-    if (!res.ok || res.data === null) {
-      this.orgTreeModel.setDepartmentLoading(deptId, false);
-      return;
-    }
-    if (res.data.restricted) {
-      this.orgTreeModel.setDepartmentRestricted(deptId);
-      return;
-    }
-    const orgMembers: Array<OrgMember> = [];
-    for (let i: number = 0; i < res.data.members.length; i++) {
-      const c: ContactUser = res.data.members[i];
-      orgMembers.push({
-        userId: c.userId,
-        nickname: c.nickname,
-        faceUrl: c.faceUrl,
-        departmentId: deptId,
-        departmentName: c.departmentName,
-        position: c.position,
-        email: c.email,
-        phoneNumber: c.phoneNumber,
-        order: offset + i
-      });
-    }
-    const hasMore: boolean =
-      (res.data.total > 0 && offset + res.data.receivedCount < res.data.total) ||
-      (res.data.total < 0 && res.data.receivedCount >= limit);
-    this.orgTreeModel.mergeDepartmentMembers(deptId, orgMembers, loadMore, hasMore);
-  }
-
-  private async searchRemoteDirectory(query: string): Promise<Array<ContactUser>> {
-    const session: AuthSession | null = this.snapshot.session;
-    if (session === null || session.imToken.length === 0 || query.trim().length < 2) {
-      return [];
-    }
-    const body: Record<string, Object> = {};
-    body['keyword'] = query.trim();
-    body['offset'] = 0;
-    body['limit'] = 30;
-    const res = await this.httpClient.postJson<Array<ContactUser>>(
-      OpenMeetingEndpoints.DIRECTORY_SEARCH,
-      body,
-      OpenMeetingJsonParsers.parseDirectoryUsers
-    );
-    return res.ok && res.data !== null ? res.data : [];
-  }
-
-  // --- 1v1 Call Signaling ---
-
-  public async startDirectCall(targetUserId: string, targetName: string, callType: CallType): Promise<boolean> {
-    const session: AuthSession | null = this.snapshot.session;
-    const cleanTarget: string = targetUserId.trim();
-    if (session === null || session.imToken.length === 0 || cleanTarget.length === 0) {
-      return false;
-    }
-    const callBody: Record<string, Object> = {};
-    callBody['calleeUserID'] = cleanTarget;
-    callBody['mode'] = 'direct';
-    callBody['e2eeRequired'] = this.snapshot.settings.e2eeEnabled;
-    callBody['mediaType'] = callType === CallType.VIDEO ? 'video' : 'audio';
-
-    const res = await this.httpClient.postJson<Record<string, Object>>(
-      OpenMeetingEndpoints.CALL_START,
-      callBody,
-      (rec: Record<string, Object>) => rec
-    );
-    if (!res.ok || res.data === null) {
-      return false;
-    }
-    const sessObj: Record<string, Object> = JsonFieldReader.obj(res.data, 'session') ?? res.data;
-    const callId: string = JsonFieldReader.str(sessObj, 'callID', `call_${Date.now()}`);
-    const lkObj: Record<string, Object> | null = JsonFieldReader.obj(res.data, 'liveKit');
-    const lkUrl: string = lkObj !== null ? JsonFieldReader.str(lkObj, 'url') : '';
-    const lkTok: string = lkObj !== null ? JsonFieldReader.str(lkObj, 'token') : '';
-    const e2eeReq: boolean = this.snapshot.settings.e2eeEnabled || JsonFieldReader.bool(sessObj, 'e2eeRequired', false);
-
-    const activeCall: CallSession = {
-      callId: callId,
-      roomName: JsonFieldReader.str(sessObj, 'meetingID'),
-      livekitUrl: lkUrl,
-      livekitToken: lkTok,
-      e2eeRequired: e2eeReq,
-      e2eeEnabled: e2eeReq,
-      peerUserId: cleanTarget,
-      peerNickname: targetName,
-      peerFaceUrl: '',
-      callType: callType,
-      phase: CallPhase.OUTGOING_RINGING,
-      isIncoming: false,
-      startedAtMs: Date.now(),
-      connectedAtMs: 0,
-      endReason: ''
-    };
-    this.patchSnapshot({ callSession: activeCall });
-    if (this.callCoordinator !== null) {
-      try {
-        const outEvt: Record<string, Object> = {};
-        outEvt['type'] = 'call.outgoing';
-        outEvt['callID'] = callId;
-        outEvt['calleeUserID'] = cleanTarget;
-        outEvt['callerUserID'] = session.userId;
-        outEvt['mediaType'] = callType === CallType.VIDEO ? 'video' : 'audio';
-        this.callCoordinator.reduceJson(JSON.stringify(outEvt), Date.now());
-      } catch (_cErr) {}
-    }
-    this.syncMeetingAndCallPlatformState();
-    return true;
-  }
-
-  public watchVisibleContacts(viewportIds: Array<string>, fixedIds: Array<string> = []): void {
-    const mergedFixed: Array<string> = fixedIds.length > 0 ? fixedIds : viewportIds;
-    if (this.presenceCoordinator !== null) {
-      try {
-        const pObj: Record<string, Object> = {};
-        pObj['ids'] = mergedFixed;
-        this.presenceCoordinator.applyJson(JSON.stringify(pObj));
-      } catch (_pErr) {}
-    }
-    this.eventStream.sendPresenceWatch(mergedFixed, viewportIds);
-  }
-
-  private async inviteContactToCurrentMeeting(
+  public async inviteContactToCurrentMeeting(
     targetUserId: string,
     mediaType: string = 'video'
   ): Promise<boolean> {
     const cleanTarget: string = targetUserId.trim();
-    if (!this.snapshot.inMeeting || this.snapshot.meetingState.meetingId.length === 0 || cleanTarget.length === 0) {
+    const meetingId: string = this.snapshot.meetingState.meetingId;
+    if (!this.snapshot.inMeeting || meetingId.length === 0 || cleanTarget.length === 0) {
       return false;
     }
     const cleanMedia: string = mediaType.trim().toLowerCase() === 'audio' ? 'audio' : 'video';
-    const body: Record<string, Object> = {};
-    body['calleeUserID'] = cleanTarget;
-    body['mode'] = 'meeting_invite';
-    body['mediaType'] = cleanMedia;
-    body['meetingID'] = this.snapshot.meetingState.meetingId;
-    const res = await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CALL_START,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    return res.ok;
+    const encrypted: boolean = this.snapshot.meetingState.e2eeEnabled;
+    const authRev: number = this.authRevision;
+    let exchange: number = encrypted ? KernelNativeBridge.createInviteKey(this.meetingEngine.getRoomHandle(), null) : 0;
+    try {
+      if (encrypted && exchange <= 0) {
+        this.patchSnapshot({ statusBannerText: AppStrings.get('invite_key_confirmation_failed') });
+        return false;
+      }
+      const keyRoomSid: string = exchange > 0 ? KernelNativeBridge.inviteKeyRoomSid(exchange) : '';
+      const offerBytes: Uint8Array | null = exchange > 0 ? KernelNativeBridge.inviteKeyMessage(exchange) : null;
+      if (encrypted && (keyRoomSid.length === 0 || offerBytes === null)) {
+        this.patchSnapshot({ statusBannerText: AppStrings.get('invite_key_confirmation_failed') });
+        return false;
+      }
+
+      const body: Record<string, Object> = {};
+      body['calleeUserID'] = cleanTarget;
+      body['mode'] = 'meeting_invite';
+      body['mediaType'] = cleanMedia;
+      body['meetingID'] = meetingId;
+      if (encrypted && offerBytes !== null) {
+        body['e2eeRequired'] = true;
+        body['keyOffer'] = AppSessionController.encodeInviteBase64(offerBytes);
+        body['keyRoomSID'] = keyRoomSid;
+      }
+
+      const res = await this.httpClient.postJson<Record<string, Object>>(
+        OpenMeetingEndpoints.CALL_START,
+        body,
+        (rec: Record<string, Object>) => rec
+      );
+      if (!res.ok || res.data === null) {
+        return false;
+      }
+      if (exchange > 0) {
+        const sessObj: Record<string, Object> = JsonFieldReader.obj(res.data, 'session') ?? res.data;
+        const callId: string = JsonFieldReader.str(sessObj, 'callID', JsonFieldReader.str(sessObj, 'callId'));
+        const respMeetingId: string = JsonFieldReader.str(sessObj, 'meetingID', meetingId);
+        const respKeyRoomSid: string = JsonFieldReader.str(
+          sessObj,
+          'keyRoomSID',
+          JsonFieldReader.str(sessObj, 'keyRoomSid', keyRoomSid)
+        );
+        const callerId: string = JsonFieldReader.str(
+          sessObj,
+          'callerUserID',
+          this.snapshot.session !== null ? this.snapshot.session.userId : ''
+        );
+        const calleeId: string = JsonFieldReader.str(sessObj, 'calleeUserID', cleanTarget);
+        const expiresAtMs: number = JsonFieldReader.num(sessObj, 'expiresAtMs', 0);
+        if (callId.length > 0 && respKeyRoomSid.length > 0) {
+          const handoffExchange: number = exchange;
+          exchange = 0;
+          this.confirmOutgoingInviteKeyAsync(
+            handoffExchange,
+            authRev,
+            callId,
+            respMeetingId,
+            respKeyRoomSid,
+            callerId,
+            calleeId,
+            expiresAtMs
+          ).catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'inviteContact.confirmOutgoingKey', err);
+          });
+        }
+      }
+      return true;
+    } finally {
+      if (exchange > 0) {
+        KernelNativeBridge.destroyInviteKey(exchange);
+      }
+    }
   }
 
   public async acceptIncomingCall(callId: string): Promise<void> {
-    const banner: IncomingCallBannerState | null = this.snapshot.incomingBanner;
-    const session: AuthSession | null = this.snapshot.session;
-    if (session === null) {
-      return;
-    }
-    await this.ringtonePlayer.stop();
-    await this.callNotification.cancel();
-
-    const body: Record<string, Object> = {};
-    body['callID'] = callId;
-    const res = await this.httpClient.postJson<Record<string, Object>>(
-      OpenMeetingEndpoints.CALL_ACCEPT,
-      body,
-      (rec: Record<string, Object>) => rec
-    );
-    if (!res.ok || res.data === null) {
-      this.patchSnapshot({ incomingBanner: null });
-      this.syncMeetingAndCallPlatformState();
-      return;
-    }
-    const sessObj: Record<string, Object> = JsonFieldReader.obj(res.data, 'session') ?? res.data;
-    const creds: LiveKitJoinCredentials = OpenMeetingJsonParsers.parseLiveKitCredentials(
-      res.data,
-      JsonFieldReader.str(sessObj, 'meetingID')
-    );
-
-    const callType: CallType = banner !== null ? banner.callType : CallType.VIDEO;
-    const peerId: string = banner !== null ? banner.callerUserId : JsonFieldReader.str(sessObj, 'callerUserID');
-    const peerName: string = banner !== null ? banner.callerName : JsonFieldReader.str(sessObj, 'callerNickname', peerId);
-    const invMode: string = JsonFieldReader.str(sessObj, 'mode').trim().toLowerCase();
-    const isMeetingInv: boolean = (banner !== null && banner.isMeetingInvite === true) || invMode === 'meeting_invite';
-    const invTitle: string = banner !== null && banner.meetingTitle !== undefined && banner.meetingTitle.length > 0
-      ? banner.meetingTitle
-      : JsonFieldReader.str(sessObj, 'meetingTitle', JsonFieldReader.str(sessObj, 'title'));
-
-    const connectingSession: CallSession = {
-      callId: callId,
-      roomName: creds.meetingId,
-      livekitUrl: creds.livekitUrl,
-      livekitToken: creds.livekitToken,
-      e2eeRequired: creds.e2eeRequired,
-      e2eeEnabled: creds.e2eeRequired,
-      isMeetingInvite: isMeetingInv,
-      meetingTitle: invTitle,
-      peerUserId: peerId,
-      peerNickname: peerName,
-      peerFaceUrl: banner !== null ? banner.callerFaceUrl : '',
-      callType: callType,
-      phase: CallPhase.CONNECTING,
-      isIncoming: true,
-      startedAtMs: Date.now(),
-      connectedAtMs: 0,
-      endReason: ''
-    };
-
-    this.patchSnapshot({
-      incomingBanner: null,
-      callSession: connectingSession
-    });
-    await this.connectCall(connectingSession, session);
-  }
-
-  private async connectCall(call: CallSession, session: AuthSession): Promise<void> {
-    const key: string = call.e2eeRequired ? await this.askForRoomKey(call.peerNickname) : '';
-    if (this.snapshot.callSession?.callId !== call.callId || this.snapshot.session !== session) return;
-    if (this.snapshot.inMeeting) {
-      await this.leaveOrEndMeeting(false);
-    }
-    this.activeCallId = call.callId;
-    try {
-      await this.meetingEngine.joinMeeting({
-        meetingId: call.roomName, meetingNumber: call.roomName, title: call.peerNickname,
-        livekitUrl: call.livekitUrl, livekitToken: call.livekitToken,
-        localIdentity: session.userId, localName: session.nickname || session.userId,
-        hostIdentity: call.isIncoming ? call.peerUserId : session.userId,
-        initialMicOn: true, initialCameraOn: call.callType === CallType.VIDEO,
-        e2eeEnabled: call.e2eeRequired, e2eePassphrase: key
-      });
-    } catch (_) {
-      if (this.snapshot.callSession?.callId === call.callId) {
-        this.activeCallId = '';
-        await this.hangupCall();
-        this.patchSnapshot({ statusBannerText: AppStrings.get(call.e2eeRequired ? 'error_encrypted_join' : 'error_media_join') });
-      }
-      return;
-    }
-    if (this.snapshot.callSession?.callId !== call.callId) return;
-    await this.continuousTask.ensureStarted(
-      call.peerNickname.length > 0 ? call.peerNickname : call.peerUserId,
-      call.callType === CallType.VIDEO ? 'Video Call' : 'Audio Call',
-      call.callType === CallType.VIDEO,
-      false
-    );
-    this.lastMicTaskMuted = false;
-    this.networkBoost.activate(call.callType === CallType.VIDEO, (_pathChanged: boolean) => {
-      if (this.snapshot.session !== null && this.snapshot.session.imToken.length > 0) {
-        this.eventStream.reconnectNow();
-      }
-    });
-    this.syncMeetingAndCallPlatformState();
+    await this.callCoord.acceptIncomingCall(callId);
   }
 
   public async declineIncomingCall(callId: string): Promise<void> {
-    await this.ringtonePlayer.stop();
-    await this.callNotification.cancel();
-    if (this.systemVoipUiCallId === callId) {
-      this.systemVoipUiCallId = '';
-    }
-    PushRegistrationStore.reportCallState(
-      callId,
-      voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
-    ).catch(() => {});
-    if (this.callCoordinator !== null) {
-      try {
-        const decEvt: Record<string, Object> = {};
-        decEvt['type'] = 'call.rejected';
-        decEvt['callID'] = callId;
-        this.callCoordinator.reduceJson(JSON.stringify(decEvt), Date.now());
-      } catch (_cErr) {}
-    }
-    this.patchSnapshot({ incomingBanner: null });
-    const body: Record<string, Object> = {};
-    body['callID'] = callId;
-    body['reason'] = 'declined';
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.CALL_REJECT,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    this.syncMeetingAndCallPlatformState();
+    await this.callCoord.declineIncomingCall(callId);
   }
 
   public async hangupCall(): Promise<void> {
-    const active: CallSession | null = this.snapshot.callSession;
-    await this.ringtonePlayer.stop();
-    const hadActiveCall: boolean = this.activeCallId.length > 0;
-    this.activeCallId = '';
-    this.lastReportedCallActiveId = '';
-    this.lastReportedCallAudioMicOn = null;
-    this.lastReportedCallAudioSpeakerOn = null;
-    if (hadActiveCall) {
-      this.networkBoost.deactivate();
-      await this.meetingEngine.leaveMeeting('call_ended');
-    }
-    if (active !== null && active.callId.length > 0) {
-      if (this.systemVoipUiCallId === active.callId) {
-        this.systemVoipUiCallId = '';
-      }
-      PushRegistrationStore.reportCallState(
-        active.callId,
-        voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
-      ).catch(() => {});
-      if (this.callCoordinator !== null) {
-        try {
-          const endEvt: Record<string, Object> = {};
-          endEvt['type'] = active.phase === CallPhase.OUTGOING_RINGING ? 'call.cancelled' : 'call.rejected';
-          endEvt['callID'] = active.callId;
-          this.callCoordinator.reduceJson(JSON.stringify(endEvt), Date.now());
-        } catch (_cErr) {}
-      }
-      const endpoint: string = active.phase === CallPhase.OUTGOING_RINGING
-        ? OpenMeetingEndpoints.CALL_CANCEL
-        : OpenMeetingEndpoints.CALL_REJECT;
-      const body: Record<string, Object> = {};
-      body['callID'] = active.callId;
-      body['reason'] = 'hangup';
-      this.httpClient.postJson<boolean>(endpoint, body, (_r: Record<string, Object>) => true);
-    }
-    this.patchSnapshot({
-      callSession: null,
-      callRoomHandle: 0
-    });
-    if (!this.snapshot.inMeeting) {
-      await this.continuousTask.stop();
-    }
-    this.syncMeetingAndCallPlatformState();
+    await this.callCoord.hangupCall();
   }
 
   public toggleCallMic(): void {
-    this.meetingEngine.toggleMicrophone(true);
+    this.callCoord.toggleCallMic();
   }
 
   public toggleCallSpeaker(): void {
-    this.meetingEngine.toggleSpeaker();
+    this.callCoord.toggleCallSpeaker();
   }
 
   public toggleCallCamera(): void {
-    this.meetingEngine.toggleCamera(true);
+    this.callCoord.toggleCallCamera();
   }
 
   private handleUserStreamEvent(evt: UserStreamEvent): void {
@@ -3352,35 +4159,59 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     }
 
     if (evt.kind === UserStreamEventKind.SESSION_KICKED || evt.kind === UserStreamEventKind.SESSION_AUTH_REJECTED) {
-      this.pushStore.clearSyncedFingerprint().catch(() => {});
-      this.handleSessionRevoked(evt.reason);
+      this.pushStore.clearSyncedFingerprint().catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'stream.clearPushFp', err);
+      });
+      const rejV2: CredentialRejectionV2 = AuthRequestPolicy.classifyRejectionV2(401, 0, evt.reason);
+      const notice: string = (
+        rejV2 === CredentialRejectionV2.NONE ||
+        rejV2 === CredentialRejectionV2.RECOVERABLE_ACCESS_EXPIRED ||
+        rejV2 === CredentialRejectionV2.TRANSIENT_BACKEND_UNAVAILABLE
+      )
+        ? evt.reason
+        : this.resolveRejectionMessage(rejV2, evt.reason);
+      this.handleSessionRevoked(notice).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'stream.handleSessionRevoked', err);
+      });
+      return;
+    }
+
+    if (evt.kind === UserStreamEventKind.SESSION_DEVICES_CHANGED) {
+      this.patchSnapshot({
+        activeSessions: this.normalizeActiveSessions(evt.activeSessions ?? [], session.sessionId ?? '')
+      });
+      return;
+    }
+
+    if (this.callCoord.handleCallStreamEvent(evt, session)) {
       return;
     }
 
     if (evt.kind === UserStreamEventKind.HELLO) {
-      this.pushStore.syncToServer(this.httpClient, session.userId, session.serverBaseUrl).catch(() => {});
+      this.pushStore.syncToServer(this.httpClient, session.userId, session.serverBaseUrl).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'streamHello.syncPush', err);
+      });
+      if (evt.activeSessions !== undefined) {
+        this.patchSnapshot({
+          activeSessions: this.normalizeActiveSessions(evt.activeSessions, session.sessionId ?? '')
+        });
+      }
       if (evt.syncResetRequired) {
-        this.refreshProfileAndCatalog(this.authRevision);
-        this.refreshContactsAndOrg(this.authRevision);
+        this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'streamHello.refreshCatalog', err);
+        });
+        this.contactsCoord.refreshContactsAndOrg(this.authRevision).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'streamHello.refreshContacts', err);
+        });
       }
       if (evt.callInvite !== null) {
-        this.presentIncomingCallInvite(evt.callInvite, evt.rawPayloadJson);
+        this.callCoord.presentIncomingCallInvite(evt.callInvite, evt.rawPayloadJson);
       }
       return;
     }
 
-    if (evt.kind === UserStreamEventKind.PRESENCE_BATCH && evt.presenceItems.length > 0) {
-      const nextMap: Map<string, ContactPresenceEntry> = new Map<string, ContactPresenceEntry>();
-      this.snapshot.presence.entries.forEach((v: ContactPresenceEntry, k: string) => {
-        nextMap.set(k, v);
-      });
-      for (let i: number = 0; i < evt.presenceItems.length; i++) {
-        const entry = evt.presenceItems[i];
-        nextMap.set(entry.userId, entry);
-      }
-      this.patchSnapshot({
-        presence: new ContactPresenceSnapshot(nextMap, Date.now())
-      });
+    if (evt.kind === UserStreamEventKind.PRESENCE_BATCH) {
+      this.contactsCoord.handlePresenceBatch(evt);
       return;
     }
 
@@ -3390,125 +4221,57 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       evt.kind === UserStreamEventKind.CONTACT_REQUEST_HANDLED ||
       evt.kind === UserStreamEventKind.ORG_TREE_UPDATED
     ) {
-      this.refreshContactsAndOrg(this.authRevision);
+      this.contactsCoord.refreshContactsAndOrg(this.authRevision).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'stream.refreshContacts', err);
+      });
       return;
     }
 
     if (evt.kind === UserStreamEventKind.MEETING_INVITED) {
-      this.refreshProfileAndCatalog(this.authRevision);
-      return;
-    }
-
-    if (evt.kind === UserStreamEventKind.CALL_INCOMING && evt.callInvite !== null) {
-      this.presentIncomingCallInvite(evt.callInvite, evt.rawPayloadJson);
-      return;
-    }
-
-    if (evt.kind === UserStreamEventKind.CALL_ACCEPTED && evt.callInvite !== null) {
-      if (this.callCoordinator !== null && evt.rawPayloadJson.length > 0) {
-        try {
-          this.callCoordinator.reduceJson(evt.rawPayloadJson, Date.now());
-        } catch (_cErr) {}
-      }
-      const current: CallSession | null = this.snapshot.callSession;
-      if (current?.phase === CallPhase.OUTGOING_RINGING && current.callId === evt.callInvite.callId) {
-        const connecting: CallSession = {
-          callId: current.callId,
-          roomName: evt.callInvite.roomName.length > 0 ? evt.callInvite.roomName : current.roomName,
-          livekitUrl: evt.callInvite.livekitUrl.length > 0 ? evt.callInvite.livekitUrl : current.livekitUrl,
-          livekitToken: evt.callInvite.livekitToken.length > 0 ? evt.callInvite.livekitToken : current.livekitToken,
-          e2eeRequired: current.e2eeRequired || evt.callInvite.e2eeRequired,
-          peerUserId: current.peerUserId,
-          peerNickname: current.peerNickname,
-          peerFaceUrl: current.peerFaceUrl,
-          callType: current.callType,
-          phase: CallPhase.CONNECTING,
-          isIncoming: false,
-          startedAtMs: current.startedAtMs,
-          connectedAtMs: 0,
-          endReason: ''
-        };
-        this.patchSnapshot({ callSession: connecting });
-        if (connecting.livekitUrl.length > 0 && connecting.livekitToken.length > 0) {
-          this.connectCall(connecting, session);
-        }
-        this.syncMeetingAndCallPlatformState();
-      }
-      return;
-    }
-
-    if (
-      evt.kind === UserStreamEventKind.CALL_CANCELLED ||
-      evt.kind === UserStreamEventKind.CALL_REJECTED ||
-      evt.kind === UserStreamEventKind.CALL_TIMEOUT
-    ) {
-      if (this.callCoordinator !== null && evt.rawPayloadJson.length > 0) {
-        try {
-          this.callCoordinator.reduceJson(evt.rawPayloadJson, Date.now());
-        } catch (_cErr) {}
-      }
-      const invId: string = evt.callInvite !== null ? evt.callInvite.callId : '';
-      const clearIncoming: boolean =
-        this.snapshot.incomingBanner !== null &&
-        (invId.length === 0 || this.snapshot.incomingBanner.callId === invId);
-      const clearSession: boolean =
-        this.snapshot.callSession !== null &&
-        (invId.length === 0 || this.snapshot.callSession.callId === invId);
-      if (clearIncoming || clearSession) {
-        const endCallId: string = invId.length > 0
-          ? invId
-          : (this.snapshot.callSession !== null ? this.snapshot.callSession.callId : (this.snapshot.incomingBanner !== null ? this.snapshot.incomingBanner.callId : ''));
-        if (endCallId.length > 0) {
-          if (this.systemVoipUiCallId === endCallId) {
-            this.systemVoipUiCallId = '';
-          }
-          PushRegistrationStore.reportCallState(
-            endCallId,
-            voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
-          ).catch(() => {});
-        }
-        if (clearSession) {
-          this.activeCallId = '';
-          this.lastReportedCallActiveId = '';
-          this.lastReportedCallAudioMicOn = null;
-          this.lastReportedCallAudioSpeakerOn = null;
-          this.networkBoost.deactivate();
-          this.meetingEngine.leaveMeeting('remote_ended');
-        }
-        this.patchSnapshot({
-          incomingBanner: clearIncoming ? null : this.snapshot.incomingBanner,
-          callSession: clearSession ? null : this.snapshot.callSession
-        });
-        this.syncMeetingAndCallPlatformState();
-      }
+      this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'stream.refreshCatalog', err);
+      });
     }
   }
 
   // --- Settings & Diagnostics & Update ---
 
   public getSettingsCallbacks(): SettingsCallbacks {
-    return {
+    if (this.cachedSettingsCallbacks !== null) {
+      return this.cachedSettingsCallbacks;
+    }
+    this.cachedSettingsCallbacks = {
       onUpdateSettings: (next: UserSettings) => {
-        this.handleUpdateSettings(next);
+        this.handleUpdateSettings(next).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.updateSettings', err);
+        });
       },
       onSelectAppearance: (mode: AppearanceMode) => {
         const next: UserSettings = copyUserSettings(this.snapshot.settings);
         next.appearanceMode = mode;
-        this.handleUpdateSettings(next);
+        this.handleUpdateSettings(next).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.selectAppearance', err);
+        });
       },
       onSelectLanguage: (lang: AppLanguage) => {
         const next: UserSettings = copyUserSettings(this.snapshot.settings);
         next.appLanguage = lang;
-        this.handleUpdateSettings(next);
+        this.handleUpdateSettings(next).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.selectLanguage', err);
+        });
       },
       onLogout: () => {
-        this.performLogout('');
+        this.performLogout('').catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.logout', err);
+        });
       },
       onFetchAiModels: async (endpoint: string, apiKey: string): Promise<string[]> => {
-        return this.fetchAiModels(endpoint, apiKey);
+        return this.copilotCoord.fetchAiModels(endpoint, apiKey);
       },
       onCheckUpdate: () => {
-        this.checkForUpdates();
+        this.checkForUpdates().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.checkUpdate', err);
+        });
       },
       onExportDiagnostics: () => {
         this.exportRedactedDiagnostics();
@@ -3528,6 +4291,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       ): Promise<boolean> => {
         return this.updateUserProfile(nickname, email, phone, signature);
       },
+      onUpdatePassword: async (
+        currentPassword: string,
+        newPassword: string
+      ): Promise<string> => {
+        return this.updateUserPassword(currentPassword, newPassword);
+      },
       onUpdateShareConfig: (next: SettingsShareProtectionConfig) => {
         this.updateShareOptions({
           captureSystemAudio: next.captureSystemAudio,
@@ -3539,7 +4308,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         });
       },
       onTriggerUpdateAction: () => {
-        this.triggerUpdateAction();
+        this.triggerUpdateAction().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.triggerUpdate', err);
+        });
       },
       onCancelUpdate: () => {
         this.cancelUpdateDownload();
@@ -3550,35 +4321,53 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         secret: string,
         policy: AiSecretStoragePolicy
       ) => {
-        this.saveProfileSecret(scope, profileId, secret, policy).catch(() => {});
+        this.saveProfileSecret(scope, profileId, secret, policy).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.saveSecret', err);
+        });
       },
       onClearProfileSecret: (scope: AiSettingsProfileScope, profileId: string) => {
-        this.clearProfileSecret(scope, profileId).catch(() => {});
+        this.clearProfileSecret(scope, profileId).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.clearSecret', err);
+        });
       },
       onChangeSecretPolicy: (
         scope: AiSettingsProfileScope,
         profileId: string,
         policy: AiSecretStoragePolicy
       ) => {
-        this.changeSecretPolicy(scope, profileId, policy).catch(() => {});
+        this.changeSecretPolicy(scope, profileId, policy).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.changePolicy', err);
+        });
       },
       onSelectProfile: (scope: AiSettingsProfileScope, id: string) => {
-        this.selectProfile(scope, id).catch(() => {});
+        this.selectProfile(scope, id).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.selectProfile', err);
+        });
       },
       onCreateProfile: (scope: AiSettingsProfileScope) => {
-        this.createProfile(scope).catch(() => {});
+        this.createProfile(scope).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.createProfile', err);
+        });
       },
       onDuplicateProfile: (scope: AiSettingsProfileScope, id: string) => {
-        this.duplicateProfile(scope, id).catch(() => {});
+        this.duplicateProfile(scope, id).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.duplicateProfile', err);
+        });
       },
       onDeleteProfile: (scope: AiSettingsProfileScope, id: string) => {
-        this.deleteProfile(scope, id).catch(() => {});
+        this.deleteProfile(scope, id).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.deleteProfile', err);
+        });
       },
       onProbeChat: (profile: AiAgentProfile, draftKey?: string) => {
-        this.probeChatProfile(profile, draftKey).catch(() => {});
+        this.probeChatProfile(profile, draftKey).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.probeChat', err);
+        });
       },
       onProbeSpeech: (endpointUrl: string, model: string, draftKey?: string) => {
-        this.probeSpeechProfile(endpointUrl, model, draftKey).catch(() => {});
+        this.probeSpeechProfile(endpointUrl, model, draftKey).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.probeSpeech', err);
+        });
       },
       onClearAiHistory: () => {
         this.clearCurrentAccountAiHistory();
@@ -3590,340 +4379,24 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         this.consumeSettingsNavRequest();
       }
     };
+    return this.cachedSettingsCallbacks;
   }
 
   private async handleUpdateSettings(next: UserSettings): Promise<void> {
     try {
       await this.settingsStore.save(next);
-    } catch (_) {
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'handleUpdateSettings.save', err as Object);
       this.patchSnapshot({ statusBannerText: AppStrings.get('storage_credential_save_failed') });
       return;
     }
-    this.patchSnapshot({ settings: next });
-    this.httpClient.configureEndpoint(next.serverUrl, next.allowHttpCleartext);
-    this.assistantSession.setChatMode(next.aiChatMode);
-    this.syncSecretAndEngineSettings(next);
-    this.applySettingsSideEffects(next);
-  }
-
-  private async fetchAiModels(endpoint: string, apiKey: string): Promise<string[]> {
-    const cleanEp: string = endpoint.trim();
-    if (cleanEp.length === 0) {
-      return ['gpt-4o-mini'];
-    }
-    const s: UserSettings = this.snapshot.settings;
-    const chatList: Array<AiAgentProfile> = effectiveChatProfiles(s);
-    let matchedProfile: AiAgentProfile = activeChatProfile(s);
-    for (let i: number = 0; i < chatList.length; i++) {
-      if (chatList[i].endpointUrl.trim() === cleanEp) {
-        matchedProfile = chatList[i];
-        break;
-      }
-    }
-    const resolvedKey: string = apiKey.trim().length > 0
-      ? apiKey.trim()
-      : this.resolveChatSecretForProfile(s, matchedProfile);
-    try {
-      const handle = AiModelCatalogClient.fetchModels(
-        cleanEp,
-        resolvedKey,
-        matchedProfile.protocol,
-        matchedProfile.customHeaders,
-        matchedProfile.connectTimeoutMs,
-        matchedProfile.idleTimeoutMs
-      );
-      const res: AiModelListResult = await handle.promise;
-      if (res.models.length > 0) {
-        return res.models;
-      }
-    } catch (_err) {
-    }
-    return ['gpt-4o-mini'];
-  }
-
-  private bindCallDeclineReceiver(): void {
-    this.callNotification.unregisterDeclineReceiver();
-    this.callNotification.registerDeclineReceiver((callId: string) => {
-      this.declineIncomingCall(callId).catch(() => {});
+    this.runSnapshotBatch(() => {
+      this.patchSnapshot({ settings: next });
+      this.httpClient.configureEndpoint(next.serverUrl, next.allowHttpCleartext);
+      this.copilotCoord.setChatMode(next.aiChatMode);
+      this.copilotCoord.syncSecretAndEngineSettings(next);
+      this.applySettingsSideEffects(next);
     });
-  }
-
-  private async handlePushWakeSignal(signal: PushWakeSignal): Promise<void> {
-    if (isPushWakeSignalExpired(signal)) {
-      return;
-    }
-    const nowMs: number = Date.now();
-    const sigKey: string = `${signal.type}|${signal.callId}|${signal.expiresAtMs}`;
-    if (sigKey === this.lastPushWakeSignature && nowMs - this.lastPushWakeAtMs < 2500) {
-      return;
-    }
-    this.lastPushWakeSignature = sigKey;
-    this.lastPushWakeAtMs = nowMs;
-
-    if (
-      signal.type === PUSH_WAKE_TYPE_CALL_CANCELLED ||
-      signal.type === PUSH_WAKE_TYPE_CALL_TIMEOUT ||
-      signal.type === PUSH_WAKE_TYPE_CALL_ENDED
-    ) {
-      const targetCallId: string = signal.callId.trim();
-      const curBanner: IncomingCallBannerState | null = this.snapshot.incomingBanner;
-      const curSession: CallSession | null = this.snapshot.callSession;
-      const clearBanner: boolean =
-        curBanner !== null && (targetCallId.length === 0 || curBanner.callId === targetCallId);
-      const clearCallSess: boolean =
-        curSession !== null &&
-        curSession.phase !== CallPhase.CONNECTED &&
-        (targetCallId.length === 0 || curSession.callId === targetCallId);
-      const endId: string = targetCallId.length > 0
-        ? targetCallId
-        : (curBanner !== null ? curBanner.callId : (curSession !== null ? curSession.callId : ''));
-
-      await this.ringtonePlayer.stop();
-      await this.callNotification.cancel();
-      if (endId.length > 0) {
-        if (this.systemVoipUiCallId === endId) {
-          this.systemVoipUiCallId = '';
-        }
-        PushRegistrationStore.reportCallState(
-          endId,
-          voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
-        ).catch(() => {});
-        PushRegistrationStore.clearReportedIncomingCall(endId);
-        if (this.callCoordinator !== null) {
-          try {
-            const endEvt: Record<string, Object> = {};
-            endEvt['type'] = signal.type;
-            endEvt['callID'] = endId;
-            this.callCoordinator.reduceJson(JSON.stringify(endEvt), Date.now());
-          } catch (_cErr) {}
-        }
-      }
-      if (clearCallSess) {
-        this.activeCallId = '';
-        this.lastReportedCallActiveId = '';
-        this.lastReportedCallAudioMicOn = null;
-        this.lastReportedCallAudioSpeakerOn = null;
-        this.networkBoost.deactivate();
-        this.meetingEngine.leaveMeeting('remote_ended').catch(() => {});
-      }
-      if (clearBanner || clearCallSess) {
-        this.patchSnapshot({
-          incomingBanner: clearBanner ? null : this.snapshot.incomingBanner,
-          callSession: clearCallSess ? null : this.snapshot.callSession
-        });
-        this.syncMeetingAndCallPlatformState();
-      }
-      return;
-    }
-
-    if (signal.type === PUSH_WAKE_TYPE_CALL_INCOMING) {
-      if (this.snapshot.session === null) {
-        try {
-          const prefs: LoginPrefs = this.credentialStore.getLoginPrefs();
-          const bioProtected: boolean = this.credentialStore.isBiometricProtected();
-          const hasSaved: boolean = !bioProtected && await this.credentialStore.hasSavedSessionAvailable();
-          if (prefs.rememberAccount && prefs.autoLogin && hasSaved) {
-            await this.resumeSavedSession();
-          }
-        } catch (_resErr) {}
-      }
-      this.httpClient.evictIdleConnections();
-      const s: AuthSession | null = this.snapshot.session;
-      if (s !== null && s.imToken.length > 0) {
-        this.eventStream.reconnectNow(true);
-        await this.checkActiveIncomingCall();
-      }
-    }
-  }
-
-  private presentIncomingCallInvite(inv: CallInviteMessage, rawJson: string = ''): void {
-    let rawIsMeetingInvite: boolean = inv.isMeetingInvite === true;
-    let rawMeetingTitle: string = inv.meetingTitle !== undefined ? inv.meetingTitle : '';
-    let rawE2eeReq: boolean = inv.e2eeRequired;
-
-    let coordJson: string = '';
-    const parsedRaw: Record<string, Object> | null = rawJson.length > 0 ? JsonFieldReader.parseRecord(rawJson) : null;
-    if (parsedRaw !== null) {
-      const sessObj: Record<string, Object> = JsonFieldReader.obj(parsedRaw, 'session') ?? parsedRaw;
-      const mode: string = JsonFieldReader.str(sessObj, 'mode', JsonFieldReader.str(parsedRaw, 'mode')).trim().toLowerCase();
-      if (mode === 'meeting_invite' || JsonFieldReader.bool(sessObj, 'isMeetingInvite', false)) {
-        rawIsMeetingInvite = true;
-      }
-      if (rawMeetingTitle.length === 0) {
-        rawMeetingTitle = JsonFieldReader.str(
-          sessObj,
-          'meetingTitle',
-          JsonFieldReader.str(parsedRaw, 'meetingTitle', JsonFieldReader.str(sessObj, 'title'))
-        );
-      }
-      if (!rawE2eeReq && JsonFieldReader.bool(sessObj, 'e2eeRequired', false)) {
-        rawE2eeReq = true;
-      }
-      parsedRaw['localInMeeting'] = this.snapshot.inMeeting;
-      coordJson = JSON.stringify(parsedRaw);
-    } else if (inv.callId.length > 0) {
-      const fallbackEvt: Record<string, Object> = {};
-      fallbackEvt['type'] = 'call.incoming';
-      fallbackEvt['callID'] = inv.callId;
-      fallbackEvt['callerUserID'] = inv.callerUserId;
-      fallbackEvt['callerNickname'] = inv.callerNickname;
-      fallbackEvt['mediaType'] = inv.callType === CallType.AUDIO ? 'audio' : 'video';
-      fallbackEvt['mode'] = rawIsMeetingInvite ? 'meeting_invite' : 'direct';
-      fallbackEvt['meetingTitle'] = rawMeetingTitle;
-      fallbackEvt['e2eeRequired'] = rawE2eeReq;
-      fallbackEvt['localInMeeting'] = this.snapshot.inMeeting;
-      coordJson = JSON.stringify(fallbackEvt);
-    }
-
-    if (this.callCoordinator !== null && coordJson.length > 0) {
-      try {
-        const coordSnap: NativeCallInviteSnapshot = this.callCoordinator.reduceJson(coordJson, Date.now());
-        const transStr: string = coordSnap.stateJson;
-        const trans: Record<string, Object> | null = JsonFieldReader.parseRecord(transStr);
-        if (trans !== null) {
-          const rejectCallId: string = JsonFieldReader.str(trans, 'sendRejectCallId').trim();
-          if (rejectCallId.length > 0) {
-            const rejectReason: string = JsonFieldReader.str(trans, 'sendRejectReason', 'busy');
-            const rejBody: Record<string, Object> = {};
-            rejBody['callID'] = rejectCallId;
-            rejBody['reason'] = rejectReason;
-            this.httpClient.postJson<boolean>(
-              OpenMeetingEndpoints.CALL_REJECT,
-              rejBody,
-              (_r: Record<string, Object>) => true
-            ).catch(() => {});
-            return;
-          }
-        }
-      } catch (_cErr) {}
-    }
-
-    if (this.snapshot.callSession !== null && this.snapshot.callSession.callId === inv.callId) {
-      return;
-    }
-
-    const prev: IncomingCallBannerState | null = this.snapshot.incomingBanner;
-    const isSamePrev: boolean = prev !== null && prev.callId === inv.callId;
-    const incomingHasRealCallerId: boolean = inv.callerUserId.trim().length > 0 && inv.callerUserId !== 'caller';
-    const incomingHasRealName: boolean = inv.callerNickname.trim().length > 0 && inv.callerNickname !== 'Incoming Call';
-
-    const resolvedCallerId: string = incomingHasRealCallerId
-      ? inv.callerUserId.trim()
-      : (isSamePrev && prev !== null && prev.callerUserId.length > 0 ? prev.callerUserId : inv.callerUserId);
-    const resolvedCallerName: string = incomingHasRealName
-      ? inv.callerNickname.trim()
-      : (isSamePrev && prev !== null && prev.callerName.length > 0 && prev.callerName !== 'Incoming Call'
-          ? prev.callerName
-          : (resolvedCallerId.length > 0 ? resolvedCallerId : 'Incoming Call'));
-    const resolvedFaceUrl: string = inv.callerFaceUrl.length > 0
-      ? inv.callerFaceUrl
-      : (isSamePrev && prev !== null ? prev.callerFaceUrl : '');
-    const resolvedMeetingInvite: boolean =
-      rawIsMeetingInvite || (isSamePrev && prev !== null && prev.isMeetingInvite === true);
-    const resolvedMeetingTitle: string = rawMeetingTitle.length > 0
-      ? rawMeetingTitle
-      : (isSamePrev && prev !== null && prev.meetingTitle !== undefined ? prev.meetingTitle : '');
-    const resolvedE2ee: boolean =
-      rawE2eeReq || (isSamePrev && prev !== null && (prev.e2eeEnabled === true || prev.e2eeRequired === true));
-
-    if (
-      isSamePrev &&
-      prev !== null &&
-      prev.callerUserId === resolvedCallerId &&
-      prev.callerName === resolvedCallerName &&
-      prev.callerFaceUrl === resolvedFaceUrl &&
-      prev.callType === inv.callType &&
-      prev.isMeetingInvite === resolvedMeetingInvite &&
-      (prev.meetingTitle ?? '') === resolvedMeetingTitle &&
-      (prev.e2eeRequired ?? false) === resolvedE2ee
-    ) {
-      return;
-    }
-
-    const banner: IncomingCallBannerState = {
-      visible: true,
-      callId: inv.callId,
-      callerUserId: resolvedCallerId,
-      callerName: resolvedCallerName,
-      callerFaceUrl: resolvedFaceUrl,
-      callType: inv.callType,
-      receivedAtMs: isSamePrev && prev !== null ? prev.receivedAtMs : Date.now(),
-      isMeetingInvite: resolvedMeetingInvite,
-      meetingTitle: resolvedMeetingTitle,
-      e2eeEnabled: resolvedE2ee,
-      e2eeRequired: resolvedE2ee
-    };
-    this.patchSnapshot({ incomingBanner: banner });
-    this.syncMeetingAndCallPlatformState();
-  }
-
-  private async checkActiveIncomingCall(): Promise<void> {
-    const session: AuthSession | null = this.snapshot.session;
-    if (session === null || session.imToken.length === 0) {
-      return;
-    }
-    const rev: number = this.authRevision;
-    const body: Record<string, Object> = {};
-    const res = await this.httpClient.postJson<CallInviteMessage | null>(
-      OpenMeetingEndpoints.CALL_ACTIVE,
-      body,
-      (rec: Record<string, Object>): CallInviteMessage | null => {
-        const parsed: CallInviteMessage | null = OpenMeetingJsonParsers.parseActiveCallSession(rec);
-        if (parsed === null) {
-          return null;
-        }
-        const sessObj: Record<string, Object> = JsonFieldReader.obj(rec, 'session') ?? rec;
-        const mode: string = JsonFieldReader.str(sessObj, 'mode', JsonFieldReader.str(rec, 'mode')).trim().toLowerCase();
-        const mTitle: string = JsonFieldReader.str(
-          sessObj,
-          'meetingTitle',
-          JsonFieldReader.str(rec, 'meetingTitle', JsonFieldReader.str(sessObj, 'title'))
-        );
-        return {
-          callId: parsed.callId,
-          roomName: parsed.roomName,
-          livekitUrl: parsed.livekitUrl,
-          livekitToken: parsed.livekitToken,
-          e2eeRequired: parsed.e2eeRequired,
-          callerUserId: parsed.callerUserId,
-          callerNickname: parsed.callerNickname,
-          callerFaceUrl: parsed.callerFaceUrl,
-          calleeUserId: parsed.calleeUserId,
-          calleeNickname: parsed.calleeNickname,
-          callType: parsed.callType,
-          createdAtMs: parsed.createdAtMs,
-          timeoutSeconds: parsed.timeoutSeconds,
-          endReason: parsed.endReason,
-          isMeetingInvite: parsed.isMeetingInvite === true || mode === 'meeting_invite' || JsonFieldReader.bool(sessObj, 'isMeetingInvite', false),
-          meetingTitle: parsed.meetingTitle !== undefined && parsed.meetingTitle.length > 0 ? parsed.meetingTitle : mTitle
-        };
-      }
-    );
-    if (rev !== this.authRevision || !res.ok) {
-      return;
-    }
-    if (res.data === null) {
-      const cur: IncomingCallBannerState | null = this.snapshot.incomingBanner;
-      if (
-        cur !== null &&
-        cur.callerUserId !== 'debug_caller' &&
-        !cur.callId.startsWith('debug') &&
-        (this.snapshot.callSession === null || this.snapshot.callSession.callId !== cur.callId)
-      ) {
-        if (this.systemVoipUiCallId === cur.callId) {
-          this.systemVoipUiCallId = '';
-        }
-        PushRegistrationStore.reportCallState(
-          cur.callId,
-          voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
-        ).catch(() => {});
-        PushRegistrationStore.clearReportedIncomingCall(cur.callId);
-        this.patchSnapshot({ incomingBanner: null });
-        this.syncMeetingAndCallPlatformState();
-      }
-      return;
-    }
-    this.presentIncomingCallInvite(res.data);
   }
 
   public async removeMeetingParticipant(targetUserId: string): Promise<void> {
@@ -3962,12 +4435,17 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       (_r: Record<string, Object>) => true
     );
     if (res.ok) {
+      this.meetingEngine.updateMeetingHost(meetingId, cleanTarget);
       await this.refreshProfileAndCatalog(this.authRevision);
     }
   }
 
   public getRemoteControlState(): RemoteControlSessionState {
     return this.meetingEngine.getRemoteControlState();
+  }
+
+  public getRemoteControlStatusNotice(): string {
+    return this.meetingEngine.getRemoteControlStatusNotice();
   }
 
   public requestRemoteControl(): void {
@@ -3978,8 +4456,58 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     this.meetingEngine.releaseRemoteControl();
   }
 
-  public sendRemoteControlPayload(payload: ArrayBuffer): void {
-    this.meetingEngine.sendRemoteControlPayload(payload);
+  public sendRemoteControlTap(nx: number, ny: number, button: number = 1): boolean {
+    return this.meetingEngine.sendRemoteControlTap(nx, ny, button);
+  }
+
+  public sendRemoteControlScroll(nx: number, ny: number, delta: number): boolean {
+    return this.meetingEngine.sendRemoteControlScroll(nx, ny, delta);
+  }
+
+  public sendRemoteControlMove(nx: number, ny: number): boolean {
+    return this.meetingEngine.sendRemoteControlMove(nx, ny);
+  }
+
+  public sendRemoteControlButton(nx: number, ny: number, button: number, down: boolean): boolean {
+    return this.meetingEngine.sendRemoteControlButton(nx, ny, button, down);
+  }
+
+  public sendRemoteControlKey(code: number, down: boolean, extended: boolean = false): boolean {
+    return this.meetingEngine.sendRemoteControlKey(code, down, extended);
+  }
+
+  public selectAudioDenoiseMode(mode: string): void {
+    this.meetingEngine.ensureMediaEffectsRuntimeBound();
+    const ctrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+    const clean: string = mode.trim().toLowerCase();
+    let modeEnum: AudioDenoiseModeUi = AudioDenoiseModeUi.GTCRN;
+    if (clean === 'off') {
+      modeEnum = AudioDenoiseModeUi.OFF;
+    } else if (clean === 'rnnoise') {
+      modeEnum = AudioDenoiseModeUi.RNNOISE;
+    } else if (clean === 'plugin') {
+      modeEnum = AudioDenoiseModeUi.PLUGIN;
+    }
+    ctrl.setAudioDenoiseMode(modeEnum);
+  }
+
+  public importMediaChvpack(sandboxPath: string, requireE2eeSignature: boolean): void {
+    this.meetingEngine.ensureMediaEffectsRuntimeBound();
+    this.meetingEngine.getMediaEffectsController().importChvpack(sandboxPath, requireE2eeSignature);
+  }
+
+  public refreshMediaPluginCatalog(): void {
+    this.meetingEngine.ensureMediaEffectsRuntimeBound();
+    this.meetingEngine.getMediaEffectsController().refreshCatalog();
+  }
+
+  public setMediaPluginActive(pluginId: string, active: boolean): void {
+    this.meetingEngine.ensureMediaEffectsRuntimeBound();
+    this.meetingEngine.getMediaEffectsController().setPluginActive(pluginId, active);
+  }
+
+  public refreshAudioDiagnostics(): void {
+    this.meetingEngine.getMediaEffectsController().refreshAudioDiagnostics();
   }
 
   public async checkForUpdates(): Promise<void> {
@@ -4044,7 +4572,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         this.appInForeground,
         this.snapshot.shareOptions.captureSystemAudio
       )
-      .catch(() => {});
+      .catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'shareFloating.syncNotif', err);
+      });
   }
 
   private exportRedactedDiagnostics(): void {
@@ -4060,84 +4590,25 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     });
   }
 
-  // --- Platform Sync (Notification, Ringtone, Orientation, KeepScreenOn, Privacy, PiP) ---
+  // --- Platform Sync ---
 
-  private async syncIncomingCallUiAsync(
-    incoming: IncomingCallBannerState | null,
-    outgoingRinging: boolean,
-    suppressedByShare: boolean
-  ): Promise<void> {
-    if (suppressedByShare) {
-      await this.callNotification.cancel();
-      await this.ringtonePlayer.stop();
-      return;
-    }
-
-    if (incoming !== null && incoming.visible && incoming.callId.length > 0) {
-      const targetCallId: string = incoming.callId;
-      if (!this.appInForeground) {
-        const reportedBySystem: boolean = await PushRegistrationStore.reportSystemIncomingCall(
-          targetCallId,
-          incoming.callerName,
-          incoming.callType === CallType.VIDEO
-        );
-        const latest: SessionUiSnapshot = this.snapshot;
-        if (
-          latest.incomingBanner === null ||
-          !latest.incomingBanner.visible ||
-          latest.incomingBanner.callId !== targetCallId
-        ) {
-          return;
-        }
-        if (reportedBySystem) {
-          this.systemVoipUiCallId = targetCallId;
-          await this.callNotification.cancel();
-          await this.ringtonePlayer.stop();
-          return;
-        }
-        this.systemVoipUiCallId = '';
-        await this.callNotification.syncNotification(latest.incomingBanner, this.appInForeground, suppressedByShare);
-        await this.ringtonePlayer.start();
-        return;
-      }
-
-      await this.callNotification.cancel();
-      if (this.systemVoipUiCallId === targetCallId) {
-        await this.ringtonePlayer.stop();
-      } else {
-        await this.ringtonePlayer.start();
-      }
-      return;
-    }
-
-    this.systemVoipUiCallId = '';
-    PushRegistrationStore.clearReportedIncomingCall('');
-    await this.callNotification.cancel();
-    if (outgoingRinging) {
-      await this.ringtonePlayer.start();
-    } else {
-      await this.ringtonePlayer.stop();
-    }
-  }
-
-  private syncMeetingAndCallPlatformState(): void {
+  public syncMeetingAndCallPlatformState(): void {
     const s: SessionUiSnapshot = this.snapshot;
     const shareActive: boolean = s.meetingState.screenShareEnabled || s.meetingState.activeShareParticipantId.length > 0;
     const suppressedByShare: boolean = s.meetingState.screenShareEnabled && s.shareOptions.callProtection;
 
-    // 1. Incoming Call VoIP Kit vs Local Notification & Ringtone Mutual Exclusion
     const outgoingRinging: boolean =
       s.callSession !== null && s.callSession.phase === CallPhase.OUTGOING_RINGING;
-    this.syncIncomingCallUiAsync(s.incomingBanner, outgoingRinging, suppressedByShare).catch(() => {});
+    this.callCoord.syncIncomingCallUiAsync(s.incomingBanner, outgoingRinging, suppressedByShare).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'syncIncomingCallUi', err);
+    });
 
-    // 2. KeepScreenOn & Privacy Window Shield
     const keepScreenOn: boolean =
       (s.inMeeting && s.settings.keepScreenOnInMeeting) ||
       (s.callSession !== null && s.callSession.phase === CallPhase.CONNECTED);
     EntryRuntimeBridge.setKeepScreenOn(keepScreenOn);
     EntryRuntimeBridge.setPrivacyMode(s.meetingState.screenShareEnabled && s.shareOptions.privacyMode);
 
-    // 3. Orientation Policy & Landscape System Bar Hiding
     const targetOrient: MeetingWindowOrientationMode = MeetingOrientationPolicy.resolveOrientation(
       s.inMeeting,
       shareActive,
@@ -4148,11 +4619,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       targetOrient !== MeetingWindowOrientationMode.LANDSCAPE_IMMERSIVE
     );
 
-    // 4. Status Bar Contrast
     const palette = CohavoraTheme.currentPalette();
     EntryRuntimeBridge.updateSystemBarAppearance(s.inMeeting || palette.isDark);
 
-    // 5. ContinuousTask / AVSession / NetworkBoost / Plan A PiP Policy
     const directCallConnected: boolean =
       s.callSession !== null && s.callSession.phase === CallPhase.CONNECTED;
     if (s.inMeeting && s.meetingState.connected) {
@@ -4161,18 +4630,24 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         s.meetingState.cameraEnabled || s.meetingState.screenShareEnabled || shareActive;
       if (this.lastMicTaskMuted !== micMuted) {
         this.lastMicTaskMuted = micMuted;
-        this.continuousTask.setMicrophoneMuted(micMuted).catch(() => {});
+        this.continuousTask.setMicrophoneMuted(micMuted).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.setMicMuted', err);
+        });
       }
       if (this.lastShareTaskActive !== s.meetingState.screenShareEnabled) {
         this.lastShareTaskActive = s.meetingState.screenShareEnabled;
-        this.continuousTask.setScreenShareTaskActive(s.meetingState.screenShareEnabled).catch(() => {});
+        this.continuousTask.setScreenShareTaskActive(s.meetingState.screenShareEnabled).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.setShareActive', err);
+        });
       }
       this.continuousTask.updateMetadata(
         s.meetingState.title.length > 0 ? s.meetingState.title : s.meetingState.meetingId,
         `${s.meetingState.participants.length} participants`,
         s.meetingState.micEnabled,
         isVideoMode
-      ).catch(() => {});
+      ).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'task.updateMetadata', err);
+      });
       this.networkBoost.updateMode(isVideoMode);
       this.pipAndSubWindow.ensurePipConfigured(
         true,
@@ -4188,18 +4663,24 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       const isVideoCall: boolean = s.callSession.callType === CallType.VIDEO || s.callCamOn;
       if (this.lastMicTaskMuted !== micMuted) {
         this.lastMicTaskMuted = micMuted;
-        this.continuousTask.setMicrophoneMuted(micMuted).catch(() => {});
+        this.continuousTask.setMicrophoneMuted(micMuted).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.callSetMicMuted', err);
+        });
       }
       if (this.lastShareTaskActive) {
         this.lastShareTaskActive = false;
-        this.continuousTask.setScreenShareTaskActive(false).catch(() => {});
+        this.continuousTask.setScreenShareTaskActive(false).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.callClearShare', err);
+        });
       }
       this.continuousTask.updateMetadata(
         s.callSession.peerNickname.length > 0 ? s.callSession.peerNickname : s.callSession.peerUserId,
         isVideoCall ? 'Video Call' : 'Audio Call',
         s.callMicOn,
         isVideoCall
-      ).catch(() => {});
+      ).catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'task.callUpdateMetadata', err);
+      });
       this.networkBoost.updateMode(isVideoCall);
       if (isVideoCall) {
         this.pipAndSubWindow.ensurePipConfigured(
@@ -4217,12 +4698,13 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     } else {
       if (this.lastShareTaskActive) {
         this.lastShareTaskActive = false;
-        this.continuousTask.setScreenShareTaskActive(false).catch(() => {});
+        this.continuousTask.setScreenShareTaskActive(false).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.idleClearShare', err);
+        });
       }
       this.pipAndSubWindow.stopPip();
     }
 
-    // 6. Adaptive Screen-Share Floating Bar & Background Notification (Decision D1)
     this.shareFloatingController
       .syncVisibility(
         s.meetingState.screenShareEnabled && s.shareOptions.floatingBar,
@@ -4233,17 +4715,19 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           this.meetingEngine.setShareExcludeWindowIds(this.shareFloatingController.getSubWindowIds());
         }
       })
-      .catch(() => {});
+      .catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'shareFloating.syncVisibility', err);
+      });
     this.shareFloatingController
       .syncBackgroundNotification(
         s.meetingState.screenShareEnabled,
         this.appInForeground,
         s.shareOptions.captureSystemAudio
       )
-      .catch(() => {});
+      .catch((err: Object) => {
+        CohavoraLogger.warn(LOG_TAG, 'shareFloating.syncBgNotif', err);
+      });
   }
-
-  // --- SubWindow Annotation Launcher ---
 
   public async openSubWindowAnnotation(): Promise<void> {
     const stage: window.WindowStage | null = EntryRuntimeBridge.getWindowStage();
@@ -4376,6 +4860,14 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       out['activeTab'] = this.snapshot.activeTab;
       out['activeRoute'] = this.snapshot.activeRoute;
       const liveMeeting: MeetingUiState = this.meetingEngine.getState();
+      let remoteParticipantCount: number = 0;
+      for (let i: number = 0; i < liveMeeting.participants.length; i++) {
+        if (!liveMeeting.participants[i].isLocal) {
+          remoteParticipantCount += 1;
+        }
+      }
+      const safePageSize: number = Math.max(1, this.viewportPageSize);
+      const viewportTotalPages: number = Math.max(1, Math.ceil(remoteParticipantCount / safePageSize));
       out['inMeeting'] = this.snapshot.inMeeting;
       out['hasActiveRoom'] = this.snapshot.inMeeting && liveMeeting.meetingId.length > 0;
       out['pipActive'] = this.snapshot.pipActive;
@@ -4393,6 +4885,10 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       out['cameraEnabled'] = liveMeeting.cameraEnabled;
       out['localVideoEnabled'] = liveMeeting.cameraEnabled;
       out['participantCount'] = liveMeeting.participants.length;
+      out['remoteParticipantCount'] = remoteParticipantCount;
+      out['viewportPage'] = this.viewportPageIndex;
+      out['viewportPageSize'] = safePageSize;
+      out['viewportTotalPages'] = viewportTotalPages;
       out['chatCount'] = liveMeeting.chatMessages.length;
       out['upcomingCount'] = this.snapshot.catalog.upcomingMeetings.length;
       out['latestUpcomingId'] = this.snapshot.catalog.upcomingMeetings.length > 0
@@ -4409,7 +4905,8 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         out['e2eeBackendAvailable'] = caps.e2eeBackendAvailable;
         out['avcodecOhosAvailable'] = caps.avcodecOhosAvailable;
         out['activeVideoCodec'] = caps.activeVideoCodec;
-      } catch (_capErr) {
+      } catch (capErr) {
+        CohavoraLogger.warn(LOG_TAG, 'wsGetState.capabilities', capErr as Object);
         out['abiVersion'] = 0;
         out['businessAbiVersion'] = 0;
         out['e2eeBackendAvailable'] = false;
@@ -4483,7 +4980,7 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       return JSON.stringify(out);
     }
     if (method === 'refresh_contacts') {
-      await this.refreshContactsAndOrg(this.authRevision);
+      await this.contactsCoord.refreshContactsAndOrg(this.authRevision);
       out['ok'] = true;
       out['friendCount'] = this.snapshot.directory.friends.length;
       return JSON.stringify(out);
@@ -4702,6 +5199,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         modeInt,
         this.viewportPageIndex
       );
+      this.patchSnapshot({
+        viewportPageSyncPage: this.viewportPageIndex,
+        viewportPageSyncPageSize: this.viewportPageSize,
+        viewportPageSyncLayoutMode: this.viewportLayoutModeName,
+        viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce + 1
+      });
       out['ok'] = true;
       out['mode'] = this.viewportLayoutModeName;
       out['pageSize'] = this.viewportPageSize;
@@ -4724,6 +5227,12 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
         modeInt,
         this.viewportPageIndex
       );
+      this.patchSnapshot({
+        viewportPageSyncPage: this.viewportPageIndex,
+        viewportPageSyncPageSize: this.viewportPageSize,
+        viewportPageSyncLayoutMode: this.viewportLayoutModeName,
+        viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce + 1
+      });
       out['ok'] = true;
       out['page'] = this.viewportPageIndex;
       return JSON.stringify(out);
@@ -4746,7 +5255,18 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
           renderObj['droppedFrames'] = rm.droppedFrames;
           renderObj['width'] = rm.width;
           renderObj['height'] = rm.height;
-        } catch (_xmErr) {}
+        } catch (xmErr) {
+          CohavoraLogger.warn(LOG_TAG, 'wsRenderStats.single', xmErr as Object);
+        }
+      } else {
+        try {
+          const agg: AggregateXComponentRenderStats = getAggregateBoundXComponentRenderStats();
+          renderObj['boundCount'] = agg.boundCount;
+          renderObj['renderedFrames'] = agg.renderedFrames;
+          renderObj['droppedFrames'] = agg.droppedFrames;
+        } catch (aggErr) {
+          CohavoraLogger.warn(LOG_TAG, 'wsRenderStats.aggregate', aggErr as Object);
+        }
       }
       const qosObj: Record<string, Object> = {};
       qosObj['rttMs'] = qos.rttMs;
@@ -4767,7 +5287,9 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
       this.performLogout('').finally(() => {
         try {
           this.context.terminateSelf();
-        } catch (_qErr) {}
+        } catch (qErr) {
+          CohavoraLogger.warn(LOG_TAG, 'wsQuit.terminateSelf', qErr as Object);
+        }
       });
       return JSON.stringify(out);
     }
@@ -4780,254 +5302,7 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     return JSON.stringify(out);
   }
 
-  // --- AI Secrets, History, Profiles, Probes & Navigation ---
-
-  private resolveAiSecretScopeKey(): string {
-    const sess: AuthSession | null = this.snapshot.session;
-    if (sess === null) {
-      return '';
-    }
-    return this.resolveAiHistoryScopeKey();
-  }
-
-  private scopedChatStorageKey(profileId: string): string {
-    return AiSecretStore.scopedChatKey(this.resolveAiSecretScopeKey(), profileId);
-  }
-
-  private scopedSpeechStorageKey(profileId: string): string {
-    return AiSecretStore.scopedSpeechKey(this.resolveAiSecretScopeKey(), profileId);
-  }
-
-  private formatProtocolDisplayLabel(protocol: AiProtocolDialect): string {
-    switch (protocol) {
-      case AiProtocolDialect.OPENAI_RESPONSES_SSE:
-        return 'OpenAI Responses';
-      case AiProtocolDialect.ANTHROPIC_MESSAGES_SSE:
-        return 'Anthropic';
-      case AiProtocolDialect.GEMINI_SSE:
-        return 'Gemini';
-      default:
-        return 'OpenAI Chat';
-    }
-  }
-
-  private buildCopilotProfileSummary(profile: AiAgentProfile): string {
-    const profName: string = profile.name.trim().length > 0 ? profile.name.trim() : 'AI';
-    const modelName: string = profile.model.trim().length > 0 ? profile.model.trim() : '-';
-    const proto: string = this.formatProtocolDisplayLabel(profile.protocol);
-    return `${profName} · ${modelName} · ${proto}`;
-  }
-
-  private async preloadProfileSecrets(settings: UserSettings): Promise<void> {
-    const keys: Array<string> = [];
-    const policies: Map<string, AiSecretStoragePolicy> = new Map<string, AiSecretStoragePolicy>();
-    const chatList: Array<AiAgentProfile> = effectiveChatProfiles(settings);
-    for (let i: number = 0; i < chatList.length; i++) {
-      const keyName: string = this.scopedChatStorageKey(chatList[i].id);
-      keys.push(keyName);
-      policies.set(keyName, chatList[i].secretPolicy);
-    }
-    const speechList: Array<AiSpeechProfile> = effectiveSpeechProfiles(settings);
-    for (let i: number = 0; i < speechList.length; i++) {
-      const keyName: string = this.scopedSpeechStorageKey(speechList[i].id);
-      keys.push(keyName);
-      policies.set(keyName, speechList[i].secretPolicy);
-    }
-    await this.aiSecretStore.preloadSecrets(keys, policies);
-  }
-
-  private clearMemoryOnlyProfileSecrets(): void {
-    const keysOnlyMemory: Array<string> = [];
-    const s: UserSettings = this.snapshot.settings;
-    const chatList: Array<AiAgentProfile> = effectiveChatProfiles(s);
-    for (let i: number = 0; i < chatList.length; i++) {
-      if (chatList[i].secretPolicy === AiSecretStoragePolicy.MEMORY_ONLY) {
-        keysOnlyMemory.push(this.scopedChatStorageKey(chatList[i].id));
-      }
-    }
-    const speechList: Array<AiSpeechProfile> = effectiveSpeechProfiles(s);
-    for (let i: number = 0; i < speechList.length; i++) {
-      if (speechList[i].secretPolicy === AiSecretStoragePolicy.MEMORY_ONLY) {
-        keysOnlyMemory.push(this.scopedSpeechStorageKey(speechList[i].id));
-      }
-    }
-    this.aiSecretStore.clearMemorySecrets(keysOnlyMemory);
-  }
-
-  private resolveChatSecretForProfile(settings: UserSettings, profile: AiAgentProfile): string {
-    const scoped: string = this.aiSecretStore.getCachedSecret(this.scopedChatStorageKey(profile.id)).trim();
-    if (scoped.length > 0) {
-      return scoped;
-    }
-    if (this.resolveAiSecretScopeKey().length === 0) {
-      const legacyGlobal: string = this.aiSecretStore.getCachedSecret(AiSecretStore.chatKey(profile.id)).trim();
-      if (legacyGlobal.length > 0) {
-        return legacyGlobal;
-      }
-    }
-    return '';
-  }
-
-  private resolveSpeechSecretForProfile(settings: UserSettings, profile: AiSpeechProfile): string {
-    const scoped: string = this.aiSecretStore.getCachedSecret(this.scopedSpeechStorageKey(profile.id)).trim();
-    if (scoped.length > 0) {
-      return scoped;
-    }
-    if (this.resolveAiSecretScopeKey().length === 0) {
-      const legacyGlobal: string = this.aiSecretStore.getCachedSecret(AiSecretStore.speechKey(profile.id)).trim();
-      if (legacyGlobal.length > 0) {
-        return legacyGlobal;
-      }
-    }
-    return '';
-  }
-
-  private resolveTranslationSecret(
-    settings: UserSettings,
-    activeChat: AiAgentProfile,
-    activeChatSecret: string
-  ): string {
-    const transId: string = (settings.translationProfileId ?? '').trim();
-    if (transId.length === 0 || transId === activeChat.id) {
-      return activeChatSecret;
-    }
-    const list: Array<AiAgentProfile> = effectiveChatProfiles(settings);
-    for (let i: number = 0; i < list.length; i++) {
-      if (list[i].id === transId) {
-        return this.resolveChatSecretForProfile(settings, list[i]);
-      }
-    }
-    return activeChatSecret;
-  }
-
-  private syncSecretAndEngineSettings(settings: UserSettings): void {
-    const activeChat: AiAgentProfile = activeChatProfile(settings);
-    const activeSpeech: AiSpeechProfile = activeSpeechProfile(settings);
-    const chatSecret: string = this.resolveChatSecretForProfile(settings, activeChat);
-    const speechSecret: string = this.resolveSpeechSecretForProfile(settings, activeSpeech);
-    const transSecret: string = this.resolveTranslationSecret(settings, activeChat, chatSecret);
-
-    this.meetingEngine.applySettings(settings, chatSecret, speechSecret, transSecret);
-
-    const hasChat: boolean = chatSecret.length > 0;
-    const hasSpeech: boolean = settings.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT
-      ? hasChat
-      : speechSecret.length > 0;
-    const configured: boolean = AiStreamingTransport.isValidProfileConfig(activeChat, chatSecret);
-    const summary: string = configured ? this.buildCopilotProfileSummary(activeChat) : '';
-    let mismatch: AiKeyEndpointMismatch | null = null;
-    if (chatSecret.length > 0) {
-      const detected: AiKeyEndpointMismatch = detectKeyEndpointMismatch(activeChat.endpointUrl, chatSecret);
-      if (detected.severity !== AiKeyEndpointMismatchSeverity.NONE) {
-        mismatch = detected;
-      }
-    }
-    this.patchSnapshot({
-      hasChatSecret: hasChat,
-      hasSpeechSecret: hasSpeech,
-      copilotEndpointConfigured: configured,
-      copilotProfileSummary: summary,
-      savedChatKeyMismatch: mismatch
-    });
-  }
-
-  private resolveAiHistoryScopeKey(): string {
-    const sess: AuthSession | null = this.snapshot.session;
-    if (sess === null) {
-      return AiSessionHistoryStore.resolveScopeKey('', '');
-    }
-    return AiSessionHistoryStore.resolveScopeKey(sess.serverBaseUrl, sess.userId);
-  }
-
-  private loadAiHistoryForCurrentAccount(): void {
-    if (this.historySaveTimerId >= 0) {
-      clearTimeout(this.historySaveTimerId);
-      this.historySaveTimerId = -1;
-    }
-    const loaded: PersistedCopilotHistory = this.aiHistoryStore.load(this.resolveAiHistoryScopeKey());
-    const mappedSessions: Array<MediaCopilotSession> = [];
-    for (let i: number = 0; i < loaded.sessions.length; i++) {
-      const item: StorageCopilotSession = loaded.sessions[i];
-      const sessItem: MediaCopilotSession = {
-        id: item.id,
-        title: item.title,
-        updatedAtMs: item.updatedAtMs,
-        messages: item.messages
-      };
-      mappedSessions.push(sessItem);
-    }
-    const state: PersistedCopilotState = {
-      activeSessionId: loaded.activeSessionId,
-      sessions: mappedSessions
-    };
-    this.assistantSession.restorePersistedState(state);
-    this.assistantSession.setChatMode(this.snapshot.settings.aiChatMode);
-    this.patchSnapshot({
-      copilotMessages: this.assistantSession.getMessages(),
-      copilotConversationState: this.assistantSession.getConversationState()
-    });
-  }
-
-  private scheduleAiHistorySave(): void {
-    const activeChat: AiAgentProfile = activeChatProfile(this.snapshot.settings);
-    if (!activeChat.persistHistory) {
-      if (this.historySaveTimerId >= 0) {
-        clearTimeout(this.historySaveTimerId);
-        this.historySaveTimerId = -1;
-      }
-      return;
-    }
-    if (this.historySaveTimerId >= 0) {
-      clearTimeout(this.historySaveTimerId);
-    }
-    this.historySaveTimerId = setTimeout(() => {
-      this.historySaveTimerId = -1;
-      this.flushAiHistoryNow();
-    }, 350);
-  }
-
-  private flushAiHistoryNow(): void {
-    if (this.historySaveTimerId >= 0) {
-      clearTimeout(this.historySaveTimerId);
-      this.historySaveTimerId = -1;
-    }
-    const activeChat: AiAgentProfile = activeChatProfile(this.snapshot.settings);
-    if (!activeChat.persistHistory) {
-      return;
-    }
-    const exported: PersistedCopilotState = this.assistantSession.exportPersistedState();
-    const mappedSessions: Array<StorageCopilotSession> = [];
-    for (let i: number = 0; i < exported.sessions.length; i++) {
-      const item: MediaCopilotSession = exported.sessions[i];
-      const sessItem: StorageCopilotSession = {
-        id: item.id,
-        title: item.title,
-        updatedAtMs: item.updatedAtMs,
-        messages: item.messages
-      };
-      mappedSessions.push(sessItem);
-    }
-    const historyData: PersistedCopilotHistory = {
-      activeSessionId: exported.activeSessionId,
-      sessions: mappedSessions
-    };
-    this.aiHistoryStore.save(this.resolveAiHistoryScopeKey(), historyData);
-  }
-
-  private abortPendingProbes(): void {
-    if (this.activeChatProbeReq !== null) {
-      try {
-        this.activeChatProbeReq.destroy();
-      } catch (_err) {}
-      this.activeChatProbeReq = null;
-    }
-    if (this.activeSpeechProbeReq !== null) {
-      try {
-        this.activeSpeechProbeReq.destroy();
-      } catch (_err2) {}
-      this.activeSpeechProbeReq = null;
-    }
-  }
+  // --- AI Copilot Delegation ---
 
   public async saveProfileSecret(
     scope: AiSettingsProfileScope,
@@ -5035,42 +5310,11 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     secret: string,
     policy: AiSecretStoragePolicy
   ): Promise<void> {
-    const cleanId: string = profileId.trim();
-    const cleanSecret: string = secret.trim();
-    const keyName: string = scope === 'chat'
-      ? this.scopedChatStorageKey(cleanId)
-      : this.scopedSpeechStorageKey(cleanId);
-    try {
-      await this.aiSecretStore.setSecret(keyName, cleanSecret, policy);
-    } catch (_err) {
-      this.patchSnapshot({ statusBannerText: AppStrings.get('storage_credential_save_failed') });
-    }
-    this.syncSecretAndEngineSettings(this.snapshot.settings);
+    await this.copilotCoord.saveProfileSecret(scope, profileId, secret, policy);
   }
 
   public async clearProfileSecret(scope: AiSettingsProfileScope, profileId: string): Promise<void> {
-    const cleanId: string = profileId.trim();
-    const keyName: string = scope === 'chat'
-      ? this.scopedChatStorageKey(cleanId)
-      : this.scopedSpeechStorageKey(cleanId);
-    try {
-      await this.aiSecretStore.deleteSecret(keyName);
-    } catch (_err) {}
-
-    const cur: UserSettings = this.snapshot.settings;
-    if (scope === 'chat' && activeChatProfile(cur).id === cleanId && cur.assistantApiKey.length > 0) {
-      const next: UserSettings = copyUserSettings(cur);
-      next.assistantApiKey = '';
-      await this.handleUpdateSettings(next);
-      return;
-    }
-    if (scope === 'speech' && activeSpeechProfile(cur).id === cleanId && cur.whisperFallbackApiKey.length > 0) {
-      const next: UserSettings = copyUserSettings(cur);
-      next.whisperFallbackApiKey = '';
-      await this.handleUpdateSettings(next);
-      return;
-    }
-    this.syncSecretAndEngineSettings(this.snapshot.settings);
+    await this.copilotCoord.clearProfileSecret(scope, profileId);
   }
 
   public async changeSecretPolicy(
@@ -5078,319 +5322,35 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     profileId: string,
     policy: AiSecretStoragePolicy
   ): Promise<void> {
-    const cleanId: string = profileId.trim();
-    const next: UserSettings = copyUserSettings(this.snapshot.settings);
-    let oldPolicy: AiSecretStoragePolicy = AiSecretStoragePolicy.ENCRYPTED_STORE;
-    if (scope === 'chat') {
-      const list: Array<AiAgentProfile> = effectiveChatProfiles(next);
-      for (let i: number = 0; i < list.length; i++) {
-        if (list[i].id === cleanId) {
-          oldPolicy = list[i].secretPolicy;
-          list[i].secretPolicy = policy;
-          break;
-        }
-      }
-      next.aiProfiles = list;
-      if (activeChatProfile(next).id === cleanId && policy === AiSecretStoragePolicy.MEMORY_ONLY) {
-        next.assistantApiKey = '';
-      }
-    } else {
-      const list: Array<AiSpeechProfile> = effectiveSpeechProfiles(next);
-      for (let i: number = 0; i < list.length; i++) {
-        if (list[i].id === cleanId) {
-          oldPolicy = list[i].secretPolicy;
-          list[i].secretPolicy = policy;
-          break;
-        }
-      }
-      next.aiSpeechProfiles = list;
-      if (activeSpeechProfile(next).id === cleanId && policy === AiSecretStoragePolicy.MEMORY_ONLY) {
-        next.whisperFallbackApiKey = '';
-      }
-    }
-    const keyName: string = scope === 'chat'
-      ? this.scopedChatStorageKey(cleanId)
-      : this.scopedSpeechStorageKey(cleanId);
-    try {
-      await this.aiSecretStore.migratePolicy(keyName, oldPolicy, policy);
-    } catch (_err) {}
-    await this.handleUpdateSettings(next);
+    await this.copilotCoord.changeSecretPolicy(scope, profileId, policy);
   }
 
   public async selectProfile(scope: AiSettingsProfileScope, id: string): Promise<void> {
-    const cleanId: string = id.trim();
-    if (cleanId.length === 0) {
-      return;
-    }
-    const next: UserSettings = copyUserSettings(this.snapshot.settings);
-    if (scope === 'chat') {
-      const list: Array<AiAgentProfile> = effectiveChatProfiles(next);
-      for (let i: number = 0; i < list.length; i++) {
-        if (list[i].id === cleanId) {
-          next.activeAiProfileId = cleanId;
-          next.assistantEndpointUrl = list[i].endpointUrl;
-          next.assistantModel = list[i].model;
-          break;
-        }
-      }
-      this.patchSnapshot({ chatProbeResult: createIdleCopilotProbeResult() });
-    } else {
-      const list: Array<AiSpeechProfile> = effectiveSpeechProfiles(next);
-      for (let i: number = 0; i < list.length; i++) {
-        if (list[i].id === cleanId) {
-          next.activeAiSpeechProfileId = cleanId;
-          next.whisperFallbackUrl = list[i].endpointUrl;
-          break;
-        }
-      }
-      this.patchSnapshot({ speechProbeResult: createIdleCopilotProbeResult() });
-    }
-    await this.handleUpdateSettings(next);
+    await this.copilotCoord.selectProfile(scope, id);
   }
 
   public async createProfile(scope: AiSettingsProfileScope): Promise<void> {
-    const next: UserSettings = copyUserSettings(this.snapshot.settings);
-    const isZh: boolean = AppStrings.currentLanguageCode() === 'zh';
-    const newId: string = `${scope}_${Date.now()}`;
-    if (scope === 'chat') {
-      const list: Array<AiAgentProfile> = effectiveChatProfiles(next);
-      if (list.length >= MAX_AI_PROFILES) {
-        return;
-      }
-      const created: AiAgentProfile = createDefaultAiAgentProfile(newId);
-      created.name = isZh ? `配置 ${list.length + 1}` : `Profile ${list.length + 1}`;
-      list.push(created);
-      next.aiProfiles = list;
-      next.activeAiProfileId = newId;
-      next.assistantEndpointUrl = created.endpointUrl;
-      next.assistantModel = created.model;
-      this.patchSnapshot({ chatProbeResult: createIdleCopilotProbeResult() });
-    } else {
-      const list: Array<AiSpeechProfile> = effectiveSpeechProfiles(next);
-      if (list.length >= MAX_AI_PROFILES) {
-        return;
-      }
-      const created: AiSpeechProfile = createDefaultAiSpeechProfile(newId);
-      created.name = isZh ? `语音配置 ${list.length + 1}` : `Speech Profile ${list.length + 1}`;
-      list.push(created);
-      next.aiSpeechProfiles = list;
-      next.activeAiSpeechProfileId = newId;
-      next.whisperFallbackUrl = created.endpointUrl;
-      this.patchSnapshot({ speechProbeResult: createIdleCopilotProbeResult() });
-    }
-    await this.handleUpdateSettings(next);
+    await this.copilotCoord.createProfile(scope);
   }
 
   public async duplicateProfile(scope: AiSettingsProfileScope, id: string): Promise<void> {
-    const next: UserSettings = copyUserSettings(this.snapshot.settings);
-    const newId: string = `${scope}_${Date.now()}`;
-    if (scope === 'chat') {
-      const list: Array<AiAgentProfile> = effectiveChatProfiles(next);
-      if (list.length >= MAX_AI_PROFILES) {
-        return;
-      }
-      let src: AiAgentProfile = activeChatProfile(next);
-      for (let i: number = 0; i < list.length; i++) {
-        if (list[i].id === id) {
-          src = list[i];
-          break;
-        }
-      }
-      const copy: AiAgentProfile = cloneAiAgentProfile(src);
-      copy.id = newId;
-      const baseName: string = copy.name.trim().length > 0 ? copy.name.trim() : 'AI Profile';
-      copy.name = `${baseName}${AppStrings.get('ai_profile_copy_suffix')}`;
-      list.push(copy);
-      next.aiProfiles = list;
-      next.activeAiProfileId = newId;
-      next.assistantEndpointUrl = copy.endpointUrl;
-      next.assistantModel = copy.model;
-      try {
-        await this.aiSecretStore.cloneSecret(
-          this.scopedChatStorageKey(src.id),
-          this.scopedChatStorageKey(newId),
-          copy.secretPolicy
-        );
-      } catch (_err) {}
-      this.patchSnapshot({ chatProbeResult: createIdleCopilotProbeResult() });
-    } else {
-      const list: Array<AiSpeechProfile> = effectiveSpeechProfiles(next);
-      if (list.length >= MAX_AI_PROFILES) {
-        return;
-      }
-      let src: AiSpeechProfile = activeSpeechProfile(next);
-      for (let i: number = 0; i < list.length; i++) {
-        if (list[i].id === id) {
-          src = list[i];
-          break;
-        }
-      }
-      const copy: AiSpeechProfile = cloneAiSpeechProfile(src);
-      copy.id = newId;
-      const baseName: string = copy.name.trim().length > 0 ? copy.name.trim() : 'Speech Profile';
-      copy.name = `${baseName}${AppStrings.get('ai_profile_copy_suffix')}`;
-      list.push(copy);
-      next.aiSpeechProfiles = list;
-      next.activeAiSpeechProfileId = newId;
-      next.whisperFallbackUrl = copy.endpointUrl;
-      try {
-        await this.aiSecretStore.cloneSecret(
-          this.scopedSpeechStorageKey(src.id),
-          this.scopedSpeechStorageKey(newId),
-          copy.secretPolicy
-        );
-      } catch (_err2) {}
-      this.patchSnapshot({ speechProbeResult: createIdleCopilotProbeResult() });
-    }
-    await this.handleUpdateSettings(next);
+    await this.copilotCoord.duplicateProfile(scope, id);
   }
 
   public async deleteProfile(scope: AiSettingsProfileScope, id: string): Promise<void> {
-    const cleanId: string = id.trim();
-    let next: UserSettings = copyUserSettings(this.snapshot.settings);
-    if (scope === 'chat') {
-      if (effectiveChatProfiles(next).length <= 1) {
-        return;
-      }
-      next = removeChatProfileAndCleanRefs(next, cleanId);
-      try {
-        await this.aiSecretStore.deleteSecret(this.scopedChatStorageKey(cleanId));
-      } catch (_err) {}
-      this.patchSnapshot({ chatProbeResult: createIdleCopilotProbeResult() });
-    } else {
-      const list: Array<AiSpeechProfile> = effectiveSpeechProfiles(next).filter((p: AiSpeechProfile) => p.id !== cleanId);
-      if (list.length === 0) {
-        return;
-      }
-      next.aiSpeechProfiles = list;
-      if (next.activeAiSpeechProfileId === cleanId) {
-        next.activeAiSpeechProfileId = list[0].id;
-        next.whisperFallbackUrl = list[0].endpointUrl;
-      }
-      try {
-        await this.aiSecretStore.deleteSecret(this.scopedSpeechStorageKey(cleanId));
-      } catch (_err2) {}
-      this.patchSnapshot({ speechProbeResult: createIdleCopilotProbeResult() });
-    }
-    await this.handleUpdateSettings(next);
+    await this.copilotCoord.deleteProfile(scope, id);
   }
 
   public async probeChatProfile(profile: AiAgentProfile, draftKey?: string): Promise<void> {
-    if (this.activeChatProbeReq !== null) {
-      try {
-        this.activeChatProbeReq.destroy();
-      } catch (_e) {}
-      this.activeChatProbeReq = null;
-    }
-    this.chatProbeEpoch += 1;
-    const myEpoch: number = this.chatProbeEpoch;
-    const key: string = draftKey !== undefined && draftKey.trim().length > 0
-      ? draftKey.trim()
-      : this.resolveChatSecretForProfile(this.snapshot.settings, profile);
-
-    this.patchSnapshot({
-      chatProbeResult: {
-        ok: false,
-        probing: true,
-        statusCode: 0,
-        latencyMs: 0,
-        message: '',
-        detectedDialect: profile.protocol
-      }
-    });
-
-    const result: CopilotProbeResultUi = await AiStreamingTransport.probeConnection(
-      profile,
-      key,
-      (req: http.HttpRequest | null) => {
-        if (myEpoch === this.chatProbeEpoch) {
-          this.activeChatProbeReq = req;
-        } else if (req !== null) {
-          try {
-            req.destroy();
-          } catch (_dErr) {}
-        }
-      }
-    );
-    if (myEpoch === this.chatProbeEpoch) {
-      this.activeChatProbeReq = null;
-      this.patchSnapshot({ chatProbeResult: result });
-    }
+    await this.copilotCoord.probeChatProfile(profile, draftKey);
   }
 
   public async probeSpeechProfile(endpointUrl: string, model: string, draftKey?: string): Promise<void> {
-    if (this.activeSpeechProbeReq !== null) {
-      try {
-        this.activeSpeechProbeReq.destroy();
-      } catch (_e) {}
-      this.activeSpeechProbeReq = null;
-    }
-    this.speechProbeEpoch += 1;
-    const myEpoch: number = this.speechProbeEpoch;
-    const s: UserSettings = this.snapshot.settings;
-    const isFollow: boolean = s.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT;
-    const activeChat: AiAgentProfile = activeChatProfile(s);
-    const activeSpeech: AiSpeechProfile = activeSpeechProfile(s);
-    const key: string = draftKey !== undefined && draftKey.trim().length > 0
-      ? draftKey.trim()
-      : (isFollow
-          ? this.resolveChatSecretForProfile(s, activeChat)
-          : this.resolveSpeechSecretForProfile(s, activeSpeech));
-    const headers: Record<string, string> = isFollow ? activeChat.customHeaders : activeSpeech.customHeaders;
-    const connectMs: number = isFollow ? activeChat.connectTimeoutMs : activeSpeech.connectTimeoutMs;
-    const idleMs: number = isFollow ? activeChat.idleTimeoutMs : activeSpeech.idleTimeoutMs;
-
-    this.patchSnapshot({
-      speechProbeResult: {
-        ok: false,
-        probing: true,
-        statusCode: 0,
-        latencyMs: 0,
-        message: '',
-        detectedDialect: undefined
-      }
-    });
-
-    const result: CopilotProbeResultUi = await AiStreamingTransport.probeTranscriptionEndpoint(
-      endpointUrl,
-      model,
-      key,
-      headers,
-      connectMs,
-      idleMs,
-      (req: http.HttpRequest | null) => {
-        if (myEpoch === this.speechProbeEpoch) {
-          this.activeSpeechProbeReq = req;
-        } else if (req !== null) {
-          try {
-            req.destroy();
-          } catch (_dErr) {}
-        }
-      },
-      activeSpeech.language.trim().length > 0 ? activeSpeech.language.trim() : s.aiVoiceInputLanguage,
-      !isFollow,
-      s.allowHttpCleartext
-    );
-    if (myEpoch === this.speechProbeEpoch) {
-      this.activeSpeechProbeReq = null;
-      this.patchSnapshot({ speechProbeResult: result });
-    }
+    await this.copilotCoord.probeSpeechProfile(endpointUrl, model, draftKey);
   }
 
   public clearCurrentAccountAiHistory(): void {
-    if (this.historySaveTimerId >= 0) {
-      clearTimeout(this.historySaveTimerId);
-      this.historySaveTimerId = -1;
-    }
-    this.aiHistoryStore.clear(this.resolveAiHistoryScopeKey());
-    this.assistantSession.restorePersistedState({
-      activeSessionId: '',
-      sessions: []
-    });
-    this.patchSnapshot({
-      copilotMessages: this.assistantSession.getMessages(),
-      copilotConversationState: this.assistantSession.getConversationState()
-    });
+    this.copilotCoord.clearCurrentAccountAiHistory();
   }
 
   public navigateToAiSettingsFromCopilot(
@@ -5398,159 +5358,43 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     subTab: AiSettingsSubTab = 'config',
     highlightItemId?: string
   ): void {
-    this.callerBeforeAiSettings = caller;
-    this.patchSnapshot({
-      activeTab: 'settings',
-      activeRoute: AppSecondaryRoute.NONE,
-      settingsNavRequest: new SettingsNavRequest(
-        SettingsPage.AiAssistant,
-        Date.now(),
-        0,
-        subTab,
-        highlightItemId,
-        true
-      )
-    });
+    this.copilotCoord.navigateToAiSettingsFromCopilot(caller, subTab, highlightItemId);
   }
 
   public returnFromAiSettingsToCaller(): void {
-    const caller: 'lobby' | 'meeting' | null = this.callerBeforeAiSettings;
-    this.callerBeforeAiSettings = null;
-    const nextResetNonce: number = this.snapshot.settingsResetToRootNonce + 1;
-    if (caller === 'meeting' && this.snapshot.inMeeting) {
-      this.patchSnapshot({
-        activeTab: 'meeting',
-        activeRoute: AppSecondaryRoute.NONE,
-        settingsNavRequest: null,
-        settingsInSubPage: false,
-        settingsResetToRootNonce: nextResetNonce,
-        reopenMeetingCopilotNonce: this.snapshot.reopenMeetingCopilotNonce + 1
-      });
-      return;
-    }
-    this.patchSnapshot({
-      activeTab: 'home',
-      activeRoute: AppSecondaryRoute.NONE,
-      settingsNavRequest: null,
-      settingsInSubPage: false,
-      settingsResetToRootNonce: nextResetNonce,
-      reopenLobbyCopilotNonce: this.snapshot.reopenLobbyCopilotNonce + 1
-    });
+    this.copilotCoord.returnFromAiSettingsToCaller();
   }
 
-  // --- AI Copilot (35 tools) & 20-Item Meeting Minutes History ---
-
   public async pickCopilotImages(): Promise<void> {
-    const cur: Array<CopilotImageAttachment> = this.snapshot.copilotPendingImages;
-    const remaining: number = MAX_COPILOT_IMAGES_PER_MESSAGE - cur.length;
-    if (remaining <= 0) {
-      this.patchSnapshot({ statusBannerText: AppStrings.get('copilot_image_limit_toast') });
-      return;
-    }
-    try {
-      const res = await AiImageAttachmentProcessor.pickAndProcessImages(remaining);
-      if (res.images.length > 0) {
-        const merged: Array<CopilotImageAttachment> = cur.concat(res.images).slice(0, MAX_COPILOT_IMAGES_PER_MESSAGE);
-        this.patchSnapshot({ copilotPendingImages: merged });
-      }
-      if (res.skippedOversizeCount > 0) {
-        this.patchSnapshot({ statusBannerText: AppStrings.get('copilot_image_too_large_toast') });
-      } else if (res.failedCount > 0 && res.images.length === 0) {
-        this.patchSnapshot({ statusBannerText: AppStrings.get('copilot_image_process_failed') });
-      }
-    } catch (_pickErr) {
-      this.patchSnapshot({ statusBannerText: AppStrings.get('copilot_image_process_failed') });
-    }
+    await this.copilotCoord.pickCopilotImages();
   }
 
   public removePendingCopilotImage(imageId: string): void {
-    const next: Array<CopilotImageAttachment> = [];
-    const cur: Array<CopilotImageAttachment> = this.snapshot.copilotPendingImages;
-    for (let i: number = 0; i < cur.length; i++) {
-      if (cur[i].id !== imageId) {
-        next.push(cur[i]);
-      }
-    }
-    this.patchSnapshot({ copilotPendingImages: next });
+    this.copilotCoord.removePendingCopilotImage(imageId);
   }
 
   public clearPendingCopilotImages(): void {
-    if (this.snapshot.copilotPendingImages.length > 0) {
-      this.patchSnapshot({ copilotPendingImages: [] });
-    }
+    this.copilotCoord.clearPendingCopilotImages();
   }
 
   public toggleCopilotVoiceInput(target: VoiceInputTarget): void {
-    const cur: VoiceInputUiState = this.voiceInputController.getState();
-    if (cur.target === target && cur.phase !== VoiceInputPhase.IDLE) {
-      this.voiceInputController.stop().catch(() => {});
-      return;
-    }
-    const s: UserSettings = this.snapshot.settings;
-    const activeChat: AiAgentProfile = activeChatProfile(s);
-    const resolvedSpeech: AiSpeechProfile = resolveSpeechProfileForRuntime(s);
-    const isCustomSpeech: boolean = s.aiSpeechSourceMode === AiSpeechSourceMode.CUSTOM_PROFILE;
-    const chatSecret: string = this.resolveChatSecretForProfile(s, activeChat);
-    const speechSecret: string = isCustomSpeech
-      ? this.resolveSpeechSecretForProfile(s, resolvedSpeech)
-      : chatSecret;
-    const uiLangTag: string = AppStrings.currentLanguageCode() === 'zh' ? 'zh-CN' : 'en-US';
-    this.voiceInputController.start({
-      target: target,
-      mode: s.aiVoiceInputMode,
-      endpoint: activeChat.endpointUrl,
-      customSpeechEndpoint: isCustomSpeech ? resolvedSpeech.endpointUrl : '',
-      apiKey: chatSecret,
-      customSpeechModel: resolvedSpeech.model,
-      customSpeechApiKey: isCustomSpeech ? speechSecret : '',
-      inMeeting: this.snapshot.inMeeting,
-      meetingMicActive: this.snapshot.inMeeting && this.snapshot.meetingState.micEnabled,
-      e2eeEnabled: this.isE2eeEnabled(),
-      languageTag: uiLangTag,
-      vadAutoSegment: s.aiVadAutoSegment,
-      vadThresholdDb: s.aiVadThresholdDb,
-      vadSilenceCommitMs: s.aiVadSilenceCommitMs,
-      language: resolvedSpeech.language.trim().length > 0 ? resolvedSpeech.language : s.aiVoiceInputLanguage,
-      prompt: resolvedSpeech.prompt.trim().length > 0 ? resolvedSpeech.prompt : s.aiVoiceInputPrompt,
-      customHeaders: resolvedSpeech.customHeaders,
-      connectTimeoutMs: resolvedSpeech.connectTimeoutMs,
-      idleTimeoutMs: resolvedSpeech.idleTimeoutMs,
-      allowCleartextHttp: s.allowHttpCleartext
-    }).catch(() => {});
+    this.copilotCoord.toggleCopilotVoiceInput(target);
   }
 
   public cancelCopilotVoiceInput(): void {
-    this.voiceInputController.cancel().catch(() => {});
+    this.copilotCoord.cancelCopilotVoiceInput();
   }
 
   public clearCopilotVoiceInputError(): void {
-    this.voiceInputController.clearError();
+    this.copilotCoord.clearCopilotVoiceInputError();
   }
 
   public askCopilot(prompt: string): void {
-    this.sendCopilotPrompt(prompt, this.assistantSession.getActiveChips());
+    this.copilotCoord.askCopilot(prompt);
   }
 
   public sendCopilotPrompt(prompt: string, contextChips?: Array<CopilotContextChipKind>): void {
-    const s: UserSettings = this.snapshot.settings;
-    const profile: AiAgentProfile = activeChatProfile(s);
-    const apiKey: string = this.resolveChatSecretForProfile(s, profile);
-    const images: Array<CopilotImageAttachment> = this.snapshot.copilotPendingImages.slice();
-    if (prompt.trim().length === 0 && images.length === 0 && (contextChips === undefined || contextChips.length === 0)) {
-      return;
-    }
-    if (images.length > 0) {
-      this.patchSnapshot({ copilotPendingImages: [] });
-    }
-    this.assistantSession.askWithProfile(
-      prompt,
-      this,
-      profile,
-      apiKey,
-      contextChips,
-      undefined,
-      images
-    ).catch(() => {});
+    this.copilotCoord.sendCopilotPrompt(prompt, contextChips);
   }
 
   public isCopilotEndpointConfigured(): boolean {
@@ -5558,74 +5402,47 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   }
 
   public getCopilotSlashCommands(prefix: string = '', inMeeting: boolean = this.snapshot.inMeeting): Array<CopilotSlashCommand> {
-    return this.assistantSession.getSlashCommands(prefix, inMeeting);
+    return this.copilotCoord.getCopilotSlashCommands(prefix, inMeeting);
   }
 
   public getCopilotQuickPromptHints(inMeeting: boolean = this.snapshot.inMeeting): Array<string> {
-    const isZh: boolean = AppStrings.currentLanguageCode() === 'zh';
-    if (inMeeting) {
-      return isZh
-        ? ['总结刚才讨论的重点与待办', '检查当前会议网络与音视频状态', '列出参会人员与未静音成员']
-        : ['Summarize recent discussion and action items', 'Diagnose current meeting network and media', 'List participants and active microphones'];
-    }
-    return isZh
-      ? ['查看我接下来的预约会议', '帮我查找联系人并拨打视频通话', '检查入会默认音视频与字幕偏好']
-      : ['Show my upcoming scheduled meetings', 'Find a contact and start a video call', 'Check my default join media preferences'];
+    return this.copilotCoord.getCopilotQuickPromptHints(inMeeting);
   }
 
   public changeCopilotChatMode(mode: AiChatMode): void {
-    this.assistantSession.setChatMode(mode);
-    if (this.snapshot.settings.aiChatMode !== mode) {
-      const next: UserSettings = copyUserSettings(this.snapshot.settings);
-      next.aiChatMode = mode;
-      this.handleUpdateSettings(next).catch(() => {});
-    }
+    this.copilotCoord.changeCopilotChatMode(mode);
   }
 
   public toggleCopilotE2eeAuth(authorized: boolean): void {
-    this.assistantSession.setE2eeAuthorized(authorized);
+    this.copilotCoord.toggleCopilotE2eeAuth(authorized);
   }
 
   public createCopilotSession(): void {
-    this.assistantSession.createSession();
+    this.copilotCoord.createCopilotSession();
   }
 
   public switchCopilotSession(sessionId: string): void {
-    this.assistantSession.switchSession(sessionId);
+    this.copilotCoord.switchCopilotSession(sessionId);
   }
 
   public renameCopilotSession(sessionId: string, newTitle: string): void {
-    this.assistantSession.renameSession(sessionId, newTitle);
+    this.copilotCoord.renameCopilotSession(sessionId, newTitle);
   }
 
   public deleteCopilotSession(sessionId: string): void {
-    this.assistantSession.deleteSession(sessionId);
+    this.copilotCoord.deleteCopilotSession(sessionId);
   }
 
   public exportCopilotMarkdown(): void {
-    const md: string = this.assistantSession.exportCurrentSessionMarkdown();
-    if (md.trim().length === 0) {
-      return;
-    }
-    OhosFileExporter.saveTextWithPicker(
-      this.context,
-      `cohavora-copilot-${Date.now()}.md`,
-      md
-    ).catch(() => {});
+    this.copilotCoord.exportCopilotMarkdown();
   }
 
   public retryCopilotLastTurn(): void {
-    const s: UserSettings = this.snapshot.settings;
-    const profile: AiAgentProfile = activeChatProfile(s);
-    const apiKey: string = this.resolveChatSecretForProfile(s, profile);
-    this.assistantSession.retryLastTurn(this, profile, apiKey).catch(() => {});
+    this.copilotCoord.retryCopilotLastTurn();
   }
 
   public regenerateCopilotMessage(messageId: string): void {
-    const s: UserSettings = this.snapshot.settings;
-    const profile: AiAgentProfile = activeChatProfile(s);
-    const apiKey: string = this.resolveChatSecretForProfile(s, profile);
-    this.assistantSession.regenerateMessage(messageId, this, profile, apiKey).catch(() => {});
+    this.copilotCoord.regenerateCopilotMessage(messageId);
   }
 
   public editAndResendCopilotMessage(
@@ -5633,243 +5450,284 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
     newText: string,
     chips: Array<CopilotContextChipKind>
   ): void {
-    const s: UserSettings = this.snapshot.settings;
-    const profile: AiAgentProfile = activeChatProfile(s);
-    const apiKey: string = this.resolveChatSecretForProfile(s, profile);
-    this.assistantSession.editAndResendMessage(messageId, newText, this, chips, profile, apiKey).catch(() => {});
+    this.copilotCoord.editAndResendCopilotMessage(messageId, newText, chips);
   }
 
   public toggleCopilotChip(chip: CopilotContextChipKind): void {
-    const cur: Array<CopilotContextChipKind> = this.assistantSession.getActiveChips().slice();
-    const idx: number = cur.indexOf(chip);
-    if (idx >= 0) {
-      cur.splice(idx, 1);
-    } else {
-      cur.push(chip);
-    }
-    this.assistantSession.setActiveChips(cur);
+    this.copilotCoord.toggleCopilotChip(chip);
   }
 
   public handleCopilotSlashCommand(command: CopilotSlashCommand): void {
-    const lower: string = command.command.trim().toLowerCase();
-    if (command.immediate && lower !== '/ask' && lower !== '/agent' && lower !== '/clear') {
-      this.sendCopilotPrompt(command.template, command.autoChips);
-    }
+    this.copilotCoord.handleCopilotSlashCommand(command);
   }
 
   public changeCaptionDisplayMode(mode: AiCaptionDisplayMode): void {
-    if (this.snapshot.settings.captionDisplayMode === mode) {
-      return;
-    }
-    const next: UserSettings = copyUserSettings(this.snapshot.settings);
-    next.captionDisplayMode = mode;
-    this.handleUpdateSettings(next).catch(() => {});
+    this.copilotCoord.changeCaptionDisplayMode(mode);
   }
 
   public cancelCopilot(): void {
-    this.assistantSession.cancel();
+    this.copilotCoord.cancelCopilot();
   }
 
   public confirmCopilotAction(actionId: string): void {
-    this.assistantSession.confirmPendingAction(actionId, this).catch(() => {});
+    this.copilotCoord.confirmCopilotAction(actionId);
   }
 
   public rejectCopilotAction(actionId: string): void {
-    this.assistantSession.rejectPendingAction(actionId);
+    this.copilotCoord.rejectCopilotAction(actionId);
   }
 
   public clearCopilot(): void {
-    this.assistantSession.clear();
+    this.copilotCoord.clearCopilot();
   }
 
   public saveGeneratedMinutes(minutes: StructuredMeetingMinutes): void {
-    const meetingId: string = this.snapshot.meetingState.meetingId;
-    const item: SavedMeetingMinutesItem = AiMeetingMinutes.buildSavedItem(meetingId, minutes);
-    const updated: Array<SavedMeetingMinutesItem> = this.minutesHistoryStore.saveItem(
-      this.context.filesDir,
-      item
-    );
-    this.patchSnapshot({ savedMinutesList: updated });
+    this.copilotCoord.saveGeneratedMinutes(minutes);
   }
 
   public deleteSavedMinutes(id: string): void {
-    const updated: Array<SavedMeetingMinutesItem> = this.minutesHistoryStore.deleteById(
-      this.context.filesDir,
-      id
-    );
-    this.patchSnapshot({ savedMinutesList: updated });
+    this.copilotCoord.deleteSavedMinutes(id);
   }
 
   public exportSavedMinutesMarkdown(item: SavedMeetingMinutesItem): void {
-    const cleanTitle: string = item.meetingTitle.length > 0 ? item.meetingTitle : 'minutes';
-    const safeName: string = cleanTitle.replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5]/g, '_');
-    OhosFileExporter.saveTextWithPicker(
-      this.context,
-      `${safeName}.md`,
-      item.markdown
-    ).catch(() => {});
+    this.copilotCoord.exportSavedMinutesMarkdown(item);
   }
 
   public cancelAiMeetingMinutes(): void {
-    if (this.autoMinutesDebounceTimerId >= 0) {
-      clearTimeout(this.autoMinutesDebounceTimerId);
-      this.autoMinutesDebounceTimerId = -1;
-    }
-    if (this.autoMinutesCancelHandle !== null) {
-      try {
-        this.autoMinutesCancelHandle.cancel();
-      } catch (_cErr) {}
-      this.autoMinutesCancelHandle = null;
-    }
-    this.autoMinutesInFlight = false;
-    if (this.snapshot.minutesGenerating) {
-      this.patchSnapshot({ minutesGenerating: false });
-    }
+    this.copilotCoord.cancelAiMeetingMinutes();
   }
 
-  private scheduleAutoMeetingMinutesRefresh(snap: MeetingUiState): void {
-    if (this.autoMinutesDebounceTimerId >= 0) {
-      clearTimeout(this.autoMinutesDebounceTimerId);
-    }
-    this.autoMinutesDebounceTimerId = setTimeout(() => {
-      this.autoMinutesDebounceTimerId = -1;
-      if (this.snapshot.inMeeting && this.snapshot.settings.copilotAutoMinutes) {
-        this.runAutoMeetingMinutes(this.meetingEngine.getState(), false);
-      }
-    }, 8000);
-    void snap;
+  // --- Coordinator Host Implementations ---
+
+  public getSession(): AuthSession | null {
+    return this.snapshot.session;
   }
 
-  private autoSaveMeetingMinutesIfEnabled(snap: MeetingUiState): void {
-    this.runAutoMeetingMinutes(snap, true);
+  public getSessionNickname(): string {
+    return this.snapshot.session?.nickname ?? '';
   }
 
-  private runAutoMeetingMinutes(snap: MeetingUiState, showSavedBanner: boolean): void {
-    const s: UserSettings = this.snapshot.settings;
-    if (!s.copilotAutoMinutes || this.autoMinutesInFlight) {
-      return;
-    }
-    if (snap.transcripts.length === 0 && snap.chatMessages.length === 0) {
-      return;
-    }
-    const segCopy = snap.transcripts.slice();
-    const chatCopy = snap.chatMessages.slice();
-    const title: string = snap.title.length > 0 ? snap.title : 'Cohavora';
-    const meetingId: string = snap.meetingId;
-    const activeProf: AiAgentProfile = activeChatProfile(s);
-    const ep: string = activeProf.endpointUrl.trim().length > 0
-      ? activeProf.endpointUrl.trim()
-      : s.assistantEndpointUrl.trim();
-    const key: string = this.resolveChatSecretForProfile(s, activeProf);
-    const model: string = activeProf.model.trim().length > 0
-      ? activeProf.model.trim()
-      : s.assistantModel.trim();
-    const allowCloud: boolean = !snap.e2eeEnabled;
+  public onContactNamesChanged(): void {
+    this.meetingEngine.refreshResolvedParticipantNames();
+  }
 
-    const cancelHandle: StreamCancelHandle = { cancel: () => {} };
-    this.autoMinutesCancelHandle = cancelHandle;
-    this.autoMinutesInFlight = true;
+  public getSessionUserId(): string {
+    return this.snapshot.session !== null ? this.snapshot.session.userId : '';
+  }
+
+  public getSessionToken(): string {
+    return this.snapshot.session !== null ? this.snapshot.session.imToken : '';
+  }
+
+  public getAuthRevision(): number {
+    return this.authRevision;
+  }
+
+  public getDirectory(): ContactDirectorySnapshot {
+    return this.snapshot.directory;
+  }
+
+  public getPresence(): ContactPresenceSnapshot {
+    return this.snapshot.presence;
+  }
+
+  public getContactSearchQuery(): string {
+    return this.snapshot.contactSearchQuery;
+  }
+
+  public getActiveAccountScope(): AccountScope | null {
+    return this.resolveActiveAccountScope();
+  }
+
+  public getCachedContactsScope(serverBaseUrl: string, userId: string): AccountScope {
+    return AccountScope.create(serverBaseUrl, userId);
+  }
+
+  public patchContactsState(patch: ContactsDirectoryPatch): void {
     this.patchSnapshot({
-      minutesGenerating: true,
-      minutesErrorText: ''
-    });
-
-    AiMeetingMinutes.generate(
-      title,
-      segCopy,
-      ep,
-      key,
-      model,
-      (): boolean => allowCloud,
-      chatCopy,
-      {
-        protocol: activeProf.protocol,
-        customHeaders: activeProf.customHeaders,
-        connectTimeoutMs: activeProf.connectTimeoutMs,
-        idleTimeoutMs: activeProf.idleTimeoutMs,
-        reasoningEffort: activeProf.reasoningEffort,
-        temperature: activeProf.temperature,
-        meetingNumber: snap.meetingNumber,
-        cancelHandle: cancelHandle
-      }
-    ).then((minutes: StructuredMeetingMinutes) => {
-      const savedItem: SavedMeetingMinutesItem = AiMeetingMinutes.buildSavedItem(meetingId, minutes);
-      const updated: Array<SavedMeetingMinutesItem> = this.minutesHistoryStore.saveItem(
-        this.context.filesDir,
-        savedItem
-      );
-      const sourceLabel: string =
-        minutes.minutesSource === MeetingMinutesSource.AI_GENERATED || minutes.source === 'llm_enhanced'
-          ? AppStrings.get('minutes_source_ai')
-          : (minutes.minutesSource === MeetingMinutesSource.MANUAL
-              ? AppStrings.get('minutes_source_manual')
-              : AppStrings.get('minutes_source_local_auto'));
-      const errMsg: string = minutes.errorMessage.trim().length > 0
-        ? AppStrings.format('minutes_cloud_failed_notice', minutes.errorMessage.trim())
-        : '';
-      this.patchSnapshot({
-        savedMinutesList: updated,
-        minutesGenerating: false,
-        minutesErrorText: errMsg,
-        minutesSourceLabel: sourceLabel,
-        statusBannerText: showSavedBanner ? AppStrings.get('minutes_auto_saved') : undefined
-      });
-    }).catch((err: Error) => {
-      const msg: string = err instanceof Error ? err.message : String(err);
-      this.patchSnapshot({
-        minutesGenerating: false,
-        minutesErrorText: msg.trim().length > 0
-          ? AppStrings.format('minutes_cloud_failed_notice', msg.trim())
-          : ''
-      });
-    }).finally(() => {
-      this.autoMinutesInFlight = false;
-      this.autoMinutesCancelHandle = null;
+      directory: patch.directory,
+      presence: patch.presence,
+      contactSearchQuery: patch.contactSearchQuery,
+      contactsBusy: patch.contactsBusy
     });
   }
 
-  private resolveDirectoryDisplayName(userId: string): string {
-    if (userId.length === 0) {
-      return '';
-    }
-    const friends: Array<ContactUser> = this.snapshot.directory.friends;
-    for (let i: number = 0; i < friends.length; i++) {
-      if (friends[i].userId === userId) {
-        if (friends[i].remark.trim().length > 0) return friends[i].remark.trim();
-        if (friends[i].nickname.trim().length > 0) return friends[i].nickname.trim();
-      }
-    }
-    return this.findMemberNameInDepts(this.latestOrgTree.departments, userId);
+  public getAppInForeground(): boolean {
+    return this.appInForeground;
   }
 
-  private findMemberNameInDepts(depts: Array<OrgDepartment>, userId: string): string {
-    for (let i: number = 0; i < depts.length; i++) {
-      const members: Array<OrgMember> = depts[i].members;
-      for (let j: number = 0; j < members.length; j++) {
-        if (members[j].userId === userId && members[j].nickname.trim().length > 0) {
-          return members[j].nickname.trim();
-        }
-      }
-      const nested: string = this.findMemberNameInDepts(depts[i].childDepartments, userId);
-      if (nested.length > 0) {
-        return nested;
-      }
-    }
-    return '';
+  public getIncomingBanner(): IncomingCallBannerState | null {
+    return this.snapshot.incomingBanner;
   }
 
-  private findOrgMembersRecursive(depts: Array<OrgDepartment>, deptId: string): Array<OrgMember> {
-    for (let i: number = 0; i < depts.length; i++) {
-      if (depts[i].departmentId === deptId) {
-        return depts[i].members;
-      }
-      const sub: Array<OrgMember> = this.findOrgMembersRecursive(depts[i].childDepartments, deptId);
-      if (sub.length > 0) {
-        return sub;
-      }
-    }
-    return [];
+  public getCallSession(): CallSession | null {
+    return this.snapshot.callSession;
   }
+
+  public getCallRoomHandle(): number {
+    return this.snapshot.callRoomHandle;
+  }
+
+  public getCallMicOn(): boolean {
+    return this.snapshot.callMicOn;
+  }
+
+  public getCallSpeakerOn(): boolean {
+    return this.snapshot.callSpeakerOn;
+  }
+
+  public getCallCamOn(): boolean {
+    return this.snapshot.callCamOn;
+  }
+
+  public getMeetingId(): string {
+    return this.snapshot.meetingState.meetingId;
+  }
+
+  public patchCallState(patch: CallStatePatch): void {
+    this.patchSnapshot({
+      inMeeting: patch.inMeeting,
+      pipActive: patch.pipActive,
+      landscapeShareRequested: patch.landscapeShareRequested,
+      incomingBanner: patch.incomingBanner,
+      callSession: patch.callSession,
+      callRoomHandle: patch.callRoomHandle,
+      callMicOn: patch.callMicOn,
+      callSpeakerOn: patch.callSpeakerOn,
+      callCamOn: patch.callCamOn,
+      statusBannerText: patch.statusBannerText,
+      activeTab: patch.activeTab
+    });
+  }
+
+  public getCopilotPendingImages(): Array<CopilotImageAttachment> {
+    return this.snapshot.copilotPendingImages;
+  }
+
+  public getMinutesGenerating(): boolean {
+    return this.snapshot.minutesGenerating;
+  }
+
+  public getShareOptions(): ShareProtectionOptions {
+    return this.snapshot.shareOptions;
+  }
+
+  public patchCopilotState(patch: CopilotStatePatch): void {
+    this.patchSnapshot({
+      copilotMessages: patch.copilotMessages,
+      copilotBusy: patch.copilotBusy,
+      copilotConversationState: patch.copilotConversationState,
+      copilotEndpointConfigured: patch.copilotEndpointConfigured,
+      copilotProfileSummary: patch.copilotProfileSummary,
+      copilotPendingImages: patch.copilotPendingImages,
+      voiceInputState: patch.voiceInputState,
+      hasChatSecret: patch.hasChatSecret,
+      hasSpeechSecret: patch.hasSpeechSecret,
+      savedChatKeyMismatch: patch.savedChatKeyMismatch,
+      chatProbeResult: patch.chatProbeResult,
+      speechProbeResult: patch.speechProbeResult,
+      minutesGenerating: patch.minutesGenerating,
+      minutesErrorText: patch.minutesErrorText,
+      minutesSourceLabel: patch.minutesSourceLabel,
+      savedMinutesList: patch.savedMinutesList,
+      statusBannerText: patch.statusBannerText,
+      activeTab: patch.activeTab,
+      activeRoute: patch.resetRouteToNone === true ? AppSecondaryRoute.NONE : undefined,
+      settingsNavRequest: patch.settingsNavRequest,
+      settingsInSubPage: patch.settingsInSubPage,
+      settingsResetToRootNonce: patch.incrementSettingsResetNonce === true
+        ? this.snapshot.settingsResetToRootNonce + 1
+        : undefined,
+      reopenLobbyCopilotNonce: patch.incrementReopenLobbyNonce === true
+        ? this.snapshot.reopenLobbyCopilotNonce + 1
+        : undefined,
+      reopenMeetingCopilotNonce: patch.incrementReopenMeetingNonce === true
+        ? this.snapshot.reopenMeetingCopilotNonce + 1
+        : undefined
+    });
+  }
+
+  public async updateSettings(next: UserSettings): Promise<void> {
+    await this.handleUpdateSettings(next);
+  }
+
+  public openWhiteboardRoute(): void {
+    this.openSecondaryRoute(AppSecondaryRoute.WHITEBOARD);
+  }
+
+  public async refreshCatalogForCopilot(): Promise<void> {
+    await this.refreshProfileAndCatalog(this.authRevision);
+  }
+
+  public getDirectoryFriends(): Array<ContactUser> {
+    return this.contactsCoord.getContacts();
+  }
+
+  public getDirectoryGroups(): Array<GroupInfo> {
+    return this.contactsCoord.getGroups();
+  }
+
+  public resolveDirectoryDisplayName(userId: string): string {
+    return this.contactsCoord.resolveDirectoryDisplayName(userId);
+  }
+
+  public async sendFriendRequest(targetAccountOrId: string, remark: string): Promise<void> {
+    await this.contactsCoord.sendFriendRequest(targetAccountOrId, remark);
+  }
+
+  public async respondFriendRequest(requestId: string, accept: boolean): Promise<void> {
+    await this.contactsCoord.respondFriendRequest(requestId, accept);
+  }
+
+  public async toggleStarredContact(userId: string, starred: boolean): Promise<void> {
+    await this.contactsCoord.toggleStarredContact(userId, starred);
+  }
+
+  public async updateContactBlocked(userId: string, blocked: boolean): Promise<void> {
+    await this.contactsCoord.updateContactBlocked(userId, blocked);
+  }
+
+  public async updateContactRemark(userId: string, remark: string): Promise<void> {
+    await this.contactsCoord.updateContactRemark(userId, remark);
+  }
+
+  public async updateContactGroups(userId: string, groupIds: Array<string>): Promise<void> {
+    await this.contactsCoord.updateContactGroups(userId, groupIds);
+  }
+
+  public async removeContactRelation(userId: string): Promise<void> {
+    await this.contactsCoord.removeContactRelation(userId);
+  }
+
+  public async manageContactGroup(action: string, groupId: string, name: string, sortOrder: number): Promise<void> {
+    await this.contactsCoord.manageContactGroup(action, groupId, name, sortOrder);
+  }
+
+  public async searchRemoteDirectory(query: string): Promise<Array<ContactUser>> {
+    return this.contactsCoord.searchRemoteDirectory(query);
+  }
+
+  public getDirectoryFriendRequests(): Array<FriendRequestItem> {
+    return this.contactsCoord.getContactRequests();
+  }
+
+  public async startDirectCall(targetUserId: string, targetName: string, callType: CallType): Promise<boolean> {
+    return this.callCoord.startDirectCall(targetUserId, targetName, callType);
+  }
+
+  public getAssistantExecutor(): AssistantHostExecutor {
+    return this;
+  }
+
+  public buildQuickPromptHints(useZh: boolean, inMeeting: boolean): Array<string> {
+    return this.buildCopilotQuickPromptHints(useZh, inMeeting);
+  }
+
+  public buildDefaultProfileName(useZh: boolean, scope: AiSettingsProfileScope, index: number): string {
+    return this.buildDefaultAiProfileName(useZh, scope, index);
+  }
+
+  // --- AssistantHostExecutor ---
 
   public isInMeeting(): boolean {
     return this.snapshot.inMeeting;
@@ -5880,11 +5738,11 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   }
 
   public getRestrictedDeptIds(): Array<string> {
-    return this.orgTreeModel.getRestrictedDepartmentIds();
+    return this.contactsCoord.getRestrictedDeptIds();
   }
 
   public isE2eeContextAuthorized(): boolean {
-    return this.assistantSession.isE2eeContextAuthorized();
+    return this.copilotCoord.isE2eeContextAuthorized();
   }
 
   public getQosSnapshot(): QosMetricsSnapshot {
@@ -5921,27 +5779,27 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   }
 
   public getContacts(): Array<ContactUser> {
-    return this.snapshot.directory.friends;
+    return this.contactsCoord.getContacts();
   }
 
   public isStarredContact(userId: string): boolean {
-    return this.starredIds.has(userId);
+    return this.contactsCoord.isStarredContact(userId);
   }
 
   public getGroups(): Array<GroupInfo> {
-    return this.snapshot.directory.groups;
+    return this.contactsCoord.getGroups();
   }
 
   public getDepartments(): Array<OrgDepartment> {
-    return this.latestOrgTree.departments;
+    return this.contactsCoord.getDepartments();
   }
 
   public getDeptMembers(deptId: string): Array<OrgMember> {
-    return this.findOrgMembersRecursive(this.latestOrgTree.departments, deptId);
+    return this.contactsCoord.getDeptMembers(deptId);
   }
 
   public getContactRequests(): Array<FriendRequestItem> {
-    return this.snapshot.directory.friendRequests;
+    return this.contactsCoord.getContactRequests();
   }
 
   public getAppUpdateUiState(): AppUpdateUiState {
@@ -5949,42 +5807,7 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   }
 
   public getMediaDeviceSummary(): AssistantMediaDeviceSummary {
-    const routeCtrl = this.meetingEngine.getAudioRouteController();
-    const available: Array<string> = [];
-    const speakers: Array<AssistantMediaDeviceEntry> = [];
-    const routeObjs = routeCtrl.listAvailableRoutes();
-    const activeRouteStr: string = String(routeCtrl.getActiveRoute());
-    for (let i: number = 0; i < routeObjs.length; i++) {
-      const rk: string = String(routeObjs[i].kind);
-      available.push(rk);
-      speakers.push({
-        id: rk,
-        name: routeObjs[i].label,
-        isDefault: rk === activeRouteStr,
-        kind: rk
-      });
-    }
-    const camFacing: string = this.snapshot.settings.preferFrontCamera ? 'front' : 'back';
-    return {
-      cameraFacing: camFacing,
-      audioRoute: activeRouteStr,
-      availableRoutes: available,
-      micEnabled: this.snapshot.meetingState.micEnabled,
-      cameraEnabled: this.snapshot.meetingState.cameraEnabled,
-      cameras: [
-        { id: 'front', name: 'Front Camera', isDefault: camFacing === 'front', kind: 'camera' },
-        { id: 'back', name: 'Back Camera', isDefault: camFacing === 'back', kind: 'camera' }
-      ],
-      microphones: [
-        { id: 'default_mic', name: 'System Microphone', isDefault: true, kind: 'microphone' }
-      ],
-      speakers: speakers,
-      selectedCameraDeviceId: camFacing,
-      selectedMicrophoneDeviceId: 'default_mic',
-      selectedSpeakerDeviceId: activeRouteStr,
-      preferFrontCamera: this.snapshot.settings.preferFrontCamera,
-      activeAudioRoute: activeRouteStr
-    };
+    return this.copilotCoord.getMediaDeviceSummary();
   }
 
   public async checkForUpdatesNow(): Promise<AppUpdateUiState> {
@@ -5993,551 +5816,28 @@ export class AppSessionController implements EntryHostListener, AssistantHostExe
   }
 
   public async executePreparedAction(toolId: string, argsJson: string): Promise<string> {
-    return this.executeAssistantWriteTool(toolId, argsJson);
-  }
-
-  private async executeAssistantWriteTool(toolId: string, argsJson: string): Promise<string> {
-    const args: Record<string, Object> = JsonFieldReader.parseRecord(argsJson) ?? {};
-
-    if (toolId === 'set_microphone_muted') {
-      const muted: boolean = JsonFieldReader.bool(args, 'muted', true);
-      if (this.meetingEngine.getState().micEnabled === muted) {
-        await this.meetingEngine.toggleMicrophone(true);
-      }
-      return JSON.stringify({ ok: true, micMuted: !this.meetingEngine.getState().micEnabled });
-    }
-    if (toolId === 'set_camera_enabled') {
-      const enabled: boolean = JsonFieldReader.bool(args, 'enabled', false);
-      if (this.meetingEngine.getState().cameraEnabled !== enabled) {
-        await this.meetingEngine.toggleCamera(true);
-      }
-      return JSON.stringify({ ok: true, cameraEnabled: this.meetingEngine.getState().cameraEnabled });
-    }
-    if (toolId === 'send_meeting_chat') {
-      const msg: string = JsonFieldReader.str(args, 'message').trim();
-      this.meetingEngine.sendChatMessage(msg, null, '');
-      return JSON.stringify({ ok: true, sent: true });
-    }
-    if (toolId === 'control_collaboration_state') {
-      const act: string = JsonFieldReader.str(args, 'action').trim();
-      if (act === 'stop_screen_share') {
-        await this.meetingEngine.stopScreenShare();
-      } else if (act === 'activate_whiteboard') {
-        this.openSecondaryRoute(AppSecondaryRoute.WHITEBOARD);
-      } else if (act === 'set_screen_share_quality') {
-        const res: string = JsonFieldReader.str(args, 'resolution', '1080p');
-        const nextShare: ShareProtectionOptions = copyShareProtectionOptions(this.snapshot.shareOptions);
-        nextShare.highClarity = res === '1440p' || JsonFieldReader.num(args, 'fps', 30) === 20;
-        this.updateShareOptions(nextShare);
-      }
-      return JSON.stringify({ ok: true, action: act });
-    }
-    if (toolId === 'leave_meeting') {
-      const endAll: boolean = JsonFieldReader.bool(args, 'end_for_all', false);
-      await this.leaveOrEndMeeting(endAll);
-      return JSON.stringify({ ok: true, endForAll: endAll });
-    }
-    if (toolId === 'moderate_participants') {
-      const mState: MeetingUiState = this.meetingEngine.getState();
-      if (!this.snapshot.inMeeting || mState.meetingId.length === 0) {
-        return JSON.stringify({ ok: false, error: 'In-meeting only operation.' });
-      }
-      if (!this.isHost()) {
-        return JSON.stringify({ ok: false, error: AppStrings.get('share_host_permission_denied') });
-      }
-      const act: string = JsonFieldReader.str(args, 'action').trim();
-      const targetId: string = JsonFieldReader.str(args, 'target_user_id').trim();
-      if (act === 'whiteboard_access') {
-        let wbOk: boolean = true;
-        if (args['whiteboard_locked'] !== undefined) {
-          wbOk = this.meetingEngine.setWhiteboardLocked(JsonFieldReader.bool(args, 'whiteboard_locked', false)) && wbOk;
-        }
-        if (args['whiteboard_writers_open'] !== undefined) {
-          wbOk = this.meetingEngine.setWhiteboardWritersOpen(JsonFieldReader.bool(args, 'whiteboard_writers_open', true)) && wbOk;
-        }
-        return JSON.stringify({ ok: wbOk, action: act });
-      }
-      if (act === 'mute_all') {
-        const remoteTargets: Array<string> = [];
-        for (let i: number = 0; i < mState.participants.length; i++) {
-          const p = mState.participants[i];
-          if (!p.isLocal && p.identity.length > 0 && !p.identity.startsWith('lk-agent-')) {
-            remoteTargets.push(p.identity);
-          }
-        }
-        if (remoteTargets.length === 0) {
-          return JSON.stringify({ ok: false, error: AppStrings.get('tool_err_participant_not_in_room') });
-        }
-        const muted: boolean = JsonFieldReader.bool(args, 'muted', true);
-        const allowSelfUnmute: boolean = JsonFieldReader.bool(args, 'allow_self_unmute', true);
-        this.meetingEngine.sendModerationCommand(
-          muted ? ModerationCommandType.MUTE_ALL : ModerationCommandType.UNMUTE_ALL,
-          '',
-          muted
-        );
-        const streamOk: boolean = this.meetingEngine.sendParticipantMediaModeration(remoteTargets, null, !muted);
-        return JSON.stringify({ ok: streamOk, action: act, muted: muted, allowSelfUnmute: allowSelfUnmute });
-      }
-      if (targetId.length === 0 || targetId === mState.localIdentity) {
-        return JSON.stringify({ ok: false, error: AppStrings.get('tool_err_cannot_moderate_self') });
-      }
-      if (targetId.startsWith('lk-agent-')) {
-        return JSON.stringify({ ok: false, error: AppStrings.get('tool_err_cannot_moderate_agent') });
-      }
-      let targetInRoom: boolean = false;
-      for (let i: number = 0; i < mState.participants.length; i++) {
-        if (!mState.participants[i].isLocal && mState.participants[i].identity === targetId) {
-          targetInRoom = true;
-          break;
-        }
-      }
-      if (!targetInRoom) {
-        return JSON.stringify({ ok: false, error: AppStrings.get('tool_err_participant_not_in_room') });
-      }
-      if (act === 'set_participant_mic') {
-        const enabled: boolean = JsonFieldReader.bool(args, 'enabled', false);
-        this.meetingEngine.sendModerationCommand(ModerationCommandType.MUTE_PARTICIPANT, targetId, enabled);
-        const sent: boolean = this.meetingEngine.sendParticipantMediaModeration([targetId], null, enabled);
-        return JSON.stringify({ ok: sent, action: act, targetUserId: targetId, enabled: enabled });
-      }
-      if (act === 'set_participant_camera') {
-        const enabled: boolean = JsonFieldReader.bool(args, 'enabled', false);
-        const sent: boolean = this.meetingEngine.sendParticipantMediaModeration([targetId], enabled, null);
-        return JSON.stringify({ ok: sent, action: act, targetUserId: targetId, enabled: enabled });
-      }
-      if (act === 'transfer_host') {
-        await this.transferMeetingHost(targetId);
-        return JSON.stringify({ ok: true, action: act, targetUserId: targetId });
-      }
-      if (act === 'kick_participant') {
-        const kickReason: string = JsonFieldReader.str(args, 'reason').trim();
-        await this.removeMeetingParticipant(targetId);
-        return JSON.stringify({ ok: true, action: act, targetUserId: targetId, reason: kickReason });
-      }
-      return JSON.stringify({ ok: false, error: `Unsupported moderation action: ${act}` });
-    }
-    if (toolId === 'update_client_preferences' || toolId === 'set_join_media_preferences') {
-      const next: UserSettings = copyUserSettings(this.snapshot.settings);
-      if (args['enable_microphone_on_join'] !== undefined) {
-        next.defaultMicOn = JsonFieldReader.bool(args, 'enable_microphone_on_join', next.defaultMicOn);
-      }
-      if (args['enable_camera_on_join'] !== undefined) {
-        next.defaultCameraOn = JsonFieldReader.bool(args, 'enable_camera_on_join', next.defaultCameraOn);
-      }
-      if (args['cam_mirror'] !== undefined) {
-        next.mirrorLocalCamera = JsonFieldReader.bool(args, 'cam_mirror', next.mirrorLocalCamera);
-      }
-      if (args['mirror_mode'] !== undefined) {
-        next.mirrorLocalCamera = JsonFieldReader.str(args, 'mirror_mode') !== 'off';
-      }
-      if (args['prefer_front_camera'] !== undefined) {
-        next.preferFrontCamera = JsonFieldReader.bool(args, 'prefer_front_camera', next.preferFrontCamera);
-      }
-      if (args['keep_screen_on'] !== undefined) {
-        next.keepScreenOnInMeeting = JsonFieldReader.bool(args, 'keep_screen_on', next.keepScreenOnInMeeting);
-      }
-      if (args['all_meetings_e2ee'] !== undefined) {
-        next.e2eeEnabled = JsonFieldReader.bool(args, 'all_meetings_e2ee', next.e2eeEnabled);
-      } else if (args['quick_meetings_e2ee'] !== undefined) {
-        next.e2eeEnabled = JsonFieldReader.bool(args, 'quick_meetings_e2ee', next.e2eeEnabled);
-      }
-      if (args['copilot_auto_captions'] !== undefined) {
-        next.copilotAutoCaptions = JsonFieldReader.bool(args, 'copilot_auto_captions', next.copilotAutoCaptions);
-      }
-      if (args['copilot_translate'] !== undefined) {
-        next.copilotTranslateEnabled = JsonFieldReader.bool(args, 'copilot_translate', next.copilotTranslateEnabled);
-      }
-      if (args['copilot_auto_minutes'] !== undefined) {
-        next.copilotAutoMinutes = JsonFieldReader.bool(args, 'copilot_auto_minutes', next.copilotAutoMinutes);
-      }
-      if (args['camera_video_codec'] !== undefined) {
-        const rawCodec: string = JsonFieldReader.str(args, 'camera_video_codec').toLowerCase();
-        const mappedCodec: VideoCodecPreference = normalizeVideoCodecPreference(rawCodec);
-        next.videoCodecPreference = mappedCodec;
-        if (
-          (mappedCodec === VideoCodecPreference.VP8 ||
-            mappedCodec === VideoCodecPreference.VP9 ||
-            mappedCodec === VideoCodecPreference.AV1) &&
-          next.videoEncoderMode === VideoEncoderMode.HARDWARE_FIRST
-        ) {
-          next.videoEncoderMode = VideoEncoderMode.AUTO;
-        }
-      }
-      if (args['theme'] !== undefined) {
-        const rawTheme: string = JsonFieldReader.str(args, 'theme').toLowerCase();
-        if (rawTheme === 'dark' || rawTheme === 'obsidian') {
-          next.appearanceMode = AppearanceMode.OBSIDIAN;
-        } else if (rawTheme === 'teal') {
-          next.appearanceMode = AppearanceMode.TEAL;
-        } else if (rawTheme === 'light' || rawTheme === 'business_light') {
-          next.appearanceMode = AppearanceMode.BUSINESS_LIGHT;
-        }
-      }
-      if (args['audio_route'] !== undefined) {
-        const rawRoute: string = JsonFieldReader.str(args, 'audio_route').toLowerCase();
-        const routeKind: AudioRouteKind = rawRoute === 'earpiece'
-          ? AudioRouteKind.EARPIECE
-          : (rawRoute === 'bluetooth' || rawRoute === 'bluetooth_sco'
-              ? AudioRouteKind.BLUETOOTH
-              : AudioRouteKind.SPEAKER);
-        this.meetingEngine.getAudioRouteController().selectRoute(routeKind);
-      }
-      if (args['share_privacy_shield'] !== undefined || args['share_quality_mode'] !== undefined) {
-        const nextShare: ShareProtectionOptions = copyShareProtectionOptions(this.snapshot.shareOptions);
-        if (args['share_privacy_shield'] !== undefined) {
-          nextShare.privacyMode = JsonFieldReader.bool(args, 'share_privacy_shield', nextShare.privacyMode);
-        }
-        if (args['share_quality_mode'] !== undefined) {
-          const rawQ: string = JsonFieldReader.str(args, 'share_quality_mode').toLowerCase();
-          nextShare.highClarity = rawQ === 'clarity' || rawQ === 'high' || rawQ === '1080p' || rawQ === '1440p';
-        }
-        this.updateShareOptions(nextShare);
-      }
-      await this.handleUpdateSettings(next);
-      return JSON.stringify({ ok: true });
-    }
-    if (toolId === 'control_app_update') {
-      const act: string = JsonFieldReader.str(args, 'action').trim();
-      if (act === 'install' && this.snapshot.inMeeting) {
-        return JSON.stringify({ ok: false, error: AppStrings.get('tool_err_update_blocked_in_meeting') });
-      }
-      if (act === 'cancel') {
-        this.cancelUpdateDownload();
-      } else {
-        this.triggerUpdateAction();
-      }
-      return JSON.stringify({ ok: true, action: act });
-    }
-    if (toolId === 'join_or_start_meeting') {
-      const mode: string = JsonFieldReader.str(args, 'mode');
-      const micOn: boolean = args['enable_microphone_on_join'] !== undefined
-        ? JsonFieldReader.bool(args, 'enable_microphone_on_join', this.snapshot.settings.defaultMicOn)
-        : this.snapshot.settings.defaultMicOn;
-      const camOn: boolean = args['enable_camera_on_join'] !== undefined
-        ? JsonFieldReader.bool(args, 'enable_camera_on_join', this.snapshot.settings.defaultCameraOn)
-        : this.snapshot.settings.defaultCameraOn;
-      if (mode === 'quick_meeting') {
-        const quickTitle: string = JsonFieldReader.str(args, 'title');
-        const quickDur: number = JsonFieldReader.num(args, 'duration_minutes', 60);
-        const started: boolean = await this.createImmediateMeetingWithOptions(
-          micOn,
-          camOn,
-          this.snapshot.settings.e2eeEnabled,
-          '',
-          quickTitle,
-          quickDur
-        );
-        return JSON.stringify({ ok: started, title: quickTitle });
-      }
-      const meetingId: string = JsonFieldReader.str(args, 'meeting_id').trim();
-      const pwd: string = JsonFieldReader.str(args, 'password');
-      const joined: boolean = await this.joinMeeting(
-        meetingId,
-        pwd,
-        micOn,
-        camOn,
-        this.snapshot.settings.e2eeEnabled,
-        ''
-      );
-      return JSON.stringify({ ok: joined, meetingId: meetingId });
-    }
-    if (toolId === 'schedule_meeting' || toolId === 'update_scheduled_meeting') {
-      const session: AuthSession | null = this.snapshot.session;
-      if (session === null) {
-        return JSON.stringify({ ok: false, error: 'Authentication required.' });
-      }
-      const rawStartSec: number = JsonFieldReader.num(args, 'scheduled_time_seconds', 0);
-      const rawStartStr: string = JsonFieldReader.str(args, 'start_time').trim();
-      let explicitStartSec: number = rawStartSec > 0 ? Math.floor(rawStartSec) : 0;
-      if (explicitStartSec <= 0 && rawStartStr.length > 0) {
-        const parsedMs: number = Date.parse(rawStartStr);
-        if (Number.isFinite(parsedMs) && parsedMs > 0) {
-          explicitStartSec = Math.floor(parsedMs / 1000);
-        } else {
-          return JSON.stringify({ ok: false, error: `Invalid start_time: ${rawStartStr}` });
-        }
-      }
-      const repeatUnit: string = JsonFieldReader.str(args, 'repeat_unit').trim();
-      const repeatInterval: number = Math.max(0, JsonFieldReader.num(args, 'repeat_interval', 0));
-      const repeatEndSec: number = Math.max(0, Math.floor(JsonFieldReader.num(args, 'repeat_end_seconds', 0)));
-      const repeatTimes: number = Math.max(0, Math.floor(JsonFieldReader.num(args, 'repeat_times', 0)));
-      const rawDays: Array<Object> = Array.isArray(args['repeat_days_of_week'])
-        ? args['repeat_days_of_week'] as Array<Object>
-        : [];
-      const repeatDays: Array<number> = [];
-      for (let i: number = 0; i < rawDays.length; i++) {
-        const dv: number = Number(rawDays[i]);
-        if (Number.isFinite(dv) && dv >= 1 && dv <= 7) {
-          repeatDays.push(Math.floor(dv));
-        }
-      }
-
-      if (toolId === 'schedule_meeting') {
-        if (explicitStartSec <= 0) {
-          return JSON.stringify({ ok: false, error: 'start_time / scheduled_time_seconds is required.' });
-        }
-        const title: string = JsonFieldReader.str(args, 'title', 'Cohavora Meeting').trim() || 'Cohavora Meeting';
-        const durMin: number = Math.max(15, JsonFieldReader.num(args, 'duration_minutes', 60));
-        const pwd: string = JsonFieldReader.str(args, 'password');
-        const tz: string = JsonFieldReader.str(args, 'time_zone', 'Asia/Shanghai') || 'Asia/Shanghai';
-        const repeat: string = JsonFieldReader.str(args, 'repeat_type', 'None') || 'None';
-        const invitees: Array<string> = JsonFieldReader.strList(args, 'invitee_user_ids');
-        const creatorInfo: Record<string, Object> = {};
-        creatorInfo['title'] = title;
-        creatorInfo['scheduledTime'] = explicitStartSec;
-        creatorInfo['meetingDuration'] = durMin * 60;
-        creatorInfo['password'] = pwd;
-        creatorInfo['timeZone'] = tz;
-        const setting: Record<string, Object> = {};
-        setting['canParticipantsEnableCamera'] = true;
-        setting['canParticipantsUnmuteMicrophone'] = true;
-        setting['canParticipantsShareScreen'] = true;
-        if (args['disable_camera_on_join'] !== undefined) {
-          setting['disableCameraOnJoin'] = JsonFieldReader.bool(args, 'disable_camera_on_join', false);
-        }
-        if (args['disable_microphone_on_join'] !== undefined) {
-          setting['disableMicrophoneOnJoin'] = JsonFieldReader.bool(args, 'disable_microphone_on_join', false);
-        }
-        if (args['allow_early_join'] !== undefined) {
-          setting['canParticipantJoinMeetingEarly'] = JsonFieldReader.bool(args, 'allow_early_join', true);
-        }
-        const repeatInfo: Record<string, Object> = {};
-        repeatInfo['endDate'] = repeatEndSec;
-        repeatInfo['repeatTimes'] = repeatTimes;
-        repeatInfo['repeatType'] = repeat;
-        repeatInfo['uintType'] = repeatUnit;
-        repeatInfo['interval'] = repeat.toLowerCase() === 'none' ? 0 : Math.max(1, repeatInterval);
-        repeatInfo['repeatDaysOfWeek'] = repeatDays;
-        const body: Record<string, Object> = {};
-        body['creatorUserID'] = session.userId;
-        body['creatorDefinedMeetingInfo'] = creatorInfo;
-        body['setting'] = setting;
-        body['repeatInfo'] = repeatInfo;
-        if (invitees.length > 0) {
-          body['inviteeUserIDs'] = invitees;
-        }
-        const res = await this.httpClient.postJson<boolean>(
-          OpenMeetingEndpoints.BOOK_MEETING,
-          body,
-          (_r: Record<string, Object>) => true,
-          '',
-          this.snapshot.settings.e2eeEnabled
-        );
-        await this.refreshProfileAndCatalog(this.authRevision);
-        return JSON.stringify({ ok: res.ok, title: title, error: res.ok ? undefined : res.errMsg });
-      } else {
-        const meetingId: string = JsonFieldReader.str(args, 'meeting_id').trim();
-        if (meetingId.length === 0) {
-          return JSON.stringify({ ok: false, error: 'meeting_id is required.' });
-        }
-        const body: Record<string, Object> = {};
-        body['meetingID'] = meetingId;
-        body['updatingUserID'] = session.userId;
-        if (args['title'] !== undefined) {
-          body['title'] = JsonFieldReader.str(args, 'title').trim();
-        }
-        if (explicitStartSec > 0) {
-          body['scheduledTime'] = explicitStartSec;
-        }
-        if (args['duration_minutes'] !== undefined) {
-          body['meetingDuration'] = Math.max(15, JsonFieldReader.num(args, 'duration_minutes', 60)) * 60;
-        }
-        if (args['password'] !== undefined) {
-          body['password'] = JsonFieldReader.str(args, 'password');
-        }
-        if (args['time_zone'] !== undefined) {
-          body['timeZone'] = JsonFieldReader.str(args, 'time_zone');
-        }
-        if (args['disable_camera_on_join'] !== undefined) {
-          body['disableCameraOnJoin'] = JsonFieldReader.bool(args, 'disable_camera_on_join', false);
-        }
-        if (args['disable_microphone_on_join'] !== undefined) {
-          body['disableMicrophoneOnJoin'] = JsonFieldReader.bool(args, 'disable_microphone_on_join', false);
-        }
-        if (args['allow_early_join'] !== undefined) {
-          body['canParticipantJoinMeetingEarly'] = JsonFieldReader.bool(args, 'allow_early_join', true);
-        }
-        if (args['repeat_type'] !== undefined || repeatUnit.length > 0 || repeatInterval > 0 || repeatDays.length > 0) {
-          const repeat: string = JsonFieldReader.str(args, 'repeat_type', 'None') || 'None';
-          const repeatInfo: Record<string, Object> = {};
-          repeatInfo['endDate'] = repeatEndSec;
-          repeatInfo['repeatTimes'] = repeatTimes;
-          repeatInfo['repeatType'] = repeat;
-          repeatInfo['uintType'] = repeatUnit;
-          repeatInfo['interval'] = repeat.toLowerCase() === 'none' ? 0 : Math.max(1, repeatInterval);
-          repeatInfo['repeatDaysOfWeek'] = repeatDays;
-          body['repeatInfo'] = repeatInfo;
-        }
-        if (args['invitee_user_ids'] !== undefined) {
-          body['inviteeUserIDs'] = JsonFieldReader.strList(args, 'invitee_user_ids');
-        }
-        const res = await this.httpClient.postJson<boolean>(
-          OpenMeetingEndpoints.UPDATE_MEETING,
-          body,
-          (_r: Record<string, Object>) => true
-        );
-        await this.refreshProfileAndCatalog(this.authRevision);
-        return JSON.stringify({ ok: res.ok, meetingId: meetingId, error: res.ok ? undefined : res.errMsg });
-      }
-    }
-    if (toolId === 'cancel_scheduled_meeting') {
-      const meetingId: string = JsonFieldReader.str(args, 'meeting_id').trim();
-      await this.cancelScheduledMeeting(meetingId);
-      return JSON.stringify({ ok: true, meetingId: meetingId });
-    }
-    if (toolId === 'manage_contact_group') {
-      const act: string = JsonFieldReader.str(args, 'action').trim();
-      let groupId: string = JsonFieldReader.str(args, 'group_id').trim();
-      const name: string = JsonFieldReader.str(args, 'name').trim();
-      if (groupId.length === 0) {
-        const curName: string = JsonFieldReader.str(args, 'current_name').trim().toLowerCase();
-        const groups: Array<GroupInfo> = this.snapshot.directory.groups;
-        for (let i: number = 0; i < groups.length; i++) {
-          if (groups[i].groupName.trim().toLowerCase() === curName) {
-            groupId = groups[i].groupId;
-            break;
-          }
-        }
-      }
-      const sortOrder: number = act === 'create'
-        ? this.snapshot.directory.groups.length + 1
-        : JsonFieldReader.num(args, 'sort_order', 0);
-      await this.manageContactGroup(act, groupId, name, sortOrder);
-      return JSON.stringify({ ok: true, action: act, groupId: groupId });
-    }
-    if (toolId === 'update_contact_relation') {
-      const targetId: string = JsonFieldReader.str(args, 'target_user_id').trim();
-      const act: string = JsonFieldReader.str(args, 'action', 'update');
-      if (act === 'remove') {
-        await this.removeContactRelation(targetId);
-      } else {
-        if (args['is_favorite'] !== undefined) {
-          await this.toggleStarredContact(targetId, JsonFieldReader.bool(args, 'is_favorite', false));
-        }
-        if (args['is_blocked'] !== undefined) {
-          await this.updateContactBlocked(targetId, JsonFieldReader.bool(args, 'is_blocked', false));
-        }
-        if (args['remark'] !== undefined) {
-          await this.updateContactRemark(targetId, JsonFieldReader.str(args, 'remark'));
-        }
-        if (args['group_ids'] !== undefined) {
-          await this.updateContactGroups(targetId, JsonFieldReader.strList(args, 'group_ids'));
-        }
-      }
-      return JSON.stringify({ ok: true, targetUserId: targetId });
-    }
-    if (toolId === 'manage_contact_request') {
-      const act: string = JsonFieldReader.str(args, 'action').trim();
-      if (act === 'send') {
-        let targetId: string = JsonFieldReader.str(args, 'target_user_id').trim();
-        const kw: string = JsonFieldReader.str(args, 'account_or_keyword').trim();
-        if (targetId.length === 0 && kw.length > 0) {
-          const found: Array<ContactUser> = await this.searchRemoteDirectory(kw);
-          const kwLower: string = kw.toLowerCase();
-          const exactMatches: Array<ContactUser> = [];
-          for (let i: number = 0; i < found.length; i++) {
-            const c = found[i];
-            if (
-              c.userId.toLowerCase() === kwLower ||
-              c.email.toLowerCase() === kwLower ||
-              c.nickname.toLowerCase() === kwLower
-            ) {
-              exactMatches.push(c);
-            }
-          }
-          const candidates: Array<ContactUser> = exactMatches.length > 0 ? exactMatches : found;
-          if (candidates.length === 0) {
-            return JSON.stringify({ ok: false, error: `No user matched keyword: ${kw}` });
-          }
-          if (candidates.length > 1) {
-            return JSON.stringify({ ok: false, error: `Multiple users matched keyword: ${kw}` });
-          }
-          targetId = candidates[0].userId;
-        }
-        if (this.snapshot.session !== null && targetId === this.snapshot.session.userId) {
-          return JSON.stringify({ ok: false, error: 'Cannot send a contact request to yourself.' });
-        }
-        const friends: Array<ContactUser> = this.snapshot.directory.friends;
-        for (let i: number = 0; i < friends.length; i++) {
-          if (friends[i].userId === targetId) {
-            return JSON.stringify({ ok: false, error: 'User is already in your contacts.' });
-          }
-        }
-        await this.sendFriendRequest(targetId, JsonFieldReader.str(args, 'greeting'));
-        return JSON.stringify({ ok: true, action: act, targetUserId: targetId });
-      } else {
-        let reqId: string = JsonFieldReader.str(args, 'request_id').trim();
-        if (reqId.length === 0) {
-          const fromUserId: string = JsonFieldReader.str(args, 'from_user_id').trim();
-          const reqs: Array<FriendRequestItem> = this.snapshot.directory.friendRequests;
-          for (let i: number = 0; i < reqs.length; i++) {
-            if (reqs[i].fromUserId === fromUserId) {
-              reqId = reqs[i].requestId;
-              break;
-            }
-          }
-        }
-        if (reqId.length === 0) {
-          return JSON.stringify({ ok: false, error: 'request_id not found.' });
-        }
-        await this.respondFriendRequest(reqId, act === 'accept');
-        return JSON.stringify({ ok: true, action: act, requestId: reqId });
-      }
-    }
-    if (toolId === 'update_my_profile') {
-      const cur: UserProfile | null = this.snapshot.profile;
-      const nick: string = args['nickname'] !== undefined
-        ? JsonFieldReader.str(args, 'nickname')
-        : (cur !== null ? cur.nickname : '');
-      const email: string = args['email'] !== undefined
-        ? JsonFieldReader.str(args, 'email')
-        : (cur !== null ? cur.email : '');
-      const phone: string = args['phone'] !== undefined
-        ? JsonFieldReader.str(args, 'phone')
-        : (cur !== null ? cur.phoneNumber : '');
-      const sig: string = args['signature'] !== undefined
-        ? JsonFieldReader.str(args, 'signature')
-        : (args['bio'] !== undefined
-            ? JsonFieldReader.str(args, 'bio')
-            : (cur !== null && cur.signature !== undefined ? cur.signature : ''));
-      const ok: boolean = await this.updateUserProfile(nick, email, phone, sig);
-      return JSON.stringify({ ok: ok });
-    }
-    if (toolId === 'call_contact') {
-      const targetId: string = JsonFieldReader.str(args, 'target_user_id').trim();
-      if (targetId.length === 0) {
-        return JSON.stringify({ ok: false, error: 'target_user_id is required' });
-      }
-      const friends: Array<ContactUser> = this.snapshot.directory.friends;
-      for (let i: number = 0; i < friends.length; i++) {
-        if (friends[i].userId === targetId && friends[i].isBlocked === true) {
-          return JSON.stringify({ ok: false, error: AppStrings.get('tool_err_call_blocked_contact') });
-        }
-      }
-      const mediaRaw: string = JsonFieldReader.str(args, 'media_type', 'video').trim().toLowerCase();
-      if (this.snapshot.inMeeting) {
-        const invited: boolean = await this.inviteContactToCurrentMeeting(targetId, mediaRaw);
-        return JSON.stringify({
-          ok: invited,
-          mode: 'meeting_invite',
-          mediaType: mediaRaw === 'audio' ? 'audio' : 'video',
-          targetUserId: targetId
-        });
-      }
-      const callType: CallType = mediaRaw === 'audio' ? CallType.AUDIO : CallType.VIDEO;
-      const rawDisplay: string = JsonFieldReader.str(args, 'display_name').trim();
-      const resolvedName: string = rawDisplay.length > 0
-        ? rawDisplay
-        : (this.resolveDirectoryDisplayName(targetId) || targetId);
-      const started: boolean = await this.startDirectCall(targetId, resolvedName, callType);
-      return JSON.stringify({
-        ok: started,
-        mode: 'direct_call',
-        callType: callType === CallType.AUDIO ? 'audio' : 'video',
-        targetUserId: targetId,
-        displayName: resolvedName
-      });
-    }
-    return JSON.stringify({ error: `Unsupported write tool: ${toolId}` });
+    return this.copilotCoord.executeAssistantWriteTool(
+      toolId,
+      argsJson,
+      (
+        micOn: boolean,
+        camOn: boolean,
+        e2eeRequired: boolean,
+        key: string,
+        customTitle: string,
+        durationMin: number
+      ): Promise<boolean> =>
+        this.createImmediateMeetingWithOptions(micOn, camOn, e2eeRequired, key, customTitle, durationMin),
+      (
+        code: string,
+        password: string,
+        micOn: boolean,
+        camOn: boolean,
+        e2eeEnabled: boolean,
+        e2eeKey: string
+      ): Promise<boolean> =>
+        this.joinMeeting(code, password, micOn, camOn, e2eeEnabled, e2eeKey),
+      (meetingId: string): Promise<void> => this.cancelScheduledMeeting(meetingId)
+    );
   }
 }

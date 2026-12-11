@@ -20,6 +20,7 @@ import com.cohavora.core.model.MeetingAssistantReadContext
 import com.cohavora.core.model.MeetingAssistantUi
 import com.cohavora.core.model.MeetingRoomUiState
 import com.cohavora.core.network.SafeLogRedactor
+import com.cohavora.kernel.runCatchingLogged
 import okhttp3.Call
 import okhttp3.Request
 import org.json.JSONArray
@@ -38,8 +39,12 @@ internal class MeetingAssistantSession(
     private val requestFactory: ((String, String, String, JSONObject) -> Call)? = null,
     private val streamCallFactory: (Request) -> Call = MeetingAiTransport.client::newCall,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val postDelayed: ((Long, () -> Unit) -> Any?)? = null,
+    private val cancelDelayed: ((Any?) -> Unit)? = null,
 ) {
     companion object {
+        private const val TAG = "MeetingAssistantSession"
+        private const val STREAM_FLUSH_INTERVAL_MS = 100L
         const val MAX_SESSIONS = 20
         const val MAX_MESSAGES_PER_SESSION = 100
         const val MAX_TOOL_ROUNDS = 4
@@ -165,18 +170,103 @@ internal class MeetingAssistantSession(
         val config: RuntimeDispatchConfig,
     )
 
+    private data class StreamCompletionSnapshot(
+        val rawThinking: String,
+        val rawContent: String,
+        val thinkingDurationMs: Long,
+        val thinkingStartMs: Long,
+    )
+
+    private class StreamingRedactorBuffer {
+        val raw = StringBuilder()
+        private val committedOut = StringBuilder()
+        private var committedRawEnd = 0
+        private var cachedCombined = ""
+        var isDirty = false
+            private set
+
+        fun append(delta: String) {
+            if (delta.isEmpty()) return
+            raw.append(delta)
+            isDirty = true
+        }
+
+        fun flush(): String {
+            if (!isDirty) return cachedCombined
+            val len = raw.length
+            if (len - committedRawEnd >= COMMIT_THRESHOLD_CHARS) {
+                val searchEnd = (len - TAIL_OVERLAP_CHARS).coerceAtLeast(committedRawEnd)
+                var cut = -1
+                for (i in searchEnd - 1 downTo committedRawEnd) {
+                    if (raw[i] == '\n') {
+                        cut = i + 1
+                        break
+                    }
+                }
+                if (cut <= committedRawEnd && len - committedRawEnd >= FORCE_WHITESPACE_COMMIT_CHARS) {
+                    for (i in searchEnd - 1 downTo committedRawEnd) {
+                        val ch = raw[i]
+                        if ((ch == ' ' || ch == '\t') && isSafeWhitespaceBoundary(i)) {
+                            cut = i + 1
+                            break
+                        }
+                    }
+                }
+                if (cut > committedRawEnd) {
+                    committedOut.append(SafeLogRedactor.redactText(raw.substring(committedRawEnd, cut)))
+                    committedRawEnd = cut
+                }
+            }
+            val tail = if (committedRawEnd < len) {
+                SafeLogRedactor.redactText(raw.substring(committedRawEnd))
+            } else {
+                ""
+            }
+            cachedCombined = when {
+                committedOut.isEmpty() -> tail
+                tail.isEmpty() -> committedOut.toString()
+                else -> committedOut.toString() + tail
+            }
+            isDirty = false
+            return cachedCombined
+        }
+
+        private fun isSafeWhitespaceBoundary(wsIdx: Int): Boolean {
+            val lookbackStart = maxOf(committedRawEnd, wsIdx - 32)
+            for (j in wsIdx - 1 downTo lookbackStart) {
+                val c = raw[j]
+                if (c == '\n') break
+                if (c == ':' || c == '=') return false
+            }
+            if (wsIdx - committedRawEnd >= 6 && raw.regionMatches(wsIdx - 6, "Bearer", 0, 6, ignoreCase = true)) {
+                return false
+            }
+            return true
+        }
+
+        companion object {
+            private const val COMMIT_THRESHOLD_CHARS = 512
+            private const val TAIL_OVERLAP_CHARS = 256
+            private const val FORCE_WHITESPACE_COMMIT_CHARS = 2048
+        }
+    }
+
     private val lock = Any()
     private val sessions = ArrayList<ManagedSession>()
     private var activeSessionId: String = ""
     private var chatMode: AiChatMode = AiChatMode.Agent
     private var e2eeContextAuthorized: Boolean = false
     private var persistenceListener: ((String, List<CopilotSessionData>) -> Unit)? = null
+    private var cachedSessionSummaries: List<CopilotSessionSummaryUi>? = null
 
     private var roundGen = 0L
     private var asyncReadSeq = 0L
     private var pendingIdSeq = 0L
     private var answerSeq = 0L
     private var activeStreamCancel: (() -> Unit)? = null
+    private var pendingStreamFlushToken: Any? = null
+    private var pendingStreamFlushSeq: Long = 0L
+    private var streamFlushSeq: Long = 0L
     private val activeAsyncReadCancels = ArrayList<() -> Unit>()
     private val pendingEntries = LinkedHashMap<Long, PendingEntry>()
     private var activeToolRound: ActiveToolRound? = null
@@ -250,6 +340,7 @@ internal class MeetingAssistantSession(
             val matched = sessions.firstOrNull { it.sessionId == activeId.trim() } ?: sessions.first()
             activeSessionId = matched.sessionId
             lastLegacyAnswer = null
+            invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = false, answer = null)
         }
         project(ui)
@@ -277,6 +368,7 @@ internal class MeetingAssistantSession(
             activeSessionId = fresh.sessionId
             createdId = fresh.sessionId
             lastLegacyAnswer = null
+            invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = false, answer = null)
             snapshot = capturePersistenceSnapshotLocked()
         }
@@ -316,6 +408,7 @@ internal class MeetingAssistantSession(
             val target = sessions.firstOrNull { it.sessionId == sessionId.trim() } ?: return false
             target.title = cleanTitle
             target.updatedAtMs = clockMs()
+            invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = isBusyLocked(), answer = lastLegacyAnswer)
             snapshot = capturePersistenceSnapshotLocked()
         }
@@ -348,6 +441,7 @@ internal class MeetingAssistantSession(
                 activeSessionId = sessions.first().sessionId
                 lastLegacyAnswer = null
             }
+            invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = isBusyLocked(), answer = lastLegacyAnswer)
             snapshot = capturePersistenceSnapshotLocked()
         }
@@ -371,6 +465,7 @@ internal class MeetingAssistantSession(
             active.title = AppStrings.get(S.media_assistant_new_chat)
             active.updatedAtMs = clockMs()
             lastLegacyAnswer = null
+            invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = false, answer = null)
             snapshot = capturePersistenceSnapshotLocked()
         }
@@ -531,6 +626,7 @@ internal class MeetingAssistantSession(
             }
             lastLegacyAnswer = null
             val gen = ++roundGen
+            invalidateSessionSummariesLocked()
             uiAfterUserAppend = buildUiSnapshotLocked(busy = true, answer = null)
             snapshotAfterUser = capturePersistenceSnapshotLocked()
             dispatchNow = session to (config to gen)
@@ -737,6 +833,7 @@ internal class MeetingAssistantSession(
             session.updatedAtMs = clockMs()
             lastLegacyAnswer = null
             val gen = ++roundGen
+            invalidateSessionSummariesLocked()
             uiBeforeDispatch = buildUiSnapshotLocked(busy = true, answer = null)
             snapshot = capturePersistenceSnapshotLocked()
             dispatch = session.sessionId to (effConfig to gen)
@@ -786,6 +883,7 @@ internal class MeetingAssistantSession(
                     }
                     updateToolStepLocked(session, entry.assistantMsgId, entry.callId, stepState, stepTitle, msgText)
                     session.updatedAtMs = clockMs()
+                    invalidateSessionSummariesLocked()
                 }
                 val round = activeToolRound
                 if (round != null && round.roundGen == entry.roundGen) {
@@ -900,6 +998,7 @@ internal class MeetingAssistantSession(
                     )
                 }
                 session.updatedAtMs = clockMs()
+                invalidateSessionSummariesLocked()
             }
 
             if (round != null && round.activeActionIds.remove(id)) {
@@ -1124,7 +1223,7 @@ internal class MeetingAssistantSession(
                 requestToRun = null
             } else {
                 legacyBody = null
-                requestToRun = runCatching {
+                requestToRun = runCatchingLogged(TAG, "build_chat_stream_request") {
                     AiStreamingTransport.buildChatStreamRequest(
                         profile = config.profile,
                         apiKey = config.apiKey,
@@ -1156,6 +1255,7 @@ internal class MeetingAssistantSession(
                     )
                     session.uiMessages.add(errMsg)
                     trimSessionLocked(session)
+                    invalidateSessionSummariesLocked()
                 }
                 lastLegacyAnswer = errText
                 ++answerSeq
@@ -1179,6 +1279,7 @@ internal class MeetingAssistantSession(
                         )
                     )
                     trimSessionLocked(session)
+                    invalidateSessionSummariesLocked()
                 }
                 loadingUiToProject = buildUiSnapshotLocked(busy = true, answer = null)
             }
@@ -1202,9 +1303,61 @@ internal class MeetingAssistantSession(
         var thinkingStartMs = 0L
         var thinkingFrozen = false
         var roundThinkingDurationMs = 0L
-        val roundThinking = StringBuilder()
-        val roundContent = StringBuilder()
+        val thinkingBuf = StreamingRedactorBuffer()
+        val contentBuf = StreamingRedactorBuffer()
+        var latestToolCalls: List<StreamToolCall> = emptyList()
+        var toolCallsDirty = false
+        var thinkingDurationDirty = false
+        var hasFlushedStream = false
+        var lastStreamFlushMs = 0L
         val streamFinished = AtomicBoolean(false)
+
+        fun flushDirtyToUiLocked(): MeetingAssistantUi? {
+            if (this.roundGen != roundGen || sessionId != activeSessionId) return null
+            val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return null
+            val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
+            if (idx < 0) return null
+            if (!thinkingBuf.isDirty && !contentBuf.isDirty && !toolCallsDirty && !thinkingDurationDirty) {
+                return null
+            }
+
+            var cur = session.uiMessages[idx]
+            if (thinkingBuf.isDirty || thinkingDurationDirty) {
+                val nextThinking = if (thinkingBuf.isDirty) {
+                    mergeStreamingSegments(baseline.thinking, thinkingBuf.flush())
+                } else {
+                    cur.thinking
+                }
+                cur = cur.copy(
+                    thinking = nextThinking,
+                    thinkingDurationMs = baseline.thinkingDurationMs + roundThinkingDurationMs,
+                )
+                thinkingDurationDirty = false
+            }
+            if (contentBuf.isDirty) {
+                val redactedRoundContent = contentBuf.flush()
+                cur = cur.copy(
+                    content = mergeStreamingSegments(baseline.content, redactedRoundContent),
+                )
+            }
+            if (toolCallsDirty) {
+                val roundSteps = latestToolCalls.map { tc ->
+                    CopilotToolStepUi(
+                        callId = tc.id,
+                        toolId = tc.name,
+                        title = AppStrings.get(
+                            S.media_assistant_tool_step_running,
+                            MeetingAssistantTools.formatToolDisplayName(tc.name),
+                        ),
+                        state = CopilotToolStepState.Running,
+                    )
+                }
+                cur = cur.copy(toolSteps = baseline.toolSteps + roundSteps)
+                toolCallsDirty = false
+            }
+            session.uiMessages[idx] = cur
+            return buildUiSnapshotLocked(busy = true, answer = null)
+        }
 
         val cancelFn = AiStreamingTransport.executeStream(
             request = effectiveRequest,
@@ -1213,60 +1366,106 @@ internal class MeetingAssistantSession(
             callFactory = callFactoryForStream,
             onDelta = { delta ->
                 post {
-                    val uiUpdate: MeetingAssistantUi?
-                    synchronized(lock) {
-                        if (this.roundGen != roundGen || sessionId != activeSessionId) return@post
-                        val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return@post
-                        val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
-                        if (idx < 0) return@post
-                        var cur = session.uiMessages[idx]
-                        if (delta.thinkingDelta.isNotEmpty()) {
-                            if (thinkingStartMs == 0L) thinkingStartMs = clockMs()
-                            roundThinking.append(delta.thinkingDelta)
-                            roundThinkingDurationMs = maxOf(1L, clockMs() - thinkingStartMs)
-                            val redactedRoundThinking = SafeLogRedactor.redactText(roundThinking.toString())
-                            cur = cur.copy(
-                                thinking = mergeStreamingSegments(baseline.thinking, redactedRoundThinking),
-                                thinkingDurationMs = baseline.thinkingDurationMs + roundThinkingDurationMs,
-                            )
-                        }
-                        if (delta.contentDelta.isNotEmpty()) {
-                            if (thinkingStartMs > 0L && !thinkingFrozen) {
-                                thinkingFrozen = true
+                    val uiUpdate: MeetingAssistantUi? = synchronized(lock) {
+                        if (this.roundGen != roundGen || sessionId != activeSessionId) {
+                            null
+                        } else {
+                            if (delta.thinkingDelta.isNotEmpty()) {
+                                if (thinkingStartMs == 0L) thinkingStartMs = clockMs()
+                                thinkingBuf.append(delta.thinkingDelta)
                                 roundThinkingDurationMs = maxOf(1L, clockMs() - thinkingStartMs)
-                                cur = cur.copy(
-                                    thinkingDurationMs = baseline.thinkingDurationMs + roundThinkingDurationMs,
-                                )
+                                thinkingDurationDirty = true
                             }
-                            roundContent.append(delta.contentDelta)
-                            val redactedRoundContent = SafeLogRedactor.redactText(roundContent.toString())
-                            cur = cur.copy(
-                                content = mergeStreamingSegments(baseline.content, redactedRoundContent),
-                            )
-                        }
-                        if (delta.toolCalls.isNotEmpty()) {
-                            val roundSteps = delta.toolCalls.map { tc ->
-                                CopilotToolStepUi(
-                                    callId = tc.id,
-                                    toolId = tc.name,
-                                    title = AppStrings.get(
-                                        S.media_assistant_tool_step_running,
-                                        MeetingAssistantTools.formatToolDisplayName(tc.name),
-                                    ),
-                                    state = CopilotToolStepState.Running,
-                                )
+                            if (delta.contentDelta.isNotEmpty()) {
+                                if (thinkingStartMs > 0L && !thinkingFrozen) {
+                                    thinkingFrozen = true
+                                    roundThinkingDurationMs = maxOf(1L, clockMs() - thinkingStartMs)
+                                    thinkingDurationDirty = true
+                                }
+                                contentBuf.append(delta.contentDelta)
                             }
-                            cur = cur.copy(toolSteps = baseline.toolSteps + roundSteps)
+                            if (delta.toolCalls.isNotEmpty()) {
+                                latestToolCalls = delta.toolCalls
+                                toolCallsDirty = true
+                            }
+
+                            val anyDirty = thinkingBuf.isDirty ||
+                                contentBuf.isDirty ||
+                                toolCallsDirty ||
+                                thinkingDurationDirty
+                            if (!anyDirty) {
+                                null
+                            } else if (postDelayed == null) {
+                                hasFlushedStream = true
+                                flushDirtyToUiLocked()
+                            } else {
+                                val now = clockMs()
+                                val elapsed = now - lastStreamFlushMs
+                                if (!hasFlushedStream || elapsed >= STREAM_FLUSH_INTERVAL_MS) {
+                                    cancelPendingStreamFlushLocked()
+                                    hasFlushedStream = true
+                                    lastStreamFlushMs = now
+                                    flushDirtyToUiLocked()
+                                } else {
+                                    if (pendingStreamFlushToken == null && pendingStreamFlushSeq == 0L) {
+                                        val delayMs = (STREAM_FLUSH_INTERVAL_MS - elapsed)
+                                            .coerceIn(1L, STREAM_FLUSH_INTERVAL_MS)
+                                        val flushSeq = ++streamFlushSeq
+                                        pendingStreamFlushSeq = flushSeq
+                                        val token = postDelayed.invoke(delayMs) {
+                                            post {
+                                                val deferredUi = synchronized(lock) {
+                                                    if (this.roundGen != roundGen ||
+                                                        sessionId != activeSessionId ||
+                                                        pendingStreamFlushSeq != flushSeq
+                                                    ) {
+                                                        null
+                                                    } else {
+                                                        pendingStreamFlushToken = null
+                                                        pendingStreamFlushSeq = 0L
+                                                        hasFlushedStream = true
+                                                        lastStreamFlushMs = clockMs()
+                                                        flushDirtyToUiLocked()
+                                                    }
+                                                }
+                                                if (deferredUi != null) {
+                                                    project(deferredUi)
+                                                }
+                                            }
+                                        }
+                                        if (pendingStreamFlushSeq == flushSeq) {
+                                            pendingStreamFlushToken = token
+                                        } else if (token != null) {
+                                            cancelDelayed?.invoke(token)
+                                        }
+                                    }
+                                    null
+                                }
+                            }
                         }
-                        session.uiMessages[idx] = cur
-                        uiUpdate = buildUiSnapshotLocked(busy = true, answer = null)
                     }
-                    project(uiUpdate!!)
+                    if (uiUpdate != null) {
+                        project(uiUpdate)
+                    }
                 }
             },
             onComplete = { result ->
                 streamFinished.set(true)
                 post {
+                    val snap = synchronized(lock) {
+                        if (this.roundGen == roundGen && sessionId == activeSessionId) {
+                            cancelPendingStreamFlushLocked()
+                            if (result.isFailure) {
+                                flushDirtyToUiLocked()
+                            }
+                        }
+                        StreamCompletionSnapshot(
+                            rawThinking = thinkingBuf.raw.toString(),
+                            rawContent = contentBuf.raw.toString(),
+                            thinkingDurationMs = roundThinkingDurationMs,
+                            thinkingStartMs = thinkingStartMs,
+                        )
+                    }
                     handleStreamCompletion(
                         sessionId = sessionId,
                         roundGen = roundGen,
@@ -1276,10 +1475,10 @@ internal class MeetingAssistantSession(
                         effectiveWrites = effectiveWrites,
                         allowMeetingData = allowMeetingData,
                         baseline = baseline,
-                        roundStreamedThinking = roundThinking.toString(),
-                        roundStreamedContent = roundContent.toString(),
-                        roundThinkingDurationMs = roundThinkingDurationMs,
-                        thinkingStartMs = thinkingStartMs,
+                        roundStreamedThinking = snap.rawThinking,
+                        roundStreamedContent = snap.rawContent,
+                        roundThinkingDurationMs = snap.thinkingDurationMs,
+                        thinkingStartMs = snap.thinkingStartMs,
                         result = result,
                     )
                 }
@@ -1349,6 +1548,7 @@ internal class MeetingAssistantSession(
                 session.updatedAtMs = clockMs()
                 lastLegacyAnswer = errMsg
                 ++answerSeq
+                invalidateSessionSummariesLocked()
                 ui = buildUiSnapshotLocked(busy = false, answer = errMsg)
                 snap = capturePersistenceSnapshotLocked()
             }
@@ -1425,6 +1625,7 @@ internal class MeetingAssistantSession(
                 session.updatedAtMs = clockMs()
                 lastLegacyAnswer = displayText
                 ++answerSeq
+                invalidateSessionSummariesLocked()
                 ui = buildUiSnapshotLocked(busy = false, answer = displayText)
                 snap = capturePersistenceSnapshotLocked()
             }
@@ -1743,6 +1944,7 @@ internal class MeetingAssistantSession(
             session.turns.addAll(pendingToolTurns)
             trimSessionLocked(session)
             session.updatedAtMs = clockMs()
+            invalidateSessionSummariesLocked()
 
             for (pe in newPendingEntries) {
                 pendingEntries[pe.pendingId] = pe
@@ -2056,7 +2258,7 @@ internal class MeetingAssistantSession(
             append("Current Unix Timestamp (seconds): ${nowMs / 1000L}\n")
             append("Local Timezone ID: ${tz.id}\n")
             append("Convert relative schedule expressions into exact YYYY-MM-DDTHH:mm:ss in local timezone before calling schedule_meeting or update_scheduled_meeting. ")
-            append("For default join mic/camera preferences, use get_client_preferences/update_client_preferences or set_join_media_preferences rather than update_scheduled_meeting. ")
+            append("For default join mic/camera preferences, use get_client_preferences/update_client_preferences rather than update_scheduled_meeting. ")
             append("In the lobby, call_contact starts a 1v1 audio/video call; during a meeting, call_contact invites the contact into the active room.")
         }
     }
@@ -2293,13 +2495,14 @@ internal class MeetingAssistantSession(
     private fun cancelActiveExecutionLocked(markCancelled: Boolean, reason: String?) {
         ++roundGen
         ++asyncReadSeq
+        cancelPendingStreamFlushLocked()
         val streamCancel = activeStreamCancel
         activeStreamCancel = null
         streamCancel?.invoke()
 
         val cancels = activeAsyncReadCancels.toList()
         activeAsyncReadCancels.clear()
-        cancels.forEach { runCatching { it() } }
+        cancels.forEach { runCatchingLogged(TAG, "cancel_async_read") { it() } }
 
         activeToolRound = null
         val session = sessions.firstOrNull { it.sessionId == activeSessionId }
@@ -2508,16 +2711,29 @@ internal class MeetingAssistantSession(
         return tail.role == CopilotMessageRole.Assistant && (tail.isError || tail.id in cancelledMessageIds)
     }
 
+    private fun cancelPendingStreamFlushLocked() {
+        val token = pendingStreamFlushToken
+        pendingStreamFlushToken = null
+        pendingStreamFlushSeq = 0L
+        if (token != null) {
+            cancelDelayed?.invoke(token)
+        }
+    }
+
+    private fun invalidateSessionSummariesLocked() {
+        cachedSessionSummaries = null
+    }
+
     private fun buildUiSnapshotLocked(busy: Boolean, answer: String?): MeetingAssistantUi {
         val active = currentSessionLocked()
-        val summaries = sessions.map {
+        val summaries = cachedSessionSummaries ?: sessions.map {
             CopilotSessionSummaryUi(
                 sessionId = it.sessionId,
                 title = it.title,
                 updatedAtMs = it.updatedAtMs,
                 messageCount = it.uiMessages.size,
             )
-        }.sortedByDescending { it.updatedAtMs }
+        }.sortedByDescending { it.updatedAtMs }.also { cachedSessionSummaries = it }
         val pendingList = pendingEntries.values.map {
             CopilotPendingActionUi(
                 pendingId = it.pendingId,

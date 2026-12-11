@@ -225,6 +225,11 @@ private:
 			}
 		}
 
+		const LONG_PTR oldExStyle = ::GetWindowLongPtrW(handle, GWL_EXSTYLE);
+		if (oldExStyle & LONG_PTR(WS_EX_CONTEXTHELP)) {
+			::SetWindowLongPtrW(handle, GWL_EXSTYLE, oldExStyle & ~LONG_PTR(WS_EX_CONTEXTHELP));
+		}
+
 		const LONG_PTR oldStyle = ::GetWindowLongPtrW(handle, GWL_STYLE);
 		LONG_PTR style = oldStyle & ~LONG_PTR(WS_CAPTION);
 		if (options_.toolPopup) {
@@ -364,6 +369,9 @@ private:
 		if (!window_ || !window_->isWindow() ||
 				window_->testAttribute(Qt::WA_TranslucentBackground) ||
 				!window_->testAttribute(Qt::WA_WState_Created)) {
+			return;
+		}
+		if (window_->findChild<QObject *>(QStringLiteral("winFramelessDialogFrame"), Qt::FindDirectChildrenOnly)) {
 			return;
 		}
 		const HWND handle = reinterpret_cast<HWND>(window_->internalWinId());

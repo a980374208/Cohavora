@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <limits>
@@ -733,6 +734,8 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeDestroyRoom(
                 std::lock_guard lock(w->wb_mutex);
                 old_wb = std::move(w->wb_listener);
             }
+            w->wb_doc_id.clear();
+            w->wb_local_id.clear();
             old_wb.reset();
             if (w->room_listener) {
                 if (cb_env && w->room_listener->listener_ref) {
@@ -794,7 +797,11 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeConfigureWhiteboard(
             std::lock_guard lock(wrapper->wb_mutex);
             old_wb = wrapper->wb_listener;
         }
-        if (old_wb) {
+        const bool same_board_session =
+            !wrapper->wb_doc_id.empty() &&
+            wrapper->wb_doc_id == doc_str &&
+            wrapper->wb_local_id == local_str;
+        if (old_wb && !same_board_session) {
             cohavora_room_whiteboard_retire(raw_room);
             {
                 std::lock_guard lock(wrapper->wb_mutex);
@@ -862,6 +869,8 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeConfigureWhiteboard(
             failed_wb.reset();
             return static_cast<jint>(status);
         }
+        wrapper->wb_doc_id = doc_str;
+        wrapper->wb_local_id = local_str;
 
         return static_cast<jint>(COHAVORA_STATUS_OK);
     });
@@ -1022,6 +1031,24 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSetWhiteboardWritersOpen(
     });
 }
 
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_CohavoraKernelBridge_nativeWhiteboardPolicyFlags(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jlong room_handle) {
+    return JniBoundary<jint>(env, -1, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room) return -1;
+        uint8_t locked = 0;
+        uint8_t writers_open = 1;
+        if (cohavora_room_whiteboard_get_policy(raw_room, &locked, &writers_open) != COHAVORA_STATUS_OK) {
+            return -1;
+        }
+        return static_cast<jint>((locked ? 1 : 0) | (writers_open ? 2 : 0));
+    });
+}
+
 JNIEXPORT void JNICALL
 Java_com_cohavora_kernel_CohavoraKernelBridge_nativeRetireWhiteboard(
     JNIEnv* env,
@@ -1034,6 +1061,8 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeRetireWhiteboard(
         std::lock_guard cfg_lock(wrapper->wb_config_mutex);
         raw_room = wrapper->room.load(std::memory_order_acquire);
         if (!raw_room) return;
+        wrapper->wb_doc_id.clear();
+        wrapper->wb_local_id.clear();
         cohavora_room_whiteboard_retire(raw_room);
         std::shared_ptr<WhiteboardListenerContext> old_wb;
         {
@@ -1045,3 +1074,17 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeRetireWhiteboard(
 }
 
 } // extern "C"
+
+#if defined(__ANDROID__) && defined(__ANDROID_API__) && (__ANDROID_API__ < 28)
+// vcpkg's arm64-android triplet builds static libspdlog.a at API 28 with
+// SPDLOG_FWRITE_UNLOCKED, whereas cohavora_kernel_jni targets android-24.
+// Provide a hidden local shim so -Wl,--no-undefined resolves cleanly and
+// remains safe on Android API 24-27 devices.
+extern "C" __attribute__((visibility("hidden"))) size_t fwrite_unlocked(
+    const void* ptr,
+    size_t size,
+    size_t n,
+    FILE* stream) {
+    return std::fwrite(ptr, size, n, stream);
+}
+#endif

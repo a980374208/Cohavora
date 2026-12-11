@@ -18,7 +18,7 @@ CMake 只在当前 Qt SDK 的 `bin` 目录自动查找 `lupdate` 和 `lrelease`�
 
 构建时同时从当前 Qt SDK 的 `translations` 目录查找并嵌入 Qt 简体中文资源，供标准按钮、文件对话框使用；可通过 `COHAVORA_QT_ZH_CN_TRANSLATION` 指定资源路径。正式发布配置设置 `COHAVORA_REQUIRE_UI_TRANSLATIONS=ON`，缺少匹配工具、应用目录或 Qt 中文资源时配置失败。
 
-可执行文件旁 `translations` 目录中的 `cohavora_<locale>.qm` 优先于内置目录；新文件不存在时，可兼容加载外部 `livekit_meeting_<locale>.qm`。内置资源只包含 Cohavora 文件名。Qt 标准控件的 `qt_<locale>.qm` / `qtbase_<locale>.qm` 及其依赖也可放在此目录。缺失条目回退到英文源文案。
+可执行文件旁 `translations` 目录中的 `cohavora_<locale>.qm` 优先于内置目录；内置资源只包含 Cohavora 文件名。Qt 标准控件的 `qt_<locale>.qm` / `qtbase_<locale>.qm` 及其依赖也可放在此目录。缺失条目回退到英文源文案。
 
 用户输入、服务端内容、设备名称、协议值和资源标识保留原始含义。转发到控制台的原生诊断日志使用固定英文，避免依赖界面语言。
 

@@ -23,6 +23,7 @@ export class ParticipantTileVm {
   @Trace public screenShareTrackSid: string = '';
   @Trace public handRaised: boolean = false;
   @Trace public quality: TileQuality = TileQuality.GOOD;
+  @Trace public isSip: boolean = false;
   public joinedAtMs: number = 0;
 
   constructor(src?: ParticipantUiState) {
@@ -46,6 +47,8 @@ export class ParticipantTileVm {
     if (this.screenShareTrackSid !== src.screenShareTrackSid) this.screenShareTrackSid = src.screenShareTrackSid;
     if (this.handRaised !== src.handRaised) this.handRaised = src.handRaised;
     if (this.quality !== src.quality) this.quality = src.quality;
+    const nextIsSip: boolean = src.isSip === true;
+    if (this.isSip !== nextIsSip) this.isSip = nextIsSip;
     this.joinedAtMs = src.joinedAtMs;
   }
 
@@ -65,7 +68,8 @@ export class ParticipantTileVm {
       screenShareTrackSid: this.screenShareTrackSid,
       handRaised: this.handRaised,
       quality: this.quality,
-      joinedAtMs: this.joinedAtMs
+      joinedAtMs: this.joinedAtMs,
+      isSip: this.isSip
     };
   }
 }
@@ -93,6 +97,19 @@ export class MeetingRoomStoreV2 {
   public findTile(identity: string): ParticipantTileVm | null {
     const found: ParticipantTileVm | undefined = this.tileById.get(identity);
     return found !== undefined ? found : null;
+  }
+
+  public updateParticipantAudioLevel(identity: string, audioLevel: number, isSpeaking: boolean): void {
+    const vm: ParticipantTileVm | undefined = this.tileById.get(identity);
+    if (vm === undefined) {
+      return;
+    }
+    if (Math.abs(vm.audioLevel - audioLevel) >= 0.005) {
+      vm.audioLevel = audioLevel;
+    }
+    if (vm.isSpeaking !== isSpeaking) {
+      vm.isSpeaking = isSpeaking;
+    }
   }
 
   public syncFromEngineState(next: MeetingUiState, roomHandle: number): void {

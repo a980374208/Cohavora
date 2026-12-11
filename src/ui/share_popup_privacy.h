@@ -11,6 +11,7 @@ namespace MeetingUI {
 
 // Qt popup HWNDs do not inherit their owner's display affinity.
 inline bool prepareSharePopup(QWidget &window, bool exclude) {
+    window.ensurePolished();
     if (!exclude || !Platform::QueryShareOverlayCapabilities().excludeFromCapture) return true;
     const auto protect = [](QWidget *popup) {
         if (Platform::SetWindowExcludeFromCapture(popup->winId(), true)) return true;

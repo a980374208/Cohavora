@@ -1,6 +1,7 @@
 #include "stats_collector.h"
 #include "webrtc_manager.h"
 #include "api/stats/rtcstats_objects.h"
+#include <cstring>
 #include <iostream>
 #include <type_traits>
 
@@ -47,6 +48,55 @@ std::vector<RtpSenderDiagnostic> CollectSenderDiagnostics(
         result.push_back(std::move(item));
     }
     return result;
+}
+
+AudioSourceStats ParseAudioSourceStats(const webrtc::RTCAudioSourceStats& source) {
+    AudioSourceStats item;
+    item.id = source.id();
+    item.track_identifier_available = source.track_identifier.has_value();
+    item.kind_available = source.kind.has_value();
+    item.audio_level_available = source.audio_level.has_value();
+    item.total_audio_energy_available = source.total_audio_energy.has_value();
+    item.total_samples_duration_available = source.total_samples_duration.has_value();
+    item.echo_return_loss_available = source.echo_return_loss.has_value();
+    item.echo_return_loss_enhancement_available =
+        source.echo_return_loss_enhancement.has_value();
+    if (item.track_identifier_available) item.track_identifier = *source.track_identifier;
+    if (item.kind_available) item.kind = *source.kind;
+    if (item.audio_level_available) item.audio_level = *source.audio_level;
+    if (item.total_audio_energy_available) {
+        item.total_audio_energy = *source.total_audio_energy;
+    }
+    if (item.total_samples_duration_available) {
+        item.total_samples_duration = *source.total_samples_duration;
+    }
+    if (item.echo_return_loss_available) {
+        item.echo_return_loss = *source.echo_return_loss;
+    }
+    if (item.echo_return_loss_enhancement_available) {
+        item.echo_return_loss_enhancement = *source.echo_return_loss_enhancement;
+    }
+    return item;
+}
+
+VideoSourceStats ParseVideoSourceStats(const webrtc::RTCVideoSourceStats& source) {
+    VideoSourceStats item;
+    item.id = source.id();
+    item.track_identifier_available = source.track_identifier.has_value();
+    item.kind_available = source.kind.has_value();
+    item.width_available = source.width.has_value();
+    item.height_available = source.height.has_value();
+    item.frames_available = source.frames.has_value();
+    item.frames_per_second_available = source.frames_per_second.has_value();
+    if (item.track_identifier_available) item.track_identifier = *source.track_identifier;
+    if (item.kind_available) item.kind = *source.kind;
+    if (item.width_available) item.width = *source.width;
+    if (item.height_available) item.height = *source.height;
+    if (item.frames_available) item.frames = *source.frames;
+    if (item.frames_per_second_available) {
+        item.frames_per_second = *source.frames_per_second;
+    }
+    return item;
 }
 
 } // namespace
@@ -100,6 +150,9 @@ void RtcStatsCollectorBridge::OnStatsDelivered(const webrtc::scoped_refptr<const
 StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
     StatsReport result;
     result.timestamp_ms = report.timestamp().ms();
+    const bool distinct_source_types =
+        static_cast<const void*>(webrtc::RTCAudioSourceStats::kType) !=
+        static_cast<const void*>(webrtc::RTCVideoSourceStats::kType);
 
     for (const auto& stats : report) {
         if (stats.type() == webrtc::RTCInboundRtpStreamStats::kType) {
@@ -138,6 +191,9 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
             item.total_freezes_duration_available =
                 inbound.total_freezes_duration.has_value();
             item.total_decode_time_available = inbound.total_decode_time.has_value();
+            item.total_assembly_time = inbound.total_assembly_time;
+            item.frames_assembled_from_multiple_packets = inbound.frames_assembled_from_multiple_packets;
+            item.total_processing_delay = inbound.total_processing_delay;
             item.total_samples_received_available =
                 inbound.total_samples_received.has_value();
             item.concealed_samples_available = inbound.concealed_samples.has_value();
@@ -251,6 +307,7 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
             item.bytes_sent_available = outbound.bytes_sent.has_value();
             item.packets_sent_available = outbound.packets_sent.has_value();
             item.frames_encoded_available = outbound.frames_encoded.has_value();
+            item.media_source_id_available = outbound.media_source_id.has_value();
             item.mid_available = outbound.mid.has_value();
             item.rid_available = outbound.rid.has_value();
             item.retransmitted_packets_sent_available =
@@ -272,6 +329,7 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
             item.codec_id_available = outbound.codec_id.has_value();
             item.frames_sent_available = outbound.frames_sent.has_value();
             item.total_encode_time_available = outbound.total_encode_time.has_value();
+            item.total_packet_send_delay = outbound.total_packet_send_delay;
             item.encoder_implementation_available =
                 outbound.encoder_implementation.has_value();
             item.power_efficient_encoder_available =
@@ -282,6 +340,9 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
             if (item.bytes_sent_available) item.bytes_sent = *outbound.bytes_sent;
             if (item.packets_sent_available) item.packets_sent = *outbound.packets_sent;
             if (item.frames_encoded_available) item.frames_encoded = *outbound.frames_encoded;
+            if (item.media_source_id_available) {
+                item.media_source_id = *outbound.media_source_id;
+            }
             if (item.mid_available) item.mid = *outbound.mid;
             if (item.rid_available) item.rid = *outbound.rid;
             if (item.retransmitted_packets_sent_available) {
@@ -483,6 +544,97 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
             if (item.channels_available) item.channels = *codec.channels;
             if (item.payload_type_available) item.payload_type = *codec.payload_type;
             result.codecs.push_back(std::move(item));
+        } else if (stats.type() == webrtc::RTCRemoteOutboundRtpStreamStats::kType) {
+            const auto& remote_outbound =
+                static_cast<const webrtc::RTCRemoteOutboundRtpStreamStats&>(stats);
+            RemoteOutboundRtpStreamStats item;
+            item.id = remote_outbound.id();
+            item.kind_available = remote_outbound.kind.has_value();
+            item.ssrc_available = remote_outbound.ssrc.has_value();
+            item.local_id_available = remote_outbound.local_id.has_value();
+            item.packets_sent_available = remote_outbound.packets_sent.has_value();
+            item.bytes_sent_available = remote_outbound.bytes_sent.has_value();
+            item.remote_timestamp_available =
+                remote_outbound.remote_timestamp.has_value();
+            item.reports_sent_available = remote_outbound.reports_sent.has_value();
+            item.round_trip_time_available =
+                remote_outbound.round_trip_time.has_value();
+            item.total_round_trip_time_available =
+                remote_outbound.total_round_trip_time.has_value();
+            item.round_trip_time_measurements_available =
+                remote_outbound.round_trip_time_measurements.has_value();
+            if (item.kind_available) item.kind = *remote_outbound.kind;
+            if (item.ssrc_available) item.ssrc = std::to_string(*remote_outbound.ssrc);
+            if (item.local_id_available) item.local_id = *remote_outbound.local_id;
+            if (item.packets_sent_available) {
+                item.packets_sent = *remote_outbound.packets_sent;
+            }
+            if (item.bytes_sent_available) {
+                item.bytes_sent = *remote_outbound.bytes_sent;
+            }
+            if (item.remote_timestamp_available) {
+                item.remote_timestamp = *remote_outbound.remote_timestamp;
+            }
+            if (item.reports_sent_available) {
+                item.reports_sent = *remote_outbound.reports_sent;
+            }
+            if (item.round_trip_time_available) {
+                item.round_trip_time = *remote_outbound.round_trip_time;
+            }
+            if (item.total_round_trip_time_available) {
+                item.total_round_trip_time = *remote_outbound.total_round_trip_time;
+            }
+            if (item.round_trip_time_measurements_available) {
+                item.round_trip_time_measurements =
+                    *remote_outbound.round_trip_time_measurements;
+            }
+            result.remote_outbound_rtp.push_back(std::move(item));
+        } else if (distinct_source_types &&
+                   stats.type() == webrtc::RTCAudioSourceStats::kType) {
+            result.audio_sources.push_back(ParseAudioSourceStats(
+                static_cast<const webrtc::RTCAudioSourceStats&>(stats)));
+        } else if (distinct_source_types &&
+                   stats.type() == webrtc::RTCVideoSourceStats::kType) {
+            result.video_sources.push_back(ParseVideoSourceStats(
+                static_cast<const webrtc::RTCVideoSourceStats&>(stats)));
+        } else if (!distinct_source_types &&
+                   (stats.type() == webrtc::RTCMediaSourceStats::kType ||
+                    std::strcmp(stats.type(), "media-source") == 0)) {
+            const auto& media_source =
+                static_cast<const webrtc::RTCMediaSourceStats&>(stats);
+            if (media_source.kind.has_value() && *media_source.kind == "audio") {
+                result.audio_sources.push_back(ParseAudioSourceStats(
+                    static_cast<const webrtc::RTCAudioSourceStats&>(stats)));
+            } else if (media_source.kind.has_value() && *media_source.kind == "video") {
+                result.video_sources.push_back(ParseVideoSourceStats(
+                    static_cast<const webrtc::RTCVideoSourceStats&>(stats)));
+            }
+        } else if (stats.type() == webrtc::RTCDataChannelStats::kType) {
+            const auto& dc = static_cast<const webrtc::RTCDataChannelStats&>(stats);
+            DataChannelStats item;
+            item.id = dc.id();
+            item.label_available = dc.label.has_value();
+            item.protocol_available = dc.protocol.has_value();
+            item.data_channel_identifier_available =
+                dc.data_channel_identifier.has_value();
+            item.state_available = dc.state.has_value();
+            item.messages_sent_available = dc.messages_sent.has_value();
+            item.bytes_sent_available = dc.bytes_sent.has_value();
+            item.messages_received_available = dc.messages_received.has_value();
+            item.bytes_received_available = dc.bytes_received.has_value();
+            if (item.label_available) item.label = *dc.label;
+            if (item.protocol_available) item.protocol = *dc.protocol;
+            if (item.data_channel_identifier_available) {
+                item.data_channel_identifier = *dc.data_channel_identifier;
+            }
+            if (item.state_available) item.state = *dc.state;
+            if (item.messages_sent_available) item.messages_sent = *dc.messages_sent;
+            if (item.bytes_sent_available) item.bytes_sent = *dc.bytes_sent;
+            if (item.messages_received_available) {
+                item.messages_received = *dc.messages_received;
+            }
+            if (item.bytes_received_available) item.bytes_received = *dc.bytes_received;
+            result.data_channels.push_back(std::move(item));
         }
     }
 

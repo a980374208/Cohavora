@@ -2,6 +2,7 @@
 #include "kernel/kernel_runtime.h"
 #include "webrtc_manager.h"
 #include "rtc_video_source.h"
+#include "rtc/encoded_video_source.h"
 
 #include <algorithm>
 #include <array>
@@ -13,24 +14,105 @@
 
 namespace livekit {
 
+namespace {
+
+std::string CodecName(std::string_view codec) {
+    std::string normalized;
+    normalized.reserve(codec.size());
+    for (unsigned char ch : codec) {
+        if (!std::isspace(ch)) {
+            normalized.push_back(static_cast<char>(std::tolower(ch)));
+        }
+    }
+    constexpr std::string_view kVideoPrefix = "video/";
+    if (normalized.rfind(kVideoPrefix, 0) == 0) {
+        normalized.erase(0, kVideoPrefix.size());
+    }
+    return normalized;
+}
+
+void ApplyTrackSourcePublishRules(
+    VideoPublishOptions& requested,
+    TrackSource source_type,
+    const std::shared_ptr<VideoSource>& source) {
+    requested.source = source_type;
+    if (auto encoded = std::dynamic_pointer_cast<EncodedVideoSource>(source)) {
+        requested.video_encoder_backend = VideoEncoderBackend::PreEncoded;
+        requested.pre_encoded_source_codec = encoded->codec_name();
+        const auto normalized = CodecName(requested.video_codec);
+        if (normalized.empty() || normalized == "auto" ||
+            normalized == encoded->codec_name()) {
+            requested.video_codec = encoded->codec_name();
+        }
+        requested.simulcast = false;
+        requested.backup_codec.reset();
+        requested.auto_backup_codec = false;
+    } else {
+        requested.pre_encoded_source_codec.clear();
+        if (requested.video_encoder_backend != VideoEncoderBackend::PreEncoded &&
+            CodecName(requested.video_codec).empty()) {
+            requested.video_codec = "vp8";
+        }
+    }
+}
+
+std::string DesiredPreEncodedRegistrationCodec(const VideoPublishOptions& requested) {
+    if (requested.video_encoder_backend != VideoEncoderBackend::PreEncoded &&
+        requested.pre_encoded_source_codec.empty()) {
+        return {};
+    }
+    if (!requested.pre_encoded_source_codec.empty()) {
+        return CodecName(requested.pre_encoded_source_codec);
+    }
+    const auto normalized = CodecName(requested.video_codec);
+    if (normalized == "auto") {
+        return {};
+    }
+    return normalized;
+}
+
+} // namespace
+
 LocalVideoTrack::LocalVideoTrack(const std::string& sid, const std::string& name, std::shared_ptr<VideoSource> source,
                                  TrackSource source_type,
                                  const VideoPublishOptions& options)
     : Track(sid, name, TrackKind::Video, source_type), source_(source) {
     const auto [w, h] = source_ ? source_->dimensions() : std::pair{1280, 720};
     requested_publish_options_ = options;
-    requested_publish_options_.source = source_type;
+    ApplyTrackSourcePublishRules(requested_publish_options_, source_type, source_);
+    UpdatePreEncodedRegistrationLocked(
+        DesiredPreEncodedRegistrationCodec(requested_publish_options_));
     publish_options_ = ComputeMultiCodecSimulcastOptions(
         w, h, requested_publish_options_);
 }
 
-LocalVideoTrack::~LocalVideoTrack() = default;
+LocalVideoTrack::~LocalVideoTrack() {
+    std::lock_guard lock(options_mutex_);
+    UpdatePreEncodedRegistrationLocked({});
+}
+
+void LocalVideoTrack::UpdatePreEncodedRegistrationLocked(
+    const std::string& desired_codec) noexcept {
+    if (registered_pre_encoded_codec_ == desired_codec) {
+        return;
+    }
+    if (!registered_pre_encoded_codec_.empty()) {
+        detail::UnregisterActivePreEncodedCodec(registered_pre_encoded_codec_);
+        registered_pre_encoded_codec_.clear();
+    }
+    if (!desired_codec.empty()) {
+        detail::RegisterActivePreEncodedCodec(desired_codec);
+        registered_pre_encoded_codec_ = desired_codec;
+    }
+}
 
 void LocalVideoTrack::set_publish_options(const VideoPublishOptions& options) {
     std::lock_guard lock(options_mutex_);
     ++publish_options_revision_;
     requested_publish_options_ = options;
-    requested_publish_options_.source = Track::source();
+    ApplyTrackSourcePublishRules(requested_publish_options_, Track::source(), source_);
+    UpdatePreEncodedRegistrationLocked(
+        DesiredPreEncodedRegistrationCodec(requested_publish_options_));
     const auto [width, height] = source_ ? source_->dimensions() : std::pair{1280,720};
     publish_options_ = ComputeMultiCodecSimulcastOptions(
         width, height, requested_publish_options_);
@@ -72,6 +154,11 @@ void LocalVideoTrack::set_rtc_source_for_diagnostics(webrtc::scoped_refptr<RtcVi
     if (installed) installed->SetTelemetryProbe(std::move(telemetry_probe));
     // Release a replaced source outside the lock: disconnect can wait for a
     // frame already being delivered to WebRTC.
+}
+
+webrtc::scoped_refptr<RtcVideoSource> LocalVideoTrack::rtc_source() const {
+    std::lock_guard lock(rtc_source_mutex_);
+    return rtc_source_;
 }
 
 void LocalVideoTrack::set_publish_telemetry_probe(
@@ -120,13 +207,6 @@ VideoPreset EncodingPreset(const VideoPreset (&presets)[N], int size) {
     return presets[N - 1];
 }
 
-std::string CodecName(std::string codec) {
-    for (auto& c : codec) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    constexpr char kVideoPrefix[] = "video/";
-    if (codec.rfind(kVideoPrefix, 0) == 0) codec.erase(0, sizeof(kVideoPrefix) - 1);
-    return codec;
-}
-
 std::set<std::string> CodecSet(const std::vector<std::string>& codecs) {
     std::set<std::string> result;
     for (const auto& codec : codecs) {
@@ -140,8 +220,27 @@ std::set<std::string> CodecSet(const std::vector<std::string>& codecs) {
 
 VideoPublishOptions LocalVideoTrack::ComputeSimulcastOptions(int width, int height, const VideoPublishOptions& input_options) {
     VideoPublishOptions opts = input_options;
+    const bool is_pre_encoded =
+        opts.video_encoder_backend == VideoEncoderBackend::PreEncoded ||
+        !opts.pre_encoded_source_codec.empty();
+    if (!is_pre_encoded && CodecName(opts.video_codec).empty()) {
+        opts.video_codec = "vp8";
+    }
     const auto codec = CodecName(opts.video_codec);
-    if (codec == "h265") {
+    const auto pre_encoded_src_codec = CodecName(opts.pre_encoded_source_codec);
+    const bool has_pre_encoded_conflict =
+        !pre_encoded_src_codec.empty() && !codec.empty() &&
+        codec != "auto" && codec != pre_encoded_src_codec;
+    if (is_pre_encoded) {
+        opts.video_encoder_backend = VideoEncoderBackend::PreEncoded;
+        opts.simulcast = false;
+        opts.backup_codec.reset();
+        opts.auto_backup_codec = false;
+        if (codec != "h265") {
+            opts.scalability_mode.clear();
+        }
+    }
+    if (codec == "h265" && !has_pre_encoded_conflict) {
         if (!opts.scalability_mode.empty() && opts.scalability_mode != "L1T1")
             throw std::invalid_argument("H265 supports only SRST/L1T1");
         // The HEVC backend accepts one spatial/temporal stream. Converge the
@@ -302,7 +401,13 @@ ResolvedVideoPublishPlan LocalVideoTrack::ResolvePublishPlan(
     ResolvedVideoPublishPlan plan;
     plan.requested = requested_options;
     plan.requested.preflight_h264_formats.clear();
-    plan.requested_codec = CodecName(requested_options.video_codec);
+    const bool is_pre_encoded =
+        requested_options.video_encoder_backend == VideoEncoderBackend::PreEncoded ||
+        !requested_options.pre_encoded_source_codec.empty();
+    if (!is_pre_encoded && CodecName(plan.requested.video_codec).empty()) {
+        plan.requested.video_codec = "vp8";
+    }
+    plan.requested_codec = CodecName(plan.requested.video_codec);
     if (plan.requested_codec.empty()) plan.requested_codec = "auto";
 
     const auto local = CodecSet(local_sender_codecs);
@@ -311,6 +416,50 @@ ResolvedVideoPublishPlan LocalVideoTrack::ResolvePublishPlan(
         return local.contains(codec) &&
             (server_enabled_codecs.empty() || server.contains(codec));
     };
+
+    if (is_pre_encoded) {
+        const auto source_codec = CodecName(requested_options.pre_encoded_source_codec);
+        if (!source_codec.empty()) {
+            if (plan.requested_codec == "auto") {
+                plan.requested_codec = source_codec;
+            } else if (plan.requested_codec != source_codec) {
+                plan.error = "requested pre-encoded video_codec '" + plan.requested_codec +
+                    "' conflicts with EncodedVideoSource codec '" + source_codec + "'";
+                return plan;
+            }
+        }
+        if (plan.requested_codec == "auto") {
+            plan.error = "PreEncoded video backend requires an explicit video_codec";
+            return plan;
+        }
+        if (!allowed(plan.requested_codec)) {
+            plan.error = "requested pre-encoded codec " + plan.requested_codec +
+                " is unavailable in the local/server publish intersection";
+            return plan;
+        }
+        plan.effective = requested_options;
+        plan.effective.video_encoder_backend = VideoEncoderBackend::PreEncoded;
+        plan.effective_codec = plan.requested_codec;
+        plan.effective.video_codec = plan.effective_codec;
+        plan.effective.simulcast = false;
+        plan.effective.backup_codec.reset();
+        plan.effective.auto_backup_codec = false;
+        plan.effective.auto_hardware_h264 = false;
+        plan.effective.allow_vp8_fallback = false;
+        plan.effective.preflight_h264_formats.clear();
+        if (plan.effective_codec == "h265") {
+            if (!plan.effective.scalability_mode.empty() &&
+                plan.effective.scalability_mode != "L1T1") {
+                plan.error = "H265 supports only SRST/L1T1";
+                return plan;
+            }
+            plan.effective.scalability_mode = "L1T1";
+        } else {
+            plan.effective.scalability_mode.clear();
+        }
+        plan.effective = ComputeMultiCodecSimulcastOptions(width, height, plan.effective);
+        return plan;
+    }
 
     const bool screenshare = requested_options.source == TrackSource::ScreenShareVideo;
     constexpr std::array<const char*, 4> kCameraFallbackOrder{
@@ -446,6 +595,11 @@ ResolvedVideoPublishPlan LocalVideoTrack::ResolveHardwarePreflightFallback(
     failed.effective.allow_vp8_fallback = false;
     failed.effective.preflight_h264_formats.clear();
     failed.requested.preflight_h264_formats.clear();
+    if (original_plan.requested.video_encoder_backend == VideoEncoderBackend::PreEncoded ||
+        !original_plan.requested.pre_encoded_source_codec.empty()) {
+        failed.error = "pre-encoded video track cannot fall back to a different codec";
+        return failed;
+    }
     const bool screenshare_auto =
         original_plan.requested.source == TrackSource::ScreenShareVideo &&
         original_plan.requested_codec == "auto";

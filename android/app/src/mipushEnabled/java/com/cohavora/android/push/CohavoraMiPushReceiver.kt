@@ -12,8 +12,8 @@ class CohavoraMiPushReceiver : PushMessageReceiver() {
 
     override fun onReceivePassThroughMessage(context: Context, message: MiPushMessage) {
         val signal = PushWakeSignal.parseJson(message.content) ?: return
-        Log.i(LOG_TAG, "[Push] MiPush wake signal type=${signal.type} callId=${signal.callId}")
-        PushWakeManager.handleWakeSignalBlocking(context, signal)
+        val handled = PushWakeManager.handleWakeSignalBlocking(context, signal)
+        Log.i(LOG_TAG, "[Push] MiPush wake signal event=${signal.eventKind} handled=$handled")
     }
 
     override fun onReceiveRegisterResult(context: Context, message: MiPushCommandMessage) {

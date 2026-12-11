@@ -257,8 +257,12 @@ private:
 	OpenMeeting::CopilotSidebarWidget *ensureCopilotSidebar();
 	QFrame *ensureActiveMeetingBanner();
 	QFrame *ensureIncomingCallBanner();
+	QFrame *ensureMultiDeviceBanner();
 	void syncActiveMeetingBanner();
 	void applyActiveMeetingBannerTheme();
+	void syncMultiDeviceBanner();
+	void applyMultiDeviceBannerTheme();
+	void openActiveSessionsDialog();
 	void syncIncomingCallBanner();
 	void applyIncomingCallBannerTheme();
 	void dismissIncomingCallUi();
@@ -274,6 +278,7 @@ private:
 	static constexpr int kWindowCornerRadius = 12;
 	static constexpr int kHeaderHeight = 48;
 	static constexpr int kActiveMeetingBannerHeight = 36;
+	static constexpr int kMultiDeviceBannerHeight = 32;
 	static constexpr int kIncomingCallBannerHeight = 44;
 	static constexpr int kMaxColumnWidth = 700;
 	static constexpr int kMinDockedMainWidth = 680;
@@ -294,6 +299,12 @@ private:
 	QLabel *_activeMeetingBannerLabel = nullptr;
 	QPushButton *_activeMeetingReturnBtn = nullptr;
 	quint64 _activeMeetingBannerThemeRev = 0;
+
+	QFrame *_multiDeviceBanner = nullptr;
+	QLabel *_multiDeviceIconLabel = nullptr;
+	QLabel *_multiDeviceBannerLabel = nullptr;
+	QPushButton *_multiDeviceManageBtn = nullptr;
+	quint64 _multiDeviceBannerThemeRev = 0;
 
 	QWidget *_brandBadge = nullptr;
 	QLabel *_dateBadge = nullptr;

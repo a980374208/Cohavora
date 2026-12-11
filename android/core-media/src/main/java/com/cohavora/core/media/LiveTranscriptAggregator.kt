@@ -9,6 +9,7 @@ import com.cohavora.core.model.MeetingCaptionEntry
 import com.cohavora.core.network.SafeLogRedactor
 import com.cohavora.kernel.KernelV1
 import com.cohavora.kernel.ProtocolNative
+import com.cohavora.kernel.runCatchingLogged
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -25,8 +26,18 @@ class LiveTranscriptAggregator(
     private val maxEntries: Int = MAX_ENTRIES,
     private val maxRetainedMinutesFiles: Int = MAX_RETAINED_MINUTES_FILES,
 ) : AutoCloseable {
+    private data class RedactedChatCacheEntry(
+        val rawSender: String,
+        val rawContent: String,
+        val safeSender: String,
+        val safeContent: String,
+    )
+
     private var nativeHandle: Long = ProtocolNative.transcriptCreate(maxEntries)
     private var exportSeq: Long = 0L
+    private var cachedEntries: List<MeetingCaptionEntry> = emptyList()
+    private var cacheDirty: Boolean = true
+    private val redactedChatCache = LinkedHashMap<String, RedactedChatCacheEntry>()
 
     @Synchronized
     override fun close() {
@@ -34,6 +45,9 @@ class LiveTranscriptAggregator(
             ProtocolNative.transcriptDestroy(nativeHandle)
             nativeHandle = 0L
         }
+        cachedEntries = emptyList()
+        cacheDirty = true
+        redactedChatCache.clear()
     }
 
     protected fun finalize() {
@@ -50,7 +64,7 @@ class LiveTranscriptAggregator(
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         if (nativeHandle == 0L || utf8.isEmpty()) return false
-        return ProtocolNative.transcriptIngestRaw(
+        val changed = ProtocolNative.transcriptIngestRaw(
             nativeHandle,
             participantIdentity,
             streamId,
@@ -59,6 +73,8 @@ class LiveTranscriptAggregator(
             nowMs,
             resolveFallbackName(participantIdentity, speakerNameResolver)
         )
+        if (changed) cacheDirty = true
+        return changed
     }
 
     @Synchronized
@@ -70,7 +86,7 @@ class LiveTranscriptAggregator(
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         if (nativeHandle == 0L || payload.isEmpty()) return false
-        return ProtocolNative.transcriptIngestRaw(
+        val changed = ProtocolNative.transcriptIngestRaw(
             nativeHandle,
             participantIdentity,
             "",
@@ -79,14 +95,17 @@ class LiveTranscriptAggregator(
             nowMs,
             resolveFallbackName(participantIdentity, speakerNameResolver)
         )
+        if (changed) cacheDirty = true
+        return changed
     }
 
     @Synchronized
     fun entries(): List<MeetingCaptionEntry> {
         val handle = nativeHandle
         if (handle == 0L) return emptyList()
+        if (!cacheDirty) return cachedEntries
         val raw = ProtocolNative.transcriptEntriesJson(handle)
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val arr = runCatchingLogged(TAG, "parse_entries_json") { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val out = ArrayList<MeetingCaptionEntry>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
@@ -111,6 +130,8 @@ class LiveTranscriptAggregator(
                 )
             )
         }
+        cachedEntries = out
+        cacheDirty = false
         return out
     }
 
@@ -121,7 +142,7 @@ class LiveTranscriptAggregator(
         speakerNameResolver: (String) -> String,
     ): Boolean {
         if (nativeHandle == 0L) return false
-        return ProtocolNative.transcriptIngestNative(
+        val changed = ProtocolNative.transcriptIngestNative(
             nativeHandle,
             speakerIdentity,
             segmentId,
@@ -138,6 +159,8 @@ class LiveTranscriptAggregator(
             false,
             resolveFallbackName(speakerIdentity, speakerNameResolver)
         )
+        if (changed) cacheDirty = true
+        return changed
     }
 
     @Synchronized
@@ -145,6 +168,9 @@ class LiveTranscriptAggregator(
         if (nativeHandle != 0L) {
             ProtocolNative.transcriptClear(nativeHandle)
         }
+        cachedEntries = emptyList()
+        cacheDirty = true
+        redactedChatCache.clear()
     }
 
     @Synchronized
@@ -159,11 +185,37 @@ class LiveTranscriptAggregator(
         return buildSharedSummary(captions, publicText)
     }
 
+    private fun redactChatForSummary(msg: ChatMessageUi): Pair<String, String> {
+        val messageId = msg.id
+        if (messageId.isNotBlank()) {
+            val cached = redactedChatCache[messageId]
+            if (cached != null && cached.rawSender == msg.senderName && cached.rawContent == msg.content) {
+                return cached.safeSender to cached.safeContent
+            }
+        }
+        val safeSender = SafeLogRedactor.redactText(msg.senderName).trim()
+        val safeContent = SafeLogRedactor.redactText(msg.content).trim()
+        if (messageId.isNotBlank()) {
+            if (redactedChatCache.size >= MAX_REDACTED_CHAT_CACHE) {
+                val eldestKey = redactedChatCache.keys.firstOrNull()
+                if (eldestKey != null) redactedChatCache.remove(eldestKey)
+            }
+            redactedChatCache[messageId] = RedactedChatCacheEntry(
+                rawSender = msg.senderName,
+                rawContent = msg.content,
+                safeSender = safeSender,
+                safeContent = safeContent,
+            )
+        }
+        return safeSender to safeContent
+    }
+
     private fun buildSharedSummary(captions: List<MeetingCaptionEntry>, chat: List<ChatMessageUi>): CopilotSummaryUi? {
         val lines = captions.takeLast(MAX_ENTRIES).asReversed().map {
             Triple(it.speakerName, it.text, if (it.isFinal) 2 else 1)
         } + chat.takeLast(MAX_ENTRIES).asReversed().map {
-            Triple(SafeLogRedactor.redactText(it.senderName).trim(), SafeLogRedactor.redactText(it.content).trim(), 0)
+            val (safeSender, safeContent) = redactChatForSummary(it)
+            Triple(safeSender, safeContent, 0)
         }
         val result = KernelV1.extractMeetingMinutes(
             lines.map { it.first.take(MAX_SEGMENT_CHARS) }.toTypedArray(),
@@ -330,9 +382,11 @@ class LiveTranscriptAggregator(
     }
 
     companion object {
+        private const val TAG = "LiveTranscriptAggregator"
         const val MAX_ENTRIES = 120
         const val MAX_RETAINED_MINUTES_FILES = 10
         private const val MAX_SEGMENT_CHARS = 4096
+        private const val MAX_REDACTED_CHAT_CACHE = 256
 
         val CAPTION_TOPICS = setOf("lk.transcription", "cohavora.caption", "om.transcription")
     }

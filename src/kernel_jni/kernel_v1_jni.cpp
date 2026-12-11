@@ -1,4 +1,5 @@
 #include "jni_room.h"
+#include "kernel_c/invite_key_room.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,7 @@
 #include <iomanip>
 #include <locale>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -127,6 +129,29 @@ class SensitiveKeyInput {
     std::vector<uint8_t> buffer_;
     bool ok_ = true;
 };
+
+using JniInviteKey = livekit::RoomInviteKey;
+
+std::optional<livekit::InviteKeyConfirmation::Message> ReadInviteMessage(JNIEnv* env, jbyteArray input) {
+    livekit::InviteKeyConfirmation::Message message{};
+    if (!input || env->GetArrayLength(input) != message.size()) return std::nullopt;
+    env->GetByteArrayRegion(input, 0, message.size(), reinterpret_cast<jbyte*>(message.data()));
+    return env->ExceptionCheck() ? std::nullopt : std::optional{message};
+}
+
+std::string InviteBinding(JNIEnv* env, jobjectArray fields) {
+    if (!fields || env->GetArrayLength(fields) != 5) return {};
+    std::array<std::string, 5> strings;
+    std::array<std::string_view, 5> views;
+    for (jsize i = 0; i < 5; ++i) {
+        auto value = static_cast<jstring>(env->GetObjectArrayElement(fields, i));
+        strings[i] = JStringToUtf8(env, value);
+        if (value) env->DeleteLocalRef(value);
+        if (strings[i].empty() || env->ExceptionCheck()) return {};
+        views[i] = strings[i];
+    }
+    return livekit::InviteKeyConfirmation::Binding(views);
+}
 
 class Input {
   public:
@@ -273,6 +298,15 @@ void transcription(const char *speaker, const char *id, const char *text, const 
             static_cast<jlong>(timestamp), static_cast<jboolean>(final), static_cast<jboolean>(translated));
     });
 }
+void sipDtmf(const char *who, uint32_t code, const char *digit, void *ctx) {
+    invoke(ctx, &EventMethodCache::on_sip_dtmf, [&](JNIEnv *e, jobject listener, jmethodID m) {
+        const auto participant = SafeNewStringUtf(e, who);
+        const auto d = SafeNewStringUtf(e, digit);
+        if ((who && !participant) || (digit && !d) || e->ExceptionCheck())
+            return;
+        e->CallVoidMethod(listener, m, participant, static_cast<jint>(code), d);
+    });
+}
 void dataTrack(const char *who, const char *sid, const char *name, uint8_t encrypted, void *ctx) {
     invoke(ctx, &EventMethodCache::on_data_track, [&](JNIEnv *e, jobject listener, jmethodID m) {
         auto participant = SafeNewStringUtf(e, who);
@@ -292,6 +326,28 @@ void removed(const char *who, const char *sid, void *ctx) {
         e->CallVoidMethod(listener, m, participant, track);
     });
 }
+void remoteDataTrackFrame(const char *who, const char *sid, const uint8_t *data, size_t len,
+                          uint8_t has_timestamp, uint64_t user_timestamp, void *ctx) {
+    invoke(ctx, &EventMethodCache::on_data_track_frame, [&](JNIEnv *e, jobject listener, jmethodID m) {
+        auto participant = SafeNewStringUtf(e, who);
+        auto track = SafeNewStringUtf(e, sid);
+        auto payload = bytes(e, data, len);
+        if ((who && !participant) || (sid && !track) || !payload || e->ExceptionCheck())
+            return;
+        e->CallVoidMethod(listener, m, participant, track, payload,
+                          static_cast<jboolean>(has_timestamp ? JNI_TRUE : JNI_FALSE),
+                          static_cast<jlong>(user_timestamp));
+    });
+}
+void remoteDataTrackClosed(const char *sid, cohavora_status status, const char *detail, void *ctx) {
+    invoke(ctx, &EventMethodCache::on_data_track_closed, [&](JNIEnv *e, jobject listener, jmethodID m) {
+        auto track = SafeNewStringUtf(e, sid);
+        auto msg = SafeNewStringUtf(e, detail);
+        if ((sid && !track) || (detail && !msg) || e->ExceptionCheck())
+            return;
+        e->CallVoidMethod(listener, m, track, static_cast<jint>(status), msg);
+    });
+}
 void encryption(const char *who, const char *sid, int32_t state, void *ctx) {
     invoke(ctx, &EventMethodCache::on_encryption, [&](JNIEnv *e, jobject listener, jmethodID m) {
         auto participant = SafeNewStringUtf(e, who);
@@ -301,7 +357,7 @@ void encryption(const char *who, const char *sid, int32_t state, void *ctx) {
         e->CallVoidMethod(listener, m, participant, track, state);
     });
 }
-cohavora_status rpc(const cohavora_rpc_invocation *request, cohavora_rpc_handler_result *result, void *ctx) {
+cohavora_status rpc(const cohavora_rpc_invocation *request, cohavora_rpc_handler_result_v2 *result, void *ctx) {
     cohavora_status status = COHAVORA_STATUS_RPC_ERROR;
     bool ok = invoke(
         ctx, &EventMethodCache::on_rpc,
@@ -339,6 +395,25 @@ cohavora_status rpc(const cohavora_rpc_invocation *request, cohavora_rpc_handler
                     const auto n = (std::min)(detail.size(), result->out_error_cap - 1);
                     std::memcpy(result->out_error_buf, detail.data(), n);
                     result->out_error_buf[n] = 0;
+                }
+                auto errDataField = e->GetFieldID(cls, "errorData", "[B");
+                if (!errDataField || e->ExceptionCheck())
+                    return;
+                auto errDataArr = static_cast<jbyteArray>(e->GetObjectField(reply, errDataField));
+                if (e->ExceptionCheck())
+                    return;
+                if (errDataArr && result->out_error_data_buf && result->out_error_data_cap > 0) {
+                    const jsize errDataLen = e->GetArrayLength(errDataArr);
+                    if (e->ExceptionCheck() || errDataLen < 0)
+                        return;
+                    const size_t n = (std::min)(static_cast<size_t>(errDataLen), result->out_error_data_cap);
+                    if (n > 0) {
+                        e->GetByteArrayRegion(errDataArr, 0, static_cast<jsize>(n),
+                                              reinterpret_cast<jbyte *>(result->out_error_data_buf));
+                        if (e->ExceptionCheck())
+                            return;
+                    }
+                    result->out_error_data_len = n;
                 }
                 return;
             }
@@ -395,8 +470,44 @@ void unpublished(cohavora_status s, const char *detail, void *ctx) {
 void trackPublished(cohavora_status s, cohavora_local_data_track *track, const char *detail, void *ctx) {
     complete(ctx, s, 0, nullptr, track, nullptr, 0, detail);
 }
-void rpcDone(cohavora_status s, int32_t err, const char *data, size_t len, const char *detail, void *ctx) {
-    complete(ctx, s, err, nullptr, nullptr, data, len, detail);
+void remoteTrackSubscribed(cohavora_status s, cohavora_remote_data_track_stream *stream,
+                               const char *detail, void *context) {
+    auto *ctx = static_cast<CompletionContext *>(context);
+    ScopedJniEnv attached;
+    auto e = attached.get();
+    bool delivered = false;
+    if (e && e->PushLocalFrame(8) == JNI_OK) {
+        auto message = SafeNewStringUtf(e, detail);
+        if ((!detail || message) && !e->ExceptionCheck()) {
+            delivered = true;
+            e->CallVoidMethod(ctx->callback_ref, ctx->on_complete, static_cast<jint>(s), 0, nullptr,
+                              reinterpret_cast<jlong>(stream), nullptr, message);
+        }
+        ClearPendingJavaException(e);
+        e->PopLocalFrame(nullptr);
+    }
+    if (!delivered && stream)
+        cohavora_remote_data_track_destroy(stream);
+    ReleaseRoomCompletion(ctx, e);
+}
+void rpcDoneV2(cohavora_status s, int32_t err, const char *data, size_t len, const char *detail,
+               const char *err_data, size_t err_data_len, void *context) {
+    auto *ctx = static_cast<CompletionContext *>(context);
+    ScopedJniEnv attached;
+    auto e = attached.get();
+    if (e && e->PushLocalFrame(8) == JNI_OK) {
+        auto message = SafeNewStringUtf(e, detail);
+        auto payload = bytes(e, data, len);
+        auto errorData = bytes(e, err_data, err_data_len);
+        if ((!detail || message) && (!len || !data || payload) &&
+            (!err_data_len || !err_data || errorData) && !e->ExceptionCheck()) {
+            e->CallVoidMethod(ctx->callback_ref, ctx->on_complete, static_cast<jint>(s), err,
+                              payload, errorData, message);
+        }
+        ClearPendingJavaException(e);
+        e->PopLocalFrame(nullptr);
+    }
+    ReleaseRoomCompletion(ctx, e);
 }
 void connectComplete(cohavora_status status, const char *safe_detail, void *user_data) {
     auto *ctx = static_cast<CompletionContext *>(user_data);
@@ -798,8 +909,11 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
             resolve("onPacket", "(" STR STR "[B)V", cache.on_packet) &&
             resolve("onText", "(" STR STR STR "[B)V", cache.on_text) &&
             resolve("onTranscription", "(" STR STR STR STR STR "JZZ)V", cache.on_transcription) &&
+            resolve("onSipDtmf", "(" STR "I" STR ")V", cache.on_sip_dtmf) &&
             resolve("onDataTrack", "(" STR STR STR "Z)V", cache.on_data_track) &&
             resolve("onDataTrackRemoved", "(" STR STR ")V", cache.on_data_track_removed) &&
+            resolve("onDataTrackFrame", "(" STR STR "[BZJ)V", cache.on_data_track_frame) &&
+            resolve("onDataTrackClosed", "(" STR "I" STR ")V", cache.on_data_track_closed) &&
             resolve("onEncryption", "(" STR STR "I)V", cache.on_encryption) &&
             resolve("onRpc", "(" STR STR STR "[BJ)Lcom/cohavora/kernel/KernelV1$RpcReply;", cache.on_rpc) &&
             resolve("onRemoteCatalogChanged", "(JJ[Lcom/cohavora/kernel/KernelV1$RemotePublication;)V",
@@ -820,7 +934,7 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
         owner->event_methods = cache;
         owner->events = events_ref;
         cohavora_room_media_callbacks media{sizeof(media), owner, subscribed, unsubscribed, video, audio};
-        cohavora_room_data_callbacks data{sizeof(data), owner, packet, dataTrack, removed, textStream, transcription};
+        cohavora_room_data_callbacks data{sizeof(data), owner, packet, dataTrack, removed, textStream, transcription, sipDtmf};
         cohavora_room_e2ee_callbacks crypto{sizeof(crypto), owner, encryption};
         auto status = cohavora_room_set_media_callbacks(r, &media);
         if (status == COHAVORA_STATUS_OK) {
@@ -850,19 +964,19 @@ ENTRY(jint, connectionState)(JNIEnv *e, jclass, jlong h) {
 }
 ENTRY(jobjectArray, roomParticipants)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jobjectArray>(e, nullptr, [&]() -> jobjectArray {
-        struct Participant { std::string identity; std::string name; bool local; };
+        struct Participant { std::string identity; std::string name; bool local; int32_t kind; };
         std::vector<Participant> participants;
-        if (cohavora_room_visit_participants(room(h), [](const char* identity, const char* name,
-                uint8_t is_local, void* user_data) {
+        if (cohavora_room_visit_participants_v2(room(h), [](const char* identity, const char* name,
+                uint8_t is_local, int32_t kind, void* user_data) {
             static_cast<std::vector<Participant>*>(user_data)->push_back(
-                {identity ? identity : "", name ? name : "", is_local != 0});
+                {identity ? identity : "", name ? name : "", is_local != 0, kind});
         }, &participants) != COHAVORA_STATUS_OK || participants.size() > INT32_MAX) return nullptr;
         const auto type = e->FindClass("com/cohavora/kernel/KernelV1$RoomParticipant");
         if (!type || e->ExceptionCheck()) {
             ClearPendingJavaException(e);
             return nullptr;
         }
-        const auto constructor = e->GetMethodID(type, "<init>", "(" STR STR "Z)V");
+        const auto constructor = e->GetMethodID(type, "<init>", "(" STR STR "ZI)V");
         if (!constructor || e->ExceptionCheck()) {
             ClearPendingJavaException(e);
             e->DeleteLocalRef(type);
@@ -885,7 +999,7 @@ ENTRY(jobjectArray, roomParticipants)(JNIEnv *e, jclass, jlong h) {
             const auto id = SafeNewStringUtf(e, participant.identity.c_str());
             const auto name = SafeNewStringUtf(e, participant.name.c_str());
             const auto value = (id && name && !e->ExceptionCheck())
-                ? e->NewObject(type, constructor, id, name, jboolean(participant.local))
+                ? e->NewObject(type, constructor, id, name, jboolean(participant.local), static_cast<jint>(participant.kind))
                 : nullptr;
             bool ok = value && !e->ExceptionCheck();
             if (ok) {
@@ -909,6 +1023,76 @@ ENTRY(jstring, roomSid)(JNIEnv *e, jclass, jlong h) {
         char sid[256]{};
         return cohavora_room_get_sid(room(h), sid, sizeof(sid)) == COHAVORA_STATUS_OK
             ? SafeNewStringUtf(e, sid) : nullptr;
+    });
+}
+ENTRY(jlong, createInviteKey)(JNIEnv* e, jclass, jlong h, jbyteArray localKey) {
+    return JniBoundary<jlong>(e, 0, [&]() -> jlong {
+        if (h) return reinterpret_cast<jlong>(livekit::CreateRoomInviteKey(room(h)).release());
+        const SensitiveKeyInput key(e, localKey);
+        if (!key.ok() || !key.size()) return 0;
+        auto result = std::make_unique<JniInviteKey>();
+        result->exchange = livekit::InviteKeyConfirmation::Create(false, {key.raw(), key.size()});
+        return result->exchange ? reinterpret_cast<jlong>(result.release()) : 0;
+    });
+}
+ENTRY(void, destroyInviteKey)(JNIEnv*, jclass, jlong h) { delete pointer<JniInviteKey>(h); }
+ENTRY(jstring, inviteKeyRoomSid)(JNIEnv* e, jclass, jlong h) {
+    return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
+        auto* key = pointer<JniInviteKey>(h);
+        return key && key->usable() ? SafeNewStringUtf(e, key->sid.c_str()) : nullptr;
+    });
+}
+ENTRY(jbyteArray, inviteKeyMessage)(JNIEnv* e, jclass, jlong h) {
+    return JniBoundary<jbyteArray>(e, nullptr, [&]() -> jbyteArray {
+        auto* key = pointer<JniInviteKey>(h);
+        if (!key || !key->usable()) return nullptr;
+        const auto& message = key->exchange->message();
+        return bytes(e, message.data(), message.size());
+    });
+}
+ENTRY(jbyteArray, inviteKeyRespond)(JNIEnv* e, jclass, jlong h, jobjectArray fields,
+                                   jbyteArray peer, jbyteArray peerProof) {
+    return JniBoundary<jbyteArray>(e, nullptr, [&]() -> jbyteArray {
+        auto* key = pointer<JniInviteKey>(h);
+        if (!key || !key->usable()) return nullptr;
+        const auto binding = InviteBinding(e, fields);
+        const auto msg = ReadInviteMessage(e, peer);
+        const bool inviter = static_cast<bool>(key->epoch);
+        if (binding.empty() || !msg || !key->exchange->Process(*msg)) return nullptr;
+        if (inviter) {
+            const auto proof = ReadInviteMessage(e, peerProof);
+            if (!proof || !key->exchange->Verify(false, binding, *proof)) return nullptr;
+        }
+        const auto proof = key->exchange->Proof(inviter, binding);
+        return key->usable() ? bytes(e, proof.data(), proof.size()) : nullptr;
+    });
+}
+ENTRY(jboolean, inviteKeyVerify)(JNIEnv* e, jclass, jlong h, jobjectArray fields, jbyteArray confirmation) {
+    return JniBoundary<jboolean>(e, JNI_FALSE, [&]() -> jboolean {
+        auto* key = pointer<JniInviteKey>(h);
+        if (!key || key->epoch) return JNI_FALSE;
+        const auto binding = InviteBinding(e, fields);
+        const auto proof = ReadInviteMessage(e, confirmation);
+        return !binding.empty() && proof && key->exchange->Verify(true, binding, *proof);
+    });
+}
+ENTRY(jstring, roomMetadata)(JNIEnv *e, jclass, jlong h) {
+    return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
+        cohavora_room* r = room(h);
+        if (!r) return nullptr;
+        size_t cap = 4096;
+        while (cap <= 65536) {
+            std::string buf(cap, '\0');
+            const cohavora_status st = cohavora_room_get_metadata(r, buf.data(), buf.size());
+            if (st == COHAVORA_STATUS_OK) {
+                return buf[0] != '\0' ? SafeNewStringUtf(e, buf.c_str()) : nullptr;
+            }
+            if (st != COHAVORA_STATUS_BUFFER_TOO_SMALL) {
+                return nullptr;
+            }
+            cap *= 2;
+        }
+        return nullptr;
     });
 }
 ENTRY(jlong, roomSessionGeneration)(JNIEnv *e, jclass, jlong h) {
@@ -990,10 +1174,17 @@ ENTRY(jstring, roomStatsJson)(JNIEnv *e, jclass, jlong h) {
         AppendJsonEscaped(os, snap.quality_limitation_reason);
         os << ",\"transportProtocol\":";
         AppendJsonEscaped(os, snap.transport_protocol);
+        char pipeline[32768]{};
+        if (cohavora_room_get_pipeline_latency_snapshot_v1(r, pipeline, sizeof(pipeline)) == COHAVORA_STATUS_OK) {
+            os << ",\"pipelineLatency\":" << pipeline;
+        }
         os << '}';
         const std::string json = os.str();
         return SafeNewStringUtf(e, json);
     });
+}
+ENTRY(void, videoFrameNotifyRendered)(JNIEnv *, jclass, jlong frame, jlong drawUs) {
+    cohavora_video_frame_notify_rendered_v1(pointer<cohavora_video_frame>(frame), drawUs);
 }
 ENTRY(jint, setEncoder)(JNIEnv *e, jclass, jstring name) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
@@ -1135,74 +1326,228 @@ ENTRY(jint, pushAudio)(JNIEnv *e, jclass, jlong h, jshortArray samples, jint rat
         return status;
     });
 }
+namespace {
+bool FillJniVideoMetadata(JNIEnv *e, jboolean has_ts, jlong user_ts, jboolean has_id, jint frame_id,
+                          jbyteArray user_data, std::vector<uint8_t> &owned_data,
+                          cohavora_video_frame_metadata &out, bool &has_meta) {
+    has_meta = false;
+    if (has_ts == JNI_FALSE && has_id == JNI_FALSE && !user_data) {
+        return true;
+    }
+    owned_data.clear();
+    if (user_data) {
+        const jsize len = e->GetArrayLength(user_data);
+        if (e->ExceptionCheck() || len < 0 || len > 232) {
+            ClearPendingJavaException(e);
+            return false;
+        }
+        if (len > 0) {
+            owned_data.resize(static_cast<size_t>(len));
+            e->GetByteArrayRegion(user_data, 0, len, reinterpret_cast<jbyte *>(owned_data.data()));
+            if (e->ExceptionCheck()) {
+                ClearPendingJavaException(e);
+                return false;
+            }
+        }
+    }
+    out = {};
+    out.struct_size = sizeof(out);
+    out.has_user_timestamp_us = (has_ts == JNI_TRUE) ? 1u : 0u;
+    out.has_frame_id = (has_id == JNI_TRUE) ? 1u : 0u;
+    out.user_timestamp_us = static_cast<uint64_t>(user_ts);
+    out.frame_id = static_cast<uint32_t>(frame_id);
+    out.user_data_len = static_cast<uint32_t>(owned_data.size());
+    out.user_data = owned_data.empty() ? nullptr : owned_data.data();
+    has_meta = (out.has_user_timestamp_us != 0 || out.has_frame_id != 0 || out.user_data_len > 0);
+    return true;
+}
+
+jint SubmitPushVideo(JNIEnv *e, jlong h, jint format, jint width, jint height, jint rotation,
+                     jlong ts, jobjectArray planes, jintArray strides,
+                     const cohavora_video_frame_metadata *metadata) {
+    if (!planes || !strides || width <= 0 || height <= 0)
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    auto count = e->GetArrayLength(planes);
+    auto strides_len = !e->ExceptionCheck() ? e->GetArrayLength(strides) : 0;
+    if (e->ExceptionCheck() || count < 1 || count > 3 || count != strides_len) {
+        ClearPendingJavaException(e);
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    }
+    jint stride[3]{};
+    e->GetIntArrayRegion(strides, 0, count, stride);
+    if (e->ExceptionCheck()) {
+        ClearPendingJavaException(e);
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    }
+    cohavora_video_frame_view frame{};
+    frame.struct_size = sizeof(frame);
+    frame.pixel_format = format;
+    frame.width = width;
+    frame.height = height;
+    frame.rotation_degrees = rotation;
+    frame.timestamp_us = ts;
+    frame.plane_count = count;
+    std::vector<jobject> local_buffers;
+    local_buffers.reserve(count);
+    auto release_locals = [&]() {
+        for (jobject buf : local_buffers) {
+            e->DeleteLocalRef(buf);
+        }
+    };
+    for (int i = 0; i < count; ++i) {
+        auto buffer = e->GetObjectArrayElement(planes, i);
+        if (buffer)
+            local_buffers.push_back(buffer);
+        if (!buffer || stride[i] <= 0 || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            release_locals();
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto capacity = e->GetDirectBufferCapacity(buffer);
+        auto addr = !e->ExceptionCheck() ? e->GetDirectBufferAddress(buffer) : nullptr;
+        if (e->ExceptionCheck() || capacity <= 0 || capacity > UINT32_MAX || !addr) {
+            ClearPendingJavaException(e);
+            release_locals();
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        frame.planes[i].data = static_cast<const uint8_t *>(addr);
+        frame.planes[i].stride_bytes = stride[i];
+        frame.planes[i].byte_count = static_cast<uint32_t>(capacity);
+    }
+    const auto status = cohavora_video_source_push_frame_with_metadata(
+        pointer<cohavora_video_source>(h), &frame, metadata);
+    release_locals();
+    return status;
+}
+
+jint SubmitPublishVideo(JNIEnv *e, jlong h, jlong source, jint kind, jstring name, jstring codec,
+                        jboolean simulcast, jint frame_metadata_flags, jint encoder_backend,
+                        jobject cb) {
+    if (frame_metadata_flags < 0 || frame_metadata_flags > 7 ||
+        encoder_backend < 0 || encoder_backend > COHAVORA_VIDEO_ENCODER_BACKEND_PRE_ENCODED) {
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    }
+    auto trackName = JStringToUtf8(e, name);
+    auto videoCodec = JStringToUtf8(e, codec);
+    cohavora_video_publish_options opt{
+        sizeof(opt),
+        kind,
+        trackName.c_str(),
+        videoCodec.c_str(),
+        simulcast,
+        static_cast<uint8_t>(frame_metadata_flags),
+        static_cast<uint8_t>(encoder_backend),
+        0};
+    return async(e, h, cb, [&](auto *r, auto *ctx) {
+        return cohavora_room_publish_video_track_async(r, pointer<cohavora_video_source>(source), &opt,
+                                                       published, ctx);
+    });
+}
+} // namespace
+
 ENTRY(jint, pushVideo)(JNIEnv *e, jclass, jlong h, jint format, jint width, jint height, jint rotation,
                        jlong ts, jobjectArray planes, jintArray strides) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        if (!planes || !strides || width <= 0 || height <= 0)
-            return COHAVORA_STATUS_INVALID_ARGUMENT;
-        auto count = e->GetArrayLength(planes);
-        auto strides_len = !e->ExceptionCheck() ? e->GetArrayLength(strides) : 0;
-        if (e->ExceptionCheck() || count < 1 || count > 3 || count != strides_len) {
-            ClearPendingJavaException(e);
+        return SubmitPushVideo(e, h, format, width, height, rotation, ts, planes, strides, nullptr);
+    });
+}
+ENTRY(jint, pushVideoWithMetadata)(JNIEnv *e, jclass, jlong h, jint format, jint width, jint height,
+                                   jint rotation, jlong ts, jobjectArray planes, jintArray strides,
+                                   jboolean has_user_ts, jlong user_ts, jboolean has_frame_id,
+                                   jint frame_id, jbyteArray user_data) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        std::vector<uint8_t> owned_data;
+        cohavora_video_frame_metadata meta{};
+        bool has_meta = false;
+        if (!FillJniVideoMetadata(e, has_user_ts, user_ts, has_frame_id, frame_id, user_data,
+                                  owned_data, meta, has_meta)) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
-        jint stride[3]{};
-        e->GetIntArrayRegion(strides, 0, count, stride);
+        return SubmitPushVideo(e, h, format, width, height, rotation, ts, planes, strides,
+                               has_meta ? &meta : nullptr);
+    });
+}
+ENTRY(jlong, createEncodedVideo)(JNIEnv *e, jclass, jlong rt, jint width, jint height, jstring codec) {
+    return JniBoundary<jlong>(e, 0, [&]() -> jlong {
+        const auto codec_str = JStringToUtf8(e, codec);
+        cohavora_video_source *source = nullptr;
+        if (cohavora_encoded_video_source_create(runtime(rt), width, height, codec_str.c_str(),
+                                                 &source) != COHAVORA_STATUS_OK) {
+            return 0;
+        }
+        return reinterpret_cast<jlong>(source);
+    });
+}
+ENTRY(jint, pushEncodedVideo)(JNIEnv *e, jclass, jlong h, jbyteArray data, jlong ts, jint rtp_ts,
+                              jboolean is_key_frame, jint encoded_width, jint encoded_height,
+                              jint rotation, jboolean has_user_ts, jlong user_ts,
+                              jboolean has_frame_id, jint frame_id, jbyteArray user_data) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        Input encoded(e, data);
+        if (!encoded.ok() || encoded.size == 0 || encoded.size > UINT32_MAX ||
+            encoded_width < 0 || encoded_height < 0) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        std::vector<uint8_t> owned_meta;
+        cohavora_video_frame_metadata meta{};
+        bool has_meta = false;
+        if (!FillJniVideoMetadata(e, has_user_ts, user_ts, has_frame_id, frame_id, user_data,
+                                  owned_meta, meta, has_meta)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        cohavora_encoded_video_packet pkt{};
+        pkt.struct_size = sizeof(pkt);
+        pkt.rtp_timestamp = static_cast<uint32_t>(rtp_ts);
+        pkt.data = encoded.raw();
+        pkt.data_len = static_cast<uint32_t>(encoded.size);
+        pkt.encoded_width = encoded_width;
+        pkt.timestamp_us = ts;
+        pkt.encoded_height = encoded_height;
+        pkt.rotation_degrees = static_cast<uint32_t>(rotation);
+        pkt.is_key_frame = (is_key_frame == JNI_TRUE) ? 1u : 0u;
+        pkt.metadata = has_meta ? &meta : nullptr;
+        return cohavora_encoded_video_source_push(pointer<cohavora_video_source>(h), &pkt);
+    });
+}
+ENTRY(jobject, takeEncodedVideoFeedback)(JNIEnv *e, jclass, jlong h) {
+    return JniBoundary<jobject>(e, nullptr, [&]() -> jobject {
+        cohavora_encoded_video_feedback fb{};
+        fb.struct_size = sizeof(fb);
+        if (cohavora_encoded_video_source_take_feedback(pointer<cohavora_video_source>(h), &fb) !=
+            COHAVORA_STATUS_OK) {
+            return nullptr;
+        }
+        jclass cls = e->FindClass("com/cohavora/kernel/KernelV1$EncodedVideoFeedback");
+        jmethodID ctor = (cls && !e->ExceptionCheck()) ? e->GetMethodID(cls, "<init>", "(ZZIZD)V") : nullptr;
+        jobject obj = (cls && ctor && !e->ExceptionCheck())
+            ? e->NewObject(cls, ctor,
+                           static_cast<jboolean>(fb.request_key_frame != 0 ? JNI_TRUE : JNI_FALSE),
+                           static_cast<jboolean>(fb.has_target_bitrate_bps != 0 ? JNI_TRUE : JNI_FALSE),
+                           static_cast<jint>(fb.target_bitrate_bps),
+                           static_cast<jboolean>(fb.has_target_fps != 0 ? JNI_TRUE : JNI_FALSE),
+                           static_cast<jdouble>(fb.target_fps))
+            : nullptr;
+        if (cls) e->DeleteLocalRef(cls);
         if (e->ExceptionCheck()) {
             ClearPendingJavaException(e);
-            return COHAVORA_STATUS_INVALID_ARGUMENT;
+            if (obj) e->DeleteLocalRef(obj);
+            return nullptr;
         }
-        cohavora_video_frame_view frame{};
-        frame.struct_size = sizeof(frame);
-        frame.pixel_format = format;
-        frame.width = width;
-        frame.height = height;
-        frame.rotation_degrees = rotation;
-        frame.timestamp_us = ts;
-        frame.plane_count = count;
-        std::vector<jobject> local_buffers;
-        local_buffers.reserve(count);
-        auto release_locals = [&]() {
-            for (jobject buf : local_buffers) {
-                e->DeleteLocalRef(buf);
-            }
-        };
-        for (int i = 0; i < count; ++i) {
-            auto buffer = e->GetObjectArrayElement(planes, i);
-            if (buffer)
-                local_buffers.push_back(buffer);
-            if (!buffer || stride[i] <= 0 || e->ExceptionCheck()) {
-                ClearPendingJavaException(e);
-                release_locals();
-                return COHAVORA_STATUS_INVALID_ARGUMENT;
-            }
-            auto capacity = e->GetDirectBufferCapacity(buffer);
-            auto addr = !e->ExceptionCheck() ? e->GetDirectBufferAddress(buffer) : nullptr;
-            if (e->ExceptionCheck() || capacity <= 0 || capacity > UINT32_MAX || !addr) {
-                ClearPendingJavaException(e);
-                release_locals();
-                return COHAVORA_STATUS_INVALID_ARGUMENT;
-            }
-            frame.planes[i].data = static_cast<const uint8_t *>(addr);
-            frame.planes[i].stride_bytes = stride[i];
-            frame.planes[i].byte_count = static_cast<uint32_t>(capacity);
-        }
-        const auto status = cohavora_video_source_push_frame(pointer<cohavora_video_source>(h), &frame);
-        release_locals();
-        return status;
+        return obj;
     });
 }
 ENTRY(jint, publishVideo)(JNIEnv *e, jclass, jlong h, jlong source, jint kind, jstring name, jstring codec,
                           jboolean simulcast, jobject cb) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto trackName = JStringToUtf8(e, name);
-        auto videoCodec = JStringToUtf8(e, codec);
-        cohavora_video_publish_options opt{sizeof(opt),        kind,      trackName.c_str(),
-                                           videoCodec.c_str(), simulcast, {}};
-        return async(e, h, cb, [&](auto *r, auto *ctx) {
-            return cohavora_room_publish_video_track_async(r, pointer<cohavora_video_source>(source), &opt,
-                                                           published, ctx);
-        });
+        return SubmitPublishVideo(e, h, source, kind, name, codec, simulcast, 0,
+                                  COHAVORA_VIDEO_ENCODER_BACKEND_DEFAULT, cb);
+    });
+}
+ENTRY(jint, publishVideoEx)(JNIEnv *e, jclass, jlong h, jlong source, jint kind, jstring name, jstring codec,
+                            jboolean simulcast, jint frame_metadata_flags, jint encoder_backend, jobject cb) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        return SubmitPublishVideo(e, h, source, kind, name, codec, simulcast,
+                                  frame_metadata_flags, encoder_backend, cb);
     });
 }
 ENTRY(jint, publishAudio)(JNIEnv *e, jclass, jlong h, jlong source, jint kind, jstring name, jstring codec,
@@ -1314,6 +1659,40 @@ ENTRY(jlongArray, nativeFrameInfo)(JNIEnv *e, jclass, jlong h) {
                          d.ready_sync.fd});
     });
 }
+ENTRY(jobject, frameMetadata)(JNIEnv *e, jclass, jlong h) {
+    return JniBoundary<jobject>(e, nullptr, [&]() -> jobject {
+        cohavora_video_frame_metadata meta{};
+        meta.struct_size = sizeof(meta);
+        if (cohavora_video_frame_get_metadata(pointer<cohavora_video_frame>(h), &meta) !=
+            COHAVORA_STATUS_OK) {
+            return nullptr;
+        }
+        jbyteArray user_data = meta.user_data_len > 0
+            ? bytes(e, meta.user_data, meta.user_data_len)
+            : nullptr;
+        if (meta.user_data_len > 0 && !user_data) {
+            return nullptr;
+        }
+        jclass cls = e->FindClass("com/cohavora/kernel/KernelV1$VideoFrameMetadata");
+        jmethodID ctor = (cls && !e->ExceptionCheck()) ? e->GetMethodID(cls, "<init>", "(ZJZI[B)V") : nullptr;
+        jobject obj = (cls && ctor && !e->ExceptionCheck())
+            ? e->NewObject(cls, ctor,
+                           static_cast<jboolean>(meta.has_user_timestamp_us != 0 ? JNI_TRUE : JNI_FALSE),
+                           static_cast<jlong>(meta.user_timestamp_us),
+                           static_cast<jboolean>(meta.has_frame_id != 0 ? JNI_TRUE : JNI_FALSE),
+                           static_cast<jint>(meta.frame_id),
+                           user_data)
+            : nullptr;
+        if (user_data) e->DeleteLocalRef(user_data);
+        if (cls) e->DeleteLocalRef(cls);
+        if (e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            if (obj) e->DeleteLocalRef(obj);
+            return nullptr;
+        }
+        return obj;
+    });
+}
 ENTRY(jbyteArray, copyPlane)(JNIEnv *e, jclass, jlong h, jint index) {
     return JniBoundary<jbyteArray>(e, nullptr, [&]() -> jbyteArray {
         cohavora_video_frame_view f{};
@@ -1392,18 +1771,6 @@ ENTRY(jint, prepareCaptionAgent)(JNIEnv *e, jclass, jlong h) {
         return cohavora_room_prepare_caption_agent(room(h));
     });
 }
-ENTRY(jint, publishAgentCaption)(JNIEnv *e, jclass, jlong h, jstring speaker, jstring track,
-                               jstring segment, jstring text, jstring language, jboolean final) {
-    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        const auto who = JStringToUtf8(e, speaker);
-        const auto sid = JStringToUtf8(e, track);
-        const auto id = JStringToUtf8(e, segment);
-        const auto body = JStringToUtf8(e, text);
-        const auto lang = JStringToUtf8(e, language);
-        return cohavora_room_publish_agent_caption(room(h), who.c_str(), sid.c_str(), id.c_str(),
-                                                  body.c_str(), lang.c_str(), final == JNI_TRUE);
-    });
-}
 ENTRY(jint, publishTranslatedAgentCaption)(JNIEnv *e, jclass, jlong h, jstring speaker, jstring track,
                                            jstring segment, jstring text, jstring language, jboolean final,
                                            jboolean translated, jstring sourceText, jstring sourceLanguage) {
@@ -1418,6 +1785,32 @@ ENTRY(jint, publishTranslatedAgentCaption)(JNIEnv *e, jclass, jlong h, jstring s
         return cohavora_room_publish_agent_caption_ex(
             room(h), who.c_str(), sid.c_str(), id.c_str(), body.c_str(), lang.c_str(),
             final == JNI_TRUE, translated == JNI_TRUE, src.c_str(), srcLang.c_str());
+    });
+}
+ENTRY(jint, publishDtmf)(JNIEnv *e, jclass, jlong h, jint code, jstring digit, jobjectArray destinations) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        if (code < 0)
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        const auto d_str = JStringToUtf8(e, digit);
+        std::vector<std::string> dest_strs;
+        std::vector<const char *> dest_ptrs;
+        if (destinations) {
+            dest_strs = JStringArrayToVector(e, destinations);
+            if (e->ExceptionCheck()) {
+                ClearPendingJavaException(e);
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            dest_ptrs.reserve(dest_strs.size());
+            for (const auto &s : dest_strs) {
+                dest_ptrs.push_back(s.c_str());
+            }
+        }
+        return cohavora_room_publish_dtmf(
+            room(h),
+            static_cast<uint32_t>(code),
+            digit ? d_str.c_str() : nullptr,
+            dest_ptrs.empty() ? nullptr : dest_ptrs.data(),
+            dest_ptrs.size());
     });
 }
 ENTRY(jint, publishDataTrack)(JNIEnv *e, jclass, jlong h, jstring name, jobject cb) {
@@ -1458,13 +1851,57 @@ ENTRY(void, destroyDataTrack)(JNIEnv *e, jclass, jlong h) {
         cohavora_data_track_destroy(pointer<cohavora_local_data_track>(h));
     });
 }
+ENTRY(jint, subscribeDataTrack)(JNIEnv *e, jclass, jlong h, jstring sid, jint buffer_size,
+                              jboolean has_target_fps, jdouble target_fps,
+                              jint max_partial_frames, jobject cb) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        if (buffer_size < 0 || max_partial_frames < 0)
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        auto *owner = pointer<JniRoomWrapper>(h);
+        auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+        if (!owner || !r || !owner->events)
+            return COHAVORA_STATUS_INVALID_STATE;
+        auto track_sid = JStringToUtf8(e, sid);
+        cohavora_data_track_subscribe_options opt{};
+        opt.struct_size = sizeof(opt);
+        opt.buffer_size = static_cast<uint32_t>(buffer_size);
+        opt.has_target_fps = (has_target_fps == JNI_TRUE) ? 1u : 0u;
+        opt.max_partial_frames = static_cast<uint32_t>(max_partial_frames);
+        opt.target_fps = target_fps;
+        return async(e, h, cb, [&](auto *room_ptr, auto *ctx) {
+            return cohavora_room_subscribe_data_track_async(
+                room_ptr, track_sid.c_str(), &opt,
+                &remoteDataTrackFrame, &remoteDataTrackClosed, owner,
+                &remoteTrackSubscribed, ctx);
+        });
+    });
+}
+ENTRY(jint, setRemoteDataTrackPipelineOptions)(JNIEnv *e, jclass, jlong stream_h, jint max_partial_frames) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        if (max_partial_frames <= 0)
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        return cohavora_remote_data_track_set_pipeline_options(
+            pointer<cohavora_remote_data_track_stream>(stream_h),
+            static_cast<uint32_t>(max_partial_frames));
+    });
+}
+ENTRY(void, closeRemoteDataTrack)(JNIEnv *e, jclass, jlong stream_h) {
+    JniBoundaryVoid(e, [&]() {
+        cohavora_remote_data_track_close(pointer<cohavora_remote_data_track_stream>(stream_h));
+    });
+}
+ENTRY(void, destroyRemoteDataTrack)(JNIEnv *e, jclass, jlong stream_h) {
+    JniBoundaryVoid(e, [&]() {
+        cohavora_remote_data_track_destroy(pointer<cohavora_remote_data_track_stream>(stream_h));
+    });
+}
 ENTRY(jint, registerRpc)(JNIEnv *e, jclass, jlong h, jstring name) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         auto owner = pointer<JniRoomWrapper>(h);
         auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
         if (!owner || !r || !owner->events)
             return COHAVORA_STATUS_INVALID_STATE;
-        return cohavora_room_register_rpc_method(r, JStringToUtf8(e, name).c_str(), rpc, owner);
+        return cohavora_room_register_rpc_method_v2(r, JStringToUtf8(e, name).c_str(), rpc, owner);
     });
 }
 ENTRY(jint, unregisterRpc)(JNIEnv *e, jclass, jlong h, jstring name) {
@@ -1472,20 +1909,46 @@ ENTRY(jint, unregisterRpc)(JNIEnv *e, jclass, jlong h, jstring name) {
         return cohavora_room_unregister_rpc_method(room(h), JStringToUtf8(e, name).c_str());
     });
 }
-ENTRY(jint, performRpc)(JNIEnv *e, jclass, jlong h, jstring who, jstring name, jbyteArray payload,
-                        jint timeout, jobject cb) {
+ENTRY(jint, performRpcV2)(JNIEnv *e, jclass, jlong h, jstring who, jstring name, jbyteArray payload,
+                          jint timeout, jobject cb) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         if (timeout < 0)
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        auto *owner = pointer<JniRoomWrapper>(h);
+        auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+        if (!owner || !r || !cb)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         auto destination = JStringToUtf8(e, who);
         auto method = JStringToUtf8(e, name);
         Input data(e, payload);
         if (!data.ok())
             return COHAVORA_STATUS_INTERNAL_ERROR;
-        return async(e, h, cb, [&](auto *r, auto *ctx) {
-            return cohavora_room_perform_rpc_async(r, destination.c_str(), method.c_str(), data.chars(),
-                                                   data.size, timeout, rpcDone, ctx);
-        });
+        auto cls = e->GetObjectClass(cb);
+        auto mid = (cls && !e->ExceptionCheck())
+            ? e->GetMethodID(cls, "onRpcResult", "(II[B[B" STR ")V")
+            : nullptr;
+        if (cls)
+            e->DeleteLocalRef(cls);
+        if (!mid || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto ref = e->NewGlobalRef(cb);
+        if (!ref || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            return COHAVORA_STATUS_INTERNAL_ERROR;
+        }
+        auto *ctx = new CompletionContext{owner, ref, mid};
+        {
+            std::lock_guard lock(owner->completions_mutex);
+            owner->pending_completions.push_back(ctx);
+        }
+        const cohavora_status st = cohavora_room_perform_rpc_v2_async(
+            r, destination.c_str(), method.c_str(), data.chars(), data.size,
+            static_cast<uint32_t>(timeout), &rpcDoneV2, ctx);
+        if (st != COHAVORA_STATUS_OK)
+            ReleaseRoomCompletion(ctx, e);
+        return static_cast<jint>(st);
     });
 }
 ENTRY(jlong, capabilities)(JNIEnv *e, jclass) {
@@ -1493,60 +1956,201 @@ ENTRY(jlong, capabilities)(JNIEnv *e, jclass) {
         return static_cast<jlong>(cohavora_kernel_capabilities());
     });
 }
+namespace {
+struct OwnedIceServerStorage {
+    std::vector<std::string> urls;
+    std::vector<const char *> url_ptrs;
+    std::string username;
+    std::string credential;
+    ~OwnedIceServerStorage() {
+        if (!credential.empty()) {
+            SecureZeroBytes(credential.data(), credential.size());
+        }
+    }
+};
+
+jint SubmitConnectAsync(JNIEnv *e, jlong h, jstring url, jstring token, jint timeout_ms,
+                        jboolean auto_subscribe, jboolean allow_insecure, jboolean signaling_only,
+                        bool has_extended, jboolean adaptive_stream, jboolean auto_subscribe_data_track,
+                        jboolean enable_packet_trailer, jobject rtc_config_obj, jobject completion) {
+    auto *wrapper = pointer<JniRoomWrapper>(h);
+    auto *r = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+    if (!wrapper || !r) return COHAVORA_STATUS_INVALID_ARGUMENT;
+
+    const std::string url_str = JStringToUtf8(e, url);
+    const std::string token_str = JStringToUtf8(e, token);
+
+    cohavora_rtc_config c_rtc{};
+    std::vector<OwnedIceServerStorage> server_storage;
+    std::vector<cohavora_ice_server> c_servers;
+    bool has_rtc = false;
+
+    if (rtc_config_obj) {
+        if (e->PushLocalFrame(16) != JNI_OK) {
+            ClearPendingJavaException(e);
+            return COHAVORA_STATUS_INTERNAL_ERROR;
+        }
+        jclass rtc_cls = e->GetObjectClass(rtc_config_obj);
+        jfieldID f_servers = rtc_cls ? e->GetFieldID(rtc_cls, "iceServers", "[Lcom/cohavora/kernel/KernelV1$IceServer;") : nullptr;
+        jfieldID f_transport = rtc_cls ? e->GetFieldID(rtc_cls, "iceTransportType", "I") : nullptr;
+        jfieldID f_gather = rtc_cls ? e->GetFieldID(rtc_cls, "continualGatheringPolicy", "I") : nullptr;
+        jfieldID f_relay = rtc_cls ? e->GetFieldID(rtc_cls, "forceRelay", "Z") : nullptr;
+        if (!f_servers || !f_transport || !f_gather || !f_relay || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            e->PopLocalFrame(nullptr);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        c_rtc.struct_size = sizeof(c_rtc);
+        c_rtc.ice_transport_type = e->GetIntField(rtc_config_obj, f_transport);
+        c_rtc.continual_gathering_policy = e->GetIntField(rtc_config_obj, f_gather);
+        c_rtc.force_relay = (e->GetBooleanField(rtc_config_obj, f_relay) == JNI_TRUE) ? 1u : 0u;
+        auto servers_arr = static_cast<jobjectArray>(e->GetObjectField(rtc_config_obj, f_servers));
+        if (e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            e->PopLocalFrame(nullptr);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        if (servers_arr) {
+            const jsize count = e->GetArrayLength(servers_arr);
+            if (e->ExceptionCheck() || count < 0 || count > 32) {
+                ClearPendingJavaException(e);
+                e->PopLocalFrame(nullptr);
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            server_storage.resize(static_cast<size_t>(count));
+            c_servers.resize(static_cast<size_t>(count));
+            jclass srv_cls = e->FindClass("com/cohavora/kernel/KernelV1$IceServer");
+            jfieldID f_urls = srv_cls ? e->GetFieldID(srv_cls, "urls", "[Ljava/lang/String;") : nullptr;
+            jfieldID f_user = srv_cls ? e->GetFieldID(srv_cls, "username", STR) : nullptr;
+            jfieldID f_cred = srv_cls ? e->GetFieldID(srv_cls, "credential", STR) : nullptr;
+            if (!srv_cls || !f_urls || !f_user || !f_cred || e->ExceptionCheck()) {
+                ClearPendingJavaException(e);
+                e->PopLocalFrame(nullptr);
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            for (jsize i = 0; i < count; ++i) {
+                if (e->PushLocalFrame(8) != JNI_OK) {
+                    ClearPendingJavaException(e);
+                    e->PopLocalFrame(nullptr);
+                    return COHAVORA_STATUS_INTERNAL_ERROR;
+                }
+                jobject srv_obj = e->GetObjectArrayElement(servers_arr, i);
+                if (!srv_obj || e->ExceptionCheck()) {
+                    ClearPendingJavaException(e);
+                    e->PopLocalFrame(nullptr);
+                    e->PopLocalFrame(nullptr);
+                    return COHAVORA_STATUS_INVALID_ARGUMENT;
+                }
+                auto urls_arr = static_cast<jobjectArray>(e->GetObjectField(srv_obj, f_urls));
+                auto user_str = static_cast<jstring>(e->GetObjectField(srv_obj, f_user));
+                auto cred_str = static_cast<jstring>(e->GetObjectField(srv_obj, f_cred));
+                if (e->ExceptionCheck()) {
+                    ClearPendingJavaException(e);
+                    e->PopLocalFrame(nullptr);
+                    e->PopLocalFrame(nullptr);
+                    return COHAVORA_STATUS_INVALID_ARGUMENT;
+                }
+                auto &store = server_storage[static_cast<size_t>(i)];
+                store.urls = JStringArrayToVector(e, urls_arr);
+                store.url_ptrs.reserve(store.urls.size());
+                for (const auto &u : store.urls) store.url_ptrs.push_back(u.c_str());
+                store.username = JStringToUtf8(e, user_str);
+                store.credential = JStringToUtf8(e, cred_str);
+
+                auto &cs = c_servers[static_cast<size_t>(i)];
+                cs.struct_size = sizeof(cs);
+                cs.url_count = static_cast<uint32_t>(store.url_ptrs.size());
+                cs.urls = store.url_ptrs.empty() ? nullptr : store.url_ptrs.data();
+                cs.username = store.username.empty() ? nullptr : store.username.c_str();
+                cs.credential = store.credential.empty() ? nullptr : store.credential.c_str();
+                e->PopLocalFrame(nullptr);
+            }
+            c_rtc.ice_server_count = static_cast<uint32_t>(c_servers.size());
+            c_rtc.ice_servers = c_servers.empty() ? nullptr : c_servers.data();
+        }
+        e->PopLocalFrame(nullptr);
+        has_rtc = true;
+    }
+
+    CompletionContext *comp_ctx = nullptr;
+    if (completion) {
+        jclass cls = e->GetObjectClass(completion);
+        jmethodID mid = (cls && !e->ExceptionCheck())
+            ? e->GetMethodID(cls, "onComplete", "(ILjava/lang/String;)V")
+            : nullptr;
+        if (cls) e->DeleteLocalRef(cls);
+        if (!mid || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        jobject cb_ref = e->NewGlobalRef(completion);
+        if (!cb_ref || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            if (cb_ref) e->DeleteGlobalRef(cb_ref);
+            return COHAVORA_STATUS_INTERNAL_ERROR;
+        }
+        comp_ctx = new CompletionContext();
+        comp_ctx->owner = wrapper;
+        comp_ctx->callback_ref = cb_ref;
+        comp_ctx->on_complete = mid;
+        std::lock_guard lock(wrapper->completions_mutex);
+        wrapper->pending_completions.push_back(comp_ctx);
+    }
+
+    cohavora_connect_options opts{};
+    opts.struct_size = sizeof(opts);
+    opts.url = url_str.c_str();
+    opts.token = token_str.c_str();
+    opts.connect_timeout_ms = timeout_ms > 0 ? static_cast<uint32_t>(timeout_ms) : 0;
+    opts.auto_subscribe = (auto_subscribe == JNI_TRUE) ? 1 : 0;
+    opts.allow_insecure_transport = (allow_insecure == JNI_TRUE) ? 1 : 0;
+    opts.signaling_only = (signaling_only == JNI_TRUE) ? 1 : 0;
+    if (has_extended) {
+        opts.adaptive_stream = (adaptive_stream == JNI_TRUE) ? 1 : 0;
+        opts.auto_subscribe_data_track = (auto_subscribe_data_track == JNI_TRUE) ? 1 : 0;
+        opts.has_extended_options = 1u;
+        opts.enable_packet_trailer = (enable_packet_trailer == JNI_TRUE) ? 1 : 0;
+    }
+    opts.rtc_config = has_rtc ? &c_rtc : nullptr;
+
+    const cohavora_status status = cohavora_room_connect_async(
+        r,
+        &opts,
+        comp_ctx ? &connectComplete : nullptr,
+        comp_ctx);
+    if (status != COHAVORA_STATUS_OK && comp_ctx) {
+        ReleaseRoomCompletion(comp_ctx, e);
+    }
+    return static_cast<jint>(status);
+}
+} // namespace
+
 ENTRY(jint, connectAsync)(JNIEnv *e, jclass, jlong h, jstring url, jstring token, jint timeout_ms,
                           jboolean auto_subscribe, jboolean allow_insecure, jboolean signaling_only,
                           jobject completion) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *wrapper = pointer<JniRoomWrapper>(h);
-        auto *r = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
-        if (!wrapper || !r) return COHAVORA_STATUS_INVALID_ARGUMENT;
-
-        const std::string url_str = JStringToUtf8(e, url);
-        const std::string token_str = JStringToUtf8(e, token);
-
-        CompletionContext *comp_ctx = nullptr;
-        if (completion) {
-            jclass cls = e->GetObjectClass(completion);
-            jmethodID mid = (cls && !e->ExceptionCheck())
-                ? e->GetMethodID(cls, "onComplete", "(ILjava/lang/String;)V")
-                : nullptr;
-            if (cls) e->DeleteLocalRef(cls);
-            if (!mid || e->ExceptionCheck()) {
-                ClearPendingJavaException(e);
-                return COHAVORA_STATUS_INVALID_ARGUMENT;
-            }
-            jobject cb_ref = e->NewGlobalRef(completion);
-            if (!cb_ref || e->ExceptionCheck()) {
-                ClearPendingJavaException(e);
-                if (cb_ref) e->DeleteGlobalRef(cb_ref);
-                return COHAVORA_STATUS_INTERNAL_ERROR;
-            }
-            comp_ctx = new CompletionContext();
-            comp_ctx->owner = wrapper;
-            comp_ctx->callback_ref = cb_ref;
-            comp_ctx->on_complete = mid;
-            std::lock_guard lock(wrapper->completions_mutex);
-            wrapper->pending_completions.push_back(comp_ctx);
-        }
-
-        cohavora_connect_options opts{};
-        opts.struct_size = sizeof(opts);
-        opts.url = url_str.c_str();
-        opts.token = token_str.c_str();
-        opts.connect_timeout_ms = timeout_ms > 0 ? static_cast<uint32_t>(timeout_ms) : 0;
-        opts.auto_subscribe = (auto_subscribe == JNI_TRUE) ? 1 : 0;
-        opts.allow_insecure_transport = (allow_insecure == JNI_TRUE) ? 1 : 0;
-        opts.signaling_only = (signaling_only == JNI_TRUE) ? 1 : 0;
-
-        const cohavora_status status = cohavora_room_connect_async(
-            r,
-            &opts,
-            comp_ctx ? &connectComplete : nullptr,
-            comp_ctx);
-        if (status != COHAVORA_STATUS_OK && comp_ctx) {
-            ReleaseRoomCompletion(comp_ctx, e);
-        }
-        return static_cast<jint>(status);
+        return SubmitConnectAsync(e, h, url, token, timeout_ms, auto_subscribe, allow_insecure,
+                                  signaling_only, false, JNI_FALSE, JNI_FALSE, JNI_FALSE, nullptr, completion);
+    });
+}
+ENTRY(jint, connectAsyncWithConfig)(JNIEnv *e, jclass, jlong h, jstring url, jstring token, jint timeout_ms,
+                                    jboolean auto_subscribe, jboolean allow_insecure, jboolean signaling_only,
+                                    jboolean adaptive_stream, jboolean auto_subscribe_data_track,
+                                    jobject rtc_config, jobject completion) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        return SubmitConnectAsync(e, h, url, token, timeout_ms, auto_subscribe, allow_insecure,
+                                  signaling_only, true, adaptive_stream, auto_subscribe_data_track,
+                                  JNI_FALSE, rtc_config, completion);
+    });
+}
+ENTRY(jint, connectAsyncV2)(JNIEnv *e, jclass, jlong h, jstring url, jstring token, jint timeout_ms,
+                            jboolean auto_subscribe, jboolean allow_insecure, jboolean signaling_only,
+                            jboolean adaptive_stream, jboolean auto_subscribe_data_track,
+                            jboolean enable_packet_trailer, jobject rtc_config, jobject completion) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        return SubmitConnectAsync(e, h, url, token, timeout_ms, auto_subscribe, allow_insecure,
+                                  signaling_only, true, adaptive_stream, auto_subscribe_data_track,
+                                  enable_packet_trailer, rtc_config, completion);
     });
 }
 ENTRY(jint, configureRemoteMediaPlan)(JNIEnv *e, jclass, jlong h, jint video_budget,
@@ -1629,5 +2233,158 @@ ENTRY(jint, submitViewportIntent)(
         intent.detached_share.track.publication_sid = ds_sid.empty() ? nullptr : ds_sid.c_str();
         intent.detached_share.track.preferred_source = COHAVORA_TRACK_SOURCE_SCREEN_SHARE_VIDEO;
         return cohavora_room_submit_viewport_intent(room(h), &intent);
+    });
+}
+
+namespace {
+void ReleaseTokenFetchContext(TokenFetchContext *ctx, JNIEnv *env) {
+    if (!ctx) return;
+    auto *owner = ctx->owner;
+    if (owner) {
+        std::lock_guard lock(owner->fetches_mutex);
+        auto &list = owner->pending_fetches;
+        list.erase(std::remove(list.begin(), list.end(), ctx), list.end());
+    }
+    if (ctx->callback_ref && env) {
+        env->DeleteGlobalRef(ctx->callback_ref);
+    }
+    delete ctx;
+}
+
+void TokenFetchCompleteStatic(
+    cohavora_status status,
+    int32_t http_status,
+    const char *server_url,
+    const char *participant_token,
+    const char *participant_name,
+    const char *room_name,
+    const char *safe_detail,
+    void *user_data) {
+    auto *ctx = static_cast<TokenFetchContext *>(user_data);
+    if (!ctx || !ctx->owner) return;
+    auto *owner = ctx->owner;
+    jobject cb_ref = nullptr;
+    jmethodID method = nullptr;
+    {
+        std::lock_guard lock(owner->fetches_mutex);
+        auto &list = owner->pending_fetches;
+        auto it = std::find(list.begin(), list.end(), ctx);
+        if (it == list.end()) return;
+        list.erase(it);
+        cb_ref = ctx->callback_ref;
+        method = ctx->on_token_result;
+        ctx->callback_ref = nullptr;
+    }
+    delete ctx;
+    if (!cb_ref) return;
+    ScopedJniEnv attached;
+    if (auto *e = attached.get()) {
+        if (e->PushLocalFrame(8) == JNI_OK) {
+            auto j_url = SafeNewStringUtf(e, server_url);
+            auto j_tok = SafeNewStringUtf(e, participant_token);
+            auto j_pname = SafeNewStringUtf(e, participant_name);
+            auto j_rname = SafeNewStringUtf(e, room_name);
+            auto j_detail = SafeNewStringUtf(e, safe_detail);
+            if (!e->ExceptionCheck()) {
+                e->CallVoidMethod(cb_ref, method, static_cast<jint>(status),
+                                  static_cast<jint>(http_status), j_url, j_tok, j_pname,
+                                  j_rname, j_detail);
+            }
+            ClearPendingJavaException(e);
+            e->PopLocalFrame(nullptr);
+        }
+        e->DeleteGlobalRef(cb_ref);
+    }
+}
+} // namespace
+
+ENTRY(jlong, createEndpointTokenSource)(JNIEnv *e, jclass, jlong rt, jstring url, jstring method,
+                                        jstring headers_json, jint timeout_ms,
+                                        jint cache_refresh_margin_s, jboolean allow_insecure) {
+    return JniBoundary<jlong>(e, 0, [&]() -> jlong {
+        if (timeout_ms < 0 || cache_refresh_margin_s < 0)
+            return 0;
+        const auto url_str = JStringToUtf8(e, url);
+        const auto method_str = JStringToUtf8(e, method);
+        const auto headers_str = JStringToUtf8(e, headers_json);
+        cohavora_token_endpoint_options opts{};
+        opts.struct_size = sizeof(opts);
+        opts.timeout_ms = static_cast<uint32_t>(timeout_ms);
+        opts.url = url_str.c_str();
+        opts.method = method ? method_str.c_str() : nullptr;
+        opts.headers_json = headers_json ? headers_str.c_str() : nullptr;
+        opts.cache_refresh_margin_s = static_cast<uint32_t>(cache_refresh_margin_s);
+        opts.allow_insecure_transport = (allow_insecure == JNI_TRUE) ? 1u : 0u;
+
+        cohavora_token_source *src = nullptr;
+        if (cohavora_token_source_create_endpoint(runtime(rt), &opts, &src) != COHAVORA_STATUS_OK ||
+            !src) {
+            return 0;
+        }
+        auto *wrapper = new JniTokenSourceWrapper();
+        wrapper->source = src;
+        return reinterpret_cast<jlong>(wrapper);
+    });
+}
+ENTRY(jint, fetchTokenAsync)(JNIEnv *e, jclass, jlong h, jstring request_options_json, jobject cb) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto *wrapper = pointer<JniTokenSourceWrapper>(h);
+        if (!wrapper || !wrapper->source || !cb)
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        auto cls = e->GetObjectClass(cb);
+        auto mid = (cls && !e->ExceptionCheck())
+            ? e->GetMethodID(cls, "onTokenResult", "(II" STR STR STR STR STR ")V")
+            : nullptr;
+        if (cls) e->DeleteLocalRef(cls);
+        if (!mid || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto ref = e->NewGlobalRef(cb);
+        if (!ref || e->ExceptionCheck()) {
+            ClearPendingJavaException(e);
+            return COHAVORA_STATUS_INTERNAL_ERROR;
+        }
+        auto *ctx = new TokenFetchContext{wrapper, ref, mid};
+        {
+            std::lock_guard lock(wrapper->fetches_mutex);
+            wrapper->pending_fetches.push_back(ctx);
+        }
+        const auto req_str = JStringToUtf8(e, request_options_json);
+        const cohavora_status st = cohavora_token_source_fetch_async(
+            wrapper->source,
+            request_options_json ? req_str.c_str() : nullptr,
+            &TokenFetchCompleteStatic,
+            ctx);
+        if (st != COHAVORA_STATUS_OK) {
+            ReleaseTokenFetchContext(ctx, e);
+        }
+        return static_cast<jint>(st);
+    });
+}
+ENTRY(jint, invalidateTokenSource)(JNIEnv *e, jclass, jlong h) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto *wrapper = pointer<JniTokenSourceWrapper>(h);
+        return cohavora_token_source_invalidate(wrapper ? wrapper->source : nullptr);
+    });
+}
+ENTRY(void, destroyTokenSource)(JNIEnv *e, jclass, jlong h) {
+    JniBoundaryVoid(e, [&]() {
+        auto *wrapper = pointer<JniTokenSourceWrapper>(h);
+        if (!wrapper) return;
+        cohavora_token_source_destroy(wrapper->source);
+        wrapper->source = nullptr;
+        std::vector<TokenFetchContext *> leftover;
+        {
+            std::lock_guard lock(wrapper->fetches_mutex);
+            leftover.swap(wrapper->pending_fetches);
+        }
+        for (auto *ctx : leftover) {
+            if (ctx->callback_ref && e) {
+                e->DeleteGlobalRef(ctx->callback_ref);
+            }
+            delete ctx;
+        }
+        delete wrapper;
     });
 }

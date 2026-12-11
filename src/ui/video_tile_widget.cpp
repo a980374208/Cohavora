@@ -217,6 +217,10 @@ void VideoTileWidget::resetForReuse(const QString &displayName, float remoteVolu
 	_isAudioMuted = false;
 	_isVideoStreamPaused = false;
 	_videoSubscriptionError = livekit::TrackPublication::SubscriptionError::None;
+	_handRaised = false;
+	_shareInk.clear();
+	_detachedShareInk = {};
+	_detachedShareInkRect = {};
 	_connectionQuality = livekit::ConnectionQuality::Unknown;
 	_isSpeaking = false;
 	_audioLevel = 0.0f;
@@ -318,6 +322,12 @@ void VideoTileWidget::setAudioMuted(bool muted) {
 			_visualizer->hide();
 		}
 	}
+	invalidatePresentation();
+}
+
+void VideoTileWidget::setHandRaised(bool raised) {
+	if (_handRaised == raised) return;
+	_handRaised = raised;
 	invalidatePresentation();
 }
 
@@ -635,6 +645,22 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 	if (_remoteInputEnabled && !decorationOnly) return;
 	if (showName) drawBottomNameTag(p, r);
 	drawNetworkQualityBadge(p, r);
+	if (_handRaised && r.width() >= 80) {
+		p.save();
+		QFont font = p.font();
+		font.setPixelSize(10);
+		font.setBold(true);
+		p.setFont(font);
+		const auto text = QCoreApplication::translate("MeetingUI", "Hand raised");
+		const int width = std::min(r.width() - 24, QFontMetrics(font).horizontalAdvance(text) + 12);
+		const QRect badge(r.left() + 8, r.top() + 8, width, 18);
+		p.setPen(Qt::NoPen);
+		p.setBrush(themeColor(ColorRole::Warning));
+		p.drawRoundedRect(badge, 8, 8);
+		p.setPen(QColor(17, 24, 39));
+		p.drawText(badge, Qt::AlignCenter, QFontMetrics(font).elidedText(text, Qt::ElideRight, width - 6));
+		p.restore();
+	}
 	if (decorationOnly && hovered) {
 		p.save();
 		const auto button = pinButtonRect();

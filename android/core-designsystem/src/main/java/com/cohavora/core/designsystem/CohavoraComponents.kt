@@ -360,19 +360,20 @@ fun CohavoraSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    switchTag: String? = null
+    switchTag: String? = null,
+    enabled: Boolean = true
 ) {
     val p = CohavoraThemeTokens.palette
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .then(if (enabled) Modifier.clickable { onCheckedChange(!checked) } else Modifier)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            Text(title, color = if (enabled) p.text else p.textMuted, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
             if (!subtitle.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(subtitle, color = p.textSub, fontSize = 11.5.sp)
@@ -382,6 +383,7 @@ fun CohavoraSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             modifier = if (!switchTag.isNullOrBlank()) Modifier.testTag(switchTag) else Modifier,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,

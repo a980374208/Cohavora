@@ -325,6 +325,10 @@ bool parseMeetingCatalogDetail(
             if (!id.isEmpty()) record.inviteeUserIds.push_back(id);
         }
     }
+    const auto e2eeVal = object.value(QStringLiteral("e2eeRequired"));
+    if (e2eeVal.isBool()) {
+        record.e2eeRequired = e2eeVal.toBool();
+    }
     if (!parseSettings(object.value(QStringLiteral("setting")), &record.settings, errorMessage) ||
         !parseRepeatRule(object.value(QStringLiteral("repeatInfo")), &record.repeatRule, errorMessage)) return false;
     *detail = std::move(parsed);

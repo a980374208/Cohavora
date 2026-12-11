@@ -233,6 +233,10 @@ HttpUpgradeRequest ParseHttpUpgradeRequest(std::string_view raw_http_headers) {
                 req.upgrade = val;
             } else if (name == "connection") {
                 req.connection = val;
+            } else if (name == "host") {
+                req.host = val;
+            } else if (name == "origin") {
+                req.origin = val;
             } else if (name == "sec-websocket-key") {
                 req.sec_websocket_key = val;
             } else if (name == "sec-websocket-version") {
@@ -279,9 +283,63 @@ std::string BuildHttpUpgradeResponse(std::string_view sec_websocket_key) {
     return out;
 }
 
+namespace {
+
+bool IsLoopbackAuthority(std::string_view authority) noexcept {
+    std::string_view host = authority;
+    if (!host.empty() && host.front() == '[') {
+        const std::size_t close_bracket = host.find(']');
+        if (close_bracket == std::string_view::npos) {
+            return false;
+        }
+        host = host.substr(1, close_bracket - 1);
+    } else {
+        const std::size_t colon = host.rfind(':');
+        if (colon != std::string_view::npos && host.find(':') == colon) {
+            host = host.substr(0, colon);
+        }
+    }
+    const std::string lower = LowerAscii(TrimAscii(host));
+    return lower == "127.0.0.1" || lower == "localhost" || lower == "::1";
+}
+
+bool IsAllowedOriginHeader(std::string_view origin) noexcept {
+    const std::string trimmed = TrimAscii(origin);
+    if (trimmed.empty()) {
+        // Native non-browser WebSocket clients omit the Origin header.
+        return true;
+    }
+    const std::string lower = LowerAscii(trimmed);
+    std::size_t scheme_len = 0;
+    if (lower.rfind("http://", 0) == 0) {
+        scheme_len = 7;
+    } else if (lower.rfind("https://", 0) == 0) {
+        scheme_len = 8;
+    } else {
+        return false;
+    }
+    std::string_view rest(lower.data() + scheme_len, lower.size() - scheme_len);
+    const std::size_t slash = rest.find('/');
+    if (slash != std::string_view::npos) {
+        rest = rest.substr(0, slash);
+    }
+    return IsLoopbackAuthority(rest);
+}
+
+} // namespace
+
+bool IsLoopbackWebSocketRequest(const HttpUpgradeRequest& req) noexcept {
+    if (!req.host.empty() && !IsLoopbackAuthority(req.host)) {
+        return false;
+    }
+    return IsAllowedOriginHeader(req.origin);
+}
+
 std::string BuildHttpErrorResponse(int status_code, std::string_view reason) {
     std::string status_text = "Bad Request";
-    if (status_code == 431) {
+    if (status_code == 403) {
+        status_text = "Forbidden";
+    } else if (status_code == 431) {
         status_text = "Request Header Fields Too Large";
     } else if (status_code == 503) {
         status_text = "Service Unavailable";

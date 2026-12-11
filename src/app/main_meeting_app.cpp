@@ -1,4 +1,8 @@
 #include <QtCore/QCoreApplication>
+#include <cstdlib>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <QtCore/QDebug>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFile>
@@ -687,30 +691,56 @@ int RunMeetingApp(int argc, char *argv[]) {
             // Both completions run on Qt. Secret Service drains on its own
             // owner/reaper, never on the serial native media cleanup queue.
             auto remaining = std::make_shared<int>(2);
-            auto drained = [remaining, finished = std::move(finished)]() mutable {
-                if (--*remaining == 0 && finished) finished();
+            auto sawRetainedFailure = std::make_shared<bool>(false);
+            auto completeStep = [remaining, sawRetainedFailure, finished = std::move(finished)](bool retainedFailure) mutable {
+                if (retainedFailure) *sawRetainedFailure = true;
+                if (--*remaining == 0) {
+                    if (*sawRetainedFailure) {
+                        std::_Exit(1);
+                    }
+                    if (finished) finished();
+                }
             };
-            session.shutdownCredentialsAsync(drained);
+            session.shutdownCredentialsAsync([completeStep]() mutable { completeStep(false); });
 #else
-            auto drained = std::move(finished);
+            auto completeStep = [finished = std::move(finished)](bool retainedFailure) mutable {
+                if (retainedFailure) {
+                    std::_Exit(1);
+                }
+                if (finished) finished();
+            };
 #endif
-			shutdownService.DrainAsync([&, drained]() mutable {
+			using DrainOutcome = OpenMeeting::SessionShutdownService::DrainOutcome;
+			shutdownService.DrainWithOutcomeAsync([&, completeStep](DrainOutcome initialOutcome) mutable {
+				const bool hadRetainedFailure = (initialOutcome != DrainOutcome::DrainedClean);
 				shutdownService.SubmitCleanup(
 					[history = std::move(telemetryHistory), run = std::move(processRun),
-					 diagnostics]() mutable {
+					 diagnostics, hadRetainedFailure]() mutable {
 						// All final session snapshots have entered the history queue.
 						const auto historyClose = history->Close();
-                        if (historyClose.state != livekit::telemetry::TelemetryCloseState::Completed) {
-                            diagnostics->TryEmit(livekit::diagnostic::Event::Issue(
-                                livekit::diagnostic::IssueCode::NativeCleanupFailed));
-                        }
+						if (hadRetainedFailure ||
+						    historyClose.state != livekit::telemetry::TelemetryCloseState::Completed) {
+							diagnostics->TryEmit(livekit::diagnostic::Event::Issue(
+								livekit::diagnostic::IssueCode::NativeCleanupFailed));
+						}
 						livekit::telemetry::InstallTelemetryHistoryStore({});
 						history.reset();
 						run.reset();
 						livekit::telemetry::InstallStabilityLedger({});
 						diagnostics->Close(livekit::diagnostic::ShutdownReason::UserExit);
 					});
-				shutdownService.ShutdownAsync(drained);
+				if (hadRetainedFailure) {
+					// Retained native owners remain safely isolated in failedJobs; once
+					// the final telemetry/diagnostic flush finishes, terminate cleanly
+					// without running static destructors over unsafe resources.
+					shutdownService.DrainWithOutcomeAsync([completeStep](DrainOutcome) mutable {
+						completeStep(true);
+					});
+				} else {
+					shutdownService.ShutdownAsync([completeStep]() mutable {
+						completeStep(false);
+					});
+				}
 			});
 		}, [] {
 			// Reject the current modal without deleting its parent. The guard
@@ -923,6 +953,11 @@ int RunMeetingApp(int argc, char *argv[]) {
 }
 
 int main(int argc, char *argv[]) {
+#if defined(__linux__) && defined(__GLIBC__)
+	if (!std::getenv("MALLOC_ARENA_MAX")) {
+		::mallopt(M_ARENA_MAX, 4);
+	}
+#endif
 	try {
 		return RunMeetingApp(argc, argv);
 	} catch (...) {

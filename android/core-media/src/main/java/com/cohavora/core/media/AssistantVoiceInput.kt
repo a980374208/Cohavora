@@ -21,6 +21,8 @@ import com.cohavora.core.model.CopilotProbeResultUi
 import com.cohavora.core.model.VoiceInputPhase
 import com.cohavora.core.model.VoiceInputUiState
 import com.cohavora.core.network.SafeLogRedactor
+import com.cohavora.kernel.CohavoraLog
+import com.cohavora.kernel.runCatchingLogged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -295,6 +297,7 @@ class DictationVadSegmenter(
 }
 
 object VoiceInputSupport {
+    private const val TAG = "VoiceInputSupport"
     const val SAMPLE_RATE_HZ = 16_000
     const val MAX_RECORD_SECONDS = 60
     const val MAX_PCM_SAMPLES = SAMPLE_RATE_HZ * MAX_RECORD_SECONDS
@@ -305,7 +308,7 @@ object VoiceInputSupport {
     fun inferDefaultSpeechModel(resolvedUrl: String): String {
         val trimmed = resolvedUrl.trim()
         if (trimmed.isEmpty()) return "whisper-1"
-        val uri = runCatching { URI(trimmed) }.getOrNull()
+        val uri = runCatchingLogged(TAG, "parse_speech_uri") { URI(trimmed) }.getOrNull()
         val scheme = uri?.scheme?.lowercase().orEmpty()
         val host = uri?.host?.lowercase().orEmpty()
         val path = uri?.rawPath?.lowercase().orEmpty()
@@ -678,7 +681,7 @@ object VoiceInputSupport {
     fun parseTranscriptionPayload(bodyText: String): String {
         val trimmed = bodyText.trim()
         if (trimmed.isEmpty()) return ""
-        val extracted = runCatching {
+        val extracted = runCatchingLogged(TAG, "parse_transcription_payload") {
             val root = JSONObject(trimmed)
             val errVal = if (root.has("error") && !root.isNull("error")) root.opt("error") else null
             if (errVal != null && errVal != false) {
@@ -721,11 +724,11 @@ object VoiceInputSupport {
 
     fun probeSystemSpeechCapability(context: Context): SystemSpeechCapability {
         val app = context.applicationContext ?: context
-        if (runCatching { SpeechRecognizer.isRecognitionAvailable(app) }.getOrDefault(false)) {
+        if (runCatchingLogged(TAG, "probe_speech_recognition") { SpeechRecognizer.isRecognitionAvailable(app) }.getOrDefault(false)) {
             return SystemSpeechCapability.Standard
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(app) }.getOrDefault(false)
+            runCatchingLogged(TAG, "probe_on_device_speech") { SpeechRecognizer.isOnDeviceRecognitionAvailable(app) }.getOrDefault(false)
         ) {
             return SystemSpeechCapability.OnDevice
         }
@@ -843,7 +846,7 @@ object VoiceInputSupport {
 
             fun finishWithCleanup(result: CopilotProbeResultUi) {
                 timeoutFuture?.cancel(false)
-                runCatching { timeoutExecutor.shutdownNow() }
+                runCatchingLogged(TAG, "shutdown_ws_probe_timeout") { timeoutExecutor.shutdownNow() }
                 if (completed.compareAndSet(false, true)) {
                     onComplete(result)
                 }
@@ -933,7 +936,7 @@ object VoiceInputSupport {
             session = wsSession
 
             val timeoutMs = (connectTimeoutMs + 4_000).coerceIn(5_000, 64_000).toLong()
-            runCatching {
+            runCatchingLogged(TAG, "schedule_ws_probe_timeout") {
                 timeoutFuture = timeoutExecutor.schedule({
                     if (!completed.get()) {
                         wsSession.abort()
@@ -1074,7 +1077,7 @@ object VoiceInputSupport {
                             !cancelledByCaller.get() &&
                             resp.code in intArrayOf(400, 404, 405, 422)
                         ) {
-                            val fallbackReq = runCatching {
+                            val fallbackReq = runCatchingLogged(TAG, "build_probe_fallback_request") {
                                 buildDashScopeMultimodalRequest(
                                     targetUrl = fallbackUrl,
                                     apiKey = cleanKey,
@@ -1089,14 +1092,14 @@ object VoiceInputSupport {
                                 return
                             }
                         }
-                        val bodyText = runCatching {
-                            val body = resp.body ?: return@runCatching ""
+                        val bodyText = runCatchingLogged(TAG, "read_probe_response_body") {
+                            val body = resp.body ?: return@runCatchingLogged ""
                             val src = body.source()
                             src.request(MAX_TRANSCRIPTION_BODY_BYTES)
                             src.buffer.clone().readUtf8()
                         }.getOrDefault("")
                         if (!resp.isSuccessful) {
-                            val jsonErr = runCatching {
+                            val jsonErr = runCatchingLogged(TAG, "parse_probe_error_json") {
                                 AiModelCatalogClient.extractErrorText(JSONObject(bodyText))
                             }.getOrNull().orEmpty()
                             val rawDetail = when {
@@ -1121,7 +1124,7 @@ object VoiceInputSupport {
                         }
                         val trimmed = bodyText.trim()
                         if (trimmed.startsWith("{")) {
-                            val root = runCatching { JSONObject(trimmed) }.getOrNull()
+                            val root = runCatchingLogged(TAG, "parse_probe_response_json") { JSONObject(trimmed) }.getOrNull()
                             val errVal = if (root != null && root.has("error") && !root.isNull("error")) root.opt("error") else null
                             if (errVal != null && errVal != false) {
                                 deliver(
@@ -1276,7 +1279,7 @@ class AssistantVoiceInputController internal constructor(
             val usedCustomEndpoint = customSpeechEndpoint.trim().isNotEmpty()
             val effectiveEndpoint = customSpeechEndpoint.trim().ifBlank { endpoint.trim() }
             val cleanKey = customSpeechApiKey.trim().ifBlank { apiKey.trim() }
-            val speechPlan = runCatching {
+            val speechPlan = runCatchingLogged(TAG, "resolve_speech_endpoint") {
                 VoiceInputSupport.resolveSpeechEndpointPlan(
                     endpoint = effectiveEndpoint,
                     model = customSpeechModel,
@@ -1284,14 +1287,16 @@ class AssistantVoiceInputController internal constructor(
                 )
             }.getOrNull()
             val cloudLoopback = speechPlan != null &&
-                runCatching {
+                runCatchingLogged(TAG, "check_speech_loopback") {
                     AiModelCapabilitiesResolver.isLoopbackHost(
                         AiModelCapabilitiesResolver.toHttpEquivalentUriString(speechPlan.resolvedUrl).toHttpUrl().host
                     )
                 }.getOrDefault(false)
             val cloudKeyValid = !e2eeEnabled &&
                 speechPlan != null &&
-                runCatching { AiModelCatalogClient.validateApiKeyOrBlankOnLoopback(cleanKey, cloudLoopback) }.isSuccess
+                runCatchingLogged(TAG, "validate_speech_api_key") {
+                    AiModelCatalogClient.validateApiKeyOrBlankOnLoopback(cleanKey, cloudLoopback)
+                }.isSuccess
             val sysAvailable = systemRecognitionAvailable
 
             when (mode) {
@@ -1366,7 +1371,7 @@ class AssistantVoiceInputController internal constructor(
             if (!usingCloudBackend) {
                 val recognizer = speechRecognizer
                 if (recognizer != null) {
-                    runCatching { recognizer.stopListening() }
+                    runCatchingLogged(TAG, "stop_system_recognizer") { recognizer.stopListening() }
                     scheduleStopTimeoutLocked(gen)
                 } else {
                     resetToIdleLocked()
@@ -1406,7 +1411,7 @@ class AssistantVoiceInputController internal constructor(
     private fun startSystemRecognizerLocked(gen: Long, target: String) {
         usingCloudBackend = false
         val cap = systemSpeechCapability
-        val recognizer = runCatching {
+        val recognizer = runCatchingLogged(TAG, "create_system_recognizer") {
             if (cap == SystemSpeechCapability.OnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
             } else {
@@ -1510,7 +1515,7 @@ class AssistantVoiceInputController internal constructor(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
-        val launched = runCatching { recognizer.startListening(intent) }.isSuccess
+        val launched = runCatchingLogged(TAG, "start_system_recognizer") { recognizer.startListening(intent) }.isSuccess
         if (!launched) {
             destroySystemRecognizerLocked()
             setErrorLocked(target, AppStrings.get(S.media_voice_system_unavailable))
@@ -1543,8 +1548,8 @@ class AssistantVoiceInputController internal constructor(
         val rec = speechRecognizer
         speechRecognizer = null
         if (rec != null) {
-            runCatching { rec.cancel() }
-            runCatching { rec.destroy() }
+            runCatchingLogged(TAG, "cancel_system_recognizer") { rec.cancel() }
+            runCatchingLogged(TAG, "destroy_system_recognizer") { rec.destroy() }
         }
     }
 
@@ -1707,7 +1712,8 @@ class AssistantVoiceInputController internal constructor(
                             break
                         }
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    CohavoraLog.w(TAG, "voice_record_loop", t)
                 }
             }, "cohavora-ai-voice-rec")
             recordThread = thread
@@ -1729,7 +1735,7 @@ class AssistantVoiceInputController internal constructor(
         val sources = intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
         val bufferBytes = maxOf(minBuf, VoiceInputSupport.SAMPLE_RATE_HZ / 5 * 2)
         for (source in sources) {
-            val rec = runCatching {
+            val rec = runCatchingLogged(TAG, "create_audio_record") {
                 AudioRecord.Builder()
                     .setAudioSource(source)
                     .setAudioFormat(
@@ -1742,14 +1748,14 @@ class AssistantVoiceInputController internal constructor(
                     .setBufferSizeInBytes(bufferBytes)
                     .build()
             }.getOrNull() ?: continue
-            val started = runCatching {
+            val started = runCatchingLogged(TAG, "start_audio_record") {
                 rec.state == AudioRecord.STATE_INITIALIZED && run {
                     rec.startRecording()
                     rec.recordingState == AudioRecord.RECORDSTATE_RECORDING
                 }
             }.getOrDefault(false)
             if (started) return rec
-            runCatching { rec.release() }
+            runCatchingLogged(TAG, "release_unused_audio_record") { rec.release() }
         }
         return null
     }
@@ -1816,16 +1822,16 @@ class AssistantVoiceInputController internal constructor(
         val rec = activeRecorder
         activeRecorder = null
         if (rec != null) {
-            runCatching { rec.stop() }
+            runCatchingLogged(TAG, "stop_audio_record") { rec.stop() }
         }
         val thr = recordThread
         recordThread = null
         if (thr != null && Thread.currentThread() !== thr) {
             thr.interrupt()
-            runCatching { thr.join(400L) }
+            runCatchingLogged(TAG, "join_record_thread") { thr.join(400L) }
         }
         if (rec != null) {
-            runCatching { rec.release() }
+            runCatchingLogged(TAG, "release_audio_record") { rec.release() }
         }
     }
 
@@ -1909,7 +1915,7 @@ class AssistantVoiceInputController internal constructor(
     }
 
     private fun uploadSingleWavLocked(gen: Long, wavBytes: ByteArray, continuousVad: Boolean) {
-        val request = runCatching {
+        val request = runCatchingLogged(TAG, "build_transcription_request") {
             VoiceInputSupport.buildTranscriptionRequest(
                 endpoint = activeEndpoint,
                 apiKey = activeApiKey,
@@ -1974,7 +1980,7 @@ class AssistantVoiceInputController internal constructor(
                             planSnapshot.fallbackUrl != null &&
                             resp.code in intArrayOf(400, 404, 405, 422)
                         ) {
-                            fallbackReq = runCatching {
+                            fallbackReq = runCatchingLogged(TAG, "build_upload_fallback_request") {
                                 VoiceInputSupport.buildDashScopeMultimodalRequest(
                                     targetUrl = planSnapshot.fallbackUrl,
                                     apiKey = keyForSanitize,
@@ -1999,7 +2005,7 @@ class AssistantVoiceInputController internal constructor(
                                 ""
                             }
                             if (errMsg == null && !resp.isSuccessful) {
-                                val jsonErr = runCatching {
+                                val jsonErr = runCatchingLogged(TAG, "parse_upload_error_json") {
                                     AiModelCatalogClient.extractErrorText(JSONObject(bodyText))
                                 }.getOrNull().orEmpty()
                                 val rawDetail = when {
@@ -2015,7 +2021,7 @@ class AssistantVoiceInputController internal constructor(
                                     apiKey = keyForSanitize
                                 )
                             } else if (errMsg == null) {
-                                val parsed = runCatching {
+                                val parsed = runCatchingLogged(TAG, "parse_upload_transcription") {
                                     VoiceInputSupport.parseTranscriptionPayload(bodyText)
                                 }
                                 if (parsed.isSuccess) {
@@ -2171,6 +2177,7 @@ class AssistantVoiceInputController internal constructor(
     }
 
     private companion object {
+        const val TAG = "AssistantVoiceInput"
         const val MAX_QUEUED_VAD_SEGMENTS = 16
     }
 }

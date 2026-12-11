@@ -229,6 +229,7 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     pageLayout->setSpacing(4);
     pages_ = createAccessibleWhiteboardComboBox(pageBar_);
     pages_->setObjectName(QStringLiteral("whiteboardPages"));
+    AppTheme::setStyleVariant(*pages_, "compact-choice");
     pages_->setAccessibleName(tr("Page"));
     pages_->setMinimumWidth(96);
     pages_->setMaximumWidth(150);
@@ -264,6 +265,7 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     viewLayout->setSpacing(4);
     zoom_ = createAccessibleWhiteboardComboBox(viewBar_);
     zoom_->setObjectName(QStringLiteral("whiteboardZoom"));
+    AppTheme::setStyleVariant(*zoom_, "compact-choice");
     zoom_->setAccessibleName(tr("Zoom relative to page fit"));
     zoom_->setMinimumWidth(84);
     for (const auto percent : {50, 75, 100, 125, 150, 200}) zoom_->addItem(QString::number(percent) + '%', percent / 100.0);

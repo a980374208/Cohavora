@@ -15,6 +15,7 @@
 #include <QtGui/QDropEvent>
 #include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QShowEvent>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QLabel>
@@ -49,6 +50,7 @@ protected:
     void keyPressEvent(QKeyEvent *e) override;
     bool canInsertFromMimeData(const QMimeData *source) const override;
     void insertFromMimeData(const QMimeData *source) override;
+    [[nodiscard]] QSize sizeHint() const override;
 };
 
 // ----------------------------------------------------
@@ -92,7 +94,8 @@ public:
         int64_t seq = 0,
         bool isPrivate = false,
         const QString &recipientIdentity = QString(),
-        const QString &recipientName = QString());
+        const QString &recipientName = QString(),
+        uint64_t displayOrder = 0);
     void updateReceivingProgress(const QString &transferId, int progress);
     void completeReceivingMedia(
         const QString &transferId,
@@ -131,6 +134,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
+    void showEvent(QShowEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *e) override;
     void dragMoveEvent(QDragMoveEvent *e) override;
@@ -151,6 +155,10 @@ private slots:
 private:
     void setupUi();
     void refreshHeaderTitle();
+    void syncThemeVisuals();
+    void syncLeftEdgeShadowStrip();
+    void updateEmptyState();
+    void updateInputEditHeight();
     void handleDropMimeData(const QMimeData *mimeData);
     void handleDroppedFiles(const QStringList &filePaths);
     void setDropOverlayVisible(bool visible);
@@ -171,7 +179,9 @@ private:
     MeetingChatModel *_model = nullptr;
     MeetingChatFilterProxyModel *_proxyModel = nullptr;
     MeetingChatItemDelegate *_delegate = nullptr;
+    QLabel *_emptyStateLabel = nullptr;
     QPushButton *_scrollToBottomBtn = nullptr;
+    QWidget *_leftEdgeShadowStrip = nullptr;
 
     QWidget *_inputContainer = nullptr;
     QComboBox *_recipientCombo = nullptr;

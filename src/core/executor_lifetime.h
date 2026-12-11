@@ -1,14 +1,41 @@
 #pragma once
 
+/*
+ * =============================================================================
+ * Three-Class Asynchronous Callback Cancellation Contract
+ * =============================================================================
+ * 1. QtCallbackGate::Post (Qt UI thread):
+ *    Execution-time re-check under gate mutex after queued delivery to UI thread.
+ * 2. MeetingSessionRuntime::post (ASIO session strand):
+ *    Admission-time lock interception + shutdown barrier posted after revokeCallbacks().
+ * 3. ExecutorCallbackGate::Close + WaitForDrain (Native / WebRTC executor):
+ *    Admission close (closed_ = true) + single-shot cancellation callbacks +
+ *    wait until in_flight_ == 0. PostCompletion is reserved exclusively for
+ *    registered single-shot operations' local cancellation completion.
+ * =============================================================================
+ */
+
 #include <asio.hpp>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <tuple>
 #include <utility>
+
+#if __has_include(<spdlog/spdlog.h>)
+#include <spdlog/spdlog.h>
+#define COHAVORA_EXECUTOR_GATE_HAS_SPDLOG 1
+#else
+#define COHAVORA_EXECUTOR_GATE_HAS_SPDLOG 0
+#endif
 
 namespace livekit {
 
@@ -17,18 +44,30 @@ namespace livekit {
 class ExecutorCallbackGate final
     : public std::enable_shared_from_this<ExecutorCallbackGate> {
 public:
+    static constexpr std::size_t kMaxTagSlots = 16;
+    static constexpr std::size_t kInvalidTagSlot = static_cast<std::size_t>(-1);
+
     class Ticket final {
     public:
         Ticket() = default;
-        explicit Ticket(std::shared_ptr<ExecutorCallbackGate> owner)
-            : owner_(std::move(owner)) {}
-        Ticket(Ticket&&) = default;
+        explicit Ticket(std::shared_ptr<ExecutorCallbackGate> owner,
+                        std::size_t tag_slot = kInvalidTagSlot)
+            : owner_(std::move(owner)), tag_slot_(tag_slot) {}
+        Ticket(Ticket&& other) noexcept
+            : owner_(std::move(other.owner_)), tag_slot_(other.tag_slot_) {
+            other.tag_slot_ = kInvalidTagSlot;
+        }
         Ticket& operator=(Ticket&&) = delete;
         Ticket(const Ticket&) = delete;
-        ~Ticket() { if (owner_) owner_->Release(); }
+        ~Ticket() {
+            if (owner_) {
+                owner_->Release(tag_slot_);
+            }
+        }
         explicit operator bool() const noexcept { return bool(owner_); }
     private:
         std::shared_ptr<ExecutorCallbackGate> owner_;
+        std::size_t tag_slot_ = kInvalidTagSlot;
     };
 
     class Cancellation final {
@@ -48,16 +87,17 @@ public:
                          std::shared_ptr<void> lifetime = {})
         : lifetime_(std::move(lifetime)), executor_(std::move(executor)) {}
 
-    Ticket Enter() {
+    Ticket Enter(const char* tag = "unknown") {
         std::lock_guard lock(mutex_);
         if (closed_) return {};
         ++in_flight_;
-        return Ticket(shared_from_this());
+        const std::size_t slot = AcquireAndIncrementTagSlot(tag);
+        return Ticket(shared_from_this(), slot);
     }
 
     template <typename Callback>
-    bool Post(Callback&& callback) {
-        auto ticket = Enter();
+    bool Post(Callback&& callback, const char* tag = "unknown") {
+        auto ticket = Enter(tag);
         if (!ticket) return false;
         asio::post(executor_,
             [ticket = std::move(ticket), callback = std::forward<Callback>(callback)]() mutable {
@@ -69,12 +109,14 @@ public:
     // Only registered, single-shot operations use this completion channel.
     // Their local cancellation must complete even after business admission closes.
     template <typename Callback>
-    void PostCompletion(Callback&& callback) {
+    void PostCompletion(Callback&& callback, const char* tag = "completion") {
+        std::size_t slot = kInvalidTagSlot;
         {
             std::lock_guard lock(mutex_);
             ++in_flight_;
+            slot = AcquireAndIncrementTagSlot(tag);
         }
-        auto ticket = Ticket(shared_from_this());
+        auto ticket = Ticket(shared_from_this(), slot);
         asio::post(executor_,
             [ticket = std::move(ticket), callback = std::forward<Callback>(callback)]() mutable {
                 callback();
@@ -117,16 +159,94 @@ public:
     }
 
     // Shutdown-worker only: the I/O runner must still be alive. No deadline is
-    // interpreted as permission to destroy the context or native resources.
+    // interpreted as permission to destroy the context or native resources; emits
+    // a safe 2s diagnostic report and continues waiting until in_flight_ == 0.
     void WaitForDrain() {
         std::unique_lock lock(mutex_);
-        wake_.wait(lock, [&] {
+        const auto is_drained = [&] {
             return closed_ && cancellations_finished_ && in_flight_ == 0;
-        });
+        };
+        while (!is_drained()) {
+            if (!wake_.wait_for(lock, std::chrono::seconds(2), is_drained)) {
+                LogStalledDrainLocked();
+            }
+        }
     }
 
 private:
-    void Release() {
+    struct TagCounterSlot {
+        std::atomic<const char*> tag{nullptr};
+        std::atomic<std::uint32_t> active{0};
+    };
+
+    std::size_t AcquireAndIncrementTagSlot(const char* raw_tag) noexcept {
+        const char* safe_tag = (raw_tag && raw_tag[0] != '\0') ? raw_tag : "unknown";
+        for (std::size_t i = 0; i < kMaxTagSlots; ++i) {
+            const char* existing = tag_slots_[i].tag.load(std::memory_order_acquire);
+            if (existing == safe_tag) {
+                tag_slots_[i].active.fetch_add(1, std::memory_order_relaxed);
+                return i;
+            }
+            if (existing == nullptr) {
+                const char* expected = nullptr;
+                if (tag_slots_[i].tag.compare_exchange_strong(
+                        expected, safe_tag, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                    tag_slots_[i].active.fetch_add(1, std::memory_order_relaxed);
+                    return i;
+                }
+                if (expected == safe_tag) {
+                    tag_slots_[i].active.fetch_add(1, std::memory_order_relaxed);
+                    return i;
+                }
+            }
+        }
+        tag_slots_[kMaxTagSlots - 1].active.fetch_add(1, std::memory_order_relaxed);
+        return kMaxTagSlots - 1;
+    }
+
+    void LogStalledDrainLocked() const noexcept {
+        const char* phase = !closed_
+            ? "not_closed"
+            : (!cancellations_finished_ ? "cancelling" : "draining_in_flight");
+        char tag_summary[256];
+        std::size_t pos = 0;
+        tag_summary[0] = '\0';
+        for (std::size_t i = 0; i < kMaxTagSlots; ++i) {
+            const std::uint32_t count = tag_slots_[i].active.load(std::memory_order_relaxed);
+            if (count == 0) continue;
+            const char* label = tag_slots_[i].tag.load(std::memory_order_acquire);
+            if (!label) label = "overflow";
+            const int written = std::snprintf(
+                tag_summary + pos,
+                sizeof(tag_summary) - pos,
+                pos == 0 ? "%s=%u" : ",%s=%u",
+                label,
+                static_cast<unsigned>(count));
+            if (written <= 0) break;
+            const std::size_t step = static_cast<std::size_t>(written);
+            if (pos + step >= sizeof(tag_summary)) {
+                pos = sizeof(tag_summary) - 1;
+                break;
+            }
+            pos += step;
+        }
+        const char* active_tags = pos > 0 ? tag_summary : "none";
+#if COHAVORA_EXECUTOR_GATE_HAS_SPDLOG
+        spdlog::warn(
+            "[ExecutorCallbackGate] WaitForDrain stalled >2s (phase={}, in_flight={}, tags=[{}]); continuing wait",
+            phase, in_flight_, active_tags);
+#else
+        std::fprintf(
+            stderr,
+            "[ExecutorCallbackGate] WaitForDrain stalled >2s (phase=%s, in_flight=%zu, tags=[%s]); continuing wait\n",
+            phase, in_flight_, active_tags);
+#endif
+    }
+
+    void Release(std::size_t tag_slot) {
+        if (tag_slot < kMaxTagSlots) {
+            tag_slots_[tag_slot].active.fetch_sub(1, std::memory_order_relaxed);
+        }
         {
             std::lock_guard lock(mutex_);
             --in_flight_;
@@ -144,6 +264,7 @@ private:
     bool closed_ = false;
     bool cancellations_finished_ = false;
     std::map<std::uint64_t, std::function<void()>> cancellations_;
+    std::array<TagCounterSlot, kMaxTagSlots> tag_slots_{};
 };
 
 // The gate holds only a weak cancellation closure; a pending native callback
@@ -180,7 +301,8 @@ public:
         gate_->PostCompletion(
             [callback = std::move(callback_), values = std::make_tuple(std::move(args)...)]() mutable {
                 std::apply(callback, std::move(values));
-            });
+            },
+            "cancellable_completion");
         gate_->ForgetCancellation(id_);
     }
 

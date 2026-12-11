@@ -3,9 +3,9 @@ import { JSON, util } from '@kit.ArkTS';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { cert } from '@kit.DeviceCertificateKit';
-import { BusinessNativeBridge } from 'core_kernel';
-import { AuthSession, OpenMeetingErrorFormatter } from 'core_model';
-import { AuthRequestPolicy, CredentialRejection } from './AuthRequestPolicy';
+import { BusinessNativeBridge, CohavoraLogger } from 'core_kernel';
+import { ActiveSessionInfo, AuthSession, OpenMeetingErrorFormatter, RefreshTokenResult } from 'core_model';
+import { AuthRequestPolicy, CredentialRejection, CredentialRejectionV2 } from './AuthRequestPolicy';
 import { AgentStatusResult, AgentTokenResult, JsonFieldReader, OpenMeetingJsonParsers } from './OpenMeetingJsonParsers';
 import { OpenMeetingEndpoints } from './OpenMeetingEndpoints';
 import { SafeLogRedactor } from './SafeLogRedactor';
@@ -20,6 +20,19 @@ const MAX_USER_CA_FILES: number = 64;
 const MAX_SINGLE_CERT_BYTES: number = 256 * 1024;
 const USER_CA_CACHE_TTL_MS: number = 30000;
 const IPV4_REGEX: RegExp = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+export interface InviteKeySignal {
+  step: string;
+  message: string;
+  proof: string;
+}
+
+interface DerTlv {
+  tag: number;
+  valueStart: number;
+  valueEnd: number;
+  nextOffset: number;
+}
 
 export class HttpApiResult<T> {
   public readonly ok: boolean;
@@ -61,6 +74,20 @@ export class HttpApiResult<T> {
 
 export type TokenExpiredHandler = (authRevision: number) => void;
 export type CredentialRejectedHandler = (authRevision: number, rejection: CredentialRejection) => void;
+export type CredentialRejectedV2Handler = (authRevision: number, rejection: CredentialRejectionV2) => void;
+
+export enum TokenRefreshStatus {
+  REFRESHED = 'refreshed',
+  TRANSIENT_FAILURE = 'transient_failure',
+  TERMINAL_FAILURE = 'terminal_failure'
+}
+
+export interface TokenRefreshOutcome {
+  status: TokenRefreshStatus;
+  newToken: string;
+}
+
+export type TokenRefreshNeededHandler = (failedToken: string) => Promise<TokenRefreshOutcome>;
 
 interface SinglePostOutcome<T> {
   result: HttpApiResult<T>;
@@ -89,6 +116,8 @@ export class OpenMeetingHttpClient {
   private rejectedAtRevision: number = -1;
   private onTokenExpired: TokenExpiredHandler | null = null;
   private onCredentialRejected: CredentialRejectedHandler | null = null;
+  private onCredentialRejectedV2: CredentialRejectedV2Handler | null = null;
+  private onTokenRefreshNeeded: TokenRefreshNeededHandler | null = null;
   private readonly connectTimeoutMs: number = 10000;
   private readonly readTimeoutMs: number = 15000;
   private readonly utf8Decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
@@ -100,6 +129,14 @@ export class OpenMeetingHttpClient {
   ) {
     this.onTokenExpired = onTokenExpired;
     this.onCredentialRejected = onCredentialRejected;
+  }
+
+  public setTokenRefreshHandler(handler: TokenRefreshNeededHandler | null): void {
+    this.onTokenRefreshNeeded = handler;
+  }
+
+  public setCredentialRejectedV2Handler(handler: CredentialRejectedV2Handler | null): void {
+    this.onCredentialRejectedV2 = handler;
   }
 
   public setTrustUserCa(trust: boolean): void {
@@ -156,13 +193,123 @@ export class OpenMeetingHttpClient {
     if (existing !== null) {
       try {
         existing.close();
-      } catch (_err) {
+      } catch (err) {
+        CohavoraLogger.warn('OpenMeetingHttp', 'closeRcpSession', err as Object);
       }
     }
   }
 
+  private static parseIpv4Bytes(host: string): Uint8Array | null {
+    const clean: string = host.trim();
+    if (!IPV4_REGEX.test(clean)) {
+      return null;
+    }
+    const parts: string[] = clean.split('.');
+    if (parts.length !== 4) {
+      return null;
+    }
+    const out: Uint8Array = new Uint8Array(4);
+    for (let i: number = 0; i < 4; i++) {
+      if (parts[i].length > 1 && parts[i].startsWith('0')) {
+        return null;
+      }
+      const val: number = Number(parts[i]);
+      if (!Number.isInteger(val) || val < 0 || val > 255) {
+        return null;
+      }
+      out[i] = val;
+    }
+    return out;
+  }
+
+  private static parseIpv6Bytes(rawHost: string): Uint8Array | null {
+    let clean: string = rawHost.trim().toLowerCase();
+    if (clean.startsWith('[') && clean.endsWith(']')) {
+      clean = clean.slice(1, clean.length - 1);
+    }
+    if (clean.length === 0 || clean.indexOf('%') >= 0 || clean.indexOf(':') < 0) {
+      return null;
+    }
+    let ipv4Tail: Uint8Array | null = null;
+    const lastColon: number = clean.lastIndexOf(':');
+    if (lastColon >= 0 && clean.indexOf('.', lastColon) >= 0) {
+      ipv4Tail = OpenMeetingHttpClient.parseIpv4Bytes(clean.slice(lastColon + 1));
+      if (ipv4Tail === null) {
+        return null;
+      }
+      clean = `${clean.slice(0, lastColon)}:0:0`;
+    }
+    const halves: string[] = clean.split('::');
+    if (halves.length > 2) {
+      return null;
+    }
+    const parseGroups = (segment: string): Array<number> | null => {
+      if (segment.length === 0) {
+        return [];
+      }
+      const parts: string[] = segment.split(':');
+      const groups: Array<number> = [];
+      for (let i: number = 0; i < parts.length; i++) {
+        if (!/^[0-9a-f]{1,4}$/.test(parts[i])) {
+          return null;
+        }
+        groups.push(Number.parseInt(parts[i], 16));
+      }
+      return groups;
+    };
+    const left: Array<number> | null = parseGroups(halves[0]);
+    if (left === null) {
+      return null;
+    }
+    let fullGroups: Array<number>;
+    if (halves.length === 2) {
+      const right: Array<number> | null = parseGroups(halves[1]);
+      if (right === null) {
+        return null;
+      }
+      const missing: number = 8 - (left.length + right.length);
+      if (missing < 1) {
+        return null;
+      }
+      fullGroups = [];
+      for (let i: number = 0; i < left.length; i++) {
+        fullGroups.push(left[i]);
+      }
+      for (let i: number = 0; i < missing; i++) {
+        fullGroups.push(0);
+      }
+      for (let i: number = 0; i < right.length; i++) {
+        fullGroups.push(right[i]);
+      }
+    } else {
+      if (left.length !== 8) {
+        return null;
+      }
+      fullGroups = left;
+    }
+    if (fullGroups.length !== 8) {
+      return null;
+    }
+    const out: Uint8Array = new Uint8Array(16);
+    for (let i: number = 0; i < 8; i++) {
+      out[i * 2] = (fullGroups[i] >> 8) & 0xff;
+      out[i * 2 + 1] = fullGroups[i] & 0xff;
+    }
+    if (ipv4Tail !== null) {
+      out[12] = ipv4Tail[0];
+      out[13] = ipv4Tail[1];
+      out[14] = ipv4Tail[2];
+      out[15] = ipv4Tail[3];
+    }
+    return out;
+  }
+
+  private static parseIpLiteralBytes(host: string): Uint8Array | null {
+    return OpenMeetingHttpClient.parseIpv4Bytes(host) ?? OpenMeetingHttpClient.parseIpv6Bytes(host);
+  }
+
   private static isIpLiteral(host: string): boolean {
-    return IPV4_REGEX.test(host) || host.indexOf(':') >= 0;
+    return OpenMeetingHttpClient.parseIpLiteralBytes(host) !== null;
   }
 
   private async readCertFileBytes(path: string): Promise<Uint8Array | null> {
@@ -179,13 +326,15 @@ export class OpenMeetingHttpClient {
         return null;
       }
       return new Uint8Array(buf, 0, readLen);
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('OpenMeetingHttp', 'readCertFile', err as Object);
       return null;
     } finally {
       if (file !== null) {
         try {
           await fs.close(file);
-        } catch (_cErr) {
+        } catch (cErr) {
+          CohavoraLogger.warn('OpenMeetingHttp', 'closeCertFile', cErr as Object);
         }
       }
     }
@@ -205,7 +354,12 @@ export class OpenMeetingHttpClient {
       let names: Array<string> = [];
       try {
         names = await fs.listFile(dirPath);
-      } catch (_dirErr) {
+      } catch (dirErr) {
+        CohavoraLogger.debug(
+          'OpenMeetingHttp',
+          'listUserCaDir',
+          CohavoraLogger.formatSafeError(dirErr as Object)
+        );
         continue;
       }
       for (let fIdx: number = 0; fIdx < names.length && anchors.length < MAX_USER_CA_FILES; fIdx++) {
@@ -229,7 +383,8 @@ export class OpenMeetingHttpClient {
               data: rawBytes,
               encodingFormat: cert.EncodingFormat.FORMAT_DER
             });
-          } catch (_derErr) {
+          } catch (derErr) {
+            CohavoraLogger.warn('OpenMeetingHttp', 'parseUserCaCert', derErr as Object);
             parsedCert = null;
           }
         }
@@ -243,34 +398,129 @@ export class OpenMeetingHttpClient {
     return anchors;
   }
 
-  private matchesSanIp(rawEntry: Uint8Array, expectedHost: string): boolean {
-    const cleanHost: string = expectedHost.trim().toLowerCase();
-    if (cleanHost.length === 0) {
+  private static readDerTlv(buf: Uint8Array, offset: number, limit: number): DerTlv | null {
+    if (offset >= limit) {
+      return null;
+    }
+    const tag: number = buf[offset];
+    if ((tag & 0x1f) === 0x1f) {
+      return null;
+    }
+    if (offset + 1 >= limit) {
+      return null;
+    }
+    const lenByte: number = buf[offset + 1];
+    let len: number = 0;
+    let valueStart: number = offset + 2;
+    if ((lenByte & 0x80) === 0) {
+      len = lenByte;
+    } else {
+      const octets: number = lenByte & 0x7f;
+      if (octets === 0 || octets > 4 || offset + 2 + octets > limit) {
+        return null;
+      }
+      valueStart = offset + 2 + octets;
+      for (let i: number = 0; i < octets; i++) {
+        len = (len * 256) + buf[offset + 2 + i];
+      }
+      if (octets === 1 && len < 0x80) {
+        return null;
+      }
+      if (octets > 1 && buf[offset + 2] === 0) {
+        return null;
+      }
+    }
+    const valueEnd: number = valueStart + len;
+    if (len < 0 || valueEnd > limit) {
+      return null;
+    }
+    return { tag, valueStart, valueEnd, nextOffset: valueEnd };
+  }
+
+  private static extractDerSanIpBytes(der: Uint8Array): Array<Uint8Array> {
+    const ips: Array<Uint8Array> = [];
+    const certTlv: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, 0, der.length);
+    if (certTlv === null || certTlv.tag !== 0x30) {
+      return ips;
+    }
+    const tbsTlv: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, certTlv.valueStart, certTlv.valueEnd);
+    if (tbsTlv === null || tbsTlv.tag !== 0x30) {
+      return ips;
+    }
+    let pos: number = tbsTlv.valueStart;
+    while (pos < tbsTlv.valueEnd) {
+      const field: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, pos, tbsTlv.valueEnd);
+      if (field === null) {
+        break;
+      }
+      pos = field.nextOffset;
+      if (field.tag !== 0xa3) {
+        continue;
+      }
+      const extSeq: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, field.valueStart, field.valueEnd);
+      if (extSeq === null || extSeq.tag !== 0x30) {
+        return ips;
+      }
+      let extPos: number = extSeq.valueStart;
+      while (extPos < extSeq.valueEnd) {
+        const ext: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, extPos, extSeq.valueEnd);
+        if (ext === null) {
+          break;
+        }
+        extPos = ext.nextOffset;
+        if (ext.tag !== 0x30) {
+          continue;
+        }
+        const oid: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, ext.valueStart, ext.valueEnd);
+        if (
+          oid === null ||
+          oid.tag !== 0x06 ||
+          (oid.valueEnd - oid.valueStart) !== 3 ||
+          der[oid.valueStart] !== 0x55 ||
+          der[oid.valueStart + 1] !== 0x1d ||
+          der[oid.valueStart + 2] !== 0x11
+        ) {
+          continue;
+        }
+        let nextTlv: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, oid.nextOffset, ext.valueEnd);
+        if (nextTlv !== null && nextTlv.tag === 0x01) {
+          nextTlv = OpenMeetingHttpClient.readDerTlv(der, nextTlv.nextOffset, ext.valueEnd);
+        }
+        if (nextTlv === null || nextTlv.tag !== 0x04) {
+          continue;
+        }
+        const generalNames: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, nextTlv.valueStart, nextTlv.valueEnd);
+        if (generalNames === null || generalNames.tag !== 0x30) {
+          continue;
+        }
+        let gnPos: number = generalNames.valueStart;
+        while (gnPos < generalNames.valueEnd) {
+          const gn: DerTlv | null = OpenMeetingHttpClient.readDerTlv(der, gnPos, generalNames.valueEnd);
+          if (gn === null) {
+            break;
+          }
+          gnPos = gn.nextOffset;
+          const ipLen: number = gn.valueEnd - gn.valueStart;
+          if (gn.tag === 0x87 && (ipLen === 4 || ipLen === 16)) {
+            ips.push(der.slice(gn.valueStart, gn.valueEnd));
+          }
+        }
+      }
+      break;
+    }
+    return ips;
+  }
+
+  private matchesIpBytes(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) {
       return false;
     }
-    if (rawEntry.length === 4) {
-      const ipv4: string = `${rawEntry[0]}.${rawEntry[1]}.${rawEntry[2]}.${rawEntry[3]}`;
-      if (ipv4 === cleanHost) {
-        return true;
+    for (let i: number = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        return false;
       }
     }
-    const decoded: string = this.utf8Decoder.decodeToString(rawEntry)
-      .split('\u0000')
-      .join('')
-      .trim()
-      .toLowerCase();
-    const parts: string[] = decoded.split(',');
-    for (let i: number = 0; i < parts.length; i++) {
-      const token: string = parts[i].trim();
-      if (
-        token === cleanHost ||
-        token === `ip:${cleanHost}` ||
-        token === `ip address:${cleanHost}`
-      ) {
-        return true;
-      }
-    }
-    return false;
+    return true;
   }
 
   private createUserCaValidator(): rcp.ValidationCallback {
@@ -299,18 +549,18 @@ export class OpenMeetingHttpClient {
         }
         await chain.validate(validateParam);
         if (isIp && ctx.host.length > 0) {
+          const targetIpBytes: Uint8Array | null = OpenMeetingHttpClient.parseIpLiteralBytes(ctx.host);
           const certs: Array<cert.X509Cert> = chain.getCertList();
-          if (certs.length === 0) {
+          if (targetIpBytes === null || certs.length === 0) {
             return false;
           }
-          const sanData = certs[0].getSubjectAltNames();
+          const leafEncoded: cert.EncodingBlob = await certs[0].getEncoded();
+          const sanIps: Array<Uint8Array> = OpenMeetingHttpClient.extractDerSanIpBytes(leafEncoded.data);
           let ipMatched: boolean = false;
-          if (sanData !== null && sanData.data !== undefined) {
-            for (let i: number = 0; i < sanData.data.length; i++) {
-              if (this.matchesSanIp(sanData.data[i], ctx.host)) {
-                ipMatched = true;
-                break;
-              }
+          for (let i: number = 0; i < sanIps.length; i++) {
+            if (this.matchesIpBytes(sanIps[i], targetIpBytes)) {
+              ipMatched = true;
+              break;
             }
           }
           if (!ipMatched) {
@@ -318,7 +568,8 @@ export class OpenMeetingHttpClient {
           }
         }
         return true;
-      } catch (_valErr) {
+      } catch (valErr) {
+        CohavoraLogger.warn('OpenMeetingHttp', 'validateUserCa', valErr as Object);
         return false;
       }
     };
@@ -367,6 +618,7 @@ export class OpenMeetingHttpClient {
     if (nextBase !== this.baseUrl || allowCleartext !== this.allowCleartext) {
       this.baseUrl = nextBase;
       this.allowCleartext = allowCleartext;
+      this.resetRcpSession();
     }
     return evalResult;
   }
@@ -379,6 +631,11 @@ export class OpenMeetingHttpClient {
       this.configureEndpoint(nextSession.serverBaseUrl, nextSession.allowHttpCleartext);
     }
     return this.authRevision;
+  }
+
+  public updateRefreshedSession(nextSession: AuthSession): void {
+    this.session = nextSession;
+    this.rejectedAtRevision = -1;
   }
 
   public currentAuthRevision(): number {
@@ -440,9 +697,61 @@ export class OpenMeetingHttpClient {
         creationE2eeRequired
       );
       lastError = singleOutcome.result;
+      if (lastError.ok) {
+        return lastError;
+      }
+
+      const canAttemptRefresh: boolean =
+        token.length > 0 &&
+        this.onTokenRefreshNeeded !== null &&
+        AuthRequestPolicy.canReplayAfterRefresh(path);
+      const rejectionV2: CredentialRejectionV2 = AuthRequestPolicy.classifyRejectionV2(
+        lastError.httpStatus,
+        lastError.errCode,
+        lastError.errMsg
+      );
+      if (canAttemptRefresh && rejectionV2 === CredentialRejectionV2.RECOVERABLE_ACCESS_EXPIRED) {
+        const refreshHandler = this.onTokenRefreshNeeded;
+        if (refreshHandler !== null) {
+          const outcome: TokenRefreshOutcome = await refreshHandler(token);
+          if (outcome.status === TokenRefreshStatus.REFRESHED && outcome.newToken.length > 0) {
+            if (requestRevision !== this.authRevision) {
+              return HttpApiResult.failure<T>(-2, 'Superseded by newer auth revision', opId, 0);
+            }
+            const replayOutcome = await this.executeSinglePost(
+              fullUrl,
+              path,
+              outcome.newToken,
+              opId,
+              bodyText,
+              requestRevision,
+              parser,
+              creationE2eeRequired
+            );
+            if (!replayOutcome.result.ok) {
+              this.notifyAuthRejectionIfNeeded(
+                requestRevision,
+                replayOutcome.result.httpStatus,
+                replayOutcome.result.errCode,
+                replayOutcome.result.errMsg
+              );
+            }
+            return replayOutcome.result;
+          }
+          return lastError;
+        }
+      }
+
+      if (lastError.httpStatus >= 400 || lastError.errCode > 0) {
+        this.notifyAuthRejectionIfNeeded(
+          requestRevision,
+          lastError.httpStatus,
+          lastError.errCode,
+          lastError.errMsg
+        );
+      }
       // Only retry transient pre-response transport failures (httpStatus === 0 && errCode === -1).
       if (
-        lastError.ok ||
         lastError.httpStatus >= 400 ||
         lastError.errCode > 0 ||
         lastError.httpStatus > 0 ||
@@ -494,7 +803,9 @@ export class OpenMeetingHttpClient {
     body['token'] = pushToken.trim();
     body['appID'] = appId.trim();
     const bodyText: string = JSON.stringify(body);
-    this.sendDetachedPostAsync(fullUrl, headers, bodyText).catch(() => {});
+    this.sendDetachedPostAsync(fullUrl, headers, bodyText).catch((err: Object) => {
+      CohavoraLogger.warn('OpenMeetingHttp', 'unregisterPushToken', err);
+    });
   }
 
   private async sendDetachedPostAsync(
@@ -508,12 +819,14 @@ export class OpenMeetingHttpClient {
       const rcpHeaders: rcp.RequestHeaders = headers;
       const req: rcp.Request = new rcp.Request(fullUrl, 'POST', rcpHeaders, bodyText);
       await detachedSession.fetch(req);
-    } catch (_err) {
+    } catch (err) {
+      CohavoraLogger.warn('OpenMeetingHttp', 'sendDetachedPost', err as Object);
     } finally {
       if (detachedSession !== null) {
         try {
           detachedSession.close();
-        } catch (_closeErr) {
+        } catch (closeErr) {
+          CohavoraLogger.warn('OpenMeetingHttp', 'closeDetachedSession', closeErr as Object);
         }
       }
     }
@@ -600,7 +913,6 @@ export class OpenMeetingHttpClient {
       const errMsg: string = JsonFieldReader.str(parsed, 'errMsg', JsonFieldReader.str(parsed, 'errDlt'));
 
       if (errCode !== 0 || resp.statusCode >= 400) {
-        this.notifyAuthRejectionIfNeeded(requestRevision, resp.statusCode, errCode, errMsg);
         const layer: number = errCode !== 0 ? 4 : 2;
         return {
           result: HttpApiResult.failure<T>(
@@ -674,43 +986,134 @@ export class OpenMeetingHttpClient {
     if (!targetEval.isRequestAllowed()) {
       return HttpApiResult.failure<boolean>(-1, targetEval.getReason(), '');
     }
-    const token: string = this.session !== null ? this.session.imToken : '';
+    if (
+      overrideBaseUrl.trim().length > 0 &&
+      this.endpointEval.isRequestAllowed() &&
+      !ServiceEndpointPolicy.isSameOrigin(this.endpointEval, targetEval)
+    ) {
+      return HttpApiResult.failure<boolean>(-4, 'Origin mismatch rejected by endpoint policy', '');
+    }
+    const initialToken: string = this.session !== null ? this.session.imToken : '';
+    const requestRevision: number = this.authRevision;
     const opId: string = util.generateRandomUUID(true);
     const fullUrl: string = `${targetEval.canonicalUrl}${path}`;
-    const headers: Record<string, string> = AuthRequestPolicy.buildRequestHeaders(token, opId);
-    headers['Accept'] = 'text/event-stream';
+    const bodyText: string = JSON.stringify(bodyObject);
 
-    const rcpHeaders: rcp.RequestHeaders = headers;
-    const req: rcp.Request = new rcp.Request(fullUrl, 'POST', rcpHeaders, JSON.stringify(bodyObject));
-    const streamDecoder: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
-    const incomingCallback: rcp.IncomingDataCallback = (incomingData: ArrayBuffer): void => {
-      if (incomingData.byteLength > 0) {
-        const chunkText: string = streamDecoder.decodeToString(
-          new Uint8Array(incomingData),
-          { stream: true }
-        );
-        if (chunkText.length > 0) {
-          onChunk(chunkText);
+    const runSseOnce = async (bearerToken: string): Promise<HttpApiResult<boolean>> => {
+      const headers: Record<string, string> = AuthRequestPolicy.buildRequestHeaders(bearerToken, opId);
+      headers['Accept'] = 'text/event-stream';
+      const rcpHeaders: rcp.RequestHeaders = headers;
+      const req: rcp.Request = new rcp.Request(fullUrl, 'POST', rcpHeaders, bodyText);
+      const streamDecoder: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+      const incomingCallback: rcp.IncomingDataCallback = (incomingData: ArrayBuffer): void => {
+        if (incomingData.byteLength > 0) {
+          const chunkText: string = streamDecoder.decodeToString(
+            new Uint8Array(incomingData),
+            { stream: true }
+          );
+          if (chunkText.length > 0) {
+            onChunk(chunkText);
+          }
         }
+      };
+      req.destination = incomingCallback;
+
+      try {
+        const resp: rcp.Response = await this.ensureRcpSession().fetch(req);
+        if (resp.statusCode >= 300 && resp.statusCode < 400) {
+          return HttpApiResult.failure<boolean>(resp.statusCode, 'redirect blocked', opId, resp.statusCode);
+        }
+        if (resp.statusCode >= 400) {
+          return HttpApiResult.failure<boolean>(resp.statusCode, `HTTP ${resp.statusCode}`, opId, resp.statusCode);
+        }
+        return HttpApiResult.success<boolean>(true, opId, resp.statusCode);
+      } catch (err) {
+        const errMessage: string = SafeLogRedactor.redactText(
+          err instanceof Error ? err.message : String(err)
+        );
+        return HttpApiResult.failure<boolean>(-1, errMessage, opId, 0);
       }
     };
-    req.destination = incomingCallback;
 
-    try {
-      const resp: rcp.Response = await this.ensureRcpSession().fetch(req);
-      if (resp.statusCode >= 300 && resp.statusCode < 400) {
-        return HttpApiResult.failure<boolean>(resp.statusCode, 'redirect blocked', opId, resp.statusCode);
-      }
-      if (resp.statusCode >= 400) {
-        return HttpApiResult.failure<boolean>(resp.statusCode, `HTTP ${resp.statusCode}`, opId, resp.statusCode);
-      }
-      return HttpApiResult.success<boolean>(true, opId, resp.statusCode);
-    } catch (err) {
-      const errMessage: string = SafeLogRedactor.redactText(
-        err instanceof Error ? err.message : String(err)
-      );
-      return HttpApiResult.failure<boolean>(-1, errMessage, opId, 0);
+    const firstRes: HttpApiResult<boolean> = await runSseOnce(initialToken);
+    if (firstRes.ok) {
+      return firstRes;
     }
+    if (
+      initialToken.length > 0 &&
+      this.onTokenRefreshNeeded !== null &&
+      AuthRequestPolicy.canReplayAfterRefresh(path)
+    ) {
+      const rejV2: CredentialRejectionV2 = AuthRequestPolicy.classifyRejectionV2(
+        firstRes.httpStatus,
+        firstRes.errCode,
+        firstRes.errMsg
+      );
+      if (rejV2 === CredentialRejectionV2.RECOVERABLE_ACCESS_EXPIRED) {
+        const refreshHandler = this.onTokenRefreshNeeded;
+        if (refreshHandler !== null) {
+          const refreshOutcome: TokenRefreshOutcome = await refreshHandler(initialToken);
+          if (
+            refreshOutcome.status === TokenRefreshStatus.REFRESHED &&
+            refreshOutcome.newToken.length > 0 &&
+            requestRevision === this.authRevision
+          ) {
+            const replayRes: HttpApiResult<boolean> = await runSseOnce(refreshOutcome.newToken);
+            if (!replayRes.ok) {
+              this.notifyAuthRejectionIfNeeded(
+                requestRevision,
+                replayRes.httpStatus,
+                replayRes.errCode,
+                replayRes.errMsg
+              );
+            }
+            return replayRes;
+          }
+          return firstRes;
+        }
+      }
+    }
+    if (firstRes.httpStatus >= 400) {
+      this.notifyAuthRejectionIfNeeded(requestRevision, firstRes.httpStatus, firstRes.errCode, firstRes.errMsg);
+    }
+    return firstRes;
+  }
+
+  public async refreshToken(
+    refreshToken: string,
+    deviceId: string,
+    platform: string = 'harmonyos'
+  ): Promise<HttpApiResult<RefreshTokenResult>> {
+    const body: Record<string, Object> = {};
+    body['refreshToken'] = refreshToken;
+    body['deviceID'] = deviceId;
+    body['platform'] = platform;
+    return this.postJson<RefreshTokenResult>(
+      OpenMeetingEndpoints.USER_REFRESH_TOKEN,
+      body,
+      (data: Record<string, Object>): RefreshTokenResult | null =>
+        OpenMeetingJsonParsers.parseRefreshTokenResult(data)
+    );
+  }
+
+  public async listUserSessions(): Promise<HttpApiResult<Array<ActiveSessionInfo>>> {
+    const body: Record<string, Object> = {};
+    return this.postJson<Array<ActiveSessionInfo>>(
+      OpenMeetingEndpoints.USER_SESSIONS,
+      body,
+      (data: Record<string, Object>): Array<ActiveSessionInfo> =>
+        OpenMeetingJsonParsers.parseActiveSessionArray(JsonFieldReader.arr(data, 'sessions'))
+    );
+  }
+
+  public async revokeSession(sessionId: string): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['sessionID'] = sessionId;
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.USER_REVOKE_SESSION,
+      body,
+      (data: Record<string, Object>): boolean => JsonFieldReader.bool(data, 'revoked', true)
+    );
   }
 
   public async requestRoomCaptionAgent(
@@ -758,6 +1161,38 @@ export class OpenMeetingHttpClient {
     );
   }
 
+  public async advanceInviteKey(
+    callId: string,
+    step: string,
+    message: string = '',
+    proof: string = ''
+  ): Promise<HttpApiResult<InviteKeySignal>> {
+    const body: Record<string, Object> = {};
+    body['callID'] = callId;
+    body['keyStep'] = step;
+    if (message.length > 0) {
+      body['keyMessage'] = message;
+    }
+    if (proof.length > 0) {
+      body['keyProof'] = proof;
+    }
+    return this.postJson<InviteKeySignal>(
+      OpenMeetingEndpoints.CALL_ACCEPT,
+      body,
+      (data: Record<string, Object>): InviteKeySignal | null => {
+        const keyState: Record<string, Object> | null = JsonFieldReader.obj(data, 'keyState');
+        if (keyState === null) {
+          return null;
+        }
+        return {
+          step: JsonFieldReader.str(keyState, 'step'),
+          message: JsonFieldReader.str(keyState, 'message'),
+          proof: JsonFieldReader.str(keyState, 'proof')
+        };
+      }
+    );
+  }
+
   private notifyAuthRejectionIfNeeded(
     requestRevision: number,
     httpStatus: number,
@@ -765,6 +1200,22 @@ export class OpenMeetingHttpClient {
     errMsg: string
   ): void {
     if (requestRevision !== this.authRevision || this.rejectedAtRevision === requestRevision) {
+      return;
+    }
+    const rejectionV2: CredentialRejectionV2 = AuthRequestPolicy.classifyRejectionV2(
+      httpStatus,
+      errCode,
+      errMsg
+    );
+    if (
+      rejectionV2 === CredentialRejectionV2.NONE ||
+      rejectionV2 === CredentialRejectionV2.TRANSIENT_BACKEND_UNAVAILABLE
+    ) {
+      return;
+    }
+    if (this.onCredentialRejectedV2 !== null) {
+      this.rejectedAtRevision = requestRevision;
+      this.onCredentialRejectedV2(requestRevision, rejectionV2);
       return;
     }
     const rejection: CredentialRejection = AuthRequestPolicy.classifyRejection(

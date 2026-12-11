@@ -136,4 +136,30 @@ public final class ChatAttachmentNative {
         boolean force,
         String[] activePeerIdentitySidPairs,
         String[] validSenderIdentities);
+
+    public static native long nativeTextDedupCreate();
+    public static native void nativeTextDedupDestroy(long handle);
+    public static native void nativeTextDedupClear(long handle);
+    public static native boolean nativeTextDedupTryAdmit(
+        long handle,
+        long coordinatorSession,
+        long nativeRoomGeneration,
+        long participantIncarnation,
+        long encryptionRevision,
+        String roomSid,
+        String senderIdentity,
+        String wireMsgId,
+        long nowMs);
+    public static native String nativeFormatRemoteUiId(
+        String senderIdentity,
+        String wireMsgId,
+        long seq,
+        long localCounter);
+    public static native boolean nativeCanRemoteRecall(
+        String actorIdentity,
+        boolean entryIsMine,
+        String entrySenderIdentity);
+    public static native String nativeBuildAttachmentCacheFileName(
+        String scopeId,
+        String rawFileName);
 }

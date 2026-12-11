@@ -128,6 +128,7 @@ export function orgMemberToContactUser(member: OrgMember, existingFriends: Array
   }
   return {
     userId: member.userId,
+    account: member.account,
     nickname: member.nickname,
     remark: '',
     faceUrl: member.faceUrl,
@@ -161,6 +162,7 @@ export function contactUserKey(user: ContactUser): string {
 export function contactUserSameContent(a: ContactUser, b: ContactUser): boolean {
   return (
     a.userId === b.userId &&
+    a.account === b.account &&
     a.nickname === b.nickname &&
     a.remark === b.remark &&
     a.faceUrl === b.faceUrl &&

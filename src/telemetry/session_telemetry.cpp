@@ -8,6 +8,7 @@
 #include <limits>
 #include <set>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 namespace livekit::telemetry {
@@ -2514,6 +2515,7 @@ void SessionTelemetry::ReconcileAudioQualityExpectationOnStrand(
     state_.audio_concealed_ratio = -1.0;
     state_.audio_non_silent_concealed_ratio = -1.0;
     state_.audio_jitter_buffer_delay_ms = -1.0;
+    state_.audio_playout_ms = -1.0;
     state_.audio_jitter_buffer_target_delay_ms = -1.0;
     state_.audio_jitter_buffer_minimum_delay_ms = -1.0;
     state_.audio_inserted_ratio = -1.0;
@@ -3824,7 +3826,7 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             if (stream.quality_limitation_resolution_changes_available) {
                 ++resolution_supported;
             }
-            const auto key = std::to_string(pc_index) + "/" +
+            const auto key = pc_report.PeerKey(pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
             quality_seen.insert(key);
             auto& baseline = video_quality_baselines_[key];
@@ -3969,6 +3971,9 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
     state_.inbound_video_fps = -1.0;
     state_.video_decode_ms_per_frame = -1.0;
     state_.video_encode_ms_per_frame = -1.0;
+    VideoDelayCounter send_queue;
+    VideoDelayCounter assembly;
+    VideoDelayCounter jitter_buffer;
 
     std::set<std::string> inbound_codecs;
     std::set<std::string> outbound_codecs;
@@ -4080,7 +4085,7 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             }
             codec_supported += has_codec_detail;
 
-            const auto key = "in/" + std::to_string(video_pc_index) + "/" +
+            const auto key = "in/" + pc_report.PeerKey(video_pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
             video_seen.insert(key);
             auto& baseline = video_stats_baselines_[key];
@@ -4089,6 +4094,11 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             current.secondary_frames = stream.frames_decoded;
             current.dropped_frames = stream.frames_dropped;
             current.processing_seconds = stream.total_decode_time;
+            current.assembly = {stream.total_assembly_time.value_or(0.0),
+                stream.frames_assembled_from_multiple_packets.value_or(0),
+                stream.total_assembly_time.has_value() && stream.frames_assembled_from_multiple_packets.has_value()};
+            current.jitter_buffer = {stream.jitter_buffer_delay, stream.jitter_buffer_emitted_count,
+                stream.jitter_buffer_delay_available && stream.jitter_buffer_emitted_count_available};
             current.observed_at = received_at;
             current.availability_mask = mask;
             const bool availability_changed = baseline.initialized &&
@@ -4109,6 +4119,8 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             if (baseline.initialized && baseline.observed_at != Clock::time_point{} &&
                 received_at > baseline.observed_at) {
                 ++pipeline_warmed;
+                current.assembly.AddDelta(baseline.assembly, assembly);
+                current.jitter_buffer.AddDelta(baseline.jitter_buffer, jitter_buffer);
                 if (!(mask & kVideoSecondaryFrames)) decode_stream_coverage = false;
                 if ((mask & kVideoPrimaryFrames) != 0) {
                     state_.window_inbound_video_frames_received +=
@@ -4208,7 +4220,7 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             }
             codec_supported += has_codec_detail;
 
-            const auto key = "out/" + std::to_string(video_pc_index) + "/" +
+            const auto key = "out/" + pc_report.PeerKey(video_pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
             video_seen.insert(key);
             auto& baseline = video_stats_baselines_[key];
@@ -4216,6 +4228,8 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             current.primary_frames = stream.frames_encoded;
             current.secondary_frames = stream.frames_sent;
             current.processing_seconds = stream.total_encode_time;
+            current.send_queue = {stream.total_packet_send_delay.value_or(0.0), stream.packets_sent,
+                stream.total_packet_send_delay.has_value() && stream.packets_sent_available};
             current.observed_at = received_at;
             current.availability_mask = mask;
             const bool availability_changed = baseline.initialized &&
@@ -4234,6 +4248,7 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             if (baseline.initialized && baseline.observed_at != Clock::time_point{} &&
                 received_at > baseline.observed_at) {
                 ++pipeline_warmed;
+                current.send_queue.AddDelta(baseline.send_queue, send_queue);
                 if ((mask & kVideoPrimaryFrames) != 0) {
                     const auto delta = current.primary_frames -
                         baseline.primary_frames;
@@ -4275,6 +4290,9 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             static_cast<double>(state_.window_inbound_video_frames_dropped) /
             static_cast<double>(inbound_drop_denominator);
     }
+    state_.video_send_queue_ms_per_packet = send_queue.AverageMs();
+    state_.video_assembly_ms_per_frame = assembly.AverageMs();
+    state_.video_jitter_buffer_ms_per_frame = jitter_buffer.AverageMs();
     if (decoded_delta_for_time > 0) {
         state_.video_decode_ms_per_frame = decode_seconds_delta * 1000.0 /
             static_cast<double>(decoded_delta_for_time);
@@ -4338,6 +4356,98 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
     } else {
         state_.video_processing_availability = Availability::Valid;
         state_.video_processing_reason = "counter_delta_ms_per_frame_valid";
+    }
+
+    state_.video_source_streams = 0;
+    state_.video_source_width = 0;
+    state_.video_source_height = 0;
+    state_.video_source_frames = 0;
+    state_.video_source_fps = -1.0;
+    state_.video_source_vs_encoded_fps_delta = 0.0;
+    state_.video_source_vs_encoded_fps_delta_available = false;
+
+    std::uint64_t video_source_supported = 0;
+    std::uint64_t best_source_pixels = 0;
+    for (const auto& pc_report : report.reports) {
+        std::unordered_map<std::string, const VideoSourceStats*> sources_by_id;
+        sources_by_id.reserve(pc_report.video_sources.size());
+        std::unordered_map<std::string, double> max_encoded_fps_by_source;
+        for (const auto& src : pc_report.video_sources) {
+            ++state_.video_source_streams;
+            if (!src.id.empty()) {
+                sources_by_id.emplace(src.id, &src);
+            }
+            const bool fps_valid = src.frames_per_second_available &&
+                std::isfinite(src.frames_per_second) &&
+                src.frames_per_second >= 0.0;
+            const bool dims_valid = src.width_available && src.height_available;
+            if (dims_valid || src.frames_available || fps_valid) {
+                ++video_source_supported;
+            }
+            if (dims_valid) {
+                const auto pixels =
+                    static_cast<std::uint64_t>(src.width) * src.height;
+                if (pixels >= best_source_pixels &&
+                    (pixels > 0 || state_.video_source_width == 0)) {
+                    best_source_pixels = pixels;
+                    state_.video_source_width = src.width;
+                    state_.video_source_height = src.height;
+                }
+            }
+            if (src.frames_available) {
+                SaturatingAddUnsigned(
+                    state_.video_source_frames,
+                    static_cast<std::uint64_t>(src.frames));
+            }
+            if (fps_valid) {
+                state_.video_source_fps = (std::max)(
+                    state_.video_source_fps, src.frames_per_second);
+            }
+        }
+        for (const auto& stream : pc_report.outbound_rtp) {
+            if (!stream.kind_available || stream.kind != "video" ||
+                !stream.media_source_id_available ||
+                stream.media_source_id.empty() ||
+                !stream.frames_per_second_available ||
+                !std::isfinite(stream.frames_per_second) ||
+                stream.frames_per_second < 0.0) {
+                continue;
+            }
+            auto [it, inserted] = max_encoded_fps_by_source.emplace(
+                stream.media_source_id, stream.frames_per_second);
+            if (!inserted) {
+                it->second = (std::max)(it->second, stream.frames_per_second);
+            }
+        }
+        for (const auto& [source_id, max_encoded_fps] : max_encoded_fps_by_source) {
+            const auto src_it = sources_by_id.find(source_id);
+            if (src_it == sources_by_id.end()) continue;
+            const auto* src = src_it->second;
+            if (!src->frames_per_second_available ||
+                !std::isfinite(src->frames_per_second) ||
+                src->frames_per_second < 0.0) {
+                continue;
+            }
+            const double delta = src->frames_per_second - max_encoded_fps;
+            if (!state_.video_source_vs_encoded_fps_delta_available ||
+                delta > state_.video_source_vs_encoded_fps_delta) {
+                state_.video_source_vs_encoded_fps_delta = delta;
+            }
+            state_.video_source_vs_encoded_fps_delta_available = true;
+        }
+    }
+    if (state_.video_source_streams == 0) {
+        state_.video_source_availability = Availability::Unknown;
+        state_.video_source_reason = "no_video_source_stats";
+    } else if (video_source_supported == 0) {
+        state_.video_source_availability = Availability::Unsupported;
+        state_.video_source_reason = "video_source_fields_missing";
+    } else {
+        state_.video_source_availability = Availability::Valid;
+        state_.video_source_reason =
+            video_source_supported == state_.video_source_streams
+                ? "video_source_valid"
+                : "video_source_partial_coverage";
     }
 }
 
@@ -4632,7 +4742,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                 state_.inbound_pli_count += current.pli;
                 state_.inbound_fir_count += current.fir;
             }
-            const auto key = std::to_string(pc_index) + "/" +
+            const auto key = pc_report.PeerKey(pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
             inbound_seen.insert(key);
             update_baseline(inbound_network_baselines_[key], current, true);
@@ -4677,7 +4787,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                 state_.outbound_pli_count += current.pli;
                 state_.outbound_fir_count += current.fir;
             }
-            const auto key = std::to_string(pc_index) + "/" +
+            const auto key = pc_report.PeerKey(pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
             outbound_seen.insert(key);
             update_baseline(outbound_network_baselines_[key], current, false);
@@ -4865,7 +4975,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                     state_.remote_rtcp_fraction_lost_max,
                     stream.fraction_lost);
             }
-            const auto key = std::to_string(pc_index) + "/" +
+            const auto key = pc_report.PeerKey(pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
             if (!window_fields_valid) continue;
             ++remote_rtcp_window_supported;
@@ -4962,6 +5072,25 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
     state_.media_path_rtt_max_ms = -1.0;
     state_.media_available_outgoing_bitrate_bps = -1.0;
     state_.media_available_incoming_bitrate_bps = -1.0;
+    state_.data_channel_count = 0;
+    state_.data_channel_open_count = 0;
+    state_.data_channel_labels.clear();
+    state_.data_channel_states.clear();
+    state_.data_channel_messages_sent = 0;
+    state_.data_channel_messages_received = 0;
+    state_.data_channel_bytes_sent = 0;
+    state_.data_channel_bytes_received = 0;
+    state_.window_data_channel_messages_sent = 0;
+    state_.window_data_channel_messages_received = 0;
+    state_.window_data_channel_bytes_sent = 0;
+    state_.window_data_channel_bytes_received = 0;
+    state_.data_channel_tx_bitrate_bps = -1.0;
+    state_.data_channel_rx_bitrate_bps = -1.0;
+    state_.data_channel_message_rate = -1.0;
+    state_.remote_outbound_rtcp_streams = 0;
+    state_.remote_outbound_rtcp_reports_sent = 0;
+    state_.remote_outbound_rtcp_rtt_max_ms = -1.0;
+    state_.remote_outbound_rtcp_window_average_rtt_ms = -1.0;
     std::uint64_t transport_count = 0;
     std::uint64_t transport_traffic_supported = 0;
     std::uint64_t transport_traffic_warmed = 0;
@@ -4975,7 +5104,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
     for (const auto& pc_report : report.reports) {
         for (const auto& transport : pc_report.transports) {
             ++transport_count;
-            const auto key = std::to_string(pc_index) + "/" + transport.id;
+            const auto key = pc_report.PeerKey(pc_index) + "/" + transport.id;
             transports_seen.insert(key);
             auto& baseline = transport_baselines_[key];
             std::uint32_t traffic_mask = 0;
@@ -5212,6 +5341,234 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                 ? "selected_path_bandwidth_valid"
                 : "selected_path_bandwidth_partial_coverage";
     }
+
+    enum : std::uint8_t {
+        kDcMsgSent = 1u << 0,
+        kDcMsgRecv = 1u << 1,
+        kDcBytesSent = 1u << 2,
+        kDcBytesRecv = 1u << 3,
+    };
+    std::set<std::string> dc_labels;
+    std::set<std::string> dc_states;
+    std::set<std::string> dc_seen;
+    std::uint64_t dc_supported = 0;
+    std::uint64_t dc_warmed = 0;
+    pc_index = 0;
+    for (const auto& pc_report : report.reports) {
+        for (const auto& dc : pc_report.data_channels) {
+            ++state_.data_channel_count;
+            if (dc.label_available && !dc.label.empty()) {
+                dc_labels.insert(ControlledValue(
+                    dc.label, {"_reliable", "_lossy", "_data_track"}));
+            }
+            if (dc.state_available && !dc.state.empty()) {
+                const auto normalized_state = ControlledValue(
+                    dc.state, {"connecting", "open", "closing", "closed"});
+                dc_states.insert(normalized_state);
+                if (normalized_state == "open") {
+                    ++state_.data_channel_open_count;
+                }
+            }
+            std::uint8_t current_mask = 0;
+            if (dc.messages_sent_available) {
+                current_mask |= kDcMsgSent;
+                SaturatingAddUnsigned(
+                    state_.data_channel_messages_sent,
+                    static_cast<std::uint64_t>(dc.messages_sent));
+            }
+            if (dc.messages_received_available) {
+                current_mask |= kDcMsgRecv;
+                SaturatingAddUnsigned(
+                    state_.data_channel_messages_received,
+                    static_cast<std::uint64_t>(dc.messages_received));
+            }
+            if (dc.bytes_sent_available) {
+                current_mask |= kDcBytesSent;
+                SaturatingAddUnsigned(
+                    state_.data_channel_bytes_sent, dc.bytes_sent);
+            }
+            if (dc.bytes_received_available) {
+                current_mask |= kDcBytesRecv;
+                SaturatingAddUnsigned(
+                    state_.data_channel_bytes_received, dc.bytes_received);
+            }
+            const bool has_counters = current_mask != 0;
+            if (has_counters) {
+                ++dc_supported;
+            }
+            const auto key = pc_report.PeerKey(pc_index) + "/" +
+                (dc.id.empty() ? std::to_string(state_.data_channel_count) : dc.id);
+            dc_seen.insert(key);
+            auto& baseline = data_channel_baselines_[key];
+            const std::uint8_t common = baseline.availability_mask & current_mask;
+            bool reset = false;
+            if (baseline.initialized) {
+                if (((common & kDcMsgSent) != 0 && dc.messages_sent < baseline.messages_sent) ||
+                    ((common & kDcMsgRecv) != 0 && dc.messages_received < baseline.messages_received) ||
+                    ((common & kDcBytesSent) != 0 && dc.bytes_sent < baseline.bytes_sent) ||
+                    ((common & kDcBytesRecv) != 0 && dc.bytes_received < baseline.bytes_received)) {
+                    baseline.initialized = false;
+                    reset = true;
+                    ++state_.counter_resets;
+                }
+            }
+            if (baseline.initialized && !reset && common != 0 &&
+                baseline.observed_at != Clock::time_point{} &&
+                received_at > baseline.observed_at) {
+                const auto elapsed = std::chrono::duration<double>(
+                    received_at - baseline.observed_at).count();
+                if (elapsed > 0.0) {
+                    ++dc_warmed;
+                    std::uint64_t msg_delta = 0;
+                    if ((common & kDcMsgSent) != 0) {
+                        const auto d = dc.messages_sent - baseline.messages_sent;
+                        SaturatingAddUnsigned(state_.window_data_channel_messages_sent, d);
+                        msg_delta += d;
+                    }
+                    if ((common & kDcMsgRecv) != 0) {
+                        const auto d = dc.messages_received - baseline.messages_received;
+                        SaturatingAddUnsigned(state_.window_data_channel_messages_received, d);
+                        msg_delta += d;
+                    }
+                    if ((common & (kDcMsgSent | kDcMsgRecv)) != 0) {
+                        state_.data_channel_message_rate =
+                            (std::max)(0.0, state_.data_channel_message_rate) +
+                            static_cast<double>(msg_delta) / elapsed;
+                    }
+                    if ((common & kDcBytesSent) != 0) {
+                        const auto d = dc.bytes_sent - baseline.bytes_sent;
+                        SaturatingAddUnsigned(state_.window_data_channel_bytes_sent, d);
+                        state_.data_channel_tx_bitrate_bps =
+                            (std::max)(0.0, state_.data_channel_tx_bitrate_bps) +
+                            static_cast<double>(d) * 8.0 / elapsed;
+                    }
+                    if ((common & kDcBytesRecv) != 0) {
+                        const auto d = dc.bytes_received - baseline.bytes_received;
+                        SaturatingAddUnsigned(state_.window_data_channel_bytes_received, d);
+                        state_.data_channel_rx_bitrate_bps =
+                            (std::max)(0.0, state_.data_channel_rx_bitrate_bps) +
+                            static_cast<double>(d) * 8.0 / elapsed;
+                    }
+                }
+            }
+            baseline.messages_sent = dc.messages_sent;
+            baseline.messages_received = dc.messages_received;
+            baseline.bytes_sent = dc.bytes_sent;
+            baseline.bytes_received = dc.bytes_received;
+            baseline.availability_mask = current_mask;
+            baseline.observed_at = received_at;
+            baseline.initialized = has_counters;
+        }
+        ++pc_index;
+    }
+    for (auto it = data_channel_baselines_.begin();
+         it != data_channel_baselines_.end();) {
+        if (!dc_seen.contains(it->first)) it = data_channel_baselines_.erase(it);
+        else ++it;
+    }
+    state_.data_channel_labels = JoinValues(dc_labels);
+    state_.data_channel_states = JoinValues(dc_states);
+    set_window_category(state_.data_channel_count, dc_supported, dc_warmed,
+        state_.data_channel_availability, state_.data_channel_reason,
+        "no_data_channel_stats", "data_channel_fields_missing",
+        "data_channel_baseline_warming_up",
+        "data_channel_window_valid", "data_channel_partial_coverage");
+
+    std::uint64_t ro_supported = 0;
+    std::uint64_t ro_immediate_supported = 0;
+    std::uint64_t ro_window_supported = 0;
+    std::uint64_t ro_window_warmed = 0;
+    double ro_window_total_seconds = 0.0;
+    std::uint64_t ro_window_measurements = 0;
+    std::set<std::string> ro_seen;
+    pc_index = 0;
+    for (const auto& pc_report : report.reports) {
+        for (const auto& stream : pc_report.remote_outbound_rtp) {
+            ++state_.remote_outbound_rtcp_streams;
+            if (stream.reports_sent_available) {
+                SaturatingAddUnsigned(
+                    state_.remote_outbound_rtcp_reports_sent, stream.reports_sent);
+            }
+            const bool rtt_valid = stream.round_trip_time_available &&
+                std::isfinite(stream.round_trip_time) &&
+                stream.round_trip_time >= 0.0;
+            const bool window_fields_valid =
+                stream.total_round_trip_time_available &&
+                stream.round_trip_time_measurements_available &&
+                std::isfinite(stream.total_round_trip_time) &&
+                stream.total_round_trip_time >= 0.0;
+            if (rtt_valid || window_fields_valid || stream.reports_sent_available) {
+                ++ro_supported;
+            }
+            if (rtt_valid || stream.reports_sent_available) {
+                ++ro_immediate_supported;
+            }
+            if (rtt_valid) {
+                state_.remote_outbound_rtcp_rtt_max_ms = (std::max)(
+                    state_.remote_outbound_rtcp_rtt_max_ms,
+                    stream.round_trip_time * 1000.0);
+            }
+            if (!window_fields_valid) continue;
+            const auto key = pc_report.PeerKey(pc_index) + "/" +
+                (stream.id.empty() ? stream.ssrc : stream.id);
+            ++ro_window_supported;
+            ro_seen.insert(key);
+            auto& baseline = remote_outbound_rtcp_baselines_[key];
+            if (baseline.initialized &&
+                (stream.total_round_trip_time < baseline.total_round_trip_time ||
+                 stream.round_trip_time_measurements <
+                     baseline.round_trip_time_measurements)) {
+                baseline.initialized = false;
+                ++state_.counter_resets;
+            }
+            if (baseline.initialized) {
+                const auto measurements = stream.round_trip_time_measurements -
+                    baseline.round_trip_time_measurements;
+                const auto total = stream.total_round_trip_time -
+                    baseline.total_round_trip_time;
+                if (measurements > 0 && total >= 0.0) {
+                    ++ro_window_warmed;
+                    SaturatingAddUnsigned(ro_window_measurements, measurements);
+                    ro_window_total_seconds += total;
+                }
+            }
+            baseline.total_round_trip_time = stream.total_round_trip_time;
+            baseline.round_trip_time_measurements =
+                stream.round_trip_time_measurements;
+            baseline.initialized = true;
+        }
+        ++pc_index;
+    }
+    for (auto it = remote_outbound_rtcp_baselines_.begin();
+         it != remote_outbound_rtcp_baselines_.end();) {
+        if (!ro_seen.contains(it->first)) it = remote_outbound_rtcp_baselines_.erase(it);
+        else ++it;
+    }
+    if (ro_window_measurements > 0) {
+        state_.remote_outbound_rtcp_window_average_rtt_ms =
+            ro_window_total_seconds * 1000.0 /
+            static_cast<double>(ro_window_measurements);
+    }
+    if (state_.remote_outbound_rtcp_streams == 0) {
+        state_.remote_outbound_rtcp_availability = Availability::Unknown;
+        state_.remote_outbound_rtcp_reason = "no_remote_outbound_rtcp_stats";
+    } else if (ro_supported == 0) {
+        state_.remote_outbound_rtcp_availability = Availability::Unsupported;
+        state_.remote_outbound_rtcp_reason = "remote_outbound_rtcp_fields_missing";
+    } else if (ro_immediate_supported == 0 &&
+               ro_window_supported > 0 &&
+               ro_window_warmed == 0) {
+        state_.remote_outbound_rtcp_availability = Availability::WarmingUp;
+        state_.remote_outbound_rtcp_reason = "remote_outbound_rtcp_baseline_warming_up";
+    } else {
+        state_.remote_outbound_rtcp_availability = Availability::Valid;
+        state_.remote_outbound_rtcp_reason =
+            ro_supported == state_.remote_outbound_rtcp_streams &&
+                    (ro_window_supported == 0 ||
+                     ro_window_warmed == ro_window_supported)
+                ? "remote_outbound_rtcp_valid"
+                : "remote_outbound_rtcp_partial_coverage";
+    }
     state_.last_sample_at = received_at;
 }
 
@@ -5219,6 +5576,7 @@ void SessionTelemetry::UpdateAudioStatsOnStrand(
     const RoomStatsReport& report,
     Clock::time_point received_at) {
     AssertOnStrand();
+    state_.audio_playout_ms = report.audio_playout_ms;
     std::uint64_t audio_streams = 0;
     std::uint64_t concealment_supported = 0;
     std::uint64_t concealment_warmed = 0;
@@ -5244,7 +5602,7 @@ void SessionTelemetry::UpdateAudioStatsOnStrand(
         for (const auto& stream : pc_report.inbound_rtp) {
             if (!stream.kind_available || stream.kind != "audio") continue;
             ++audio_streams;
-            const auto key = std::to_string(pc_index) + "/" +
+            const auto key = pc_report.PeerKey(pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
             seen.insert(key);
             const bool concealment_fields = stream.total_samples_received_available &&
@@ -5454,6 +5812,88 @@ void SessionTelemetry::UpdateAudioStatsOnStrand(
             ? "audio_quality_window_valid" : "audio_quality_partial_coverage";
     }
     ReconcileAudioQualityExpectationOnStrand(false);
+
+    state_.audio_source_streams = 0;
+    state_.audio_source_level = -1.0;
+    state_.audio_echo_return_loss_db = 0.0;
+    state_.audio_echo_return_loss_available = false;
+    state_.audio_echo_return_loss_enhancement_db = 0.0;
+    state_.audio_echo_return_loss_enhancement_available = false;
+
+    std::uint64_t audio_source_supported = 0;
+    std::uint64_t audio_echo_supported = 0;
+    for (const auto& pc_report : report.reports) {
+        for (const auto& src : pc_report.audio_sources) {
+            ++state_.audio_source_streams;
+            const bool level_valid = src.audio_level_available &&
+                std::isfinite(src.audio_level) && src.audio_level >= 0.0;
+            const bool energy_valid = src.total_audio_energy_available &&
+                std::isfinite(src.total_audio_energy) &&
+                src.total_audio_energy >= 0.0;
+            const bool dur_valid = src.total_samples_duration_available &&
+                std::isfinite(src.total_samples_duration) &&
+                src.total_samples_duration >= 0.0;
+            const bool erl_valid = src.echo_return_loss_available &&
+                std::isfinite(src.echo_return_loss);
+            const bool erle_valid = src.echo_return_loss_enhancement_available &&
+                std::isfinite(src.echo_return_loss_enhancement);
+            if (level_valid || energy_valid || dur_valid || erl_valid || erle_valid) {
+                ++audio_source_supported;
+            }
+            if (level_valid) {
+                state_.audio_source_level = (std::max)(
+                    state_.audio_source_level, src.audio_level);
+            }
+            if (erl_valid) {
+                if (!state_.audio_echo_return_loss_available ||
+                    src.echo_return_loss < state_.audio_echo_return_loss_db) {
+                    state_.audio_echo_return_loss_db = src.echo_return_loss;
+                }
+                state_.audio_echo_return_loss_available = true;
+            }
+            if (erle_valid) {
+                if (!state_.audio_echo_return_loss_enhancement_available ||
+                    src.echo_return_loss_enhancement <
+                        state_.audio_echo_return_loss_enhancement_db) {
+                    state_.audio_echo_return_loss_enhancement_db =
+                        src.echo_return_loss_enhancement;
+                }
+                state_.audio_echo_return_loss_enhancement_available = true;
+            }
+            if (erl_valid || erle_valid) {
+                ++audio_echo_supported;
+            }
+        }
+    }
+    if (state_.audio_source_streams == 0) {
+        state_.audio_source_availability = Availability::Unknown;
+        state_.audio_source_reason = "no_audio_source_stats";
+        state_.audio_echo_availability = Availability::Unknown;
+        state_.audio_echo_reason = "no_audio_source_stats";
+    } else {
+        if (audio_source_supported == 0) {
+            state_.audio_source_availability = Availability::Unsupported;
+            state_.audio_source_reason = "audio_source_fields_missing";
+        } else {
+            state_.audio_source_availability = Availability::Valid;
+            state_.audio_source_reason =
+                audio_source_supported == state_.audio_source_streams
+                    ? "audio_source_valid"
+                    : "audio_source_partial_coverage";
+        }
+        if (audio_echo_supported == 0) {
+            state_.audio_echo_availability = Availability::Unsupported;
+            state_.audio_echo_reason = "audio_echo_fields_missing";
+        } else {
+            state_.audio_echo_availability = Availability::Valid;
+            state_.audio_echo_reason =
+                (audio_echo_supported == state_.audio_source_streams &&
+                 state_.audio_echo_return_loss_available &&
+                 state_.audio_echo_return_loss_enhancement_available)
+                    ? "audio_echo_metrics_valid"
+                    : "audio_echo_metrics_partial";
+        }
+    }
     state_.last_sample_at = received_at;
 }
 
@@ -6081,6 +6521,7 @@ Snapshot SessionTelemetry::BuildSnapshotOnStrand(Clock::time_point now) const {
             snapshot.availability != Availability::Unsupported) {
             snapshot.availability = Availability::Stale;
             snapshot.reason = "sample_stale";
+            snapshot.audio_playout_ms = -1.0;
             if (snapshot.native_video_freeze_availability == Availability::Valid) {
                 snapshot.native_video_freeze_availability = Availability::Stale;
                 snapshot.native_video_freeze_reason = "stats_sample_stale";

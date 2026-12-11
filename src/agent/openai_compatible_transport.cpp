@@ -1021,8 +1021,7 @@ QString buildCombinedSystemPrompt(const AgentChatRequest &req, bool includeClien
 		req.tools.cbegin(),
 		req.tools.cend(),
 		[](const AgentToolDefinition &t) {
-			return t.name == QStringLiteral("update_client_preferences") ||
-				t.name == QStringLiteral("set_join_media_preferences");
+			return t.name == QStringLiteral("update_client_preferences");
 		});
 	const bool hasContactProfileTools = std::any_of(
 		req.tools.cbegin(),
@@ -3193,14 +3192,20 @@ void SseEventFramer::reset() {
 	_core.Reset();
 }
 
-OpenAiCompatibleTransport::OpenAiCompatibleTransport() {
-	_remoteNam = std::make_unique<QNetworkAccessManager>();
-	_loopbackNam = std::make_unique<QNetworkAccessManager>();
-	_loopbackNam->setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
-}
+OpenAiCompatibleTransport::OpenAiCompatibleTransport() = default;
 
 QNetworkAccessManager &OpenAiCompatibleTransport::networkManagerFor(bool loopback) {
-	return loopback ? *_loopbackNam : *_remoteNam;
+	if (loopback) {
+		if (!_loopbackNam) {
+			_loopbackNam = std::make_unique<QNetworkAccessManager>();
+			_loopbackNam->setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+		}
+		return *_loopbackNam;
+	}
+	if (!_remoteNam) {
+		_remoteNam = std::make_unique<QNetworkAccessManager>();
+	}
+	return *_remoteNam;
 }
 
 AgentRequestHandle *OpenAiCompatibleTransport::sendChat(const AgentChatRequest &request, QObject *parent) {

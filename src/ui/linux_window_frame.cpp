@@ -518,6 +518,11 @@ void installLinuxWindowFrame(QWidget &window, LinuxWindowFrameOptions options) {
     // Only an owner explicitly choosing a custom title bar gets this fallback.
     if (!window.windowFlags().testFlag(Qt::FramelessWindowHint)) return;
     Q_ASSERT(window.isWindow() && !window.testAttribute(Qt::WA_WState_Created));
+    for (auto *child : window.findChildren<QObject *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (auto *existing = dynamic_cast<LinuxWindowFrame *>(child)) {
+            delete existing;
+        }
+    }
     new LinuxWindowFrame(window, std::move(options));
 }
 

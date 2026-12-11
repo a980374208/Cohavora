@@ -3,8 +3,6 @@ import {
   AppearanceMode,
   AppLocale,
   AppStrings,
-  ControlInputEvent,
-  ControlInputType,
   QosMetricsSnapshot,
   RemoteControlPhase,
   RemoteControlRole,
@@ -31,7 +29,6 @@ import {
   paletteForMode
 } from 'core_designsystem';
 import {
-  NativeRemoteControlSession,
   NativeVideoXComponent
 } from 'core_media';
 import {
@@ -41,7 +38,7 @@ import {
 } from './ScreenShareSheets';
 import { ShareStrings } from './ShareStrings';
 
-export const TOPIC_REMOTE_CONTROL: string = 'cohavora.remote_control';
+export const TOPIC_REMOTE_CONTROL: string = 'cohavora.remote-control.v2';
 
 @Component
 export struct ShareScreen {
@@ -65,6 +62,7 @@ export struct ShareScreen {
   @Prop @Watch('onAutoLaunchNonceChanged') autoLaunchNonce: number = 0;
   @Prop options: ShareProtectionOptions = createDefaultShareProtectionOptions();
   @Prop remoteControlState: RemoteControlSessionState = createIdleRemoteControlState();
+  @Prop remoteControlStatusNotice: string = '';
   @Prop qosStats: QosMetricsSnapshot = createEmptyQosSnapshot();
 
   @State consoleViewMode: 'auto' | 'remote' | 'local' = 'auto';
@@ -74,13 +72,9 @@ export struct ShareScreen {
   @State viewportHeight: number = 1;
   @State remoteTextInput: string = '';
   @State lastControlEcho: string = '';
-  private remoteSession: NativeRemoteControlSession | null = null;
   private hadRemoteSharer: boolean = false;
   private lastHandledAutoLaunchNonce: number = 0;
-  private lastDragX: number = 0;
   private lastDragY: number = 0;
-  private lastScrollSentMs: number = 0;
-  private pendingScrollDx: number = 0;
   private pendingScrollDy: number = 0;
   private lastControlEchoMs: number = 0;
 
@@ -95,6 +89,11 @@ export struct ShareScreen {
   onRequestRemoteControl: () => void = () => {};
   onReleaseRemoteControl: () => void = () => {};
   onSendRemoteControlPayload: (payload: ArrayBuffer) => void = (_buf: ArrayBuffer) => {};
+  onRemoteControlTap?: (nx: number, ny: number, button: number) => void;
+  onRemoteControlScroll?: (nx: number, ny: number, delta: number) => void;
+  onRemoteControlMove?: (nx: number, ny: number) => void;
+  onRemoteControlButton?: (nx: number, ny: number, button: number, down: boolean) => void;
+  onRemoteControlKey?: (code: number, down: boolean) => void;
 
   aboutToAppear(): void {
     this.hadRemoteSharer = this.remoteSharerId.trim().length > 0;
@@ -102,10 +101,6 @@ export struct ShareScreen {
   }
 
   aboutToDisappear(): void {
-    if (this.remoteSession !== null) {
-      this.remoteSession.close();
-      this.remoteSession = null;
-    }
   }
 
   onAutoLaunchNonceChanged(): void {
@@ -167,6 +162,12 @@ export struct ShareScreen {
       this.remoteControlState.role === RemoteControlRole.VIEWER_CONTROLLER;
   }
 
+  private isRemoteControlBusyOrActive(): boolean {
+    return this.remoteControlState.phase === RemoteControlPhase.ACTIVE ||
+      this.remoteControlState.phase === RemoteControlPhase.REQUESTING ||
+      this.remoteControlState.phase === RemoteControlPhase.PENDING_APPROVAL;
+  }
+
   private clampNorm(v: number): number {
     if (v < 0) {
       return 0;
@@ -177,38 +178,33 @@ export struct ShareScreen {
     return v;
   }
 
-  private dispatchControlEvent(
-    eventType: ControlInputType,
-    normX: number,
-    normY: number,
-    deltaX: number,
-    deltaY: number,
-    keyCode: number,
-    text: string
-  ): void {
-    const evt: ControlInputEvent = {
-      eventType: eventType,
-      normalizedX: this.clampNorm(normX),
-      normalizedY: this.clampNorm(normY),
-      deltaX: deltaX,
-      deltaY: deltaY,
-      keyCode: keyCode,
-      text: text,
-      timestampMs: Date.now()
-    };
-    if (this.roomHandle <= 0) {
-      return;
-    }
-    if (this.remoteSession === null) {
-      this.remoteSession = new NativeRemoteControlSession(this.roomHandle);
-    }
-    const encoded: ArrayBuffer = this.remoteSession.encodeInput(evt);
-    this.onSendRemoteControlPayload(encoded);
-    const nowMs: number = evt.timestampMs;
+  private updateControlEcho(nx: number, ny: number): void {
+    const nowMs: number = Date.now();
     if (nowMs - this.lastControlEchoMs >= 200) {
       this.lastControlEchoMs = nowMs;
-      this.lastControlEcho = `(${evt.normalizedX.toFixed(2)}, ${evt.normalizedY.toFixed(2)})`;
+      this.lastControlEcho = `(${this.clampNorm(nx).toFixed(2)}, ${this.clampNorm(ny).toFixed(2)})`;
     }
+  }
+
+  private dispatchTap(nx: number, ny: number, button: number): void {
+    const cx: number = this.clampNorm(nx);
+    const cy: number = this.clampNorm(ny);
+    if (this.onRemoteControlTap !== undefined) {
+      this.onRemoteControlTap(cx, cy, button);
+    }
+    this.updateControlEcho(cx, cy);
+  }
+
+  private dispatchScroll(nx: number, ny: number, delta: number): void {
+    if (delta === 0) {
+      return;
+    }
+    const cx: number = this.clampNorm(nx);
+    const cy: number = this.clampNorm(ny);
+    if (this.onRemoteControlScroll !== undefined) {
+      this.onRemoteControlScroll(cx, cy, Math.round(delta));
+    }
+    this.updateControlEcho(cx, cy);
   }
 
   private updateOptionField(
@@ -254,55 +250,45 @@ export struct ShareScreen {
             const h: number = Math.max(1, this.viewportHeight);
             const nx: number = event.x / w;
             const ny: number = event.y / h;
-            this.dispatchControlEvent(ControlInputType.POINTER_DOWN, nx, ny, 0, 0, 0, '');
-            this.dispatchControlEvent(ControlInputType.POINTER_UP, nx, ny, 0, 0, 0, '');
+            this.dispatchTap(nx, ny, 1);
           })
           .gesture(
             PanGesture({ fingers: 1 })
               .onActionStart((event: GestureEvent) => {
-                this.lastDragX = event.offsetX;
                 this.lastDragY = event.offsetY;
-                this.pendingScrollDx = 0;
                 this.pendingScrollDy = 0;
-                this.lastScrollSentMs = 0;
               })
               .onActionUpdate((event: GestureEvent) => {
-                const dx: number = event.offsetX - this.lastDragX;
                 const dy: number = event.offsetY - this.lastDragY;
-                this.lastDragX = event.offsetX;
                 this.lastDragY = event.offsetY;
-                this.pendingScrollDx += dx;
                 this.pendingScrollDy += dy;
-                const nowMs: number = Date.now();
-                if (nowMs - this.lastScrollSentMs < 33) {
-                  return;
-                }
-                this.lastScrollSentMs = nowMs;
-                const w: number = Math.max(1, this.viewportWidth);
-                const h: number = Math.max(1, this.viewportHeight);
-                const sendDx: number = this.pendingScrollDx / w;
-                const sendDy: number = this.pendingScrollDy / h;
-                this.pendingScrollDx = 0;
-                this.pendingScrollDy = 0;
-                this.dispatchControlEvent(
-                  ControlInputType.SCROLL,
-                  0.5,
-                  0.5,
-                  sendDx,
-                  sendDy,
-                  0,
-                  ''
-                );
-              })
-              .onActionEnd(() => {
-                if (this.pendingScrollDx !== 0 || this.pendingScrollDy !== 0) {
+                const delta: number = Math.round(this.pendingScrollDy * 4);
+                if (delta !== 0) {
+                  this.pendingScrollDy = 0;
                   const w: number = Math.max(1, this.viewportWidth);
                   const h: number = Math.max(1, this.viewportHeight);
-                  const sendDx: number = this.pendingScrollDx / w;
-                  const sendDy: number = this.pendingScrollDy / h;
-                  this.pendingScrollDx = 0;
-                  this.pendingScrollDy = 0;
-                  this.dispatchControlEvent(ControlInputType.SCROLL, 0.5, 0.5, sendDx, sendDy, 0, '');
+                  let nx: number = 0.5;
+                  let ny: number = 0.5;
+                  if (event.fingerList.length > 0) {
+                    nx = event.fingerList[0].localX / w;
+                    ny = event.fingerList[0].localY / h;
+                  }
+                  this.dispatchScroll(nx, ny, delta);
+                }
+              })
+              .onActionEnd((event: GestureEvent) => {
+                const delta: number = Math.round(this.pendingScrollDy * 4);
+                this.pendingScrollDy = 0;
+                if (delta !== 0) {
+                  const w: number = Math.max(1, this.viewportWidth);
+                  const h: number = Math.max(1, this.viewportHeight);
+                  let nx: number = 0.5;
+                  let ny: number = 0.5;
+                  if (event.fingerList.length > 0) {
+                    nx = event.fingerList[0].localX / w;
+                    ny = event.fingerList[0].localY / h;
+                  }
+                  this.dispatchScroll(nx, ny, delta);
                 }
               })
           )
@@ -435,10 +421,19 @@ export struct ShareScreen {
               Text(
                 this.isRemoteControlActive()
                   ? ShareStrings.remoteControlActive()
-                  : ShareStrings.remoteControlIdle()
+                  : (this.remoteControlStatusNotice.length > 0
+                      ? this.remoteControlStatusNotice
+                      : (this.remoteControlState.phase === RemoteControlPhase.REQUESTING ||
+                         this.remoteControlState.phase === RemoteControlPhase.PENDING_APPROVAL
+                          ? AppStrings.get('remote_control_requested')
+                          : ShareStrings.remoteControlIdle()))
               )
                 .fontSize(12)
-                .fontColor(paletteForMode(this.themeMode).textSub)
+                .fontColor(
+                  this.remoteControlStatusNotice.length > 0 && !this.isRemoteControlBusyOrActive()
+                    ? paletteForMode(this.themeMode).warning
+                    : paletteForMode(this.themeMode).textSub
+                )
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
@@ -454,25 +449,25 @@ export struct ShareScreen {
               })
 
             Button(
-              this.isRemoteControlActive()
+              this.isRemoteControlBusyOrActive()
                 ? ShareStrings.releaseRemoteControl()
                 : ShareStrings.requestRemoteControl()
             )
               .height(34)
               .fontSize(12)
               .fontColor(
-                this.isRemoteControlActive()
+                this.isRemoteControlBusyOrActive()
                   ? '#FFFFFFFF'
                   : paletteForMode(this.themeMode).onAccent
               )
               .backgroundColor(
-                this.isRemoteControlActive()
+                this.isRemoteControlBusyOrActive()
                   ? paletteForMode(this.themeMode).danger
                   : paletteForMode(this.themeMode).accent
               )
               .borderRadius(999)
               .onClick(() => {
-                if (this.isRemoteControlActive()) {
+                if (this.isRemoteControlBusyOrActive()) {
                   this.onReleaseRemoteControl();
                 } else {
                   this.onRequestRemoteControl();
@@ -505,7 +500,13 @@ export struct ShareScreen {
                 .onClick(() => {
                   const txt: string = this.remoteTextInput;
                   if (txt.length > 0) {
-                    this.dispatchControlEvent(ControlInputType.TEXT_INPUT, 0.5, 0.5, 0, 0, 0, txt);
+                    if (this.onRemoteControlKey !== undefined) {
+                      for (let idx: number = 0; idx < txt.length; idx++) {
+                        const code: number = txt.charCodeAt(idx);
+                        this.onRemoteControlKey(code, true);
+                        this.onRemoteControlKey(code, false);
+                      }
+                    }
                     this.remoteTextInput = '';
                   }
                 })
@@ -517,8 +518,10 @@ export struct ShareScreen {
                 .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
                 .borderRadius(12)
                 .onClick(() => {
-                  this.dispatchControlEvent(ControlInputType.KEY_DOWN, 0.5, 0.5, 0, 0, 13, '');
-                  this.dispatchControlEvent(ControlInputType.KEY_UP, 0.5, 0.5, 0, 0, 13, '');
+                  if (this.onRemoteControlKey !== undefined) {
+                    this.onRemoteControlKey(13, true);
+                    this.onRemoteControlKey(13, false);
+                  }
                 })
             }
             .width('100%')

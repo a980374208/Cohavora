@@ -40,4 +40,8 @@
     <string name="net_default_contact_request_greeting">Requested to add you as a contact</string>
     <string name="net_time_range_instant">Instant Meeting</string>
     <string name="net_time_range_with_duration">%1$s · %2$d min</string>
+    <string name="net_pwd_err_current_required">Enter your current password.</string>
+    <string name="net_pwd_err_length">The password must contain 6-16 characters.</string>
+    <string name="net_pwd_err_mismatch">The new passwords do not match.</string>
+    <string name="net_pwd_err_same_as_current">The new password must be different from your current password.</string>
 </resources>

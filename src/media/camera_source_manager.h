@@ -43,6 +43,17 @@ struct CameraResolution {
     bool operator==(const CameraResolution&) const = default;
 };
 
+struct CameraStartStageTimingsUs {
+    uint64_t retire_previous_us = 0;
+    uint64_t factory_us = 0;
+    uint64_t init_us = 0;
+    uint64_t start_us = 0;
+    uint64_t first_frame_wait_us = 0;
+    uint64_t commit_us = 0;
+    uint64_t total_us = 0;
+    CameraStartResult result = CameraStartResult::InitFailed;
+};
+
 // Abstract capturer interface for testing and multi-backend extensibility
 class ICameraCapturer {
 public:
@@ -112,6 +123,7 @@ public:
     std::string GetActiveDevicePath() const;
     CameraCaptureConfig GetActiveConfig() const;
     CameraSwitchState GetSwitchState() const;
+    CameraStartStageTimingsUs GetLastStartTimingsUs() const;
 
     // Return user-selectable resolutions for the device; matching dimensions are merged keeping the highest FPS.
     static std::vector<CameraResolution> GetSupportedResolutions(
@@ -178,6 +190,7 @@ private:
 
     CameraSwitchState switch_state_{CameraSwitchState::Idle};
     std::atomic<uint64_t> switch_generation_{0};
+    CameraStartStageTimingsUs last_start_timings_us_;
 
     // Default-empty seams are installed only by the dedicated deterministic
     // regression. Production keeps the existing detached scheduling behavior.

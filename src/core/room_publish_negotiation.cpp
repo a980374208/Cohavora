@@ -8,6 +8,7 @@
 #include "local_video_track.h"
 #include "rtc_audio_source.h"
 #include "rtc_video_source.h"
+#include "rtc/packet_trailer.h"
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
 #include "api/jsep.h"
@@ -656,13 +657,43 @@ void Room::NegotiatePublisher(uint64_t generation) {
     });
 }
 
+void Room::RetireSenderBundleControls(
+    const std::shared_ptr<E2eeManager>& e2ee,
+    const std::string& identity,
+    const PublishedSenderBundle& bundle,
+    uint64_t generation,
+    const std::string& track_sid) {
+    for (const auto& retire_fn : bundle.retire_cryptors) {
+        if (retire_fn) {
+            try { retire_fn(); } catch (...) {}
+        }
+    }
+    if (!e2ee || identity.empty()) return;
+    for (const auto& id : bundle.track_ids) {
+        e2ee->RetireTrackControl(identity, id, generation);
+    }
+    if (!track_sid.empty()) {
+        e2ee->RetireTrackControl(identity, track_sid, generation);
+    }
+}
+
 void Room::RollbackPublishedSenderBundle(
     const webrtc::scoped_refptr<webrtc::PeerConnectionInterface>& pc,
     const PublishedSenderBundle& bundle) {
+    const bool had_cryptors = !bundle.retire_cryptors.empty();
+    for (const auto& retire_fn : bundle.retire_cryptors) {
+        if (retire_fn) {
+            try { retire_fn(); } catch (...) {}
+        }
+    }
     if (!pc) return;
     for (auto sender = bundle.senders.rbegin();
          sender != bundle.senders.rend(); ++sender) {
-        if (!*sender || !pc->RemoveTrackOrError(*sender).ok() || !bundle.screen_share) {
+        if (!*sender) continue;
+        if (had_cryptors) {
+            (*sender)->SetFrameTransformer(CreateMediaDiscarder());
+        }
+        if (!pc->RemoveTrackOrError(*sender).ok() || !bundle.screen_share) {
             continue;
         }
         for (const auto& transceiver : pc->GetTransceivers()) {
@@ -763,9 +794,11 @@ Room::AddTrackToPublisherAsync(
     }
 
     VideoPublishOptions publish_options;
+    webrtc::scoped_refptr<RtcVideoSource> rtc_video_source;
     if (auto video = std::dynamic_pointer_cast<LocalVideoTrack>(track)) {
         publish_options = video_publish_options.has_value()
             ? *video_publish_options : video->publish_options();
+        rtc_video_source = video->rtc_source();
         if (!publish_options.stream.empty()) {
             stream_id = publish_options.stream;
         }
@@ -797,6 +830,7 @@ Room::AddTrackToPublisherAsync(
         std::shared_ptr<AwaitableState<PublishedSenderBundle>> completion;
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
         webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track;
+        webrtc::scoped_refptr<RtcVideoSource> rtc_video_source;
         std::string stream_id;
         VideoPublishOptions publish_options;
         AudioPublishPolicy audio_publish_policy;
@@ -811,7 +845,7 @@ Room::AddTrackToPublisherAsync(
 #endif
     };
     auto* params = new AddTrackTaskParams{
-        shared_from_this(), completion, pc, rtc_track, stream_id,
+        shared_from_this(), completion, pc, rtc_track, rtc_video_source, stream_id,
         std::move(publish_options), std::move(resolved_audio_policy),
         generation, track->source() == TrackSource::ScreenShareVideo,
         encryption, encryption_identity, require_encryption,
@@ -1176,29 +1210,61 @@ Room::AddTrackToPublisherAsync(
                     "session changed during sender installation")));
                 return;
             }
+            const bool enable_trailer =
+                task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind &&
+                task.publish_options.frame_metadata_features &&
+                task.publish_options.frame_metadata_features->any();
+            webrtc::scoped_refptr<PacketTrailerTransformer> send_trailer;
+            if (enable_trailer) {
+                send_trailer = webrtc::make_ref_counted<PacketTrailerTransformer>(
+                    PacketTrailerTransformer::Direction::kSend,
+                    *task.publish_options.frame_metadata_features);
+                if (task.rtc_video_source) {
+                    task.rtc_video_source->SetFrameMetadataObserver(
+                        [trailer = send_trailer](int64_t capture_ts_us, const VideoFrameMetadata& meta) {
+                            trailer->StoreSendMetadata(capture_ts_us, meta);
+                        });
+                }
+            }
             if (task.require_encryption) {
                 try {
                     for (const auto& protected_sender : bundle.senders) {
+                        std::function<void()> retire_cryptor;
                         auto cryptor = task.encryption->CreateSenderCryptor(
                             WebRTCManager::Instance().signaling_thread(), task.encryption_identity,
                             protected_sender->track()->id(), task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind ? task.publish_options.video_codec : "opus",
                             task.generation, protected_sender == bundle.primary &&
                                 task.publish_options.auto_hardware_h264 &&
-                                task.publish_options.allow_vp8_fallback);
+                                task.publish_options.allow_vp8_fallback,
+                            &retire_cryptor);
                         if (!cryptor) throw std::runtime_error("media cryptor unavailable");
-                        protected_sender->SetFrameTransformer(std::move(cryptor));
+                        bundle.retire_cryptors.push_back(std::move(retire_cryptor));
+                        if (send_trailer) {
+                            protected_sender->SetFrameTransformer(
+                                CreateChainedFrameTransformer(send_trailer, std::move(cryptor)));
+                        } else {
+                            protected_sender->SetFrameTransformer(std::move(cryptor));
+                        }
                     }
                 } catch (...) {
                     task.room->RollbackPublishedSenderBundle(task.pc, bundle);
+                    Room::RetireSenderBundleControls(
+                        task.encryption, task.encryption_identity, bundle, task.generation);
                     FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
                         OperationKind::PublishTrack, OperationErrorCode::EncryptionFailed,
                         "e2ee_sender_binding", "media protection could not be installed; retry with a valid key", false)));
                     return;
                 }
+            } else if (send_trailer) {
+                for (const auto& sender : bundle.senders) {
+                    sender->SetFrameTransformer(send_trailer);
+                }
             }
             PublishedSenderBundle completed = bundle;
             if (!CompleteAwaitable(task.completion, std::move(completed))) {
                 task.room->RollbackPublishedSenderBundle(task.pc, bundle);
+                Room::RetireSenderBundleControls(
+                    task.encryption, task.encryption_identity, bundle, task.generation);
             }
         });
 
@@ -2643,6 +2709,15 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
         publish_e2ee = e2ee_manager_;
     }
     if (publish_e2ee && publish_e2ee->enabled()) {
+        if (auto video_track = std::dynamic_pointer_cast<LocalVideoTrack>(track)) {
+            if (auto vsrc = video_track->source()) {
+                vsrc->SetE2eeRequired(true);
+            }
+        } else if (auto audio_track = std::dynamic_pointer_cast<LocalAudioTrack>(track)) {
+            if (auto asrc = audio_track->source()) {
+                asrc->SetE2eeRequired(true);
+            }
+        }
         const auto local = local_participant();
         const auto codec = video_plan ? video_plan->effective_codec : std::string("opus");
         if ((track->kind() == TrackKind::Video && !video_plan) ||
@@ -2739,6 +2814,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
 
     PublishedSenderBundle sender_bundle;
     bool server_acknowledged = false;
+    std::string acknowledged_track_sid;
     try {
         co_await signal->SendAsync(effective_request);
         auto response = co_await WaitAwaitable<proto::TrackPublishedResponse>(
@@ -2748,6 +2824,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             OperationErrorCode::TrackPublishTimeout,
             "wait_track_published_ack");
         server_acknowledged = true;
+        acknowledged_track_sid = response.track().sid();
 
         release_ack();
 
@@ -2808,6 +2885,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             track->set_sid(response.track().sid());
             local->add_publication(publication);
             published_sender_track_ids_[track.get()] = sender_bundle.track_ids;
+            published_sender_crypto_retires_[track.get()] = sender_bundle.retire_cryptors;
             media_publication_policies_[track.get()] = publish_e2ee
                 ? publish_e2ee->AcquireMediaPublishPolicy() : nullptr;
             encryption_changed = RefreshParticipantEncryptionStatusLocked(local, &participant_encrypted);
@@ -2909,6 +2987,12 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
                 RollbackPublishedSenderBundle(publisher, sender_bundle);
             });
         }
+        RetireSenderBundleControls(
+            publish_e2ee,
+            local ? local->identity() : std::string{},
+            sender_bundle,
+            generation,
+            acknowledged_track_sid);
         if (server_acknowledged) {
             Log("ERROR", "PUBLISH_ROLLBACK",
                 "Local transaction failed after TrackPublished ACK; removed the sender and requested Publisher SDP renegotiation to reconcile server tracks");
@@ -3037,6 +3121,15 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
             }
         }
         if (planning_e2ee && planning_e2ee->enabled()) {
+            if (auto video_track = std::dynamic_pointer_cast<LocalVideoTrack>(item.track)) {
+                if (auto vsrc = video_track->source()) {
+                    vsrc->SetE2eeRequired(true);
+                }
+            } else if (auto audio_track = std::dynamic_pointer_cast<LocalAudioTrack>(item.track)) {
+                if (auto asrc = audio_track->source()) {
+                    asrc->SetE2eeRequired(true);
+                }
+            }
             const auto codec = video_plans[index] ? video_plans[index]->effective_codec : std::string("opus");
             if ((item.track->kind() == TrackKind::Video && !video_plans[index]) ||
                 (codec != "opus" && codec != "vp8" && codec != "h264" && codec != "vp9") ||
@@ -3255,6 +3348,8 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                 local->add_publication(pub);
                 published_sender_track_ids_[items[i].track.get()] =
                     sender_bundles[i].track_ids;
+                published_sender_crypto_retires_[items[i].track.get()] =
+                    sender_bundles[i].retire_cryptors;
                 media_publication_policies_[items[i].track.get()] = planning_e2ee
                     ? planning_e2ee->AcquireMediaPublishPolicy() : nullptr;
                 publications.push_back(pub);
@@ -3388,6 +3483,20 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                     }
                 }
             });
+        }
+        const std::string rollback_identity =
+            planning_local ? planning_local->identity() : std::string{};
+        for (std::size_t index = 0; index < sender_bundles.size(); ++index) {
+            const std::string ack_sid =
+                index < responses.size() ? responses[index].track().sid() : std::string{};
+            RetireSenderBundleControls(
+                planning_e2ee, rollback_identity, sender_bundles[index], generation, ack_sid);
+        }
+        if (planning_e2ee && !rollback_identity.empty()) {
+            for (std::size_t index = sender_bundles.size(); index < responses.size(); ++index) {
+                planning_e2ee->RetireTrackControl(
+                    rollback_identity, responses[index].track().sid(), generation);
+            }
         }
         if (server_acknowledged_any || add_track_dispatched_any) {
             Log("ERROR", "PUBLISH_BATCH_ROLLBACK",
@@ -3559,6 +3668,10 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
 
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
     std::vector<std::string> sender_track_ids;
+    std::vector<std::function<void()>> retire_cryptors;
+    std::shared_ptr<E2eeManager> remove_e2ee;
+    std::string remove_identity;
+    const std::string track_sid_snapshot = track->sid();
     {
         std::lock_guard lock(room_mutex_);
         if (generation != session_generation_.load(std::memory_order_acquire) ||
@@ -3569,9 +3682,17 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
                                  "room session changed while unpublishing");
         }
         pc = publisher_pc_;
+        remove_e2ee = e2ee_manager_;
+        if (local_participant_) {
+            remove_identity = local_participant_->identity();
+        }
         const auto owned = published_sender_track_ids_.find(track.get());
         if (owned != published_sender_track_ids_.end()) {
             sender_track_ids = owned->second;
+        }
+        const auto owned_retires = published_sender_crypto_retires_.find(track.get());
+        if (owned_retires != published_sender_crypto_retires_.end()) {
+            retire_cryptors = owned_retires->second;
         }
     }
     if (!pc || !WebRTCManager::Instance().signaling_thread()) {
@@ -3590,19 +3711,22 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
                     "remove_sender", "room is retired")));
             }
         });
+    const auto rtc_track_id = track->rtc_track()->id();
+    const auto retire_track_ids_copy = sender_track_ids;
     struct RemoveTrackTaskParams {
         std::shared_ptr<Room> room;
         std::shared_ptr<AwaitableState<void>> completion;
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
         webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track;
         std::vector<std::string> sender_track_ids;
+        std::vector<std::function<void()>> retire_cryptors;
         uint64_t generation = 0;
         bool screen_share = false;
         std::shared_ptr<PublisherMutationGuard> mutation_guard;
     };
     auto* params = new RemoveTrackTaskParams{
         shared_from_this(), completion, pc, track->rtc_track(),
-        std::move(sender_track_ids), generation,
+        std::move(sender_track_ids), std::move(retire_cryptors), generation,
         track->source() == TrackSource::ScreenShareVideo,
         std::move(mutation_guard)};
     WebRTCManager::Instance().signaling_thread()->PostTask([params]() {
@@ -3637,7 +3761,16 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
             return;
         }
 
+        const bool had_cryptors = !task.retire_cryptors.empty();
+        for (auto& retire_fn : task.retire_cryptors) {
+            if (retire_fn) {
+                try { retire_fn(); } catch (...) {}
+            }
+        }
         for (const auto& sender : senders) {
+            if (had_cryptors) {
+                sender->SetFrameTransformer(CreateMediaDiscarder());
+            }
             const auto result = task.pc->RemoveTrackOrError(sender);
             if (!result.ok()) {
                 FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
@@ -3686,8 +3819,16 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
         std::lock_guard lock(room_mutex_);
         if (IsNativeGenerationCurrentLocked(generation)) {
             published_sender_track_ids_.erase(track.get());
+            published_sender_crypto_retires_.erase(track.get());
             media_publication_policies_.erase(track.get());
         }
+    }
+    if (remove_e2ee && !remove_identity.empty()) {
+        for (const auto& id : retire_track_ids_copy) {
+            remove_e2ee->RetireTrackControl(remove_identity, id, generation);
+        }
+        remove_e2ee->RetireTrackControl(remove_identity, rtc_track_id, generation);
+        remove_e2ee->RetireTrackControl(remove_identity, track_sid_snapshot, generation);
     }
 }
 
@@ -3846,6 +3987,12 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::UnpublishLocalTrackAsyn
             }
 
             local->remove_publication(track_sid);
+            if (e2ee_manager_ && !local->identity().empty()) {
+                if (const auto rtc_t = track->rtc_track()) {
+                    e2ee_manager_->RetireTrackControl(local->identity(), rtc_t->id(), generation);
+                }
+                e2ee_manager_->RetireTrackControl(local->identity(), track_sid, generation);
+            }
             published_track_records_.erase(
                 std::remove_if(published_track_records_.begin(),
                                published_track_records_.end(),

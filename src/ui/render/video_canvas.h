@@ -3,6 +3,7 @@
 #include <QtWidgets/QWidget>
 #include <QtCore/QTimer>
 #include <QtCore/QPointer>
+#include <QtCore/QPointF>
 #include <QtGui/QImage>
 #include "render/video_layout.h"
 #include "render/video_render_frame.h"
@@ -48,6 +49,9 @@ public:
                            ToolTipProvider toolTip = {});
     void updateTilePresentation(const std::string& key, bool hasVideo);
     void setStageOverlay(QWidget* widget);
+    void addRemoteInputExclusionWidget(QWidget* widget);
+    void removeRemoteInputExclusionWidget(QWidget* widget);
+    bool acceptsRemoteInputAt(const std::string& key, const QPointF& localPos) const;
     // Optional full-canvas viewing destination, in logical pixels.
     void setVideoDestination(const std::string& key, const QRectF& rect);
     QRectF videoContentRect(const std::string& key) const;
@@ -102,6 +106,7 @@ protected:
 private:
     friend class ::ParticipantWindowInspectionAccess;
     std::string hitTest(const QPoint&, bool pinOnly = false) const;
+    bool isPointInExclusionWidget(const QPoint&) const;
     QPoint pointerLocalPos() const;
     void updateHovered(const QPoint&);
     void updateTileToolTip();
@@ -116,6 +121,7 @@ private:
         qint64 cacheKey = 0;
     };
     QPointer<QWidget> stage_overlay_;
+    std::vector<QPointer<QWidget>> remote_input_exclusion_widgets_;
     QImage stage_image_;
     bool stage_dirty_ = true, painting_stage_ = false;
     std::vector<VideoTileRect> tiles_;

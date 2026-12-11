@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../plugin/api/cohavora_audio_effect_api.h"
+#include "../plugin/plugin_host.h"
 #include "../rtc/audio_filter_plugin.h"
 #include "api/audio/audio_processing.h"
 
@@ -36,6 +38,9 @@ struct UplinkNoiseSuppressionConfig {
     std::string plugin_library_path;
     std::string plugin_options_json = "{}";
     AudioFilterStreamInfo stream_info;
+    bool e2ee_required = false;
+    bool allow_builtin_fallback = false;
+    uint64_t frame_overrun_budget_us = 4000;
 };
 
 struct UplinkNoiseSuppressionStatus {
@@ -66,7 +71,7 @@ UplinkNoiseSuppressionStatus ProbeAiNoiseFilterAvailability(
 class UplinkNoiseSuppressor final {
 public:
     UplinkNoiseSuppressor() = default;
-    ~UplinkNoiseSuppressor() = default;
+    ~UplinkNoiseSuppressor();
 
     UplinkNoiseSuppressor(const UplinkNoiseSuppressor&) = delete;
     UplinkNoiseSuppressor& operator=(const UplinkNoiseSuppressor&) = delete;
@@ -74,10 +79,15 @@ public:
     // Configures backend & resolves/loads any AI filter plugin OFF the hot audio path.
     UplinkNoiseSuppressionStatus Configure(const UplinkNoiseSuppressionConfig& config);
 
+    // Enforces or relaxes mandatory E2EE admission at runtime, immediately retiring
+    // any active unsigned external audio processor when required becomes true.
+    UplinkNoiseSuppressionStatus SetE2eeRequired(bool required);
+
     // Releases active per-channel filter sessions while retaining configuration.
     void Reset();
 
     UplinkNoiseSuppressionStatus status() const;
+    cohavora_platform_3a_directive GetPlatform3aDirective() const;
 
     // Processes an interleaved 16-bit PCM frame in place when AiFilterPlugin is active.
     // Returns true if the AI plugin transformed the frame; returns false when disabled,
@@ -103,6 +113,10 @@ public:
 
 private:
     static constexpr uint64_t kCircuitBreakerErrorThreshold = 3;
+    static constexpr uint64_t kCircuitBreakerOverrunThreshold = 3;
+
+    void releaseActiveC11InstanceLocked();
+    void shrinkScratchBuffersLocked();
 
     bool ensureSessionsAndScratchLocked(
         int sample_rate_hz,
@@ -117,12 +131,17 @@ private:
     std::shared_ptr<AudioFilterPlugin> plugin_;
     std::vector<std::unique_ptr<AudioFilterSession>> sessions_;
 
+    cohavora::plugin::PluginHost::ScopedLease c11_host_lease_;
+    const cohavora_audio_effect_descriptor_v1* c11_desc_ = nullptr;
+    void* c11_instance_ = nullptr;
+
     ActiveNoiseSuppressionBackend active_backend_ = ActiveNoiseSuppressionBackend::Disabled;
     std::string active_plugin_id_;
     uint64_t plugin_frames_processed_ = 0;
     uint64_t fallback_frames_processed_ = 0;
     uint64_t plugin_errors_ = 0;
     uint64_t consecutive_errors_ = 0;
+    uint64_t consecutive_overruns_ = 0;
     bool plugin_faulted_ = false;
     std::string last_error_code_;
 

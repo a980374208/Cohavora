@@ -11,6 +11,35 @@ namespace livekit {
 
 namespace {
 constexpr const char* kDataTrackGetSchemaRpcMethod = "lk.internal.data_track.get_schema";
+
+bool IsRunningOnExecutorThread(const asio::any_io_executor& executor) noexcept {
+    if (!executor) {
+        return false;
+    }
+    if (const auto* io_exec = executor.target<asio::io_context::executor_type>()) {
+        return io_exec->running_in_this_thread();
+    }
+    if (const auto* strand_exec =
+            executor.target<asio::strand<asio::io_context::executor_type>>()) {
+        return strand_exec->running_in_this_thread();
+    }
+    if (const auto* strand_any =
+            executor.target<asio::strand<asio::any_io_executor>>()) {
+        return strand_any->running_in_this_thread();
+    }
+    if (const auto* legacy_strand = executor.target<asio::io_context::strand>()) {
+        return legacy_strand->running_in_this_thread();
+    }
+    if (const auto* pool_exec = executor.target<asio::thread_pool::executor_type>()) {
+        return pool_exec->running_in_this_thread();
+    }
+    if (const auto* strand_pool =
+            executor.target<asio::strand<asio::thread_pool::executor_type>>()) {
+        return strand_pool->running_in_this_thread();
+    }
+    return false;
+}
+
 proto::SignalRequest StoreSchemaRequest(const DataTrackSchemaId& id, const std::string& definition) {
     proto::SignalRequest req;
     auto* blob = req.mutable_store_data_blob_request()->mutable_blob();
@@ -219,24 +248,7 @@ std::optional<std::string> Room::GetDataTrackSchemaSync(
         }
     }
 
-    const bool on_executor_thread = [&]() -> bool {
-        if (const auto* io_exec = executor_.target<asio::io_context::executor_type>()) {
-            return io_exec->running_in_this_thread();
-        }
-        if (const auto* strand_exec =
-                executor_.target<asio::strand<asio::io_context::executor_type>>()) {
-            return strand_exec->running_in_this_thread();
-        }
-        if (const auto* strand_any =
-                executor_.target<asio::strand<asio::any_io_executor>>()) {
-            return strand_any->running_in_this_thread();
-        }
-        if (const auto* pool_exec = executor_.target<asio::thread_pool::executor_type>()) {
-            return pool_exec->running_in_this_thread();
-        }
-        return false;
-    }();
-    if (on_executor_thread) {
+    if (IsRunningOnExecutorThread(executor_)) {
         Log("DATA_TRACK", "SCHEMA_SYNC_ON_EXECUTOR",
             "GetSchema called synchronously on room executor thread; use GetSchemaAsync");
         return std::nullopt;
@@ -446,8 +458,24 @@ Room::PublishLocalDataTrackSync(const DataTrackPublishOptions& options, uint64_t
     if (retired()) {
         return Res::Failure({PublishDataTrackErrorCode::Disconnected, "Room is retired"});
     }
-    auto promise = std::make_shared<std::promise<Res>>();
-    auto future = promise->get_future();
+    if (IsRunningOnExecutorThread(executor_)) {
+        Log("DATA_TRACK", "PUBLISH_SYNC_ON_EXECUTOR",
+            "PublishLocalDataTrackSync called on room executor thread; use PublishLocalDataTrackAsync");
+        return Res::Failure({
+            PublishDataTrackErrorCode::Internal,
+            "PublishDataTrack called synchronously on room executor thread; use PublishDataTrackAsync",
+        });
+    }
+
+    struct SyncPublishBox {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool settled = false;
+        bool timed_out = false;
+        std::optional<Res> value;
+        asio::cancellation_signal cancel_sig;
+    };
+    auto box = std::make_shared<SyncPublishBox>();
     std::chrono::milliseconds wait_budget = std::chrono::seconds(11);
     {
         std::lock_guard lock(room_mutex_);
@@ -455,25 +483,47 @@ Room::PublishLocalDataTrackSync(const DataTrackPublishOptions& options, uint64_t
     }
 
     auto self = shared_from_this();
-    livekit::safe_co_spawn(executor_, [self, options, generation, promise]() -> asio::awaitable<void> {
-        try {
-            auto result = co_await self->PublishLocalDataTrackAsync(options, generation);
-            promise->set_value(std::move(result));
-        } catch (const std::exception& e) {
+    asio::co_spawn(
+        executor_,
+        [self, options, generation, box]() -> asio::awaitable<void> {
+            std::optional<Res> out;
             try {
-                promise->set_value(Res::Failure({PublishDataTrackErrorCode::Internal, e.what()}));
-            } catch (...) {}
-        } catch (...) {
-            try {
-                promise->set_value(Res::Failure({PublishDataTrackErrorCode::Internal, "unknown error"}));
-            } catch (...) {}
-        }
-    });
+                out.emplace(co_await self->PublishLocalDataTrackAsync(options, generation));
+            } catch (const std::exception& e) {
+                out.emplace(Res::Failure({PublishDataTrackErrorCode::Internal, e.what()}));
+            } catch (...) {
+                out.emplace(Res::Failure({PublishDataTrackErrorCode::Internal, "unknown error"}));
+            }
 
-    if (future.wait_for(wait_budget) != std::future_status::ready) {
+            std::shared_ptr<LocalDataTrack> rollback_track;
+            {
+                std::lock_guard lock(box->mu);
+                if (box->timed_out) {
+                    if (out && out->ok()) {
+                        rollback_track = out->value();
+                    }
+                } else {
+                    box->value = std::move(out);
+                    box->settled = true;
+                }
+            }
+            box->cv.notify_all();
+            if (rollback_track) {
+                rollback_track->UnpublishDataTrack();
+            }
+        },
+        asio::bind_cancellation_slot(box->cancel_sig.slot(), asio::detached));
+
+    std::unique_lock lock(box->mu);
+    if (!box->cv.wait_for(lock, wait_budget, [&] { return box->settled; })) {
+        box->timed_out = true;
+        lock.unlock();
+        asio::post(executor_, [box] {
+            box->cancel_sig.emit(asio::cancellation_type::all);
+        });
         return Res::Failure({PublishDataTrackErrorCode::Timeout, "PublishDataTrack timed out"});
     }
-    return future.get();
+    return std::move(*box->value);
 }
 
 asio::awaitable<DataTrackResult<std::shared_ptr<LocalDataTrack>, PublishDataTrackError>>
@@ -605,15 +655,7 @@ Room::PublishLocalDataTrackAsync(DataTrackPublishOptions options, uint64_t gener
     pub_req->set_encryption(uses_e2ee ? proto::Encryption::GCM : proto::Encryption::NONE);
     SendDataTrackSignal(req, generation);
 
-    try {
-        auto result = co_await WaitAwaitable<Res>(
-            state,
-            pub_timeout,
-            OperationKind::PublishTrack,
-            OperationErrorCode::TrackPublishTimeout,
-            "publish_data_track");
-        co_return result;
-    } catch (const OperationError& err) {
+    auto cleanup_pending_publish = [&]() {
         bool was_pending = false;
         bool still_connected = false;
         {
@@ -628,14 +670,25 @@ Room::PublishLocalDataTrackAsync(DataTrackPublishOptions options, uint64_t gener
             unpub_req.mutable_unpublish_data_track_request()->set_pub_handle(pub_handle);
             SendDataTrackSignal(unpub_req, generation);
         }
+    };
+
+    try {
+        auto result = co_await WaitAwaitable<Res>(
+            state,
+            pub_timeout,
+            OperationKind::PublishTrack,
+            OperationErrorCode::TrackPublishTimeout,
+            "publish_data_track");
+        co_return result;
+    } catch (const OperationError& err) {
+        cleanup_pending_publish();
         const auto code = err.code() == OperationErrorCode::Cancelled ||
                 err.code() == OperationErrorCode::SessionClosed
             ? PublishDataTrackErrorCode::Disconnected
             : PublishDataTrackErrorCode::Timeout;
         co_return Res::Failure({code, err.what()});
     } catch (const std::exception& err) {
-        std::lock_guard lock(room_mutex_);
-        pending_data_track_publishes_.erase(pub_handle);
+        cleanup_pending_publish();
         co_return Res::Failure({PublishDataTrackErrorCode::Internal, err.what()});
     }
 }
@@ -977,8 +1030,24 @@ Room::SubscribeRemoteDataTrackSync(const std::string& track_sid,
     if (retired()) {
         return Res::Failure({SubscribeDataTrackErrorCode::Disconnected, "Room is retired"});
     }
-    auto promise = std::make_shared<std::promise<Res>>();
-    auto future = promise->get_future();
+    if (IsRunningOnExecutorThread(executor_)) {
+        Log("DATA_TRACK", "SUBSCRIBE_SYNC_ON_EXECUTOR",
+            "SubscribeRemoteDataTrackSync called on room executor thread; use SubscribeAsync");
+        return Res::Failure({
+            SubscribeDataTrackErrorCode::Internal,
+            "RemoteDataTrack::Subscribe called synchronously on room executor thread; use SubscribeAsync",
+        });
+    }
+
+    struct SyncSubscribeBox {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool settled = false;
+        bool timed_out = false;
+        std::optional<Res> value;
+        asio::cancellation_signal cancel_sig;
+    };
+    auto box = std::make_shared<SyncSubscribeBox>();
     std::chrono::milliseconds wait_budget = std::chrono::seconds(11);
     {
         std::lock_guard lock(room_mutex_);
@@ -986,25 +1055,47 @@ Room::SubscribeRemoteDataTrackSync(const std::string& track_sid,
     }
 
     auto self = shared_from_this();
-    livekit::safe_co_spawn(executor_, [self, track_sid, options, generation, promise]() -> asio::awaitable<void> {
-        try {
-            auto result = co_await self->SubscribeRemoteDataTrackAsync(track_sid, options, generation);
-            promise->set_value(std::move(result));
-        } catch (const std::exception& e) {
+    asio::co_spawn(
+        executor_,
+        [self, track_sid, options, generation, box]() -> asio::awaitable<void> {
+            std::optional<Res> out;
             try {
-                promise->set_value(Res::Failure({SubscribeDataTrackErrorCode::Internal, e.what()}));
-            } catch (...) {}
-        } catch (...) {
-            try {
-                promise->set_value(Res::Failure({SubscribeDataTrackErrorCode::Internal, "unknown error"}));
-            } catch (...) {}
-        }
-    });
+                out.emplace(co_await self->SubscribeRemoteDataTrackAsync(track_sid, options, generation));
+            } catch (const std::exception& e) {
+                out.emplace(Res::Failure({SubscribeDataTrackErrorCode::Internal, e.what()}));
+            } catch (...) {
+                out.emplace(Res::Failure({SubscribeDataTrackErrorCode::Internal, "unknown error"}));
+            }
 
-    if (future.wait_for(wait_budget) != std::future_status::ready) {
+            std::shared_ptr<DataTrackStream> rollback_stream;
+            {
+                std::lock_guard lock(box->mu);
+                if (box->timed_out) {
+                    if (out && out->ok()) {
+                        rollback_stream = out->value();
+                    }
+                } else {
+                    box->value = std::move(out);
+                    box->settled = true;
+                }
+            }
+            box->cv.notify_all();
+            if (rollback_stream) {
+                rollback_stream->Close();
+            }
+        },
+        asio::bind_cancellation_slot(box->cancel_sig.slot(), asio::detached));
+
+    std::unique_lock lock(box->mu);
+    if (!box->cv.wait_for(lock, wait_budget, [&] { return box->settled; })) {
+        box->timed_out = true;
+        lock.unlock();
+        asio::post(executor_, [box] {
+            box->cancel_sig.emit(asio::cancellation_type::all);
+        });
         return Res::Failure({SubscribeDataTrackErrorCode::Timeout, "RemoteDataTrack::Subscribe timed out"});
     }
-    return future.get();
+    return std::move(*box->value);
 }
 
 asio::awaitable<DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>>
@@ -1099,15 +1190,7 @@ Room::SubscribeRemoteDataTrackAsync(std::string track_sid,
         SendDataTrackSignal(req, generation);
     }
 
-    try {
-        auto res = co_await WaitAwaitable<Res>(
-            wait_state,
-            sub_timeout,
-            OperationKind::SendData,
-            OperationErrorCode::TrackPublishTimeout,
-            "subscribe_data_track");
-        co_return res;
-    } catch (const OperationError& err) {
+    auto cleanup_pending_subscribe = [&]() {
         bool send_unsub = false;
         {
             std::lock_guard lock(room_mutex_);
@@ -1135,12 +1218,25 @@ Room::SubscribeRemoteDataTrackAsync(std::string track_sid,
             upd->set_subscribe(false);
             SendDataTrackSignal(unsub_req, generation);
         }
+    };
+
+    try {
+        auto res = co_await WaitAwaitable<Res>(
+            wait_state,
+            sub_timeout,
+            OperationKind::SendData,
+            OperationErrorCode::TrackPublishTimeout,
+            "subscribe_data_track");
+        co_return res;
+    } catch (const OperationError& err) {
+        cleanup_pending_subscribe();
         const auto code = err.code() == OperationErrorCode::Cancelled ||
                 err.code() == OperationErrorCode::SessionClosed
             ? SubscribeDataTrackErrorCode::Disconnected
             : SubscribeDataTrackErrorCode::Timeout;
         co_return Res::Failure({code, err.what()});
     } catch (const std::exception& err) {
+        cleanup_pending_subscribe();
         co_return Res::Failure({SubscribeDataTrackErrorCode::Internal, err.what()});
     }
 }

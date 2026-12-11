@@ -1027,6 +1027,163 @@ internal class AutomationWsHost(
                     }
                 }
 
+                "GetMediaEffectsState" -> {
+                    val fx = app.meetingEngine.mediaEffectsController
+                    fx.refreshCatalog()
+                    val st = fx.state.value
+                    val catArr = JSONArray()
+                    for (item in st.catalog) {
+                        catArr.put(
+                            JSONObject()
+                                .put("pluginId", item.pluginId)
+                                .put("version", item.version)
+                                .put("isBuiltin", item.isBuiltin)
+                                .put("isSignedVerified", item.isSignedVerified)
+                                .put("active", item.active)
+                                .put("e2eeBlocked", item.e2eeBlocked)
+                                .put("supportsAudio", item.supportsAudio)
+                                .put("supportsVideo", item.supportsVideo)
+                        )
+                    }
+                    val diagObj = st.audioDiagnostics?.let { d ->
+                        JSONObject()
+                            .put("activeNsBackend", d.activeNsBackend)
+                            .put("framesProcessed", d.framesProcessed)
+                            .put("framesBypassed", d.framesBypassed)
+                            .put("pluginErrors", d.pluginErrors)
+                    } ?: JSONObject.NULL
+                    completeOnce(
+                        true,
+                        STATUS_OK,
+                        data = JSONObject()
+                            .put("runtimeBound", st.runtimeBound)
+                            .put("e2eeRequired", st.e2eeRequired)
+                            .put("videoSourceAttached", st.videoSourceAttached)
+                            .put("audioSourceBound", st.audioSourceBound)
+                            .put("hasActiveVideoEffect", st.videoConfig.hasAnyActiveEffect)
+                            .put("videoConfigJson", st.videoConfig.toJsonString())
+                            .put("audioDenoiseMode", st.audioDenoiseMode.name)
+                            .put("activeAudioPluginId", st.activeAudioPluginId)
+                            .put("e2eeBlockedPluginId", st.e2eeBlockedPluginId ?: JSONObject.NULL)
+                            .put("lastActionStatus", st.lastActionStatus)
+                            .put("lastActionError", st.lastActionError)
+                            .put("lastActionMessage", st.lastActionMessage ?: JSONObject.NULL)
+                            .put("audioDiagnostics", diagObj)
+                            .put("catalog", catArr)
+                    )
+                }
+
+                "SetVideoEffectConfig" -> {
+                    val fx = app.meetingEngine.mediaEffectsController
+                    val cur = fx.state.value.videoConfig
+                    val vbMode = req.optString("virtualBackgroundMode", "").trim().lowercase()
+                    val nextVb = when (vbMode) {
+                        "off" -> cur.virtualBackground.copy(mode = com.cohavora.core.media.VirtualBackgroundModeUi.Off)
+                        "blur" -> cur.virtualBackground.copy(
+                            mode = com.cohavora.core.media.VirtualBackgroundModeUi.Blur,
+                            blurStrength = req.optDouble("blurStrength", 0.75).toFloat()
+                        )
+                        "plugin" -> cur.virtualBackground.copy(mode = com.cohavora.core.media.VirtualBackgroundModeUi.Plugin)
+                        else -> cur.virtualBackground
+                    }
+                    val nextBeauty = if (req.has("beautyEnabled") || req.has("smooth") || req.has("whiten")) {
+                        cur.beauty.copy(
+                            enabled = req.optBoolean("beautyEnabled", true),
+                            smooth = req.optDouble("smooth", cur.beauty.smooth.toDouble()).toFloat(),
+                            whiten = req.optDouble("whiten", cur.beauty.whiten.toDouble()).toFloat(),
+                            rosiness = req.optDouble("rosiness", cur.beauty.rosiness.toDouble()).toFloat(),
+                            sharpen = req.optDouble("sharpen", cur.beauty.sharpen.toDouble()).toFloat()
+                        )
+                    } else {
+                        cur.beauty
+                    }
+                    val nextExt = if (req.has("externalPluginId") || req.has("externalPluginActive")) {
+                        cur.externalPlugin.copy(
+                            activePluginId = req.optString("externalPluginId", cur.externalPlugin.activePluginId),
+                            active = req.optBoolean("externalPluginActive", cur.externalPlugin.active)
+                        )
+                    } else {
+                        cur.externalPlugin
+                    }
+                    val ok = fx.setVideoEffectConfig(
+                        cur.copy(
+                            virtualBackground = nextVb,
+                            beauty = nextBeauty,
+                            externalPlugin = nextExt
+                        )
+                    )
+                    val st = fx.state.value
+                    completeOnce(
+                        ok,
+                        if (ok) STATUS_OK else STATUS_INVALID_STATE,
+                        if (ok) "" else (st.lastActionMessage ?: "setVideoEffectConfig rejected (${st.lastActionStatus})"),
+                        data = JSONObject()
+                            .put("ok", ok)
+                            .put("lastActionStatus", st.lastActionStatus)
+                            .put("videoConfigJson", st.videoConfig.toJsonString())
+                    )
+                }
+
+                "SetMediaPluginActive" -> {
+                    val pluginId = req.optString("pluginId", "").trim()
+                    val active = req.optBoolean("active", true)
+                    if (pluginId.isEmpty()) {
+                        completeOnce(false, STATUS_INVALID_FIELD, "pluginId is required.")
+                        return
+                    }
+                    val rc = app.meetingEngine.mediaEffectsController.setPluginActive(pluginId, active)
+                    val st = app.meetingEngine.mediaEffectsController.state.value
+                    completeOnce(
+                        rc == 0,
+                        if (rc == 0) STATUS_OK else STATUS_INVALID_STATE,
+                        if (rc == 0) "" else (st.lastActionMessage ?: "setPluginActive failed ($rc)"),
+                        data = JSONObject()
+                            .put("status", rc)
+                            .put("e2eeBlockedPluginId", st.e2eeBlockedPluginId ?: JSONObject.NULL)
+                    )
+                }
+
+                "SetAudioDenoiseMode" -> {
+                    val modeStr = req.optString("mode", "Gtcrn").trim().lowercase()
+                    val mode = when (modeStr) {
+                        "off" -> com.cohavora.core.media.AudioDenoiseModeUi.Off
+                        "rnnoise" -> com.cohavora.core.media.AudioDenoiseModeUi.Rnnoise
+                        "plugin" -> com.cohavora.core.media.AudioDenoiseModeUi.Plugin
+                        else -> com.cohavora.core.media.AudioDenoiseModeUi.Gtcrn
+                    }
+                    val pluginId = req.optString("pluginId", "").trim().ifEmpty { null }
+                    val ok = app.meetingEngine.mediaEffectsController.setAudioDenoiseMode(mode, pluginId)
+                    val st = app.meetingEngine.mediaEffectsController.state.value
+                    completeOnce(
+                        ok,
+                        if (ok) STATUS_OK else STATUS_INVALID_STATE,
+                        if (ok) "" else (st.lastActionMessage ?: "setAudioDenoiseMode failed (${st.lastActionStatus})"),
+                        data = JSONObject()
+                            .put("ok", ok)
+                            .put("lastActionStatus", st.lastActionStatus)
+                            .put("activeAudioPluginId", st.activeAudioPluginId)
+                    )
+                }
+
+                "ImportChvpack" -> {
+                    val path = req.optString("path", "").trim()
+                    if (path.isEmpty()) {
+                        completeOnce(false, STATUS_INVALID_FIELD, "path is required.")
+                        return
+                    }
+                    val fx = app.meetingEngine.mediaEffectsController
+                    val packId = fx.importChvpack(path)
+                    val st = fx.state.value
+                    completeOnce(
+                        packId != null,
+                        if (packId != null) STATUS_OK else STATUS_INVALID_STATE,
+                        if (packId != null) "" else (st.lastActionMessage ?: "importChvpack failed (${st.lastActionStatus})"),
+                        data = JSONObject()
+                            .put("packId", packId ?: JSONObject.NULL)
+                            .put("lastActionStatus", st.lastActionStatus)
+                    )
+                }
+
                 "RequestAppQuit" -> {
                     completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true).put("quitting", true))
                     mainHandler.post {
@@ -1077,7 +1234,50 @@ internal class AutomationWsHost(
         private const val STATUS_INTERNAL_ERROR = 500
         private const val STATUS_SHUTTING_DOWN = 503
 
+        private const val SHELL_PACKAGE_NAME = "com.android.shell"
+        private const val INVALID_UID = -1
+        private const val ROOT_UID = 0
+        private const val SHELL_UID = 2000
+
         fun isOptInBuild(): Boolean =
             BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "localRelease"
+
+        internal fun isTrustedAutomationCaller(
+            sdkInt: Int,
+            myUid: Int,
+            myPackageName: String,
+            launchedFromUid: Int?,
+            launchedFromPackage: String?,
+            callingPackage: String?,
+            referrerHost: String?,
+            hasSpoofableReferrerExtra: Boolean
+        ): Boolean {
+            if (!isOptInBuild()) return false
+            if (callingPackage != null && callingPackage != myPackageName) {
+                return false
+            }
+            if (sdkInt >= 34 && launchedFromUid != null) {
+                if (launchedFromUid != INVALID_UID) {
+                    if (launchedFromUid != myUid && launchedFromUid != ROOT_UID && launchedFromUid != SHELL_UID) {
+                        return false
+                    }
+                    return launchedFromPackage == null ||
+                        launchedFromPackage == myPackageName ||
+                        launchedFromPackage == SHELL_PACKAGE_NAME
+                }
+                // API 34+ caller did not opt into shareIdentity (e.g. `adb shell am start`):
+                // require non-spoofable system referrer strictly matching self or com.android.shell.
+                if (hasSpoofableReferrerExtra) {
+                    return false
+                }
+                return referrerHost == myPackageName || referrerHost == SHELL_PACKAGE_NAME
+            }
+            if (hasSpoofableReferrerExtra) {
+                return false
+            }
+            return referrerHost == null ||
+                referrerHost == myPackageName ||
+                referrerHost == SHELL_PACKAGE_NAME
+        }
     }
 }
