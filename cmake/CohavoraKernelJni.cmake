@@ -37,6 +37,12 @@ target_include_directories(cohavora_kernel_jni PRIVATE
     "${PROJECT_SOURCE_DIR}/src/kernel_jni"
 )
 if(ANDROID)
+    target_sources(cohavora_kernel_jni PRIVATE
+        src/kernel_jni/visual_effects_jni.cpp
+        src/visual_effects/effect.cpp
+        src/visual_effects/egl_host.cpp)
+    target_link_libraries(cohavora_kernel_jni PRIVATE
+        "${COHAVORA_ANDROID_LIB}" "${COHAVORA_ANDROID_EGL_LIB}" "${COHAVORA_ANDROID_GLES_LIB}")
     target_include_directories(cohavora_kernel_jni PRIVATE
         "${PROJECT_SOURCE_DIR}/src"
     )

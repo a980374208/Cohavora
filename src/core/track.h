@@ -1,4 +1,5 @@
 #pragma once
+#include "../telemetry/live_resources.h"
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -204,6 +205,9 @@ struct ResolvedVideoPublishPlan {
 
 class Track {
 private:
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+    telemetry::LiveResource<telemetry::Resource::Track> live_track_;
+#endif
     friend class Room;
     // Room configures the captured native track outside its mutex, then swaps
     // only the binding at the generation-protected commit. Retire the old

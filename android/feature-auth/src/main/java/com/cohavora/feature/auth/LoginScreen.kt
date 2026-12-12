@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -54,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -74,6 +74,8 @@ import com.cohavora.core.designsystem.AvatarCircle
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
 import com.cohavora.core.designsystem.CohavoraLogoMark
+import com.cohavora.core.designsystem.EffectBox
+import com.cohavora.core.designsystem.EffectScene
 import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraSwitchRow
@@ -218,12 +220,6 @@ fun LoginScreen(
     var regServerUrl by rememberSaveable(savedMeta.registrationUrl) { mutableStateOf(savedMeta.registrationUrl) }
     var allowInsecureHttp by rememberSaveable(savedMeta.allowInsecureHttp) { mutableStateOf(savedMeta.allowInsecureHttp) }
 
-    val heroBrush = if (p.isDark) {
-        Brush.radialGradient(listOf(Color(0x382DD4BF), Color(0x1A58B4FF), p.bg))
-    } else {
-        Brush.verticalGradient(listOf(p.accentSoft, p.bg))
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -233,43 +229,35 @@ fun LoginScreen(
             .imePadding()
             .navigationBarsPadding()
     ) {
-        // Variant C top nebula-glow branding header
-        Box(
+        EffectBox(
+            scene = EffectScene.Login,
             modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .background(heroBrush)
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 78.dp, top = 35.dp, bottom = 35.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(13.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Box(
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(p.surface),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (p.isDark) Color(0x1AFFFFFF) else Color.White),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CohavoraLogoMark(size = 28.dp)
-                    }
-                    Column {
-                        Text("Cohavora", color = p.text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text(tr(S.auth_brand_tagline), color = p.textSub, fontSize = 11.5.sp)
-                    }
+                    CohavoraLogoMark(size = 34.dp)
                 }
-                StatusBadgePill(text = "E2EE", tone = BadgeTone.Success, icon = Icons.Rounded.Lock)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Cohavora", color = p.text, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                    Text(tr(S.auth_brand_tagline), color = p.textSub, fontSize = 12.sp)
+                }
             }
         }
 
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 520.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!kickedNotice.isNullOrBlank()) {
@@ -765,9 +753,11 @@ fun LoginScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("AndroidKeyStore · TLS 1.3", color = p.textMuted, fontSize = 11.sp)
+                StatusBadgePill(text = "E2EE", tone = BadgeTone.Success, icon = Icons.Rounded.Lock)
+                Text("AndroidKeyStore · TLS 1.3", Modifier.weight(1f), color = p.textMuted, fontSize = 11.sp)
                 Text("Cohavora Kernel v1", color = p.textMuted, fontSize = 11.sp)
             }
         }

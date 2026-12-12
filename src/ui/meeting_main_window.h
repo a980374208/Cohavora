@@ -314,6 +314,7 @@ private:
 	QPushButton *_copilotButton = nullptr;
 	QPushButton *_settingsButton = nullptr;
 	QPushButton *_accountButton = nullptr;
+	QWidget *_homeBackdrop = nullptr;
 	QWidget *_centerColumn = nullptr;
 	ContactsPageWidget *_contactsPage = nullptr;
 	bool _showingContactsTab = false;

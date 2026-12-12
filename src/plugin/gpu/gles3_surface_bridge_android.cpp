@@ -3,6 +3,7 @@
 #if defined(__ANDROID__)
 
 #include "render/native_video_frame_contract.h"
+#include "src/rtc/android/media_resource_probe.h"
 
 #include <android/hardware_buffer.h>
 #include <EGL/egl.h>
@@ -149,6 +150,7 @@ void ReleaseBufferOnly(OutputSlot& slot) noexcept {
     if (slot.buffer) {
         if (__builtin_available(android 26, *)) {
             AHardwareBuffer_release(slot.buffer);
+            ::livekit::android::buffer_refs.release();
         }
         slot.buffer = nullptr;
     }
@@ -300,6 +302,7 @@ public:
             }
             if (__builtin_available(android 26, *)) {
                 AHardwareBuffer_acquire(hb);
+                ::livekit::android::buffer_refs.acquire();
             }
             input_cache_.push_back(InputCacheEntry{desc.allocation_id, hb, image, ++use_seq_});
         }
@@ -605,6 +608,7 @@ private:
         if (entry.buffer) {
             if (__builtin_available(android 26, *)) {
                 AHardwareBuffer_release(entry.buffer);
+                ::livekit::android::buffer_refs.release();
             }
             entry.buffer = nullptr;
         }
@@ -706,9 +710,11 @@ private:
                 return false;
             }
 
+            ::livekit::android::buffer_refs.acquire();
             const EGLClientBuffer client = native_client_buffer_(hb);
             if (!client) {
                 AHardwareBuffer_release(hb);
+                ::livekit::android::buffer_refs.release();
                 return false;
             }
             const EGLint img_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
@@ -716,6 +722,7 @@ private:
                 display_, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, client, img_attrs);
             if (image == EGL_NO_IMAGE_KHR) {
                 AHardwareBuffer_release(hb);
+                ::livekit::android::buffer_refs.release();
                 return false;
             }
 
@@ -751,6 +758,7 @@ private:
                     glDeleteFramebuffers(1, &fbo);
                     destroy_image_(display_, image);
                     AHardwareBuffer_release(hb);
+                    ::livekit::android::buffer_refs.release();
                     return false;
                 }
             }

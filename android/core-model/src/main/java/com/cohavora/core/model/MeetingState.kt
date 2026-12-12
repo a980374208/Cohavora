@@ -462,6 +462,7 @@ data class MeetingAssistantReadContext(
     val userProfile: UserProfileDetail = UserProfileDetail(),
     val mediaDevices: AssistantMediaDevicesSnapshot = AssistantMediaDevicesSnapshot(),
     val appUpdate: AssistantAppUpdateSnapshot = AssistantAppUpdateSnapshot(),
+    val uiGroundingLabelsJson: String = "{}",
 )
 
 data class MeetingLiveTickerUi(

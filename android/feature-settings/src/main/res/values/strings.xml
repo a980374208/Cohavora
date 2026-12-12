@@ -691,4 +691,8 @@
     <string name="settings_media_effects_reshape_active">Reshape On</string>
     <string name="settings_media_effects_open_video_btn">Beauty</string>
     <string name="settings_combo_custom">Custom</string>
+    <string name="settings_fx_title">Background effects</string>
+    <string name="settings_fx_simple">Simple</string>
+    <string name="settings_fx_nebula">Nebula</string>
+    <string name="settings_fx_moonlight">Moonlight</string>
 </resources>

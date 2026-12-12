@@ -37,7 +37,7 @@ def resolve_tool(explicit: Optional[str], candidates: List[Path], fallback_name:
 
 
 def run_checked(cmd: List[str], label: str) -> str:
-    print(f"[{label}] {' '.join(cmd)}")
+    print(f"[{label}] {Path(cmd[0]).name}")
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.stdout.strip():
         print(proc.stdout.strip())
@@ -415,7 +415,12 @@ def main() -> int:
     if args.target:
         install_cmd.extend(["-t", args.target])
     install_cmd.extend(["install", "-r", str(signed_hap)])
-    run_checked(install_cmd, "hdc-install")
+    install_result = run_checked(install_cmd, "hdc-install")
+    # Some hdc versions return zero even when the bundle manager rejects the HAP.
+    if not re.search(r"\binstall(?:ation)?\s+(?:bundle\s+)?(?:success(?:ful(?:ly)?)?|succeeded)\b", install_result, re.I) or re.search(
+        r"\b(?:error|failed|failure)\b", install_result, re.I
+    ):
+        raise RuntimeError("hdc did not confirm HAP installation; skipping launch")
 
     if args.launch:
         launch_cmd = [str(hdc)]

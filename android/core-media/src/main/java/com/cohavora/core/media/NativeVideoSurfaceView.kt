@@ -30,6 +30,14 @@ internal class SurfaceLease(
     private val releaseSurface: () -> Unit,
     private val releaseTexture: () -> Unit
 ) {
+    companion object {
+        val live = java.util.concurrent.atomic.AtomicInteger()
+        val acquired = java.util.concurrent.atomic.AtomicLong()
+    }
+    init {
+        live.incrementAndGet()
+        acquired.incrementAndGet()
+    }
     private val detachRequested = AtomicBoolean(false)
     private val detached = AtomicBoolean(false)
     private val textureDestroyed = AtomicBoolean(false)
@@ -53,7 +61,7 @@ internal class SurfaceLease(
 
     private fun onDetachCompleted() {
         if (surfaceReleased.compareAndSet(false, true)) {
-            runCatching { releaseSurface() }
+            runCatching { releaseSurface() }.onSuccess { live.decrementAndGet() }
         }
         detached.set(true)
         if (textureDestroyed.get() && textureReleased.compareAndSet(false, true)) {

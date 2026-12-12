@@ -5,6 +5,8 @@ option(COHAVORA_ENABLE_AUTOMATION_WS
     OFF)
 
 if(COHAVORA_ENABLE_AUTOMATION_WS)
+    # Room, Track and frame owners are shared across several static targets.
+    add_compile_definitions(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS=1)
     add_library(cohavora_automation_ws STATIC
         ${PROJECT_SOURCE_DIR}/src/automation/automation_ws_protocol.h
         ${PROJECT_SOURCE_DIR}/src/automation/automation_ws_protocol.cpp

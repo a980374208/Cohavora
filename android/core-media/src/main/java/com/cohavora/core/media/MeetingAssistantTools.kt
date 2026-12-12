@@ -1356,7 +1356,7 @@ internal object MeetingAssistantTools {
                     .put("downlinkKbps", metrics.downlinkKbps))
             }
             Tool.Preferences -> context.preferences.let {
-                JSONObject().put("appearance", it.appearanceMode.key).put("audioRoute", it.audioRoute.name)
+                val raw = JSONObject().put("appearance", it.appearanceMode.key).put("audioRoute", it.audioRoute.name)
                     .put("videoCodec", it.codecPreference.name).put("keepScreenOn", it.keepScreenOn)
                     .put("sharePrivacyShield", it.sharePrivacyShield).put("shareQualityMode", it.shareQualityMode.name)
                     .put("e2eeDefault", it.e2eeDefault).put("autoMicOnJoin", it.autoMicOnJoin)
@@ -1365,6 +1365,16 @@ internal object MeetingAssistantTools {
                     .put("copilotAutoCaptions", it.copilotAutoCaptions)
                     .put("copilotTranslate", it.copilotTranslate)
                     .put("copilotAutoMinutes", it.copilotAutoMinutes)
+                val uiDetailsStr = com.cohavora.kernel.ProtocolNative.buildClientPreferencesUiDetails(
+                    com.cohavora.kernel.ProtocolNative.UI_PLATFORM_ANDROID,
+                    raw.toString(),
+                    context.uiGroundingLabelsJson.ifBlank { "{}" },
+                )
+                val uiDetailsObj = runCatching { JSONObject(uiDetailsStr) }.getOrNull()
+                if (uiDetailsObj != null && uiDetailsObj.length() > 0) {
+                    raw.put("uiDetails", uiDetailsObj)
+                }
+                raw
             }
             Tool.ListMediaDevices -> {
                 val snap = context.mediaDevices

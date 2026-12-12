@@ -3,6 +3,7 @@
 #include "src/core/agent_core/meeting_tool_specs.h"
 #include "src/core/agent_core/openai_stream_parser.h"
 #include "src/core/agent_core/streaming_asr_protocol.h"
+#include "src/core/agent_core/ui_grounding_core.h"
 
 #include <nlohmann/json.hpp>
 
@@ -48,6 +49,18 @@ ToolPlatformProfile ToPlatformProfile(int32_t raw) noexcept {
     case COHAVORA_TOOL_PLATFORM_UNIFIED:
     default:
         return ToolPlatformProfile::Unified;
+    }
+}
+
+UiGroundingPlatform ToUiGroundingPlatform(int32_t raw) noexcept {
+    switch (raw) {
+    case COHAVORA_UI_PLATFORM_ANDROID:
+        return UiGroundingPlatform::Android;
+    case COHAVORA_UI_PLATFORM_HARMONYOS:
+        return UiGroundingPlatform::HarmonyOS;
+    case COHAVORA_UI_PLATFORM_DESKTOP:
+    default:
+        return UiGroundingPlatform::Desktop;
     }
 }
 
@@ -441,6 +454,38 @@ COHAVORA_BUSINESS_C_API uint8_t cohavora_meeting_tools_check_e2ee_attachments(
         }
         return ok ? 1u : 0u;
     }, out_err_buf, out_err_cap);
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_ui_navigation_guide(
+    int32_t platform,
+    const char* labels_json,
+    uint8_t show_console_button,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        const std::string guide = BuildUiNavigationGuidePrompt(
+            ToUiGroundingPlatform(platform),
+            SafeStringView(labels_json),
+            show_console_button != 0);
+        return WriteStringBuffer(guide, out_buf, out_cap, out_len);
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_client_preferences_ui_details(
+    int32_t platform,
+    const char* raw_prefs_json,
+    const char* labels_json,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        const std::string details = BuildClientPreferencesUiDetailsJson(
+            ToUiGroundingPlatform(platform),
+            SafeStringView(raw_prefs_json),
+            SafeStringView(labels_json));
+        return WriteStringBuffer(details, out_buf, out_cap, out_len);
+    });
 }
 
 COHAVORA_BUSINESS_C_API int32_t cohavora_asr_expected_sample_rate(

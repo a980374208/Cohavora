@@ -1,3 +1,4 @@
+#include "src/ui/effect_background.h"
 #include "src/ui/contacts/user_profile_dialog.h"
 
 #include "src/core/contact_catalog_controller.h"
@@ -65,6 +66,7 @@ UserProfileDialog::UserProfileDialog(
     // 1. Read-only Org / Identity card
     auto *orgCard = new QFrame(this);
     orgCard->setObjectName(QStringLiteral("profileOrgCard"));
+    MeetingUI::installEffect(orgCard, MeetingUI::EffectScene::Panel);
     auto *orgForm = new QFormLayout(orgCard);
     orgForm->setContentsMargins(16, 14, 16, 14);
     orgForm->setHorizontalSpacing(18);

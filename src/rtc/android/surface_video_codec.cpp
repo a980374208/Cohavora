@@ -1,4 +1,5 @@
 #include "surface_video_codec.h"
+#include "media_resource_probe.h"
 
 #include <android/native_window.h>
 
@@ -15,6 +16,7 @@ std::unique_ptr<SurfaceVideoCodec> SurfaceVideoCodec::CreateEncoder(
         auto codec = std::unique_ptr<SurfaceVideoCodec>(new SurfaceVideoCodec(
             codec_name ? AMediaCodec_createCodecByName(codec_name)
                        : AMediaCodec_createEncoderByType(kMime)));
+        if (codec->codec_) media_codecs.acquire();
         std::unique_ptr<AMediaFormat, decltype(&AMediaFormat_delete)> format(
             AMediaFormat_new(), AMediaFormat_delete);
         if (!codec->codec_ || !format) return {};
@@ -27,8 +29,9 @@ std::unique_ptr<SurfaceVideoCodec> SurfaceVideoCodec::CreateEncoder(
         AMediaFormat_setInt32(format.get(), AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
         if (AMediaCodec_configure(codec->codec_, format.get(), nullptr, nullptr,
                                   AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK ||
-            AMediaCodec_createInputSurface(codec->codec_, &codec->input_) != AMEDIA_OK ||
-            !codec->Start()) return {};
+            AMediaCodec_createInputSurface(codec->codec_, &codec->input_) != AMEDIA_OK) return {};
+        if (codec->input_) input_windows.acquire();
+        if (!codec->Start()) return {};
         return codec;
     }
     return {};
@@ -45,6 +48,7 @@ std::unique_ptr<SurfaceVideoCodec> SurfaceVideoCodec::CreateDecoder(
     auto codec = std::unique_ptr<SurfaceVideoCodec>(new SurfaceVideoCodec(
         codec_name ? AMediaCodec_createCodecByName(codec_name)
                    : AMediaCodec_createDecoderByType(mime)));
+    if (codec->codec_) media_codecs.acquire();
     if (!codec->codec_ ||
         AMediaCodec_configure(codec->codec_, &format, output, nullptr, 0) != AMEDIA_OK ||
         !codec->Start()) return {};
@@ -66,7 +70,11 @@ bool SurfaceVideoCodec::SignalEndOfSurfaceInput() noexcept {
 SurfaceVideoCodec::~SurfaceVideoCodec() {
     if (started_) AMediaCodec_stop(codec_);
     if (codec_) AMediaCodec_delete(codec_);
-    if (input_) ANativeWindow_release(input_);
+    if (codec_) media_codecs.release();
+    if (input_) {
+        ANativeWindow_release(input_);
+        input_windows.release();
+    }
 }
 
 std::string SurfaceVideoCodec::name() const {

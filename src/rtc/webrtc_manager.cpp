@@ -16,6 +16,7 @@
 #include "telemetry/diagnostic_pipeline.h"
 #include "telemetry/sdp_negotiation_trace.h"
 #include "telemetry/received_decode_diagnostic.h"
+#include "telemetry/live_resources.h"
 #include "core/executor_lifetime.h"
 #include "audio_playout_device_selection.h"
 #include "audio_playout_transport.h"
@@ -1748,6 +1749,31 @@ bool BuiltinSoftwareH264DecoderAvailable() {
     return available;
 }
 
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+// One logical decoder per successful factory result, including HW/SW fallback.
+// Preserve the callback identity and both Decode overloads. Release is not destruction.
+class CountedDecoder final : public webrtc::VideoDecoder {
+    telemetry::LiveResource<telemetry::Resource::Decoder> live_decoder_;
+    std::unique_ptr<webrtc::VideoDecoder> inner_;
+public:
+    explicit CountedDecoder(std::unique_ptr<webrtc::VideoDecoder> inner) noexcept
+        : inner_(std::move(inner)) {}
+    bool Configure(const Settings& settings) override { return inner_->Configure(settings); }
+    int32_t Decode(const webrtc::EncodedImage& image, int64_t time) override {
+        return inner_->Decode(image, time);
+    }
+    int32_t Decode(const webrtc::EncodedImage& image, bool missing, int64_t time) override {
+        return inner_->Decode(image, missing, time);
+    }
+    int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback* cb) override {
+        return inner_->RegisterDecodeCompleteCallback(cb);
+    }
+    int32_t Release() override { return inner_->Release(); }
+    DecoderInfo GetDecoderInfo() const override { return inner_->GetDecoderInfo(); }
+    const char* ImplementationName() const override { return inner_->ImplementationName(); }
+};
+#endif
+
 class CustomVideoDecoderFactory : public webrtc::VideoDecoderFactory {
 public:
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override {
@@ -1790,6 +1816,9 @@ public:
         const webrtc::Environment& env,
         const webrtc::SdpVideoFormat& format) override {
         const auto observed = [](std::unique_ptr<webrtc::VideoDecoder> decoder) {
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+            if (decoder) decoder = std::make_unique<CountedDecoder>(std::move(decoder));
+#endif
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
             return telemetry::WithReceivedDecodeDiagnostic(std::move(decoder));
 #else

@@ -28,6 +28,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import com.cohavora.core.designsystem.EffectBox
+import com.cohavora.core.designsystem.EffectScene
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -170,6 +172,7 @@ import com.cohavora.core.model.AppStringRef
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.AppUpdateStage
 import com.cohavora.core.model.AppUpdateUi
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.AudioRoute
 import com.cohavora.core.model.CopilotProbeResultUi
@@ -183,6 +186,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private enum class SettingsPickerSheet {
+    VisualEffect,
     Language,
     Codec,
     AudioRoute,
@@ -241,6 +245,7 @@ fun SettingsScreen(
     deviceChecks: PrejoinDeviceChecks? = null,
     e2eeSessionActive: Boolean = false,
     activeMeetingCode: String? = null,
+    onSelectVisualEffect: (VisualEffectMode) -> Unit,
     onSelectAppearance: (AppearanceMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit = {},
     onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit,
@@ -1451,24 +1456,26 @@ fun SettingsScreen(
 
     val renderRootPane: @Composable (selectedCategory: SettingsPage?, paneModifier: Modifier) -> Unit = { selectedCategory, paneModifier ->
         Column(modifier = paneModifier) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(p.surface.copy(alpha = 0.92f))
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(tr(SettingsPage.Root.titleRef), color = p.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                StatusBadgePill(
-                    text = if (kernelDiag.loaded) {
-                        tr(S.settings_kernel_abi_badge, kernelDiag.abiTag)
-                    } else {
-                        tr(S.settings_kernel_preview_badge)
-                    },
-                    tone = BadgeTone.Accent
-                )
+            EffectBox(EffectScene.Panel, renderBackground = selectedCategory == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(p.surface.copy(alpha = 0.18f))
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(tr(SettingsPage.Root.titleRef), color = p.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    StatusBadgePill(
+                        text = if (kernelDiag.loaded) {
+                            tr(S.settings_kernel_abi_badge, kernelDiag.abiTag)
+                        } else {
+                            tr(S.settings_kernel_preview_badge)
+                        },
+                        tone = BadgeTone.Accent
+                    )
+                }
             }
 
             Box(
@@ -1840,71 +1847,73 @@ fun SettingsScreen(
     val renderDetailPane: @Composable (page: SettingsPage, showBackButton: Boolean, paneModifier: Modifier) -> Unit = { page, showBackButton, paneModifier ->
         Column(modifier = paneModifier) {
             // Secondary subpage top bar: optional Back + title + status badge
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(p.surface.copy(alpha = 0.92f))
-                    .statusBarsPadding()
-                    .padding(
-                        horizontal = if (showBackButton) 10.dp else 16.dp,
-                        vertical = if (showBackButton) 8.dp else 10.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            EffectBox(EffectScene.Panel, renderBackground = true) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(p.surface.copy(alpha = 0.18f))
+                        .statusBarsPadding()
+                        .padding(
+                            horizontal = if (showBackButton) 10.dp else 16.dp,
+                            vertical = if (showBackButton) 8.dp else 10.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (showBackButton) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .testTag(CohavoraTestTags.SETTINGS_BACK_BTN)
-                                .clickable { handleSubPageBack() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = tr(S.settings_back),
-                                tint = p.accent,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Text(tr(S.settings_back), color = p.accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (showBackButton) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .testTag(CohavoraTestTags.SETTINGS_BACK_BTN)
+                                    .clickable { handleSubPageBack() }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = tr(S.settings_back),
+                                    tint = p.accent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Text(tr(S.settings_back), color = p.accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                    }
-                    Text(
-                        text = tr(page.titleRef),
-                        color = p.text,
-                        fontSize = if (showBackButton) 17.sp else 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                when (page) {
-                    SettingsPage.AiAssistant -> {
-                        val ready = AiStreamingTransport.isValidProfileConfig(
-                            profile = activeProfile,
-                            apiKey = resolveAiReadinessKey(
-                                draftKey = draftAiApiKey,
-                                savedKey = aiAssistantApiKey,
-                                hasSavedKey = aiHasSavedKey,
-                            ),
-                        )
-                        StatusBadgePill(
-                            text = if (ready) tr(S.settings_ai_status_ready) else tr(S.settings_ai_status_pending),
-                            tone = if (ready) BadgeTone.Success else BadgeTone.Accent
+                        Text(
+                            text = tr(page.titleRef),
+                            color = p.text,
+                            fontSize = if (showBackButton) 17.sp else 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    SettingsPage.About -> StatusBadgePill(
-                        text = "v$appVersionName",
-                        tone = BadgeTone.Accent
-                    )
-                    else -> Unit
+                    when (page) {
+                        SettingsPage.AiAssistant -> {
+                            val ready = AiStreamingTransport.isValidProfileConfig(
+                                profile = activeProfile,
+                                apiKey = resolveAiReadinessKey(
+                                    draftKey = draftAiApiKey,
+                                    savedKey = aiAssistantApiKey,
+                                    hasSavedKey = aiHasSavedKey,
+                                ),
+                            )
+                            StatusBadgePill(
+                                text = if (ready) tr(S.settings_ai_status_ready) else tr(S.settings_ai_status_pending),
+                                tone = if (ready) BadgeTone.Success else BadgeTone.Accent
+                            )
+                        }
+                        SettingsPage.About -> StatusBadgePill(
+                            text = "v$appVersionName",
+                            tone = BadgeTone.Accent
+                        )
+                        else -> Unit
+                    }
                 }
             }
 
@@ -2006,6 +2015,17 @@ fun SettingsScreen(
                                         onClick = { onSelectAppearance(AppearanceMode.BusinessLight) },
                                         modifier = Modifier.weight(1f)
                                     )
+                                }
+                            }
+                        }
+
+                        item(key = "visual_effect") {
+                            HighlightCard(highlighted = false, cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(tr(S.settings_fx_title), Modifier.weight(1f), color = p.text, fontWeight = FontWeight.Bold)
+                                    DropdownPillButton(effectLabel(settings.visualEffectMode)) {
+                                        activePicker = SettingsPickerSheet.VisualEffect
+                                    }
                                 }
                             }
                         }
@@ -3503,6 +3523,17 @@ fun SettingsScreen(
                 val sheetSpeechProfiles = settings.effectiveAiSpeechProfiles()
                 val sheetActiveSpeechProfile = settings.activeAiSpeechProfile()
                 when (picker) {
+                    SettingsPickerSheet.VisualEffect -> {
+                        Text(tr(S.settings_fx_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        VisualEffectMode.entries.forEach { mode ->
+                            val chosen = settings.visualEffectMode == mode
+                            PickerOptionCard(
+                                title = effectLabel(mode), subtitle = "", selected = chosen,
+                                modifier = Modifier.testTag("settings_fx_" + mode.key).semantics { selected = chosen },
+                                onClick = { onSelectVisualEffect(mode); activePicker = null }
+                            )
+                        }
+                    }
                     SettingsPickerSheet.Language -> {
                         Text(tr(S.settings_picker_language_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         val languageOptions = listOf(
@@ -4603,6 +4634,13 @@ private fun AppearanceChoiceCard(
             maxLines = 1
         )
     }
+}
+
+@Composable
+private fun effectLabel(mode: VisualEffectMode): String = when (mode) {
+    VisualEffectMode.Simple -> tr(S.settings_fx_simple)
+    VisualEffectMode.Nebula -> tr(S.settings_fx_nebula)
+    VisualEffectMode.Moonlight -> tr(S.settings_fx_moonlight)
 }
 
 @Composable

@@ -203,7 +203,7 @@ private:
 	std::vector<RetranslateBinding> _textBindings;
 	bool _retranslating = false;
 
-	QComboBox *_themeCombo = nullptr;
+	QComboBox *_visualEffectCombo = nullptr;
 	QComboBox *_languageCombo = nullptr;
 	QComboBox *_participantNameDisplayCombo = nullptr;
 	QCheckBox *_generalCamera = nullptr;

@@ -90,13 +90,11 @@ QImage shadowImage(QSize size, qreal dpr, int radius, bool active) {
 
 class ShadowWindow final : public QWindow {
 public:
-    ShadowWindow(QWindow &body, bool wayland) : QWindow(wayland ? &body : nullptr), store_(this) {
+    explicit ShadowWindow(QWindow &body) : QWindow(&body), store_(this) {
         setObjectName(QStringLiteral("linuxWindowShadow"));
         setProperty("linuxWindowShadowOwner", QVariant::fromValue(static_cast<QObject *>(&body)));
         setSurfaceType(QSurface::RasterSurface);
-        Qt::WindowFlags flags = wayland ? Qt::WindowFlags(Qt::SubWindow) :
-            Qt::WindowFlags(Qt::Tool | Qt::BypassWindowManagerHint);
-        setFlags(flags | Qt::FramelessWindowHint | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+        setFlags(Qt::SubWindow | Qt::FramelessWindowHint | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
         QSurfaceFormat format;
         format.setAlphaBufferSize(8);
         setFormat(format);
@@ -191,6 +189,23 @@ public:
         setFocusPolicy(Qt::NoFocus);
     }
 
+    void setShadow(bool enabled, int radius, bool active) {
+        if (!enabled) {
+            image_ = {};
+            return;
+        }
+        const auto dpr = devicePixelRatioF();
+        if (!image_.isNull() && size_ == size() && dpr_ == dpr && radius_ == radius && active_ == active) return;
+        size_ = size();
+        dpr_ = dpr;
+        active_ = active;
+        image_ = shadowImage(size_, dpr, radius, active);
+        ++revision_;
+    }
+
+    const QImage &image() const { return image_; }
+    quint64 revision() const { return revision_; }
+
     void setRadius(int radius) {
         if (radius_ == radius) return;
         radius_ = radius;
@@ -199,28 +214,35 @@ public:
 
 protected:
     void paintEvent(QPaintEvent *) override {
-        if (radius_ <= 0) return;
+        if (radius_ <= 0 && image_.isNull()) return;
         // This last raster child shares the top-level backing store. Clearing
         // the outside also clips opaque title/footer children at the corners;
         // a QWidget mask alone only changes input/opaque regions on Wayland.
         QPainterPath outside;
         outside.setFillRule(Qt::OddEvenFill);
         outside.addRect(QRectF(rect()));
-        outside.addRoundedRect(QRectF(rect()), radius_, radius_);
+        const QRectF body = image_.isNull() ? rect() : window()->contentsRect();
+        outside.addRoundedRect(body, radius_, radius_);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setCompositionMode(QPainter::CompositionMode_DestinationOut);
         painter.fillPath(outside, Qt::black);
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        if (!image_.isNull()) painter.drawImage(QPoint(), image_);
         auto border = AppTheme::color(AppTheme::ColorRole::Border);
         border.setAlpha(window()->isActiveWindow() ? 180 : 115);
         painter.setPen(QPen(border, 1));
         painter.setBrush(Qt::NoBrush);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), radius_-.5, radius_-.5);
+        painter.drawRoundedRect(body.adjusted(.5, .5, -.5, -.5), radius_-.5, radius_-.5);
     }
 
 private:
     int radius_ = 0;
+    QImage image_;
+    QSize size_;
+    qreal dpr_ = 0;
+    bool active_ = false;
+    quint64 revision_ = 0;
 };
 
 class LinuxWindowFrame final : public QObject {
@@ -254,6 +276,13 @@ public:
         result.shadowMargin = kShadowMargin;
         result.clientDecorationShadowFallback = clientDecorationFallback_;
         if (clientDecorationOnly_ && nativeParent_) result.nativeFrameMargins = nativeParent_->frameMargins();
+        if (overlay_ && !overlay_->image().isNull()) {
+            result.shadowVisible = overlay_->isVisible() && !window_->isMinimized();
+            result.nativeShadowConfigured = true;
+            result.shadowGeometry = window_->geometry();
+            result.shadowImage = overlay_->image();
+            result.shadowRevision = overlay_->revision();
+        }
         if (shadow_) {
             result.shadowVisible = shadow_->isVisible();
             result.nativeShadowConfigured = shadow_->nativeConfigured();
@@ -271,7 +300,7 @@ protected:
             if (event->type() == QEvent::PlatformSurface &&
                 static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
                 delete shadow_.data();
-                xcbShadow_.reset();
+                configuredSize_ = {};
             } else if (event->type() == QEvent::Expose || event->type() == QEvent::PlatformSurface ||
                        event->type() == QEvent::ScreenChangeInternal) {
                 scheduleSync();
@@ -336,13 +365,17 @@ private:
     void sync() {
         if (!window_) return;
         if (!overlay_) { syncShadow(); return; }
+        if (options_.xcbClientShadow && QGuiApplication::platformName() == QLatin1String("xcb")) {
+            syncClientFrame();
+        }
         const bool rounded = normalWindow() && options_.radius > 0;
         const bool changed = rounded != rounded_;
         rounded_ = rounded;
-        overlay_->setRadius(rounded ? options_.radius : 0);
         overlay_->setGeometry(window_->rect());
-        overlay_->setVisible(rounded && window_->isVisible());
-        if (rounded) overlay_->raise();
+        overlay_->setShadow(inset_ > 0, options_.radius, window_->isActiveWindow());
+        overlay_->setRadius(rounded ? options_.radius : 0);
+        overlay_->setVisible((rounded || inset_) && window_->isVisible());
+        if (rounded || inset_) overlay_->raise();
         overlay_->update();
         syncShadow();
         if (changed) {
@@ -356,15 +389,44 @@ private:
         }
     }
 
+    void syncClientFrame() {
+        auto *body = window_->windowHandle();
+        if (!body || !body->handle() || syncing_) return;
+        const bool normal = normalWindow();
+        if (configuredSize_ == window_->size() && configuredDpr_ == body->devicePixelRatio()
+                && configuredNormal_ == normal && body == nativeParent_) return;
+        syncing_ = true;
+        const bool resizeOnly = inset_ && configuredSize_.isValid() && body == nativeParent_
+            && configuredDpr_ == body->devicePixelRatio();
+        configuredNormal_ = normal;
+        configuredDpr_ = body->devicePixelRatio();
+        const int next = normal && configureXcbFrame(*body, window_->size(), kShadowMargin, resizeOnly) ? kShadowMargin : 0;
+        if (!next && inset_) configureXcbFrame(*body, window_->size(), 0);
+        if (next != inset_) {
+            inset_ = next;
+            window_->setContentsMargins(next, next, next, next);
+            if (next && !expanded_) {
+                expanded_ = true;
+                const QSize padding(2 * next, 2 * next);
+                const auto size = window_->size();
+                window_->setMinimumSize(window_->minimumSize() + padding);
+                window_->resize(size + padding);
+                configureXcbFrame(*body, window_->size(), next, true);
+            }
+        }
+        configuredSize_ = window_->size();
+        syncing_ = false;
+    }
+
     void syncShadow() {
         auto *body = window_->windowHandle();
         if (nativeParent_ != body) {
             delete shadow_.data();
-            xcbShadow_.reset();
+            configuredSize_ = {};
             nativeParent_ = body;
         }
         const bool wayland = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
-        const bool xcb = QGuiApplication::platformName() == QLatin1String("xcb");
+        if (!wayland) return;
         clientDecorationFallback_ = false;
         if (clientDecorationOnly_) {
             // An ordinary QDialog can still have a Qt-drawn title bar on
@@ -377,30 +439,26 @@ private:
             }
             if (!clientDecorationFallback_) { if (shadow_) shadow_->hide(); return; }
         }
-        const bool visible = (wayland || xcb) && normalWindow() && window_->isVisible() &&
+        const bool visible = normalWindow() && window_->isVisible() &&
             !window_->isMinimized() && body && body->handle() && body->isExposed();
         if (!visible) { if (shadow_) shadow_->hide(); return; }
-        if (!shadow_) {
-            shadow_ = new ShadowWindow(*body, wayland);
-            if (xcb) xcbShadow_ = std::make_unique<LinuxXcbWindowShadow>([this] { scheduleSync(); });
-        }
-        const auto origin = wayland ? QPoint() : window_->mapToGlobal(QPoint());
+        if (!shadow_) shadow_ = new ShadowWindow(*body);
         const auto frame = clientDecorationOnly_ ? body->frameMargins() : QMargins();
         // QtWayland adds the parent's decoration margins to a child position.
         // Include the existing title/border in the shadow, keeping the actual
         // wl_subsurface offset at (-margin, -margin) around the full surface.
-        shadow_->setGeometry(QRect(origin - QPoint(kShadowMargin + frame.left(), kShadowMargin + frame.top()),
+        shadow_->setGeometry(QRect(-QPoint(kShadowMargin + frame.left(), kShadowMargin + frame.top()),
             window_->size() + QSize(kShadowMargin*2 + frame.left() + frame.right(),
                 kShadowMargin*2 + frame.top() + frame.bottom())));
         shadow_->create();
         // Qt creates the wl_subsurface role on show, not QWindow::create.
         // There is no attached buffer yet, so configure input/stacking before
         // the first raster paint can map the shadow.
-        if (wayland) shadow_->show();
-        const bool configured = wayland ? shadow_->configureWayland(*body) : xcbShadow_->configure(*body, *shadow_);
+        shadow_->show();
+        const bool configured = shadow_->configureWayland(*body);
         shadow_->setNativeConfigured(configured);
         shadow_->updateImage(options_.radius, window_->isActiveWindow());
-        shadow_->setVisible(configured && (!xcb || xcbShadow_->bodyMapped()));
+        shadow_->setVisible(configured);
     }
 
     void scheduleSync() {
@@ -413,8 +471,8 @@ private:
     }
 
     Qt::Edges resizeEdges(QPoint point) const {
-        if (!normalWindow() || !window_->rect().contains(point)) return {};
-        const int margin = options_.resizeMargin;
+        if (!normalWindow() || !window_->rect().adjusted(inset_, inset_, -inset_, -inset_).contains(point)) return {};
+        const int margin = inset_ + options_.resizeMargin;
         Qt::Edges edges;
         if (window_->minimumWidth() < window_->maximumWidth()) {
             if (point.x() < margin) edges |= Qt::LeftEdge;
@@ -498,7 +556,12 @@ private:
     QPointer<CornerOverlay> overlay_;
     QPointer<QWindow> nativeParent_;
     QPointer<ShadowWindow> shadow_;
-    std::unique_ptr<LinuxXcbWindowShadow> xcbShadow_;
+    QSize configuredSize_;
+    qreal configuredDpr_ = 0;
+    int inset_ = 0;
+    bool configuredNormal_ = false;
+    bool syncing_ = false;
+    bool expanded_ = false;
     LinuxWindowFrameDiagnostics diagnostics_;
     LinuxWindowFrameOptions options_;
     bool clientDecorationOnly_ = false;

@@ -691,6 +691,9 @@ private:
 };
 
 class NativeVideoTrackSink : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+    telemetry::LiveResource<telemetry::Resource::Renderer> live_sink_;
+#endif
 public:
     using Clock = std::chrono::steady_clock;
     using MetadataFactory =

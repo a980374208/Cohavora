@@ -366,7 +366,7 @@ class MainActivity : ComponentActivity() {
                 LocalConfiguration provides localizedConfig,
                 LocalAppLanguage provides effectiveLanguage
             ) {
-                CohavoraTheme(appearanceMode = settings.appearanceMode) {
+                CohavoraTheme(appearanceMode = settings.appearanceMode, visualEffectMode = settings.visualEffectMode) {
                     if (startupReady) {
                         val (meetingEngine, sessionController) = remember(app) {
                             bindEngineAndSessionRefs(app)
@@ -1680,6 +1680,7 @@ private fun CohavoraNavRoot(
             userProfile = if (directoryEnabled) accountState.userProfile else com.cohavora.core.model.UserProfileDetail(),
             mediaDevices = meetingEngine.snapshotMediaDevices(currentSettings),
             appUpdate = updater.snapshot(appVersionName),
+            uiGroundingLabelsJson = AndroidUiGroundingLabels.buildJson(),
         )
     }
     val checkUpdatesForAssistant: ((com.cohavora.core.model.AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)? = { finish ->
@@ -2737,6 +2738,7 @@ private fun CohavoraNavRoot(
                     e2eeSessionActive = roomState.isRealMeetingActive && roomState.e2eeEnabled,
                     activeMeetingCode = roomState.meetingCode.takeIf { roomState.isRealMeetingActive && it.isNotBlank() },
                     onSelectAppearance = settingsStore::setAppearanceMode,
+                    onSelectVisualEffect = settingsStore::setVisualEffectMode,
                     onSelectLanguage = onSelectLanguage,
                     onSetMeetingKey = sessionController::setMeetingKey,
                     onUpdateSettings = settingsStore::update,

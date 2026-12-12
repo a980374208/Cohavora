@@ -42,6 +42,10 @@ addSetStr('appearance_section', '外观主题（实时热切换）', 'Appearance
 addSetStr('appearance_obsidian', '沉浸暗夜', 'Obsidian');
 addSetStr('appearance_teal', '青岚 Teal', 'Teal');
 addSetStr('appearance_light', '商务亮色', 'Business Light');
+addSetStr('fx_title', '背景特效', 'Background effects');
+addSetStr('fx_off', '简约', 'Simple');
+addSetStr('fx_nebula', '星云', 'Nebula');
+addSetStr('fx_moonlight', '星月', 'Moonlight');
 addSetStr('language_section', '界面语言', 'App Language');
 addSetStr('language_system', '跟随系统', 'Follow System');
 addSetStr('language_system_sub', '根据系统区域自动选择简体中文或 English', 'Automatically follow system locale');

@@ -12,6 +12,9 @@ import {
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
   CohavoraLogoMark,
+  EffectBackground,
+  EffectInput,
+  EffectScene,
   CohavoraOutlineButton,
   CohavoraPalette,
   CohavoraPrimaryButton,
@@ -26,6 +29,7 @@ import { AuthMode, LoginCallbacks, createDefaultLoginCallbacks } from './AuthTyp
 
 @Component
 export struct LoginScreen {
+  private effectInput: EffectInput = new EffectInput();
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
   @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
@@ -265,55 +269,41 @@ export struct LoginScreen {
     })
   }
 
-  private heroGradientColors(): Array<[ResourceColor, number]> {
-    if (this.palette().isDark) {
-      return [['#FF11263B', 0.0], ['#FF0D1117', 1.0]];
-    }
-    return [[this.palette().accentSoft, 0.0], [this.palette().bg, 1.0]];
-  }
-
   @Builder
   private renderHeroHeader() {
-    Column() {
-      Row() {
-        Row({ space: 12 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            Column()
-              .width(44)
-              .height(44)
-              .borderRadius(14)
-              .backgroundColor(this.palette().isDark ? '#1AFFFFFF' : '#FFFFFFFF')
-            CohavoraLogoMark({ sizeVp: 30 })
-              .accessibilityLevel('no')
-          }
-          Column({ space: 2 }) {
-            Text('Cohavora')
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette().text)
-            Text(this.t('brand_tagline'))
-              .fontSize(11.5)
-              .fontColor(this.palette().textSub)
-          }
-          .alignItems(HorizontalAlign.Start)
+    Stack() {
+      EffectBackground({ scene: EffectScene.LOGIN, input: this.effectInput })
+      Row({ space: 13 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width(48)
+            .height(48)
+            .borderRadius(15)
+            .backgroundColor(this.palette().surface)
+          CohavoraLogoMark({ sizeVp: 34 })
+            .accessibilityLevel('no')
         }
-        StatusBadgePill({ text: 'E2EE', tone: StatusBadgeTone.SUCCESS })
+        Column({ space: 3 }) {
+          Text('Cohavora')
+            .fontSize(24)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+          Text(this.t('brand_tagline'))
+            .fontSize(12)
+            .fontColor(this.palette().textSub)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .justifyContent(FlexAlign.SpaceBetween)
       .alignItems(VerticalAlign.Center)
+      .padding({ left: 22, right: 78, top: 35, bottom: 35 })
     }
     .width('100%')
-    .padding({
-      left: 20,
-      right: 20,
-      top: Math.max(18, this.topAvoidInsetVp + 12),
-      bottom: 18
-    })
-    .linearGradient({
-      angle: 165,
-      colors: this.heroGradientColors()
-    })
+    .constraintSize({ maxWidth: 520 })
+    .height(LayoutPolicy.wrapContent)
+    .margin({ top: this.topAvoidInsetVp })
+    .onTouch((event: TouchEvent) => this.effectInput.handle(event))
   }
 
   @Builder
@@ -808,8 +798,10 @@ export struct LoginScreen {
             }
           }
 
-          Row() {
+          Row({ space: 8 }) {
+            StatusBadgePill({ text: 'E2EE', tone: StatusBadgeTone.SUCCESS })
             Text(this.t('footer_security'))
+              .layoutWeight(1)
               .fontSize(11)
               .fontColor(this.palette().textMuted)
             Text(`Cohavora Kernel ${EXPECTED_KERNEL_ABI_TAG}`)

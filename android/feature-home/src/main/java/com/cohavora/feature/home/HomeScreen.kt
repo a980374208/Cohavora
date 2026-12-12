@@ -5,10 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -107,6 +104,10 @@ import com.cohavora.core.designsystem.CohavoraCard
 import com.cohavora.core.designsystem.CohavoraComboBox
 import com.cohavora.core.designsystem.CohavoraPresetComboBox
 import com.cohavora.core.designsystem.CohavoraHeroCard
+import com.cohavora.core.designsystem.EffectBox
+import com.cohavora.core.designsystem.EffectScene
+import com.cohavora.core.designsystem.EffectState
+import com.cohavora.core.designsystem.scheduleGlass
 import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraSwitchRow
@@ -576,44 +577,93 @@ fun HomeScreen(
             onJoinMeeting(targetJoinId, "", null, null, null, null)
         }
 
-        if (isWide) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Column(
+        EffectBox(
+            scene = EffectScene.Home,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            renderBackground = activeMeetingId == null,
+            state = if (activeSheet != null) EffectState.Suspended else EffectState.Idle
+        ) {
+            if (isWide) {
+                Row(
                     modifier = Modifier
-                        .weight(0.44f)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 12.dp, bottom = listBottomPad),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    HomeHeroCard(
-                        actionBusy = actionBusy,
-                        onCreateImmediateMeeting = onCreateImmediateMeeting,
-                        onOpenJoinSheet = openJoinSheet
-                    )
-                    HomeQuickActionsRow(
-                        onOpenScheduleSheet = openCreateScheduleSheet,
-                        onOpenShare = handleWirelessShareEntry
-                    )
-                    HomeAssistantEntryCard(
-                        assistantState = assistantState,
-                        assistantConversation = assistantConversation,
-                        onClick = { activeSheet = HomeSheet.Assistant }
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(0.44f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 12.dp, bottom = listBottomPad),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        HomeHeroCard(
+                            actionBusy = actionBusy,
+                            onCreateImmediateMeeting = onCreateImmediateMeeting,
+                            onOpenJoinSheet = openJoinSheet
+                        )
+                        HomeQuickActionsRow(
+                            onOpenScheduleSheet = openCreateScheduleSheet,
+                            onOpenShare = handleWirelessShareEntry
+                        )
+                        HomeAssistantEntryCard(
+                            assistantState = assistantState,
+                            assistantConversation = assistantConversation,
+                            onClick = { activeSheet = HomeSheet.Assistant }
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(0.56f)
+                            .fillMaxHeight(),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = listBottomPad),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        upcomingScheduleSection(
+                            meetings = meetings,
+                            meetingsLoading = meetingsLoading,
+                            activeMeetingId = activeMeetingId,
+                            activeMeetingCode = activeMeetingCode,
+                            actionBusy = actionBusy,
+                            onNewSchedule = openCreateScheduleSheet,
+                            onInspectMeeting = inspectMeetingItem,
+                            onJoinMeeting = joinScheduledMeeting
+                        )
+                    }
                 }
+            } else {
                 LazyColumn(
                     modifier = Modifier
-                        .weight(0.56f)
-                        .fillMaxHeight(),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = listBottomPad),
+                        .fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = listBottomPad
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item {
+                        HomeHeroCard(
+                            actionBusy = actionBusy,
+                            onCreateImmediateMeeting = onCreateImmediateMeeting,
+                            onOpenJoinSheet = openJoinSheet
+                        )
+                    }
+                    item {
+                        HomeQuickActionsRow(
+                            onOpenScheduleSheet = openCreateScheduleSheet,
+                            onOpenShare = handleWirelessShareEntry
+                        )
+                    }
+                    item {
+                        HomeAssistantEntryCard(
+                            assistantState = assistantState,
+                            assistantConversation = assistantConversation,
+                            onClick = { activeSheet = HomeSheet.Assistant }
+                        )
+                    }
                     upcomingScheduleSection(
                         meetings = meetings,
                         meetingsLoading = meetingsLoading,
@@ -625,50 +675,6 @@ fun HomeScreen(
                         onJoinMeeting = joinScheduledMeeting
                     )
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 12.dp,
-                    bottom = listBottomPad
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item {
-                    HomeHeroCard(
-                        actionBusy = actionBusy,
-                        onCreateImmediateMeeting = onCreateImmediateMeeting,
-                        onOpenJoinSheet = openJoinSheet
-                    )
-                }
-                item {
-                    HomeQuickActionsRow(
-                        onOpenScheduleSheet = openCreateScheduleSheet,
-                        onOpenShare = handleWirelessShareEntry
-                    )
-                }
-                item {
-                    HomeAssistantEntryCard(
-                        assistantState = assistantState,
-                        assistantConversation = assistantConversation,
-                        onClick = { activeSheet = HomeSheet.Assistant }
-                    )
-                }
-                upcomingScheduleSection(
-                    meetings = meetings,
-                    meetingsLoading = meetingsLoading,
-                    activeMeetingId = activeMeetingId,
-                    activeMeetingCode = activeMeetingCode,
-                    actionBusy = actionBusy,
-                    onNewSchedule = openCreateScheduleSheet,
-                    onInspectMeeting = inspectMeetingItem,
-                    onJoinMeeting = joinScheduledMeeting
-                )
             }
         }
     }
@@ -711,7 +717,11 @@ fun HomeScreen(
             ) {
                 when (sheet) {
                     HomeSheet.Join -> {
-                        Text(tr(S.home_join_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                        EffectBox(EffectScene.Panel, Modifier.fillMaxWidth(), renderBackground = activeMeetingId == null) {
+                            Box(Modifier.padding(vertical = 14.dp)) {
+                                Text(tr(S.home_join_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                            }
+                        }
                         OutlinedTextField(
                             value = joinCode,
                             onValueChange = {
@@ -1000,7 +1010,11 @@ fun HomeScreen(
 
                     HomeSheet.Schedule -> {
                         val isEditing = editingMeetingId != null
-                        Text(if (isEditing) tr(S.home_edit_schedule_title) else tr(S.home_schedule_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                        EffectBox(EffectScene.Panel, Modifier.fillMaxWidth(), renderBackground = activeMeetingId == null) {
+                            Box(Modifier.padding(vertical = 14.dp)) {
+                                Text(if (isEditing) tr(S.home_edit_schedule_title) else tr(S.home_schedule_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                            }
+                        }
                         OutlinedTextField(
                             value = scheduleTitle,
                             onValueChange = { scheduleTitle = it },
@@ -1197,45 +1211,47 @@ fun HomeScreen(
                             val repeatOpt = MeetingRepeatOption.fromWire(detail.repeatType)
                             val confirmingCancel = cancelConfirmMeetingId == detail.id
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusBadgePill(
-                                        text = when (detail.status) {
-                                            ScheduleStatus.Live -> tr(S.home_meeting_status_live)
-                                            ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
-                                            ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
-                                        },
-                                        tone = when (detail.status) {
-                                            ScheduleStatus.Live -> BadgeTone.Success
-                                            ScheduleStatus.Upcoming -> BadgeTone.Accent
-                                            ScheduleStatus.Scheduled -> BadgeTone.Warning
+                            EffectBox(EffectScene.Panel, renderBackground = activeMeetingId == null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusBadgePill(
+                                            text = when (detail.status) {
+                                                ScheduleStatus.Live -> tr(S.home_meeting_status_live)
+                                                ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
+                                                ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
+                                            },
+                                            tone = when (detail.status) {
+                                                ScheduleStatus.Live -> BadgeTone.Success
+                                                ScheduleStatus.Upcoming -> BadgeTone.Accent
+                                                ScheduleStatus.Scheduled -> BadgeTone.Warning
+                                            }
+                                        )
+                                        if (detail.e2eeState == E2eePolicyState.ENABLED) {
+                                            StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
                                         }
-                                    )
-                                    if (detail.e2eeState == E2eePolicyState.ENABLED) {
-                                        StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
+                                        if (repeatOpt != MeetingRepeatOption.None) {
+                                            StatusBadgePill(repeatOpt.label, BadgeTone.Accent, Icons.Rounded.Repeat)
+                                        }
                                     }
-                                    if (repeatOpt != MeetingRepeatOption.None) {
-                                        StatusBadgePill(repeatOpt.label, BadgeTone.Accent, Icons.Rounded.Repeat)
+                                    TextButton(onClick = {
+                                        val shareText = AppStrings.get(
+                                            S.home_invite_share_template,
+                                            detail.title,
+                                            detail.meetingCode,
+                                            detail.timeRange
+                                        )
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("CohavoraInvite", shareText))
+                                        showLocalToast(AppStrings.get(S.home_copied_invite_toast))
+                                    }) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(tr(S.home_copy_invite_btn), fontSize = 12.sp)
                                     }
-                                }
-                                TextButton(onClick = {
-                                    val shareText = AppStrings.get(
-                                        S.home_invite_share_template,
-                                        detail.title,
-                                        detail.meetingCode,
-                                        detail.timeRange
-                                    )
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("CohavoraInvite", shareText))
-                                    showLocalToast(AppStrings.get(S.home_copied_invite_toast))
-                                }) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(tr(S.home_copy_invite_btn), fontSize = 12.sp)
                                 }
                             }
 
@@ -1350,7 +1366,11 @@ fun HomeScreen(
                     }
 
                     HomeSheet.ProfileEdit -> {
-                        Text(tr(S.home_edit_profile_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                        EffectBox(EffectScene.Panel, Modifier.fillMaxWidth(), renderBackground = activeMeetingId == null) {
+                            Box(Modifier.padding(vertical = 14.dp)) {
+                                Text(tr(S.home_edit_profile_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                            }
+                        }
                         OutlinedTextField(
                             value = profileNick,
                             onValueChange = { profileNick = it },
@@ -1505,17 +1525,19 @@ fun HomeScreen(
                         )
                     }
                     HomeSheet.ActiveSessions -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tr(S.home_sessions_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
-                                Text(tr(S.home_sessions_sheet_subtitle), fontSize = 12.sp, color = p.textSub)
-                            }
-                            TextButton(onClick = onRefreshActiveSessions, enabled = !activeSessionsLoading) {
-                                Text(tr(S.home_sessions_refresh))
+                        EffectBox(EffectScene.Panel, renderBackground = activeMeetingId == null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(tr(S.home_sessions_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                                    Text(tr(S.home_sessions_sheet_subtitle), fontSize = 12.sp, color = p.textSub)
+                                }
+                                TextButton(onClick = onRefreshActiveSessions, enabled = !activeSessionsLoading) {
+                                    Text(tr(S.home_sessions_refresh))
+                                }
                             }
                         }
                         if (activeSessionsLoading && activeSessions.isEmpty()) {
@@ -1782,6 +1804,7 @@ private fun LazyListScope.upcomingScheduleSection(
                 } else {
                     CohavoraCard(
                         modifier = Modifier.fillMaxWidth(),
+                        containerColor = p.scheduleGlass,
                         cornerRadius = 16.dp,
                         contentPadding = PaddingValues(18.dp)
                     ) {
@@ -1811,19 +1834,12 @@ private fun LazyListScope.upcomingScheduleSection(
 @Composable
 private fun CohavoraShimmerSkeletonList(reduceMotion: Boolean) {
     val p = CohavoraThemeTokens.palette
-    val phaseState = if (reduceMotion) {
-        rememberUpdatedState(0.5f)
-    } else {
-        val transition = rememberInfiniteTransition(label = "shimmerSkeleton")
-        transition.animateFloat(
-            initialValue = -0.4f,
-            targetValue = 1.4f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1150, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "shimmerX"
-        )
+    val phaseState = remember { Animatable(-0.4f) }
+    LaunchedEffect(reduceMotion) {
+        if (!reduceMotion) {
+            phaseState.snapTo(-0.4f)
+            phaseState.animateTo(1.4f, tween(1150, easing = LinearEasing))
+        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         repeat(3) {
@@ -1895,6 +1911,7 @@ private fun UpcomingMeetingCard(
     }
     CohavoraCard(
         modifier = Modifier.fillMaxWidth(),
+        containerColor = p.scheduleGlass,
         cornerRadius = 18.dp,
         onClick = onInspect,
         contentPadding = PaddingValues(13.dp)

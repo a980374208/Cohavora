@@ -1,4 +1,9 @@
 #include "src/automation/automation_ws_server.h"
+#include "src/telemetry/live_resources.h"
+#if defined(__ANDROID__)
+#include "src/rtc/android/media_resource_probe.h"
+#include <malloc.h>
+#endif
 
 #include <asio.hpp>
 
@@ -16,6 +21,7 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+#include <time.h>
 #endif
 
 namespace cohavora::automation {
@@ -665,7 +671,59 @@ private:
         }
         auto guard = std::make_shared<CompletionGuard>(std::move(complete));
         try {
-            owner_.handler_(request_type, request_data, [guard](RequestOutcome outcome) {
+            owner_.handler_(request_type, request_data, [guard, diagnostics = request_type == "GetProcessDiagnostics"](RequestOutcome outcome) {
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+                if (diagnostics && outcome.ok && outcome.data.is_object()) {
+                    using namespace livekit::telemetry;
+                    outcome.data["liveResources"] = {
+                        {"schema", 1},
+                        {"rooms", LiveResource<Resource::Room>::Count()},
+                        {"tracks", LiveResource<Resource::Track>::Count()},
+                        {"videoDecoders", LiveResource<Resource::Decoder>::Count()},
+                        {"videoRenderSinks", LiveResource<Resource::Renderer>::Count()},
+                        {"ownedI420Frames", LiveResource<Resource::Frame>::Count()},
+                        {"pooledI420Blocks", LiveResource<Resource::Storage>::Count()}
+                    };
+#if defined(__ANDROID__)
+                    const auto read = [](const livekit::android::MediaResourceProbe& probe) {
+                        return nlohmann::json{{"live", probe.live.load(std::memory_order_relaxed)},
+                            {"acquired", probe.acquired.load(std::memory_order_relaxed)}};
+                    };
+                    const auto heap = mallinfo();
+                    outcome.data["androidNative"] = {
+                        {"mediaCodec", read(livekit::android::media_codecs)},
+                        {"inputSurface", read(livekit::android::input_windows)},
+                        {"hardwareBufferRefs", read(livekit::android::buffer_refs)},
+                        {"readerSurface", read(livekit::android::reader_windows)},
+                        {"hardwareBufferLeases", read(livekit::android::image_leases)},
+                        {"allocatedBytes", heap.uordblks}, {"freeBytes", heap.fordblks},
+                        {"mappedBytes", heap.hblkhd}
+                    };
+#endif
+#if defined(__ANDROID__) || defined(__OHOS__)
+                    // The device shell may not read another process's /proc entries.
+                    using Clock = std::chrono::steady_clock;
+                    static const auto epoch = Clock::now().time_since_epoch().count();
+                    timespec cpu{};
+                    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu) == 0) {
+                        auto& sample = outcome.data["processSample"];
+                        sample["pid"] = CurrentProcessId();
+                        sample["probeEpoch"] = epoch;
+                        sample["elapsedSeconds"] = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+                        sample["cpuSeconds"] = static_cast<double>(cpu.tv_sec) + static_cast<double>(cpu.tv_nsec) / 1e9;
+                        std::ifstream status("/proc/self/status");
+                        std::string line;
+                        while (std::getline(status, line)) {
+                            if (line.compare(0, 6, "VmRSS:") != 0) continue;
+                            unsigned long long kb{};
+                            if (std::sscanf(line.c_str(), "VmRSS: %llu kB", &kb) == 1)
+                                sample["rssBytes"] = kb * 1024;
+                            break;
+                        }
+                    }
+#endif
+                }
+#endif
                 guard->Complete(std::move(outcome));
             });
         } catch (...) {

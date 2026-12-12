@@ -96,4 +96,18 @@ public final class ProtocolNative {
         String resolvedSpeakerName);
 
     public static native String transcriptEntriesJson(long handle);
+
+    public static final int UI_PLATFORM_DESKTOP = 0;
+    public static final int UI_PLATFORM_ANDROID = 1;
+    public static final int UI_PLATFORM_HARMONYOS = 2;
+
+    public static native String buildUiNavigationGuide(
+        int platform,
+        String labelsJson,
+        boolean showConsoleButton);
+
+    public static native String buildClientPreferencesUiDetails(
+        int platform,
+        String rawPrefsJson,
+        String labelsJson);
 }

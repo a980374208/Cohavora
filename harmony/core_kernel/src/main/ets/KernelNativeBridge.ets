@@ -2361,6 +2361,26 @@ export class KernelNativeBridge {
       .screenCaptureUpdateVideoSpec(capExt, width, height, fps);
   }
 
+  public static attachVisualEffect(surfaceId: string, scene: number): number {
+    return KernelNativeBridge.requireNativeModule('attachVisualEffect').attachVisualEffect(surfaceId, scene);
+  }
+
+  public static configureVisualEffect(id: number, state: number, background: number, accent: number, density: number, mode: number): void {
+    KernelNativeBridge.requireNativeModule('configureVisualEffect').configureVisualEffect(id, state, background, accent, density, mode);
+  }
+
+  public static touchVisualEffect(id: number, x: number, y: number, active: boolean): void {
+    KernelNativeBridge.requireNativeModule('touchVisualEffect').touchVisualEffect(id, x, y, active);
+  }
+
+  public static detachVisualEffect(id: number): void {
+    KernelNativeBridge.requireNativeModule('detachVisualEffect').detachVisualEffect(id);
+  }
+
+  public static visualEffectReady(id: number): boolean {
+    return KernelNativeBridge.requireNativeModule('visualEffectReady').visualEffectReady(id);
+  }
+
   public static attachXComponentSurface(componentId: string, surfaceId: string): boolean {
     return KernelNativeBridge
       .requireNativeModule('attachXComponentSurface')

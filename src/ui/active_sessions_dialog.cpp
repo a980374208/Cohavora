@@ -1,3 +1,4 @@
+#include "src/ui/effect_background.h"
 #include "src/ui/active_sessions_dialog.h"
 
 #include "src/net/session_manager.h"
@@ -257,6 +258,7 @@ ActiveSessionsDialog::ActiveSessionsDialog(OpenMeeting::SessionManager &session,
     setModal(true);
 
     auto *root = new QVBoxLayout(this);
+    MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
     root->setContentsMargins(22, 18, 22, 18);
     root->setSpacing(12);
 

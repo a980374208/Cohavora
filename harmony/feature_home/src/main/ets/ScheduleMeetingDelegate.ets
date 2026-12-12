@@ -78,7 +78,7 @@ export struct ScheduleMeetingDelegate {
   }
 
   build() {
-    CohavoraCard({ cardPadding: 14, cardRadius: 18 }) {
+    CohavoraCard({ glass: true, cardPadding: 14, cardRadius: 18 }) {
       Column({ space: 8 }) {
         Row() {
           Column({ space: 6 }) {

@@ -76,8 +76,8 @@ class SurfaceVideoCodecEncoder private constructor(
         val teardownCodec = Runnable {
             runCatching { codec.signalEndOfInputStream() }
             runCatching { codec.stop() }
-            runCatching { codec.release() }
-            runCatching { inputSurface.release() }
+            runCatching { codec.release() }.onSuccess { codecsLive.decrementAndGet() }
+            runCatching { inputSurface.release() }.onSuccess { inputsLive.decrementAndGet() }
             runCatching { thread.quitSafely() }
         }
         if (Thread.currentThread() === thread) {
@@ -101,6 +101,10 @@ class SurfaceVideoCodecEncoder private constructor(
     }
 
     companion object {
+        internal val codecsLive = AtomicLong()
+        internal val codecsAcquired = AtomicLong()
+        internal val inputsLive = AtomicLong()
+        internal val inputsAcquired = AtomicLong()
         private const val MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
 
         fun probeHardwareAvcName(): String {
@@ -138,6 +142,8 @@ class SurfaceVideoCodecEncoder private constructor(
             return try {
                 val created = MediaCodec.createEncoderByType(MIME_AVC)
                 codec = created
+                codecsLive.incrementAndGet()
+                codecsAcquired.incrementAndGet()
                 val format = MediaFormat.createVideoFormat(MIME_AVC, w, h).apply {
                     setInteger(
                         MediaFormat.KEY_COLOR_FORMAT,
@@ -169,6 +175,8 @@ class SurfaceVideoCodecEncoder private constructor(
 
                 created.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 surface = created.createInputSurface()
+                inputsLive.incrementAndGet()
+                inputsAcquired.incrementAndGet()
                 val hwName = runCatching { created.name }.getOrDefault("SurfaceVideoCodec H.264")
                 wrapper = SurfaceVideoCodecEncoder(
                     codec = created,
@@ -182,8 +190,8 @@ class SurfaceVideoCodecEncoder private constructor(
                 created.start()
                 wrapper
             } catch (ex: Throwable) {
-                runCatching { surface?.release() }
-                runCatching { codec?.release() }
+                surface?.let { runCatching { it.release() }.onSuccess { inputsLive.decrementAndGet() } }
+                codec?.let { runCatching { it.release() }.onSuccess { codecsLive.decrementAndGet() } }
                 runCatching { thread.quitSafely() }
                 onError(AppStrings.get(S.media_surface_codec_init_failed, ex.message ?: ex.javaClass.simpleName))
                 null

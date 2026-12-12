@@ -8,6 +8,18 @@ import java.nio.ByteBuffer
  * Encapsulates EGL context management, AHardwareBuffer -> EGLImageKHR zero-copy rendering, and I420 GPU shader rendering.
  */
 object NativeSurfaceRendererBridge {
+    fun resourceCounts(): LongArray? {
+        if (!isAvailable) return null
+        return nativeResourceCounts() + longArrayOf(
+            SurfaceLease.live.get().toLong(), SurfaceLease.acquired.get(),
+            SurfaceVideoCodecEncoder.codecsLive.get(), SurfaceVideoCodecEncoder.codecsAcquired.get(),
+            SurfaceVideoCodecEncoder.inputsLive.get(), SurfaceVideoCodecEncoder.inputsAcquired.get()
+        )
+    }
+
+    @JvmStatic
+    external fun nativeResourceCounts(): LongArray
+
     const val DRAW_FAILED: Int = Int.MIN_VALUE
     const val PIXEL_FORMAT_I420: Int = 1
     const val PIXEL_FORMAT_NATIVE: Int = 5

@@ -1,3 +1,4 @@
+#include "src/ui/effect_background.h"
 #include "src/ui/contacts/contacts_page_widget.h"
 
 #include "src/core/contact_catalog_controller.h"
@@ -124,7 +125,7 @@ ContactsPageWidget::ContactsPageWidget(
 
     initUi();
     _viewportWatch = new ContactViewportWatch(*this, _presence, OpenMeeting::PresenceWatchController::Viewport::Page,
-        [this] { return _rightStack->currentWidget() == _detailPage ? _selectedUserId : QString(); });
+        [this] { return _rightStack->currentIndex() == 1 ? _selectedUserId : QString(); });
     _viewportWatch->observe(*_contactsTreeView);
     _viewportWatch->observe(*_orgTreeView);
     _viewportWatch->observe(*_searchListView);
@@ -218,6 +219,7 @@ ContactsPageWidget::ContactsPageWidget(
     rebuildRequestsView();
     updateRequestsBadge();
     updateLeftViewMode();
+    Theme::observeChanges(*this, [this] { refreshTheme(); });
     refreshTheme();
 }
 
@@ -541,6 +543,7 @@ void ContactsPageWidget::initUi() {
 
     // Page 0: Empty placeholder
     auto *emptyPage = new QWidget(_rightStack);
+    MeetingUI::installEffect(emptyPage, MeetingUI::EffectScene::Panel);
     auto *emptyLayout = new QVBoxLayout(emptyPage);
     emptyLayout->addStretch(1);
     _emptyPlaceholder = new QLabel(emptyPage);
@@ -558,12 +561,13 @@ void ContactsPageWidget::initUi() {
     _detailPage = new QWidget(detailScroll);
     _detailPage->setObjectName(QStringLiteral("contactsDetailPage"));
     auto *detailOuter = new QVBoxLayout(_detailPage);
+    MeetingUI::installEffect(_detailPage, MeetingUI::EffectScene::Hero);
     detailOuter->setContentsMargins(32, 28, 32, 28);
     detailOuter->setSpacing(18);
 
     // Header row: Avatar + Name/Presence + Star/More
     auto *headerRow = new QHBoxLayout();
-    headerRow->setSpacing(16);
+    headerRow->setSpacing(12);
     _detailAvatarLabel = new QLabel(_detailPage);
     _detailAvatarLabel->setFixedSize(64, 64);
     headerRow->addWidget(_detailAvatarLabel);
@@ -600,6 +604,7 @@ void ContactsPageWidget::initUi() {
     _detailMoreBtn->setObjectName(QStringLiteral("contactDetailMoreBtn"));
     _detailMoreBtn->setCursor(Qt::PointingHandCursor);
     _detailMoreBtn->setFixedSize(32, 32);
+    _detailMoreBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "More actions"));
     connect(_detailMoreBtn, &QPushButton::clicked, this, [this] { handleMoreActionsMenu(); });
     headerRow->addWidget(_detailMoreBtn, 0, Qt::AlignTop);
     detailOuter->addLayout(headerRow);
@@ -684,6 +689,7 @@ void ContactsPageWidget::initUi() {
 
     auto makeValueLabel = [infoCard]() {
         auto *lbl = new QLabel(infoCard);
+        lbl->setProperty("contactValue", true);
         lbl->setWordWrap(true);
         lbl->setTextFormat(Qt::PlainText);
         lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -711,9 +717,14 @@ void ContactsPageWidget::initUi() {
     remarkLayout->setContentsMargins(0, 0, 0, 0);
     remarkLayout->setSpacing(8);
     _remarkEdit = new QLineEdit(_remarkRow);
+    _remarkEdit->setObjectName(QStringLiteral("contactRemarkEdit"));
+    _remarkEdit->setMinimumHeight(34);
+    _remarkEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Remark"));
     _remarkEdit->setMaxLength(64);
     _remarkEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Set a personal alias / remark..."));
     _saveRemarkBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Save"), _remarkRow);
+    _saveRemarkBtn->setObjectName(QStringLiteral("contactSaveRemarkBtn"));
+    _saveRemarkBtn->setMinimumHeight(34);
     _saveRemarkBtn->setCursor(Qt::PointingHandCursor);
     connect(_saveRemarkBtn, &QPushButton::clicked, this, [this] { handleSaveRemark(); });
     connect(_remarkEdit, &QLineEdit::returnPressed, this, [this] { handleSaveRemark(); });
@@ -866,6 +877,10 @@ void ContactsPageWidget::retranslateUi() {
     if (_emptyPlaceholder) {
         _emptyPlaceholder->setText(QCoreApplication::translate("MeetingUI", "Select a contact or colleague to view details, place a direct call, or schedule a meeting."));
     }
+    _detailMoreBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "More actions"));
+    _detailMoreBtn->setToolTip(_detailMoreBtn->accessibleName());
+    _remarkEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Remark"));
+    _saveRemarkBtn->setText(QCoreApplication::translate("MeetingUI", "Save"));
     if (_detailVoiceCallBtn) _detailVoiceCallBtn->setText(QCoreApplication::translate("MeetingUI", "Voice Call"));
     if (_detailVideoCallBtn) _detailVideoCallBtn->setText(QCoreApplication::translate("MeetingUI", "Video Call"));
     if (_detailScheduleBtn) _detailScheduleBtn->setText(QCoreApplication::translate("MeetingUI", "Schedule Meeting"));
@@ -903,7 +918,22 @@ void ContactsPageWidget::refreshTheme() {
 
     setStyleSheet(QStringLiteral(
         "QWidget#contactsPageWidget { background: %1; }"
-        "QFrame#contactsLeftPane { background: %2; }"
+        "QFrame#contactsLeftPane { background: %2; color: %4; }"
+        "QWidget#contactsDetailPage, QWidget#contactsRequestsPage { background: %1; color: %4; }"
+        "QFrame#contactDetailInfoCard QLabel { color: %5; background: transparent; }"
+        "QFrame#contactDetailInfoCard QLabel[contactValue=true] { color: %4; font-weight: 500; }"
+        "QPushButton#contactDetailStarBtn, QPushButton#contactDetailMoreBtn, QPushButton#contactSaveRemarkBtn { "
+        "  color: %4; background: %2; border: 1px solid %3; border-radius: 9px; font-size: 13px; padding: 0 12px; }"
+        "QPushButton#contactDetailMoreBtn { padding: 0; }"
+        "QPushButton#contactDetailStarBtn[uiStyle=contactFavorite], QPushButton#contactSaveRemarkBtn { "
+        "  background: %7; color: %6; border-color: %6; font-weight: 600; }"
+        "QPushButton#contactDetailStarBtn:hover, QPushButton#contactDetailMoreBtn:hover, QPushButton#contactSaveRemarkBtn:hover { "
+        "  background: %11; color: %6; border-color: %6; }"
+        "QPushButton#contactDetailStarBtn:pressed, QPushButton#contactDetailMoreBtn:pressed, QPushButton#contactSaveRemarkBtn:pressed { background: %7; }"
+        "QPushButton#contactDetailStarBtn:focus, QPushButton#contactDetailMoreBtn:focus, QPushButton#contactSaveRemarkBtn:focus { border: 2px solid %6; }"
+        "QPushButton#contactDetailStarBtn:disabled, QPushButton#contactSaveRemarkBtn:disabled { color: %12; background: %10; border-color: %3; }"
+        "QLineEdit#contactRemarkEdit { background: %1; color: %4; border: 1px solid %3; border-radius: 8px; padding: 0 10px; }"
+        "QLineEdit#contactRemarkEdit:focus { background: %2; border-color: %6; }"
         "QFrame#contactsPaneDivider, QFrame#contactsSidebarDivider { background: %3; }"
         "QLineEdit#contactsSearchEdit { background: %10; color: %4; border: 1px solid transparent; border-radius: 8px; padding: 0 8px; font-size: 12.5px; }"
         "QLineEdit#contactsSearchEdit:focus { background: %2; border-color: %6; }"
@@ -1301,9 +1331,11 @@ void ContactsPageWidget::showContactDetail(const QString &userId, bool refreshFr
     }
 
     _detailStarBtn->setVisible(!isSelf && !isBlocked);
+    Theme::setStyleVariant(*_detailStarBtn, rel && rel->isFavorite ? "contactFavorite" : "contactNormal");
     _detailStarBtn->setText((rel && rel->isFavorite)
         ? QCoreApplication::translate("MeetingUI", "★ Starred")
         : QCoreApplication::translate("MeetingUI", "☆ Star"));
+    _detailStarBtn->setAccessibleName(_detailStarBtn->text().mid(2));
     _detailMoreBtn->setVisible(!isSelf);
 
     const bool canCall = !isSelf && !isBlocked;

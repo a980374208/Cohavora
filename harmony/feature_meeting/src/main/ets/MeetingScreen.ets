@@ -65,6 +65,9 @@ import {
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraOutlineButton,
   CohavoraPrimaryButton,
+  EffectBackground,
+  EffectScene,
+  EffectState,
   CohavoraTestTags,
   CopilotChatPanel,
   StatusBadgePill,
@@ -5274,52 +5277,69 @@ export struct MeetingScreen {
   }
 
   @Builder
+  private minutesEffect() {
+    EffectBackground({
+      scene: EffectScene.MINUTES,
+      phase: this.isMinutesGenerating() ? EffectState.PROCESSING :
+        (this.resolvedMinutesErrorText().length > 0 ? EffectState.FAILED :
+          (this.generatedMinutes !== null ? EffectState.COMPLETED : EffectState.IDLE))
+    })
+  }
+
+  @Builder
   private renderMinutesSheet() {
     Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        Button(MeetingStrings.tabAiCopilot())
-          .id(CohavoraTestTags.MEETING_COPILOT_TAB_ASSISTANT)
-          .layoutWeight(1)
-          .height(34)
-          .fontSize(12.5)
-          .fontWeight(this.minutesSheetTab === 'copilot' ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(
-            this.minutesSheetTab === 'copilot'
-              ? paletteForMode(this.themeMode).onAccent
-              : paletteForMode(this.themeMode).text
-          )
-          .backgroundColor(
-            this.minutesSheetTab === 'copilot'
-              ? paletteForMode(this.themeMode).accent
-              : paletteForMode(this.themeMode).surfaceAlt
-          )
-          .borderRadius(999)
-          .onClick(() => {
-            this.minutesSheetTab = 'copilot';
-          })
+      Stack() {
+        if (this.minutesSheetTab === 'minutes') {
+          this.minutesEffect()
+        }
+        Row({ space: 8 }) {
+          Button(MeetingStrings.tabAiCopilot())
+            .id(CohavoraTestTags.MEETING_COPILOT_TAB_ASSISTANT)
+            .layoutWeight(1)
+            .height(34)
+            .fontSize(12.5)
+            .fontWeight(this.minutesSheetTab === 'copilot' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(
+              this.minutesSheetTab === 'copilot'
+                ? paletteForMode(this.themeMode).onAccent
+                : paletteForMode(this.themeMode).text
+            )
+            .backgroundColor(
+              this.minutesSheetTab === 'copilot'
+                ? paletteForMode(this.themeMode).accent
+                : '#00000000'
+            )
+            .borderRadius(999)
+            .onClick(() => {
+              this.minutesSheetTab = 'copilot';
+            })
 
-        Button(MeetingStrings.tabCaptionsMinutes())
-          .id(CohavoraTestTags.MEETING_COPILOT_TAB_MINUTES)
-          .layoutWeight(1)
-          .height(34)
-          .fontSize(12.5)
-          .fontWeight(this.minutesSheetTab === 'minutes' ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(
-            this.minutesSheetTab === 'minutes'
-              ? paletteForMode(this.themeMode).onAccent
-              : paletteForMode(this.themeMode).text
-          )
-          .backgroundColor(
-            this.minutesSheetTab === 'minutes'
-              ? paletteForMode(this.themeMode).accent
-              : paletteForMode(this.themeMode).surfaceAlt
-          )
-          .borderRadius(999)
-          .onClick(() => {
-            this.minutesSheetTab = 'minutes';
-          })
+          Button(MeetingStrings.tabCaptionsMinutes())
+            .id(CohavoraTestTags.MEETING_COPILOT_TAB_MINUTES)
+            .layoutWeight(1)
+            .height(34)
+            .fontSize(12.5)
+            .fontWeight(this.minutesSheetTab === 'minutes' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(
+              this.minutesSheetTab === 'minutes'
+                ? paletteForMode(this.themeMode).onAccent
+                : paletteForMode(this.themeMode).text
+            )
+            .backgroundColor(
+              this.minutesSheetTab === 'minutes'
+                ? paletteForMode(this.themeMode).accent
+                : paletteForMode(this.themeMode).surfaceAlt
+            )
+            .borderRadius(999)
+            .onClick(() => {
+              this.minutesSheetTab = 'minutes';
+            })
+        }
+        .width('100%')
       }
       .width('100%')
+      .height(LayoutPolicy.wrapContent)
 
       if (this.minutesSheetTab === 'minutes') {
         if (this.meetingState.e2eeEnabled) {

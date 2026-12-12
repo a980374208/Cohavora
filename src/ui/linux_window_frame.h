@@ -13,6 +13,8 @@ namespace MeetingUI {
 struct LinuxWindowFrameOptions {
     int radius = 12;
     int resizeMargin = 6;
+    // Only opt in when all direct children are laid out within contentsRect().
+    bool xcbClientShadow = false;
     // Logical window coordinates. Empty keeps the window's own title controls.
     std::function<bool(QPoint)> captionHitTest;
 };

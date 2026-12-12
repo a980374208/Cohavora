@@ -25,6 +25,8 @@
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc/android/android_decoder_policy.h"
 
+#include "media_resource_probe.h"
+
 namespace livekit::android {
 namespace {
 
@@ -131,10 +133,12 @@ AMediaCodec* OpenConfiguredByteBufferDecoder(
     for (const int32_t color_format : kPreferredFormats) {
         AMediaCodec* codec = AMediaCodec_createCodecByName(codec_name.c_str());
         if (!codec) return nullptr;
+        media_codecs.acquire();
 
         AMediaFormat* fmt = AMediaFormat_new();
         if (!fmt) {
             AMediaCodec_delete(codec);
+            media_codecs.release();
             return nullptr;
         }
         AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, kHevcMime);
@@ -150,6 +154,7 @@ AMediaCodec* OpenConfiguredByteBufferDecoder(
             return codec;
         }
         AMediaCodec_delete(codec);
+        media_codecs.release();
     }
     return nullptr;
 }
@@ -318,6 +323,7 @@ private:
         if (codec_) {
             AMediaCodec_stop(codec_);
             AMediaCodec_delete(codec_);
+            media_codecs.release();
             codec_ = nullptr;
         }
         {

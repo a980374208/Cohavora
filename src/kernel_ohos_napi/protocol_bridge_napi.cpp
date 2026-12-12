@@ -650,6 +650,68 @@ napi_value NapiTranscriptAggregatorEntriesJson(napi_env env, napi_callback_info 
     return dumped.empty() ? MakeString(env, "[]") : MakeStringView(env, dumped);
 }
 
+napi_value NapiBuildUiNavigationGuide(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t platform = COHAVORA_UI_PLATFORM_HARMONYOS;
+    std::string labels_json = "{}";
+    bool show_console_button = false;
+    if (argc >= 1) {
+        GetInt32(env, argv[0], &platform);
+    }
+    if (argc >= 2) {
+        GetUtf8(env, argv[1], &labels_json);
+    }
+    if (argc >= 3) {
+        GetBool(env, argv[2], &show_console_button);
+    }
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_agent_build_ui_navigation_guide(
+                platform,
+                labels_json.empty() ? "{}" : labels_json.c_str(),
+                show_console_button ? 1u : 0u,
+                buf,
+                cap,
+                out_len);
+        }, out)) {
+        return MakeString(env, "");
+    }
+    return out.empty() ? MakeString(env, "") : MakeStringView(env, out);
+}
+
+napi_value NapiBuildClientPreferencesUiDetails(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t platform = COHAVORA_UI_PLATFORM_HARMONYOS;
+    std::string raw_prefs = "{}";
+    std::string labels_json = "{}";
+    if (argc >= 1) {
+        GetInt32(env, argv[0], &platform);
+    }
+    if (argc >= 2) {
+        GetUtf8(env, argv[1], &raw_prefs);
+    }
+    if (argc >= 3) {
+        GetUtf8(env, argv[2], &labels_json);
+    }
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_agent_build_client_preferences_ui_details(
+                platform,
+                raw_prefs.empty() ? "{}" : raw_prefs.c_str(),
+                labels_json.empty() ? "{}" : labels_json.c_str(),
+                buf,
+                cap,
+                out_len);
+        }, out)) {
+        return MakeString(env, "{}");
+    }
+    return out.empty() ? MakeString(env, "{}") : MakeStringView(env, out);
+}
+
 } // namespace
 
 void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& out) {
@@ -673,6 +735,8 @@ void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& ou
     out.push_back(MakeMethod("transcriptAggregatorClear", &NapiTranscriptAggregatorClear));
     out.push_back(MakeMethod("transcriptAggregatorIngestNative", &NapiTranscriptAggregatorIngestNative));
     out.push_back(MakeMethod("transcriptAggregatorEntriesJson", &NapiTranscriptAggregatorEntriesJson));
+    out.push_back(MakeMethod("buildUiNavigationGuide", &NapiBuildUiNavigationGuide));
+    out.push_back(MakeMethod("buildClientPreferencesUiDetails", &NapiBuildClientPreferencesUiDetails));
 }
 
 } // namespace cohavora::ohos_napi

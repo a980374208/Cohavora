@@ -82,7 +82,10 @@ foreach(livekit_desktop_target IN ITEMS
 endforeach()
 
 qt5_add_resources(cohavora_ui_theme_resources app_theme.qrc)
+add_library(cohavora_visual_effects STATIC ../visual_effects/effect.cpp)
+set_target_properties(cohavora_visual_effects PROPERTIES AUTOMOC OFF)
 add_library(cohavora_ui_theme OBJECT
+    effect_background.cpp
     app_icons.cpp
     app_icons.h
     app_theme.cpp
@@ -90,7 +93,7 @@ add_library(cohavora_ui_theme OBJECT
     frameless_dialog_frame.h
     ${cohavora_ui_theme_resources})
 target_include_directories(cohavora_ui_theme PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
-target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform)
+target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform cohavora_visual_effects)
 target_link_libraries(cohavora_ui_theme PRIVATE
     Qt5::Core
     Qt5::Gui
@@ -100,6 +103,7 @@ if(MSVC)
     target_compile_options(cohavora_ui_theme PRIVATE /utf-8)
 endif()
 if(WIN32)
+    target_include_directories(cohavora_ui_theme PRIVATE ${TDESKTOP_LIBS_DIR}/tg_angle/include)
     target_sources(cohavora_ui_theme PRIVATE
         win/frameless_dialog_frame_win.cpp)
     target_link_libraries(cohavora_ui_theme PUBLIC user32 dwmapi)

@@ -1,5 +1,6 @@
 import { AppearanceMode } from 'core_model';
 
+export const COHAVORA_EFFECT_KEY: string = 'cohavora_visual_effect';
 export const COHAVORA_THEME_MODE_KEY: string = 'cohavora_appearance_mode';
 export const COHAVORA_BOTTOM_INSET_VP_KEY: string = 'cohavora_bottom_avoid_inset_vp';
 export const COHAVORA_TOP_INSET_VP_KEY: string = 'cohavora_top_avoid_inset_vp';
@@ -148,6 +149,10 @@ export class CohavoraTheme {
     );
   }
 
+  public static setVisualEffectMode(mode: string): void {
+    AppStorage.setOrCreate(COHAVORA_EFFECT_KEY, mode);
+  }
+
   public static setAppearanceMode(mode: AppearanceMode): void {
     AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, mode);
   }
@@ -170,4 +175,10 @@ export class CohavoraTheme {
 export function argbNumberToHex(argb: number): string {
   const unsigned: number = argb >>> 0;
   return '#' + unsigned.toString(16).padStart(8, '0').toUpperCase();
+}
+
+export function scheduleGlass(p: CohavoraPalette): string {
+  const rgb: number = Number.parseInt(p.accent.substring(1), 16);
+  const alpha: string = p.isDark ? '8C' : (((rgb >> 8) & 255) > (rgb & 255) ? '99' : 'A6');
+  return '#' + alpha + p.surface.substring(3);
 }

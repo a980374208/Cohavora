@@ -2185,7 +2185,7 @@ internal class MeetingAssistantSession(
             blocks.add(buildSchedulingAndAccountRulesPrompt())
         }
 
-        blocks.add(buildMobileUiNavigationGuide())
+        blocks.add(buildMobileUiNavigationGuide(context.uiGroundingLabelsJson))
         return blocks.joinToString("\n\n")
     }
 
@@ -2263,14 +2263,12 @@ internal class MeetingAssistantSession(
         }
     }
 
-    private fun buildMobileUiNavigationGuide(): String =
-        "[Mobile UI Navigation Guide]\n" +
-            "Cohavora Android screens: Home/Meetings tab (Quick Meeting, Join, Schedule, Lobby AI Copilot), " +
-            "Contacts tab (Personal Contacts, Groups, Organization Tree, Contact Requests, 1v1 Audio/Video Call), " +
-            "Meeting stage toolbar (Mic, Camera, Audio Route, Screen Share, Whiteboard, Chat, Copilot Drawer), " +
-            "Settings (Appearance, Audio, Video, Share, Copilot AI & Voice Dictation, E2EE). " +
-            "In Copilot Drawer: use '#' chips (#meeting-chat, #transcript, #telemetry, #participants, #schedule), " +
-            "'/' slash commands (/summary, /transcript, /diagnose, /schedule, /prefs, /ask, /agent, /clear), and Ask/Agent toggle."
+    private fun buildMobileUiNavigationGuide(labelsJson: String): String =
+        com.cohavora.kernel.ProtocolNative.buildUiNavigationGuide(
+            com.cohavora.kernel.ProtocolNative.UI_PLATFORM_ANDROID,
+            labelsJson.ifBlank { "{}" },
+            false,
+        )
 
     private fun buildTurnsForRequestLocked(
         session: ManagedSession,

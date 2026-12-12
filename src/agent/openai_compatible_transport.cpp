@@ -852,10 +852,10 @@ QString formatSchedulingClockPrompt(
 				QCoreApplication::translate("MeetingUI", "Audio"),
 				QCoreApplication::translate("MeetingUI", "Enable microphone on joining"));
 		lines.push_back(QStringLiteral(
-			"Client Join Preferences Rule: When the user says '默认静音入会' (mute on join by default), "
-			"'入会时默认开启麦克风', or asks to check/change default microphone, camera, or speaker state when joining meetings "
+			"Client Join Preferences Rule: When the user says 'mute on join by default' (or equivalent in any language), "
+			"'enable microphone on join by default', or asks to check/change default microphone, camera, or speaker state when joining meetings "
 			"(without explicitly asking to modify a specific scheduled meeting's server-side participant restrictions), "
-			"ALWAYS call 'get_client_preferences' or 'update_client_preferences' (pass enable_microphone_on_join=false for '默认静音入会') "
+			"ALWAYS call 'get_client_preferences' or 'update_client_preferences' (pass enable_microphone_on_join=false for mute-on-join) "
 			"to inspect or modify the local client %1 option, NOT 'update_scheduled_meeting'.")
 			.arg(audioPrefPath));
 	}
@@ -874,7 +874,7 @@ QString formatSchedulingClockPrompt(
 			"Cross-department detail fields are enabled by default and follow the founder's current setting. Report only details actually returned, and never substitute another user's data or use 'get_my_profile' for someone else. "
 			"5) Both the desktop and Web console organization trees start collapsed. In the desktop tree, branch counters show direct child nodes by default or the number of distinct members in permitted descendants if configured. "
 			"Leaf groups show online/member counts. Do not infer the active count mode or a total from cached member rows. "
-			"6) Organization visibility, cross-department detail display and tree counters are founder-managed in the Web Org Admin Console via the top-bar Settings dialog and the subsequent apply confirmation. "
+			"6) Organization visibility, cross-department detail display and tree counters are founder-managed in the Web Org Admin Console via top-bar [Settings] -> [Organization settings], [Confirm changes], [Apply and notify clients] and [Apply and send update]. "
 			"These are organization-wide controls. The desktop preference tools cannot read or change them. "
 			"7) Send new contact requests with 'manage_contact_request' and action 'send', including for coworkers in the same department. "
 			"Use the exact account, email, employee number, or user ID. If a search only yields fuzzy candidates, ask the user to select the intended recipient before sending. "

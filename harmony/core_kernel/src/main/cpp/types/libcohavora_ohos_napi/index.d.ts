@@ -1453,6 +1453,11 @@ export interface CohavoraOhosNapiModule {
     onSizeChanged: ((width: number, height: number) => void) | null
   ): void;
   attachXComponentSurface(componentId: string, surfaceId: string): boolean;
+  attachVisualEffect(surfaceId: string, scene: number): number;
+  configureVisualEffect(id: number, state: number, background: number, accent: number, density: number, mode: number): void;
+  touchVisualEffect(id: number, x: number, y: number, active: boolean): void;
+  detachVisualEffect(id: number): void;
+  visualEffectReady(id: number): boolean;
   detachXComponentSurface(componentId: string): void;
   xcomponentSubmitVideoFrame(xcomponentId: string, frame: Object): boolean;
   xcomponentSubmitCpuFrame(xcomponentId: string, frame: RawNapiVideoFrameInput): boolean;
@@ -2247,6 +2252,8 @@ export interface CohavoraOhosNapiModule {
     resolvedSpeakerName: string
   ): boolean;
   transcriptAggregatorEntriesJson(handle: Object): string;
+  buildUiNavigationGuide(platform: number, labelsJson: string, showConsoleButton: boolean): string;
+  buildClientPreferencesUiDetails(platform: number, rawPrefsJson: string, labelsJson: string): string;
 
   mediaPluginRegisterPackDir(runtime: Object, dirPath: string): number;
   mediaPluginImportChvpack(

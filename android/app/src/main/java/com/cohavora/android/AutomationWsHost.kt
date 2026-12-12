@@ -5,6 +5,7 @@ import android.os.Looper
 import android.os.Process
 import com.cohavora.core.kernel.KernelInfoProvider
 import com.cohavora.core.media.AndroidDiagnosticsExporter
+import com.cohavora.core.media.NativeSurfaceRendererBridge
 import com.cohavora.core.media.DiagnosticEventRingBuffer
 import com.cohavora.core.media.SurfaceVideoCodecEncoder
 import com.cohavora.core.model.AppearanceMode
@@ -296,6 +297,14 @@ internal class AutomationWsHost(
 
                 "GetProcessDiagnostics" -> {
                     val room = app.meetingEngine.uiState.value
+                    val resources = NativeSurfaceRendererBridge.resourceCounts()?.let { counts ->
+                        JSONObject().apply {
+                            listOf("eglContext", "eglSurface", "eglImage", "javaSurface",
+                                "javaMediaCodec", "javaInputSurface").forEachIndexed { i, key ->
+                                put(key, JSONObject().put("live", counts[i * 2]).put("acquired", counts[i * 2 + 1]))
+                            }
+                        }
+                    }
                     completeOnce(
                         true,
                         STATUS_OK,
@@ -307,6 +316,7 @@ internal class AutomationWsHost(
                             .put("startupOutcome", room.startupOutcome.name)
                             .put("startupCommitted", room.startupCommitted)
                             .put("operationalReady", room.operationalReady)
+                            .put("androidRenderer", resources)
                     )
                 }
 

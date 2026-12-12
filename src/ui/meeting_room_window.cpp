@@ -388,6 +388,7 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 #ifdef Q_OS_LINUX
 	setWindowFlag(Qt::FramelessWindowHint, true);
 	installLinuxWindowFrame(*this, {
+		.xcbClientShadow = true,
 		.captionHitTest = [this](QPoint position) {
 			return _topBar && _topBar->geometry().contains(position) &&
 				_topBar->isWindowDragArea(_topBar->mapFrom(this, position));
@@ -2508,12 +2509,13 @@ void MeetingRoomWindow::dispatchIncomingChatNotification(
 }
 
 void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
-	const int w = width();
-	const int h = height();
+	const auto body = contentsRect();
+	const int w = body.width();
+	const int h = body.height();
 
  const int topBarH = _topBar->heightForWidth(w);
  const int bottomBarH = _bottomBar->heightForWidth(w);
- _topBar->setGeometry(0, 0, w, topBarH);
+ _topBar->setGeometry(body.x(), body.y(), w, topBarH);
 
  QWidget *sidebar = nullptr;
  if (_activeSidebar == ActiveSidebar::Participants) {
@@ -2553,11 +2555,11 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 		? std::max(44, _encryptionPanel->sizeHint().height()) : 0;
 	const int recordingH = _localRecordingBanner && !_localRecordingBanner->isHidden()
 		? std::max(34, _localRecordingBanner->heightForWidth(w)) : 0;
-	if (_encryptionPanel) _encryptionPanel->setGeometry(0, topBarH + shareBannerH, w, encryptionH);
-	if (_localRecordingBanner) _localRecordingBanner->setGeometry(0, topBarH + shareBannerH + encryptionH, w, recordingH);
-	const int stageTop = topBarH + shareBannerH + encryptionH + recordingH;
-	const int stageH = std::max(0, h - stageTop - bottomBarH);
-	if (_screenShareBanner) _screenShareBanner->setGeometry(0, topBarH, w, shareBannerH);
+	if (_encryptionPanel) _encryptionPanel->setGeometry(body.x(), body.y() + topBarH + shareBannerH, w, encryptionH);
+	if (_localRecordingBanner) _localRecordingBanner->setGeometry(body.x(), body.y() + topBarH + shareBannerH + encryptionH, w, recordingH);
+	const int stageTop = body.y() + topBarH + shareBannerH + encryptionH + recordingH;
+	const int stageH = std::max(0, body.y() + h - stageTop - bottomBarH);
+	if (_screenShareBanner) _screenShareBanner->setGeometry(body.x(), body.y() + topBarH, w, shareBannerH);
     if (_screenQualityButton && shareBannerH > 0) {
         _screenQualityButton->setGeometry(12, (shareBannerH - 32) / 2, 116, 32);
         _screenQualityButton->raise();
@@ -2591,14 +2593,14 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
         _screenAudioButton->raise();
     }
 
-	_stageContainer->setGeometry(0, stageTop, stageW, stageH);
-	_bottomBar->setGeometry(0, h - bottomBarH, w, bottomBarH);
+	_stageContainer->setGeometry(body.x(), stageTop, stageW, stageH);
+	_bottomBar->setGeometry(body.x(), body.y() + h - bottomBarH, w, bottomBarH);
 	updateStageGeometry();
 
 	const auto layoutPanel = [&](QWidget *panel) {
 		if (!panel || panel->parentWidget() != this) return;
 		if (panel == sidebar) {
-			panel->setGeometry(stageW, stageTop, sidebarW, stageH);
+			panel->setGeometry(body.x() + stageW, stageTop, sidebarW, stageH);
 			panel->show();
 			panel->raise();
 			if (_animateNextSidebarOpen) {
@@ -2624,9 +2626,9 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 				const int startOffset = std::min(36, sidebarW);
 				if (startOffset > 0) {
 					_slidingSidebar = panel;
-					_slidingSidebarTargetX = stageW;
+					_slidingSidebarTargetX = body.x() + stageW;
 					_slidingSidebarY = stageTop;
-					panel->move(stageW + startOffset, stageTop);
+					panel->move(body.x() + stageW + startOffset, stageTop);
 					_sidebarSlideAnim->setStartValue(startOffset);
 					_sidebarSlideAnim->setEndValue(0);
 					_sidebarSlideAnim->start();
@@ -2636,7 +2638,7 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 					_sidebarSlideAnim->stop();
 				}
 				_slidingSidebar = panel;
-				_slidingSidebarTargetX = stageW;
+				_slidingSidebarTargetX = body.x() + stageW;
 				_slidingSidebarY = stageTop;
 			}
 		} else {
@@ -2658,7 +2660,7 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 
 	if (_encryptionPanelShadow) {
 		if (_encryptionPanel && !_encryptionPanel->isHidden() && encryptionH > 0) {
-			_encryptionPanelShadow->setGeometry(0, topBarH + shareBannerH + encryptionH, w, 8);
+			_encryptionPanelShadow->setGeometry(body.x(), body.y() + topBarH + shareBannerH + encryptionH, w, 8);
 			_encryptionPanelShadow->show();
 			_encryptionPanelShadow->raise();
 		} else {
@@ -3400,7 +3402,7 @@ void MeetingRoomWindow::updateStageGeometry() {
 		+ (_screenShareBanner && !_screenShareBanner->isHidden() ? _screenShareBanner->height() : 0)
 		+ (_encryptionPanel && !_encryptionPanel->isHidden() ? _encryptionPanel->height() : 0)
 		+ (_localRecordingBanner && !_localRecordingBanner->isHidden() ? _localRecordingBanner->height() : 0);
-	const int contentHeight = std::max(0, height() - stageTop - _bottomBar->height());
+	const int contentHeight = std::max(0, contentsRect().bottom() + 1 - stageTop - _bottomBar->height());
 	const bool pagingOnStage = _videoPagingControls && _logicalWindowVisible && !isMinimized()
 		&& !_whiteboardVisible && !isFloatingStripModeActive() && _acceptedVideoPlan.page_count > 1;
 	const int pagerHeight = pagingOnStage ? std::min(kVideoPagerHeight, contentHeight) : 0;
@@ -3408,11 +3410,11 @@ void MeetingRoomWindow::updateStageGeometry() {
 		&& _logicalWindowVisible && !isMinimized() && !_whiteboardVisible;
 	const bool twoLines = captions && !_liveCaptionSecondaryText.isEmpty();
 	const int captionHeight = captions ? std::min(twoLines ? 54 : 36, std::max(0, contentHeight - pagerHeight)) : 0;
-	_stageContainer->setGeometry(0, stageTop, _stageContainer->width(),
+	_stageContainer->setGeometry(contentsRect().x(), stageTop, _stageContainer->width(),
 		std::max(0, contentHeight - pagerHeight - captionHeight));
 	if (_liveCaptionBanner) {
 		const int bannerW = _stageContainer->width();
-		_liveCaptionBanner->setGeometry(0, stageTop + contentHeight - pagerHeight - captionHeight,
+		_liveCaptionBanner->setGeometry(contentsRect().x(), stageTop + contentHeight - pagerHeight - captionHeight,
 			bannerW, captionHeight);
 		if (captions && captionHeight > 0) {
 			const int maxTextW = std::max(80, bannerW - 32);
@@ -3433,7 +3435,7 @@ void MeetingRoomWindow::updateStageGeometry() {
 		}
 	}
 	if (_videoPagingControls) {
-		_videoPagingControls->setGeometry(0, stageTop + contentHeight - pagerHeight,
+		_videoPagingControls->setGeometry(contentsRect().x(), stageTop + contentHeight - pagerHeight,
 			_stageContainer->width(), pagerHeight);
 		_videoPagingControls->setVisible(pagingOnStage);
 	}
@@ -5789,7 +5791,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 		_annotationButton->setObjectName(QStringLiteral("screenShareAnnotation"));
 		connect(_annotationButton, &QPushButton::clicked,
 			this, &MeetingRoomWindow::openAnnotationOverlay);
-        _remoteControlStopButton = new QPushButton(tr("终止控制"), _screenShareBanner);
+        _remoteControlStopButton = new QPushButton(tr("Stop Control"), _screenShareBanner);
         _remoteControlStopButton->setObjectName(QStringLiteral("remoteControlStop"));
         connect(_remoteControlStopButton, &QPushButton::clicked, this, [this] {
             if (_remoteControlUi) _remoteControlUi->stop();

@@ -15,8 +15,9 @@ import {
   FriendRequestStatus,
   VoiceInputTarget
 } from 'core_model';
-import { CohavoraLogger } from 'core_kernel';
+import { CohavoraLogger, KernelNativeBridge } from 'core_kernel';
 import {
+  EffectInput,
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_IS_EXPANDED_LAYOUT_KEY,
   COHAVORA_THEME_MODE_KEY,
@@ -523,6 +524,13 @@ struct Index {
   };
 
   aboutToAppear(): void {
+    EffectInput.host = {
+      attach: KernelNativeBridge.attachVisualEffect,
+      configure: KernelNativeBridge.configureVisualEffect,
+      touch: KernelNativeBridge.touchVisualEffect,
+      detach: KernelNativeBridge.detachVisualEffect,
+      ready: KernelNativeBridge.visualEffectReady
+    };
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const ctrl: AppSessionController = AppSessionController.getOrCreate(ctx);
     this.controller = ctrl;

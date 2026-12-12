@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { EffectBackground, EffectScene, EffectState } from './EffectBackground';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AiChatMode,
@@ -440,21 +441,9 @@ struct CopilotHistorySessionDelegate {
 }
 
 @ComponentV2
-struct CopilotStreamingPulseBadge {
+struct CopilotStreamingBadge {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
   @Param label: string = '';
-
-  @Local private pulseOpacity: number = 1.0;
-  private active: boolean = false;
-
-  aboutToAppear(): void {
-    this.active = true;
-    this.pulseOpacity = 1.0;
-  }
-
-  aboutToDisappear(): void {
-    this.active = false;
-  }
 
   private palette(): CohavoraPalette {
     return paletteForMode(this.themeMode);
@@ -467,7 +456,6 @@ struct CopilotStreamingPulseBadge {
         .height(7)
         .borderRadius(3.5)
         .backgroundColor(this.palette().accent)
-        .opacity(this.pulseOpacity)
         .accessibilityLevel('no')
       Text(this.label)
         .fontSize(10.5)
@@ -478,20 +466,6 @@ struct CopilotStreamingPulseBadge {
     .borderRadius(999)
     .backgroundColor(this.palette().accentSoft)
     .alignItems(VerticalAlign.Center)
-    .onAppear(() => {
-      try {
-        this.getUIContext().animateTo(
-          { duration: 650, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate },
-          () => {
-            if (this.active) {
-              this.pulseOpacity = 0.35;
-            }
-          }
-        );
-      } catch (err) {
-        logCopilotUiWarn('pulseBadge.animateTo', err as Object);
-      }
-    })
   }
 }
 
@@ -1001,7 +975,7 @@ export struct CopilotPanelMessageDelegate {
             Blank()
 
             if (this.message.streaming === true) {
-              CopilotStreamingPulseBadge({
+              CopilotStreamingBadge({
                 themeMode: this.themeMode,
                 label: copilotTr('streaming_badge', this.appLangCode)
               })
@@ -1800,92 +1774,105 @@ export struct CopilotChatPanel {
   }
 
   @Builder
+  private assistantEffect() {
+    EffectBackground({
+      scene: EffectScene.ASSISTANT,
+      phase: this.isStreamingBusy() ? EffectState.PROCESSING : EffectState.IDLE
+    })
+  }
+
+  @Builder
   private renderTopBar() {
     Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        Text(this.resolvedPanelTitle())
-          .fontSize(15.5)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().text)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
+      Stack() {
+        this.assistantEffect()
+        Row({ space: 6 }) {
+          Text(this.resolvedPanelTitle())
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
 
-        StatusBadgePillV2({
-          themeMode: this.themeMode,
-          text: this.blockedReason.trim().length > 0
-            ? copilotTr('status_paused', this.appLangCode)
-            : (this.endpointConfigured
-                ? copilotTr('status_configured', this.appLangCode)
-                : copilotTr('status_unconfigured', this.appLangCode)),
-          tone: this.blockedReason.trim().length > 0
-            ? StatusBadgeTone.WARNING
-            : (this.endpointConfigured ? StatusBadgeTone.SUCCESS : StatusBadgeTone.ACCENT)
-        })
-
-        Button(copilotTr('history_btn', this.appLangCode))
-          .id(CohavoraTestTags.COPILOT_HISTORY_BTN)
-          .height(28)
-          .borderRadius(999)
-          .padding({ left: 9, right: 9 })
-          .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.showHistoryDrawer ? this.palette().accent : this.palette().text)
-          .backgroundColor(this.showHistoryDrawer ? this.palette().accentSoft : this.palette().surfaceAlt)
-          .border({
-            width: 1,
-            color: this.showHistoryDrawer ? this.palette().accent : this.palette().border
-          })
-          .onClick(() => {
-            this.showHistoryDrawer = !this.showHistoryDrawer;
+          StatusBadgePillV2({
+            themeMode: this.themeMode,
+            text: this.blockedReason.trim().length > 0
+              ? copilotTr('status_paused', this.appLangCode)
+              : (this.endpointConfigured
+                  ? copilotTr('status_configured', this.appLangCode)
+                  : copilotTr('status_unconfigured', this.appLangCode)),
+            tone: this.blockedReason.trim().length > 0
+              ? StatusBadgeTone.WARNING
+              : (this.endpointConfigured ? StatusBadgeTone.SUCCESS : StatusBadgeTone.ACCENT)
           })
 
-        Button(copilotTr('new_chat_btn', this.appLangCode))
-          .id(CohavoraTestTags.COPILOT_NEW_CHAT_BTN)
-          .height(28)
-          .borderRadius(999)
-          .padding({ left: 9, right: 9 })
-          .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.isStreamingBusy() ? this.palette().textMuted : this.palette().text)
-          .backgroundColor(this.palette().surfaceAlt)
-          .border({ width: 1, color: this.palette().border })
-          .enabled(!this.isStreamingBusy())
-          .onClick(() => {
-            this.editingMessageId = '';
-            this.showHistoryDrawer = false;
-            this.onCreateSession();
-          })
-
-        Button(copilotTr('settings_btn', this.appLangCode))
-          .height(28)
-          .borderRadius(999)
-          .padding({ left: 9, right: 9 })
-          .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().accent)
-          .backgroundColor(this.palette().accentSoft)
-          .onClick(() => {
-            this.onOpenAiSettings();
-          })
-
-        if (this.onClose !== undefined) {
-          Button('✕')
+          Button(copilotTr('history_btn', this.appLangCode))
+            .id(CohavoraTestTags.COPILOT_HISTORY_BTN)
             .height(28)
-            .width(28)
-            .padding(0)
             .borderRadius(999)
-            .fontSize(12)
-            .fontColor(this.palette().textSub)
-            .backgroundColor(this.palette().surfaceAlt)
-            .accessibilityText(AppStrings.get('copilot_close_btn'))
-            .onClick(() => {
-              this.onClose?.();
+            .padding({ left: 9, right: 9 })
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.showHistoryDrawer ? this.palette().accent : this.palette().text)
+            .backgroundColor(this.showHistoryDrawer ? this.palette().accentSoft : this.palette().surfaceAlt)
+            .border({
+              width: 1,
+              color: this.showHistoryDrawer ? this.palette().accent : this.palette().border
             })
+            .onClick(() => {
+              this.showHistoryDrawer = !this.showHistoryDrawer;
+            })
+
+          Button(copilotTr('new_chat_btn', this.appLangCode))
+            .id(CohavoraTestTags.COPILOT_NEW_CHAT_BTN)
+            .height(28)
+            .borderRadius(999)
+            .padding({ left: 9, right: 9 })
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.isStreamingBusy() ? this.palette().textMuted : this.palette().text)
+            .backgroundColor(this.palette().surfaceAlt)
+            .border({ width: 1, color: this.palette().border })
+            .enabled(!this.isStreamingBusy())
+            .onClick(() => {
+              this.editingMessageId = '';
+              this.showHistoryDrawer = false;
+              this.onCreateSession();
+            })
+
+          Button(copilotTr('settings_btn', this.appLangCode))
+            .height(28)
+            .borderRadius(999)
+            .padding({ left: 9, right: 9 })
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().accent)
+            .backgroundColor(this.palette().accentSoft)
+            .onClick(() => {
+              this.onOpenAiSettings();
+            })
+
+          if (this.onClose !== undefined) {
+            Button('✕')
+              .height(28)
+              .width(28)
+              .padding(0)
+              .borderRadius(999)
+              .fontSize(12)
+              .fontColor(this.palette().textSub)
+              .backgroundColor(this.palette().surfaceAlt)
+              .accessibilityText(AppStrings.get('copilot_close_btn'))
+              .onClick(() => {
+                this.onClose?.();
+              })
+          }
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .height(LayoutPolicy.wrapContent)
 
       if (this.endpointConfigured && this.profileSummary.trim().length > 0) {
         Row({ space: 8 }) {
