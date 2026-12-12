@@ -52,7 +52,7 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
         return item.text;
     case Qt::AccessibleTextRole: {
         if (item.isRecalled) {
-            return QStringLiteral("[已撤回]");
+            return tr("[Recalled]");
         }
         const QString statusStr = [&]() {
             switch (item.status) {

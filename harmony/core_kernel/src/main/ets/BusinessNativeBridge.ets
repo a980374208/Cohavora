@@ -2755,6 +2755,30 @@ export class BusinessNativeBridge {
       .transcriptAggregatorEntriesJson(handle);
   }
 
+  public static readonly UI_PLATFORM_DESKTOP: number = 0;
+  public static readonly UI_PLATFORM_ANDROID: number = 1;
+  public static readonly UI_PLATFORM_HARMONYOS: number = 2;
+
+  public static buildUiNavigationGuide(
+    platform: number,
+    labelsJson: string,
+    showConsoleButton: boolean = false
+  ): string {
+    return BusinessNativeBridge
+      .mod('buildUiNavigationGuide')
+      .buildUiNavigationGuide(platform, labelsJson, showConsoleButton);
+  }
+
+  public static buildClientPreferencesUiDetails(
+    platform: number,
+    rawPrefsJson: string,
+    labelsJson: string
+  ): string {
+    return BusinessNativeBridge
+      .mod('buildClientPreferencesUiDetails')
+      .buildClientPreferencesUiDetails(platform, rawPrefsJson, labelsJson);
+  }
+
   private static mapSessionSnapshot(
     snap: RawNapiSessionSnapshot,
     rec: SessionLifecycleRecord | undefined

@@ -1,4 +1,5 @@
 #pragma once
+#include "../telemetry/live_resources.h"
 
 #include <string>
 #include <memory>
@@ -299,6 +300,9 @@ class Room : public std::enable_shared_from_this<Room> {
 private:
     // First-declared, last-destroyed: instrumentation hooks may retain timer owners.
     const std::shared_ptr<void> executor_lifetime_;
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+    telemetry::LiveResource<telemetry::Resource::Room> live_room_;
+#endif
     std::shared_ptr<KernelRuntime> media_runtime_;
     std::mutex media_runtime_mutex_;
     bool EnsureMediaRuntime();

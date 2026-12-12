@@ -1,11 +1,14 @@
 import { AppearanceMode, AppStrings, UserPresenceStatus } from 'core_model';
 import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_EFFECT_KEY,
   COHAVORA_THEME_MODE_KEY,
   CohavoraPalette,
+  scheduleGlass,
   paletteForMode
 } from './CohavoraTheme';
 import { CohavoraTestTags } from './CohavoraTestTags';
+import { EffectBackground, EffectInput, EffectScene } from './EffectBackground';
 
 @Builder
 function emptyCardSlot(): void {}
@@ -122,6 +125,8 @@ export struct CohavoraLogoMark {
 
 @Component
 export struct CohavoraCard {
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @Prop glass: boolean = false;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @BuilderParam content: () => void = emptyCardSlot;
   @Prop cardPadding: number = 16;
@@ -136,7 +141,7 @@ export struct CohavoraCard {
     .width('100%')
     .padding(this.cardPadding)
     .borderRadius(this.cardRadius)
-    .backgroundColor(paletteForMode(this.themeMode).surface)
+    .backgroundColor(this.glass && this.effectMode !== 'off' ? scheduleGlass(paletteForMode(this.themeMode)) : paletteForMode(this.themeMode).surface)
     .border({
       width: 1,
       color: paletteForMode(this.themeMode).border
@@ -146,6 +151,10 @@ export struct CohavoraCard {
 
 @Component
 export struct CohavoraHeroCard {
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @Prop glass: boolean = false;
+  private effectInput: EffectInput = new EffectInput();
+
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @BuilderParam content: () => void = emptyCardSlot;
   @Prop cardPadding: number = 18;
@@ -153,14 +162,23 @@ export struct CohavoraHeroCard {
   @Prop cardTag: string = '';
 
   build() {
-    Column() {
-      this.content()
+    Stack() {
+      if (!this.glass) {
+        EffectBackground({ scene: EffectScene.HERO, input: this.effectInput })
+      }
+      Column() {
+        this.content()
+      }
+      .width('100%')
+      .padding(this.cardPadding)
     }
     .id(this.cardTag.length > 0 ? this.cardTag : undefined)
     .width('100%')
-    .padding(this.cardPadding)
+    .height(LayoutPolicy.wrapContent)
     .borderRadius(this.cardRadius)
-    .backgroundColor(paletteForMode(this.themeMode).surfaceTonal)
+    .backgroundColor(this.glass && this.effectMode !== 'off' ? scheduleGlass(paletteForMode(this.themeMode)) : paletteForMode(this.themeMode).surfaceTonal)
+    .clip(true)
+    .onTouch((event: TouchEvent) => this.effectInput.handle(event))
     .border({
       width: 1,
       color: paletteForMode(this.themeMode).accentSoft

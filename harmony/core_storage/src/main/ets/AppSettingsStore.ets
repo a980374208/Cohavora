@@ -127,6 +127,7 @@ export class AppSettingsStore {
 
   public load(): UserSettings {
     const d: UserSettings = createDefaultUserSettings();
+    const effect = String(this.prefs.getSync('visualEffectMode', d.visualEffectMode));
     const rawAppearance: string = String(this.prefs.getSync('appearanceMode', d.appearanceMode));
     const rawLang: string = String(this.prefs.getSync('appLanguage', d.appLanguage));
     const rawQuality: string = String(this.prefs.getSync('videoQuality', d.videoQuality));
@@ -179,6 +180,7 @@ export class AppSettingsStore {
       serverUrl: String(this.prefs.getSync('serverUrl', d.serverUrl)),
       allowHttpCleartext: Boolean(this.prefs.getSync('allowHttpCleartext', d.allowHttpCleartext)),
       trustUserCa: Boolean(this.prefs.getSync('trustUserCa', d.trustUserCa)),
+      visualEffectMode: effect === 'off' || effect === 'moonlight' ? effect : 'nebula',
       appearanceMode: appearanceModeFromStorage(rawAppearance),
       appLanguage: AppLocale.appLanguageFromStorage(rawLang),
       defaultMicOn: Boolean(this.prefs.getSync('defaultMicOn', d.defaultMicOn)),
@@ -554,6 +556,7 @@ export class AppSettingsStore {
     prefsDirty = this.putStringIfChanged('serverUrl', reconciled.serverUrl) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('allowHttpCleartext', reconciled.allowHttpCleartext) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('trustUserCa', reconciled.trustUserCa) || prefsDirty;
+    prefsDirty = this.putStringIfChanged('visualEffectMode', reconciled.visualEffectMode) || prefsDirty;
     prefsDirty = this.putStringIfChanged('appearanceMode', reconciled.appearanceMode) || prefsDirty;
     prefsDirty = this.putStringIfChanged('appLanguage', reconciled.appLanguage) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('defaultMicOn', reconciled.defaultMicOn) || prefsDirty;
@@ -641,6 +644,7 @@ export class AppSettingsStore {
     snap['serverUrl'] = s.serverUrl;
     snap['allowHttpCleartext'] = s.allowHttpCleartext;
     snap['trustUserCa'] = s.trustUserCa;
+    snap['visualEffectMode'] = s.visualEffectMode;
     snap['appearanceMode'] = s.appearanceMode;
     snap['appLanguage'] = s.appLanguage;
     snap['defaultMicOn'] = s.defaultMicOn;

@@ -1,8 +1,27 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!DOCTYPE TS>
+<?xml version='1.0' encoding='utf-8'?>
 <TS version="2.1" language="zh_CN" sourcelanguage="en_US">
 <context>
     <name>MeetingUI</name>
+    <message>
+        <source>Background effects</source>
+        <translation>背景特效</translation>
+    </message>
+    <message>
+        <source>Simple</source>
+        <translation>简约</translation>
+    </message>
+    <message>
+        <source>Nebula</source>
+        <translation>星云</translation>
+    </message>
+    <message>
+        <source>Moonlight</source>
+        <translation>星月</translation>
+    </message>
+    <message>
+        <source>Background effects follow the theme and use fewer resources during meetings. Changes apply immediately.</source>
+        <translation>背景特效跟随主题配色，会议期间会降低资源占用。更改立即生效。</translation>
+    </message>
     <message><source>Attachment queue is full. Try again later.</source><translation>附件发送队列已满，请稍后重试。</translation></message>
     <message><source>Could not confirm call cancellation.</source><translation>未能确认呼叫已取消。</translation></message>
     <message><source>Could not save meeting history.</source><translation>会议历史保存失败。</translation></message>
@@ -665,7 +684,7 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>读取扬声器格式</translation>
     </message>
     <message>
-        <source>The selected speaker&apos;s shared format does not support the test tone</source>
+        <source>The selected speaker's shared format does not support the test tone</source>
         <translation>所选扬声器的共享格式不支持测试音</translation>
     </message>
     <message>
@@ -737,16 +756,16 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>开源音视频会议客户端</translation>
     </message>
     <message>
-        <source>Phone number or account (%1-%2 characters)</source>
-        <translation>请输入手机号或账号（%1–%2 位）</translation>
+        <source>Phone number or account (%1 to %2 characters)</source>
+        <translation>请输入手机号或账号（%1 至 %2 位）</translation>
     </message>
     <message>
-        <source>Account or phone number (%1-%2 characters)</source>
-        <translation>请输入注册账号或手机号（%1–%2 位）</translation>
+        <source>Account or phone number (%1 to %2 characters)</source>
+        <translation>请输入注册账号或手机号（%1 至 %2 位）</translation>
     </message>
     <message>
-        <source>Password (%1-%2 characters)</source>
-        <translation>请输入密码（%1–%2 位）</translation>
+        <source>Password (%1 to %2 characters)</source>
+        <translation>请输入密码（%1 至 %2 位）</translation>
     </message>
     <message>
         <source>The account must contain %1-%2 characters</source>
@@ -1001,7 +1020,7 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>我的会议</translation>
     </message>
     <message>
-        <source>%1&apos;s Meeting</source>
+        <source>%1's Meeting</source>
         <translation>%1的会议</translation>
     </message>
     <message>
@@ -1257,8 +1276,8 @@ Open it now?</source>
         <translation>禁止发送</translation>
     </message>
     <message>
-        <source>Image &quot;%1&quot; is %2 and exceeds the 15 MB limit. It cannot be sent.</source>
-        <translation>图片 &quot;%1&quot; 大小为 %2，超过 15MB 限制，禁止发送。</translation>
+        <source>Image "%1" is %2 and exceeds the 15 MB limit. It cannot be sent.</source>
+        <translation>图片 "%1" 大小为 %2，超过 15MB 限制，禁止发送。</translation>
     </message>
     <message>
         <source>Open Failed</source>
@@ -1273,8 +1292,8 @@ Open it now?</source>
         <translation>选择发送文件</translation>
     </message>
     <message>
-        <source>File &quot;%1&quot; is %2 and exceeds the 15 MB limit. It cannot be sent.</source>
-        <translation>文件 &quot;%1&quot; 大小为 %2，超过 15MB 限制，禁止发送。</translation>
+        <source>File "%1" is %2 and exceeds the 15 MB limit. It cannot be sent.</source>
+        <translation>文件 "%1" 大小为 %2，超过 15MB 限制，禁止发送。</translation>
     </message>
     <message>
         <source>Unable to read the selected file.</source>
@@ -1385,7 +1404,7 @@ Open it now?</source>
         <translation>取消失败。网络中断时结果可能未知，请刷新会议列表确认后再操作。</translation>
     </message>
     <message>
-        <source>Cancel &quot;%1&quot;?
+        <source>Cancel "%1"?
 Scheduled for: %2</source>
         <translation>确定取消“%1”？
 预约时间：%2</translation>
@@ -1733,7 +1752,7 @@ Meeting ID: %2</source>
         <translation>当前正在处理会议或已有会议窗口，请先完成或关闭后再试。</translation>
     </message>
     <message>
-        <source>%1&apos;s Instant Meeting</source>
+        <source>%1's Instant Meeting</source>
         <translation>%1 的快速会议</translation>
     </message>
     <message>
@@ -1781,7 +1800,7 @@ Meeting ID: %2</source>
         <translation>钉住此画面 (Pin) / 取消钉住</translation>
     </message>
     <message>
-        <source>Adjust this participant&apos;s volume</source>
+        <source>Adjust this participant's volume</source>
         <translation>独立调节该参会人音量</translation>
     </message>
     <message>
@@ -2501,7 +2520,7 @@ Sign in with your own account in a client configured for the same meeting servic
         <translation>移交主持人</translation>
     </message>
     <message>
-        <source>Transfer host permissions to &quot;%1&quot;?</source>
+        <source>Transfer host permissions to "%1"?</source>
         <translation>确定要将主持人权限移交给【%1】吗？</translation>
     </message>
     <message>
@@ -2509,7 +2528,7 @@ Sign in with your own account in a client configured for the same meeting servic
         <translation>移出会议确认</translation>
     </message>
     <message>
-        <source>Remove &quot;%1&quot; from this meeting?</source>
+        <source>Remove "%1" from this meeting?</source>
         <translation>确定要将【%1】移出当前会议吗？</translation>
     </message>
     <message>
@@ -2721,7 +2740,7 @@ Sign in with your own account in a client configured for the same meeting servic
         <translation>本地转译包含我自己的麦克风发言</translation>
     </message>
     <message>
-        <source>Speech recognition reuses your &quot;Speech &amp; Dictation (ASR)&quot; API settings; caption translation reuses &quot;Models &amp; Chat&quot; when enabled. You can start/stop translation or claim/release the room Agent role anytime from the top Agent badge in a meeting.</source>
+        <source>Speech recognition reuses your "Speech &amp; Dictation (ASR)" API settings; caption translation reuses "Models &amp; Chat" when enabled. You can start/stop translation or claim/release the room Agent role anytime from the top Agent badge in a meeting.</source>
         <translation>语音识别复用「语音听写 (ASR)」中的 API 配置，开启字幕翻译时复用「模型与对话」中的模型配置。会中可随时点击顶部 Agent 状态胶囊开启/中断转译或充当/取消充当会中 Agent。</translation>
     </message>
     <message>
@@ -3285,11 +3304,11 @@ Do you confirm broadcasting captions to the room?</source>
         <translation>服务器网关错误 (502 Bad Gateway)：OpenMeeting 服务端进程未启动，请在服务器执行 mage start</translation>
     </message>
     <message>
-        <source>504 Gateway Timeout: Check the server&apos;s network and load.</source>
+        <source>504 Gateway Timeout: Check the server's network and load.</source>
         <translation>网关响应超时 (504 Gateway Timeout)：请检查服务器网络负载</translation>
     </message>
     <message>
-        <source>404 Not Found: Check the server&apos;s routing configuration.</source>
+        <source>404 Not Found: Check the server's routing configuration.</source>
         <translation>请求接口不存在 (404 Not Found)：请检查服务器路由配置</translation>
     </message>
     <message>
@@ -5149,8 +5168,8 @@ Do you confirm broadcasting captions to the room?</source>
         <translation>发送会议聊天消息</translation>
     </message>
     <message>
-        <source>Post to public chat: &quot;%1&quot;</source>
-        <translation>发送到公共聊天：&quot;%1&quot;</translation>
+        <source>Post to public chat: "%1"</source>
+        <translation>发送到公共聊天："%1"</translation>
     </message>
     <message>
         <source>End Meeting for Everyone</source>
@@ -5337,7 +5356,7 @@ Password: %6</source>
         <translation>确认取消预定会议（会议号：%1）。</translation>
     </message>
     <message>
-        <source>Cancel &quot;%1&quot; (ID: %2).</source>
+        <source>Cancel "%1" (ID: %2).</source>
         <translation>确认取消预定会议“%1”（会议号：%2）。</translation>
     </message>
     <message>
@@ -5381,27 +5400,27 @@ Password: %6</source>
         <translation>入会时使用电脑音频 → %1</translation>
     </message>
     <message>
-        <source>&quot;Enable microphone when joining a meeting&quot; is now turned ON</source>
+        <source>"Enable microphone when joining a meeting" is now turned ON</source>
         <translation>「设置 → 音频 → 入会时默认开启麦克风」已设为开启</translation>
     </message>
     <message>
-        <source>&quot;Enable microphone when joining a meeting&quot; is now turned OFF (muted by default on join)</source>
+        <source>"Enable microphone when joining a meeting" is now turned OFF (muted by default on join)</source>
         <translation>「设置 → 音频 → 入会时默认开启麦克风」已设为关闭（默认静音入会）</translation>
     </message>
     <message>
-        <source>&quot;Enable camera when joining a meeting&quot; is now turned ON</source>
+        <source>"Enable camera when joining a meeting" is now turned ON</source>
         <translation>「设置 → 视频 → 入会时开启摄像头」已设为开启</translation>
     </message>
     <message>
-        <source>&quot;Enable camera when joining a meeting&quot; is now turned OFF</source>
+        <source>"Enable camera when joining a meeting" is now turned OFF</source>
         <translation>「设置 → 视频 → 入会时开启摄像头」已设为关闭</translation>
     </message>
     <message>
-        <source>&quot;Use computer audio when joining a meeting&quot; is now turned ON</source>
+        <source>"Use computer audio when joining a meeting" is now turned ON</source>
         <translation>「设置 → 音频 → 入会时使用电脑音频」已设为开启</translation>
     </message>
     <message>
-        <source>&quot;Use computer audio when joining a meeting&quot; is now turned OFF</source>
+        <source>"Use computer audio when joining a meeting" is now turned OFF</source>
         <translation>「设置 → 音频 → 入会时使用电脑音频」已设为关闭</translation>
     </message>
     <message>
@@ -5493,11 +5512,11 @@ Password: %6</source>
         <translation>会议预定成功（会议号：%1），右侧日程列表已自动刷新。</translation>
     </message>
     <message>
-        <source>Meeting &quot;%1&quot; (ID: %2) has been scheduled for %3 (%4 min, %5). Created without a password by default since none was specified, and the schedule list has been refreshed.</source>
+        <source>Meeting "%1" (ID: %2) has been scheduled for %3 (%4 min, %5). Created without a password by default since none was specified, and the schedule list has been refreshed.</source>
         <translation>会议“%1”（会议号：%2）已预定成功，时间：%3（%4 分钟，%5）。由于未指定密码，已默认创建为无密码会议，右侧日程列表已自动刷新。</translation>
     </message>
     <message>
-        <source>Meeting &quot;%1&quot; (ID: %2) has been scheduled for %3 (%4 min, %5, password protected), and the schedule list has been refreshed.</source>
+        <source>Meeting "%1" (ID: %2) has been scheduled for %3 (%4 min, %5, password protected), and the schedule list has been refreshed.</source>
         <translation>会议“%1”（会议号：%2）已预定成功，时间：%3（%4 分钟，%5，已设密码），右侧日程列表已自动刷新。</translation>
     </message>
     <message>
@@ -5578,7 +5597,7 @@ Password: %6</source>
     </message>
     <message>
         <source>Hint: The selected model only accepts text and does not support image input. Please switch to a vision-capable model (e.g. qwen3.8-omni-flash, kimi-k3, *-vl, gpt-4o, gemini).</source>
-        <translation>排查提示：当前所选模型仅支持纯文本（&apos;text&apos;），不支持图片输入；请切换为支持视觉的多模态模型（如 qwen3.8-omni-flash、kimi-k3、*-vl、gpt-4o、gemini 等）。</translation>
+        <translation>排查提示：当前所选模型仅支持纯文本（'text'），不支持图片输入；请切换为支持视觉的多模态模型（如 qwen3.8-omni-flash、kimi-k3、*-vl、gpt-4o、gemini 等）。</translation>
     </message>
     <message>
         <source>Dismiss error</source>
@@ -6049,15 +6068,15 @@ Password: %6</source>
         <translation>预定会议失败</translation>
     </message>
     <message>
-        <source>Scheduling meeting &quot;%1&quot;...</source>
+        <source>Scheduling meeting "%1"...</source>
         <translation>正在预定会议“%1”...</translation>
     </message>
     <message>
-        <source>Scheduled meeting &quot;%1&quot;</source>
+        <source>Scheduled meeting "%1"</source>
         <translation>已预定会议“%1”</translation>
     </message>
     <message>
-        <source>Failed to schedule &quot;%1&quot;</source>
+        <source>Failed to schedule "%1"</source>
         <translation>预定会议“%1”失败</translation>
     </message>
     <message>
@@ -6265,8 +6284,8 @@ Password: %6</source>
         <translation>关闭语音听写</translation>
     </message>
     <message>
-        <source>Speak and it becomes text. Adjust &lt;a href=&quot;cohavora://settings/audio&quot;&gt;settings&lt;/a&gt; or &lt;a href=&quot;cohavora://dictation/info&quot;&gt;how it works&lt;/a&gt;.</source>
-        <translation>说话即可转为文字。可随时调整 &lt;a href=&quot;cohavora://settings/audio&quot;&gt;设置&lt;/a&gt; 或查看 &lt;a href=&quot;cohavora://dictation/info&quot;&gt;工作原理&lt;/a&gt;。</translation>
+        <source>Speak and it becomes text. Adjust &lt;a href="cohavora://settings/audio"&gt;settings&lt;/a&gt; or &lt;a href="cohavora://dictation/info"&gt;how it works&lt;/a&gt;.</source>
+        <translation>说话即可转为文字。可随时调整 &lt;a href="cohavora://settings/audio"&gt;设置&lt;/a&gt; 或查看 &lt;a href="cohavora://dictation/info"&gt;工作原理&lt;/a&gt;。</translation>
     </message>
     <message>
         <source>Dictation microphone</source>
@@ -6497,8 +6516,8 @@ Password: %6</source>
         <translation>总结最近的 AI 语音转录内容，并提炼发言人要点与会议结论。</translation>
     </message>
     <message>
-        <source>Speak and it becomes text. Adjust &lt;a href=&quot;cohavora://settings/copilot/asr&quot;&gt;settings&lt;/a&gt; or &lt;a href=&quot;cohavora://dictation/info&quot;&gt;how it works&lt;/a&gt;.</source>
-        <translation>说话即可转为文字。随时调整 &lt;a href=&quot;cohavora://settings/copilot/asr&quot;&gt;设置&lt;/a&gt; 或查看 &lt;a href=&quot;cohavora://dictation/info&quot;&gt;工作原理&lt;/a&gt;。</translation>
+        <source>Speak and it becomes text. Adjust &lt;a href="cohavora://settings/copilot/asr"&gt;settings&lt;/a&gt; or &lt;a href="cohavora://dictation/info"&gt;how it works&lt;/a&gt;.</source>
+        <translation>说话即可转为文字。随时调整 &lt;a href="cohavora://settings/copilot/asr"&gt;设置&lt;/a&gt; 或查看 &lt;a href="cohavora://dictation/info"&gt;工作原理&lt;/a&gt;。</translation>
     </message>
     <message>
         <source>Voice dictation (speak into message box)</source>
@@ -6529,7 +6548,7 @@ Password: %6</source>
         <translation>同时用于 Copilot 语音听写与会中实时转译，支持 WebSocket 流式 ASR 与 HTTP STT。</translation>
     </message>
     <message>
-        <source>Shared by Copilot voice dictation and live meeting transcription. Reuse your active &quot;Models &amp; Chat&quot; connection, or switch to Custom Speech Profiles to manage multiple dedicated ASR endpoints.</source>
+        <source>Shared by Copilot voice dictation and live meeting transcription. Reuse your active "Models &amp; Chat" connection, or switch to Custom Speech Profiles to manage multiple dedicated ASR endpoints.</source>
         <translation>同时用于 Copilot 语音听写与会中实时转译。可直接复用当前「模型与对话」的连接与密钥，也可切换为“自定义语音配置”管理多套独立识别端点。</translation>
     </message>
     <message>
@@ -6889,8 +6908,8 @@ Password: %6</source>
         <translation>确认密码</translation>
     </message>
     <message>
-        <source>%1-%2 characters</source>
-        <translation>%1–%2 位字符</translation>
+        <source>%1 to %2 characters</source>
+        <translation>%1 至 %2 位字符</translation>
     </message>
     <message>
         <source>Name shown in meetings</source>
@@ -7345,7 +7364,7 @@ Password: %6</source>
         <translation>删除连接配置</translation>
     </message>
     <message>
-        <source>Delete profile &quot;%1&quot; and remove its saved API key?</source>
+        <source>Delete profile "%1" and remove its saved API key?</source>
         <translation>确定删除配置“%1”并清除其已保存的 API 密钥吗？</translation>
     </message>
     <message>
@@ -7625,7 +7644,7 @@ Password: %6</source>
         <translation>语音来源</translation>
     </message>
     <message>
-        <source>Reuse &quot;Models &amp; Chat&quot;</source>
+        <source>Reuse "Models &amp; Chat"</source>
         <translation>复用「模型与对话」</translation>
     </message>
     <message>
@@ -7677,7 +7696,7 @@ Password: %6</source>
         <translation>删除语音配置</translation>
     </message>
     <message>
-        <source>Delete speech profile &quot;%1&quot; and remove its saved API keys?</source>
+        <source>Delete speech profile "%1" and remove its saved API keys?</source>
         <translation>确定删除语音配置“%1”并清除其保存的密钥吗？</translation>
     </message>
     <message>
@@ -7685,19 +7704,19 @@ Password: %6</source>
         <translation>复制当前语音配置</translation>
     </message>
     <message>
-        <source>Reusing &quot;%1&quot; — configure a Base URL in &quot;Models &amp; Chat&quot; first</source>
+        <source>Reusing "%1" — configure a Base URL in "Models &amp; Chat" first</source>
         <translation>当前复用「%1」— 请先在「模型与对话」中配置接口地址 (Base URL)</translation>
     </message>
     <message>
-        <source>Reusing &quot;%1&quot; (%2) — endpoint URL &amp; API key synced automatically</source>
+        <source>Reusing "%1" (%2) — endpoint URL &amp; API key synced automatically</source>
         <translation>当前复用「%1」(%2) — 已自动同步端点地址与 API 密钥</translation>
     </message>
     <message>
-        <source>Reusing &quot;%1&quot; (%2) — endpoint synced (no Chat API key saved)</source>
+        <source>Reusing "%1" (%2) — endpoint synced (no Chat API key saved)</source>
         <translation>当前复用「%1」(%2) — 已同步端点地址（尚未保存对话 API 密钥）</translation>
     </message>
     <message>
-        <source>The selected protocol or model targets an external streaming endpoint different from &quot;%1&quot;. Switch to &quot;Custom Speech Profiles&quot; above to configure a dedicated endpoint and API key.</source>
+        <source>The selected protocol or model targets an external streaming endpoint different from "%1". Switch to "Custom Speech Profiles" above to configure a dedicated endpoint and API key.</source>
         <translation>当前选择的识别协议或模型指向独立第三方流式服务，与「%1」的接口地址不同；请点击上方“自定义语音配置”配置专属端点与密钥。</translation>
     </message>
     <message><source> · E2EE</source><translation> · 端到端加密</translation></message>
@@ -7740,7 +7759,7 @@ Password: %6</source>
     <message><source>Declined</source><translation>已拒绝</translation></message>
     <message><source>Delete Current Group</source><translation>删除当前分组</translation></message>
     <message><source>Delete Group</source><translation>删除分组</translation></message>
-    <message><source>Delete group &quot;%1&quot;? Contacts in this group will not be removed.</source><translation>确认删除分组“%1”？分组内的联系人不会被删除。</translation></message>
+    <message><source>Delete group "%1"? Contacts in this group will not be removed.</source><translation>确认删除分组“%1”？分组内的联系人不会被删除。</translation></message>
     <message><source>Department</source><translation>部门</translation></message>
     <message><source>Directory lookup failed.</source><translation>目录查询失败。</translation></message>
     <message><source>Email</source><translation>邮箱</translation></message>
@@ -7898,11 +7917,11 @@ Password: %6</source>
     <message><source>Called contact</source><translation>已呼叫联系人</translation></message>
     <message><source>Checked contact requests</source><translation>已查看联系人申请</translation></message>
     <message><source>Checking contact requests...</source><translation>正在查看联系人申请…</translation></message>
-    <message><source>Contact group &quot;%1&quot; has been created.</source><translation>已创建联系人分组“%1”。</translation></message>
-    <message><source>Contact group &quot;%1&quot; has been deleted.</source><translation>已删除联系人分组“%1”。</translation></message>
-    <message><source>Contact group &quot;%1&quot; has been renamed to &quot;%2&quot;.</source><translation>已将联系人分组“%1”重命名为“%2”。</translation></message>
-    <message><source>Contact group &quot;%1&quot; sort order has been updated to %2.</source><translation>已将联系人分组“%1”的排序调整为 %2。</translation></message>
-    <message><source>Contact group has been renamed to &quot;%1&quot;.</source><translation>已将联系人分组重命名为“%1”。</translation></message>
+    <message><source>Contact group "%1" has been created.</source><translation>已创建联系人分组“%1”。</translation></message>
+    <message><source>Contact group "%1" has been deleted.</source><translation>已删除联系人分组“%1”。</translation></message>
+    <message><source>Contact group "%1" has been renamed to "%2".</source><translation>已将联系人分组“%1”重命名为“%2”。</translation></message>
+    <message><source>Contact group "%1" sort order has been updated to %2.</source><translation>已将联系人分组“%1”的排序调整为 %2。</translation></message>
+    <message><source>Contact group has been renamed to "%1".</source><translation>已将联系人分组重命名为“%1”。</translation></message>
     <message><source>Contact request from %1 has been accepted.</source><translation>已同意来自 %1 的联系人申请。</translation></message>
     <message><source>Contact request from %1 has been declined.</source><translation>已拒绝来自 %1 的联系人申请。</translation></message>
     <message><source>Contact settings for %1 have been updated.</source><translation>已更新联系人 %1 的设置。</translation></message>
@@ -7910,10 +7929,10 @@ Password: %6</source>
 %2</source><translation>联系人：%1
 %2</translation></message>
     <message><source>Create Contact Group</source><translation>新建联系人分组</translation></message>
-    <message><source>Create a new contact group named &quot;%1&quot;.</source><translation>新建名为“%1”的联系人分组。</translation></message>
+    <message><source>Create a new contact group named "%1".</source><translation>新建名为“%1”的联系人分组。</translation></message>
     <message><source>Created contact group</source><translation>已创建联系人分组</translation></message>
-    <message><source>Created contact group &quot;%1&quot;</source><translation>已创建联系人分组“%1”</translation></message>
-    <message><source>Creating contact group &quot;%1&quot;...</source><translation>正在创建联系人分组“%1”…</translation></message>
+    <message><source>Created contact group "%1"</source><translation>已创建联系人分组“%1”</translation></message>
+    <message><source>Creating contact group "%1"...</source><translation>正在创建联系人分组“%1”…</translation></message>
     <message><source>Creating contact group...</source><translation>正在创建联系人分组…</translation></message>
     <message><source>Decline Contact Request</source><translation>拒绝联系人申请</translation></message>
     <message><source>Decline the contact request from %1.</source><translation>拒绝来自 %1 的联系人申请。</translation></message>
@@ -7921,14 +7940,14 @@ Password: %6</source>
     <message><source>Declined request from %1.</source><translation>已拒绝 %1 的申请。</translation></message>
     <message><source>Declining contact request...</source><translation>正在拒绝联系人申请…</translation></message>
     <message><source>Delete Contact Group</source><translation>删除联系人分组</translation></message>
-    <message><source>Delete contact group &quot;%1&quot;. Contacts in this group will not be removed.</source><translation>删除联系人分组“%1”。分组内的联系人不会被删除。</translation></message>
+    <message><source>Delete contact group "%1". Contacts in this group will not be removed.</source><translation>删除联系人分组“%1”。分组内的联系人不会被删除。</translation></message>
     <message><source>Deleted contact group</source><translation>已删除联系人分组</translation></message>
     <message><source>Deleting contact group...</source><translation>正在删除联系人分组…</translation></message>
     <message><source>Failed to accept contact request</source><translation>同意联系人申请失败</translation></message>
     <message><source>Failed to call contact</source><translation>呼叫联系人失败</translation></message>
     <message><source>Failed to check contact requests</source><translation>查看联系人申请失败</translation></message>
     <message><source>Failed to create contact group</source><translation>创建联系人分组失败</translation></message>
-    <message><source>Failed to create contact group &quot;%1&quot;</source><translation>创建联系人分组“%1”失败</translation></message>
+    <message><source>Failed to create contact group "%1"</source><translation>创建联系人分组“%1”失败</translation></message>
     <message><source>Failed to decline contact request</source><translation>拒绝联系人申请失败</translation></message>
     <message><source>Failed to delete contact group</source><translation>删除联系人分组失败</translation></message>
     <message><source>Failed to invite contact</source><translation>邀请联系人入会失败</translation></message>
@@ -7946,10 +7965,10 @@ Password: %6</source>
     <message><source>Failed to update contact groups</source><translation>更新联系人分组失败</translation></message>
     <message><source>Failed to update contact relation</source><translation>更新联系人信息失败</translation></message>
     <message><source>Failed to update contact.</source><translation>更新联系人失败。</translation></message>
-    <message><source>Group &quot;%1&quot; created.</source><translation>已创建分组“%1”。</translation></message>
-    <message><source>Group &quot;%1&quot; deleted.</source><translation>已删除分组“%1”。</translation></message>
+    <message><source>Group "%1" created.</source><translation>已创建分组“%1”。</translation></message>
+    <message><source>Group "%1" deleted.</source><translation>已删除分组“%1”。</translation></message>
     <message><source>Group order updated.</source><translation>分组排序已更新。</translation></message>
-    <message><source>Group renamed to &quot;%1&quot;.</source><translation>分组已重命名为“%1”。</translation></message>
+    <message><source>Group renamed to "%1".</source><translation>分组已重命名为“%1”。</translation></message>
     <message><source>Groups -&gt; %1</source><translation>分组 -&gt; %1</translation></message>
     <message><source>Groups -&gt; None</source><translation>分组 -&gt; 无</translation></message>
     <message><source>Invited contact to meeting</source><translation>已邀请联系人入会</translation></message>
@@ -7959,11 +7978,11 @@ Password: %6</source>
     <message><source>Inviting contact to meeting...</source><translation>正在邀请联系人入会…</translation></message>
     <message><source>Listed contact groups</source><translation>已列出联系人分组</translation></message>
     <message><source>Listing contact groups...</source><translation>正在列出联系人分组…</translation></message>
-    <message><source>Look up &quot;%1&quot; and send a contact request.</source><translation>查找“%1”并发送联系人申请。</translation></message>
-    <message><source>Look up &quot;%1&quot; and send a contact request.
-Greeting: &quot;%2&quot;</source><translation>查找“%1”并发送联系人申请。
+    <message><source>Look up "%1" and send a contact request.</source><translation>查找“%1”并发送联系人申请。</translation></message>
+    <message><source>Look up "%1" and send a contact request.
+Greeting: "%2"</source><translation>查找“%1”并发送联系人申请。
 附言：“%2”</translation></message>
-    <message><source>Multiple users matched &quot;%1&quot;. Please specify the exact user ID or account.</source><translation>找到多位与“%1”匹配的用户，请提供精确的用户 ID 或账号。</translation></message>
+    <message><source>Multiple users matched "%1". Please specify the exact user ID or account.</source><translation>找到多位与“%1”匹配的用户，请提供精确的用户 ID 或账号。</translation></message>
     <message><source>Read organization directory</source><translation>已读取组织架构目录</translation></message>
     <message><source>Reading organization directory...</source><translation>正在读取组织架构目录…</translation></message>
     <message><source>Remark -&gt; %1</source><translation>备注名 -&gt; %1</translation></message>
@@ -7973,7 +7992,7 @@ Greeting: &quot;%2&quot;</source><translation>查找“%1”并发送联系人�
     <message><source>Removed %1 from contacts.</source><translation>已将 %1 移出通讯录。</translation></message>
     <message><source>Removed contact</source><translation>已移出联系人</translation></message>
     <message><source>Removing contact...</source><translation>正在移出联系人…</translation></message>
-    <message><source>Rename contact group &quot;%1&quot; to &quot;%2&quot;.</source><translation>将联系人分组“%1”重命名为“%2”。</translation></message>
+    <message><source>Rename contact group "%1" to "%2".</source><translation>将联系人分组“%1”重命名为“%2”。</translation></message>
     <message><source>Renamed contact group</source><translation>已重命名联系人分组</translation></message>
     <message><source>Renaming contact group...</source><translation>正在重命名联系人分组…</translation></message>
     <message><source>Reorder Contact Group</source><translation>调整联系人分组排序</translation></message>
@@ -7983,13 +8002,13 @@ Greeting: &quot;%2&quot;</source><translation>查找“%1”并发送联系人�
     <message><source>Searching contacts...</source><translation>正在搜索联系人…</translation></message>
     <message><source>Send a contact request to %1. The recipient must accept.</source><translation>向 %1 发送联系人申请，需对方同意。</translation></message>
     <message><source>Send a contact request to %1.
-Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
+Greeting: "%2"</source><translation>向 %1 发送联系人申请。
 附言：“%2”</translation></message>
     <message><source>Sending contact request...</source><translation>正在发送联系人申请…</translation></message>
     <message><source>Sending meeting invitation...</source><translation>正在发送入会邀请…</translation></message>
     <message><source>Sent contact request</source><translation>已发送联系人申请</translation></message>
     <message><source>Sent meeting invitation to %1.</source><translation>已向 %1 发送入会邀请。</translation></message>
-    <message><source>Set sort order of contact group &quot;%1&quot; to %2.</source><translation>将联系人分组“%1”的排序设为 %2。</translation></message>
+    <message><source>Set sort order of contact group "%1" to %2.</source><translation>将联系人分组“%1”的排序设为 %2。</translation></message>
     <message><source>Starred -&gt; No</source><translation>常用星标 -&gt; 否</translation></message>
     <message><source>Starred -&gt; Yes</source><translation>常用星标 -&gt; 是</translation></message>
     <message><source>Start a video call with %1.</source><translation>向 %1 发起视频通话。</translation></message>
@@ -8293,7 +8312,6 @@ Greeting: &quot;%2&quot;</source><translation>向 %1 发送联系人申请。
     <message><source>Change Login Password</source><translation>修改登录密码</translation></message>
     <message><source>Current Password</source><translation>当前密码</translation></message>
     <message><source>New Password</source><translation>新密码</translation></message>
-    <message><source>Confirm Password</source><translation>确认新密码</translation></message>
     <message><source>Enter current password</source><translation>输入当前密码</translation></message>
     <message><source>Enter new password (%1-%2 characters)</source><translation>输入新密码（%1-%2 位字符）</translation></message>
     <message><source>Re-enter new password</source><translation>再次输入新密码</translation></message>
@@ -8789,7 +8807,37 @@ parent: %2
 会话代际 %3 · 房间代际 %4 · 绑定 %5 · 事件 %6
 安全原因 %7 / %8 · 结果 %9
 测量端点 %10 · 恢复代际 %11</translation></message>
-</context>
+<message><source>Microphone publish state unconfirmed; leave the meeting and retry</source><translation>麦克风发布状态未确认，请离会后重试</translation></message><message><source>Microphone cannot be switched right now; please try again later</source><translation>麦克风暂不可切换，请稍后重试</translation></message><message><source>Camera publish state unconfirmed; leave the meeting and retry</source><translation>摄像头发布状态未确认，请离会后重试</translation></message><message><source>Camera cannot be switched right now; please try again later</source><translation>摄像头暂不可切换，请稍后重试</translation></message><message><source>Microphone stopped recording; track unpublished</source><translation>麦克风设备已停止录音，轨道已取消发布</translation></message><message><source>Failed to switch microphone</source><translation>麦克风切换失败</translation></message><message><source>Camera stopped capturing; track unpublished</source><translation>摄像头已停止采集，轨道已取消发布</translation></message><message><source>Failed to switch camera</source><translation>摄像头切换失败</translation></message><message><source>Cannot switch speaker while reconnecting</source><translation>重连期间无法切换扬声器</translation></message><message><source>Selected speaker is no longer available</source><translation>所选扬声器已不可用</translation></message><message><source>Failed to stop current speaker</source><translation>当前扬声器无法停止</translation></message><message><source>Failed to open selected speaker</source><translation>所选扬声器无法打开</translation></message><message><source>Failed to start playback stream on selected speaker</source><translation>所选扬声器播放流无法启动</translation></message><message><source>Failed to switch speaker; playback output could not be restored</source><translation>扬声器切换失败，播放输出未能恢复</translation></message><message><source>Failed to switch speaker; please check playback device</source><translation>扬声器切换失败，请检查播放设备</translation></message><message><source>Microphone recording did not resume after reconnect; track unpublished</source><translation>重连后麦克风录音未恢复，轨道已取消发布</translation></message><message><source>Camera capture did not resume after reconnect; track unpublished</source><translation>重连后摄像头采集未恢复，轨道已取消发布</translation></message><message><source>Microphone unpublished, but failed to stop recording device</source><translation>麦克风已取消发布，但录音设备停止失败</translation></message><message><source>Failed to start or publish microphone</source><translation>麦克风启动或发布失败</translation></message><message><source>Microphone recording stopped, unpublish unconfirmed; leave the meeting and retry</source><translation>麦克风本地录音已停止，取消发布未确认；请离会后重试</translation></message><message><source>Failed to stop microphone recording, unpublish unconfirmed; leave the meeting and retry</source><translation>麦克风录音停止失败，取消发布未确认；请离会后重试</translation></message><message><source>Local Camera</source><translation>本地摄像头</translation></message><message><source>Failed to start or publish camera</source><translation>摄像头启动或发布失败</translation></message><message><source>Camera capture stopped, unpublish unconfirmed; leave the meeting and retry</source><translation>摄像头本地采集已停止，取消发布未确认；请离会后重试</translation></message><message><source>Valid</source><translation>有效</translation></message><message><source>Warming up</source><translation>预热中</translation></message><message><source>N/A</source><translation>不适用</translation></message><message><source>Unsupported</source><translation>不支持</translation></message><message><source>Timeout</source><translation>超时</translation></message><message><source>Stale</source><translation>数据已过期</translation></message><message><source>Missing valid value</source><translation>缺少有效值</translation></message><message><source>Waiting for data</source><translation>等待数据</translation></message><message><source>Stalled</source><translation>停顿中</translation></message><message><source>Not stalled</source><translation>未停顿</translation></message><message><source> · Partial</source><translation> · 部分覆盖</translation></message><message><source>Telemetry time series chart; click legend to toggle series</source><translation>遥测时序图；点击图例切换曲线</translation></message><message><source>Elapsed capture time</source><translation>采集经过时间</translation></message><message><source>No valid samples in this range</source><translation>此范围内无有效采样</translation></message><message><source>%1 · +%2 s: %3 %4</source><translation>%1 · 采集后 %2 秒：%3 %4</translation></message><message><source>Missing</source><translation>缺测</translation></message><message><source>: </source><translation>：</translation></message><message><source> ms bucket</source><translation> ms 桶</translation></message><message><source>Ongoing</source><translation>持续中</translation></message><message><source>Submit recovered</source><translation>提交恢复</translation></message><message><source>Hidden (truncated)</source><translation>隐藏截断</translation></message><message><source>Rebound (truncated)</source><translation>换绑截断</translation></message><message><source>Left meeting (truncated)</source><translation>离会截断</translation></message><message><source>Inactive (truncated at observation)</source><translation>失活截断（观测时刻）</translation></message><message><source>Frame interval histogram; quantiles are estimated from bucket ranges</source><translation>帧间隔直方图；分位数为桶范围估计</translation></message><message><source>Frame interval: </source><translation>帧间隔：</translation></message><message><source>Fine buckets not enabled or no usable intervals yet; please select coarse buckets</source><translation>细桶未启用或尚未积累可用区间；请选择粗桶</translation></message><message><source>%1 intervals · Span %2 s · Bindings %3 (Fine %4)%5</source><translation>间隔 %1 个 · 样本跨度 %2 秒 · 绑定 %3（细桶 %4）%5</translation></message><message><source>Fine buckets merged every 5 s; only complete aggregation boundaries counted, coverage may be shorter than selected window</source><translation>细桶按 5 秒合并；仅计入完整聚合边界，覆盖可能短于所选窗口</translation></message><message><source>Current stable binding range only; counted at sample window end, left boundary may include cross-boundary intervals</source><translation>仅当前稳定绑定范围；按采样窗口结束时刻计入，左边界可能含跨界间隔</translation></message><message><source>Frame interval ms  </source><translation>帧间隔 ms  </translation></message><message><source> ms: %1 intervals</source><translation> ms：%1 个间隔</translation></message><message><source>First PCM</source><translation>首份 PCM</translation></message><message><source>Per-binding stall intervals and global concurrency heatmap; hidden, rebound, and left-meeting are truncations, not recoveries</source><translation>逐绑定停顿区间与全局并发热力带；隐藏换绑和离会均为截断，非恢复</translation></message><message><source>Global Concurrent Stall Heatmap
+Window: %1 s -&gt; %2 s
+Concurrent stalled bindings: %3 (%5% of %4 stalled bindings in window)
+Intervals: Ongoing %6 · Submit recovered %7 · Truncated %8</source><translation>全局同步停顿热力带
+时段：%1 秒 → %2 秒
+同时停顿绑定：%3 路（占窗口有停顿绑定 %4 路的 %5%）
+覆盖区间：持续中 %6 · 提交恢复 %7 · 截断 %8</translation></message><message><source>%1
+%2 s -&gt; %3 (duration %4)
+Room gen %5 · Binding %6 · Threshold %7 ms</source><translation>%1
+%2 秒 → %3（时长 %4）
+房间代际 %5 · 绑定 %6 · 阈值 %7 ms</translation></message><message><source> s · </source><translation> 秒 · </translation></message><message><source>Stall Intervals · Per-binding, overlapping durations are not additive</source><translation>停顿区间 · 分绑定展示，重叠时间不可相加</translation></message><message><source>Waiting for session events</source><translation>等待会话事件</translation></message><message><source>Peak concurrency %1 (@ %2 s) · %3 bindings / %4 stalls</source><translation>峰值并发 %1 路（@ %2 秒）· 共 %3 个绑定 / %4 次</translation></message><message><source>Concurrency</source><translation>全局并发</translation></message><message><source>Peak %1</source><translation>峰值 %1 路</translation></message><message><source>%1x · %2</source><translation>%1次·%2</translation></message><message><source>▾ Collapse to top %1 worst bindings (showing all %2)</source><translation>▾ 收起至前 %1 个最严重绑定（当前显示全部 %2 个）</translation></message><message><source>▸ %1 more bindings collapsed (sorted by severity, click to expand all %2)</source><translation>▸ 其余 %1 个绑定已折叠（按停顿严重度排序，点击展开全部 %2 个）</translation></message><message><source>No recorded stalls in current range (does not imply zero loss)</source><translation>当前范围无已记录停顿（不代表无丢失）</translation></message><message><source>%1 s -&gt; %2 s    Omitted %3 · Pipeline drops %4</source><translation>%1 秒 → %2 秒    裁剪 %3 · 管线丢弃 %4</translation></message><message><source>Session operation swimlanes; first frames shown as batch-clustered capsules, select to view measurement point and safe reason</source><translation>会话操作并行泳道；首帧按批次聚类胶囊展示，选择查看测量端点和安全原因</translation></message><message><source>Decode ×%1</source><translation>解码 ×%1</translation></message><message><source>Render ×%1</source><translation>渲染 ×%1</translation></message><message><source>Audio ×%1</source><translation>音频 ×%1</translation></message><message><source>First frame ×%1</source><translation>首帧 ×%1</translation></message><message><source>Endpoints: none</source><translation>端点：无标识</translation></message><message><source>Sample endpoints: %1%2</source><translation>端点样例：%1%2</translation></message><message><source> (%1 total)</source><translation> 等 %1 路</translation></message><message><source>First-frame batch cluster · %1 (%2 events / %3 endpoints)
+Relative time: %4 s -&gt; %5 s (span %6 ms · median %7 s)
+Outcome %8 · Session %9 / Room %10 / Recovery %11
+parent %12
+%13
+Retained omitted %14 · Pipeline drops %15 (see event table below for individual raw records)</source><translation>首帧批次聚类 · %1（%2 条 / %3 路端点）
+相对时间：%4 秒 → %5 秒（首尾跨度 %6 ms · 中位 %7 秒）
+结果 %8 · 会话 %9 / 房间 %10 / 恢复 %11
+parent %12
+%13
+保留事件裁剪 %14 · 管线丢弃 %15（单条原始记录见下方事件表）</translation></message><message><source>%1 ms (event source delta)</source><translation>%1 ms（事件源时间差）</translation></message><message><source>Standalone observation point, no stage duration</source><translation>独立观测点，无阶段耗时</translation></message><message><source>End not observed; duration not estimated</source><translation>未见结束；不推算时长</translation></message><message><source>Start missing; duration not estimated</source><translation>缺少开始；不推算时长</translation></message><message><source>%1 -&gt; %2
+%3 · Outcome %4 · Reason %5 / %6
+Measurement point %7 · Session %8 / Room %9 / Recovery %10
+operation %11
+parent %12
+Retained omitted %13 · Pipeline drops %14; first frame is native observation, other lifecycle events are enqueued observations</source><translation>%1 → %2
+%3 · 结果 %4 · 原因 %5 / %6
+测量端点 %7 · 会话 %8 / 房间 %9 / 恢复 %10
+operation %11
+parent %12
+保留事件裁剪 %13 · 管线丢弃 %14；首帧为原生观测，其余生命周期为入队观测</translation></message><message><source>Join / Startup</source><translation>入会 / 启动</translation></message><message><source>Signaling</source><translation>信令连接</translation></message><message><source>Local Publish</source><translation>本地发布</translation></message><message><source>Receive / First Frame</source><translation>接收 / 首帧</translation></message><message><source>Reconnect</source><translation>重连恢复</translation></message><message><source>Other Events</source><translation>其他事件</translation></message><message><source>No swimlane stages for selected operation (%1 render stalls routed to Video Diagnostics)</source><translation>所选操作无泳道阶段（已将 %1 条渲染停顿分流至「视频诊断」）</translation></message><message><source>No retained events for selected operation</source><translation>所选操作暂无保留事件</translation></message><message><source>0 s</source><translation>0 秒</translation></message><message><source>%1 s (selected event span)</source><translation>%1 秒（所选事件跨度）</translation></message><message><source>Solid: paired stage · Capsule: first-frame cluster · Dot: milestone · -&gt;/?: missing end/start · Unknown time: %1</source><translation>实线：配对阶段 · 胶囊：首帧批次聚类 · 圆点：单点里程碑 · →/？：缺结束/开始 · 时间未知 %1 条</translation></message><message><source> · %1 stalls routed to Video Diagnostics</source><translation> · 已分流 %1 条停顿至「视频诊断」</translation></message></context>
 <context>
     <name>MeetingUI::InkColorPicker</name>
     <message><source>Color palette</source><translation>取色板</translation></message>
@@ -10519,7 +10567,7 @@ parent: %2
         <source>Enter a page from 1 to %1.</source>
         <translation>请输入 1 至 %1 之间的页码。</translation>
     </message>
-</context>
+<message><source>Stop Control</source><translation>终止控制</translation></message></context>
 
 <context>
     <name>MeetingUI::SharedScreenWindow</name>
@@ -10657,4 +10705,4 @@ parent: %2
     <message><source>当前平台不支持安全远程控制。</source><translation>当前平台不支持安全远程控制。</translation></message>
     <message><source>对端当前无法接受远程控制。</source><translation>对端当前无法接受远程控制。</translation></message>
 </context>
-</TS>
+<context><name>MeetingChatModel</name><message><source>[Recalled]</source><translation>[已撤回]</translation></message></context><context><name>LinuxWindow</name><message><source>Cohavora - Linux Meeting</source><translation>Cohavora - Linux 会议</translation></message><message><source>Disconnected</source><translation>未连接</translation></message><message><source>Leave</source><translation>离开</translation></message><message><source>Join LiveKit Room</source><translation>加入 LiveKit 房间</translation></message><message><source>Server URL</source><translation>服务器地址</translation></message><message><source>Access Token</source><translation>访问令牌</translation></message><message><source>Allow unencrypted ws connection</source><translation>允许非加密 ws 连接</translation></message><message><source>Join Room</source><translation>加入房间</translation></message><message><source>Waiting for remote video</source><translation>等待远端视频</translation></message><message><source>Participants</source><translation>参与者</translation></message><message><source>Audio output: Pending</source><translation>音频输出：待检测</translation></message><message><source>Devices</source><translation>设备</translation></message><message><source>Microphone</source><translation>麦克风</translation></message><message><source>Detecting devices...</source><translation>正在检测设备</translation></message><message><source>Camera</source><translation>摄像头</translation></message><message><source>Play remote audio</source><translation>播放远端音频</translation></message><message><source>Refresh Devices</source><translation>刷新设备</translation></message><message><source>Enabling microphone...</source><translation>正在开启麦克风</translation></message><message><source>Disabling microphone...</source><translation>正在关闭麦克风</translation></message><message><source>Enabling camera...</source><translation>正在开启摄像头</translation></message><message><source>Disabling camera...</source><translation>正在关闭摄像头</translation></message><message><source>Connected</source><translation>已连接</translation></message><message><source>Reconnecting...</source><translation>正在重连</translation></message><message><source>Failed to join; please check URL, token, and network</source><translation>入会失败，请检查地址、令牌和网络</translation></message><message><source>Audio output: Ready</source><translation>音频输出：已就绪</translation></message><message><source>Audio output unavailable; please check playback device</source><translation>音频输出不可用，请检查播放设备</translation></message><message><source>No microphone available</source><translation>无可用麦克风</translation></message><message><source>No camera available</source><translation>无可用摄像头</translation></message><message><source>No speaker available</source><translation>无可用扬声器</translation></message><message><source>No camera detected</source><translation>未检测到摄像头</translation></message><message><source>Microphone on</source><translation>麦克风已开启</translation></message><message><source>Microphone off</source><translation>麦克风已关闭</translation></message><message><source>Camera on</source><translation>摄像头已开启</translation></message><message><source>Camera off</source><translation>摄像头已关闭</translation></message><message><source>Selected device disconnected</source><translation>所选设备已断开</translation></message><message><source>Please enter a valid ws/wss URL and access token</source><translation>请输入有效的 ws/wss 地址和访问令牌</translation></message><message><source>Connecting...</source><translation>正在连接</translation></message><message><source>Leaving...</source><translation>正在离开</translation></message><message><source>  Audio</source><translation>  音频</translation></message><message><source>  Video</source><translation>  视频</translation></message></context></TS>

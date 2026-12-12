@@ -1,4 +1,5 @@
 #include "src/ui/app_theme.h"
+#include <algorithm>
 #include <QtCore/QCoreApplication>
 #include "src/ui/participant_item_delegate.h"
 #include "src/ui/participants_list_model.h"
@@ -55,10 +56,12 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     const QRect rect = option.rect;
 
     // 1. Paint hover and selection background
-    if (option.state & QStyle::State_Selected) {
-        painter->fillRect(rect, Theme::color(Theme::ColorRole::AccentSoft));
-    } else if (option.state & QStyle::State_MouseOver) {
-        painter->fillRect(rect, Theme::color(Theme::ColorRole::Hover));
+    if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus)) {
+        painter->setBrush(Theme::color(option.state & QStyle::State_Selected
+            ? Theme::ColorRole::AccentSoft : Theme::ColorRole::Hover));
+        painter->setPen(option.state & QStyle::State_HasFocus
+            ? QPen(Theme::color(Theme::ColorRole::Accent)) : QPen(Qt::NoPen));
+        painter->drawRoundedRect(rect.adjusted(4, 2, -2, -2), 10, 10);
     }
 
     // Fetch item data properties
@@ -93,10 +96,14 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     }
 
     int suffixWidth = fm.horizontalAdvance(suffix);
-    int hostTagWidth = isHost ? 48 : 0;
+    const auto hostText = QCoreApplication::translate("MeetingUI", "Host");
+    auto tagFont = nameFont;
+    tagFont.setPixelSize(11);
+    tagFont.setWeight(QFont::DemiBold);
+    const int hostTagWidth = isHost ? QFontMetrics(tagFont).horizontalAdvance(hostText) + 20 : 0;
     int handTagWidth = isHandRaised ? 28 : 0;
     int availableForName = maxTextWidth - suffixWidth - hostTagWidth - handTagWidth;
-    if (availableForName < 30) availableForName = 30;
+    availableForName = std::max(0, availableForName);
 
     QString elidedName = fm.elidedText(name.isEmpty() ? identity : name, Qt::ElideRight, availableForName);
 
@@ -117,25 +124,17 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     // Draw Host pill badge
     if (isHost) {
         currentX += 6;
-        int tagH = 16;
-        int tagW = 42;
+        const int tagH = 21;
+        const int tagW = hostTagWidth - 6;
         int tagY = rect.top() + (rect.height() - tagH) / 2;
         QRect tagRect(currentX, tagY, tagW, tagH);
 
-        auto tagBorder = Theme::color(Theme::ColorRole::Warning);
-        tagBorder.setAlpha(150);
-        auto tagBackground = tagBorder;
-        tagBackground.setAlpha(40);
-        painter->setPen(tagBorder);
-        painter->setBrush(tagBackground);
-        painter->drawRoundedRect(tagRect, 3, 3);
-
-        QFont tagFont = nameFont;
-        tagFont.setPointSize(8);
-        tagFont.setBold(true);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(Theme::color(Theme::ColorRole::AccentSoft));
+        painter->drawRoundedRect(tagRect, 7, 7);
         painter->setFont(tagFont);
-        painter->setPen(Theme::color(Theme::ColorRole::Warning));
-        painter->drawText(tagRect, Qt::AlignCenter, QCoreApplication::translate("MeetingUI", "Host"));
+        painter->setPen(Theme::color(Theme::ColorRole::Accent));
+        painter->drawText(tagRect, Qt::AlignCenter, hostText);
         currentX += tagW;
     }
 

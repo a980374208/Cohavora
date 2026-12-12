@@ -9,4 +9,5 @@ export {
   ContactGroupDelegate
 } from './src/main/ets/ContactItemDelegate';
 export { OrgTreeNodeDelegate } from './src/main/ets/OrgTreeNodeDelegate';
+export { ContactsStrings } from './src/main/ets/ContactsStrings';
 export { ContactsScreen } from './src/main/ets/ContactsScreen';

@@ -3,6 +3,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_branding.h"
+#include "src/ui/effect_background.h"
 #include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/login_dialog.h"
 #include <QtWidgets/QAbstractButton>
@@ -457,6 +458,7 @@ void LoginDialog::initUI() {
         _segmentButtons[static_cast<size_t>(i)] = btn;
     }
     _bodyLayout->addWidget(_segmentBar);
+    installEffect(body, EffectScene::Login, _segmentBar);
 
     // Tab content area: Account Sign-In vs User Registration vs Guest Trial
     _tabWidget = new CurrentPageTabWidget(body);
@@ -545,7 +547,7 @@ void LoginDialog::initUI() {
     _accountInput = new QLineEdit(accountTab);
     _accountInput->setObjectName("loginAccount");
     _accountInput->setMinimumHeight(44);
-    _accountInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Phone number or account (%1-%2 characters)")
+    _accountInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Phone number or account (%1 to %2 characters)")
         .arg(OpenMeeting::kMinAccountLength).arg(OpenMeeting::kMaxAccountLength));
     _accountInput->setAccessibleName(_accountInput->placeholderText());
     accLayout->addLayout(makeFieldGroup(
@@ -560,7 +562,7 @@ void LoginDialog::initUI() {
     _passwordInput = new QLineEdit(_pwdBox);
     _passwordInput->setObjectName("loginPassword");
     _passwordInput->setMinimumHeight(42);
-    _passwordInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Password (%1-%2 characters)")
+    _passwordInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Password (%1 to %2 characters)")
         .arg(OpenMeeting::kMinPasswordLength).arg(OpenMeeting::kMaxPasswordLength));
     _passwordInput->setAccessibleName(_passwordInput->placeholderText());
     _passwordInput->setEchoMode(QLineEdit::Password);
@@ -623,9 +625,9 @@ void LoginDialog::initUI() {
     _regAccountInput = new QLineEdit(regTab);
     _regAccountInput->setObjectName("registerAccount");
     _regAccountInput->setMinimumHeight(42);
-    _regAccountInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "%1-%2 characters")
+    _regAccountInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "%1 to %2 characters")
         .arg(OpenMeeting::kMinAccountLength).arg(OpenMeeting::kMaxAccountLength));
-    _regAccountInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Account or phone number (%1-%2 characters)")
+    _regAccountInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Account or phone number (%1 to %2 characters)")
         .arg(OpenMeeting::kMinAccountLength).arg(OpenMeeting::kMaxAccountLength));
     regTopRow->addLayout(makeFieldGroup(
         QCoreApplication::translate("MeetingUI", "Account / Phone"), _regAccountInput, regTab), 1);
@@ -647,9 +649,9 @@ void LoginDialog::initUI() {
     regPwdLayout->setSpacing(2);
     _regPasswordInput = new QLineEdit(_regPwdBox);
     _regPasswordInput->setObjectName("registerPassword");
+    _regPasswordInput->setAccessibleName(_passwordInput->accessibleName());
     _regPasswordInput->setMinimumHeight(40);
-    _regPasswordInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Password (%1-%2 characters)")
-        .arg(OpenMeeting::kMinPasswordLength).arg(OpenMeeting::kMaxPasswordLength));
+    _regPasswordInput->setPlaceholderText(_passwordInput->placeholderText());
     _regPasswordInput->setEchoMode(QLineEdit::Password);
     _regPasswordInput->installEventFilter(this);
     regPwdLayout->addWidget(_regPasswordInput, 1);
@@ -670,6 +672,7 @@ void LoginDialog::initUI() {
     _regConfirmPwdInput->setObjectName("registerConfirmPassword");
     _regConfirmPwdInput->setMinimumHeight(42);
     _regConfirmPwdInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Confirm password"));
+    _regConfirmPwdInput->setAccessibleName(_regConfirmPwdInput->placeholderText());
     _regConfirmPwdInput->setEchoMode(QLineEdit::Password);
     regLayout->addLayout(makeFieldGroup(
         QCoreApplication::translate("MeetingUI", "Confirm Password"), _regConfirmPwdInput, regTab));

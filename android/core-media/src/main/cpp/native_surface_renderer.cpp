@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -432,6 +433,26 @@ constexpr const char* kI420Frag = R"(
 #define RENDER_JNI(ret, name) \
     extern "C" JNIEXPORT ret JNICALL Java_com_cohavora_core_media_NativeSurfaceRendererBridge_##name
 
+namespace {
+struct RendererOwners {
+    std::atomic<jlong> live{0}, total{0};
+    void acquire() {
+        live.fetch_add(1, std::memory_order_relaxed);
+        total.fetch_add(1, std::memory_order_relaxed);
+    }
+    void release() { live.fetch_sub(1, std::memory_order_relaxed); }
+};
+RendererOwners contexts, surfaces, imports;
+}
+
+RENDER_JNI(jlongArray, nativeResourceCounts)(JNIEnv* env, jclass) {
+    const jlong counts[] = {contexts.live.load(), contexts.total.load(), surfaces.live.load(),
+                            surfaces.total.load(), imports.live.load(), imports.total.load()};
+    auto result = env->NewLongArray(6);
+    if (result) env->SetLongArrayRegion(result, 0, 6, counts);
+    return result;
+}
+
 RENDER_JNI(jlong, nativeCreateContext)(JNIEnv*, jclass) {
     auto ctx = std::make_unique<EglRendererContext>();
     ctx->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -509,6 +530,7 @@ RENDER_JNI(jlong, nativeCreateContext)(JNIEnv*, jclass) {
     ctx->describeHardwareBuffer = reinterpret_cast<FnAHardwareBufferDescribe>(
         dlsym(RTLD_DEFAULT, "AHardwareBuffer_describe"));
 
+    contexts.acquire();
     return reinterpret_cast<jlong>(ctx.release());
 }
 
@@ -529,6 +551,7 @@ RENDER_JNI(void, nativeDestroyContext)(JNIEnv*, jclass, jlong ctxHandle) {
     }
     std::vector<uint8_t>{}.swap(ctx->scratchPlane);
     delete ctx;
+    contexts.release();
 }
 
 RENDER_JNI(jlong, nativeAttachWindow)(JNIEnv* env, jclass, jlong ctxHandle, jobject jSurface) {
@@ -549,6 +572,7 @@ RENDER_JNI(jlong, nativeAttachWindow)(JNIEnv* env, jclass, jlong ctxHandle, jobj
     win->surface = surface;
     win->width = std::max(0, static_cast<int>(ANativeWindow_getWidth(window)));
     win->height = std::max(0, static_cast<int>(ANativeWindow_getHeight(window)));
+    surfaces.acquire();
     return reinterpret_cast<jlong>(win.release());
 }
 
@@ -583,6 +607,7 @@ RENDER_JNI(void, nativeDetachWindow)(JNIEnv*, jclass, jlong ctxHandle, jlong win
         ANativeWindow_release(win->window);
     }
     delete win;
+    surfaces.release();
 }
 
 RENDER_JNI(jint, nativeDrawHardwareBuffer)(
@@ -639,6 +664,7 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
     EGLImageKHR image = ctx->createImage(
         ctx->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, clientBuf, imgAttrs);
     if (image == EGL_NO_IMAGE_KHR) return kDrawFailed;
+    imports.acquire();
 
     GLuint texture = 0;
     glGenTextures(1, &texture);
@@ -719,7 +745,7 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
     }
 
     glDeleteTextures(1, &texture);
-    ctx->destroyImage(ctx->display, image);
+    if (ctx->destroyImage(ctx->display, image) == EGL_TRUE) imports.release();
 
     if (!ok) {
         glFinish();

@@ -611,4 +611,47 @@ Java_com_cohavora_kernel_ProtocolNative_transcriptEntriesJson(
     });
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_buildUiNavigationGuide(
+    JNIEnv* env, jclass, jint platform, jstring labelsJson, jboolean showConsoleButton) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const std::string labels = JStringToUtf8(env, labelsJson);
+        std::string out;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_agent_build_ui_navigation_guide(
+                    static_cast<int32_t>(platform),
+                    labels.empty() ? "{}" : labels.c_str(),
+                    showConsoleButton == JNI_TRUE ? 1u : 0u,
+                    buf,
+                    cap,
+                    out_len);
+            }, out)) {
+            return SafeNewStringUtf(env, "");
+        }
+        return SafeNewStringUtf(env, out);
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_buildClientPreferencesUiDetails(
+    JNIEnv* env, jclass, jint platform, jstring rawPrefsJson, jstring labelsJson) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const std::string raw_prefs = JStringToUtf8(env, rawPrefsJson);
+        const std::string labels = JStringToUtf8(env, labelsJson);
+        std::string out;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_agent_build_client_preferences_ui_details(
+                    static_cast<int32_t>(platform),
+                    raw_prefs.empty() ? "{}" : raw_prefs.c_str(),
+                    labels.empty() ? "{}" : labels.c_str(),
+                    buf,
+                    cap,
+                    out_len);
+            }, out)) {
+            return SafeNewStringUtf(env, "{}");
+        }
+        return SafeNewStringUtf(env, out);
+    });
+}
+
 } // extern "C"

@@ -1,3 +1,5 @@
+#include "src/ui/effect_background.h"
+#include "src/ui/visual_mode.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/app_branding.h"
@@ -108,7 +110,7 @@ constexpr auto kHeightRole = Qt::UserRole + 1;
 constexpr auto kFpsRole = Qt::UserRole + 2;
 constexpr auto kSurfaceRadius = 12;
 constexpr auto kShadowMargin = 0;
-constexpr auto kTitleBarHeight = 49;
+constexpr auto kTitleBarHeight = 56;
 
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 QString linuxEncoderCapabilityHint(const livekit::VideoEncoderBackendCapability& capability) {
@@ -501,9 +503,9 @@ SettingsDialog::SettingsDialog(
 		syncThemeControls();
 		refreshDialogThemeVisuals();
 	});
-	connect(_themeCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+	connect(_visualEffectCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 		this, [this](int index) {
-			if (index >= 0) AppTheme::setTheme(AppTheme::themeFromId(_themeCombo->itemData(index).toString()));
+			if (index >= 0 && index < 3) AppTheme::setVisualMode(static_cast<AppTheme::VisualMode>(index));
 		});
 	_languageCombo->setCurrentIndex(_languageCombo->findData(
 		AppTranslation::languageId(AppTranslation::selectedLanguage())));
@@ -814,7 +816,7 @@ void SettingsDialog::buildUi() {
 	_pageHeaderLabel = new QLabel(QCoreApplication::translate("MeetingUI", "General"), titleBar);
 	_pageHeaderLabel->setObjectName(QStringLiteral("dialogTitle"));
 	titleLayout->addWidget(_pageHeaderLabel);
-	titleLayout->addStretch(1);
+	auto *headerEffect = installHeaderEffect(titleBar, titleLayout);
 	_closeButton = new QPushButton(titleBar);
 	_closeButton->setObjectName(QStringLiteral("closeButton"));
 	_closeButton->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::TextSecondary));
@@ -833,7 +835,11 @@ void SettingsDialog::buildUi() {
 	_pages->addWidget(buildAudioPage());
 	_pages->addWidget(buildSecurityPage());
 	_pages->addWidget(buildCopilotPage());
-	_pages->addWidget(buildAboutPage());
+	auto *about = buildAboutPage();
+	_pages->addWidget(about);
+	connect(_pages, &QStackedWidget::currentChanged, headerEffect, [this, about, headerEffect] {
+		headerEffect->setVisible(_pages->currentWidget() != about);
+	});
 	mainPaneLayout->addWidget(_pages, 1);
 	surfaceLayout->addWidget(mainPane, 1);
 
@@ -1058,15 +1064,14 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
 
-	// Card 1: Appearance & Language (visual theme swatches + synced dropdown + language)
-	_themeCombo = createAccessibleComboBox(content);
-	_themeCombo->setObjectName(QStringLiteral("settingsThemeCombo"));
-	_themeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme"));
-	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "System"), AppTheme::themeId(AppTheme::Theme::System));
-	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "Light"), AppTheme::themeId(AppTheme::Theme::Light));
-	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "Dark"), AppTheme::themeId(AppTheme::Theme::Dark));
-	_themeCombo->addItem(QCoreApplication::translate("MeetingUI", "Teal"), AppTheme::themeId(AppTheme::Theme::Teal));
-	_themeCombo->setMinimumWidth(132);
+	// Card 1: Appearance & Language (visual theme swatches + independent effects + language)
+	_visualEffectCombo = createAccessibleComboBox(content);
+	_visualEffectCombo->setObjectName(QStringLiteral("settingsVisualEffectCombo"));
+	_visualEffectCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Background effects"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Simple"), QStringLiteral("off"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Nebula"), QStringLiteral("nebula"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Moonlight"), QStringLiteral("moonlight"));
+	_visualEffectCombo->setMinimumWidth(132);
 
 	const auto immediateChangeHint = QCoreApplication::translate(
 		"MeetingUI", "Changes apply immediately and are saved for the next launch.");
@@ -1074,14 +1079,14 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *appearanceHeaderRightLayout = new QHBoxLayout(appearanceHeaderRight);
 	appearanceHeaderRightLayout->setContentsMargins(0, 0, 0, 0);
 	appearanceHeaderRightLayout->setSpacing(6);
-	auto *themeHintIcon = makeHintIcon(
-		QCoreApplication::translate("MeetingUI", "Theme"),
-		immediateChangeHint,
+	auto *effectHintIcon = makeHintIcon(
+		QCoreApplication::translate("MeetingUI", "Background effects"),
+		QCoreApplication::translate("MeetingUI", "Background effects follow the theme and use fewer resources during meetings. Changes apply immediately."),
 		appearanceHeaderRight,
 		15);
-	themeHintIcon->setObjectName(QStringLiteral("settingsThemeHintIcon"));
-	appearanceHeaderRightLayout->addWidget(themeHintIcon, 0, Qt::AlignVCenter);
-	appearanceHeaderRightLayout->addWidget(_themeCombo, 0, Qt::AlignVCenter);
+	effectHintIcon->setObjectName(QStringLiteral("settingsVisualEffectHintIcon"));
+	appearanceHeaderRightLayout->addWidget(effectHintIcon, 0, Qt::AlignVCenter);
+	appearanceHeaderRightLayout->addWidget(_visualEffectCombo, 0, Qt::AlignVCenter);
 
 	QVBoxLayout *appearanceBody = nullptr;
 	auto *appearanceCard = makeSettingsCard(
@@ -1108,8 +1113,11 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		btn->setIconSize(QSize(18, 18));
 		btn->setIcon(buildThemeSwatchIcon(swatchSpecs[i].first, devicePixelRatioF()));
 		const auto targetTheme = swatchSpecs[i].first;
-		connect(btn, &QPushButton::clicked, this, [targetTheme] {
-			AppTheme::setTheme(targetTheme);
+		connect(btn, &QPushButton::toggled, this, [this, targetTheme](bool checked) {
+			// UIA Toggle changes checked state without emitting clicked. The selected
+			// theme cannot be deselected; syncThemeControls blocks recursive toggles.
+			if (checked) AppTheme::setTheme(targetTheme);
+			else syncThemeControls();
 		});
 		_themeSwatchButtons[i] = btn;
 		swatchRow->addWidget(btn, 1);
@@ -1321,9 +1329,9 @@ QWidget *SettingsDialog::buildGeneralPage() {
 
 void SettingsDialog::syncThemeControls() {
 	const auto selected = AppTheme::selectedTheme();
-	if (_themeCombo) {
-		const QSignalBlocker blocker(_themeCombo);
-		_themeCombo->setCurrentIndex(_themeCombo->findData(AppTheme::themeId(selected)));
+	if (_visualEffectCombo) {
+		const QSignalBlocker blocker(_visualEffectCombo);
+		_visualEffectCombo->setCurrentIndex(static_cast<int>(AppTheme::visualMode()));
 	}
 	const std::array<AppTheme::Theme, 4> themes = {
 		AppTheme::Theme::System, AppTheme::Theme::Light, AppTheme::Theme::Dark, AppTheme::Theme::Teal
@@ -2369,6 +2377,7 @@ QWidget *SettingsDialog::buildAboutPage() {
 
 	QVBoxLayout *aboutBody = nullptr;
 	auto *aboutCard = makeSettingsCard(QString(), content, &aboutBody);
+	MeetingUI::installEffect(aboutCard, MeetingUI::EffectScene::Panel);
 	aboutBody->setContentsMargins(24, 28, 24, 28);
 	aboutBody->setSpacing(12);
 
@@ -4068,12 +4077,12 @@ void SettingsDialog::retranslateUi() {
 		}
 	}
 	updateVideoEffectsSummaryUi();
-	if (_themeCombo) {
-		const QSignalBlocker blocker(_themeCombo);
-		_themeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme"));
-		for (int i = 0; i < _themeCombo->count() && i < static_cast<int>(themeLabels.size()); ++i) {
-			_themeCombo->setItemText(i, themeLabels[static_cast<size_t>(i)]);
-		}
+	if (_visualEffectCombo) {
+		const QSignalBlocker blocker(_visualEffectCombo);
+		_visualEffectCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Background effects"));
+		_visualEffectCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Simple"));
+		_visualEffectCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Nebula"));
+		_visualEffectCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "Moonlight"));
 	}
 	if (_languageCombo) {
 		const QSignalBlocker blocker(_languageCombo);
@@ -4089,9 +4098,9 @@ void SettingsDialog::retranslateUi() {
 
 	const QString immediateChangeHint = QCoreApplication::translate(
 		"MeetingUI", "Changes apply immediately and are saved for the next launch.");
-	if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsThemeHintIcon"))) {
-		icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme"));
-		setHintIcon(icon, immediateChangeHint);
+	if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsVisualEffectHintIcon"))) {
+		icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Background effects"));
+		setHintIcon(icon, QCoreApplication::translate("MeetingUI", "Background effects follow the theme and use fewer resources during meetings. Changes apply immediately."));
 	}
 	if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsLanguageHintIcon"))) {
 		icon->setAccessibleName(QCoreApplication::translate("MeetingUI", "Language"));

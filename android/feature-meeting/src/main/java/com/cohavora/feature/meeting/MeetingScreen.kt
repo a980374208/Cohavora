@@ -179,6 +179,9 @@ import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
+import com.cohavora.core.designsystem.EffectBox
+import com.cohavora.core.designsystem.EffectScene
+import com.cohavora.core.designsystem.EffectState
 import com.cohavora.core.designsystem.CopilotChatPanel
 import com.cohavora.core.designsystem.LocalAppLanguage
 import com.cohavora.core.designsystem.ShareInteractionMode
@@ -2658,22 +2661,31 @@ fun MeetingScreen(
                                             .verticalScroll(rememberScrollState()),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        EffectBox(
+                                            EffectScene.Minutes,
+                                            state = when {
+                                                roomState.copilotAiBusy -> EffectState.Processing
+                                                activeCopilot?.isAiGenerated == true -> EffectState.Completed
+                                                else -> EffectState.Idle
+                                            }
                                         ) {
-                                            Text(tr(S.meeting_copilot_minutes_section_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                            StatusBadgePill(
-                                                text = tr(
-                                                    when {
-                                                        activeCopilot?.isAiGenerated == true -> S.meeting_copilot_badge_ai
-                                                        copilotAutoMinutes -> S.meeting_copilot_badge_local
-                                                        else -> S.meeting_copilot_badge_manual
-                                                    }
-                                                ),
-                                                tone = if (copilotAutoMinutes) BadgeTone.Success else BadgeTone.Accent
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(tr(S.meeting_copilot_minutes_section_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                                StatusBadgePill(
+                                                    text = tr(
+                                                        when {
+                                                            activeCopilot?.isAiGenerated == true -> S.meeting_copilot_badge_ai
+                                                            copilotAutoMinutes -> S.meeting_copilot_badge_local
+                                                            else -> S.meeting_copilot_badge_manual
+                                                        }
+                                                    ),
+                                                    tone = if (copilotAutoMinutes) BadgeTone.Success else BadgeTone.Accent
+                                                )
+                                            }
                                         }
                                         activeCopilot?.overview?.takeIf(String::isNotBlank)?.let {
                                             Text(it, color = p.text, fontSize = 13.sp)

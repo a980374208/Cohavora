@@ -14,6 +14,7 @@ import com.cohavora.core.model.AiTranslationWorkingMode
 import com.cohavora.core.model.AiVoiceInputMode
 import com.cohavora.core.model.AppLanguage
 import com.cohavora.core.model.AppSettingsState
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.AudioRoute
 import com.cohavora.core.model.ShareQualityMode
@@ -98,6 +99,7 @@ class AppSettingsStore internal constructor(
         }
 
         return AppSettingsState(
+            visualEffectMode = VisualEffectMode.fromKey(prefs.getString(KEY_EFFECT, null)),
             appearanceMode = AppearanceMode.fromKey(prefs.getString(KEY_APPEARANCE, AppearanceMode.Obsidian.key)),
             appLanguage = AppLanguage.fromId(prefs.getString(KEY_APP_LANGUAGE, AppLanguage.System.id)),
             autoMicOnJoin = prefs.getBoolean("auto_mic", false),
@@ -185,6 +187,14 @@ class AppSettingsStore internal constructor(
         }
     }
 
+    fun setVisualEffectMode(mode: VisualEffectMode) {
+        synchronized(this) {
+            if (mutableState.value.visualEffectMode == mode) return
+            prefs.edit().putString(KEY_EFFECT, mode.key).apply()
+            mutableState.update { it.copy(visualEffectMode = mode) }
+        }
+    }
+
     fun setAppearanceMode(mode: AppearanceMode) {
         synchronized(this) {
             prefs.edit().putString(KEY_APPEARANCE, mode.key).apply()
@@ -211,6 +221,7 @@ class AppSettingsStore internal constructor(
                     aiTranslationModelOverride = speechReconciled.aiTranslationModelOverride.trim(),
                 )
                 val editor = prefs.edit()
+                    .putString(KEY_EFFECT, next.visualEffectMode.key)
                     .putString(KEY_APPEARANCE, next.appearanceMode.key)
                     .putString(KEY_APP_LANGUAGE, next.appLanguage.id)
                     .putBoolean("auto_mic", next.autoMicOnJoin)
@@ -1105,6 +1116,7 @@ class AppSettingsStore internal constructor(
     private companion object {
         const val LOG_TAG = "AppSettingsStore"
         const val PREFS_NAME = "cohavora_app_settings"
+        const val KEY_EFFECT = "visual_effect_mode"
         const val KEY_APPEARANCE = "appearance_mode"
         const val KEY_APP_LANGUAGE = "ui_language"
         const val KEY_PREFER_FRONT_CAMERA = "prefer_front_camera"

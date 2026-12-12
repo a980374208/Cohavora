@@ -1,4 +1,5 @@
 #pragma once
+#include "../telemetry/live_resources.h"
 
 #include <cstddef>
 #include <chrono>
@@ -111,6 +112,9 @@ struct RenderColorSpace {
 // Immutable I420. Owned copies are packed; certified decoder views preserve
 // their original strides and carry a lease for all three planes.
 class OwnedI420Frame final {
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+    telemetry::LiveResource<telemetry::Resource::Frame> live_frame_;
+#endif
 public:
     using Ptr = std::shared_ptr<const OwnedI420Frame>;
 
@@ -165,6 +169,9 @@ private:
     friend class RetainedVideoFrame;
     OwnedI420Frame(const webrtc::VideoFrame&, RenderFrameMetadata, std::shared_ptr<const void> lease);
     struct StorageBlock {
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+        telemetry::LiveResource<telemetry::Resource::Storage> live_storage_;
+#endif
         explicit StorageBlock(size_t count)
 #if defined(__cpp_lib_smart_ptr_for_overwrite) && __cpp_lib_smart_ptr_for_overwrite >= 202002L
             : bytes(std::make_unique_for_overwrite<uint8_t[]>(count)), size(count) {}

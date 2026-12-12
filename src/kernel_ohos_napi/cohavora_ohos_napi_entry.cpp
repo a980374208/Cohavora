@@ -76,6 +76,7 @@ napi_value NapiInitOhosBridge(napi_env env, napi_value exports) {
     cohavora::ohos_napi::RegisterBusinessCNapiMethods(props);
     cohavora::ohos_napi::RegisterAutomationWsNapiMethods(props);
     cohavora::ohos_napi::RegisterXComponentRenderNapiMethods(props);
+    cohavora::ohos_napi::RegisterVisualEffects(props);
     cohavora::ohos_napi::RegisterOfflineAsrNapiMethods(props);
     cohavora::ohos_napi::RegisterProtocolBridgeNapiMethods(props);
     cohavora::ohos_napi::RegisterDanmakuPollNapiMethods(props);

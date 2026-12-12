@@ -1,6 +1,7 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/participants_sidebar_widget.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/effect_background.h"
 #include "src/net/session_manager.h"
 
 #include <QtCore/QDebug>
@@ -35,7 +36,8 @@ void ParticipantsSidebarWidget::setupUi() {
 
     // 1. Header
     auto *headerWidget = new QWidget(this);
-    headerWidget->setMinimumHeight(44);
+    headerWidget->setMinimumHeight(56);
+    headerWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *headerLayout = new QHBoxLayout(headerWidget);
     headerLayout->setContentsMargins(16, 0, 12, 0);
 
@@ -45,11 +47,13 @@ void ParticipantsSidebarWidget::setupUi() {
 
     _closeBtn = new QPushButton(QString::fromUtf8("✕"), headerWidget);
     _closeBtn->setObjectName("CloseBtn");
+    _closeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
+    _closeBtn->setToolTip(_closeBtn->accessibleName());
     _closeBtn->setCursor(Qt::PointingHandCursor);
     connect(_closeBtn, &QPushButton::clicked, this, &ParticipantsSidebarWidget::closeRequested);
 
     headerLayout->addWidget(_titleLabel);
-    headerLayout->addStretch();
+    MeetingUI::installHeaderEffect(headerWidget, headerLayout);
     headerLayout->addWidget(_closeBtn);
     mainLayout->addWidget(headerWidget);
 
@@ -60,6 +64,7 @@ void ParticipantsSidebarWidget::setupUi() {
 
     _searchEdit = new QLineEdit(searchContainer);
     _searchEdit->setObjectName("SearchEdit");
+    _searchEdit->setMinimumHeight(34);
     _searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search participants..."));
     _searchEdit->setClearButtonEnabled(true);
     connect(_searchEdit, &QLineEdit::textChanged, this, &ParticipantsSidebarWidget::onSearchTextChanged);

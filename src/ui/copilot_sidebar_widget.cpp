@@ -3,6 +3,7 @@
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/effect_background.h"
 #include "src/ui/copilot_chat_canvas_widget.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 
@@ -838,6 +839,7 @@ void CopilotSidebarWidget::buildUi() {
 	// 1. Layer 1: Primary Tab & Action Bar
 	auto *primaryHeader = new QWidget(this);
 	primaryHeader->setObjectName(QStringLiteral("CopilotHeader"));
+	MeetingUI::installEffect(primaryHeader, MeetingUI::EffectScene::Assistant);
 	auto *primaryLayout = new QHBoxLayout(primaryHeader);
 	primaryLayout->setContentsMargins(12, 4, 8, 4);
 	primaryLayout->setSpacing(4);
@@ -1727,6 +1729,8 @@ void CopilotSidebarWidget::updateModePermLabel() {
 
 void CopilotSidebarWidget::syncHeaderAndState() {
 	const bool hasCoord = !_coordinator.isNull();
+	MeetingUI::setEffectState(_chatTabLabel->parentWidget(), hasCoord && _coordinator->isStreaming()
+		? MeetingUI::EffectState::Processing : MeetingUI::EffectState::Idle);
 	const auto historyError = hasCoord ? _coordinator->historyError() : AgentCoordinator::HistoryError::None;
 	const bool hasHistoryError = historyError != AgentCoordinator::HistoryError::None;
 	_historyRetryBtn->setVisible(hasHistoryError);

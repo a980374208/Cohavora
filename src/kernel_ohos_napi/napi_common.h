@@ -672,6 +672,7 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out);
 void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out);
 void RegisterAutomationWsNapiMethods(std::vector<napi_property_descriptor>& out);
 void RegisterXComponentRenderNapiMethods(std::vector<napi_property_descriptor>& out);
+void RegisterVisualEffects(std::vector<napi_property_descriptor>& out);
 void RegisterOfflineAsrNapiMethods(std::vector<napi_property_descriptor>& out);
 void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& out);
 void RegisterDanmakuPollNapiMethods(std::vector<napi_property_descriptor>& out);

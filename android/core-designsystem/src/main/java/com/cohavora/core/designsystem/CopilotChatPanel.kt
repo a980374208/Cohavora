@@ -3,11 +3,6 @@ package com.cohavora.core.designsystem
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -911,72 +906,77 @@ private fun CopilotTopBar(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        EffectBox(
+            EffectScene.Assistant,
+            state = if (conversation.busy) EffectState.Processing else EffectState.Idle
         ) {
             Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.SmartToy,
-                    contentDescription = null,
-                    tint = p.accent,
-                    modifier = Modifier.size(19.dp)
-                )
-                Text(
-                    text = title,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.5.sp,
-                    color = p.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                StatusBadgePill(
-                    text = when {
-                        blockedReason != null -> tr(S.ds_copilot_status_paused)
-                        configured -> tr(S.ds_copilot_status_configured)
-                        else -> tr(S.ds_copilot_status_unconfigured)
-                    },
-                    tone = when {
-                        blockedReason != null -> BadgeTone.Warning
-                        configured -> BadgeTone.Success
-                        else -> BadgeTone.Accent
-                    }
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                HeaderIconButton(
-                    icon = Icons.Rounded.History,
-                    contentDescription = tr(S.ds_copilot_history_cd),
-                    active = showHistoryDrawer,
-                    enabled = true,
-                    onClick = onToggleHistory,
-                    modifier = Modifier.testTag(CohavoraTestTags.COPILOT_HISTORY_BTN)
-                )
-                HeaderIconButton(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = tr(S.ds_copilot_new_chat_cd),
-                    active = false,
-                    enabled = !conversation.busy,
-                    onClick = onNewSession,
-                    modifier = Modifier.testTag(CohavoraTestTags.COPILOT_NEW_CHAT_BTN)
-                )
-                HeaderIconButton(
-                    icon = Icons.Rounded.Settings,
-                    contentDescription = tr(S.ds_copilot_settings_btn),
-                    active = false,
-                    enabled = true,
-                    onClick = onOpenSettings
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SmartToy,
+                        contentDescription = null,
+                        tint = p.accent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Text(
+                        text = title,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp,
+                        color = p.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    StatusBadgePill(
+                        text = when {
+                            blockedReason != null -> tr(S.ds_copilot_status_paused)
+                            configured -> tr(S.ds_copilot_status_configured)
+                            else -> tr(S.ds_copilot_status_unconfigured)
+                        },
+                        tone = when {
+                            blockedReason != null -> BadgeTone.Warning
+                            configured -> BadgeTone.Success
+                            else -> BadgeTone.Accent
+                        }
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HeaderIconButton(
+                        icon = Icons.Rounded.History,
+                        contentDescription = tr(S.ds_copilot_history_cd),
+                        active = showHistoryDrawer,
+                        enabled = true,
+                        onClick = onToggleHistory,
+                        modifier = Modifier.testTag(CohavoraTestTags.COPILOT_HISTORY_BTN)
+                    )
+                    HeaderIconButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = tr(S.ds_copilot_new_chat_cd),
+                        active = false,
+                        enabled = !conversation.busy,
+                        onClick = onNewSession,
+                        modifier = Modifier.testTag(CohavoraTestTags.COPILOT_NEW_CHAT_BTN)
+                    )
+                    HeaderIconButton(
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = tr(S.ds_copilot_settings_btn),
+                        active = false,
+                        enabled = true,
+                        onClick = onOpenSettings
+                    )
+                }
             }
         }
 
@@ -1491,7 +1491,7 @@ private fun CopilotAssistantBubble(
                     )
                 }
                 if (message.isStreaming) {
-                    StreamingPulseBadge()
+                    StreamingBadge()
                 }
             }
 
@@ -1703,18 +1703,8 @@ private fun CopilotAssistantBubble(
 }
 
 @Composable
-private fun StreamingPulseBadge() {
+private fun StreamingBadge() {
     val p = CohavoraThemeTokens.palette
-    val transition = rememberInfiniteTransition(label = "copilot_streaming_pulse")
-    val pulseAlpha by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1722,7 +1712,6 @@ private fun StreamingPulseBadge() {
         Box(
             modifier = Modifier
                 .size(7.dp)
-                .alpha(pulseAlpha)
                 .clip(CircleShape)
                 .background(p.accent)
         )

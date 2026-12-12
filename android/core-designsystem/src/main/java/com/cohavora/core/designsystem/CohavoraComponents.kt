@@ -53,7 +53,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -197,27 +196,16 @@ fun CohavoraHeroCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
-    val gradient = if (p.isDark) {
-        Brush.linearGradient(
-            listOf(Color(0x3858B4FF), Color(0x282DD4BF))
-        )
-    } else {
-        Brush.linearGradient(
-            listOf(p.accentSoft, p.surfaceTonal)
-        )
-    }
-    val borderCol = if (p.isDark) Color(0x4D58B4FF) else p.border
     val shape = RoundedCornerShape(22.dp)
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(gradient)
-            .border(1.dp, borderCol, shape)
-            .padding(16.dp)
-    ) {
-        Column(content = content)
-    }
+            .background(p.scheduleGlass)
+            .border(1.dp, p.border, shape)
+            .padding(16.dp),
+        content = content
+    )
 }
 
 @Composable

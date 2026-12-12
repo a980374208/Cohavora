@@ -1,6 +1,7 @@
 #include "src/ui/meeting_auto_share.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/app_branding.h"
+#include "src/ui/effect_background.h"
 #include "src/ui/meeting_main_window.h"
 #include "src/ui/active_sessions_dialog.h"
 #include "src/ui/app_theme.h"
@@ -403,6 +404,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	rootLayout->addWidget(container);
 
 	auto mainLayout = new QVBoxLayout(container);
+	MeetingUI::installEffect(container, MeetingUI::EffectScene::Panel);
 	mainLayout->setContentsMargins(28, 24, 28, 24);
 	mainLayout->setSpacing(12);
 
@@ -1181,6 +1183,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 #ifdef Q_OS_LINUX
 	installLinuxWindowFrame(*this, {
 		.radius = kWindowCornerRadius,
+		.xcbClientShadow = true,
 		.captionHitTest = [this](QPoint position) {
 			return isTitleBarDragPosition(position);
 		},
@@ -1759,6 +1762,7 @@ void MeetingMainWindow::initLayout() {
 	}, lifetime());
 
 	// 2. Centered main workspace column (command row + secondary action row + wide schedule card + bottom preset status strip)
+	_homeBackdrop = installEffect(this, EffectScene::Home);
 	_centerColumn = new QWidget(this);
 	_centerColumn->setObjectName(QStringLiteral("mainCenterColumn"));
 	auto *centerLayout = new QVBoxLayout(_centerColumn);
@@ -2011,7 +2015,6 @@ ContactsPageWidget *MeetingMainWindow::ensureContactsPage() {
 		showBookingDialog({userId});
 	});
 	_contactsPage->retranslateUi();
-	_contactsPage->refreshTheme();
 	return _contactsPage;
 }
 
@@ -2032,7 +2035,7 @@ OpenMeeting::CopilotSidebarWidget *MeetingMainWindow::ensureCopilotSidebar() {
 			_copilotSidebar->setExpanded(_copilotExpanded);
 		}
 		if (_copilotVisible) {
-			animateCopilotWidthTo(copilotDrawerWidth(width()));
+			animateCopilotWidthTo(copilotDrawerWidth(contentsRect().width()));
 		}
 	});
 	connect(_copilotSidebar, &OpenMeeting::CopilotSidebarWidget::openSettingsRequested, this, [this] {
@@ -2689,7 +2692,6 @@ void MeetingMainWindow::refreshThemeVisuals() {
 	}
 	if (_brandBadge) _brandBadge->update();
 	if (_windowControls) _windowControls->update();
-	if (_contactsPage && !_contactsPage->isHidden()) _contactsPage->refreshTheme();
 	if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) applyActiveMeetingBannerTheme();
 	if (_multiDeviceBanner && !_multiDeviceBanner->isHidden()) applyMultiDeviceBannerTheme();
 	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) applyIncomingCallBannerTheme();
@@ -2771,7 +2773,7 @@ void MeetingMainWindow::triggerInlineJoin() {
 }
 
 bool MeetingMainWindow::isTitleBarDragPosition(const QPoint &pos) const {
-	if (pos.y() < 0 || pos.y() >= kHeaderHeight) {
+	if (!contentsRect().contains(pos) || pos.y() >= contentsRect().top() + kHeaderHeight) {
 		return false;
 	}
 	QWidget *hit = childAt(pos);
@@ -3762,7 +3764,7 @@ void MeetingMainWindow::animateCopilotWidthTo(int targetWidth) {
 			update();
 		});
 		connect(_copilotWidthAnim, &QVariantAnimation::finished, this, [this] {
-			_animatedCopilotWidth = _copilotVisible ? copilotDrawerWidth(width()) : 0;
+			_animatedCopilotWidth = _copilotVisible ? copilotDrawerWidth(contentsRect().width()) : 0;
 			_copilotAnimSurfaceWidth = _animatedCopilotWidth;
 			layoutMainWorkspace();
 			update();
@@ -3785,15 +3787,15 @@ void MeetingMainWindow::animateCopilotWidthTo(int targetWidth) {
 	_copilotAnimSurfaceWidth = std::max(startWidth, clampedTarget);
 	_animatedCopilotWidth = startWidth;
 	if (clampedTarget > 0) {
-		const int bodyTop = kHeaderHeight
+		const int bodyTop = contentsRect().top() + kHeaderHeight
 			+ ((_incomingCallBanner && !_incomingCallBanner->isHidden()) ? kIncomingCallBannerHeight : 0)
 			+ ((_activeMeetingBanner && !_activeMeetingBanner->isHidden()) ? kActiveMeetingBannerHeight : 0)
 			+ ((_multiDeviceBanner && !_multiDeviceBanner->isHidden()) ? kMultiDeviceBannerHeight : 0);
 		_copilotSidebar->setGeometry(
-			width() - startWidth,
+			contentsRect().right() + 1 - startWidth,
 			bodyTop,
 			_copilotAnimSurfaceWidth,
-			std::max(0, height() - bodyTop));
+			std::max(0, contentsRect().bottom() + 1 - bodyTop));
 		if (_copilotSidebar->isHidden()) {
 			_copilotSidebar->show();
 		}
@@ -3821,7 +3823,7 @@ void MeetingMainWindow::toggleCopilotDrawer(std::optional<bool> visible) {
 			Theme::Icon::Sparkle,
 			_copilotVisible ? Theme::ColorRole::OnAccent : Theme::ColorRole::Accent));
 	}
-	animateCopilotWidthTo(_copilotVisible ? copilotDrawerWidth(width()) : 0);
+	animateCopilotWidthTo(_copilotVisible ? copilotDrawerWidth(contentsRect().width()) : 0);
 	if (_copilotVisible && _meetingCatalog && OpenMeeting::SessionManager::instance().isLoggedIn() &&
 		!_meetingCatalog->upcomingState().hasSnapshot && !_meetingCatalog->upcomingState().refreshing) {
 		_meetingCatalog->refreshUpcoming();
@@ -3961,19 +3963,20 @@ void MeetingMainWindow::keyPressEvent(QKeyEvent *e) {
 }
 
 void MeetingMainWindow::layoutMainWorkspace() {
-	const int w = width();
-	const int h = height();
+	const auto body = contentsRect();
+	const int w = body.width();
+	const int h = body.height();
 	const int borderInset = (isMaximized() || isFullScreen()) ? 0 : 1;
 
 	// Integrated top title bar
 	if (_headerBar) {
-		_headerBar->setGeometry(0, 0, w, kHeaderHeight);
+		_headerBar->setGeometry(body.x(), body.y(), w, kHeaderHeight);
 	}
 
-	int bodyTop = kHeaderHeight;
+	int bodyTop = body.y() + kHeaderHeight;
 	if (_incomingCallBanner && !_incomingCallBanner->isHidden()) {
 		_incomingCallBanner->setGeometry(
-			borderInset,
+			body.x() + borderInset,
 			bodyTop,
 			std::max(0, w - borderInset * 2),
 			kIncomingCallBannerHeight);
@@ -3981,7 +3984,7 @@ void MeetingMainWindow::layoutMainWorkspace() {
 	}
 	if (_activeMeetingBanner && !_activeMeetingBanner->isHidden()) {
 		_activeMeetingBanner->setGeometry(
-			borderInset,
+			body.x() + borderInset,
 			bodyTop,
 			std::max(0, w - borderInset * 2),
 			kActiveMeetingBannerHeight);
@@ -3989,7 +3992,7 @@ void MeetingMainWindow::layoutMainWorkspace() {
 	}
 	if (_multiDeviceBanner && !_multiDeviceBanner->isHidden()) {
 		_multiDeviceBanner->setGeometry(
-			borderInset,
+			body.x() + borderInset,
 			bodyTop,
 			std::max(0, w - borderInset * 2),
 			kMultiDeviceBannerHeight);
@@ -3997,7 +4000,7 @@ void MeetingMainWindow::layoutMainWorkspace() {
 	}
 
 	// Optional right-hand Copilot drawer + left-side centered main workspace
-	const int bodyH = std::max(0, h - bodyTop);
+	const int bodyH = std::max(0, body.y() + h - bodyTop);
 	const bool animRunning = _copilotWidthAnim &&
 		_copilotWidthAnim->state() == QAbstractAnimation::Running;
 	const int targetDrawerW = copilotDrawerWidth(w);
@@ -4015,6 +4018,18 @@ void MeetingMainWindow::layoutMainWorkspace() {
 	_copilotOverlayActive = wantOverlay && drawerShowing;
 	const int mainAreaW = _copilotOverlayActive ? w : std::max(0, w - copilotW);
 
+	if (_homeBackdrop) {
+		if (!_showingContactsTab && (!animRunning || _homeBackdrop->isHidden())) {
+			// The shader fades to Window before the rounded bottom corners.
+			const int bottomInset = borderInset ? kWindowCornerRadius : 0;
+			_homeBackdrop->setGeometry(body.x() + borderInset, bodyTop,
+				std::max(0, mainAreaW - 2 * borderInset), std::max(0, bodyH - bottomInset));
+		}
+		const bool busy = animRunning || (_activeMeetingBanner && !_activeMeetingBanner->isHidden());
+		setEffectState(this, busy ? EffectState::Suspended : EffectState::Idle);
+		_homeBackdrop->setVisible(!_showingContactsTab);
+	}
+
 	if (_centerColumn) {
 		_centerColumn->setVisible(!_showingContactsTab);
 		if (!_showingContactsTab) {
@@ -4024,7 +4039,7 @@ void MeetingMainWindow::layoutMainWorkspace() {
 			const int colW = std::min(kMaxColumnWidth, std::max(0, mainAreaW - sidePad * 2));
 			const int colX = (mainAreaW - colW) / 2;
 			const int colH = std::max(0, bodyH - topPad - bottomPad);
-			_centerColumn->setGeometry(colX, bodyTop + topPad, colW, colH);
+			_centerColumn->setGeometry(body.x() + colX, bodyTop + topPad, colW, colH);
 			updatePresetStripLayout(colW);
 		}
 	}
@@ -4032,7 +4047,7 @@ void MeetingMainWindow::layoutMainWorkspace() {
 	if (_contactsPage) {
 		_contactsPage->setVisible(_showingContactsTab);
 		if (_showingContactsTab) {
-			_contactsPage->setGeometry(borderInset, bodyTop, std::max(0, mainAreaW - borderInset), bodyH);
+			_contactsPage->setGeometry(body.x() + borderInset, bodyTop, std::max(0, mainAreaW - borderInset), bodyH);
 		}
 	}
 
@@ -4049,7 +4064,7 @@ void MeetingMainWindow::layoutMainWorkspace() {
 		auto *scrim = static_cast<CopilotOverlayScrim *>(_copilotOverlayScrim);
 		scrim->setAppearance(progress, bottomLeftRadius);
 		scrim->setGeometry(
-			borderInset,
+			body.x() + borderInset,
 			bodyTop,
 			std::max(0, w - copilotW - borderInset),
 			std::max(0, bodyH - borderInset));
@@ -4066,7 +4081,7 @@ void MeetingMainWindow::layoutMainWorkspace() {
 			const int surfaceW = animRunning
 				? std::max(targetDrawerW, _copilotAnimSurfaceWidth)
 				: targetDrawerW;
-			_copilotSidebar->setGeometry(w - copilotW, bodyTop, surfaceW, bodyH);
+			_copilotSidebar->setGeometry(body.x() + w - copilotW, bodyTop, surfaceW, bodyH);
 			if (_copilotSidebar->isHidden()) {
 				_copilotSidebar->show();
 			}
@@ -4088,10 +4103,12 @@ void MeetingMainWindow::paintEvent(QPaintEvent *e) {
 	QPainter p(this);
 	p.setRenderHint(QPainter::Antialiasing);
 
-	const int w = width();
-	const int h = height();
+	const auto body = contentsRect();
+	const int w = body.width();
+	const int h = body.height();
 	const int radius = isMaximized() || isFullScreen() ? 0 : kWindowCornerRadius;
 
+	p.translate(body.topLeft());
 	// 1. Main rounded window background
 	QPainterPath windowPath;
 	if (radius > 0) {

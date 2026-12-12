@@ -2460,6 +2460,12 @@ typedef enum cohavora_tool_platform_profile {
     COHAVORA_TOOL_PLATFORM_MOBILE = 2
 } cohavora_tool_platform_profile;
 
+typedef enum cohavora_ui_grounding_platform {
+    COHAVORA_UI_PLATFORM_DESKTOP = 0,
+    COHAVORA_UI_PLATFORM_ANDROID = 1,
+    COHAVORA_UI_PLATFORM_HARMONYOS = 2
+} cohavora_ui_grounding_platform;
+
 typedef enum cohavora_speech_model_class {
     COHAVORA_SPEECH_NOT_SPEECH = 0,
     COHAVORA_SPEECH_SYNC_MULTIPART = 1,
@@ -2629,6 +2635,22 @@ COHAVORA_BUSINESS_C_API uint8_t cohavora_meeting_tools_check_e2ee_attachments(
     uint8_t has_meeting_context_chips,
     char* out_err_buf,
     size_t out_err_cap);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_ui_navigation_guide(
+    int32_t platform, /* cohavora_ui_grounding_platform */
+    const char* labels_json,
+    uint8_t show_console_button,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_client_preferences_ui_details(
+    int32_t platform, /* cohavora_ui_grounding_platform */
+    const char* raw_prefs_json,
+    const char* labels_json,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
 
 COHAVORA_BUSINESS_C_API int32_t cohavora_asr_expected_sample_rate(
     int32_t protocol,

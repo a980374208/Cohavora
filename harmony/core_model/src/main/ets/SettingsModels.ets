@@ -79,6 +79,7 @@ export interface UserSettings {
   serverUrl: string;
   allowHttpCleartext: boolean;
   trustUserCa: boolean;
+  visualEffectMode: string;
   appearanceMode: AppearanceMode;
   appLanguage: AppLanguage;
   defaultMicOn: boolean;
@@ -136,6 +137,7 @@ export function createDefaultUserSettings(): UserSettings {
     serverUrl: 'http://120.26.36.224',
     allowHttpCleartext: true,
     trustUserCa: false,
+    visualEffectMode: 'nebula',
     appearanceMode: AppearanceMode.TEAL,
     appLanguage: AppLanguage.SYSTEM,
     defaultMicOn: true,
@@ -201,6 +203,7 @@ export function copyUserSettings(src: UserSettings): UserSettings {
     serverUrl: src.serverUrl,
     allowHttpCleartext: src.allowHttpCleartext,
     trustUserCa: src.trustUserCa,
+    visualEffectMode: src.visualEffectMode,
     appearanceMode: src.appearanceMode,
     appLanguage: src.appLanguage,
     defaultMicOn: src.defaultMicOn,

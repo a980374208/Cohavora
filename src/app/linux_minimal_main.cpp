@@ -21,6 +21,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QFont>
 #include <QFontMetrics>
 #include <QFormLayout>
@@ -225,8 +226,8 @@ public:
                 self->SendMediaState(EventKind::MicrophoneState, generation,
                     self->microphone_track_ && livekit::WebRTCManager::Instance().RecordingActive(), false,
                     self->microphone_device_id_, self->microphone_unpublish_uncertain_
-                        ? QStringLiteral("麦克风发布状态未确认，请离会后重试")
-                        : QStringLiteral("麦克风暂不可切换，请稍后重试"));
+                        ? QCoreApplication::translate("MeetingUI", "Microphone publish state unconfirmed; leave the meeting and retry")
+                        : QCoreApplication::translate("MeetingUI", "Microphone cannot be switched right now; please try again later"));
                 return;
             }
             self->microphone_busy_ = true;
@@ -246,8 +247,8 @@ public:
                 self->SendMediaState(EventKind::CameraState, generation,
                     self->camera_track_ && self->camera_capture_.Running(), false,
                     self->camera_device_id_, self->camera_unpublish_uncertain_
-                        ? QStringLiteral("摄像头发布状态未确认，请离会后重试")
-                        : QStringLiteral("摄像头暂不可切换，请稍后重试"));
+                        ? QCoreApplication::translate("MeetingUI", "Camera publish state unconfirmed; leave the meeting and retry")
+                        : QCoreApplication::translate("MeetingUI", "Camera cannot be switched right now; please try again later"));
                 return;
             }
             self->camera_busy_ = true;
@@ -267,8 +268,8 @@ public:
                 self->SendMediaState(EventKind::MicrophoneState, generation,
                     self->microphone_track_ && livekit::WebRTCManager::Instance().RecordingActive(), false,
                     self->microphone_device_id_, self->microphone_unpublish_uncertain_
-                        ? QStringLiteral("麦克风发布状态未确认，请离会后重试")
-                        : QStringLiteral("麦克风暂不可切换，请稍后重试"));
+                        ? QCoreApplication::translate("MeetingUI", "Microphone publish state unconfirmed; leave the meeting and retry")
+                        : QCoreApplication::translate("MeetingUI", "Microphone cannot be switched right now; please try again later"));
                 return;
             }
             self->microphone_busy_ = true;
@@ -282,12 +283,12 @@ public:
             if (active && !manager.RecordingActive()) {
                 asio::co_spawn(self->io_,
                     self->ChangeMicrophone(generation, false, {},
-                        QStringLiteral("麦克风设备已停止录音，轨道已取消发布")),
+                        QCoreApplication::translate("MeetingUI", "Microphone stopped recording; track unpublished")),
                     [self](std::exception_ptr) {});
                 return;
             }
             self->SendMediaState(EventKind::MicrophoneState, generation, active, selected,
-                self->microphone_device_id_, selected ? QString{} : QStringLiteral("麦克风切换失败"));
+                self->microphone_device_id_, selected ? QString{} : QCoreApplication::translate("MeetingUI", "Failed to switch microphone"));
             self->microphone_busy_ = false;
         });
     }
@@ -302,8 +303,8 @@ public:
                 self->SendMediaState(EventKind::CameraState, generation,
                     self->camera_track_ && self->camera_capture_.Running(), false,
                     self->camera_device_id_, self->camera_unpublish_uncertain_
-                        ? QStringLiteral("摄像头发布状态未确认，请离会后重试")
-                        : QStringLiteral("摄像头暂不可切换，请稍后重试"));
+                        ? QCoreApplication::translate("MeetingUI", "Camera publish state unconfirmed; leave the meeting and retry")
+                        : QCoreApplication::translate("MeetingUI", "Camera cannot be switched right now; please try again later"));
                 return;
             }
             self->camera_busy_ = true;
@@ -314,12 +315,12 @@ public:
             if (active && !selected && !self->camera_capture_.Running()) {
                 asio::co_spawn(self->io_,
                     self->ChangeCamera(generation, false, {},
-                        QStringLiteral("摄像头已停止采集，轨道已取消发布")),
+                        QCoreApplication::translate("MeetingUI", "Camera stopped capturing; track unpublished")),
                     [self](std::exception_ptr) {});
                 return;
             }
             self->SendMediaState(EventKind::CameraState, generation, active, selected,
-                self->camera_device_id_, selected ? QString{} : QStringLiteral("摄像头切换失败"));
+                self->camera_device_id_, selected ? QString{} : QCoreApplication::translate("MeetingUI", "Failed to switch camera"));
             self->camera_busy_ = false;
         });
     }
@@ -332,7 +333,7 @@ public:
             if (self->reconnecting_) {
                 self->SendMediaState(EventKind::SpeakerState, generation,
                     !self->speaker_muted_, false, self->speaker_device_id_,
-                    QStringLiteral("重连期间无法切换扬声器"));
+                    QCoreApplication::translate("MeetingUI", "Cannot switch speaker while reconnecting"));
                 return;
             }
             const auto result = livekit::WebRTCManager::Instance().SwitchPlayoutDeviceById(device_id);
@@ -351,24 +352,24 @@ public:
             if (!result.applied) {
                 switch (result.failure_stage) {
                 case livekit::PlayoutFailureStage::Resolve:
-                    failure_message = QStringLiteral("所选扬声器已不可用");
+                    failure_message = QCoreApplication::translate("MeetingUI", "Selected speaker is no longer available");
                     break;
                 case livekit::PlayoutFailureStage::Stop:
-                    failure_message = QStringLiteral("当前扬声器无法停止");
+                    failure_message = QCoreApplication::translate("MeetingUI", "Failed to stop current speaker");
                     break;
                 case livekit::PlayoutFailureStage::Select:
-                    failure_message = QStringLiteral("所选扬声器无法打开");
+                    failure_message = QCoreApplication::translate("MeetingUI", "Failed to open selected speaker");
                     break;
                 case livekit::PlayoutFailureStage::Init:
                 case livekit::PlayoutFailureStage::Start:
                 case livekit::PlayoutFailureStage::Verify:
-                    failure_message = QStringLiteral("所选扬声器播放流无法启动");
+                    failure_message = QCoreApplication::translate("MeetingUI", "Failed to start playback stream on selected speaker");
                     break;
                 case livekit::PlayoutFailureStage::Rollback:
-                    failure_message = QStringLiteral("扬声器切换失败，播放输出未能恢复");
+                    failure_message = QCoreApplication::translate("MeetingUI", "Failed to switch speaker; playback output could not be restored");
                     break;
                 case livekit::PlayoutFailureStage::None:
-                    failure_message = QStringLiteral("扬声器切换失败，请检查播放设备");
+                    failure_message = QCoreApplication::translate("MeetingUI", "Failed to switch speaker; please check playback device");
                     break;
                 }
             }
@@ -386,7 +387,7 @@ public:
             if (self->reconnecting_) {
                 self->SendMediaState(EventKind::SpeakerState, generation,
                     !self->speaker_muted_, false, self->speaker_device_id_,
-                    QStringLiteral("重连期间无法切换扬声器"));
+                    QCoreApplication::translate("MeetingUI", "Cannot switch speaker while reconnecting"));
                 return;
             }
             self->room_->SetAudioOutputMuted(!enabled);
@@ -482,7 +483,7 @@ public:
                         self->microphone_busy_ = true;
                         asio::co_spawn(self->io_,
                             self->ChangeMicrophone(generation, false, {},
-                                QStringLiteral("重连后麦克风录音未恢复，轨道已取消发布")),
+                                QCoreApplication::translate("MeetingUI", "Microphone recording did not resume after reconnect; track unpublished")),
                             [self](std::exception_ptr) {});
                     }
                 }
@@ -492,7 +493,7 @@ public:
                     self->camera_busy_ = true;
                     asio::co_spawn(self->io_,
                         self->ChangeCamera(generation, false, {},
-                            QStringLiteral("重连后摄像头采集未恢复，轨道已取消发布")),
+                            QCoreApplication::translate("MeetingUI", "Camera capture did not resume after reconnect; track unpublished")),
                         [self](std::exception_ptr) {});
                 }
                 self->CheckAudioOutput(generation);
@@ -681,15 +682,15 @@ private:
                 microphone_unpublish_uncertain_ = false;
                 if (!local_capture_stopped) {
                     success = false;
-                    message = QStringLiteral("麦克风已取消发布，但录音设备停止失败");
+                    message = QCoreApplication::translate("MeetingUI", "Microphone unpublished, but failed to stop recording device");
                 }
             }
         } catch (...) {
             success = false;
-            message = enabled ? QStringLiteral("麦克风启动或发布失败")
+            message = enabled ? QCoreApplication::translate("MeetingUI", "Failed to start or publish microphone")
                 : (local_capture_stopped
-                    ? QStringLiteral("麦克风本地录音已停止，取消发布未确认；请离会后重试")
-                    : QStringLiteral("麦克风录音停止失败，取消发布未确认；请离会后重试"));
+                    ? QCoreApplication::translate("MeetingUI", "Microphone recording stopped, unpublish unconfirmed; leave the meeting and retry")
+                    : QCoreApplication::translate("MeetingUI", "Failed to stop microphone recording, unpublish unconfirmed; leave the meeting and retry"));
         }
         if (Current(generation)) {
             SendMediaState(EventKind::MicrophoneState, generation,
@@ -759,7 +760,7 @@ private:
                 camera_track_ = std::move(track);
                 camera_sid_ = publication->sid();
                 camera_device_id_ = device_id;
-                Send({EventKind::VideoAdded, generation, {}, QStringLiteral("本地摄像头"),
+                Send({EventKind::VideoAdded, generation, {}, QCoreApplication::translate("MeetingUI", "Local Camera"),
                       QStringLiteral("local-camera")});
             } else if (enabled && !camera_capture_.Running()) {
                 if (!camera_capture_.Start(device_id, camera_source_)) {
@@ -790,8 +791,8 @@ private:
         } catch (...) {
             success = false;
             if (Current(generation) && !camera_track_) StopCameraCapture();
-            message = enabled ? QStringLiteral("摄像头启动或发布失败")
-                : QStringLiteral("摄像头本地采集已停止，取消发布未确认；请离会后重试");
+            message = enabled ? QCoreApplication::translate("MeetingUI", "Failed to start or publish camera")
+                : QCoreApplication::translate("MeetingUI", "Camera capture stopped, unpublish unconfirmed; leave the meeting and retry");
         }
         if (Current(generation)) {
             SendMediaState(EventKind::CameraState, generation,
@@ -1091,7 +1092,7 @@ private:
 class LinuxWindow final : public QMainWindow {
 public:
     LinuxWindow() {
-        setWindowTitle("Cohavora - Linux 会议");
+        setWindowTitle(tr("Cohavora - Linux Meeting"));
         resize(1100, 720);
 
         auto* root = new QWidget(this);
@@ -1106,9 +1107,9 @@ public:
         title->setFont(title_font);
         header->addWidget(title);
         header->addStretch();
-        status_ = new QLabel("未连接", root);
+        status_ = new QLabel(tr("Disconnected"), root);
         header->addWidget(status_);
-        leave_ = new QPushButton("离开", root);
+        leave_ = new QPushButton(tr("Leave"), root);
         leave_->setVisible(false);
         header->addWidget(leave_);
         layout->addLayout(header);
@@ -1118,7 +1119,7 @@ public:
         auto* login = new QWidget(pages_);
         auto* login_layout = new QVBoxLayout(login);
         login_layout->addStretch();
-        auto* form_title = new QLabel("加入 LiveKit 房间", login);
+        auto* form_title = new QLabel(tr("Join LiveKit Room"), login);
         QFont heading = form_title->font();
         heading.setPointSize(15);
         heading.setBold(true);
@@ -1128,15 +1129,15 @@ public:
         url_ = new QLineEdit(login);
         url_->setPlaceholderText("wss://your-livekit-server");
         url_->setText(qEnvironmentVariable("LIVEKIT_URL"));
-        form->addRow("服务器地址", url_);
+        form->addRow(tr("Server URL"), url_);
         token_ = new QLineEdit(login);
         token_->setEchoMode(QLineEdit::Password);
         token_->setText(qEnvironmentVariable("LIVEKIT_TOKEN"));
-        form->addRow("访问令牌", token_);
+        form->addRow(tr("Access Token"), token_);
         login_layout->addLayout(form);
-        insecure_ = new QCheckBox("允许非加密 ws 连接", login);
+        insecure_ = new QCheckBox(tr("Allow unencrypted ws connection"), login);
         login_layout->addWidget(insecure_);
-        join_ = new QPushButton("加入房间", login);
+        join_ = new QPushButton(tr("Join Room"), login);
         login_layout->addWidget(join_, 0, Qt::AlignRight);
         login_layout->addStretch();
         pages_->addWidget(login);
@@ -1153,7 +1154,7 @@ public:
         video_grid_->setSpacing(10);
         video_grid_->setColumnStretch(0, 1);
         video_grid_->setColumnStretch(1, 1);
-        placeholder_ = new QLabel("等待远端视频", video_container_);
+        placeholder_ = new QLabel(tr("Waiting for remote video"), video_container_);
         placeholder_->setAlignment(Qt::AlignCenter);
         video_grid_->addWidget(placeholder_, 0, 0, 1, 2);
         scroll->setWidget(video_container_);
@@ -1162,34 +1163,34 @@ public:
         sidebar->setFixedWidth(270);
         auto* side_layout = new QVBoxLayout(sidebar);
         side_layout->setContentsMargins(0, 0, 0, 0);
-        side_layout->addWidget(new QLabel("参与者", sidebar));
+        side_layout->addWidget(new QLabel(tr("Participants"), sidebar));
         participants_ = new QListWidget(sidebar);
         side_layout->addWidget(participants_);
-        audio_status_ = new QLabel("音频输出：待检测", sidebar);
+        audio_status_ = new QLabel(tr("Audio output: Pending"), sidebar);
         audio_status_->setWordWrap(true);
         side_layout->addWidget(audio_status_);
-        auto* devices_title = new QLabel("设备", sidebar);
+        auto* devices_title = new QLabel(tr("Devices"), sidebar);
         QFont device_font = devices_title->font();
         device_font.setBold(true);
         devices_title->setFont(device_font);
         side_layout->addWidget(devices_title);
-        microphone_toggle_ = new QCheckBox("麦克风", sidebar);
+        microphone_toggle_ = new QCheckBox(tr("Microphone"), sidebar);
         side_layout->addWidget(microphone_toggle_);
         microphone_devices_ = new QComboBox(sidebar);
-        microphone_devices_->addItem("正在检测设备");
+        microphone_devices_->addItem(tr("Detecting devices..."));
         side_layout->addWidget(microphone_devices_);
-        camera_toggle_ = new QCheckBox("摄像头", sidebar);
+        camera_toggle_ = new QCheckBox(tr("Camera"), sidebar);
         side_layout->addWidget(camera_toggle_);
         camera_devices_ = new QComboBox(sidebar);
-        camera_devices_->addItem("正在检测设备");
+        camera_devices_->addItem(tr("Detecting devices..."));
         side_layout->addWidget(camera_devices_);
-        speaker_toggle_ = new QCheckBox("播放远端音频", sidebar);
+        speaker_toggle_ = new QCheckBox(tr("Play remote audio"), sidebar);
         speaker_toggle_->setChecked(true);
         side_layout->addWidget(speaker_toggle_);
         speaker_devices_ = new QComboBox(sidebar);
-        speaker_devices_->addItem("正在检测设备");
+        speaker_devices_->addItem(tr("Detecting devices..."));
         side_layout->addWidget(speaker_devices_);
-        refresh_devices_ = new QPushButton("刷新设备", sidebar);
+        refresh_devices_ = new QPushButton(tr("Refresh Devices"), sidebar);
         side_layout->addWidget(refresh_devices_, 0, Qt::AlignRight);
         media_status_ = new QLabel(sidebar);
         media_status_->setWordWrap(true);
@@ -1206,14 +1207,14 @@ public:
         connect(microphone_toggle_, &QCheckBox::clicked, this, [this](bool enabled) {
             if (!session_) return;
             microphone_pending_ = true;
-            media_status_->setText(enabled ? "正在开启麦克风" : "正在关闭麦克风");
+            media_status_->setText(enabled ? tr("Enabling microphone...") : tr("Disabling microphone..."));
             UpdateControlAvailability();
             session_->SetMicrophone(enabled, microphone_devices_->currentData().toString().toStdString());
         });
         connect(camera_toggle_, &QCheckBox::clicked, this, [this](bool enabled) {
             if (!session_) return;
             camera_pending_ = true;
-            media_status_->setText(enabled ? "正在开启摄像头" : "正在关闭摄像头");
+            media_status_->setText(enabled ? tr("Enabling camera...") : tr("Disabling camera..."));
             UpdateControlAvailability();
             session_->SetCamera(enabled, camera_devices_->currentData().toString().toStdString());
         });
@@ -1256,7 +1257,7 @@ public:
         switch (event.kind) {
         case EventKind::Connected:
             updateStatusPulse(false);
-            status_->setText("已连接");
+            status_->setText(tr("Connected"));
             switchPage(1);
             leave_->setVisible(true);
             leave_->setEnabled(true);
@@ -1265,19 +1266,19 @@ public:
         case EventKind::Disconnected:
             updateStatusPulse(false);
             ResetRoom();
-            status_->setText("已断开");
+            status_->setText(tr("Disconnected"));
             switchPage(0);
             join_->setEnabled(true);
             leave_->setVisible(false);
             break;
         case EventKind::Reconnecting:
-            status_->setText("正在重连");
+            status_->setText(tr("Reconnecting..."));
             updateStatusPulse(true);
             reconnecting_ = true;
             break;
         case EventKind::Reconnected:
             updateStatusPulse(false);
-            status_->setText("已连接");
+            status_->setText(tr("Connected"));
             reconnecting_ = false;
             microphone_pending_ = false;
             camera_pending_ = false;
@@ -1287,7 +1288,7 @@ public:
         case EventKind::ConnectFailed:
             updateStatusPulse(false);
             ResetRoom();
-            status_->setText("入会失败，请检查地址、令牌和网络");
+            status_->setText(tr("Failed to join; please check URL, token, and network"));
             join_->setEnabled(true);
             break;
         case EventKind::ParticipantUpsert:
@@ -1336,20 +1337,20 @@ public:
             break;
         case EventKind::AudioOutput:
             audio_status_->setText(event.audio_available
-                ? "音频输出：已就绪" : "音频输出不可用，请检查播放设备");
+                ? tr("Audio output: Ready") : tr("Audio output unavailable; please check playback device"));
             break;
         case EventKind::Devices:
             has_microphones_ = !event.microphones.empty();
             has_cameras_ = !event.cameras.empty();
             has_speakers_ = !event.speakers.empty();
             PopulateDevices(microphone_devices_, event.microphones,
-                            event.microphone_selected_id, "无可用麦克风");
+                            event.microphone_selected_id, tr("No microphone available"));
             PopulateDevices(camera_devices_, event.cameras,
-                            event.camera_selected_id, "无可用摄像头");
+                            event.camera_selected_id, tr("No camera available"));
             PopulateDevices(speaker_devices_, event.speakers,
-                            event.speaker_selected_id, "无可用扬声器");
+                            event.speaker_selected_id, tr("No speaker available"));
             devices_ready_ = true;
-            if (!has_cameras_) media_status_->setText("未检测到摄像头");
+            if (!has_cameras_) media_status_->setText(tr("No camera detected"));
             break;
         case EventKind::MicrophoneState: {
             microphone_pending_ = false;
@@ -1357,7 +1358,7 @@ public:
             microphone_toggle_->setChecked(event.enabled);
             SelectDevice(microphone_devices_, event.selected_id);
             media_status_->setText(event.message.isEmpty()
-                ? (event.enabled ? "麦克风已开启" : "麦克风已关闭") : event.message);
+                ? (event.enabled ? tr("Microphone on") : tr("Microphone off")) : event.message);
             break;
         }
         case EventKind::CameraState: {
@@ -1366,7 +1367,7 @@ public:
             camera_toggle_->setChecked(event.enabled);
             SelectDevice(camera_devices_, event.selected_id);
             media_status_->setText(event.message.isEmpty()
-                ? (event.enabled ? "摄像头已开启" : "摄像头已关闭") : event.message);
+                ? (event.enabled ? tr("Camera on") : tr("Camera off")) : event.message);
             break;
         }
         case EventKind::SpeakerState: {
@@ -1394,7 +1395,7 @@ private:
         if (index >= 0) {
             box->setCurrentIndex(index);
         } else if (!id.isEmpty()) {
-            box->insertItem(0, "所选设备已断开", id);
+            box->insertItem(0, tr("Selected device disconnected"), id);
             box->setCurrentIndex(0);
         }
     }
@@ -1406,7 +1407,7 @@ private:
         const QSignalBlocker blocked(box);
         box->clear();
         if (devices.empty()) {
-            box->addItem(selected_id.isEmpty() ? empty_text : "所选设备已断开",
+            box->addItem(selected_id.isEmpty() ? empty_text : tr("Selected device disconnected"),
                          selected_id);
             return;
         }
@@ -1420,7 +1421,7 @@ private:
         if (selected >= 0) {
             box->setCurrentIndex(selected);
         } else if (!selected_id.isEmpty()) {
-            box->insertItem(0, "所选设备已断开", selected_id);
+            box->insertItem(0, tr("Selected device disconnected"), selected_id);
             box->setCurrentIndex(0);
         }
     }
@@ -1448,12 +1449,12 @@ private:
         const bool explicitly_insecure = url.scheme() == "ws" && insecure_->isChecked();
         if ((!secure && !explicitly_insecure) || url.host().isEmpty() ||
             token_->text().trimmed().isEmpty()) {
-            status_->setText("请输入有效的 ws/wss 地址和访问令牌");
+            status_->setText(tr("Please enter a valid ws/wss URL and access token"));
             return;
         }
         ResetRoom();
         join_->setEnabled(false);
-        status_->setText("正在连接");
+        status_->setText(tr("Connecting..."));
         updateStatusPulse(true);
         generation_ = session_->Connect(url.toString(QUrl::FullyEncoded).toStdString(),
                                         token_->text().toStdString(), explicitly_insecure);
@@ -1463,7 +1464,7 @@ private:
     void Leave() {
         if (!session_ || !leave_->isEnabled()) return;
         leave_->setEnabled(false);
-        status_->setText("正在离开");
+        status_->setText(tr("Leaving..."));
         updateStatusPulse(false);
         UpdateControlAvailability();
         generation_ = session_->Leave();
@@ -1477,7 +1478,7 @@ private:
         tiles_.clear();
         participants_by_sid_.clear();
         participants_->clear();
-        audio_status_->setText("音频输出：待检测");
+        audio_status_->setText(tr("Audio output: Pending"));
         media_status_->clear();
         devices_ready_ = false;
         has_microphones_ = false;
@@ -1495,9 +1496,9 @@ private:
             camera_toggle_->setChecked(false);
             speaker_toggle_->setChecked(true);
         }
-        PopulateDevices(microphone_devices_, {}, {}, "正在检测设备");
-        PopulateDevices(camera_devices_, {}, {}, "正在检测设备");
-        PopulateDevices(speaker_devices_, {}, {}, "正在检测设备");
+        PopulateDevices(microphone_devices_, {}, {}, tr("Detecting devices..."));
+        PopulateDevices(camera_devices_, {}, {}, tr("Detecting devices..."));
+        PopulateDevices(speaker_devices_, {}, {}, tr("Detecting devices..."));
         RebuildVideoGrid();
         UpdateControlAvailability();
     }
@@ -1506,8 +1507,8 @@ private:
         participants_->clear();
         for (const auto& [sid, row] : participants_by_sid_) {
             auto label = row.name.isEmpty() ? sid : row.name;
-            if (row.audio_tracks) label += "  音频";
-            if (row.video_tracks) label += "  视频";
+            if (row.audio_tracks) label += tr("  Audio");
+            if (row.video_tracks) label += tr("  Video");
             participants_->addItem(label);
         }
     }

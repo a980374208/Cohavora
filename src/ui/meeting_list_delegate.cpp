@@ -1,3 +1,4 @@
+#include "src/ui/visual_mode.h"
 #include "src/ui/app_theme.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/meeting_list_delegate.h"
@@ -50,9 +51,10 @@ void MeetingListDelegate::paint(
 	const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
 	const auto status = index.data(MeetingStatusRole).toString();
 	const bool inProgress = status == QCoreApplication::translate("MeetingUI", "In Progress");
-	const QColor baseBg = _compact
+	QColor baseBg = _compact
 		? (inProgress ? Theme::color(Theme::ColorRole::AccentSoft) : Theme::color(Theme::ColorRole::Window))
 		: Theme::color(Theme::ColorRole::Surface);
+	if (_compact && !inProgress && Theme::visualMode() != Theme::VisualMode::Simple) baseBg.setAlpha(72);
 	const QColor borderColor = (selected || (_compact && inProgress))
 		? Theme::color(Theme::ColorRole::Accent)
 		: Theme::color(Theme::ColorRole::Border);

@@ -24,6 +24,9 @@ find_library(COHAVORA_OHOS_ACE_NDK_LIB ace_ndk.z REQUIRED)
 find_library(COHAVORA_OHOS_QOS_LIB qos REQUIRED)
 
 add_library(cohavora_ohos_napi SHARED
+    src/kernel_ohos_napi/visual_effects_napi.cpp
+    src/visual_effects/effect.cpp
+    src/visual_effects/egl_host.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/automation_ws_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/business_c_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/cohavora_ohos_napi_entry.cpp

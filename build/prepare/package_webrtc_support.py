@@ -342,56 +342,74 @@ def build_v4(args):
     add_file("licenses/onevpl/LICENSE", vpl_source / "LICENSE")
     add_file("licenses/webrtc/LICENSE", source / "LICENSE")
     add_file("licenses/webrtc/PATENTS", source / "PATENTS")
-    linked_libs_note = ("webrtc.lib、x265-static.lib 与 vpl[d].lib"
-                        if has_x265 else "webrtc.lib 与 vpl[d].lib")
+    linked_libs_note = ("webrtc.lib, x265-static.lib, and vpl[d].lib"
+                        if has_x265 else "webrtc.lib and vpl[d].lib")
     deps_build_note = ("x265/oneVPL" if has_x265 else "oneVPL")
-    readme = f"""# Cohavora WebRTC Windows x64 构建支持 {args.release_label}
+    readme = f"""# Cohavora WebRTC Windows x64 Build Support {args.release_label}
 
-源码直接使用 https://github.com/a980374208/webrtc_hardEncoder 的
-`m_144_hard_encoder` 分支。本包不含 WebRTC 源码；不再从旧 aaeeee8 checkout
-叠加旧 LiveKit/root 补丁。具体发布提交及嵌套依赖 revision 见 metadata/package.json。
+The source uses the `m_144_hard_encoder` branch of
+https://github.com/a980374208/webrtc_hardEncoder directly. This package does not
+contain WebRTC source code and no longer applies legacy LiveKit/root patches on
+top of the old aaeeee8 checkout. See `metadata/package.json` for the exact
+release commit and nested dependency revisions.
 
-## 环境
+## Environment
 
-Windows x64、Python 3.8+、Git、Chromium depot_tools、Visual Studio 2022 C++
-工具链及 Windows SDK 10.0.26100、NASM、CMake 3.31.x。已发包使用 MSVC 14.44；
-不要混用 CRT、STL 或 Debug/Release ABI。先按 Chromium Windows 构建要求准备本机工具链与 depot_tools。所有路径由参数传入。
+Windows x64, Python 3.8+, Git, Chromium `depot_tools`, Visual Studio 2022 C++
+toolchain with Windows SDK 10.0.26100, NASM, and CMake 3.31.x. Prebuilt
+packages use MSVC 14.44; do not mix CRT, STL, or Debug/Release ABIs. Prepare the
+local toolchain and `depot_tools` according to Chromium's Windows build
+requirements first. All paths are passed via arguments.
 
-## 从指定分支获取最新源码并编译
+## Fetching Source from Branch and Building
 
-在本包根目录执行（路径请替换为本机安装位置；workspace 必须是新的目录，默认满核并发）：
+Run from the root of this package (replace paths with your local installation
+locations; `workspace` must be a new directory, and full-core parallelism is
+used by default):
 
 ```powershell
 python build_webrtc.py --workspace D:/work/cohavora-webrtc --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --jobs $env:NUMBER_OF_PROCESSORS
 python build_webrtc.py --workspace D:/work/cohavora-webrtc --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --jobs $env:NUMBER_OF_PROCESSORS --execute
-# 固定本次发布提交复现，使用另一个新工作目录：
+# To reproduce this exact release commit, use another new workspace directory:
 python build_webrtc.py --workspace D:/work/cohavora-webrtc-release --depot-tools D:/tools/depot_tools --cmake D:/tools/cmake-3.31/bin/cmake.exe --nasm D:/tools/nasm/nasm.exe --jobs $env:NUMBER_OF_PROCESSORS --revision release --execute
 ```
 
-首条仅校验包并打印计划。第二条执行 fork clone、gclient sync/runhooks、嵌套补丁、
-{deps_build_note} 的双配置静态 CRT 构建、GN/autoninja 和 SDK 组装。
-默认 `--revision branch` 获取分支最新版本；复现本次源码使用 `--revision release`，
-也可传完整 commit。分支以后更新了 DEPS/BoringSSL 时，入口会拒绝套用旧嵌套补丁和
-prefix 头，需更新对应支持包。不会 reset 或覆盖既有 checkout。
+The first command only validates the package and prints the plan. The second
+runs fork clone, `gclient sync/runhooks`, nested patches, dual-configuration
+static-CRT builds of {deps_build_note}, GN/autoninja, and SDK assembly.
+By default `--revision branch` fetches the latest branch revision; use
+`--revision release` to reproduce this release's source, or pass a full commit
+hash. If DEPS/BoringSSL is updated on the branch later, the entry point will
+refuse to apply old nested patches and prefix headers, requiring an updated
+support package. Existing checkouts will not be reset or overwritten.
 
-默认产物为 workspace/sdk，含 include、lib/Debug、lib/Release、licenses 和 ABI profile；
-也可用 --sdk-output 指定新目录。Debug `/MTd`、iterator level 2；Release `/MT`、level 0。
-消费者须定义 `RTC_ENABLE_H265`，并链接对应配置的 {linked_libs_note}。
-这些库的消费端还须沿用对应 WebRTC 平台定义、系统库和 generated/prefix include 目录。
-AMF/NVENC 只随包提供公共 SDK 头和授权声明，不包含 OBS/FFmpeg 运行时。
+The default output is `workspace/sdk`, containing `include`, `lib/Debug`,
+`lib/Release`, `licenses`, and the ABI profile; `--sdk-output` can specify a
+new directory. Debug uses `/MTd` with iterator level 2; Release uses `/MT` with
+level 0. Consumers must define `RTC_ENABLE_H265` and link {linked_libs_note}
+for the matching configuration, and also inherit the corresponding WebRTC
+platform defines, system libraries, and `generated/prefix` include directories.
+AMF/NVENC only bundle public SDK headers and license notices; OBS/FFmpeg
+runtimes are not included.
 
-## 配置与校验
+## Configuration and Verification
 
-configs/*/args.gn.in 是去除本机路径后的模板，build_webrtc.py 自动展开。
-SDK 构建不启用单测/硬件 smoke 目标；这些验证应按运行设备另行执行。
-prefix-headers 是对应已固定 BoringSSL revision 的符号前缀头；prefix-kit 的符号工具
-供更新 BoringSSL 后重新生成和验证使用，不沿用 v3 的验证结果。
-metadata/checksums.sha256 覆盖本包内容（校验文件自身除外），入口还逐项校验 manifest 哈希。
-packaging 包含 SDK 打包入口、匹配下载 metadata 和 ABI profile。
+`configs/*/args.gn.in` are templates with local paths stripped, expanded
+automatically by `build_webrtc.py`. SDK builds do not enable unit test or
+hardware smoke targets; run those separately per target device.
+`prefix-headers` are symbol prefix headers for the pinned BoringSSL revision;
+the symbol tools in `prefix-kit` are for regenerating and verifying after
+BoringSSL updates, without reusing v3 verification results.
+`metadata/checksums.sha256` covers the package contents (excluding itself), and
+the entry point also verifies manifest hashes item by item. `packaging` contains
+the SDK packaging entry point, matching download metadata, and ABI profile.
 
-本次发布复用已编译的双配置产物；从全新 checkout 执行本包完整重建为 NOT_RUN。
-离线计划/归档校验不等于设备、真实会议、长稳或 Production Ready。
-请保留各源码仓库和本包 licenses 中的版权及授权声明。
+This release reuses prebuilt dual-configuration artifacts; a full rebuild from
+a fresh checkout using this package is `NOT_RUN`.
+Offline plan/archive verification does not equate to device, real-meeting,
+long-run stability, or Production Ready status.
+Please preserve all copyright and license notices in each source repository and
+in this package's `licenses` directory.
 """
     mobile_platforms = {}
     mobile_readme = ""

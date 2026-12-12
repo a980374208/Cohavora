@@ -49,6 +49,7 @@ export default class CohavoraAbilityStage extends AbilityStage {
       KernelInfoProvider.getCapabilitiesSummary();
       const settingsStore: AppSettingsStore = AppSettingsStore.getShared(this.context);
       const settings = await settingsStore.load();
+      CohavoraTheme.setVisualEffectMode(settings.visualEffectMode);
       CohavoraTheme.setAppearanceMode(settings.appearanceMode);
       AppStrings.setLanguagePreference(settings.appLanguage, systemLang);
       AppStorage.setOrCreate(APP_LANGUAGE_STORAGE_KEY, AppStrings.currentLanguageCode());

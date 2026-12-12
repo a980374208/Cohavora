@@ -23,3 +23,11 @@ enum class AppearanceMode(val key: String) {
             entries.firstOrNull { it.key == key } ?: Obsidian
     }
 }
+
+enum class VisualEffectMode(val key: String, val code: Int) {
+    Simple("off", 0), Nebula("nebula", 1), Moonlight("moonlight", 2);
+
+    companion object {
+        fun fromKey(key: String?): VisualEffectMode = entries.firstOrNull { it.key == key } ?: Nebula
+    }
+}

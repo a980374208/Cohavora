@@ -91,6 +91,7 @@ import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_IS_EXPANDED_LAYOUT_KEY,
   COHAVORA_THEME_MODE_KEY,
+  EffectBackground, EffectScene,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
   CohavoraOutlineButton,
@@ -3234,26 +3235,32 @@ export struct SettingsScreen {
   @Builder
   private renderRootPane() {
     Column({ space: 0 }) {
-      Row() {
-        Text(this.t('page_root'))
-          .fontSize(19)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().text)
-        StatusBadgePill({
-          text: this.kernelSummary !== null ? `ABI ${this.kernelSummary.abiTag}` : 'Kernel',
-          tone: StatusBadgeTone.ACCENT
+      Stack() {
+        if (!this.isWideLayout) {
+          EffectBackground({ scene: EffectScene.PANEL })
+        }
+        Row() {
+          Text(this.t('page_root'))
+            .fontSize(19)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+          StatusBadgePill({
+            text: this.kernelSummary !== null ? `ABI ${this.kernelSummary.abiTag}` : 'Kernel',
+            tone: StatusBadgeTone.ACCENT
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
+        .padding({
+          left: 16,
+          right: 16,
+          top: Math.max(12, this.topAvoidInsetVp + 8),
+          bottom: 10
         })
       }
       .width('100%')
-      .justifyContent(FlexAlign.SpaceBetween)
-      .alignItems(VerticalAlign.Center)
-      .padding({
-        left: 16,
-        right: 16,
-        top: Math.max(12, this.topAvoidInsetVp + 8),
-        bottom: 10
-      })
-      .backgroundColor(this.palette().surface)
+      .height(LayoutPolicy.wrapContent)
 
       Column() {
         TextInput({ text: this.searchQuery, placeholder: this.t('search_placeholder') })
@@ -3493,44 +3500,48 @@ export struct SettingsScreen {
 
   @Builder
   private renderSubPageTopBar() {
-    Row({ space: 8 }) {
-      if (!this.isWideLayout || (this.resolvedDetailPage() === SettingsPage.AiAssistant && this.isReturningToCaller())) {
-        Row({ space: 4 }) {
-          Text('‹')
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().accent)
-          Text(this.t('back_btn'))
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().accent)
+    Stack() {
+      EffectBackground({ scene: EffectScene.PANEL })
+      Row({ space: 8 }) {
+        if (!this.isWideLayout || (this.resolvedDetailPage() === SettingsPage.AiAssistant && this.isReturningToCaller())) {
+          Row({ space: 4 }) {
+            Text('‹')
+              .fontSize(20)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().accent)
+            Text(this.t('back_btn'))
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().accent)
+          }
+          .id(CohavoraTestTags.SETTINGS_BACK_BTN)
+          .padding({ left: 6, right: 10, top: 4, bottom: 4 })
+          .borderRadius(999)
+          .onClick(() => {
+            this.handleBackAction();
+          })
         }
-        .id(CohavoraTestTags.SETTINGS_BACK_BTN)
-        .padding({ left: 6, right: 10, top: 4, bottom: 4 })
-        .borderRadius(999)
-        .onClick(() => {
-          this.handleBackAction();
-        })
-      }
 
-      Text(SettingsSearchIndex.pageTitle(this.resolvedDetailPage(), this.appLangCode))
-        .fontSize(17.5)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette().text)
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(SettingsSearchIndex.pageTitle(this.resolvedDetailPage(), this.appLangCode))
+          .fontSize(17.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .padding({
+        left: !this.isWideLayout ? 10 : 16,
+        right: 16,
+        top: Math.max(12, this.topAvoidInsetVp + 8),
+        bottom: 10
+      })
+      .border({ width: { bottom: 1 }, color: this.palette().border })
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding({
-      left: !this.isWideLayout ? 10 : 16,
-      right: 16,
-      top: Math.max(12, this.topAvoidInsetVp + 8),
-      bottom: 10
-    })
-    .backgroundColor(this.palette().surface)
-    .border({ width: { bottom: 1 }, color: this.palette().border })
-    .alignItems(VerticalAlign.Center)
+    .height(LayoutPolicy.wrapContent)
   }
 
   @Builder
@@ -3869,6 +3880,32 @@ export struct SettingsScreen {
             )
           }
           .width('100%')
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 6 }) {
+        Text(this.t('fx_title'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().textSub)
+        CohavoraCard({ cardPadding: 12, cardRadius: 18 }) {
+          SettingsComboBox({
+            themeMode: this.themeMode,
+            selectedTitle: this.t('fx_' + this.settings.visualEffectMode),
+            selectedSubtitle: '',
+            items: this.settingsChoiceItems(['off', 'nebula', 'moonlight'],
+              [this.t('fx_off'), this.t('fx_nebula'), this.t('fx_moonlight')], this.settings.visualEffectMode),
+            triggerTag: 'cohavora_settings_visual_effect',
+            onChoose: (id: string) => {
+              if (this.settings.visualEffectMode !== id) {
+                this.patchSettings((draft: UserSettings) => {
+                  draft.visualEffectMode = id;
+                });
+              }
+            }
+          })
         }
       }
       .width('100%')

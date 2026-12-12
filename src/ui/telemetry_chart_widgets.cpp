@@ -3,6 +3,7 @@
 #include <QtGui/QPainter>
 #include <QtGui/QMouseEvent>
 #include <QtWidgets/QToolTip>
+#include <QCoreApplication>
 #include <cmath>
 #include <algorithm>
 #include <numeric>
@@ -12,20 +13,20 @@ namespace MeetingUI {
 QString TelemetryAvailabilityText(livekit::telemetry::Availability state) {
     using A=livekit::telemetry::Availability;
     switch(state) {
-    case A::Valid:return QStringLiteral("有效");
-    case A::WarmingUp:return QStringLiteral("预热中");
-    case A::NotExpected:return QStringLiteral("不适用");
-    case A::Unsupported:return QStringLiteral("不支持");
-    case A::Timeout:return QStringLiteral("超时");
-    case A::Stale:return QStringLiteral("数据已过期");
-    case A::Invalid:return QStringLiteral("缺少有效值");
-    default:return QStringLiteral("等待数据");
+    case A::Valid:return QCoreApplication::translate("MeetingUI", "Valid");
+    case A::WarmingUp:return QCoreApplication::translate("MeetingUI", "Warming up");
+    case A::NotExpected:return QCoreApplication::translate("MeetingUI", "N/A");
+    case A::Unsupported:return QCoreApplication::translate("MeetingUI", "Unsupported");
+    case A::Timeout:return QCoreApplication::translate("MeetingUI", "Timeout");
+    case A::Stale:return QCoreApplication::translate("MeetingUI", "Stale");
+    case A::Invalid:return QCoreApplication::translate("MeetingUI", "Missing valid value");
+    default:return QCoreApplication::translate("MeetingUI", "Waiting for data");
     }
 }
 QString TelemetryReadingText(MetricId id,const MetricReading &r) {
     auto v=r.PlotValue(id);
     if(!v) return QStringLiteral("— · ")+TelemetryAvailabilityText(r.display);
-    if(id==MetricId::StallActive) return *v!=0?QStringLiteral("停顿中"):QStringLiteral("未停顿");
+    if(id==MetricId::StallActive) return *v!=0?QCoreApplication::translate("MeetingUI", "Stalled"):QCoreApplication::translate("MeetingUI", "Not stalled");
     QString value;
     if(TelemetryMetric(id).scale==1 && std::holds_alternative<std::uint64_t>(r.value))
         value=QString::number(std::get<std::uint64_t>(r.value));
@@ -33,12 +34,12 @@ QString TelemetryReadingText(MetricId id,const MetricReading &r) {
         value=QString::number(std::get<std::int64_t>(r.value));
     else value=QString::number(*v,'f',2);
     return value+QStringLiteral(" ")+QString::fromUtf8(TelemetryMetric(id).unit)
-        +(r.partial?QStringLiteral(" · 部分覆盖"):QString());
+        +(r.partial?QCoreApplication::translate("MeetingUI", " · Partial"):QString());
 }
 TelemetryTimeSeriesWidget::TelemetryTimeSeriesWidget(QWidget *parent):QWidget(parent) {
     AppTheme::applySurfacePalette(*this,AppTheme::Tone::Dark);
     setMinimumHeight(160); setMouseTracking(true); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
-    setAccessibleName(QStringLiteral("遥测时序图；点击图例切换曲线"));
+    setAccessibleName(QCoreApplication::translate("MeetingUI", "Telemetry time series chart; click legend to toggle series"));
     Rebuild();
 }
 QString TelemetryTimeSeriesWidget::YAxisLabel(double value) const {
@@ -107,12 +108,12 @@ void TelemetryTimeSeriesWidget::paintEvent(QPaintEvent*) {
     p.drawText(QRectF(0,plot.bottom()-11,plot.left()-6,22),Qt::AlignRight|Qt::AlignVCenter,zeroLabel_);
     if(!frame_)return;
     const auto elapsed = [&](TelemetryClock::time_point time) {
-        return QStringLiteral("%1 秒").arg(std::max(0.0,
+        return QCoreApplication::translate("MeetingUI", "%1 s").arg(std::max(0.0,
             std::chrono::duration<double>(time-frame_->timeOrigin).count()),0,'f',1);
     };
     const QRectF axis(plot.left(),plot.bottom()+4,plot.width(),24);
     p.drawText(axis,Qt::AlignLeft|Qt::AlignVCenter,elapsed(frame_->begin));
-    p.drawText(axis,Qt::AlignCenter,QStringLiteral("采集经过时间"));
+    p.drawText(axis,Qt::AlignCenter,QCoreApplication::translate("MeetingUI", "Elapsed capture time"));
     p.drawText(axis,Qt::AlignRight|Qt::AlignVCenter,elapsed(frame_->end));
     bool hasPoint=false;
     for(size_t i=0;i<frame_->series.size();++i) {
@@ -122,7 +123,7 @@ void TelemetryTimeSeriesWidget::paintEvent(QPaintEvent*) {
         p.drawText(legends_[i],Qt::AlignCenter,QString::fromUtf8(TelemetryMetric(id).label));
         if(!hidden_.count(id)) {p.drawPath(paths_[i]);hasPoint|=!paths_[i].isEmpty();}
     }
-    if(!hasPoint) {p.setPen(palette().text().color());p.drawText(PlotRect(),Qt::AlignCenter,QStringLiteral("此范围内无有效采样"));}
+    if(!hasPoint) {p.setPen(palette().text().color());p.drawText(PlotRect(),Qt::AlignCenter,QCoreApplication::translate("MeetingUI", "No valid samples in this range"));}
 }
 void TelemetryTimeSeriesWidget::mousePressEvent(QMouseEvent *event) {
     if(!frame_)return;
@@ -138,8 +139,8 @@ void TelemetryTimeSeriesWidget::mouseMoveEvent(QMouseEvent *event) {
         for(const auto &point:series.points) {double d=std::abs(X(point.time)-event->pos().x());if(d<distance) {nearest=&point;distance=d;}}
         if(!nearest)continue;
         const double elapsed=std::max(0.0,std::chrono::duration<double>(nearest->time-frame_->timeOrigin).count());
-        lines << QStringLiteral("%1 · 采集后 %2 秒：%3 %4").arg(QString::fromUtf8(TelemetryMetric(series.id).label))
-            .arg(elapsed,0,'f',1).arg(nearest->value?QString::number(*nearest->value,'f',2):QStringLiteral("缺测"))
+        lines << QCoreApplication::translate("MeetingUI", "%1 · +%2 s: %3 %4").arg(QString::fromUtf8(TelemetryMetric(series.id).label))
+            .arg(elapsed,0,'f',1).arg(nearest->value?QString::number(*nearest->value,'f',2):QCoreApplication::translate("MeetingUI", "Missing"))
             .arg(QString::fromUtf8(TelemetryMetric(series.id).unit));
     }
     if(!lines.isEmpty())QToolTip::showText(event->globalPos(),lines.join('\n'),this);
@@ -157,7 +158,7 @@ void TelemetryStageBarsWidget::paintEvent(QPaintEvent*) {
     for(size_t i=0;i<4;++i) {
         auto id=static_cast<MetricId>(size_t(MetricId::Convert)+i);const auto &r=frame_->readings[i];
         const int y=12+int(i)*43;p.setPen(palette().text().color());
-        p.drawText(10,y+13,QString::fromUtf8(TelemetryMetric(id).label)+QStringLiteral("：")+TelemetryReadingText(id,r));
+        p.drawText(10,y+13,QString::fromUtf8(TelemetryMetric(id).label)+QCoreApplication::translate("MeetingUI", ": ")+TelemetryReadingText(id,r));
         if(auto v=r.PlotValue(id))p.fillRect(QRectF(10,y+20,(width()-20)*(*v/maximum),8),property("chartPrimaryColor").value<QColor>());
     }
 }
@@ -172,44 +173,44 @@ QString Quantile(const std::vector<std::uint64_t>& counts,double q,bool fine) {
     const auto total=std::accumulate(counts.begin(),counts.end(),std::uint64_t{});
     if(!total)return QStringLiteral("—");
     const auto rank=static_cast<std::uint64_t>(std::ceil(total*q));std::uint64_t seen=0;
-    for(size_t i=0;i<counts.size();++i)if((seen+=counts[i])>=rank)return BucketLabel(i,fine)+QStringLiteral(" ms 桶");
+    for(size_t i=0;i<counts.size();++i)if((seen+=counts[i])>=rank)return BucketLabel(i,fine)+QCoreApplication::translate("MeetingUI", " ms bucket");
     return QStringLiteral("—");
 }
 QString BoundaryText(const std::string& boundary) {
-    if(boundary=="open")return QStringLiteral("持续中");
-    if(boundary=="recovered")return QStringLiteral("提交恢复");
-    if(boundary=="hidden")return QStringLiteral("隐藏截断");
-    if(boundary=="rebound")return QStringLiteral("换绑截断");
-    if(boundary=="stopped")return QStringLiteral("离会截断");
-    return QStringLiteral("失活截断（观测时刻）");
+    if(boundary=="open")return QCoreApplication::translate("MeetingUI", "Ongoing");
+    if(boundary=="recovered")return QCoreApplication::translate("MeetingUI", "Submit recovered");
+    if(boundary=="hidden")return QCoreApplication::translate("MeetingUI", "Hidden (truncated)");
+    if(boundary=="rebound")return QCoreApplication::translate("MeetingUI", "Rebound (truncated)");
+    if(boundary=="stopped")return QCoreApplication::translate("MeetingUI", "Left meeting (truncated)");
+    return QCoreApplication::translate("MeetingUI", "Inactive (truncated at observation)");
 }
 }
 TelemetryHistogramWidget::TelemetryHistogramWidget(QWidget *parent):QWidget(parent) {
     AppTheme::applySurfacePalette(*this,AppTheme::Tone::Dark);setMinimumHeight(250);setMouseTracking(true);
-    setAccessibleName(QStringLiteral("帧间隔直方图；分位数为桶范围估计"));
+    setAccessibleName(QCoreApplication::translate("MeetingUI", "Frame interval histogram; quantiles are estimated from bucket ranges"));
 }
 void TelemetryHistogramWidget::SetFrame(HistogramFrame frame) {frame_=std::move(frame);update();}
 void TelemetryHistogramWidget::SetMode(bool fine,bool percentage) {fine_=fine;percentage_=percentage;update();}
 void TelemetryHistogramWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);p.fillRect(rect(),palette().base());p.setPen(palette().text().color());
     if(frame_.availability!=livekit::telemetry::Availability::Valid) {
-        p.drawText(rect().adjusted(12,12,-12,-12),Qt::AlignCenter,QStringLiteral("帧间隔：")+TelemetryAvailabilityText(frame_.availability));return;
+        p.drawText(rect().adjusted(12,12,-12,-12),Qt::AlignCenter,QCoreApplication::translate("MeetingUI", "Frame interval: ")+TelemetryAvailabilityText(frame_.availability));return;
     }
-    if(fine_ && frame_.fine.empty()) {p.drawText(rect(),Qt::AlignCenter,QStringLiteral("细桶未启用或尚未积累可用区间；请选择粗桶"));return;}
+    if(fine_ && frame_.fine.empty()) {p.drawText(rect(),Qt::AlignCenter,QCoreApplication::translate("MeetingUI", "Fine buckets not enabled or no usable intervals yet; please select coarse buckets"));return;}
     const std::vector<std::uint64_t> counts=fine_?frame_.fine:std::vector<std::uint64_t>(frame_.counts.begin(),frame_.counts.end());
     const auto total=std::accumulate(counts.begin(),counts.end(),std::uint64_t{});
     const auto begin=fine_?frame_.fineBegin:frame_.begin,end=fine_?frame_.fineEnd:frame_.end;
-    p.drawText(12,20,QStringLiteral("间隔 %1 个 · 样本跨度 %2 秒 · 绑定 %3（细桶 %4）%5")
+    p.drawText(12,20,QCoreApplication::translate("MeetingUI", "%1 intervals · Span %2 s · Bindings %3 (Fine %4)%5")
         .arg(qulonglong(total)).arg(std::max(0.0,std::chrono::duration<double>(end-begin).count()),0,'f',1).arg(frame_.bindings).arg(frame_.fineBindings)
-        .arg(frame_.partial?QStringLiteral(" · 部分覆盖"):QString()));
+        .arg(frame_.partial?QCoreApplication::translate("MeetingUI", " · Partial"):QString()));
     p.drawText(12,41,QStringLiteral("P50 %1    P95 %2    P99 %3").arg(Quantile(counts,.5,fine_),Quantile(counts,.95,fine_),Quantile(counts,.99,fine_)));
-    p.drawText(12,62,fine_?QStringLiteral("细桶按 5 秒合并；仅计入完整聚合边界，覆盖可能短于所选窗口"):
-        QStringLiteral("仅当前稳定绑定范围；按采样窗口结束时刻计入，左边界可能含跨界间隔"));
+    p.drawText(12,62,fine_?QCoreApplication::translate("MeetingUI", "Fine buckets merged every 5 s; only complete aggregation boundaries counted, coverage may be shorter than selected window"):
+        QCoreApplication::translate("MeetingUI", "Current stable binding range only; counted at sample window end, left boundary may include cross-boundary intervals"));
     const double maximum=std::max(1.0,double(*std::max_element(counts.begin(),counts.end())));
-    const auto maxLabel=percentage_?QStringLiteral("%1 %").arg(total?maximum*100/total:0,0,'f',1):QStringLiteral("%1 个").arg(qulonglong(maximum));
+    const auto maxLabel=percentage_?QStringLiteral("%1 %").arg(total?maximum*100/total:0,0,'f',1):QCoreApplication::translate("MeetingUI", "%1").arg(qulonglong(maximum));
     const int left=std::max(65,fontMetrics().horizontalAdvance(maxLabel)+12);
     plot_=QRectF(left,85,std::max(1,width()-left-14),std::max(1,height()-120));
-    p.drawText(4,94,maxLabel);p.drawText(4,int(plot_.bottom()),percentage_?QStringLiteral("0 %"):QStringLiteral("0 个"));
+    p.drawText(4,94,maxLabel);p.drawText(4,int(plot_.bottom()),percentage_?QStringLiteral("0 %"):QCoreApplication::translate("MeetingUI", "0"));
     p.setPen(palette().mid().color());p.drawLine(plot_.bottomLeft(),plot_.bottomRight());
     const double cell=plot_.width()/counts.size();
     auto color=property("chartPrimaryColor").value<QColor>();if(!color.isValid())color=palette().highlight().color();
@@ -223,14 +224,14 @@ void TelemetryHistogramWidget::paintEvent(QPaintEvent*) {
             p.drawText(QRectF(x,plot_.bottom()+5,labelWidth,20),Qt::AlignCenter,BucketLabel(i,fine_));
         }
     }
-    p.drawText(QRectF(0,height()-18,width(),18),Qt::AlignRight,QStringLiteral("帧间隔 ms  "));
+    p.drawText(QRectF(0,height()-18,width(),18),Qt::AlignRight,QCoreApplication::translate("MeetingUI", "Frame interval ms  "));
 }
 void TelemetryHistogramWidget::mouseMoveEvent(QMouseEvent *e) {
     if(!plot_.contains(e->pos()))return;
     const auto count=fine_?frame_.fine.size():frame_.counts.size();if(!count)return;
     const auto i=std::min(count-1,size_t((e->pos().x()-plot_.left())/plot_.width()*count));
     const auto value=fine_?frame_.fine[i]:frame_.counts[i];
-    QToolTip::showText(e->globalPos(),BucketLabel(i,fine_)+QStringLiteral(" ms：%1 个间隔").arg(value),this);
+    QToolTip::showText(e->globalPos(),BucketLabel(i,fine_)+QCoreApplication::translate("MeetingUI", " ms: %1 intervals").arg(value),this);
 }
 namespace {
 QString FormatDurationCompact(std::uint64_t durationUs) {
@@ -240,16 +241,16 @@ QString FormatDurationCompact(std::uint64_t durationUs) {
     return QStringLiteral("%1 ms").arg(ms, 0, 'f', 1);
 }
 QString MeasurementPointLabel(const std::string &point) {
-    if (point == "first_decoded") return QStringLiteral("首帧解码");
-    if (point == "first_pcm") return QStringLiteral("首份 PCM");
-    if (point == "first_render_submit") return QStringLiteral("首次渲染提交");
+    if (point == "first_decoded") return QCoreApplication::translate("MeetingUI", "First frame decoded");
+    if (point == "first_pcm") return QCoreApplication::translate("MeetingUI", "First PCM");
+    if (point == "first_render_submit") return QCoreApplication::translate("MeetingUI", "First render submit");
     return QString::fromStdString(point);
 }
 } // namespace
 
 TelemetryStallWidget::TelemetryStallWidget(QWidget *parent):QWidget(parent) {
     AppTheme::applySurfacePalette(*this,AppTheme::Tone::Dark);setMinimumHeight(140);setMouseTracking(true);
-    setAccessibleName(QStringLiteral("逐绑定停顿区间与全局并发热力带；隐藏换绑和离会均为截断，非恢复"));
+    setAccessibleName(QCoreApplication::translate("MeetingUI", "Per-binding stall intervals and global concurrency heatmap; hidden, rebound, and left-meeting are truncations, not recoveries"));
 }
 void TelemetryStallWidget::SetFrame(TimelineFramePtr frame,TelemetryClock::time_point begin,
     TelemetryClock::time_point end,TelemetryClock::time_point origin) {
@@ -402,7 +403,7 @@ void TelemetryStallWidget::RebuildGeometry() {
             const QRectF visual(plotLeft+double(s)*slotW, heatRect_.top()+2.0, std::max(2.0, slotW), heatRect_.height()-4.0);
             const QRectF hit=visual.adjusted(-4.0, -3.0, 4.0, 3.0);
             const double ratioPct=rows_.empty()?0.0:100.0*double(slot.concurrentBindings)/double(rows_.size());
-            const QString tip=QStringLiteral("全局同步停顿热力带\n时段：%1 秒 → %2 秒\n同时停顿绑定：%3 路（占窗口有停顿绑定 %4 路的 %5%）\n覆盖区间：持续中 %6 · 提交恢复 %7 · 截断 %8")
+            const QString tip=QCoreApplication::translate("MeetingUI", "Global Concurrent Stall Heatmap\nWindow: %1 s -> %2 s\nConcurrent stalled bindings: %3 (%5% of %4 stalled bindings in window)\nIntervals: Ongoing %6 · Submit recovered %7 · Truncated %8")
                 .arg(QString::number(std::max(0.0, (double(slot.beginUs)-double(originUs))/1e6), 'f', 2),
                      QString::number(std::max(0.0, (double(slot.endUs)-double(originUs))/1e6), 'f', 2))
                 .arg(slot.concurrentBindings).arg(rows_.size()).arg(ratioPct, 0, 'f', 0)
@@ -424,10 +425,10 @@ void TelemetryStallWidget::RebuildGeometry() {
             // Expand hit area for very narrow stall bars so hover tooltips are easy to read.
             const QRectF hit=bar.adjusted(-7.0, -5.0, 7.0, 5.0);
             const auto durUs=iv.endUs>=iv.beginUs ? iv.endUs-iv.beginUs : 0;
-            const auto text=QStringLiteral("%1\n%2 秒 → %3（时长 %4）\n房间代际 %5 · 绑定 %6 · 阈值 %7 ms")
+            const auto text=QCoreApplication::translate("MeetingUI", "%1\n%2 s -> %3 (duration %4)\nRoom gen %5 · Binding %6 · Threshold %7 ms")
                 .arg(QString::fromStdString(iv.endpointId),
                      QString::number((double(iv.beginUs)-double(originUs))/1e6,'f',3),
-                     iv.hasEnd ? QString::number((double(iv.endUs)-double(originUs))/1e6,'f',3)+QStringLiteral(" 秒 · ")+BoundaryText(iv.boundary)
+                     iv.hasEnd ? QString::number((double(iv.endUs)-double(originUs))/1e6,'f',3)+QCoreApplication::translate("MeetingUI", " s · ")+BoundaryText(iv.boundary)
                                : BoundaryText(iv.boundary),
                      FormatDurationCompact(durUs))
                 .arg(iv.roomGeneration).arg(iv.bindingEpoch).arg(iv.thresholdUs/1000);
@@ -466,8 +467,8 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::Antialiasing);
     p.fillRect(rect(),palette().base());
     p.setPen(palette().text().color());
-    p.drawText(12,22,QStringLiteral("停顿区间 · 分绑定展示，重叠时间不可相加"));
-    if(!frame_) {p.drawText(12,56,QStringLiteral("等待会话事件"));return;}
+    p.drawText(12,22,QCoreApplication::translate("MeetingUI", "Stall Intervals · Per-binding, overlapping durations are not additive"));
+    if(!frame_) {p.drawText(12,56,QCoreApplication::translate("MeetingUI", "Waiting for session events"));return;}
 
     const auto micros=[](auto t){return std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();};
     const auto originUs=micros(origin_);
@@ -480,7 +481,7 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
     mutedText.setAlpha(165);
 
     if(peakConcurrent_>0) {
-        const QString summary=QStringLiteral("峰值并发 %1 路（@ %2 秒）· 共 %3 个绑定 / %4 次")
+        const QString summary=QCoreApplication::translate("MeetingUI", "Peak concurrency %1 (@ %2 s) · %3 bindings / %4 stalls")
             .arg(peakConcurrent_)
             .arg(std::max(0.0, (double(peakTimeUs_)-double(originUs))/1e6), 0, 'f', 1)
             .arg(rows_.size()).arg(totalIntervals_);
@@ -492,10 +493,10 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
 
     // Top global concurrent stall heatmap strip
     p.setPen(palette().text().color());
-    p.drawText(QRectF(12, heatRect_.top(), 82, heatRect_.height()), Qt::AlignLeft|Qt::AlignVCenter, QStringLiteral("全局并发"));
+    p.drawText(QRectF(12, heatRect_.top(), 82, heatRect_.height()), Qt::AlignLeft|Qt::AlignVCenter, QCoreApplication::translate("MeetingUI", "Concurrency"));
     p.setPen(mutedText);
     p.drawText(QRectF(72, heatRect_.top(), heatRect_.left()-80, heatRect_.height()), Qt::AlignRight|Qt::AlignVCenter,
-        peakConcurrent_>0 ? QStringLiteral("峰值 %1 路").arg(peakConcurrent_) : QStringLiteral("0 路"));
+        peakConcurrent_>0 ? QCoreApplication::translate("MeetingUI", "Peak %1").arg(peakConcurrent_) : QCoreApplication::translate("MeetingUI", "0"));
 
     QColor trackBg=borderColor;
     trackBg.setAlpha(32);
@@ -565,7 +566,7 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
         p.drawText(QRectF(labelX, y, idWidth, double(kRowStep)), Qt::AlignLeft|Qt::AlignVCenter,
             p.fontMetrics().elidedText(row.shortLabel, Qt::ElideRight, int(idWidth)));
         p.setPen(row.hasOpen ? dangerColor : mutedText);
-        const QString statText=QStringLiteral("%1次·%2").arg(row.intervalCount).arg(FormatDurationCompact(row.totalDurationUs));
+        const QString statText=QCoreApplication::translate("MeetingUI", "%1x · %2").arg(row.intervalCount).arg(FormatDurationCompact(row.totalDurationUs));
         const double statWidth=std::max(24.0, heatRect_.left()-106.0);
         p.drawText(QRectF(98.0, y, statWidth, double(kRowStep)), Qt::AlignRight|Qt::AlignVCenter,
             p.fontMetrics().elidedText(statText, Qt::ElideRight, int(statWidth)));
@@ -606,17 +607,17 @@ void TelemetryStallWidget::paintEvent(QPaintEvent*) {
         p.setPen(palette().text().color());
         const size_t hiddenCount=rows_.size()-std::min(rows_.size(), kDefaultTopK);
         const QString toggleText=expanded_
-            ? QStringLiteral("▾ 收起至前 %1 个最严重绑定（当前显示全部 %2 个）").arg(kDefaultTopK).arg(rows_.size())
-            : QStringLiteral("▸ 其余 %1 个绑定已折叠（按停顿严重度排序，点击展开全部 %2 个）").arg(hiddenCount).arg(rows_.size());
+            ? QCoreApplication::translate("MeetingUI", "▾ Collapse to top %1 worst bindings (showing all %2)").arg(kDefaultTopK).arg(rows_.size())
+            : QCoreApplication::translate("MeetingUI", "▸ %1 more bindings collapsed (sorted by severity, click to expand all %2)").arg(hiddenCount).arg(rows_.size());
         p.drawText(toggleRect_, Qt::AlignCenter, toggleText);
     }
 
     if(rows_.empty()) {
         p.setPen(mutedText);
         p.drawText(QRectF(12, kRowsTop, double(width()-24), 24), Qt::AlignLeft|Qt::AlignVCenter,
-            QStringLiteral("当前范围无已记录停顿（不代表无丢失）"));
+            QCoreApplication::translate("MeetingUI", "No recorded stalls in current range (does not imply zero loss)"));
     }
-    const auto axis=QStringLiteral("%1 秒 → %2 秒    裁剪 %3 · 管线丢弃 %4")
+    const auto axis=QCoreApplication::translate("MeetingUI", "%1 s -> %2 s    Omitted %3 · Pipeline drops %4")
         .arg(std::max(0.0,std::chrono::duration<double>(begin_-origin_).count()),0,'f',1)
         .arg(std::max(0.0,std::chrono::duration<double>(end_-origin_).count()),0,'f',1).arg(frame_->omitted).arg(frame_->admissionDrops);
     p.setPen(mutedText);
@@ -670,7 +671,7 @@ void TelemetryStallWidget::leaveEvent(QEvent*) {
 
 TelemetryTimelineWidget::TelemetryTimelineWidget(QWidget *parent):QWidget(parent) {
     AppTheme::applySurfacePalette(*this,AppTheme::Tone::Dark);setMinimumHeight(300);setMouseTracking(true);
-    setAccessibleName(QStringLiteral("会话操作并行泳道；首帧按批次聚类胶囊展示，选择查看测量端点和安全原因"));
+    setAccessibleName(QCoreApplication::translate("MeetingUI", "Session operation swimlanes; first frames shown as batch-clustered capsules, select to view measurement point and safe reason"));
 }
 void TelemetryTimelineWidget::SetFrame(TimelineView frame) {
     frame_=std::move(frame);
@@ -694,10 +695,10 @@ QString TelemetryTimelineWidget::ClusterBadgeText(const TimelineVisualItem &item
     if(!frame_.source || item.first>=frame_.source->events.size()) return QString();
     const auto &first=frame_.source->events[item.first];
     const auto count=item.members.empty() ? size_t{1} : item.members.size();
-    if(first.measurement_point=="first_decoded") return QStringLiteral("解码 ×%1").arg(count);
-    if(first.measurement_point=="first_render_submit") return QStringLiteral("渲染 ×%1").arg(count);
-    if(first.measurement_point=="first_pcm") return QStringLiteral("音频 ×%1").arg(count);
-    return QStringLiteral("首帧 ×%1").arg(count);
+    if(first.measurement_point=="first_decoded") return QCoreApplication::translate("MeetingUI", "Decode ×%1").arg(count);
+    if(first.measurement_point=="first_render_submit") return QCoreApplication::translate("MeetingUI", "Render ×%1").arg(count);
+    if(first.measurement_point=="first_pcm") return QCoreApplication::translate("MeetingUI", "Audio ×%1").arg(count);
+    return QCoreApplication::translate("MeetingUI", "First frame ×%1").arg(count);
 }
 void TelemetryTimelineWidget::RebuildLayout() {
     boxes_.clear();
@@ -837,11 +838,11 @@ QString TelemetryTimelineWidget::Description(size_t index) const {
         const double relMedian=medianUs>=frame_.begin ? double(medianUs-frame_.begin)/1e6 : relFirst;
         const double spanMs=double(item.end-item.begin)/1000.0;
         const QString endpointLine=sampleEndpoints.isEmpty()
-            ? QStringLiteral("端点：无标识")
-            : QStringLiteral("端点样例：%1%2").arg(sampleEndpoints.join(QStringLiteral(", ")),
+            ? QCoreApplication::translate("MeetingUI", "Endpoints: none")
+            : QCoreApplication::translate("MeetingUI", "Sample endpoints: %1%2").arg(sampleEndpoints.join(QStringLiteral(", ")),
                 endpoints.size()>size_t(sampleEndpoints.size())
-                    ? QStringLiteral(" 等 %1 路").arg(endpoints.size()) : QString());
-        return QStringLiteral("首帧批次聚类 · %1（%2 条 / %3 路端点）\n相对时间：%4 秒 → %5 秒（首尾跨度 %6 ms · 中位 %7 秒）\n结果 %8 · 会话 %9 / 房间 %10 / 恢复 %11\nparent %12\n%13\n保留事件裁剪 %14 · 管线丢弃 %15（单条原始记录见下方事件表）")
+                    ? QCoreApplication::translate("MeetingUI", " (%1 total)").arg(endpoints.size()) : QString());
+        return QCoreApplication::translate("MeetingUI", "First-frame batch cluster · %1 (%2 events / %3 endpoints)\nRelative time: %4 s -> %5 s (span %6 ms · median %7 s)\nOutcome %8 · Session %9 / Room %10 / Recovery %11\nparent %12\n%13\nRetained omitted %14 · Pipeline drops %15 (see event table below for individual raw records)")
             .arg(MeasurementPointLabel(first.measurement_point))
             .arg(item.members.size()).arg(endpoints.size())
             .arg(relFirst, 0, 'f', 3).arg(relLast, 0, 'f', 3).arg(spanMs, 0, 'f', 1).arg(relMedian, 0, 'f', 3)
@@ -852,9 +853,9 @@ QString TelemetryTimelineWidget::Description(size_t index) const {
             .arg(frame_.source->omitted).arg(frame_.source->admissionDrops);
     }
     const auto duration=item.hasBegin && item.hasEnd
-        ?QStringLiteral("%1 ms（事件源时间差）").arg(double(item.end-item.begin)/1000,0,'f',1)
-        :item.milestone?QStringLiteral("独立观测点，无阶段耗时"):item.hasBegin?QStringLiteral("未见结束；不推算时长"):QStringLiteral("缺少开始；不推算时长");
-    return QStringLiteral("%1 → %2\n%3 · 结果 %4 · 原因 %5 / %6\n测量端点 %7 · 会话 %8 / 房间 %9 / 恢复 %10\noperation %11\nparent %12\n保留事件裁剪 %13 · 管线丢弃 %14；首帧为原生观测，其余生命周期为入队观测")
+        ?QCoreApplication::translate("MeetingUI", "%1 ms (event source delta)").arg(double(item.end-item.begin)/1000,0,'f',1)
+        :item.milestone?QCoreApplication::translate("MeetingUI", "Standalone observation point, no stage duration"):item.hasBegin?QCoreApplication::translate("MeetingUI", "End not observed; duration not estimated"):QCoreApplication::translate("MeetingUI", "Start missing; duration not estimated");
+    return QCoreApplication::translate("MeetingUI", "%1 -> %2\n%3 · Outcome %4 · Reason %5 / %6\nMeasurement point %7 · Session %8 / Room %9 / Recovery %10\noperation %11\nparent %12\nRetained omitted %13 · Pipeline drops %14; first frame is native observation, other lifecycle events are enqueued observations")
         .arg(QString::fromStdString(first.event_name),QString::fromStdString(last.event_name),duration,
             QString::fromStdString(last.outcome),QString::fromStdString(last.error_code),QString::fromStdString(last.error_layer),
             QString::fromStdString(last.measurement_point)).arg(last.session_generation).arg(last.room_generation).arg(last.recovery_epoch)
@@ -866,8 +867,8 @@ void TelemetryTimelineWidget::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::Antialiasing);
     p.fillRect(rect(),palette().base());
     p.setPen(palette().text().color());
-    const QStringList names={QStringLiteral("入会 / 启动"),QStringLiteral("信令连接"),QStringLiteral("本地发布"),
-        QStringLiteral("接收 / 首帧"),QStringLiteral("重连恢复"),QStringLiteral("其他事件")};
+    const QStringList names={QCoreApplication::translate("MeetingUI", "Join / Startup"),QCoreApplication::translate("MeetingUI", "Signaling"),QCoreApplication::translate("MeetingUI", "Local Publish"),
+        QCoreApplication::translate("MeetingUI", "Receive / First Frame"),QCoreApplication::translate("MeetingUI", "Reconnect"),QCoreApplication::translate("MeetingUI", "Other Events")};
     const double left=110.0, right=std::max(left+40.0, double(width()-28));
     QColor divider=palette().mid().color();
     divider.setAlpha(120);
@@ -880,8 +881,8 @@ void TelemetryTimelineWidget::paintEvent(QPaintEvent*) {
     }
     if(!frame_.source || frame_.items.empty()) {
         const QString emptyText=frame_.excludedStallCount>0
-            ? QStringLiteral("所选操作无泳道阶段（已将 %1 条渲染停顿分流至「视频诊断」）").arg(frame_.excludedStallCount)
-            : QStringLiteral("所选操作暂无保留事件");
+            ? QCoreApplication::translate("MeetingUI", "No swimlane stages for selected operation (%1 render stalls routed to Video Diagnostics)").arg(frame_.excludedStallCount)
+            : QCoreApplication::translate("MeetingUI", "No retained events for selected operation");
         p.drawText(rect(),Qt::AlignCenter,emptyText);
         return;
     }
@@ -944,12 +945,12 @@ void TelemetryTimelineWidget::paintEvent(QPaintEvent*) {
     QColor mutedText=palette().text().color();
     mutedText.setAlpha(175);
     p.setPen(mutedText);
-    p.drawText(QRectF(left,5,right-left,23),Qt::AlignLeft,QStringLiteral("0 秒"));
-    p.drawText(QRectF(left,5,right-left,23),Qt::AlignRight,QStringLiteral("%1 秒（所选事件跨度）").arg(double(frame_.end-frame_.begin)/1e6,0,'f',3));
+    p.drawText(QRectF(left,5,right-left,23),Qt::AlignLeft,QCoreApplication::translate("MeetingUI", "0 s"));
+    p.drawText(QRectF(left,5,right-left,23),Qt::AlignRight,QCoreApplication::translate("MeetingUI", "%1 s (selected event span)").arg(double(frame_.end-frame_.begin)/1e6,0,'f',3));
     const auto unknown=std::count_if(frame_.items.begin(),frame_.items.end(),[](const auto &item){return !item.begin;});
-    QString legend=QStringLiteral("实线：配对阶段 · 胶囊：首帧批次聚类 · 圆点：单点里程碑 · →/？：缺结束/开始 · 时间未知 %1 条").arg(unknown);
+    QString legend=QCoreApplication::translate("MeetingUI", "Solid: paired stage · Capsule: first-frame cluster · Dot: milestone · ->/?: missing end/start · Unknown time: %1").arg(unknown);
     if(frame_.excludedStallCount>0) {
-        legend+=QStringLiteral(" · 已分流 %1 条停顿至「视频诊断」").arg(frame_.excludedStallCount);
+        legend+=QCoreApplication::translate("MeetingUI", " · %1 stalls routed to Video Diagnostics").arg(frame_.excludedStallCount);
     }
     p.drawText(10,height()-12,p.fontMetrics().elidedText(legend, Qt::ElideRight, std::max(80, width()-20)));
 }

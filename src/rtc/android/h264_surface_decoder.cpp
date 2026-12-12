@@ -5,6 +5,7 @@
 #include "surface_video_codec.h"
 
 #include "api/make_ref_counted.h"
+#include "api/video/i420_buffer.h"
 #include "api/video_codecs/video_decoder_software_fallback_wrapper.h"
 #include "common_video/h264/h264_common.h"
 #include "common_video/h264/sps_parser.h"
@@ -40,6 +41,22 @@ constexpr std::size_t kMaxQueuedBytes = 8 * 1024 * 1024;
 constexpr std::size_t kMaxPendingTimestamps = 48;
 constexpr int kMaxCodecDimension = 4096;
 constexpr auto kStorage = "cohavora-ahb";
+
+// LiveKit DownTrack.getH264BlankFrame sends a black IDR when a stream
+// stops. WebRTC may rewrite the SPS, so match the parsed dimensions and
+// the PPS and IDR payloads. Other resolution changes stay on the codec path.
+bool IsSfuBlankFrame(const webrtc::EncodedImage& input, const KeyFrameInfo& key) {
+    if (!key.is_keyframe || key.width != 2 || key.height != 2) return false;
+    constexpr uint8_t pps[] = {0x68, 0x87, 0xcb, 0x83, 0xcb, 0x20};
+    constexpr uint8_t idr[] = {0x65, 0x88, 0x84, 0x0a, 0xf2, 0x62, 0x80, 0x00, 0xa7, 0xbe};
+    const webrtc::ArrayView<const uint8_t> bytes(input.data(), input.size());
+    const auto nalus = webrtc::H264::FindNaluIndices(bytes);
+    return nalus.size() == 3 && nalus[0].payload_size > 1 &&
+        webrtc::H264::ParseNaluType(bytes[nalus[0].payload_start_offset]) == webrtc::H264::kSps &&
+        nalus[1].payload_size == sizeof(pps) && nalus[2].payload_size == sizeof(idr) &&
+        std::memcmp(input.data() + nalus[1].payload_start_offset, pps, sizeof(pps)) == 0 &&
+        std::memcmp(input.data() + nalus[2].payload_start_offset, idr, sizeof(idr)) == 0;
+}
 
 constexpr const char* MimeTypeForCodec(webrtc::VideoCodecType codec_type) {
     switch (codec_type) {
@@ -248,6 +265,7 @@ public:
     enum class SubmitStatus {
         kOk,
         kNeedKeyframe,
+        kBlankFrame,
         kRetryableError,
         kFatalSurfaceError,
     };
@@ -257,6 +275,10 @@ public:
             int64_t render_ms,
             std::pair<int, int> fallback_resolution) {
         const KeyFrameInfo kf = ParseCodecKeyFrame(codec_type_, input);
+        if (codec_type_ == webrtc::kVideoCodecH264 && IsSfuBlankFrame(input, kf)) {
+            Reset();  // Retire old surfaces before delivering black on the same worker.
+            return SubmitStatus::kBlankFrame;
+        }
         if (input.FrameType() == webrtc::VideoFrameType::kVideoFrameKey || kf.is_keyframe) {
             if (!kf.supported_by_surface) {
                 return SubmitStatus::kFatalSurfaceError;
@@ -508,7 +530,7 @@ public:
             }
             queue_.push_back({input, render_ms});
             queued_bytes_ += input.size();
-            need_key_ = false;
+            need_key_ = codec_type_ == webrtc::kVideoCodecH264 && IsSfuBlankFrame(input, kf);
             ready_.notify_one();
             return WEBRTC_VIDEO_CODEC_OK;
         } catch (...) {
@@ -585,6 +607,18 @@ private:
                         input->frame, input->render_ms, fallback_resolution_);
                     if (status == CodecSession::SubmitStatus::kOk) {
                         ok = true;
+                    } else if (status == CodecSession::SubmitStatus::kBlankFrame) {
+                        auto* sink = callback_.load(std::memory_order_acquire);
+                        if (sink && !stopping_.load(std::memory_order_acquire)) {
+                            auto black = webrtc::I420Buffer::Create(2, 2);
+                            webrtc::I420Buffer::SetBlack(black.get());
+                            auto frame = webrtc::VideoFrame::Builder().set_video_frame_buffer(black)
+                                .set_rtp_timestamp(input->frame.RtpTimestamp())
+                                .set_ntp_time_ms(input->frame.NtpTimeMs())
+                                .set_timestamp_ms(input->render_ms).build();
+                            sink->Decoded(frame);
+                            __android_log_print(ANDROID_LOG_DEBUG, kTag, "Delivered SFU H264 blank frame");
+                        }
                     } else if (status == CodecSession::SubmitStatus::kFatalSurfaceError) {
                         fatal_surface = true;
                         ok = false;

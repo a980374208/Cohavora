@@ -28,6 +28,7 @@ import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_IS_EXPANDED_LAYOUT_KEY,
   COHAVORA_THEME_MODE_KEY,
+  EffectBackground, EffectScene,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
   CohavoraOutlineButton,
@@ -736,51 +737,55 @@ export struct ContactsScreen {
 
   @Builder
   private renderTopBar() {
-    Row({ space: 8 }) {
-      Text(this.t('title'))
-        .fontSize(19)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette().text)
-        .layoutWeight(1)
+    Stack() {
+      EffectBackground({ scene: EffectScene.PANEL })
+      Row({ space: 8 }) {
+        Text(this.t('title'))
+          .fontSize(19)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+          .layoutWeight(1)
 
-      if (this.busy) {
-        LoadingProgress()
-          .width(18)
-          .height(18)
-          .color(this.palette().accent)
+        if (this.busy) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(this.palette().accent)
+        }
+
+        Button(this.t('refresh_btn'))
+          .height(32)
+          .borderRadius(999)
+          .fontSize(11.5)
+          .fontColor(this.palette().text)
+          .backgroundColor(this.palette().surfaceAlt)
+          .onClick(() => {
+            this.callbacks.onRefresh();
+          })
+
+        Button(this.t('add_btn'))
+          .id('cohavora_contacts_add_btn')
+          .height(32)
+          .borderRadius(999)
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().onAccent)
+          .backgroundColor(this.palette().accent)
+          .onClick(() => {
+            this.openAddContactSheet();
+          })
       }
-
-      Button(this.t('refresh_btn'))
-        .height(32)
-        .borderRadius(999)
-        .fontSize(11.5)
-        .fontColor(this.palette().text)
-        .backgroundColor(this.palette().surfaceAlt)
-        .onClick(() => {
-          this.callbacks.onRefresh();
-        })
-
-      Button(this.t('add_btn'))
-        .id('cohavora_contacts_add_btn')
-        .height(32)
-        .borderRadius(999)
-        .fontSize(11.5)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette().onAccent)
-        .backgroundColor(this.palette().accent)
-        .onClick(() => {
-          this.openAddContactSheet();
-        })
+      .width('100%')
+      .padding({
+        left: 16,
+        right: 16,
+        top: Math.max(12, this.topAvoidInsetVp + 8),
+        bottom: 10
+      })
+      .border({ width: { bottom: 1 }, color: this.palette().border })
     }
     .width('100%')
-    .padding({
-      left: 16,
-      right: 16,
-      top: Math.max(12, this.topAvoidInsetVp + 8),
-      bottom: 10
-    })
-    .backgroundColor(this.palette().surface)
-    .border({ width: { bottom: 1 }, color: this.palette().border })
+    .height(LayoutPolicy.wrapContent)
   }
 
   @Builder

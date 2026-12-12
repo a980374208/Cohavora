@@ -9,6 +9,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import com.cohavora.core.designsystem.EffectBox
+import com.cohavora.core.designsystem.EffectScene
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -581,25 +583,27 @@ fun ContactsScreen(
             .fillMaxSize()
             .background(p.bg)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(p.surface.copy(alpha = 0.88f))
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(tr(S.contacts_title), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { showManageGroupsSheet = true }) {
-                    Text(tr(S.contacts_manage_groups_btn), color = p.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-                IconButton(onClick = onRefreshContacts) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = tr(S.contacts_refresh_cd), tint = p.text)
-                }
-                IconButton(onClick = { showRequests = !showRequests }) {
-                    Icon(Icons.Rounded.Add, contentDescription = tr(S.contacts_requests_cd), tint = p.text)
+        EffectBox(EffectScene.Panel, renderBackground = true) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.surface.copy(alpha = 0.18f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(tr(S.contacts_title), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showManageGroupsSheet = true }) {
+                        Text(tr(S.contacts_manage_groups_btn), color = p.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = onRefreshContacts) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = tr(S.contacts_refresh_cd), tint = p.text)
+                    }
+                    IconButton(onClick = { showRequests = !showRequests }) {
+                        Icon(Icons.Rounded.Add, contentDescription = tr(S.contacts_requests_cd), tint = p.text)
+                    }
                 }
             }
         }

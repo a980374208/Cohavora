@@ -1,5 +1,5 @@
 import { JSON, util } from '@kit.ArkTS';
-import { CohavoraLogger } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger } from 'core_kernel';
 import {
   AiAgentProfile,
   AiChatMode,
@@ -2538,20 +2538,19 @@ export class MeetingAssistantSession {
       }
       blocks.push(this.buildLocalTimeAndToolRulesPrompt());
     }
-    blocks.push(this.buildMobileUiNavigationGuide());
+    blocks.push(this.buildMobileUiNavigationGuide(executor));
 
     return blocks.join('\n\n');
   }
 
-  private buildMobileUiNavigationGuide(): string {
-    return (
-      '[Mobile UI Navigation Guide]\n' +
-      'Cohavora screens: Home/Meetings tab (Quick Meeting, Join, Schedule, Lobby AI Copilot), ' +
-      'Contacts tab (Personal Contacts, Groups, Organization Tree, Contact Requests, 1v1 Audio/Video Call), ' +
-      'Meeting stage toolbar (Mic, Camera, Audio Route, Screen Share, Whiteboard, Chat, Copilot Drawer), ' +
-      'Settings (Appearance, Audio, Video, Share, Copilot AI & Voice Dictation, E2EE). ' +
-      'In Copilot Drawer: use \'#\' chips (#meeting-chat, #transcript, #telemetry, #participants, #schedule), ' +
-      '\'/\' slash commands (/summary, /transcript, /diagnose, /schedule, /prefs, /ask, /agent, /clear), and Ask/Agent toggle.'
+  private buildMobileUiNavigationGuide(executor: AssistantHostExecutor): string {
+    const labelsJson: string = executor.getUiGroundingLabelsJson !== undefined
+      ? executor.getUiGroundingLabelsJson()
+      : '{}';
+    return BusinessNativeBridge.buildUiNavigationGuide(
+      BusinessNativeBridge.UI_PLATFORM_HARMONYOS,
+      labelsJson,
+      false
     );
   }
 

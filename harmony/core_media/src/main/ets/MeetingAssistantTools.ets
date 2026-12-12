@@ -1,4 +1,5 @@
 import { JSON, util } from '@kit.ArkTS';
+import { BusinessNativeBridge } from 'core_kernel';
 import {
   AppStrings,
   AppUpdateCheckPhase,
@@ -113,6 +114,9 @@ export interface AssistantHostExecutor {
   isE2eeContextAuthorized?: () => boolean;
   getQosSnapshot?: () => QosMetricsSnapshot;
   getRestrictedDeptIds?: () => Array<string>;
+  getUiGroundingLabelsJson?: () => string;
+  getSharePrivacyShieldEnabled?: () => boolean;
+  getShareHighClarityEnabled?: () => boolean;
 }
 
 const MAX_RAW_TOOL_ARGS_LEN: number = 4096;
@@ -470,6 +474,7 @@ export class MeetingAssistantTools {
       if (toolId === 'get_client_preferences') {
         MeetingAssistantTools.assertOnlyKeys(args, []);
         const s: UserSettings = executor.getSettings();
+        const devices = executor.getMediaDeviceSummary();
         const rec: Record<string, Object> = {};
         rec['appearanceMode'] = s.appearanceMode;
         rec['appLanguage'] = s.appLanguage;
@@ -478,10 +483,19 @@ export class MeetingAssistantTools {
         rec['videoQuality'] = s.videoQuality;
         rec['enableMicrophoneOnJoin'] = s.defaultMicOn;
         rec['enableCameraOnJoin'] = s.defaultCameraOn;
+        rec['speakerDefaultOn'] = s.speakerDefaultOn;
+        rec['showNetworkHud'] = s.showNetworkHud;
         rec['cameraMirror'] = s.mirrorLocalCamera;
         rec['preferFrontCamera'] = s.preferFrontCamera;
         rec['keepScreenOnInMeeting'] = s.keepScreenOnInMeeting;
         rec['e2eeDefault'] = s.e2eeEnabled;
+        rec['audioRoute'] = devices.audioRoute;
+        if (executor.getSharePrivacyShieldEnabled !== undefined) {
+          rec['sharePrivacyShield'] = executor.getSharePrivacyShieldEnabled();
+        }
+        if (executor.getShareHighClarityEnabled !== undefined) {
+          rec['shareQualityMode'] = executor.getShareHighClarityEnabled() ? 'Clarity' : 'Smooth';
+        }
         rec['asrEngineMode'] = s.asrEngineMode;
         rec['copilotAutoCaptions'] = s.copilotAutoCaptions;
         rec['copilotTranslateEnabled'] = s.copilotTranslateEnabled;
@@ -492,6 +506,23 @@ export class MeetingAssistantTools {
         rec['aiChatMode'] = s.aiChatMode;
         rec['captionDisplayMode'] = s.captionDisplayMode;
         rec['translationWorkingMode'] = s.translationWorkingMode;
+        const rawJson: string = JSON.stringify(rec);
+        const labelsJson: string = executor.getUiGroundingLabelsJson !== undefined
+          ? executor.getUiGroundingLabelsJson()
+          : '{}';
+        const uiDetailsJson: string = BusinessNativeBridge.buildClientPreferencesUiDetails(
+          BusinessNativeBridge.UI_PLATFORM_HARMONYOS,
+          rawJson,
+          labelsJson
+        );
+        try {
+          const parsedDetails: Object = JSON.parse(uiDetailsJson) as Object;
+          if (parsedDetails !== null && typeof parsedDetails === 'object') {
+            rec['uiDetails'] = parsedDetails;
+          }
+        } catch (_err) {
+          // Ignore malformed JSON from bridge; base preference payload remains intact.
+        }
         return JSON.stringify(rec);
       }
       if (toolId === 'list_media_devices') {
@@ -1591,7 +1622,10 @@ export class MeetingAssistantTools {
 
     if (MeetingAssistantTools.hasArg(args, 'audio_route')) {
       const rawRoute: string = MeetingAssistantTools.requireTextArg(args, 'audio_route', 24, false).toLowerCase();
-      if (['speaker', 'bluetooth', 'bluetooth_sco', 'earpiece', 'system', 'system_default'].indexOf(rawRoute) < 0) {
+      if ([
+        'speaker', 'bluetooth', 'bluetooth_sco', 'earpiece', 'system', 'system_default',
+        'wired', 'wired_headset', 'nearlink', 'usb', 'usb_audio'
+      ].indexOf(rawRoute) < 0) {
         throw new AssistantPolicyError(isEn ? 'Unsupported audio route.' : '不支持的音频输出路由。');
       }
       norm['audio_route'] = rawRoute;
@@ -2995,13 +3029,13 @@ export class MeetingAssistantTools {
       addField('enable_microphone_on_join', 'boolean');
       addField('enable_camera_on_join', 'boolean');
       addField('mirror_mode', 'string', false, ['off', 'local_only', 'local_and_remote']);
-      addField('camera_video_codec', 'string', false, ['auto', 'h264', 'h265', 'av1']);
+      addField('camera_video_codec', 'string', false, ['auto', 'h264', 'h265', 'vp8', 'vp9', 'av1']);
       addField('screen_share_resolution', 'string', false, ['1080p', '1440p']);
       addField('screen_share_fps', 'integer');
       addField('all_meetings_e2ee', 'boolean');
       addField('quick_meetings_e2ee', 'boolean');
       addField('theme', 'string', false, ['dark', 'obsidian', 'teal', 'light', 'business_light']);
-      addField('audio_route', 'string', false, ['speaker', 'bluetooth', 'earpiece', 'system']);
+      addField('audio_route', 'string', false, ['speaker', 'bluetooth', 'earpiece', 'system', 'wired_headset', 'nearlink', 'usb_audio']);
       addField('keep_screen_on', 'boolean');
       addField('prefer_front_camera', 'boolean');
       addField('share_privacy_shield', 'boolean');

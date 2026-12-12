@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 
 SOURCE_PATHS = [
     ".gitignore", "CMakeLists.txt", "CMakePresets.json", "LICENSE", "README.md",
-    "configure.bat", "configure.sh", "build", "cmake", "src", "packaging",
+    "build", "cmake", "src", "packaging",
     "samples/CMakeLists.txt", "samples/simple_room.cpp",
 ]
 

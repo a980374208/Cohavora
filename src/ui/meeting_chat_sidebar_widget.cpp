@@ -4,6 +4,7 @@
 #include "src/core/meeting_chat_store.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/effect_background.h"
 #include "src/ui/meeting_chat_item_delegate.h"
 #include "src/ui/meeting_chat_model.h"
 
@@ -472,7 +473,7 @@ void MeetingChatSidebarWidget::setupUi() {
     // 1. Top Header (title + search toggle + export + close)
     auto *headerWidget = new QWidget(this);
     headerWidget->setObjectName(QStringLiteral("ChatHeader"));
-    headerWidget->setMinimumHeight(46);
+    headerWidget->setMinimumHeight(56);
     headerWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *headerLayout = new QHBoxLayout(headerWidget);
     headerLayout->setContentsMargins(16, 6, 10, 6);
@@ -483,7 +484,7 @@ void MeetingChatSidebarWidget::setupUi() {
     _titleLabel->setWordWrap(false);
     headerLayout->addWidget(_titleLabel);
 
-    headerLayout->addStretch();
+    MeetingUI::installHeaderEffect(headerWidget, headerLayout);
 
     _searchToggleBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Search"), headerWidget);
     _searchToggleBtn->setObjectName(QStringLiteral("ChatHeaderActionBtn"));
@@ -502,6 +503,8 @@ void MeetingChatSidebarWidget::setupUi() {
 
     _closeBtn = new QPushButton("✕", headerWidget);
     _closeBtn->setObjectName("CloseBtn");
+    _closeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
+    _closeBtn->setToolTip(_closeBtn->accessibleName());
     _closeBtn->setCursor(Qt::PointingHandCursor);
     connect(_closeBtn, &QPushButton::clicked, this, &MeetingChatSidebarWidget::closeRequested);
     headerLayout->addWidget(_closeBtn);

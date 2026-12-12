@@ -40,6 +40,7 @@ import {
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
   CohavoraHeroCard,
+  EffectBackground, EffectInput, EffectScene, EffectState,
   CohavoraOutlineButton,
   CohavoraPalette,
   CohavoraPrimaryButton,
@@ -205,6 +206,7 @@ struct HomeMinutesRepeatListV2 {
 
 @Component({ freezeWhenInactive: true })
 export struct HomeScreen {
+  private effectInput: EffectInput = new EffectInput();
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
   @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
@@ -1113,7 +1115,7 @@ export struct HomeScreen {
 
   @Builder
   private renderAuroraHeroCard() {
-    CohavoraHeroCard({ cardPadding: 18, cardRadius: 22 }) {
+    CohavoraHeroCard({ glass: true, cardPadding: 18, cardRadius: 22 }) {
       Column({ space: 14 }) {
         Row() {
           Column({ space: 3 }) {
@@ -1233,10 +1235,17 @@ export struct HomeScreen {
   @Builder
   private renderJoinSheetContent() {
     Column({ space: 12 }) {
-      Text(this.t('join_sheet_title'))
-        .fontSize(17)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette().text)
+      Stack({ alignContent: Alignment.Start }) {
+        if (!this.hasActiveMeeting) {
+          EffectBackground({ scene: EffectScene.PANEL })
+        }
+        Text(this.t('join_sheet_title'))
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+      }
+      .width('100%')
+      .height(48)
         .width('100%')
 
       Column({ space: 4 }) {
@@ -1395,10 +1404,17 @@ export struct HomeScreen {
   @Builder
   private renderScheduleSheetContent() {
     Column({ space: 12 }) {
-      Text(this.editingMeetingId.length > 0 ? this.t('schedule_edit_title') : this.t('schedule_sheet_title'))
-        .fontSize(17)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette().text)
+      Stack({ alignContent: Alignment.Start }) {
+        if (!this.hasActiveMeeting) {
+          EffectBackground({ scene: EffectScene.PANEL })
+        }
+        Text(this.editingMeetingId.length > 0 ? this.t('schedule_edit_title') : this.t('schedule_sheet_title'))
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+      }
+      .width('100%')
+      .height(48)
         .width('100%')
 
       Column({ space: 4 }) {
@@ -1568,41 +1584,48 @@ export struct HomeScreen {
   private renderDetailSheetContent() {
     Column({ space: 12 }) {
       if (this.inspectedMeeting !== null) {
-        Row({ space: 6 }) {
-          Text(this.inspectedMeeting.title)
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().text)
-            .layoutWeight(1)
-          if (this.inspectedMeeting.canCancel) {
-            Button(this.t('detail_edit_btn'))
+        Stack() {
+          if (!this.hasActiveMeeting) {
+            EffectBackground({ scene: EffectScene.PANEL })
+          }
+          Row({ space: 6 }) {
+            Text(this.inspectedMeeting.title)
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().text)
+              .layoutWeight(1)
+            if (this.inspectedMeeting.canCancel) {
+              Button(this.t('detail_edit_btn'))
+                .height(32)
+                .borderRadius(999)
+                .fontSize(11.5)
+                .fontColor(this.palette().text)
+                .backgroundColor(this.palette().surfaceAlt)
+                .onClick(() => {
+                  if (this.inspectedMeeting !== null) {
+                    this.openEditScheduleSheet(this.inspectedMeeting);
+                  }
+                })
+            }
+            Button(this.t('detail_copy_invite'))
               .height(32)
               .borderRadius(999)
               .fontSize(11.5)
-              .fontColor(this.palette().text)
-              .backgroundColor(this.palette().surfaceAlt)
+              .fontColor(this.palette().accent)
+              .backgroundColor(this.palette().accentSoft)
               .onClick(() => {
                 if (this.inspectedMeeting !== null) {
-                  this.openEditScheduleSheet(this.inspectedMeeting);
+                  const text: string =
+                    `${this.inspectedMeeting.title}\nID: ${this.inspectedMeeting.meetingNumber}\n${AppLocale.formatMonthDayTime(this.inspectedMeeting.startTimeMs)}`;
+                  this.copyPlainText(text, this.t('copied_invite_toast'));
                 }
               })
           }
-          Button(this.t('detail_copy_invite'))
-            .height(32)
-            .borderRadius(999)
-            .fontSize(11.5)
-            .fontColor(this.palette().accent)
-            .backgroundColor(this.palette().accentSoft)
-            .onClick(() => {
-              if (this.inspectedMeeting !== null) {
-                const text: string =
-                  `${this.inspectedMeeting.title}\nID: ${this.inspectedMeeting.meetingNumber}\n${AppLocale.formatMonthDayTime(this.inspectedMeeting.startTimeMs)}`;
-                this.copyPlainText(text, this.t('copied_invite_toast'));
-              }
-            })
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
-        .alignItems(VerticalAlign.Center)
+        .height(LayoutPolicy.wrapContent)
 
         if (isScheduledMeetingE2eeEnabled(this.inspectedMeeting)) {
           StatusBadgePill({
@@ -1762,10 +1785,17 @@ export struct HomeScreen {
   private renderRecordSheetContent() {
     Column({ space: 12 }) {
       if (this.inspectedRecord !== null) {
-        Text(this.t('record_detail_title'))
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().text)
+        Stack({ alignContent: Alignment.Start }) {
+          if (!this.hasActiveMeeting) {
+            EffectBackground({ scene: EffectScene.PANEL })
+          }
+          Text(this.t('record_detail_title'))
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+        }
+        .width('100%')
+        .height(48)
           .width('100%')
 
         Text(this.inspectedRecord.title)
@@ -1854,10 +1884,17 @@ export struct HomeScreen {
   @Builder
   private renderEditProfileSheetContent() {
     Column({ space: 12 }) {
-      Text(this.t('profile_edit_title'))
-        .fontSize(17)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette().text)
+      Stack({ alignContent: Alignment.Start }) {
+        if (!this.hasActiveMeeting) {
+          EffectBackground({ scene: EffectScene.PANEL })
+        }
+        Text(this.t('profile_edit_title'))
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+      }
+      .width('100%')
+      .height(48)
         .width('100%')
 
       Column({ space: 4 }) {
@@ -2240,51 +2277,58 @@ export struct HomeScreen {
   @Builder
   private renderMinutesHistorySheetContent() {
     Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        Text(this.t('minutes_history_title'))
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().text)
-          .layoutWeight(1)
-
-        if (this.inspectedMinutes !== null) {
-          Button(this.t('minutes_back_list'))
-            .height(28)
-            .fontSize(11)
+      Stack() {
+        if (!this.hasActiveMeeting) {
+          EffectBackground({ scene: EffectScene.PANEL })
+        }
+        Row({ space: 8 }) {
+          Text(this.t('minutes_history_title'))
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().text)
-            .backgroundColor(this.palette().surfaceAlt)
-            .borderRadius(999)
-            .onClick(() => {
-              this.inspectedMinutes = null;
-            })
-        } else {
-          Button(this.t('minutes_ai_settings_btn'))
+            .layoutWeight(1)
+
+          if (this.inspectedMinutes !== null) {
+            Button(this.t('minutes_back_list'))
+              .height(28)
+              .fontSize(11)
+              .fontColor(this.palette().text)
+              .backgroundColor(this.palette().surfaceAlt)
+              .borderRadius(999)
+              .onClick(() => {
+                this.inspectedMinutes = null;
+              })
+          } else {
+            Button(this.t('minutes_ai_settings_btn'))
+              .height(28)
+              .fontSize(11)
+              .fontColor(this.palette().accent)
+              .backgroundColor(this.palette().accentSoft)
+              .borderRadius(999)
+              .onClick(() => {
+                this.closeSheet();
+                this.callbacks.onOpenAiMinutes();
+              })
+          }
+
+          Button('✕')
+            .width(28)
             .height(28)
-            .fontSize(11)
-            .fontColor(this.palette().accent)
-            .backgroundColor(this.palette().accentSoft)
+            .padding(0)
             .borderRadius(999)
+            .fontSize(12)
+            .fontColor(this.palette().textSub)
+            .backgroundColor(this.palette().surfaceAlt)
+            .accessibilityText(AppStrings.get('a11y_btn_close'))
             .onClick(() => {
               this.closeSheet();
-              this.callbacks.onOpenAiMinutes();
             })
         }
-
-        Button('✕')
-          .width(28)
-          .height(28)
-          .padding(0)
-          .borderRadius(999)
-          .fontSize(12)
-          .fontColor(this.palette().textSub)
-          .backgroundColor(this.palette().surfaceAlt)
-          .accessibilityText(AppStrings.get('a11y_btn_close'))
-          .onClick(() => {
-            this.closeSheet();
-          })
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .height(LayoutPolicy.wrapContent)
 
       if (this.inspectedMinutes !== null) {
         Column({ space: 10 }) {
@@ -2394,32 +2438,39 @@ export struct HomeScreen {
   @Builder
   private renderActiveSessionsSheetContent() {
     Column({ space: 12 }) {
-      Row() {
-        Column({ space: 2 }) {
-          Text(this.t('sessions_sheet_title'))
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().text)
-          Text(this.t('sessions_sheet_subtitle'))
-            .fontSize(12)
-            .fontColor(this.palette().textSub)
+      Stack() {
+        if (!this.hasActiveMeeting) {
+          EffectBackground({ scene: EffectScene.PANEL })
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+        Row() {
+          Column({ space: 2 }) {
+            Text(this.t('sessions_sheet_title'))
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().text)
+            Text(this.t('sessions_sheet_subtitle'))
+              .fontSize(12)
+              .fontColor(this.palette().textSub)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
 
-        Text(this.t('sessions_refresh'))
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.activeSessionsLoading ? this.palette().textMuted : this.palette().accent)
-          .onClick(() => {
-            if (!this.activeSessionsLoading) {
-              this.callbacks.onRefreshActiveSessions?.();
-            }
-          })
+          Text(this.t('sessions_refresh'))
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.activeSessionsLoading ? this.palette().textMuted : this.palette().accent)
+            .onClick(() => {
+              if (!this.activeSessionsLoading) {
+                this.callbacks.onRefreshActiveSessions?.();
+              }
+            })
+        }
+        .width('100%')
+        .padding({ right: 44 })
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .padding({ right: 44 })
-      .alignItems(VerticalAlign.Center)
+      .height(LayoutPolicy.wrapContent)
 
       if (this.activeSessionsLoading && this.activeSessionsCount === 0) {
         Row({ space: 8 }) {
@@ -2602,7 +2653,7 @@ export struct HomeScreen {
         }
       } else if (this.scheduleCount === 0) {
         ListItem() {
-          CohavoraCard({ cardPadding: 16, cardRadius: 16 }) {
+          CohavoraCard({ glass: true, cardPadding: 16, cardRadius: 16 }) {
             Column({ space: 4 }) {
               Text(this.t('empty_schedule_title'))
                 .fontSize(13.5)
@@ -2738,36 +2789,49 @@ export struct HomeScreen {
         })
       }
 
-      if (this.isWideLayout) {
-        Row({ space: 16 }) {
-          Scroll() {
-            Column({ space: 12 }) {
-              if (this.hasActiveMeeting) {
-                this.renderActiveMeetingBanner()
+      Stack() {
+        if (!this.hasActiveMeeting) {
+          EffectBackground({ scene: EffectScene.HOME, input: this.effectInput,
+            phase: this.sheetVisible ? EffectState.SUSPENDED : EffectState.IDLE })
+        }
+        Column() {
+          if (this.isWideLayout) {
+            Row({ space: 16 }) {
+              Scroll() {
+                Column({ space: 12 }) {
+                  if (this.hasActiveMeeting) {
+                    this.renderActiveMeetingBanner()
+                  }
+                  this.renderAuroraHeroCard()
+                  this.renderQuickActionPills()
+                  this.renderHomeAssistantEntry()
+                }
+                .width('100%')
+                .padding({ left: 16, top: 12, bottom: this.effectiveBottomInsetVp() })
               }
-              this.renderAuroraHeroCard()
-              this.renderQuickActionPills()
-              this.renderHomeAssistantEntry()
+              .width('44%')
+              .height('100%')
+              .align(Alignment.TopStart)
+              .scrollBar(BarState.Off)
+
+              Column() {
+                this.renderCatalogLists()
+              }
+              .layoutWeight(1)
+              .height('100%')
             }
             .width('100%')
-            .padding({ left: 16, top: 12, bottom: this.effectiveBottomInsetVp() })
-          }
-          .width('44%')
-          .height('100%')
-          .align(Alignment.TopStart)
-          .scrollBar(BarState.Off)
-
-          Column() {
+            .layoutWeight(1)
+          } else {
             this.renderCatalogLists()
           }
-          .layoutWeight(1)
-          .height('100%')
         }
         .width('100%')
-        .layoutWeight(1)
-      } else {
-        this.renderCatalogLists()
+        .height('100%')
       }
+      .width('100%')
+      .layoutWeight(1)
+      .onTouch((event: TouchEvent) => this.effectInput.handle(event))
     }
     .id(CohavoraTestTags.HOME_SCREEN)
     .width('100%')

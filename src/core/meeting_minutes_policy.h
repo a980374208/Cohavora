@@ -53,15 +53,30 @@ inline Selection Extract(const std::vector<Line>& lines, std::size_t max_highlig
             result.highlights.push_back(i);
         }
         if (result.decisions.size() < 8 &&
-            HasCue(folded, {"决定", "确认", "达成一致", "同意", "结论", "定下来",
-                            "decided", "agreed", "confirmed", "conclusion"}) &&
+            HasCue(folded, {
+                // English decision cues
+                "decided", "agreed", "confirmed", "conclusion",
+                // Chinese UTF-8 decision cues: decide, confirm, reach consensus, agree, conclusion, finalize
+                "\xE5\x86\xB3\xE5\xAE\x9A", "\xE7\xA1\xAE\xE8\xAE\xA4",
+                "\xE8\xBE\xBE\xE6\x88\x90\xE4\xB8\x80\xE8\x87\xB4", "\xE5\x90\x8C\xE6\x84\x8F",
+                "\xE7\xBB\x93\xE8\xAE\xBA", "\xE5\xAE\x9A\xE4\xB8\x8B\xE6\x9D\xA5"
+            }) &&
             decisions.insert(key).second) {
             result.decisions.push_back(i);
         }
         if (result.tasks.size() < max_tasks &&
-            HasCue(folded, {"负责", "跟进", "待办", "需要", "下周", "明天", "安排",
-                            "完成", "提交", "修复", "排查", "评审", "对齐", "整理",
-                            "todo", "action", "follow up", "will "}) &&
+            HasCue(folded, {
+                // English task cues
+                "todo", "action", "follow up", "will ",
+                // Chinese UTF-8 task cues: responsible, follow up, todo, need, next week, tomorrow, arrange, complete, submit, fix, investigate, review, align, organize
+                "\xE8\xB4\x9F\xE8\xB4\xA3", "\xE8\xB7\x9F\xE8\xBF\x9B",
+                "\xE5\xBE\x85\xE5\x8A\x9E", "\xE9\x9C\x80\xE8\xA6\x81",
+                "\xE4\xB8\x8B\xE5\x91\xA8", "\xE6\x98\x8E\xE5\xA4\xA9",
+                "\xE5\xAE\x89\xE6\x8E\x92", "\xE5\xAE\x8C\xE6\x88\x90",
+                "\xE6\x8F\x90\xE4\xBA\xA4", "\xE4\xBF\xAE\xE5\xA4\x8D",
+                "\xE6\x8E\x92\xE6\x9F\xA5", "\xE8\xAF\x84\xE5\xAE\xA1",
+                "\xE5\xAF\xB9\xE9\xBD\x90", "\xE6\x95\xB4\xE7\x90\x86"
+            }) &&
             actions.insert(folded).second) {
             result.tasks.push_back(i);
         }

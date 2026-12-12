@@ -10,6 +10,16 @@ function reg(key: string, zh: string, en: string): void {
   EN_STRINGS.set(key, en);
 }
 
+// UI grounding labels
+reg('grounding_home_today_upcoming', '今日与近期日程', 'Upcoming Schedule');
+reg('grounding_home_recent_history', '最近会议与纪要', 'Recent History & Minutes');
+reg('grounding_contacts_directory_results', '全员目录搜索结果', 'Directory Search Results');
+reg('grounding_harmony_encoder_auto', '自动优选', 'Auto');
+reg('grounding_harmony_encoder_software', '仅软件编码', 'Software');
+reg('grounding_harmony_encoder_ohos_avcodec', '仅硬件编码 (ohos_avcodec)', 'Hardware (ohos_avcodec)');
+reg('grounding_audio_route_bluetooth', '蓝牙耳机', 'Bluetooth');
+reg('grounding_share_quality_smooth', '流畅优先 (1080p 30fps)', 'Smooth (1080p 30fps)');
+
 // App & Tabs
 reg('app_name', 'Cohavora', 'Cohavora');
 reg('nav_home', '首页', 'Home');
