@@ -18,6 +18,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.cohavora.core.model.AppStringRef
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.ResolvedAppLanguage
 
@@ -126,6 +127,7 @@ val BusinessLightPalette = CohavoraPalette(
     isDark = false
 )
 
+val LocalVisualEffectMode = staticCompositionLocalOf { VisualEffectMode.Nebula }
 val LocalCohavoraPalette = staticCompositionLocalOf { ObsidianPalette }
 
 val LocalAppLanguage = staticCompositionLocalOf { ResolvedAppLanguage.English }
@@ -170,6 +172,7 @@ fun paletteFor(mode: AppearanceMode): CohavoraPalette = when (mode) {
 @Composable
 fun CohavoraTheme(
     appearanceMode: AppearanceMode = AppearanceMode.Obsidian,
+    visualEffectMode: VisualEffectMode = VisualEffectMode.Nebula,
     content: @Composable () -> Unit
 ) {
     val p = paletteFor(appearanceMode)
@@ -205,7 +208,7 @@ fun CohavoraTheme(
         )
     }
 
-    CompositionLocalProvider(LocalCohavoraPalette provides p) {
+    CompositionLocalProvider(LocalCohavoraPalette provides p, LocalVisualEffectMode provides visualEffectMode) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = CohavoraTypography,
@@ -213,3 +216,11 @@ fun CohavoraTheme(
         )
     }
 }
+
+val CohavoraPalette.scheduleGlass: Color
+    @Composable get() = surface.copy(alpha = when {
+        LocalVisualEffectMode.current == VisualEffectMode.Simple -> 1f
+        isDark -> 0.55f
+        accent.green > accent.blue -> 0.60f
+        else -> 0.65f
+    })

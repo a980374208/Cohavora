@@ -691,4 +691,8 @@
     <string name="settings_media_effects_reshape_active">五官微调开启</string>
     <string name="settings_media_effects_open_video_btn">美颜</string>
     <string name="settings_combo_custom">自定义</string>
+    <string name="settings_fx_title">背景特效</string>
+    <string name="settings_fx_simple">简约</string>
+    <string name="settings_fx_nebula">星云</string>
+    <string name="settings_fx_moonlight">星月</string>
 </resources>

@@ -89,6 +89,7 @@ private:
     bool _editingMinutes = false;
     bool _isAtBottom = true;
 
+    QWidget *_header = nullptr;
     QLabel *_titleLabel = nullptr;
     QLabel *_statusBadgeLabel = nullptr;
     QPushButton *_toggleTranscribeBtn = nullptr;

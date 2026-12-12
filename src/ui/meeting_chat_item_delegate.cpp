@@ -383,6 +383,8 @@ void MeetingChatItemDelegate::paint(
         : Theme::color(Theme::ColorRole::Border);
     if (item.isPrivate) {
         bubbleBorder.setAlpha(170);
+    } else {
+        bubbleBorder.setAlpha(100);
     }
 
     const bool useImageCard = item.type == ChatMessageType::Image &&
@@ -487,7 +489,7 @@ void MeetingChatItemDelegate::paint(
     } else {
         painter->setPen(item.isMine && !item.isPrivate ? Qt::NoPen : QPen(bubbleBorder, 1));
         painter->setBrush(bubbleBg);
-        painter->drawRoundedRect(layout.bubbleRect, 10, 10);
+        painter->drawRoundedRect(layout.bubbleRect, 13, 13);
 
         painter->setFont(bodyFont);
         painter->setPen(item.isMine ? Theme::color(Theme::ColorRole::OnAccent) : Theme::color(Theme::ColorRole::Text));

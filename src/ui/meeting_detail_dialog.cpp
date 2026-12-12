@@ -4,6 +4,7 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/effect_background.h"
 #include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/meeting_detail_dialog.h"
 
@@ -116,6 +117,7 @@ MeetingDetailDialog::MeetingDetailDialog(
 	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-detail-dialog-this");
 
 	auto *root = new QVBoxLayout(this);
+	MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
 	root->setContentsMargins(28, 24, 28, 24);
 	root->setSpacing(15);
 	_titleLabel = detailValue(this);
@@ -513,6 +515,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	minutesLayout->addLayout(minutesToolbar);
 
 	auto *minutesStack = new QStackedWidget(minutesTab);
+	installEffect(minutesTab, EffectScene::Minutes, minutesStack);
 	auto *minutesBrowser = new QTextBrowser(minutesStack);
 	minutesBrowser->setObjectName(QStringLiteral("MinutesPreviewView"));
 	minutesBrowser->setReadOnly(true);
@@ -567,6 +570,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 
 	auto *minutesService = new OpenMeeting::MeetingMinutesService(_agentCoordinator, nullptr, &dialog);
 	connect(minutesService, &OpenMeeting::MeetingMinutesService::generatingChanged, &dialog, [&](bool busy) {
+		setEffectState(minutesTab, busy ? EffectState::Processing : EffectState::Idle);
 		regenBtn->setEnabled(!busy && !archive.entries.isEmpty());
 		regenBtn->setText(busy
 			? QCoreApplication::translate("MeetingUI", "Generating...")
@@ -574,6 +578,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	});
 	connect(minutesService, &OpenMeeting::MeetingMinutesService::minutesGenerated, &dialog,
 		[&](const OpenMeeting::MeetingMinutesDocument &doc) {
+			setEffectState(minutesTab, doc.isAiGenerated ? EffectState::Completed : EffectState::Idle);
 			archive.minutes = doc;
 			if (!store.saveMinutes(scope, _meetingId, archive.minutes)) {
 				minutesMeta->setText(QCoreApplication::translate("MeetingUI", "Could not save meeting history."));
@@ -584,6 +589,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 		});
 	connect(minutesService, &OpenMeeting::MeetingMinutesService::generationFailed, &dialog,
 		[&](const QString &err) {
+			setEffectState(minutesTab, EffectState::Failed);
 			minutesMeta->setText(err);
 		});
 	connect(regenBtn, &QPushButton::clicked, &dialog, [&]() {
@@ -601,6 +607,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 
 	// Tab 2: Multi-speaker Transcript (MVD)
 	auto *transcriptTab = new QWidget(tabs);
+	MeetingUI::installEffect(transcriptTab, MeetingUI::EffectScene::Panel);
 	auto *tLayout = new QVBoxLayout(transcriptTab);
 	tLayout->setContentsMargins(10, 10, 10, 10);
 	tLayout->setSpacing(8);

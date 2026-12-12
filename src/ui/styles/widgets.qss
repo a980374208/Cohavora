@@ -1189,17 +1189,17 @@ QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-side
 QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatEmptyStateLabel"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="ChatEmptyStateLabel"] {
     background-color: transparent;
-    color: @text-muted@;
-    font-size: 12px;
+    color: @text-secondary@;
+    font-size: 13px;
     font-family: "Microsoft YaHei";
 }
 
 QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatHeaderActionBtn"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="ChatHeaderActionBtn"] {
-    background-color: transparent;
-    color: @text-secondary@;
-    border: 1px solid transparent;
-    border-radius: 6px;
+    background-color: @panel-glass@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 8px;
     padding: 4px 10px;
     font-size: 12px;
     font-weight: 500;
@@ -1230,8 +1230,8 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
 QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatTitle"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="ChatTitle"] {
     color: @text@;
-    font-size: 14px;
-    font-weight: bold;
+    font-size: 16px;
+    font-weight: 600;
     font-family: "Microsoft YaHei";
 }
 
@@ -1369,6 +1369,28 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
     background-color: @accent@;
     color: @on-accent@;
 }
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="TranscriptEmptyIcon"],
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="MinutesEmptyIcon"] {
+    background: @accent-soft@;
+    border-radius: 16px;
+}
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="TranscriptEmptyTitle"] {
+    color: @text@;
+    font-size: 16px;
+    font-weight: 600;
+    background: transparent;
+}
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="TranscriptEmptyHint"] {
+    color: @text-secondary@;
+    font-size: 13px;
+    background: transparent;
+}
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="ChatHeaderActionBtn"]:focus,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptToggleBtn"]:focus,
+[uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptSecondaryBtn"]:focus {
+    border-color: @accent@;
+}
+
 
 QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="MeetingTranscriptSidebarWidget"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QWidget[objectName="MeetingTranscriptSidebarWidget"] {
@@ -1377,13 +1399,13 @@ QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-side
 
 QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptStatusBadge"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QLabel[objectName="TranscriptStatusBadge"] {
-    background-color: @surface-alt@;
+    background-color: @panel-glass@;
     border: 1px solid @border@;
     border-radius: 9px;
-    color: @text-muted@;
+    color: @text-secondary@;
     font-size: 11px;
     font-weight: 500;
-    padding: 2px 8px;
+    padding: 3px 8px;
     font-family: "Microsoft YaHei";
 }
 
@@ -1396,11 +1418,11 @@ QLabel[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sideb
 
 QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptToggleBtn"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QPushButton[objectName="TranscriptToggleBtn"] {
-    background-color: @surface-alt@;
+    background-color: @panel-glass@;
     color: @text@;
     border: 1px solid @border@;
-    border-radius: 6px;
-    padding: 4px 12px;
+    border-radius: 9px;
+    padding: 6px 12px;
     font-size: 12px;
     font-weight: 600;
     font-family: "Microsoft YaHei";
@@ -1427,9 +1449,9 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
 
 QWidget[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptTabBar"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QWidget[objectName="TranscriptTabBar"] {
-    background-color: @surface-alt@;
-    border: 1px solid @border@;
-    border-radius: 8px;
+    background-color: rgba(@accent-rgb@, 0.08);
+    border: 1px solid rgba(@accent-rgb@, 0.20);
+    border-radius: 11px;
 }
 
 QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="TranscriptTabBtn"],
@@ -1439,9 +1461,9 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
     background-color: transparent;
     color: @text-secondary@;
     border: none;
-    border-radius: 6px;
-    padding: 5px 10px;
-    font-size: 12px;
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 13px;
     font-weight: 600;
     font-family: "Microsoft YaHei";
 }
@@ -1466,11 +1488,11 @@ QLineEdit[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-si
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QLineEdit[objectName="TranscriptSearchEdit"],
 QLineEdit[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-sidebar-widget-this-3"][objectName="ChatSearchEdit"],
 [uiStyle="meeting-chat-sidebar-widget-this-3"] QLineEdit[objectName="ChatSearchEdit"] {
-    background-color: @surface@;
+    background-color: @panel-glass@;
     color: @text@;
     border: 1px solid @border@;
-    border-radius: 6px;
-    padding: 4px 8px;
+    border-radius: 9px;
+    padding: 4px 10px;
     min-height: 22px;
     font-size: 12px;
     font-family: "Microsoft YaHei";
@@ -1488,8 +1510,8 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
     background-color: @surface@;
     color: @text@;
     border: 1px solid @border@;
-    border-radius: 6px;
-    padding: 5px 10px;
+    border-radius: 8px;
+    padding: 6px 10px;
     font-size: 12px;
     font-weight: 500;
     font-family: "Microsoft YaHei";
@@ -1513,8 +1535,8 @@ QPushButton[uiStyle="meeting-chat-sidebar-widget-this-3"][uiStyle="meeting-chat-
     background-color: @accent@;
     color: @on-accent@;
     border: 1px solid @accent@;
-    border-radius: 6px;
-    padding: 5px 12px;
+    border-radius: 8px;
+    padding: 6px 10px;
     font-size: 12px;
     font-weight: 600;
     font-family: "Microsoft YaHei";
@@ -2219,8 +2241,8 @@ QWidget[uiStyle="participants-sidebar-widget-this"][uiStyle="participants-sideba
 QLabel[uiStyle="participants-sidebar-widget-this"][uiStyle="participants-sidebar-widget-this"][uiStyle="participants-sidebar-widget-this"][objectName="SidebarTitle"],
 [uiStyle="participants-sidebar-widget-this"] QLabel[objectName="SidebarTitle"] {
     color: @text@;
-    font-size: 14px;
-    font-weight: bold;
+    font-size: 16px;
+    font-weight: 600;
 }
 
 QPushButton[uiStyle="participants-sidebar-widget-this"][uiStyle="participants-sidebar-widget-this"][uiStyle="participants-sidebar-widget-this"][objectName="CloseBtn"],
@@ -2244,11 +2266,11 @@ QPushButton[uiStyle="participants-sidebar-widget-this"][uiStyle="participants-si
 
 QLineEdit[uiStyle="participants-sidebar-widget-this"][uiStyle="participants-sidebar-widget-this"][uiStyle="participants-sidebar-widget-this"][objectName="SearchEdit"],
 [uiStyle="participants-sidebar-widget-this"] QLineEdit[objectName="SearchEdit"] {
-    background-color: @surface@;
+    background-color: @surface-alt@;
     border: 1px solid @border@;
-    border-radius: 4px;
+    border-radius: 9px;
     color: @text@;
-    padding: 4px 8px;
+    padding: 4px 10px;
     font-size: 12px;
 }
 
@@ -2440,7 +2462,7 @@ QWidget[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle=
 
 QLabel[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][objectName="dialogTitle"],
 [uiStyle="settings-dialog-this"] QLabel[objectName="dialogTitle"] {
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
     color: @text@;
     background: transparent;
@@ -2468,8 +2490,8 @@ QPushButton[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiSt
     background: transparent;
 }
 [uiStyle="settings-dialog-this"] QLabel[objectName="settingsSidebarTitle"] {
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 16px;
+    font-weight: 600;
     color: @text@;
     background: transparent;
 }
@@ -2515,18 +2537,18 @@ QListView[uiStyle="settings-dialog-this"][uiStyle="settings-dialog-this"][uiStyl
 }
 
 [uiStyle="settings-dialog-this"] QFrame[objectName="settingsCard"] {
-    background: @surface@;
+    background: @panel-glass@;
     border: 1px solid @border@;
-    border-radius: 12px;
+    border-radius: 14px;
 }
 [uiStyle="settings-dialog-this"] QWidget[objectName="settingsCardHeader"] {
     background: transparent;
-    border-bottom: 1px solid @border@;
+    border-bottom: 1px solid rgba(@text-rgb@, 0.09);
 }
 [uiStyle="settings-dialog-this"] QLabel[objectName="settingsCardTitle"] {
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
-    color: @text-secondary@;
+    color: @text@;
     background: transparent;
 }
 [uiStyle="settings-dialog-this"] QWidget[objectName="settingsCardBody"] {
@@ -3779,7 +3801,7 @@ QWidget#mainCenterColumn[uiStyle="main-home-window"] {
 
 /* Main window schedule card */
 [uiStyle="schedule-card-widget"] QFrame#scheduleCardFrame {
-    background: @surface@;
+    background: @schedule-glass@;
     border: 1px solid @border@;
     border-radius: 12px;
 }

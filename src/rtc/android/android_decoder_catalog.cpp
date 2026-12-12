@@ -11,6 +11,8 @@
 #include <mutex>
 #include <vector>
 
+#include "media_resource_probe.h"
+
 namespace livekit::android {
 namespace {
 
@@ -232,6 +234,7 @@ std::vector<AndroidCodecCandidate> FallbackProbeByMime(const char* mime_type) {
     if (!mime_type || !*mime_type) return out;
     AMediaCodec* codec = AMediaCodec_createDecoderByType(mime_type);
     if (!codec) return out;
+    media_codecs.acquire();
 
     AndroidCodecCandidate candidate;
     if (__builtin_available(android 28, *)) {
@@ -242,6 +245,7 @@ std::vector<AndroidCodecCandidate> FallbackProbeByMime(const char* mime_type) {
         }
     }
     AMediaCodec_delete(codec);
+    media_codecs.release();
 
     if (!candidate.name.empty()) {
         out.push_back(std::move(candidate));

@@ -1724,11 +1724,20 @@ export class CopilotSessionCoordinator {
       }
       if (args['audio_route'] !== undefined) {
         const rawRoute: string = JsonFieldReader.str(args, 'audio_route').toLowerCase();
-        const routeKind: AudioRouteKind = rawRoute === 'earpiece'
-          ? AudioRouteKind.EARPIECE
-          : (rawRoute === 'bluetooth' || rawRoute === 'bluetooth_sco'
-              ? AudioRouteKind.BLUETOOTH
-              : AudioRouteKind.SPEAKER);
+        let routeKind: AudioRouteKind = AudioRouteKind.SPEAKER;
+        if (rawRoute === 'system' || rawRoute === 'system_default') {
+          routeKind = AudioRouteKind.SYSTEM_DEFAULT;
+        } else if (rawRoute === 'earpiece') {
+          routeKind = AudioRouteKind.EARPIECE;
+        } else if (rawRoute === 'bluetooth' || rawRoute === 'bluetooth_sco') {
+          routeKind = AudioRouteKind.BLUETOOTH;
+        } else if (rawRoute === 'wired' || rawRoute === 'wired_headset') {
+          routeKind = AudioRouteKind.WIRED_HEADSET;
+        } else if (rawRoute === 'nearlink') {
+          routeKind = AudioRouteKind.NEARLINK;
+        } else if (rawRoute === 'usb' || rawRoute === 'usb_audio') {
+          routeKind = AudioRouteKind.USB_AUDIO;
+        }
         this.meetingEngine.getAudioRouteController().selectRoute(routeKind);
       }
       if (args['share_privacy_shield'] !== undefined || args['share_quality_mode'] !== undefined) {
@@ -1738,7 +1747,7 @@ export class CopilotSessionCoordinator {
         }
         if (args['share_quality_mode'] !== undefined) {
           const rawQ: string = JsonFieldReader.str(args, 'share_quality_mode').toLowerCase();
-          nextShare.highClarity = rawQ === 'clarity' || rawQ === 'high' || rawQ === '1080p' || rawQ === '1440p';
+          nextShare.highClarity = rawQ === 'clarity' || rawQ === 'high' || rawQ === '1440p';
         }
         this.host.updateShareOptions(nextShare);
       }

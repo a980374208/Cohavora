@@ -1,6 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
+#include "src/ui/visual_mode.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/frameless_dialog_frame.h"
 
@@ -76,6 +77,8 @@ constexpr auto kComboPopupCleanupProperty = "meetingUiComboPopupCleanup";
 constexpr auto kAutoChromeProperty = "meetingUiAutoChrome";
 constexpr auto kNoAutoChromeProperty = "meetingUiNoAutoChrome";
 constexpr int kAutoTitleBarHeight = 40;
+constexpr auto kVisualModeSetting = "ui/visualEffectMode";
+VisualMode currentMode = VisualMode::Nebula;
 constexpr auto kThemeSetting = "ui/theme";
 
 class ThemeRuntime;
@@ -167,6 +170,13 @@ QString renderSheet(QString sheet) {
 		return QStringLiteral("%1, %2, %3").arg(value.red()).arg(value.green()).arg(value.blue());
 	};
 	sheet.replace(QStringLiteral("@text-rgb@"), rgba(color(ColorRole::Text)));
+	const auto surface = color(ColorRole::Surface);
+	const auto accent = color(ColorRole::Accent);
+	const int glassAlpha = currentMode == VisualMode::Simple ? 255 : surface.lightness() < 128 ? 140 : (accent.green() > accent.blue() ? 153 : 166);
+	sheet.replace(QStringLiteral("@panel-glass@"), QStringLiteral("rgba(%1, %2)")
+		.arg(rgba(surface)).arg(std::min(255, glassAlpha + 55)));
+	sheet.replace(QStringLiteral("@schedule-glass@"),
+		QStringLiteral("rgba(%1, %2)").arg(rgba(surface)).arg(glassAlpha));
 	sheet.replace(QStringLiteral("@surface-rgb@"), rgba(color(ColorRole::Surface)));
 	sheet.replace(QStringLiteral("@accent-rgb@"), rgba(color(ColorRole::Accent)));
 	sheet.replace(QStringLiteral("@success-rgb@"), rgba(color(ColorRole::Success)));
@@ -995,6 +1005,9 @@ public:
 			if (!file.open(QIODevice::ReadOnly)) qFatal("Cannot load the application theme resource");
 			sheet_ += QString::fromUtf8(file.readAll()) + QLatin1Char('\n');
 		}
+		const auto mode = QSettings().value(QString::fromLatin1(kVisualModeSetting)).toString();
+		currentMode = mode == QStringLiteral("off") ? VisualMode::Simple
+			: mode == QStringLiteral("moonlight") ? VisualMode::Moonlight : VisualMode::Nebula;
 		const auto saved = QSettings().value(QString::fromLatin1(kThemeSetting), QStringLiteral("system")).toString();
 		selected = themeFromId(saved);
 		if (saved != themeId(selected)) QSettings().setValue(QString::fromLatin1(kThemeSetting), themeId(selected));
@@ -1018,7 +1031,8 @@ public:
 		value = themeFromId(themeId(value));
 		const bool selectionChanged = selected != value;
 		selected = value;
-		QSettings().setValue(QString::fromLatin1(kThemeSetting), themeId(selected));
+		if (selectionChanged || !QSettings().contains(QString::fromLatin1(kThemeSetting)))
+			QSettings().setValue(QString::fromLatin1(kThemeSetting), themeId(selected));
 		if (selected == Theme::System) probeSystem();
 		apply(selectionChanged);
 	}
@@ -1213,6 +1227,19 @@ QColor color(ColorRole role) {
 	const auto &colors = themeColors(effectiveTheme());
 	Q_ASSERT(index < colors.size());
 	return QColor(QString::fromLatin1(colors[index < colors.size() ? index : 5]));
+}
+
+VisualMode visualMode() { return currentMode; }
+
+void setVisualMode(VisualMode mode) {
+	Q_ASSERT(!qApp || QThread::currentThread() == qApp->thread());
+	if (!runtime || mode == currentMode) return;
+	const bool restyle = mode == VisualMode::Simple || currentMode == VisualMode::Simple;
+	currentMode = mode;
+	QSettings().setValue(QString::fromLatin1(kVisualModeSetting),
+		mode == VisualMode::Simple ? QStringLiteral("off") :
+		mode == VisualMode::Moonlight ? QStringLiteral("moonlight") : QStringLiteral("nebula"));
+	runtime->apply(true, restyle);
 }
 
 void setTheme(Theme theme) {

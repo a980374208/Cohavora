@@ -1,6 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
+#include "src/ui/effect_background.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/app_theme.h"
 #include "src/ui/frameless_dialog_frame.h"
@@ -93,6 +94,7 @@ MeetingListDialog::MeetingListDialog(
 	_historyModel = new MeetingListModel(this);
 
 	auto *root = new QVBoxLayout(this);
+	MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
 	root->setContentsMargins(24, 20, 24, 20);
 	root->setSpacing(12);
 	auto *heading = new QLabel(QCoreApplication::translate("MeetingUI", "Meeting Schedule"), this);

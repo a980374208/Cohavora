@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "native_image_reader.h"
+#include "media_resource_probe.h"
 #include "render/native_video_frame_contract.h"
 #include "rtc/video_frame.h"
 #include "rtc/video_source.h"
@@ -235,6 +236,7 @@ NativeImageReader::State::~State() {
         }
         reader = nullptr;
     }
+    if (window) reader_windows.release();
 }
 
 NativeImageReader::Frame::Frame(std::shared_ptr<State> state, void* image, SyncFd ready,
@@ -242,6 +244,7 @@ NativeImageReader::Frame::Frame(std::shared_ptr<State> state, void* image, SyncF
     : state_(std::move(state)), image_(image), ready_(std::move(ready)),
       descriptor_(descriptor) {
     descriptor_.release_owner = this;
+    image_leases.acquire();
     descriptor_.release_fn = &ReleaseDescriptor;
 }
 
@@ -406,6 +409,7 @@ void NativeImageReader::Frame::Release(SyncFd retirement) noexcept {
     if (__builtin_available(android 26, *)) {
         AImage_deleteAsync(image, fenced ? retirement.take() : ready_.take());
     }
+    image_leases.release();
     ready_ = SyncFd{};
     std::lock_guard lock(state_->mutex);
     ++state_->stats.released;
@@ -446,6 +450,7 @@ std::unique_ptr<NativeImageReader> NativeImageReader::Create(int width, int heig
             return {};
         }
         if (state->window) {
+            reader_windows.acquire();
             std::weak_ptr<State> weak_state = state;
             ListenerInstallerFn installer = [weak_state](std::function<void()> cb) -> bool {
                 auto locked_state = weak_state.lock();
@@ -593,6 +598,7 @@ public:
         if (external_hb_) {
             if (__builtin_available(android 26, *)) {
                 AHardwareBuffer_acquire(external_hb_);
+                buffer_refs.acquire();
             }
         }
         RegisterLiveNativeBuffer(this);
@@ -628,6 +634,7 @@ public:
         if (external_hb_) {
             if (__builtin_available(android 26, *)) {
                 AHardwareBuffer_release(external_hb_);
+                buffer_refs.release();
             }
             external_hb_ = nullptr;
         }

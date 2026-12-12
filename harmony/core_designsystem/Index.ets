@@ -1,6 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
+export { EffectBackground, EffectInput, EffectScene, EffectState } from './src/main/ets/EffectBackground';
 export {
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_BOTTOM_INSET_VP_KEY,

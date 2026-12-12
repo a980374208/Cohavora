@@ -179,6 +179,7 @@ import {
   CopilotSessionHost,
   CopilotStatePatch
 } from './coordinators/CopilotSessionCoordinator';
+import { buildHarmonyUiGroundingLabelsJson } from './coordinators/HarmonyUiGroundingLabels';
 
 const LOG_TAG: string = 'AppSessionController';
 
@@ -1562,6 +1563,7 @@ export class AppSessionController
   }
 
   private applySettingsSideEffects(next: UserSettings): void {
+    CohavoraTheme.setVisualEffectMode(next.visualEffectMode);
     CohavoraTheme.setAppearanceMode(next.appearanceMode);
     let systemLang: string = '';
     try {
@@ -5742,6 +5744,18 @@ export class AppSessionController
 
   public getRestrictedDeptIds(): Array<string> {
     return this.contactsCoord.getRestrictedDeptIds();
+  }
+
+  public getUiGroundingLabelsJson(): string {
+    return buildHarmonyUiGroundingLabelsJson();
+  }
+
+  public getSharePrivacyShieldEnabled(): boolean {
+    return this.snapshot.shareOptions.privacyMode;
+  }
+
+  public getShareHighClarityEnabled(): boolean {
+    return this.snapshot.shareOptions.highClarity;
   }
 
   public isE2eeContextAuthorized(): boolean {

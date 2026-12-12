@@ -35,6 +35,8 @@
 #include <utility>
 #include <vector>
 
+#include "media_resource_probe.h"
+
 namespace livekit::android {
 namespace {
 
@@ -126,6 +128,7 @@ public:
                 AMediaCodec_stop(codec_);
             }
             AMediaCodec_delete(codec_);
+            media_codecs.release();
             codec_ = nullptr;
         }
         started_ = false;
@@ -318,6 +321,7 @@ private:
     bool OpenAndConfigureHardwareCodec() {
         codec_ = AMediaCodec_createEncoderByType(kMimeAvc);
         if (!codec_) return false;
+        media_codecs.acquire();
 
         codec_name_.clear();
         if (__builtin_available(android 28, *)) {

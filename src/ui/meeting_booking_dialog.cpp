@@ -1,6 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
+#include "src/ui/effect_background.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/meeting_booking_dialog.h"
@@ -140,6 +141,7 @@ void MeetingBookingDialog::initUi() {
 	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-booking-dialog-this");
 
 	auto *root = new QVBoxLayout(this);
+	MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
 	root->setContentsMargins(28, 24, 28, 24);
 	root->setSpacing(16);
 
