@@ -7,6 +7,9 @@ import nativeKernel, {
   RawNapiDataTrackSubscribeOptions,
   RawNapiE2eeStatusResult,
   RawNapiEncodedVideoFeedbackResult,
+  RawNapiFramePresentationReport,
+  RawNapiFrameTraceConfig,
+  RawNapiFrameTraceSnapshotResult,
   RawNapiIceServer,
   RawNapiKernelInitResult,
   RawNapiMicCaptureConfig,
@@ -46,6 +49,8 @@ import {
   NativeE2eeStatus,
   NativeEncodedVideoFeedback,
   NativeEncodedVideoPacket,
+  NativeFramePresentationReport,
+  NativeFrameTraceConfig,
   NativeIceServer,
   NativeMicCaptureConfig,
   NativeOfflineAsrCallback,
@@ -104,6 +109,7 @@ class RoomStateRecord {
   public readonly roomHandle: number;
   public readonly callbacks: NativeRoomCallbacks;
   public readonly knownParticipants: Map<string, string> = new Map<string, string>();
+  public readonly knownParticipantSids: Map<string, string> = new Map<string, string>();
   public readonly knownParticipantKinds: Map<string, number> = new Map<string, number>();
   public readonly publishedSidsBySource: Map<number, string> = new Map<number, string>();
   public readonly sourceBySid: Map<string, number> = new Map<string, number>();
@@ -1256,21 +1262,45 @@ export class KernelNativeBridge {
     const s: RawNapiRoomStats = res.stats;
     const w: number = s.videoRecvWidth > 0 ? s.videoRecvWidth : s.videoSendWidth;
     const h: number = s.videoRecvHeight > 0 ? s.videoRecvHeight : s.videoSendHeight;
+    const rttMs: number = Number.isFinite(s.rttMs) && s.rttMs >= 0 ? Number(s.rttMs.toFixed(1)) : -1;
+    const jitterMs: number = Number.isFinite(s.jitterMs) && s.jitterMs >= 0 ? Number(s.jitterMs.toFixed(1)) : -1;
+    const packetLossPct: number = Number.isFinite(s.packetLossPercent) && s.packetLossPercent >= 0
+      ? Number(s.packetLossPercent.toFixed(2)) : -1;
+    const availSendKbps: number =
+      Number.isFinite(s.availableOutgoingBitrateBps) && s.availableOutgoingBitrateBps >= 0
+        ? Math.round(s.availableOutgoingBitrateBps / 1000) : -1;
+    let tier: number = -1;
+    if (s.qualityTier !== undefined) {
+      tier = s.qualityTier;
+    } else if (rttMs >= 0 || packetLossPct >= 0) {
+      const effRtt: number = rttMs >= 0 ? rttMs : 0;
+      const effLoss: number = packetLossPct >= 0 ? packetLossPct : 0;
+      if (effRtt > 600 || effLoss >= 15) tier = 4;
+      else if (effRtt > 350 || effLoss >= 8) tier = 3;
+      else if (effRtt > 180 || effLoss >= 3) tier = 2;
+      else if (effRtt > 80 || effLoss >= 1) tier = 1;
+      else tier = 0;
+    }
     return {
       timestampMs: s.timestampMs,
-      rttMs: Math.round(s.rttMs),
-      jitterMs: Math.round(s.jitterMs),
-      packetLossPct: Number(s.packetLossPercent.toFixed(2)),
+      nativeTimestampMs: s.nativeTimestampMs,
+      monotonicSampledMs: s.monotonicSampledMs,
+      statsCachedReport: s.statsCachedReport,
+      windowReady: s.windowReady,
+      rttMs: rttMs,
+      jitterMs: jitterMs,
+      packetLossPct: packetLossPct,
+      windowPacketLossPercent: s.windowPacketLossPercent,
       totalBytesSent: s.totalBytesSent,
       totalBytesReceived: s.totalBytesReceived,
-      availableSendBitrateKbps: Math.round(s.availableOutgoingBitrateBps / 1000),
+      uplinkKbps: s.uplinkKbps,
+      downlinkKbps: s.downlinkKbps,
+      availableSendBitrateKbps: availSendKbps,
       encodeFps: Math.round(s.videoSendFps),
       decodeFps: Math.round(s.videoRecvFps),
       frameWidth: w,
       frameHeight: h,
-      qualityTier: s.packetLossPercent >= 5 || s.rttMs >= 260 ? 3 :
-        s.packetLossPercent >= 2 || s.rttMs >= 160 ? 2 :
-        s.rttMs >= 0 && s.rttMs <= 80 && s.packetLossPercent >= 0 && s.packetLossPercent < 1 ? 0 : 1,
+      qualityTier: tier,
       inboundPacketsReceived: s.inboundPacketsReceived,
       inboundPacketsLost: s.inboundPacketsLost,
       outboundPacketsSent: s.outboundPacketsSent,
@@ -1281,8 +1311,13 @@ export class KernelNativeBridge {
       videoRecvHeight: s.videoRecvHeight,
       videoFreezeCount: s.videoFreezeCount,
       videoFramesDropped: s.videoFramesDropped,
-      audioJitterBufferDelayMs: s.audioJitterBufferDelayMs,
+      audioJitterBufferDelayMs:
+        Number.isFinite(s.audioJitterBufferDelayMs) && s.audioJitterBufferDelayMs >= 0
+          ? s.audioJitterBufferDelayMs : -1,
+      windowAudioJitterBufferDelayMs: s.windowAudioJitterBufferDelayMs,
+      windowAudioConcealmentPercent: s.windowAudioConcealmentPercent,
       pipelineLatencyJson: s.pipelineLatencyJson,
+      pipelineLatencyV2Json: s.pipelineLatencyV2Json,
       audioConcealedSamples: s.audioConcealedSamples,
       audioTotalSamples: s.audioTotalSamples,
       powerEfficientEncoder: s.powerEfficientEncoder,
@@ -1517,6 +1552,49 @@ export class KernelNativeBridge {
       .roomGetReliableBufferedAmount(roomExt);
     KernelNativeBridge.assertStatus('roomGetReliableBufferedAmount', res.status);
     return res.bytes;
+  }
+
+  public static roomSetFrameTraceConfig(roomHandle: number, config: NativeFrameTraceConfig): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetFrameTraceConfig', roomHandle);
+    const rawCfg: RawNapiFrameTraceConfig = {
+      mode: config.mode,
+      sampleIntervalMs: config.sampleIntervalMs,
+      diagnosticDurationMs: config.diagnosticDurationMs,
+      maxBytesPerSec: config.maxBytesPerSec,
+      sfuTrailerStripVerified: config.sfuTrailerStripVerified,
+      targetTrackSids: config.targetTrackSids
+    };
+    return KernelNativeBridge
+      .requireNativeModule('roomSetFrameTraceConfig')
+      .roomSetFrameTraceConfig(roomExt, rawCfg);
+  }
+
+  public static roomGetFrameTraceSnapshot(roomHandle: number): string | null {
+    if (roomHandle <= 0 || !KernelNativeBridge.handleRegistry.has(roomHandle)) {
+      return null;
+    }
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomGetFrameTraceSnapshot', roomHandle);
+    const res: RawNapiFrameTraceSnapshotResult = KernelNativeBridge
+      .requireNativeModule('roomGetFrameTraceSnapshot')
+      .roomGetFrameTraceSnapshot(roomExt);
+    return res.status === 0 && res.json.length > 0 ? res.json : null;
+  }
+
+  public static roomReportFramePresentation(roomHandle: number, report: NativeFramePresentationReport): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomReportFramePresentation', roomHandle);
+    const rawReport: RawNapiFramePresentationReport = {
+      frameId: report.frameId,
+      status: report.status,
+      source: report.source,
+      presentId: report.presentId,
+      presentRefreshCount: report.presentRefreshCount,
+      syncRefreshCount: report.syncRefreshCount,
+      presentedAtSteadyUs: report.presentedAtSteadyUs,
+      trackSid: report.trackSid
+    };
+    return KernelNativeBridge
+      .requireNativeModule('roomReportFramePresentation')
+      .roomReportFramePresentation(roomExt, rawReport);
   }
 
   public static roomSetAudioOutputMuted(roomHandle: number, muted: boolean): void {
@@ -2690,7 +2768,7 @@ export class KernelNativeBridge {
           CohavoraLogger.info(
             'CohavoraWB',
             'projection',
-            `seq=${proj.sequence} state=${proj.state} doc=${proj.documentId} auth=${proj.authorityIdentity} canEdit=${proj.canEdit} canAdmin=${proj.canAdmin} locked=${locked} page=${wbRec.activePageId}`
+            `seq=${proj.sequence} state=${proj.state} doc=${proj.documentId} authRef=${CohavoraLogger.ref(proj.authorityIdentity)} canEdit=${proj.canEdit} canAdmin=${proj.canAdmin} locked=${locked} page=${wbRec.activePageId}`
           );
           if (roomRec !== undefined) {
             const projection: NativeWhiteboardProjection = {
@@ -2723,7 +2801,7 @@ export class KernelNativeBridge {
     CohavoraLogger.info(
       'CohavoraWB',
       'configure',
-      `rc=${rc} doc=${docId} local=${cleanLocal} auth=${cleanAuthority}`
+      `rc=${rc} doc=${docId} localRef=${CohavoraLogger.ref(cleanLocal)} authRef=${CohavoraLogger.ref(cleanAuthority)}`
     );
     return rc;
   }
@@ -3083,7 +3161,10 @@ export class KernelNativeBridge {
       const itemKind: number = KernelNativeBridge.readParticipantKind(item);
       const prevName: string | undefined = rec.knownParticipants.get(item.identity);
       const prevKind: number | undefined = rec.knownParticipantKinds.get(item.identity);
-      if (prevName === undefined || prevName !== item.name || prevKind !== itemKind) {
+      const sid: string = item.sid ?? '';
+      if (prevName === undefined || prevName !== item.name || prevKind !== itemKind ||
+        rec.knownParticipantSids.get(item.identity) !== sid) {
+        rec.knownParticipantSids.set(item.identity, sid);
         rec.knownParticipants.set(item.identity, item.name);
         rec.knownParticipantKinds.set(item.identity, itemKind);
         rec.callbacks.onParticipantEvent?.(
@@ -3092,7 +3173,8 @@ export class KernelNativeBridge {
           item.name,
           '',
           itemKind,
-          itemKind === KernelParticipantKind.SIP
+          itemKind === KernelParticipantKind.SIP,
+          sid
         );
       }
     }
@@ -3108,6 +3190,7 @@ export class KernelNativeBridge {
       const oldKind: number = rec.knownParticipantKinds.get(id) ?? KernelParticipantKind.STANDARD;
       rec.knownParticipants.delete(id);
       rec.knownParticipantKinds.delete(id);
+      rec.knownParticipantSids.delete(id);
       rec.callbacks.onParticipantEvent?.(
         1,
         id,

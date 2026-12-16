@@ -312,7 +312,14 @@ public final class KernelV1 {
             this(identity, name, isLocal, 0);
         }
 
+        public final String sid;
+
         public RoomParticipant(String identity, String name, boolean isLocal, int kind) {
+            this(identity, name, isLocal, kind, "");
+        }
+
+        public RoomParticipant(String identity, String name, boolean isLocal, int kind, String sid) {
+            this.sid = sid;
             this.identity = identity;
             this.name = name;
             this.isLocal = isLocal;
@@ -334,6 +341,14 @@ public final class KernelV1 {
     public static native long reliableBufferedAmount(long room);
     public static native String roomStatsJson(long room);
     public static native void videoFrameNotifyRendered(long frame, long drawUs);
+    public static native int setFrameTraceConfig(
+        long room, int mode, int sampleIntervalMs, int diagnosticDurationMs,
+        int maxBytesPerSec, boolean sfuTrailerStripVerified, String[] targetTrackSids);
+    public static native String frameTraceSnapshotJson(long room);
+    public static native long videoFrameTraceId(long frame);
+    public static native int reportFramePresentation(
+        long room, long frameId, int status, int source, long presentId,
+        int presentRefreshCount, int syncRefreshCount, long presentedAtSteadyUs, String trackSid);
     public static native int setEncoder(String preference);
     public static native String getEncoder();
     public static native boolean hasE2ee();

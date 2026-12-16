@@ -24,7 +24,11 @@ export {
   MeetingModerationCodec
 } from './src/main/ets/MeetingModerationCodec';
 export { WhiteboardSnapshotParser } from './src/main/ets/WhiteboardSnapshotParser';
-export { QosStatsTracker } from './src/main/ets/QosStatsTracker';
+export {
+  FRAME_TRACE_STAGE_ORDER,
+  FrameTraceSnapshotParser
+} from './src/main/ets/FrameTraceSnapshotParser';
+export { QosStatsTracker, formatAudioConcealmentSummary } from './src/main/ets/QosStatsTracker';
 export {
   CrashEvidenceRecord,
   CrashEvidenceStore

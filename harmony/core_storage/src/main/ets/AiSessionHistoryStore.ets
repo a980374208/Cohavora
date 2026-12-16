@@ -48,6 +48,9 @@ export interface PersistedCopilotHistory {
 export class AiSessionHistoryStore {
   private static sharedInstance: AiSessionHistoryStore | null = null;
   private readonly baseDir: string;
+  // Only a missing or successfully decoded archive may be replaced by autosave.
+  private checkedPath: string = '';
+  private canSave: boolean = false;
   private readonly encoder: util.TextEncoder = new util.TextEncoder('utf-8');
   private readonly decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
 
@@ -90,18 +93,16 @@ export class AiSessionHistoryStore {
 
   public load(scopeKey: string): PersistedCopilotHistory {
     const targetPath: string = this.sessionFilePath(scopeKey);
+    this.checkedPath = targetPath;
+    this.canSave = false;
     const bakPath: string = `${targetPath}.bak`;
     try {
       let readPath: string = targetPath;
       if (!fileIo.accessSync(targetPath)) {
         if (fileIo.accessSync(bakPath)) {
-          try {
-            fileIo.renameSync(bakPath, targetPath);
-            readPath = targetPath;
-          } catch (_restoreErr) {
-            readPath = bakPath;
-          }
+          readPath = bakPath;
         } else {
+          this.canSave = true;
           return { activeSessionId: '', sessions: [] };
         }
       }
@@ -115,6 +116,7 @@ export class AiSessionHistoryStore {
       try {
         const buf: ArrayBuffer = new ArrayBuffer(stat.size);
         const bytesRead: number = fileIo.readSync(file.fd, buf);
+        if (bytesRead !== stat.size) return { activeSessionId: '', sessions: [] };
         rawText = this.decoder.decodeToString(new Uint8Array(buf, 0, bytesRead));
       } finally {
         fileIo.closeSync(file);
@@ -126,7 +128,7 @@ export class AiSessionHistoryStore {
         return { activeSessionId: '', sessions: [] };
       }
       const version: number = this.readNum(root, 'version', 0);
-      if (version !== STORAGE_SCHEMA_VERSION) {
+      if (version !== STORAGE_SCHEMA_VERSION || !Array.isArray(root['sessions'])) {
         return { activeSessionId: '', sessions: [] };
       }
 
@@ -181,6 +183,14 @@ export class AiSessionHistoryStore {
         resolvedActiveId = sessions[0].id;
       }
 
+      if (readPath === bakPath) {
+        try {
+          fileIo.renameSync(bakPath, targetPath);
+        } catch (restoreErr) {
+          CohavoraLogger.warn('AiSessionHistoryStore', 'restoreHistoryBackup', restoreErr as Object);
+        }
+      }
+      this.canSave = true;
       return {
         activeSessionId: resolvedActiveId,
         sessions: sessions
@@ -192,14 +202,16 @@ export class AiSessionHistoryStore {
   }
 
   public save(scopeKey: string, data: PersistedCopilotHistory): boolean {
-    if (!this.ensureBaseDirExists()) {
+    const targetPath: string = this.sessionFilePath(scopeKey);
+    // History may have been disabled when the account was opened.
+    if (this.checkedPath !== targetPath) this.load(scopeKey);
+    if (!this.canSave || !this.ensureBaseDirExists()) {
       return false;
     }
 
     const prepared: PersistedCopilotHistory = this.prepareBoundedHistory(data);
     const payloadBytes: Uint8Array = this.fitWithinByteLimit(prepared);
 
-    const targetPath: string = this.sessionFilePath(scopeKey);
     const tmpPath: string = `${targetPath}.tmp`;
     const outBuf: ArrayBuffer = new ArrayBuffer(payloadBytes.byteLength);
     new Uint8Array(outBuf).set(payloadBytes);
@@ -286,17 +298,10 @@ export class AiSessionHistoryStore {
     const targetPath: string = this.sessionFilePath(scopeKey);
     const tmpPath: string = `${targetPath}.tmp`;
     const bakPath: string = `${targetPath}.bak`;
-    this.tryUnlink(tmpPath);
-    this.tryUnlink(bakPath);
-    try {
-      if (fileIo.accessSync(targetPath)) {
-        fileIo.unlinkSync(targetPath);
-      }
-      return true;
-    } catch (err) {
-      CohavoraLogger.warn('AiSessionHistoryStore', 'clearHistory', err as Object);
-      return false;
-    }
+    // Keep the primary archive if a stale sidecar could survive the clear.
+    const cleared: boolean = this.tryUnlink(tmpPath) && this.tryUnlink(bakPath) && this.tryUnlink(targetPath);
+    if (this.checkedPath === targetPath) this.canSave = cleared;
+    return cleared;
   }
 
   public exportSessionMarkdown(session: PersistedCopilotSession): string {
@@ -442,13 +447,15 @@ export class AiSessionHistoryStore {
     }
   }
 
-  private tryUnlink(filePath: string): void {
+  private tryUnlink(filePath: string): boolean {
     try {
       if (fileIo.accessSync(filePath)) {
         fileIo.unlinkSync(filePath);
       }
+      return true;
     } catch (err) {
       CohavoraLogger.warn('AiSessionHistoryStore', 'unlinkFile', err as Object);
+      return false;
     }
   }
 

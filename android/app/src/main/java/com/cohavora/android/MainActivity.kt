@@ -108,6 +108,7 @@ import com.cohavora.core.designsystem.paletteFor
 import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.kernel.KernelInfoProvider
+import com.cohavora.kernel.CohavoraLog
 import com.cohavora.kernel.runCatchingLogged
 import com.cohavora.core.media.AiImageAttachmentProcessor
 import com.cohavora.core.media.AiModelCapabilitiesResolver
@@ -116,12 +117,17 @@ import com.cohavora.core.media.AiStreamingTransport
 import com.cohavora.core.media.AndroidDiagnosticsExporter
 import com.cohavora.core.media.AnnotationSyncBus
 import com.cohavora.core.media.AssistantVoiceInputController
+import com.cohavora.core.media.CrashEvidenceRecord
+import com.cohavora.core.media.CrashEvidenceStore
+import com.cohavora.core.media.DiagnosticEvent
 import com.cohavora.core.media.DiagnosticEventRingBuffer
+import com.cohavora.core.media.FrameTraceSnapshotParser
 import com.cohavora.core.media.MeetingRoomEngine
 import com.cohavora.core.media.SurfaceVideoCodecEncoder
 import com.cohavora.core.media.VoiceInputSupport
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiSpeechSourceMode
+import com.cohavora.core.model.AppSettingsState
 import com.cohavora.core.model.AppLanguage
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.AppStrings
@@ -130,11 +136,14 @@ import com.cohavora.core.model.CallSessionUi
 import com.cohavora.core.model.CopilotConversationUiState
 import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotProbeResultUi
+import com.cohavora.core.model.FrameTraceModeUi
 import com.cohavora.core.model.MeetingEndedNotice
+import com.cohavora.core.model.MeetingLiveTickerUi
 import com.cohavora.core.model.MeetingPipPolicy
 import com.cohavora.core.model.MeetingRoomUiState
 import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.VideoFrameSize
+import com.cohavora.core.model.VideoRendererMetrics
 import com.cohavora.core.model.VoiceInputPhase
 import com.cohavora.core.model.VoiceInputTarget
 import java.util.concurrent.atomic.AtomicBoolean
@@ -154,13 +163,17 @@ import com.cohavora.feature.settings.SettingsNavRequest
 import com.cohavora.feature.settings.SettingsPage
 import com.cohavora.feature.settings.SettingsScreen
 import com.cohavora.feature.whiteboard.WhiteboardScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 private object Routes {
     const val Login = "login"
@@ -1244,14 +1257,51 @@ private fun CohavoraNavRoot(
             }
         }
     }
+    var pendingDiagnostics by remember { mutableStateOf<PendingDiagnosticsSnapshot?>(null) }
+    var launchingDiagnosticsPicker by remember { mutableStateOf(false) }
+    val captureDiagnosticsSnapshot: suspend () -> PendingDiagnosticsSnapshot = {
+        val savedSettings = settings
+        val savedRoom = meetingEngine.uiState.value
+        val savedLiveTicker = meetingEngine.liveTicker.value
+        val savedRendererMetrics = meetingEngine.rendererMetrics.value
+        val savedShare = meetingEngine.screenShareState.value
+        val savedCachedFrameTrace = meetingEngine.frameTraceSnapshot.value
+        val savedEvents = DiagnosticEventRingBuffer.snapshot(80)
+        val savedCrashEvidence = CrashEvidenceStore.snapshot()
+        val generatedAtMs = System.currentTimeMillis()
+        val liveFrameTraceJson = if (savedRoom.hasActiveMeeting && savedRoom.frameTraceActive) {
+            withTimeoutOrNull(500L) {
+                suspendCancellableCoroutine<String?> { cont ->
+                    meetingEngine.getFrameTraceSnapshotJson { raw ->
+                        if (cont.isActive) cont.resume(raw)
+                    }
+                }
+            } ?: savedCachedFrameTrace?.takeIf { it.hasData }?.let {
+                FrameTraceSnapshotParser.toSanitizedJson(it).toString()
+            }
+        } else if (savedRoom.hasActiveMeeting && savedCachedFrameTrace != null && savedCachedFrameTrace.hasData) {
+            FrameTraceSnapshotParser.toSanitizedJson(savedCachedFrameTrace).toString()
+        } else {
+            null
+        }
+        PendingDiagnosticsSnapshot(
+            settings = savedSettings,
+            room = savedRoom,
+            liveTicker = savedLiveTicker,
+            rendererMetrics = savedRendererMetrics,
+            share = savedShare,
+            events = savedEvents,
+            crashEvidence = savedCrashEvidence,
+            generatedAtMs = generatedAtMs,
+            frameTraceJson = liveFrameTraceJson
+        )
+    }
     val saveDiagnostics = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val preCaptured = pendingDiagnostics
+        pendingDiagnostics = null
         if (uri != null) {
-            val savedSettings = settings
-            val savedRoom = meetingEngine.uiState.value
-            val savedLiveTicker = meetingEngine.liveTicker.value
-            val savedRendererMetrics = meetingEngine.rendererMetrics.value
-            val savedShare = meetingEngine.screenShareState.value
             exportScope.launch {
+                val snap = preCaptured ?: captureDiagnosticsSnapshot()
                 val saved = withContext(Dispatchers.IO) {
                     runCatchingLogged(LOG_TAG, "export_diagnostics_uri") {
                         val kernel = KernelInfoProvider.probe()
@@ -1262,11 +1312,15 @@ private fun CohavoraNavRoot(
                             kernelLoaded = kernel.loaded,
                             e2eeAvailable = kernel.e2eeAvailable,
                             encoderPreference = "${kernel.encoderPreference} ($enc)",
-                            settings = savedSettings,
-                            roomState = savedRoom,
-                            shareState = savedShare,
-                            liveTicker = savedLiveTicker,
-                            rendererMetrics = savedRendererMetrics
+                            settings = snap.settings,
+                            roomState = snap.room,
+                            shareState = snap.share,
+                            events = snap.events,
+                            generatedAtMs = snap.generatedAtMs,
+                            crashEvidence = snap.crashEvidence,
+                            liveTicker = snap.liveTicker,
+                            rendererMetrics = snap.rendererMetrics,
+                            frameTraceSnapshotJson = snap.frameTraceJson
                         )
                         val stream = checkNotNull(context.contentResolver.openOutputStream(uri))
                         stream.bufferedWriter(Charsets.UTF_8).use { it.write(report.text) }
@@ -1280,10 +1334,27 @@ private fun CohavoraNavRoot(
         }
     }
     val exportDiagnosticsCallback: () -> String? = {
-        runCatchingLogged(LOG_TAG, "launch_diagnostics_picker") {
-            saveDiagnostics.launch("cohavora-diagnostics.json")
+        if (launchingDiagnosticsPicker) {
             AppStrings.get(S.app_diag_picker_opened)
-        }.getOrDefault(AppStrings.get(S.app_export_picker_failed))
+        } else {
+            launchingDiagnosticsPicker = true
+            exportScope.launch {
+                try {
+                    pendingDiagnostics = captureDiagnosticsSnapshot()
+                    saveDiagnostics.launch("cohavora-diagnostics.json")
+                } catch (ce: CancellationException) {
+                    pendingDiagnostics = null
+                    throw ce
+                } catch (t: Throwable) {
+                    pendingDiagnostics = null
+                    CohavoraLog.w(LOG_TAG, "launch_diagnostics_picker", t)
+                    Toast.makeText(context, AppStrings.get(S.app_export_picker_failed), Toast.LENGTH_SHORT).show()
+                } finally {
+                    launchingDiagnosticsPicker = false
+                }
+            }
+            AppStrings.get(S.app_diag_picker_opened)
+        }
     }
     var pendingExport by remember { mutableStateOf<Pair<File, String>?>(null) }
     val exportDocumentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -2185,6 +2256,15 @@ private fun CohavoraNavRoot(
                     roomState = roomState,
                     liveTickerFlow = meetingEngine.liveTicker,
                     rendererMetricsFlow = meetingEngine.rendererMetrics,
+                    frameTraceSnapshotFlow = meetingEngine.frameTraceSnapshot,
+                    onSetFrameTraceMode = { mode ->
+                        meetingEngine.setFrameTraceConfig(
+                            mode = mode.wireValue,
+                            enablePacketTrailer = mode != FrameTraceModeUi.Off
+                        )
+                    },
+                    onFrameTracePanelVisibleChanged = meetingEngine::setFrameTracePanelVisible,
+                    onRefreshFrameTrace = meetingEngine::refreshFrameTraceSnapshot,
                     showNetworkHud = settings.showNetworkHud,
                     camMirror = settings.camMirror,
                     suppressPrivacyBanners = shareState.active && settings.sharePrivacyShield,
@@ -3010,6 +3090,18 @@ private fun CohavoraNavRoot(
         }
     }
 }
+
+private data class PendingDiagnosticsSnapshot(
+    val settings: AppSettingsState,
+    val room: MeetingRoomUiState,
+    val liveTicker: MeetingLiveTickerUi?,
+    val rendererMetrics: VideoRendererMetrics,
+    val share: ScreenShareSessionState,
+    val events: List<DiagnosticEvent>,
+    val crashEvidence: List<CrashEvidenceRecord>,
+    val generatedAtMs: Long,
+    val frameTraceJson: String?,
+)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

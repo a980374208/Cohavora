@@ -1157,12 +1157,12 @@ void WebSocketClient::StartRead() {
 }
 
 asio::awaitable<void> WebSocketClient::SendBinary(std::vector<uint8_t> data,
-    std::shared_ptr<diagnostic::SdpSendTrace> trace) {
+    std::shared_ptr<diagnostic::SdpSendTrace> trace, bool wait_for_write) {
     auto self = shared_from_this();
     co_await asio::co_spawn(
         strand_,
-        [self, data = std::move(data), trace = std::move(trace)]() -> asio::awaitable<void> {
-            co_await self->SendRawFrame(0x2, data, trace);
+        [self, data = std::move(data), trace = std::move(trace), wait_for_write]() -> asio::awaitable<void> {
+            co_await self->SendRawFrame(0x2, data, trace, wait_for_write);
         },
         asio::use_awaitable);
 }
@@ -1199,7 +1199,7 @@ asio::awaitable<void> WebSocketClient::Close(uint16_t code, const std::string& r
 }
 
 asio::awaitable<void> WebSocketClient::CloseOnOwner(uint16_t code, std::string reason) {
-    if (!connected_.load(std::memory_order_acquire)) co_return;
+    if (closed_by_us_ || !connected_.load(std::memory_order_acquire)) co_return;
     closed_by_us_ = true;
     
     std::vector<uint8_t> payload;
@@ -1208,7 +1208,7 @@ asio::awaitable<void> WebSocketClient::CloseOnOwner(uint16_t code, std::string r
     payload.insert(payload.end(), reason.begin(), reason.end());
     
     try {
-        co_await SendRawFrame(0x8, payload);
+        co_await SendRawFrame(0x8, payload, {}, true);
     } catch (...) {
         // Ignore errors during close frame send
     }
@@ -1390,7 +1390,9 @@ asio::awaitable<void> WebSocketClient::HandleFrame(uint8_t opcode, bool fin, std
 }
 
 asio::awaitable<void> WebSocketClient::SendRawFrame(uint8_t opcode, const std::vector<uint8_t>& payload,
-    std::shared_ptr<diagnostic::SdpSendTrace> trace) {
+    std::shared_ptr<diagnostic::SdpSendTrace> trace, bool wait_for_write) {
+    if (!IsConnected() || (closed_by_us_ && opcode != 0x8))
+        throw std::system_error(asio::error::operation_aborted);
     std::vector<uint8_t> frame;
     frame.reserve(10 + payload.size());
     
@@ -1431,7 +1433,13 @@ asio::awaitable<void> WebSocketClient::SendRawFrame(uint8_t opcode, const std::v
     {
         std::lock_guard<std::mutex> lock(write_mutex_);
         const size_t frame_bytes = frame.size();
-        msg = std::make_shared<QueuedMessage>(QueuedMessage{std::move(trace), std::move(frame)});
+        msg = std::make_shared<QueuedMessage>(QueuedMessage{std::move(trace), std::move(frame), {}});
+        if (wait_for_write) {
+            // Room owns the leave deadline and aborts the stream on expiry.
+            msg->completion = std::make_unique<asio::steady_timer>(strand_);
+            if (opcode == 0x8) msg->completion->expires_after(std::chrono::milliseconds(300));
+            else msg->completion->expires_at(asio::steady_timer::time_point::max());
+        }
         write_queue_.push(msg);
         queued_bytes_.fetch_add(frame_bytes, std::memory_order_acq_rel);
         
@@ -1446,7 +1454,11 @@ asio::awaitable<void> WebSocketClient::SendRawFrame(uint8_t opcode, const std::v
             co_await self->WriteLoop();
         });
     }
-    co_return;
+    if (msg->completion) {
+        std::error_code ec;
+        co_await msg->completion->async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (!msg->written) throw std::system_error(ec ? ec : std::error_code(asio::error::timed_out));
+    }
 }
 
 asio::awaitable<void> WebSocketClient::WriteLoop() {
@@ -1460,14 +1472,17 @@ asio::awaitable<void> WebSocketClient::WriteLoop() {
             }
             
             co_await async_write_stream(asio::buffer(msg->data));
+            msg->Finish(true);
             if (msg->trace) msg->trace->Complete();
         }
     } catch (const std::system_error& e) {
         if (msg && msg->trace) msg->trace->Fail();
+        if (msg) msg->Finish(false);
         ResetWritingState();
         handle_error(e.code());
     } catch (...) {
         if (msg && msg->trace) msg->trace->Fail();
+        if (msg) msg->Finish(false);
         ResetWritingState();
         std::error_code ec = asio::error::operation_aborted;
         handle_error(ec);
@@ -1491,6 +1506,11 @@ std::shared_ptr<WebSocketClient::QueuedMessage> WebSocketClient::PopWriteQueue()
 void WebSocketClient::ResetWritingState() {
     std::lock_guard<std::mutex> lock(write_mutex_);
     writing_ = false;
+    while (!write_queue_.empty()) {
+        write_queue_.front()->Finish(false);
+        write_queue_.pop();
+    }
+    queued_bytes_.store(0, std::memory_order_release);
 }
 
 asio::awaitable<void> WebSocketClient::AsyncConnectSocket(std::string host, std::string port) {
@@ -1878,12 +1898,7 @@ void WebSocketClient::shutdown_stream() {
         fragment_opcode_ = 0;
         fragment_buffer_.clear();
     }
-    {
-        std::lock_guard<std::mutex> lock(write_mutex_);
-        std::queue<std::shared_ptr<QueuedMessage>> empty;
-        write_queue_.swap(empty);
-        queued_bytes_.store(0, std::memory_order_release);
-    }
+    ResetWritingState();
     std::visit([](auto& s) {
         using T = std::decay_t<decltype(s)>;
         if constexpr (std::is_same_v<T, SocketPtr>) {

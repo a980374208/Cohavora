@@ -1051,6 +1051,9 @@ std::vector<InboundStepResult> InboundAttachmentAssembler::RestoreParticipantTra
     const ParticipantIdentityKey &old_sender,
     const ParticipantIdentityKey &new_sender,
     std::int64_t now_ms) {
+    // Identity can be reused by a different participant after reconnect.
+    if (old_sender.sid.empty() || old_sender.sid != new_sender.sid ||
+        old_sender.identity.empty() || old_sender.identity != new_sender.identity) return {};
     std::vector<TerminalEntry> restored_terminals;
     for (auto it = completed_terminals_.begin(); it != completed_terminals_.end();) {
         if (it->second.sender_key == old_sender) {
@@ -1141,7 +1144,8 @@ InboundRecoveryTickResult InboundAttachmentAssembler::TickRecovery(
 
     for (auto &[key, transfer] : transfers_) {
         const auto native = active_peer_sids.find(transfer.sender_key.identity);
-        if (force && (native == active_peer_sids.end() || native->second != transfer.sender_key.sid)) {
+        if (force && (transfer.sender_key.sid.empty() || native == active_peer_sids.end() ||
+                      native->second != transfer.sender_key.sid)) {
             InboundStepResult fail;
             fail.status = InboundStatus::Failed;
             fail.failure_code = InboundFailureCode::SenderLeft;

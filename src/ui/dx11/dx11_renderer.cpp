@@ -1,7 +1,12 @@
 #include "dx11_renderer.h"
 #include "dx11_shader_bytecode.h"
+#include <array>
 #include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cstring>
+#include <dxgi1_4.h>
+#include <string>
 
 namespace livekit {
 namespace dx11 {
@@ -9,7 +14,13 @@ namespace dx11 {
 namespace {
 #if defined(LIVEKIT_DX11_FAILURE_INJECTION)
 std::atomic<bool> g_force_initialization_failure{false};
+std::atomic<std::uint32_t> g_forced_swap_model_failure_mask{0};
 #endif
+
+std::int64_t SteadyNowUs() noexcept {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 struct FrameTransformConstants {
     int rotation = 0;
@@ -116,11 +127,49 @@ void Dx11Renderer::CleanupLocked() {
     hwnd_ = nullptr;
     width_ = 0;
     height_ = 0;
+    requested_swap_model_ = SwapModel::Discard;
+    active_swap_model_ = SwapModel::Discard;
+    swap_chain_flags_ = 0;
+    frame_begin_us_ = 0;
+    last_present_timing_ = {};
+}
+
+Dx11Renderer::SwapModel Dx11Renderer::ResolveSwapModelFromEnv() noexcept {
+    char buffer[64]{};
+    const DWORD len = GetEnvironmentVariableA(
+        "COHAVORA_DX11_SWAP_MODEL", buffer, static_cast<DWORD>(sizeof(buffer)));
+    if (len == 0 || len >= sizeof(buffer)) {
+        return SwapModel::Discard;
+    }
+    std::size_t begin = 0;
+    std::size_t end = static_cast<std::size_t>(len);
+    while (begin < end && std::isspace(static_cast<unsigned char>(buffer[begin]))) {
+        ++begin;
+    }
+    while (end > begin && std::isspace(static_cast<unsigned char>(buffer[end - 1]))) {
+        --end;
+    }
+    std::string value;
+    value.reserve(end - begin);
+    for (std::size_t i = begin; i < end; ++i) {
+        value.push_back(static_cast<char>(
+            std::tolower(static_cast<unsigned char>(buffer[i]))));
+    }
+    if (value == "flip_discard") {
+        return SwapModel::FlipDiscard;
+    }
+    if (value == "flip_sequential") {
+        return SwapModel::FlipSequential;
+    }
+    return SwapModel::Discard;
 }
 
 #if defined(LIVEKIT_DX11_FAILURE_INJECTION)
 void Dx11Renderer::SetForcedInitializationFailure(bool enabled) {
     g_force_initialization_failure.store(enabled, std::memory_order_relaxed);
+}
+void Dx11Renderer::SetForcedSwapModelFailureMask(std::uint32_t mask) noexcept {
+    g_forced_swap_model_failure_mask.store(mask, std::memory_order_relaxed);
 }
 #endif
 
@@ -132,20 +181,6 @@ void Dx11Renderer::SetPresentHook(lk_render_dx11_before_present hook, void* cont
 #endif
 
 bool Dx11Renderer::CreateDeviceAndSwapChain(HWND hwnd, int width, int height) {
-    DXGI_SWAP_CHAIN_DESC sd = {};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Width = static_cast<UINT>(width);
-    sd.BufferDesc.Height = static_cast<UINT>(height);
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferDesc.RefreshRate.Numerator = 60;
-    sd.BufferDesc.RefreshRate.Denominator = 1;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hwnd;
-    sd.SampleDesc.Count = 1;
-    sd.SampleDesc.Quality = 0;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
     UINT createDeviceFlags = 0;
 #if defined(_DEBUG)
     createDeviceFlags |= D3D11_CREATE_DEVICE_DEBUG;
@@ -159,7 +194,7 @@ bool Dx11Renderer::CreateDeviceAndSwapChain(HWND hwnd, int width, int height) {
     };
     D3D_FEATURE_LEVEL featureLevel;
 
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(
+    HRESULT hr = D3D11CreateDevice(
         nullptr,
         D3D_DRIVER_TYPE_HARDWARE,
         nullptr,
@@ -167,8 +202,6 @@ bool Dx11Renderer::CreateDeviceAndSwapChain(HWND hwnd, int width, int height) {
         featureLevels,
         static_cast<UINT>(sizeof(featureLevels) / sizeof(featureLevels[0])),
         D3D11_SDK_VERSION,
-        &sd,
-        swap_chain_.GetAddressOf(),
         device_.GetAddressOf(),
         &featureLevel,
         context_.GetAddressOf()
@@ -176,7 +209,7 @@ bool Dx11Renderer::CreateDeviceAndSwapChain(HWND hwnd, int width, int height) {
 
     if (FAILED(hr) && (createDeviceFlags & D3D11_CREATE_DEVICE_DEBUG)) {
         // Retry without debug flag (SDK debug layer may not be installed on some machines)
-        hr = D3D11CreateDeviceAndSwapChain(
+        hr = D3D11CreateDevice(
             nullptr,
             D3D_DRIVER_TYPE_HARDWARE,
             nullptr,
@@ -184,18 +217,109 @@ bool Dx11Renderer::CreateDeviceAndSwapChain(HWND hwnd, int width, int height) {
             featureLevels,
             static_cast<UINT>(sizeof(featureLevels) / sizeof(featureLevels[0])),
             D3D11_SDK_VERSION,
-            &sd,
-            swap_chain_.GetAddressOf(),
             device_.GetAddressOf(),
             &featureLevel,
             context_.GetAddressOf()
         );
     }
 
-    if (FAILED(hr)) {
+    if (FAILED(hr) || !device_ || !context_) {
         return false;
     }
 
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory> factory;
+    if (FAILED(device_.As(&dxgi_device)) ||
+        FAILED(dxgi_device->GetAdapter(adapter.GetAddressOf())) ||
+        FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())))) {
+        return false;
+    }
+
+    ComPtr<IDXGIFactory2> factory2;
+    (void)factory.As(&factory2);
+
+    requested_swap_model_ = ResolveSwapModelFromEnv();
+    std::array<SwapModel, 3> candidates{};
+    std::size_t candidate_count = 0;
+    if (requested_swap_model_ == SwapModel::FlipDiscard) {
+        candidates = {SwapModel::FlipDiscard, SwapModel::FlipSequential, SwapModel::Discard};
+        candidate_count = 3;
+    } else if (requested_swap_model_ == SwapModel::FlipSequential) {
+        candidates = {SwapModel::FlipSequential, SwapModel::Discard, SwapModel::Discard};
+        candidate_count = 2;
+    } else {
+        candidates = {SwapModel::Discard, SwapModel::Discard, SwapModel::Discard};
+        candidate_count = 1;
+    }
+
+#if defined(LIVEKIT_DX11_FAILURE_INJECTION)
+    const auto failure_mask = g_forced_swap_model_failure_mask.load(std::memory_order_relaxed);
+#endif
+
+    for (std::size_t i = 0; i < candidate_count; ++i) {
+        const SwapModel model = candidates[i];
+#if defined(LIVEKIT_DX11_FAILURE_INJECTION)
+        if ((failure_mask & (std::uint32_t{1} << static_cast<std::uint32_t>(model))) != 0u) {
+            continue;
+        }
+#endif
+        if (model == SwapModel::FlipDiscard || model == SwapModel::FlipSequential) {
+            if (!factory2) {
+                continue;
+            }
+            DXGI_SWAP_CHAIN_DESC1 sd1 = {};
+            sd1.Width = static_cast<UINT>(width);
+            sd1.Height = static_cast<UINT>(height);
+            sd1.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            sd1.Stereo = FALSE;
+            sd1.SampleDesc.Count = 1;
+            sd1.SampleDesc.Quality = 0;
+            sd1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            sd1.BufferCount = 2;
+            sd1.Scaling = DXGI_SCALING_STRETCH;
+            sd1.SwapEffect = (model == SwapModel::FlipDiscard)
+                ? DXGI_SWAP_EFFECT_FLIP_DISCARD
+                : DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            sd1.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+            sd1.Flags = 0;
+            ComPtr<IDXGISwapChain1> sc1;
+            if (SUCCEEDED(factory2->CreateSwapChainForHwnd(
+                    device_.Get(), hwnd, &sd1, nullptr, nullptr, sc1.GetAddressOf())) && sc1) {
+                swap_chain_ = sc1;
+                active_swap_model_ = model;
+                swap_chain_flags_ = sd1.Flags;
+                break;
+            }
+        } else {
+            DXGI_SWAP_CHAIN_DESC sd = {};
+            sd.BufferCount = 2;
+            sd.BufferDesc.Width = static_cast<UINT>(width);
+            sd.BufferDesc.Height = static_cast<UINT>(height);
+            sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            sd.BufferDesc.RefreshRate.Numerator = 60;
+            sd.BufferDesc.RefreshRate.Denominator = 1;
+            sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            sd.OutputWindow = hwnd;
+            sd.SampleDesc.Count = 1;
+            sd.SampleDesc.Quality = 0;
+            sd.Windowed = TRUE;
+            sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+            sd.Flags = 0;
+            if (SUCCEEDED(factory->CreateSwapChain(
+                    device_.Get(), &sd, swap_chain_.GetAddressOf())) && swap_chain_) {
+                active_swap_model_ = SwapModel::Discard;
+                swap_chain_flags_ = sd.Flags;
+                break;
+            }
+        }
+    }
+
+    if (!swap_chain_) {
+        return false;
+    }
+
+    (void)factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     return true;
 }
 
@@ -353,7 +477,8 @@ bool Dx11Renderer::Resize(int width, int height) {
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     render_target_view_.Reset();
 
-    HRESULT hr = swap_chain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_UNKNOWN, 0);
+    HRESULT hr = swap_chain_->ResizeBuffers(
+        0, static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_UNKNOWN, swap_chain_flags_);
     if (FAILED(hr)) {
         CleanupLocked();
         return false;
@@ -371,6 +496,7 @@ bool Dx11Renderer::Resize(int width, int height) {
 bool Dx11Renderer::BeginFrame(float r, float g, float b, float a) {
     std::lock_guard<std::mutex> lock(render_mutex_);
     if (!initialized_ || !context_ || !render_target_view_) return false;
+    frame_begin_us_ = SteadyNowUs();
 
     float clearColor[4] = { r, g, b, a };
     context_->ClearRenderTargetView(render_target_view_.Get(), clearColor);
@@ -510,20 +636,55 @@ bool Dx11Renderer::EndFrame(bool vsync) {
     std::lock_guard<std::mutex> lock(render_mutex_);
     if (!initialized_ || !swap_chain_) return false;
     HRESULT hr = S_OK;
+    bool present_called = false;
+    std::int64_t present_start_us = SteadyNowUs();
+    std::int64_t present_end_us = present_start_us;
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
     if (before_present_hook_) {
         try { hr = static_cast<HRESULT>(before_present_hook_(present_hook_context_)); }
         catch (...) { hr = E_UNEXPECTED; }
+        present_start_us = SteadyNowUs();
+        present_end_us = present_start_us;
     }
 #endif
-    if (SUCCEEDED(hr)) hr = swap_chain_->Present(vsync ? 1 : 0, 0);
+    if (SUCCEEDED(hr)) {
+        present_start_us = SteadyNowUs();
+        hr = swap_chain_->Present(vsync ? 1 : 0, 0);
+        present_end_us = SteadyNowUs();
+        present_called = true;
+    }
     last_present_result_ = hr;
+    last_present_timing_.present_count = 0;
+    last_present_timing_.present_hr = hr;
+    last_present_timing_.draw_submit_us =
+        (frame_begin_us_ > 0 && present_start_us >= frame_begin_us_)
+            ? (present_start_us - frame_begin_us_) : -1;
+    last_present_timing_.present_block_us =
+        (present_called && SUCCEEDED(hr) && present_end_us >= present_start_us)
+            ? (present_end_us - present_start_us) : -1;
+    if (present_called && hr == S_OK) {
+        UINT id = 0;
+        if (swap_chain_->GetLastPresentCount(&id) == S_OK) {
+            last_present_timing_.present_count = id;
+        }
+    }
+    frame_begin_us_ = 0;
     if (FAILED(hr)) {
         // Report the typed failure before cleanup, which may itself block in
         // the driver. The owner retains all COM resources until its teardown.
         initialized_ = false;
         return false;
     }
+    return true;
+}
+
+bool Dx11Renderer::PollFrameStatistics(HRESULT& out_hr, DXGI_FRAME_STATISTICS& out_stats) const {
+    std::lock_guard<std::mutex> lock(render_mutex_);
+    if (!initialized_ || !swap_chain_ || !supports_frame_statistics()) {
+        return false;
+    }
+    out_stats = {};
+    out_hr = swap_chain_->GetFrameStatistics(&out_stats);
     return true;
 }
 

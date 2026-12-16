@@ -770,13 +770,13 @@ bool IsTelemetryRunActive(const std::filesystem::path& root,
 }
 
 TelemetryCheckpointRecord MakeTelemetryCheckpointRecord(
-    const SafeTelemetryRecord& record) {
+    const SafeTelemetryRecord& record, bool include_pipeline) {
     TelemetryCheckpointRecord result{
         .generation = record.snapshot.session_generation,
         .revision = record.snapshot.revision,
         .source_utc_ms = record.source_utc_ms,
         .complete = record.complete,
-        .jsonl = SerializeSafeTelemetryCheckpointRecord(record),
+        .jsonl = SerializeSafeTelemetryCheckpointRecord(record, include_pipeline),
     };
     // This typed serializer constructs every row with these exact integer
     // bounds and validates string encoding. A caller changing either the bytes

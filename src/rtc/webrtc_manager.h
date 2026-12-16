@@ -222,6 +222,9 @@ struct DesktopCodecHooks {
     std::function<std::unique_ptr<webrtc::VideoEncoder>(
         const webrtc::SdpVideoFormat& format)>
         create_d3d11_amf_hardware_encoder;
+    using AmfPreflightFactory = std::function<std::unique_ptr<webrtc::VideoEncoder>(
+        const webrtc::SdpVideoFormat&)>;
+    std::function<AmfPreflightFactory()> make_d3d11_amf_preflight_factory;
     std::function<bool()> is_h265_decoder_available;
     std::function<std::unique_ptr<webrtc::VideoDecoder>(
         const webrtc::Environment& env,

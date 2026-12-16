@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace cohavora::catalog {
 
@@ -56,7 +57,7 @@ public:
     [[nodiscard]] std::uint64_t authGeneration() const noexcept { return auth_generation_; }
     [[nodiscard]] std::uint64_t upcomingGeneration() const noexcept { return upcoming_generation_; }
     [[nodiscard]] std::uint64_t historyGeneration() const noexcept { return history_generation_; }
-    [[nodiscard]] std::size_t inFlightWriteCount() const noexcept { return in_flight_writes_; }
+    [[nodiscard]] std::size_t inFlightWriteCount() const noexcept { return active_writes_.size(); }
     [[nodiscard]] bool upcomingRefreshPending() const noexcept { return upcoming_refresh_pending_; }
     [[nodiscard]] const std::string &activeMeetingId() const noexcept { return active_meeting_id_; }
     [[nodiscard]] const std::string &activeMeetingCode() const noexcept { return active_meeting_code_; }
@@ -105,7 +106,7 @@ private:
     std::uint64_t min_valid_history_gen_ = 0;
     std::uint64_t detail_seq_ = 0;
     std::uint64_t write_seq_ = 0;
-    std::size_t in_flight_writes_ = 0;
+    std::unordered_set<std::uint64_t> active_writes_;
     bool upcoming_refresh_pending_ = false;
     bool history_refresh_pending_ = false;
     std::uint64_t stale_response_count_ = 0;

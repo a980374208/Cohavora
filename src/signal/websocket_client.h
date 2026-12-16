@@ -79,7 +79,7 @@ public:
 
     // Send messages
     asio::awaitable<void> SendBinary(std::vector<uint8_t> data,
-        std::shared_ptr<diagnostic::SdpSendTrace> trace = {});
+        std::shared_ptr<diagnostic::SdpSendTrace> trace = {}, bool wait_for_write = false);
     asio::awaitable<void> SendText(std::string text);
     asio::awaitable<void> SendPing(std::vector<uint8_t> payload = {});
 
@@ -107,6 +107,14 @@ private:
     struct QueuedMessage {
         std::shared_ptr<diagnostic::SdpSendTrace> trace;
         std::vector<uint8_t> data;
+        std::unique_ptr<asio::steady_timer> completion;
+        bool written = false;
+
+        void Finish(bool success) {
+            if (!completion) return;
+            written = success;
+            completion->expires_at(asio::steady_timer::time_point::min());
+        }
     };
 
     asio::awaitable<void> ReadLoop();
@@ -122,7 +130,7 @@ private:
     void AbortOnOwner();
 
     asio::awaitable<void> SendRawFrame(uint8_t opcode, const std::vector<uint8_t>& payload,
-        std::shared_ptr<diagnostic::SdpSendTrace> trace = {});
+        std::shared_ptr<diagnostic::SdpSendTrace> trace = {}, bool wait_for_write = false);
     asio::awaitable<void> WriteLoop();
     std::shared_ptr<QueuedMessage> PopWriteQueue();
     void ResetWritingState();

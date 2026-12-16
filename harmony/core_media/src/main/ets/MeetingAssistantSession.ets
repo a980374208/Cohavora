@@ -21,6 +21,7 @@ import {
   MeetingUiState,
   ParticipantUiState,
   QosMetricsSnapshot,
+  QosTier,
   ScheduledMeetingItem,
   TranscriptSegment,
   UserSettings,
@@ -2605,9 +2606,27 @@ export class MeetingAssistantSession {
           continue;
         }
         const qos: QosMetricsSnapshot | undefined = executor.getQosSnapshot?.();
-        const info: string = qos !== undefined && qos.timestampMs > 0
-          ? `rttMs=${qos.rttMs}, jitterMs=${qos.jitterMs}, packetLoss=${qos.packetLossPct}%, uplinkKbps=${qos.outboundBitrateKbps}, downlinkKbps=${qos.inboundBitrateKbps}, tier=${qos.tier}, connected=${state.connected}, e2ee=${state.e2eeEnabled}`
-          : `connected=${state.connected}, reconnecting=${state.reconnecting}, e2ee=${state.e2eeEnabled}, participants=${state.participants.length}, screenShare=${state.screenShareEnabled}`;
+        let info: string = '';
+        if (qos !== undefined && qos.timestampMs > 0) {
+          const parts: Array<string> = [];
+          if (Number.isFinite(qos.rttMs) && qos.rttMs >= 0) parts.push(`rttMs=${qos.rttMs}`);
+          if (Number.isFinite(qos.jitterMs) && qos.jitterMs >= 0) parts.push(`jitterMs=${qos.jitterMs}`);
+          if (Number.isFinite(qos.packetLossPct) && qos.packetLossPct >= 0) {
+            parts.push(`packetLoss=${qos.packetLossPct}%`);
+          }
+          if (Number.isFinite(qos.outboundBitrateKbps) && qos.outboundBitrateKbps >= 0) {
+            parts.push(`uplinkKbps=${qos.outboundBitrateKbps}`);
+          }
+          if (Number.isFinite(qos.inboundBitrateKbps) && qos.inboundBitrateKbps >= 0) {
+            parts.push(`downlinkKbps=${qos.inboundBitrateKbps}`);
+          }
+          if (qos.tier >= QosTier.EXCELLENT) parts.push(`tier=${qos.tier}`);
+          parts.push(`connected=${state.connected}`);
+          parts.push(`e2ee=${state.e2eeEnabled}`);
+          info = parts.join(', ');
+        } else {
+          info = `connected=${state.connected}, reconnecting=${state.reconnecting}, e2ee=${state.e2eeEnabled}, participants=${state.participants.length}, screenShare=${state.screenShareEnabled}`;
+        }
         sections.push(`[Context #telemetry]\n${info}`);
       } else if (chip === CopilotContextChipKind.PARTICIPANTS) {
         if (!inMeeting || !allowMeetingData) {

@@ -179,6 +179,8 @@ uint8_t SampleBilinearMask(const VideoEffectMaskView& mask,
     const float low = std::max(0.0f, 0.5f - edge_width);
     const float high = std::min(1.0f, 0.5f + edge_width);
     if (high > low + 1e-4f) {
+        if (alpha <= low) return 0u;
+        if (alpha >= high) return 255u;
         const float t = std::clamp((alpha - low) / (high - low), 0.0f, 1.0f);
         alpha = t * t * (3.0f - 2.0f * t);
     }
@@ -434,6 +436,7 @@ bool VideoEffectPipeline::NeedsAsyncShutdown() const noexcept {
 
 void VideoEffectPipeline::Stop() noexcept {
     try {
+        std::lock_guard frame_lock(frame_mutex_);
         {
             std::lock_guard<std::mutex> lock(mailbox_mutex_);
             worker_stopping_ = true;
@@ -1019,6 +1022,65 @@ bool VideoEffectPipeline::ApplyBuiltinCpuEffects(const cohavora_video_cpu_frame_
     const auto& cfg = render_input.config;
     const bool do_vb = (cfg.virtual_background.mode == VirtualBackgroundMode::Blur ||
                         cfg.virtual_background.mode == VirtualBackgroundMode::Image);
+
+    // Output is tightly packed: separate U/V planes in I420, interleaved UV in NV12.
+    const auto blend_image = [&](uint8_t* dst_y, uint8_t* dst_u, uint8_t* dst_v, size_t chroma_step) {
+        const bool has_bg =
+            render_input.background_image.rgba_data != nullptr &&
+            render_input.background_image.width > 0 &&
+            render_input.background_image.height > 0;
+        for (uint32_t y = 0; y < h; ++y) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t alpha = SampleBilinearMask(
+                    render_input.segmentation_mask, x, y, w, h,
+                    cfg.virtual_background.edge_feather);
+                uint8_t bg_y = 40;
+                if (has_bg) {
+                    const uint32_t bx = std::min(
+                        render_input.background_image.width - 1u,
+                        static_cast<uint32_t>((uint64_t{x} * render_input.background_image.width) / w));
+                    const uint32_t by = std::min(
+                        render_input.background_image.height - 1u,
+                        static_cast<uint32_t>((uint64_t{y} * render_input.background_image.height) / h));
+                    const uint8_t* bp = render_input.background_image.rgba_data +
+                                        size_t{by} * render_input.background_image.stride_bytes +
+                                        size_t{bx} * 4u;
+                    bg_y = RgbToY(bp[0], bp[1], bp[2]);
+                }
+                const size_t idx = size_t{y} * w + x;
+                dst_y[idx] = static_cast<uint8_t>(
+                    (uint32_t{dst_y[idx]} * alpha + uint32_t{bg_y} * (255u - alpha) + 127u) / 255u);
+            }
+        }
+        for (uint32_t cy = 0; cy < ch; ++cy) {
+            const uint32_t y = std::min(h - 1u, cy * 2u);
+            for (uint32_t cx = 0; cx < cw; ++cx) {
+                const uint32_t x = std::min(w - 1u, cx * 2u);
+                const uint8_t alpha = SampleBilinearMask(
+                    render_input.segmentation_mask, x, y, w, h,
+                    cfg.virtual_background.edge_feather);
+                uint8_t bg_u = 136;
+                uint8_t bg_v = 122;
+                if (has_bg) {
+                    const uint32_t bx = std::min(
+                        render_input.background_image.width - 1u,
+                        static_cast<uint32_t>((uint64_t{x} * render_input.background_image.width) / w));
+                    const uint32_t by = std::min(
+                        render_input.background_image.height - 1u,
+                        static_cast<uint32_t>((uint64_t{y} * render_input.background_image.height) / h));
+                    const uint8_t* bp = render_input.background_image.rgba_data +
+                                        size_t{by} * render_input.background_image.stride_bytes +
+                                        size_t{bx} * 4u;
+                    RgbToUv(bp[0], bp[1], bp[2], bg_u, bg_v);
+                }
+                const size_t cidx = (size_t{cy} * cw + cx) * chroma_step;
+                dst_u[cidx] = static_cast<uint8_t>(
+                    (uint32_t{dst_u[cidx]} * alpha + uint32_t{bg_u} * (255u - alpha) + 127u) / 255u);
+                dst_v[cidx] = static_cast<uint8_t>(
+                    (uint32_t{dst_v[cidx]} * alpha + uint32_t{bg_v} * (255u - alpha) + 127u) / 255u);
+            }
+        }
+    };
     const bool do_beauty = !cfg.beauty.IsIdentity();
 
     if (in_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_I420) {
@@ -1053,61 +1115,7 @@ bool VideoEffectPipeline::ApplyBuiltinCpuEffects(const cohavora_video_cpu_frame_
                     }
                 }
             } else if (cfg.virtual_background.mode == VirtualBackgroundMode::Image) {
-                const bool has_bg =
-                    render_input.background_image.rgba_data != nullptr &&
-                    render_input.background_image.width > 0 &&
-                    render_input.background_image.height > 0;
-                for (uint32_t y = 0; y < h; ++y) {
-                    for (uint32_t x = 0; x < w; ++x) {
-                        const uint8_t alpha = SampleBilinearMask(
-                            render_input.segmentation_mask, x, y, w, h,
-                            cfg.virtual_background.edge_feather);
-                        uint8_t bg_y = 40;
-                        if (has_bg) {
-                            const uint32_t bx = std::min(
-                                render_input.background_image.width - 1u,
-                                static_cast<uint32_t>((uint64_t{x} * render_input.background_image.width) / w));
-                            const uint32_t by = std::min(
-                                render_input.background_image.height - 1u,
-                                static_cast<uint32_t>((uint64_t{y} * render_input.background_image.height) / h));
-                            const uint8_t* bp = render_input.background_image.rgba_data +
-                                                size_t{by} * render_input.background_image.stride_bytes +
-                                                size_t{bx} * 4u;
-                            bg_y = RgbToY(bp[0], bp[1], bp[2]);
-                        }
-                        const size_t idx = size_t{y} * w + x;
-                        dst_y[idx] = static_cast<uint8_t>(
-                            (uint32_t{dst_y[idx]} * alpha + uint32_t{bg_y} * (255u - alpha) + 127u) / 255u);
-                    }
-                }
-                for (uint32_t cy = 0; cy < ch; ++cy) {
-                    const uint32_t y = std::min(h - 1u, cy * 2u);
-                    for (uint32_t cx = 0; cx < cw; ++cx) {
-                        const uint32_t x = std::min(w - 1u, cx * 2u);
-                        const uint8_t alpha = SampleBilinearMask(
-                            render_input.segmentation_mask, x, y, w, h,
-                            cfg.virtual_background.edge_feather);
-                        uint8_t bg_u = 136;
-                        uint8_t bg_v = 122;
-                        if (has_bg) {
-                            const uint32_t bx = std::min(
-                                render_input.background_image.width - 1u,
-                                static_cast<uint32_t>((uint64_t{x} * render_input.background_image.width) / w));
-                            const uint32_t by = std::min(
-                                render_input.background_image.height - 1u,
-                                static_cast<uint32_t>((uint64_t{y} * render_input.background_image.height) / h));
-                            const uint8_t* bp = render_input.background_image.rgba_data +
-                                                size_t{by} * render_input.background_image.stride_bytes +
-                                                size_t{bx} * 4u;
-                            RgbToUv(bp[0], bp[1], bp[2], bg_u, bg_v);
-                        }
-                        const size_t cidx = size_t{cy} * cw + cx;
-                        dst_u[cidx] = static_cast<uint8_t>(
-                            (uint32_t{dst_u[cidx]} * alpha + uint32_t{bg_u} * (255u - alpha) + 127u) / 255u);
-                        dst_v[cidx] = static_cast<uint8_t>(
-                            (uint32_t{dst_v[cidx]} * alpha + uint32_t{bg_v} * (255u - alpha) + 127u) / 255u);
-                    }
-                }
+                blend_image(dst_y, dst_u, dst_v, 1);
             }
         }
 
@@ -1164,33 +1172,7 @@ bool VideoEffectPipeline::ApplyBuiltinCpuEffects(const cohavora_video_cpu_frame_
                     }
                 }
             } else if (cfg.virtual_background.mode == VirtualBackgroundMode::Image) {
-                const bool has_bg =
-                    render_input.background_image.rgba_data != nullptr &&
-                    render_input.background_image.width > 0 &&
-                    render_input.background_image.height > 0;
-                for (uint32_t y = 0; y < h; ++y) {
-                    for (uint32_t x = 0; x < w; ++x) {
-                        const uint8_t alpha = SampleBilinearMask(
-                            render_input.segmentation_mask, x, y, w, h,
-                            cfg.virtual_background.edge_feather);
-                        uint8_t bg_y = 40;
-                        if (has_bg) {
-                            const uint32_t bx = std::min(
-                                render_input.background_image.width - 1u,
-                                static_cast<uint32_t>((uint64_t{x} * render_input.background_image.width) / w));
-                            const uint32_t by = std::min(
-                                render_input.background_image.height - 1u,
-                                static_cast<uint32_t>((uint64_t{y} * render_input.background_image.height) / h));
-                            const uint8_t* bp = render_input.background_image.rgba_data +
-                                                size_t{by} * render_input.background_image.stride_bytes +
-                                                size_t{bx} * 4u;
-                            bg_y = RgbToY(bp[0], bp[1], bp[2]);
-                        }
-                        const size_t idx = size_t{y} * w + x;
-                        dst_y[idx] = static_cast<uint8_t>(
-                            (uint32_t{dst_y[idx]} * alpha + uint32_t{bg_y} * (255u - alpha) + 127u) / 255u);
-                    }
-                }
+                blend_image(dst_y, dst_uv, dst_uv + 1, 2);
             }
         }
 

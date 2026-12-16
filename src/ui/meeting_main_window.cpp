@@ -18,7 +18,6 @@
 #include "src/platform/uia_window_cleanup.h"
 #include "src/ui/settings_dialog.h"
 #include "src/ui/ui_timing_observer.h"
-#include "src/ui/shadow_helper.h"
 #include "src/ui/telemetry_dialogs.h"
 #include "src/core/call_invite_controller.h"
 #include "src/core/contact_catalog_controller.h"

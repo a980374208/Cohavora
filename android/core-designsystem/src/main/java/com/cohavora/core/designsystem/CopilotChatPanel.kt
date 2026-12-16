@@ -73,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -213,8 +214,13 @@ fun CopilotChatPanel(
         lastItemCount = totalListItems
     }
 
+    // Keep the message list bounded while allowing the composer to scroll into view.
+    val panelScroll = rememberScrollState()
+    val compactPanel = LocalConfiguration.current.screenHeightDp < 480 || hasCompactImeViewport()
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().then(
+            if (compactPanel) Modifier.verticalScroll(panelScroll).height(480.dp) else Modifier
+        ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         CopilotTopBar(

@@ -388,7 +388,7 @@ internal object MeetingAssistantTools {
                     }
                     "set_screen_share_quality" -> {
                         onlyKeys(args, "action", "resolution", "fps")
-                        val fps = parseExactLong(args.opt("fps"))?.toInt()
+                        val fps = parseExactInt(args.opt("fps"))
                         val mode = when (args.opt("resolution") to fps) {
                             "1080p" to 30 -> ShareQualityMode.Smooth
                             "1440p" to 20 -> ShareQualityMode.Clarity
@@ -479,7 +479,7 @@ internal object MeetingAssistantTools {
         args.opt(key) as? Boolean ?: error("invalid boolean")
 
     private fun intArg(args: JSONObject, key: String): Int =
-        parseExactLong(args.opt(key))?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+        parseExactInt(args.opt(key))
             ?: error("invalid integer")
 
     private fun cleanTextArg(args: JSONObject, key: String, maxLen: Int): String {
@@ -650,7 +650,7 @@ internal object MeetingAssistantTools {
         }
         if (args.has("screen_share_resolution") || args.has("screen_share_fps")) {
             val res = (args.opt("screen_share_resolution") as? String)?.trim()?.lowercase(Locale.ROOT)
-            val fps = if (args.has("screen_share_fps")) parseExactLong(args.opt("screen_share_fps"))?.toInt() else null
+            val fps = if (args.has("screen_share_fps") && !args.isNull("screen_share_fps")) intArg(args, "screen_share_fps") else null
             val mode = when {
                 res == "1080p" && (fps == null || fps == 30) -> ShareQualityMode.Smooth
                 res == "1440p" && (fps == null || fps == 20) -> ShareQualityMode.Clarity
@@ -895,7 +895,7 @@ internal object MeetingAssistantTools {
 
         val hasDuration = args.has("duration_minutes") && !args.isNull("duration_minutes")
         if (!isUpdate || hasDuration) {
-            val mins = if (hasDuration) parseExactLong(args.opt("duration_minutes"))?.toInt() ?: error("invalid duration") else 60
+            val mins = if (hasDuration) parseExactInt(args.opt("duration_minutes")) ?: error("invalid duration") else 60
             require(mins in 1..10080)
             norm.put("duration_minutes", mins)
             lines.add(AppStrings.get(S.media_assistant_field_duration_mins, mins))
@@ -1311,7 +1311,7 @@ internal object MeetingAssistantTools {
         fun limit(default: Int, vararg others: String): Int {
             only("limit", *others)
             if (!args.has("limit")) return default
-            return (parseExactLong(args.opt("limit"))?.toInt() ?: error("invalid limit")).coerceIn(1, 50)
+            return (parseExactInt(args.opt("limit")) ?: error("invalid limit")).coerceIn(1, 50)
         }
         fun optionalString(key: String) = if (args.has(key) && !args.isNull(key)) {
             (args.opt(key) as? String ?: error("invalid string")).take(128).trim()
@@ -1351,9 +1351,24 @@ internal object MeetingAssistantTools {
                 }))
             Tool.Telemetry -> JSONObject().put("available", state.qosMetrics.available).apply {
                 val metrics = state.qosMetrics
-                if (metrics.available) put("snapshot", JSONObject().put("rttMs", metrics.rttMs)
-                    .put("packetLossPercent", metrics.packetLossPercent).put("uplinkKbps", metrics.uplinkKbps)
-                    .put("downlinkKbps", metrics.downlinkKbps))
+                if (metrics.available) {
+                    val snap = JSONObject()
+                    fun putNonNegDouble(k: String, v: Double) {
+                        if (v.isFinite() && v >= 0.0) snap.put(k, v)
+                    }
+                    fun putNonNegInt(k: String, v: Int) {
+                        if (v >= 0) snap.put(k, v)
+                    }
+                    putNonNegDouble("rttMs", metrics.rttMs)
+                    putNonNegDouble("jitterMs", metrics.jitterMs)
+                    putNonNegDouble("packetLossPercent", metrics.packetLossPercent)
+                    putNonNegInt("uplinkKbps", metrics.uplinkKbps)
+                    putNonNegInt("downlinkKbps", metrics.downlinkKbps)
+                    putNonNegInt("availableOutgoingKbps", metrics.availableOutgoingKbps)
+                    putNonNegDouble("audioJitterBufferMs", metrics.audioJitterBufferMs)
+                    putNonNegDouble("audioConcealmentPercent", metrics.audioConcealmentPercent)
+                    put("snapshot", snap)
+                }
             }
             Tool.Preferences -> context.preferences.let {
                 val raw = JSONObject().put("appearance", it.appearanceMode.key).put("audioRoute", it.audioRoute.name)
@@ -1573,7 +1588,7 @@ internal object MeetingAssistantTools {
         val hasDays = args.has("repeat_days_of_week") && !args.isNull("repeat_days_of_week")
         val hasEnd = args.has("repeat_end_time") && !args.isNull("repeat_end_time")
         val hasTimes = args.has("repeat_times") && !args.isNull("repeat_times")
-        val reqInterval = if (hasInterval) parseExactLong(args.opt("repeat_interval"))?.toInt() ?: error("invalid repeat_interval") else 0
+        val reqInterval = if (hasInterval) parseExactInt(args.opt("repeat_interval")) ?: error("invalid repeat_interval") else 0
         var unit = ""
         if (type != "Custom" && (hasUnit || hasDays || hasTimes || reqInterval > 1)) {
             if (!hasUnit) {
@@ -1607,13 +1622,13 @@ internal object MeetingAssistantTools {
             interval = if (hasInterval) reqInterval else 1
             require(interval in 1..365)
             if (hasTimes) {
-                times = parseExactLong(args.opt("repeat_times"))?.toInt() ?: error("invalid repeat_times")
+                times = parseExactInt(args.opt("repeat_times")) ?: error("invalid repeat_times")
                 require(times in 1..1000)
             }
             if (hasDays) {
                 val arr = args.opt("repeat_days_of_week") as? JSONArray ?: error("invalid repeat_days_of_week")
                 for (i in 0 until arr.length()) {
-                    var d = parseExactLong(arr.opt(i))?.toInt() ?: error("invalid day of week")
+                    var d = parseExactInt(arr.opt(i)) ?: error("invalid day of week")
                     if (d == 7) d = 0
                     require(d in 0..6)
                     if (d !in days) days.add(d)
@@ -1741,6 +1756,9 @@ internal object MeetingAssistantTools {
         }
         return null
     }
+
+    private fun parseExactInt(value: Any?): Int? =
+        parseExactLong(value)?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
 
     private fun parseExactLong(value: Any?): Long? = when (value) {
         is Int -> value.toLong()

@@ -16,6 +16,7 @@ public:
 	struct LoadedSessions {
 		QString activeSessionId;
 		QVector<AgentChatSessionData> sessions;
+		bool writable = true;
 	};
 
 	struct SaveTimings {

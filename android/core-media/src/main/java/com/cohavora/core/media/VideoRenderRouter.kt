@@ -1,14 +1,16 @@
 package com.cohavora.core.media
 
-import android.util.Log
+import com.cohavora.kernel.CohavoraLog
 import android.view.Surface
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.VideoRendererMetrics
 import com.cohavora.kernel.KernelV1
 import java.nio.ByteBuffer
+import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 interface FrameAccessBackend {
     fun notifyRendered(frameHandle: Long, drawUs: Long) {}
+    fun frameTraceId(frameHandle: Long): Long = 0L
     fun copyAsI420(frameHandle: Long): Long = 0L
     fun frameInfo(frameHandle: Long): LongArray?
     fun nativeFrameInfo(frameHandle: Long): LongArray?
@@ -84,11 +87,30 @@ interface GlRendererBackend {
     ): Boolean = false
 
     fun closeFd(fd: Int)
+
+    fun enableWindowTimestamps(ctxHandle: Long, windowHandle: Long): Boolean = false
+
+    fun beginFrameTimestamp(ctxHandle: Long, windowHandle: Long): Long = -1L
+
+    fun pollFrameTimestamp(ctxHandle: Long, windowHandle: Long, eglFrameId: Long): Long = Long.MIN_VALUE
 }
+
+data class FramePresentationEvent(
+    val trackKey: String,
+    val frameId: Long,
+    val status: Int,
+    val source: Int,
+    val presentId: Long,
+    val presentRefreshCount: Int,
+    val syncRefreshCount: Int,
+    val presentedAtSteadyUs: Long
+)
 
 object KernelFrameAccessBackend : FrameAccessBackend {
     override fun notifyRendered(frameHandle: Long, drawUs: Long) =
         KernelV1.videoFrameNotifyRendered(frameHandle, drawUs)
+
+    override fun frameTraceId(frameHandle: Long): Long = KernelV1.videoFrameTraceId(frameHandle)
 
     override fun copyAsI420(frameHandle: Long): Long = KernelV1.copyAsI420(frameHandle)
     override fun frameInfo(frameHandle: Long): LongArray? = KernelV1.frameInfo(frameHandle)
@@ -209,6 +231,15 @@ object NativeGlRendererBackend : GlRendererBackend {
     )
 
     override fun closeFd(fd: Int) = NativeSurfaceRendererBridge.nativeCloseFd(fd)
+
+    override fun enableWindowTimestamps(ctxHandle: Long, windowHandle: Long): Boolean =
+        NativeSurfaceRendererBridge.nativeEnableWindowTimestamps(ctxHandle, windowHandle)
+
+    override fun beginFrameTimestamp(ctxHandle: Long, windowHandle: Long): Long =
+        NativeSurfaceRendererBridge.nativeBeginFrameTimestamp(ctxHandle, windowHandle)
+
+    override fun pollFrameTimestamp(ctxHandle: Long, windowHandle: Long, eglFrameId: Long): Long =
+        NativeSurfaceRendererBridge.nativePollFrameTimestamp(ctxHandle, windowHandle, eglFrameId)
 }
 
 /**
@@ -222,8 +253,32 @@ class VideoRenderRouter(
     private val glBackend: GlRendererBackend = NativeGlRendererBackend,
     private val renderExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "cohavora-gl-render")
-    }
+    },
+    private val steadyClockNanos: () -> Long = { System.nanoTime() }
 ) : AutoCloseable {
+
+    companion object {
+        const val PRESENTATION_PENDING = 0
+        const val PRESENTATION_CONFIRMED = 1
+        const val PRESENTATION_SUPERSEDED = 2
+        const val PRESENTATION_DISJOINT = 3
+        const val PRESENTATION_TIMEOUT = 5
+        const val PRESENTATION_UNSUPPORTED = 6
+        const val PRESENTATION_RESET = 7
+        const val PRESENTATION_SRC_EXTERNAL_NATIVE = 4
+
+        private const val MAX_PENDING_PRESENTATIONS = 8
+        private const val PRESENTATION_TIMEOUT_US = 200_000L
+        private const val PRESENTATION_POLL_INTERVAL_MS = 25L
+        private const val EGL_TIMESTAMP_PENDING = -2L
+    }
+
+    private data class PendingPresentation(
+        val frameId: Long,
+        val eglFrameId: Long,
+        val presentId: Long,
+        val submittedSteadyNs: Long
+    )
 
     private class SurfaceSlot(
         val key: String,
@@ -242,9 +297,15 @@ class VideoRenderRouter(
         var lastContentWidth: Int = 0
         @Volatile
         var lastContentHeight: Int = 0
+        var firstFrameNotified: Boolean = false
+        var timestampsAttempted: Boolean = false
+        var timestampsSupported: Boolean = false
+        var nextPresentId: Long = 1L
+        val pendingPresentations = ArrayDeque<PendingPresentation>(MAX_PENDING_PRESENTATIONS)
     }
 
     private val lock = Any()
+    private val presentationLock = Any()
     private val slots = LinkedHashMap<String, SurfaceSlot>()
     private val closed = AtomicBoolean(false)
     private val hwZeroCopyFrames = AtomicLong(0L)
@@ -258,11 +319,35 @@ class VideoRenderRouter(
     @Volatile
     private var onTrackSizeChangedListener: ((bindingKey: String, width: Int, height: Int) -> Unit)? = null
 
+    @Volatile
+    private var onFirstFrameRenderedListener: ((bindingKey: String) -> Unit)? = null
+
+    @Volatile
+    private var presentationReporter: ((FramePresentationEvent) -> Unit)? = null
+
     fun setOnTrackSizeChangedListener(listener: ((bindingKey: String, width: Int, height: Int) -> Unit)?) {
         onTrackSizeChangedListener = listener
     }
 
+    fun setOnFirstFrameRenderedListener(listener: ((bindingKey: String) -> Unit)?) {
+        onFirstFrameRenderedListener = listener
+    }
+
+    fun setPresentationReporter(reporter: ((FramePresentationEvent) -> Unit)?) {
+        val prev = presentationReporter
+        presentationReporter = reporter
+        if (reporter == null) {
+            synchronized(presentationLock) {
+                presentationPollScheduled = false
+            }
+            drainAllPendingAsReset(prev)
+        }
+    }
+
     private var drainScheduled = false
+    private var presentationPollScheduled = false
+    @Volatile
+    private var presentationScheduler: ScheduledExecutorService? = null
     private var glContextHandle: Long = 0L
     private var renderThreadId: Long = -1L
     private var i420YBuf: ByteBuffer? = null
@@ -289,7 +374,7 @@ class VideoRenderRouter(
 
     fun bindEpoch(epoch: Long?) {
         val toRelease = mutableListOf<Long>()
-        synchronized(lock) {
+        val activeSlots = synchronized(lock) {
             activeEpoch = epoch
             slots.values.forEach { slot ->
                 if (slot.pendingFrame != 0L) {
@@ -297,8 +382,11 @@ class VideoRenderRouter(
                     slot.pendingFrame = 0L
                 }
             }
+            slots.values.toList()
         }
         toRelease.forEach { releaseCpuSync(it) }
+        val reporter = presentationReporter
+        activeSlots.forEach { drainSlotPendingAsReset(it, reporter) }
     }
 
     fun attachSurface(
@@ -309,7 +397,7 @@ class VideoRenderRouter(
         mirrorX: Boolean = false
     ) {
         if (closed.get() || bindingKey.isBlank() || !surface.isValid) return
-        Log.i("CohavoraE2E", "[VideoRenderRouter] attachSurface key=$bindingKey ${width}x${height}")
+        CohavoraLog.i("CohavoraE2E", "VideoRenderRouter", "attachSurface surfaceRef=${CohavoraLog.ref(bindingKey)} ${width}x${height}")
         attachTargetInternal(
             bindingKey = bindingKey,
             width = width,
@@ -363,6 +451,7 @@ class VideoRenderRouter(
                 oldSlot.pendingFrame.also { oldSlot.pendingFrame = 0L }
             }
             if (stalePending != 0L) releaseCpuSync(stalePending)
+            drainSlotPendingAsReset(oldSlot, presentationReporter)
             runCatching {
                 renderExecutor.execute {
                     if (oldSlot.windowHandle != 0L && glContextHandle != 0L) {
@@ -385,6 +474,10 @@ class VideoRenderRouter(
                     synchronized(lock) {
                         if (newSlot.active && !closed.get()) {
                             newSlot.windowHandle = win
+                            if (win != 0L && presentationReporter != null && !newSlot.timestampsAttempted) {
+                                newSlot.timestampsAttempted = true
+                                newSlot.timestampsSupported = glBackend.enableWindowTimestamps(ctx, win)
+                            }
                             val targetW = newSlot.width
                             val targetH = newSlot.height
                             if (targetW > 0 && targetH > 0 && win != 0L) {
@@ -432,7 +525,7 @@ class VideoRenderRouter(
         expectedToken: Any? = null,
         onDetached: (() -> Unit)? = null
     ) {
-        Log.i("CohavoraE2E", "[VideoRenderRouter] detachSurface key=$bindingKey")
+        CohavoraLog.i("CohavoraE2E", "VideoRenderRouter", "detachSurface surfaceRef=${CohavoraLog.ref(bindingKey)}")
         var earlyExit = false
         var slot: SurfaceSlot? = null
         var stalePending = 0L
@@ -465,6 +558,7 @@ class VideoRenderRouter(
         if (stalePending != 0L) {
             releaseCpuSync(stalePending)
         }
+        drainSlotPendingAsReset(slot!!, presentationReporter)
         publishMetrics()
 
         val activeSlot = slot!!
@@ -564,6 +658,22 @@ class VideoRenderRouter(
         return latch.await(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
+    internal fun pollPresentationsForTesting(timeoutMs: Long = 2_000L): Boolean {
+        val latch = CountDownLatch(1)
+        val submitted = runCatching {
+            renderExecutor.execute {
+                try {
+                    pollPresentationsOnRenderThread()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            true
+        }.getOrDefault(false)
+        if (!submitted) return false
+        return latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
     private fun drainLoop() {
         renderThreadId = Thread.currentThread().id
         val readySlots = synchronized(lock) {
@@ -578,7 +688,12 @@ class VideoRenderRouter(
         }
     }
 
-    private fun renderOneFrame(slot: SurfaceSlot, frameHandle: Long) {
+    private fun renderOneFrame(
+        slot: SurfaceSlot,
+        frameHandle: Long,
+        inheritedDrawStartNanos: Long = 0L,
+        inheritedTraceFrameId: Long = 0L
+    ) {
         var released = false
         try {
             val ctx = ensureGlContextOnRenderThread()
@@ -618,16 +733,35 @@ class VideoRenderRouter(
                 runCatching { onTrackSizeChangedListener?.invoke(slot.key, effectiveW, effectiveH) }
             }
 
-            val nativeInfo = frameBackend.nativeFrameInfo(frameHandle)
-            if (pixelFormat == NativeSurfaceRendererBridge.PIXEL_FORMAT_NATIVE &&
-                nativeInfo != null && nativeInfo.size >= 8 &&
+            val reporter = presentationReporter
+            if (reporter != null && !slot.timestampsAttempted) {
+                slot.timestampsAttempted = true
+                slot.timestampsSupported = glBackend.enableWindowTimestamps(ctx, win)
+            }
+            val traceFrameId = if (inheritedTraceFrameId > 0L) {
+                inheritedTraceFrameId
+            } else if (reporter != null) {
+                frameBackend.frameTraceId(frameHandle)
+            } else {
+                0L
+            }
+
+            val nativeInfo = if (pixelFormat == NativeSurfaceRendererBridge.PIXEL_FORMAT_NATIVE) {
+                frameBackend.nativeFrameInfo(frameHandle)
+            } else null
+            val drawStart = if (inheritedDrawStartNanos != 0L) inheritedDrawStartNanos else System.nanoTime()
+            if (nativeInfo != null && nativeInfo.size >= 8 &&
                 nativeInfo[0].toInt() == NativeSurfaceRendererBridge.NATIVE_FRAME_AHARDWAREBUFFER &&
                 nativeInfo[2] != 0L
             ) {
                 val ahbHandle = nativeInfo[2]
                 val readySyncKind = nativeInfo[4].toInt()
                 val readySyncFd = nativeInfo[7].toInt()
-                val drawStart = System.nanoTime()
+                val eglFrameId = if (reporter != null && traceFrameId > 0L && slot.timestampsSupported) {
+                    glBackend.beginFrameTimestamp(ctx, win)
+                } else {
+                    -1L
+                }
                 val drawResult = glBackend.drawHardwareBuffer(
                     ctxHandle = ctx,
                     windowHandle = win,
@@ -641,6 +775,7 @@ class VideoRenderRouter(
                 )
                 if (drawResult != NativeSurfaceRendererBridge.DRAW_FAILED) {
                     frameBackend.notifyRendered(frameHandle, (System.nanoTime() - drawStart) / 1_000L)
+                    notifySlotRendered(slot, traceFrameId, eglFrameId, reporter)
                     if (drawResult >= 0) {
                         frameBackend.releaseFrame(
                             frameHandle,
@@ -657,9 +792,9 @@ class VideoRenderRouter(
                     released = true
                     val hw = hwZeroCopyFrames.incrementAndGet()
                     if (hw == 1L || hw % 60L == 0L) {
-                        Log.i(
+                        CohavoraLog.i(
                             "CohavoraE2E",
-                            "[VideoRenderRouter] path=AHardwareBufferZeroCopy slot=${slot.key} ${width}x${height} hw=$hw i420=${i420GpuFrames.get()} dropped=${droppedFrames.get()} syncFallback=${cpuSyncFallbacks.get()} activeSurfaces=${metrics.value.activeSurfaces}"
+                            "VideoRenderRouter", "path=AHardwareBufferZeroCopy surfaceRef=${CohavoraLog.ref(slot.key)} ${width}x${height} hw=$hw i420=${i420GpuFrames.get()} dropped=${droppedFrames.get()} syncFallback=${cpuSyncFallbacks.get()} activeSurfaces=${metrics.value.activeSurfaces}"
                         )
                     }
                     publishMetrics()
@@ -668,15 +803,15 @@ class VideoRenderRouter(
             }
             if (pixelFormat == NativeSurfaceRendererBridge.PIXEL_FORMAT_NATIVE) {
                 val copy = frameBackend.copyAsI420(frameHandle)
-                if (copy != 0L) renderOneFrame(slot, copy)
+                if (copy != 0L) renderOneFrame(slot, copy, drawStart, traceFrameId)
                 else droppedFrames.incrementAndGet()
                 return
             }
 
             if (pixelFormat == NativeSurfaceRendererBridge.PIXEL_FORMAT_I420 && planeCount == 3) {
-                val drawStart = System.nanoTime()
                 var ok = false
                 var directAttempted = false
+                var eglFrameId = -1L
                 val cw = (width + 1) / 2
                 val ch = (height + 1) / 2
                 val yReq = if (stride0 >= width && height > 0) stride0.toLong() * height.toLong() else -1L
@@ -694,6 +829,9 @@ class VideoRenderRouter(
                         val uBytes = if (yBytes > 0) frameBackend.copyPlaneInto(frameHandle, 1, uBuf) else -1
                         val vBytes = if (uBytes > 0) frameBackend.copyPlaneInto(frameHandle, 2, vBuf) else -1
                         if (yBytes > 0 && uBytes > 0 && vBytes > 0) {
+                            if (reporter != null && traceFrameId > 0L && slot.timestampsSupported) {
+                                eglFrameId = glBackend.beginFrameTimestamp(ctx, win)
+                            }
                             ok = glBackend.drawI420Direct(
                                 ctxHandle = ctx,
                                 windowHandle = win,
@@ -721,6 +859,9 @@ class VideoRenderRouter(
                     val y = frameBackend.copyPlane(frameHandle, 0) ?: return
                     val u = frameBackend.copyPlane(frameHandle, 1) ?: return
                     val v = frameBackend.copyPlane(frameHandle, 2) ?: return
+                    if (eglFrameId < 0L && reporter != null && traceFrameId > 0L && slot.timestampsSupported) {
+                        eglFrameId = glBackend.beginFrameTimestamp(ctx, win)
+                    }
                     ok = glBackend.drawI420(
                         ctxHandle = ctx,
                         windowHandle = win,
@@ -740,11 +881,12 @@ class VideoRenderRouter(
                 }
                 if (ok) {
                     frameBackend.notifyRendered(frameHandle, (System.nanoTime() - drawStart) / 1_000L)
+                    notifySlotRendered(slot, traceFrameId, eglFrameId, reporter)
                     val i420 = i420GpuFrames.incrementAndGet()
                     if (i420 == 1L || i420 % 60L == 0L) {
-                        Log.i(
+                        CohavoraLog.i(
                             "CohavoraE2E",
-                            "[VideoRenderRouter] path=I420Gles2 slot=${slot.key} ${width}x${height} rot=$rotation hw=${hwZeroCopyFrames.get()} i420=$i420 dropped=${droppedFrames.get()} activeSurfaces=${metrics.value.activeSurfaces}"
+                            "VideoRenderRouter", "path=I420Gles2 surfaceRef=${CohavoraLog.ref(slot.key)} ${width}x${height} rot=$rotation hw=${hwZeroCopyFrames.get()} i420=$i420 dropped=${droppedFrames.get()} activeSurfaces=${metrics.value.activeSurfaces}"
                         )
                     }
                     publishMetrics()
@@ -755,6 +897,250 @@ class VideoRenderRouter(
                 releaseCpuSync(frameHandle)
             }
         }
+    }
+
+    private fun notifySlotRendered(
+        slot: SurfaceSlot,
+        traceFrameId: Long,
+        eglFrameId: Long,
+        reporter: ((FramePresentationEvent) -> Unit)?
+    ) {
+        if (!slot.firstFrameNotified) {
+            slot.firstFrameNotified = true
+            runCatching { onFirstFrameRenderedListener?.invoke(slot.key) }
+        }
+        if (reporter == null || traceFrameId <= 0L) return
+        if (!slot.timestampsSupported || eglFrameId < 0L) {
+            runCatching {
+                reporter.invoke(
+                    FramePresentationEvent(
+                        trackKey = slot.key,
+                        frameId = traceFrameId,
+                        status = PRESENTATION_UNSUPPORTED,
+                        source = PRESENTATION_SRC_EXTERNAL_NATIVE,
+                        presentId = 0L,
+                        presentRefreshCount = 0,
+                        syncRefreshCount = 0,
+                        presentedAtSteadyUs = 0L
+                    )
+                )
+            }
+            return
+        }
+        val nowNs = steadyClockNanos()
+        var evicted: PendingPresentation? = null
+        synchronized(presentationLock) {
+            if (slot.pendingPresentations.size >= MAX_PENDING_PRESENTATIONS) {
+                evicted = slot.pendingPresentations.removeFirst()
+            }
+            slot.pendingPresentations.addLast(
+                PendingPresentation(
+                    frameId = traceFrameId,
+                    eglFrameId = eglFrameId,
+                    presentId = slot.nextPresentId++,
+                    submittedSteadyNs = nowNs
+                )
+            )
+        }
+        evicted?.let { old ->
+            runCatching {
+                reporter.invoke(
+                    FramePresentationEvent(
+                        trackKey = slot.key,
+                        frameId = old.frameId,
+                        status = PRESENTATION_SUPERSEDED,
+                        source = PRESENTATION_SRC_EXTERNAL_NATIVE,
+                        presentId = old.presentId,
+                        presentRefreshCount = 0,
+                        syncRefreshCount = 0,
+                        presentedAtSteadyUs = 0L
+                    )
+                )
+            }
+        }
+        schedulePresentationPollIfNeeded()
+    }
+
+    private fun schedulePresentationPollIfNeeded() {
+        if (closed.get() || presentationReporter == null) return
+        val shouldSchedule = synchronized(presentationLock) {
+            if (presentationPollScheduled) {
+                false
+            } else {
+                presentationPollScheduled = true
+                true
+            }
+        }
+        if (!shouldSchedule) return
+        val scheduler = ensurePresentationScheduler()
+        if (scheduler == null) {
+            synchronized(presentationLock) { presentationPollScheduled = false }
+            return
+        }
+        val scheduled = runCatching {
+            scheduler.schedule(
+                {
+                    synchronized(presentationLock) { presentationPollScheduled = false }
+                    if (!closed.get() && presentationReporter != null) {
+                        runCatching { renderExecutor.execute(::pollPresentationsOnRenderThread) }
+                    }
+                },
+                PRESENTATION_POLL_INTERVAL_MS,
+                TimeUnit.MILLISECONDS
+            )
+            true
+        }.getOrDefault(false)
+        if (!scheduled) {
+            synchronized(presentationLock) { presentationPollScheduled = false }
+        }
+    }
+
+    private fun ensurePresentationScheduler(): ScheduledExecutorService? {
+        if (closed.get()) return null
+        presentationScheduler?.let { return it }
+        synchronized(presentationLock) {
+            if (closed.get()) return null
+            presentationScheduler?.let { return it }
+            val exec = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "cohavora-pres-poll").apply { isDaemon = true }
+            }
+            presentationScheduler = exec
+            return exec
+        }
+    }
+
+    private fun pollPresentationsOnRenderThread() {
+        if (closed.get()) return
+        val reporter = presentationReporter ?: return
+        val ctx = glContextHandle
+        val activeEntries = synchronized(lock) {
+            slots.values.map { it to (it.active && it.windowHandle != 0L && ctx != 0L) }
+        }
+        val toEmit = mutableListOf<FramePresentationEvent>()
+        var anyPending = false
+        val nowNs = steadyClockNanos()
+
+        for ((slot, alive) in activeEntries) {
+            val pendingCopy = synchronized(presentationLock) {
+                if (slot.pendingPresentations.isEmpty()) null else slot.pendingPresentations.toList()
+            } ?: continue
+
+            val completed = HashSet<PendingPresentation>()
+            for (entry in pendingCopy) {
+                if (!alive) {
+                    completed.add(entry)
+                    toEmit.add(
+                        FramePresentationEvent(
+                            trackKey = slot.key,
+                            frameId = entry.frameId,
+                            status = PRESENTATION_RESET,
+                            source = PRESENTATION_SRC_EXTERNAL_NATIVE,
+                            presentId = entry.presentId,
+                            presentRefreshCount = 0,
+                            syncRefreshCount = 0,
+                            presentedAtSteadyUs = 0L
+                        )
+                    )
+                    continue
+                }
+                val rawTs = glBackend.pollFrameTimestamp(ctx, slot.windowHandle, entry.eglFrameId)
+                when {
+                    rawTs >= 0L -> {
+                        completed.add(entry)
+                        toEmit.add(
+                            FramePresentationEvent(
+                                trackKey = slot.key,
+                                frameId = entry.frameId,
+                                status = PRESENTATION_CONFIRMED,
+                                source = PRESENTATION_SRC_EXTERNAL_NATIVE,
+                                presentId = entry.presentId,
+                                presentRefreshCount = 0,
+                                syncRefreshCount = 0,
+                                presentedAtSteadyUs = rawTs / 1_000L
+                            )
+                        )
+                    }
+                    rawTs == EGL_TIMESTAMP_PENDING -> {
+                        val elapsedUs = (nowNs - entry.submittedSteadyNs) / 1_000L
+                        if (elapsedUs >= PRESENTATION_TIMEOUT_US) {
+                            completed.add(entry)
+                            toEmit.add(
+                                FramePresentationEvent(
+                                    trackKey = slot.key,
+                                    frameId = entry.frameId,
+                                    status = PRESENTATION_TIMEOUT,
+                                    source = PRESENTATION_SRC_EXTERNAL_NATIVE,
+                                    presentId = entry.presentId,
+                                    presentRefreshCount = 0,
+                                    syncRefreshCount = 0,
+                                    presentedAtSteadyUs = 0L
+                                )
+                            )
+                        }
+                    }
+                    else -> {
+                        completed.add(entry)
+                        toEmit.add(
+                            FramePresentationEvent(
+                                trackKey = slot.key,
+                                frameId = entry.frameId,
+                                status = if (rawTs == Long.MIN_VALUE) PRESENTATION_UNSUPPORTED else PRESENTATION_DISJOINT,
+                                source = PRESENTATION_SRC_EXTERNAL_NATIVE,
+                                presentId = entry.presentId,
+                                presentRefreshCount = 0,
+                                syncRefreshCount = 0,
+                                presentedAtSteadyUs = 0L
+                            )
+                        )
+                    }
+                }
+            }
+            synchronized(presentationLock) {
+                if (completed.isNotEmpty()) {
+                    slot.pendingPresentations.removeAll(completed)
+                }
+                if (slot.pendingPresentations.isNotEmpty()) {
+                    anyPending = true
+                }
+            }
+        }
+
+        toEmit.forEach { ev -> runCatching { reporter.invoke(ev) } }
+        if (anyPending && !closed.get() && presentationReporter != null) {
+            schedulePresentationPollIfNeeded()
+        }
+    }
+
+    private fun drainSlotPendingAsReset(
+        slot: SurfaceSlot,
+        reporter: ((FramePresentationEvent) -> Unit)?
+    ) {
+        val drained = synchronized(presentationLock) {
+            if (slot.pendingPresentations.isEmpty()) emptyList()
+            else slot.pendingPresentations.toList().also { slot.pendingPresentations.clear() }
+        }
+        if (reporter == null || drained.isEmpty()) return
+        drained.forEach { entry ->
+            runCatching {
+                reporter.invoke(
+                    FramePresentationEvent(
+                        trackKey = slot.key,
+                        frameId = entry.frameId,
+                        status = PRESENTATION_RESET,
+                        source = PRESENTATION_SRC_EXTERNAL_NATIVE,
+                        presentId = entry.presentId,
+                        presentRefreshCount = 0,
+                        syncRefreshCount = 0,
+                        presentedAtSteadyUs = 0L
+                    )
+                )
+            }
+        }
+    }
+
+    private fun drainAllPendingAsReset(reporter: ((FramePresentationEvent) -> Unit)?) {
+        val allSlots = synchronized(lock) { slots.values.toList() }
+        allSlots.forEach { drainSlotPendingAsReset(it, reporter) }
     }
 
     private fun ensureGlContextOnRenderThread(): Long {
@@ -799,6 +1185,11 @@ class VideoRenderRouter(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        val prevReporter = presentationReporter
+        presentationReporter = null
+        synchronized(presentationLock) {
+            presentationPollScheduled = false
+        }
         val pendingAll = mutableListOf<Long>()
         val allSlots: List<SurfaceSlot>
         synchronized(lock) {
@@ -813,6 +1204,7 @@ class VideoRenderRouter(
                 }
             }
         }
+        allSlots.forEach { drainSlotPendingAsReset(it, prevReporter) }
         pendingAll.forEach { releaseCpuSync(it) }
 
         val latch = CountDownLatch(1)
@@ -841,6 +1233,8 @@ class VideoRenderRouter(
         if (submitted) {
             runCatching { latch.await(800L, TimeUnit.MILLISECONDS) }
         }
+        presentationScheduler?.shutdownNow()
+        presentationScheduler = null
         renderExecutor.shutdown()
     }
 }

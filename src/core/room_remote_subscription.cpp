@@ -3,6 +3,7 @@
 #include "telemetry/callback_phase_diagnostic.h"
 #include "webrtc_manager.h"
 #include "rtc/packet_trailer.h"
+#include "telemetry/sampled_frame_trace.h"
 #include "render/owned_i420_frame.h"
 #include "render/remote_video_frame_pipeline.h"
 #include "livekit_rtc.pb.h"
@@ -57,12 +58,14 @@ public:
         std::string series_key,
         std::uint64_t room_generation,
         std::uint64_t binding_epoch,
-        std::shared_ptr<telemetry::RenderActivityProbe> probe)
+        std::shared_ptr<telemetry::RenderActivityProbe> probe,
+        std::shared_ptr<const std::atomic<bool>> frame_trace_active = {})
         : telemetry_(std::move(telemetry))
         , series_key_(std::move(series_key))
         , room_generation_(room_generation)
         , binding_epoch_(binding_epoch)
-        , probe_(std::move(probe)) {}
+        , probe_(std::move(probe))
+        , frame_trace_active_(std::move(frame_trace_active)) {}
 
     void SetExpected(
             bool expected,
@@ -98,6 +101,18 @@ public:
                 if (metadata.decoded_at != Clock::time_point{}) {
                     probe_->pipeline_submit.Add(std::chrono::duration_cast<std::chrono::microseconds>(
                         source_time - metadata.decoded_at));
+                }
+                if (frame_trace_active_ && frame_trace_active_->load(std::memory_order_acquire) &&
+                    metadata.packet_metadata && metadata.packet_metadata->frame_id &&
+                    telemetry::sampled::recorder.Active()) {
+                    const auto submit_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        source_time.time_since_epoch()).count();
+                    telemetry::sampled::recorder.Write(
+                        telemetry::sampled::Point::Submitted,
+                        *metadata.packet_metadata->frame_id,
+                        static_cast<std::uint32_t>(metadata.frame_token),
+                        static_cast<std::uint32_t>(binding_epoch_),
+                        submit_us);
                 }
                 break;
             }
@@ -163,6 +178,7 @@ private:
     std::uint64_t room_generation_ = 0;
     std::uint64_t binding_epoch_ = 0;
     std::shared_ptr<telemetry::RenderActivityProbe> probe_;
+    std::shared_ptr<const std::atomic<bool>> frame_trace_active_;
 };
 
 } // namespace
@@ -707,7 +723,9 @@ public:
         MetadataFactory metadata_factory = {},
         std::function<void(std::chrono::nanoseconds)> duration_probe = {},
         std::function<void(std::chrono::nanoseconds, std::chrono::nanoseconds)> phase_probe = {},
-        PacketMetadataLookup packet_metadata_lookup = {}
+        PacketMetadataLookup packet_metadata_lookup = {},
+        std::shared_ptr<const std::atomic<bool>> frame_trace_active = {},
+        std::uint64_t frame_trace_binding_serial = 0
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         , std::shared_ptr<const E2eeManager::MediaObservation> trace_observation = {}
         , uint64_t trace_binding_serial = 0
@@ -719,6 +737,8 @@ public:
         , duration_probe_(std::move(duration_probe))
         , phase_probe_(std::move(phase_probe))
         , packet_metadata_lookup_(std::move(packet_metadata_lookup))
+        , frame_trace_active_(std::move(frame_trace_active))
+        , frame_trace_binding_serial_(frame_trace_binding_serial)
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         , trace_observation_(std::move(trace_observation))
         , trace_binding_serial_(trace_binding_serial)
@@ -752,6 +772,18 @@ public:
             ? metadata_factory_(source_time) : render::RenderFrameMetadata{};
         if (packet_metadata_lookup_) {
             metadata.packet_metadata = packet_metadata_lookup_(rtc_frame.rtp_timestamp());
+        }
+        if (frame_trace_active_ && frame_trace_active_->load(std::memory_order_acquire) &&
+            metadata.packet_metadata && metadata.packet_metadata->frame_id &&
+            telemetry::sampled::recorder.Active()) {
+            const auto decoded_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                source_time.time_since_epoch()).count();
+            telemetry::sampled::recorder.Write(
+                telemetry::sampled::Point::Sink,
+                *metadata.packet_metadata->frame_id,
+                rtc_frame.rtp_timestamp(),
+                static_cast<std::uint32_t>(frame_trace_binding_serial_),
+                decoded_us);
         }
         telemetry::callback_diagnostic::Mark(DiagnosticPoint::MetadataEnd);
         diagnostic_trace.Identity(metadata.room_generation, metadata.binding_epoch,
@@ -827,6 +859,8 @@ private:
     std::function<void(std::chrono::nanoseconds)> duration_probe_;
     std::function<void(std::chrono::nanoseconds, std::chrono::nanoseconds)> phase_probe_;
     PacketMetadataLookup packet_metadata_lookup_;
+    std::shared_ptr<const std::atomic<bool>> frame_trace_active_;
+    std::uint64_t frame_trace_binding_serial_ = 0;
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     std::shared_ptr<const E2eeManager::MediaObservation> trace_observation_;
     uint64_t trace_binding_serial_ = 0;
@@ -2004,6 +2038,7 @@ void Room::AttachRemoteTrackToParticipant(
         subscription_revision = subscription_intent.revision;
         subscription_accepted_at = subscription_intent.accepted_at;
         initial_output_muted = audio_output_muted_;
+        native_volume = r_track->volume();
         enable_packet_trailer = session_enable_packet_trailer_;
         receive_e2ee = e2ee_manager_;
         binding_serial = next_remote_track_binding_serial_++;
@@ -2301,21 +2336,12 @@ void Room::AttachRemoteTrackToParticipant(
         QueueSubscriptionUpdateLocked(subscription_key);
         return true;
     };
-    const auto configure_native = [&]() {
-        const bool effective_enabled =
-            !r_track->muted() && !r_track->playout_muted() && native_volume > 0.001;
-        track->set_enabled(effective_enabled);
-        if (kind == TrackKind::Audio) {
-            static_cast<webrtc::AudioTrackInterface*>(track.get())->SetVolume(native_volume);
-        }
-    };
-
     if (kind == TrackKind::Audio) {
         auto audio_track = static_cast<webrtc::AudioTrackInterface*>(track.get());
         if (audio_track) {
             audio_track->set_enabled(
                 !r_track->muted() && !r_track->playout_muted() &&
-                !initial_output_muted && r_track->volume() > 0.001);
+                !initial_output_muted && native_volume > 0.001);
         }
         auto has_logged = std::make_shared<std::atomic<bool>>(false);
         auto last_voice_log_time = std::make_shared<std::chrono::steady_clock::time_point>(std::chrono::steady_clock::now());
@@ -2450,7 +2476,7 @@ void Room::AttachRemoteTrackToParticipant(
             if (binding.detach) binding.detach();
             return;
         }
-        configure_native();
+        ApplyRemoteOutput({r_track, track}, true);
         if (superseded_binding_serial != 0) {
             DetachRemoteTrackSinks(
                 TakeRemoteTrackSinkForBindingSerial(superseded_binding_serial));
@@ -2477,7 +2503,8 @@ void Room::AttachRemoteTrackToParticipant(
                 render_telemetry_key,
                 telemetry_room_generation,
                 binding_serial,
-                render_telemetry_probe);
+                render_telemetry_probe,
+                frame_trace_active_);
         auto render_frame_token = std::make_shared<std::atomic<std::uint64_t>>(0);
         std::weak_ptr<Room> weak_room = weak_from_this();
         std::function<void(std::chrono::nanoseconds)> duration_probe;
@@ -2612,7 +2639,8 @@ void Room::AttachRemoteTrackToParticipant(
                          [receive_packet_trailer](std::uint32_t rtp_timestamp) {
                              return receive_packet_trailer->LookupReceiveMetadata(rtp_timestamp);
                          })
-                   : NativeVideoTrackSink::PacketMetadataLookup{}
+                   : NativeVideoTrackSink::PacketMetadataLookup{},
+               frame_trace_active_, binding_serial
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
             , receive_trace_observation, binding_serial
 #endif
@@ -2653,7 +2681,7 @@ void Room::AttachRemoteTrackToParticipant(
             if (binding.detach) binding.detach();
             return;
         }
-        configure_native();
+        ApplyRemoteOutput({r_track, track}, false);
         if (superseded_binding_serial != 0) {
             DetachRemoteTrackSinks(
                 TakeRemoteTrackSinkForBindingSerial(superseded_binding_serial));
@@ -2824,18 +2852,19 @@ void Room::OnRemoteTrackResolved(
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
     std::string participant_sid, std::string track_sid, uint64_t generation) {
     if (!track || participant_sid.empty()) return;
-    if (track_sid.empty()) track_sid = track->id();
+    const auto rtc_id = track->id();
+    if (track_sid.empty()) track_sid = rtc_id;
 
     std::vector<std::pair<std::shared_ptr<RemoteTrackPublication>, uint64_t>> old_bindings;
     {
-        std::lock_guard lock(room_mutex_);
+        std::unique_lock lock(room_mutex_);
         if (!IsNativeGenerationCurrentLocked(generation)) return;
         for (const auto& [owner_sid, owner] : remote_participants_) {
             if (!owner) continue;
             for (const auto& [sid, publication] : owner->tracks()) {
                 auto remote = std::dynamic_pointer_cast<RemoteTrackPublication>(publication);
                 if (!remote || !remote->has_media_binding() ||
-                    remote->media_track_id() != track->id()) continue;
+                    remote->media_track_id() != rtc_id) continue;
                 const auto current = current_remote_binding_serials_.find(remote.get());
                 if (owner_sid == participant_sid && sid == track_sid &&
                     remote->track() && remote->track()->rtc_track().get() == track.get() &&
@@ -2848,11 +2877,12 @@ void Room::OnRemoteTrackResolved(
                                 candidate.media_binding->active.load(std::memory_order_acquire);
                         });
                     if (binding != remote_track_sinks_.end()) {
-                        if (remote->track()->kind() == TrackKind::Audio) {
-                            remote->track()->set_output_muted(audio_output_muted_);
-                        } else {
-                            remote->track()->UpdateRtcTrackEnabled();
+                        auto bound = remote->track();
+                        if (bound->kind() == TrackKind::Audio) {
+                            bound->output_muted_.store(audio_output_muted_, std::memory_order_relaxed);
                         }
+                        lock.unlock();
+                        ApplyRemoteOutput({bound, track}, false);
                         return;
                     }
                 }

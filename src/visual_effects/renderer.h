@@ -3,6 +3,7 @@
 #include "effect.h"
 #include "shaders.h"
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 
@@ -10,7 +11,7 @@ namespace Cohavora::Effects {
 class Renderer {
   struct Resources {
     GLuint program = 0, buffer = 0;
-    GLint base, accent, light, pointer, size, action, moon;
+    GLint base, accent, light, pointer, size, action, moon, topClip;
     int curves, particles, stars;
   };
   std::shared_ptr<Resources> resources_;
@@ -73,6 +74,7 @@ public:
     res->pointer = gl.glGetUniformLocation(pr, "pointer");
     res->size = gl.glGetUniformLocation(pr, "sizeInfo");
     res->moon = gl.glGetUniformLocation(pr, "moon");
+    res->topClip = gl.glGetUniformLocation(pr, "topClip");
     res->action = gl.glGetUniformLocation(pr, "action");
     Mesh mesh;
     res->curves = mesh.curves;
@@ -103,7 +105,8 @@ public:
   }
   template <typename GL>
   void draw(GL &gl, const Frame &f, const Palette &palette, float w, float h,
-            float time, float moonX = -1.f, float moonY = 0.f, float moonRadius = 0.f) {
+            float time, float moonX = -1.f, float moonY = 0.f, float moonRadius = 0.f,
+            float topRadius = 0.f, float dpr = 1.f) {
     if (!resources_ || w < 1 || h < 1)
       return;
     const auto &r = *resources_;
@@ -132,6 +135,7 @@ public:
     gl.glUniform3f(r.light, palette.light.r, palette.light.g, palette.light.b);
     gl.glUniform4f(r.pointer, f.x, f.y, f.influence, time);
     gl.glUniform4f(r.size, w, h, f.mobile ? 1.f : 0.f, float(f.scene));
+    gl.glUniform3f(r.topClip, std::round(w * dpr), std::round(h * dpr), topRadius * dpr);
     const float pulse =
         f.state == State::Completed ? std::max(0.f, 1 - f.elapsed / .8f) : 0.f;
     gl.glUniform2f(r.action, f.state == State::Processing ? 1.f : 0.f, pulse);

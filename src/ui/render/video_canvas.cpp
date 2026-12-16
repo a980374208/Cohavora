@@ -4,6 +4,7 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QCursor>
 #include <QtGui/QPainter>
+#include <QtCore/QMetaObject>
 #include <QtCore/QThread>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QStyle>
@@ -26,7 +27,7 @@ VideoCanvas::VideoCanvas(QWidget* parent)
     fps_timer_ = new QTimer(this);
     fps_timer_->setInterval(16);
     connect(fps_timer_, &QTimer::timeout, this, [this] {
-        if (frame_dirty_.exchange(false, std::memory_order_acq_rel)) requestRender();
+        flushDirtyRender();
     });
     fps_timer_->start();
     MeetingUI::AppTheme::observeChanges(*this, [this] {
@@ -43,8 +44,68 @@ VideoCanvas::~VideoCanvas() {
     }
 }
 void VideoCanvas::stopRendering() {
+    ++render_generation_;
+    queued_render_pending_ = false;
+    rendering_stopped_ = true;
     fps_timer_->stop();
     cancelTileToolTip();
+}
+void VideoCanvas::scheduleCoalescedRender() {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (renderer_unavailable_emitted_ || !fps_timer_ || !fps_timer_->isActive() ||
+        rendering_stopped_) {
+        return;
+    }
+    if (!isVisible() || width() <= 0 || height() <= 0) {
+        return;
+    }
+    if (window() && window()->isMinimized()) {
+        return;
+    }
+    if (queued_render_pending_ || in_render_flush_) {
+        return;
+    }
+    queued_render_pending_ = true;
+    const auto gen = render_generation_;
+    QMetaObject::invokeMethod(
+        this,
+        [this, gen]() {
+            Q_ASSERT(QThread::currentThread() == thread());
+            if (gen != render_generation_ || rendering_stopped_ ||
+                renderer_unavailable_emitted_ || !fps_timer_ || !fps_timer_->isActive()) {
+                return;
+            }
+            queued_render_pending_ = false;
+            flushDirtyRender();
+        },
+        Qt::QueuedConnection);
+}
+void VideoCanvas::flushDirtyRender() {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (renderer_unavailable_emitted_ || !fps_timer_ || !fps_timer_->isActive() ||
+        rendering_stopped_ || in_render_flush_) {
+        return;
+    }
+    if (!isVisible() || width() <= 0 || height() <= 0 ||
+        (window() && window()->isMinimized())) {
+        return;
+    }
+    if (!frame_dirty_.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    QPointer<VideoCanvas> alive(this);
+    in_render_flush_ = true;
+    requestRender();
+    if (!alive) {
+        return;
+    }
+    in_render_flush_ = false;
+    if (frame_dirty_.load(std::memory_order_acquire) &&
+        !renderer_unavailable_emitted_ &&
+        !rendering_stopped_ &&
+        fps_timer_ && fps_timer_->isActive()) {
+        scheduleCoalescedRender();
+    }
 }
 void VideoCanvas::shutdownRenderer() {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -75,6 +136,7 @@ void VideoCanvas::updateFrame(const std::string& key, VideoRenderFrame::Ptr fram
     else telemetry_frames_.erase(key);
     submitFrame(key, std::move(frame));
     frame_dirty_.store(true, std::memory_order_release);
+    scheduleCoalescedRender();
 }
 void VideoCanvas::setVideoDestination(const std::string& key, const QRectF& rect) {
     if (video_destinations_[key] == rect) return;
@@ -313,6 +375,10 @@ bool VideoCanvas::event(QEvent* event) {
     case QEvent::WindowStateChange:
     case QEvent::ParentChange:
         updateRenderExpectations();
+        if ((event->type() == QEvent::Show || event->type() == QEvent::WindowStateChange) &&
+            surface_render_expected_ && frame_dirty_.load(std::memory_order_acquire)) {
+            scheduleCoalescedRender();
+        }
         break;
     default:
         break;

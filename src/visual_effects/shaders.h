@@ -111,8 +111,19 @@ varying vec2 local;
 uniform vec4 base;
 uniform vec4 accent;
 uniform vec3 lightColor;
+uniform vec3 topClip; // framebuffer width, height and top corner radius in pixels
 uniform vec4 sizeInfo;
 void main(){
+    float coverage=1.;
+    if(topClip.z>0.){
+        vec2 edge=vec2(min(gl_FragCoord.x,topClip.x-gl_FragCoord.x),topClip.y-gl_FragCoord.y);
+        vec2 delta=max(vec2(0.),vec2(topClip.z)-edge);
+        coverage=1.-smoothstep(topClip.z-.5,topClip.z+.5,length(delta));
+        if(coverage<=0.){
+            result=vec4(0.);
+            return;
+        }
+    }
     vec2 p=coord.xy;
     float k=coord.z;
     if(k>3.5){
@@ -192,7 +203,7 @@ void main(){
             result=vec4(mix(tinted,sky,.21*rightGlow*strength),1.);
             return;
         }
-        result=vec4(mix(base.rgb,accent.rgb,strength*(1.-p.y)*(.13+.11*base.a)),1.);
+        result=vec4(mix(base.rgb,accent.rgb,strength*(1.-p.y)*(.13+.11*base.a)),coverage);
         return;
     }
     vec3 color=accent.rgb;
@@ -208,7 +219,7 @@ void main(){
         alpha*=min(1.,.52*pow(max(0.,1.-d),3.)+ray);
         color=mix(color,vec3(1.),base.a*ray);
     }
-    result=vec4(color,clamp(alpha,0.,1.));
+    result=vec4(color,clamp(alpha,0.,1.)*coverage);
 }
 )glsl";
 }

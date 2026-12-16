@@ -100,5 +100,14 @@ object NativeSurfaceRendererBridge {
     ): Boolean
 
     @JvmStatic
+    external fun nativeEnableWindowTimestamps(ctxHandle: Long, windowHandle: Long): Boolean
+
+    @JvmStatic
+    external fun nativeBeginFrameTimestamp(ctxHandle: Long, windowHandle: Long): Long
+
+    @JvmStatic
+    external fun nativePollFrameTimestamp(ctxHandle: Long, windowHandle: Long, eglFrameId: Long): Long
+
+    @JvmStatic
     external fun nativeCloseFd(fd: Int)
 }

@@ -57,6 +57,13 @@ public:
     setFocusPolicy(Qt::NoFocus);
     setObjectName("cohavoraEffectSurface");
     motion.frame.scene = scene;
+#ifdef COHAVORA_HAS_LINUX_WINDOW_FRAME
+    if (scene == Scene::Login) {
+      auto fmt = format();
+      fmt.setAlphaBufferSize(8);
+      setFormat(fmt);
+    }
+#endif
     owner->clients.append(this);
   }
   ~Surface() override {
@@ -130,11 +137,19 @@ public:
         moonRadius = std::min(16.f, rect.width() / 4.6f);
       }
     }
+    // Qt composites the GL texture separately from the Linux raster frame.
+    float topRadius = 0.f;
+#ifdef COHAVORA_HAS_LINUX_WINDOW_FRAME
+    if (motion.frame.scene == Scene::Login && !window()->isMaximized() &&
+        !window()->isFullScreen())
+      topRadius = std::max(0, kLoginFrameRadius - parentWidget()->y());
+#endif
     renderer.draw(
         *gl, motion.frame,
         Palette::resolve(colorOf(motion.frame.scene == Scene::Home ? Role::Window : Role::Surface),
                          colorOf(Role::Accent)),
-        width(), height(), float(animationMs % 3600000) / 1000, moonX, moonY, moonRadius);
+        width(), height(), float(animationMs % 3600000) / 1000, moonX, moonY,
+        moonRadius, topRadius, float(devicePixelRatioF()));
     if (vao)
       gl->glBindVertexArray(0);
   }

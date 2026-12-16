@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -2083,14 +2084,15 @@ napi_value NapiRoomGetParticipants(napi_env env, napi_callback_info info) {
         std::string name;
         bool is_local = false;
         int32_t kind = 0;
+        std::string sid;
     };
     std::vector<Item> items;
     if (room) {
-        cohavora_room_visit_participants_v2(
+        cohavora_room_visit_participants_v3(
             room,
-            [](const char* id, const char* name, uint8_t is_local, int32_t kind, void* ud) {
+            [](const char* id, const char* name, uint8_t is_local, int32_t kind, const char* sid, void* ud) {
                 auto* list = static_cast<std::vector<Item>*>(ud);
-                list->push_back(Item{id ? id : "", name ? name : "", is_local != 0, kind});
+                list->push_back(Item{id ? id : "", name ? name : "", is_local != 0, kind, sid ? sid : ""});
             },
             &items);
     }
@@ -2104,6 +2106,7 @@ napi_value NapiRoomGetParticipants(napi_env env, napi_callback_info info) {
         SetProp(env, obj, "name", MakeString(env, items[i].name.c_str()));
         SetProp(env, obj, "isLocal", MakeBool(env, items[i].is_local));
         SetProp(env, obj, "kind", MakeInt32(env, items[i].kind));
+        SetProp(env, obj, "sid", MakeString(env, items[i].sid.c_str()));
         napi_set_element(env, arr, static_cast<uint32_t>(i), obj);
     }
     return arr;
@@ -2201,45 +2204,82 @@ napi_value NapiRoomAttachRecorder(napi_env env, napi_callback_info info) {
     return MakeInt32(env, cohavora_room_attach_recorder(room, rec));
 }
 
+std::string ReadPipelineLatencyV2Json(const cohavora_room* room) {
+    char stack_buf[32768]{};
+    size_t required = 0;
+    cohavora_status st = cohavora_room_get_pipeline_latency_snapshot_v2(
+        room, stack_buf, sizeof(stack_buf), &required);
+    if (st == COHAVORA_STATUS_OK) {
+        return std::string(stack_buf);
+    }
+    if (st == COHAVORA_STATUS_BUFFER_TOO_SMALL && required > 1 && required <= 512u * 1024u) {
+        std::string buf(required, '\0');
+        size_t actual_required = 0;
+        if (cohavora_room_get_pipeline_latency_snapshot_v2(
+                room, buf.data(), buf.size(), &actual_required) == COHAVORA_STATUS_OK) {
+            buf.resize(std::strlen(buf.c_str()));
+            return buf;
+        }
+    }
+    return "[]";
+}
+
 napi_value MakeStatsResult(napi_env env,
                            cohavora_status st,
-                           const cohavora_room_stats_snapshot& s,
+                           const cohavora_room_stats_snapshot_v2& v2,
                            uint64_t remote_dt_dropped_frames = 0,
-                           const std::string& pipeline_latency = "[]") {
+                           const std::string& pipeline_latency = "[]",
+                           const std::string& pipeline_latency_v2 = "[]") {
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
     SetProp(env, obj, "status", MakeInt32(env, st));
     if (st == COHAVORA_STATUS_OK) {
+        const auto& s = v2.base;
+        auto finiteOrNeg = [](double v) { return std::isfinite(v) ? v : -1.0; };
+        const int32_t qualityTier = (v2.quality_tier == COHAVORA_QOS_TIER_UNKNOWN)
+            ? -1 : static_cast<int32_t>(v2.quality_tier);
         napi_value stats = nullptr;
         napi_create_object(env, &stats);
         SetProp(env, stats, "timestampMs", MakeInt64Number(env, s.timestamp_ms));
-        SetProp(env, stats, "rttMs", MakeDouble(env, s.rtt_ms));
-        SetProp(env, stats, "jitterMs", MakeDouble(env, s.jitter_ms));
-        SetProp(env, stats, "packetLossPercent", MakeDouble(env, s.packet_loss_percent));
+        SetProp(env, stats, "nativeTimestampMs", MakeInt64Number(env, v2.native_timestamp_ms));
+        SetProp(env, stats, "monotonicSampledMs", MakeInt64Number(env, v2.monotonic_sampled_ms));
+        SetProp(env, stats, "statsCachedReport", MakeBool(env, v2.stats_cached_report != 0));
+        SetProp(env, stats, "windowReady", MakeBool(env, v2.window_ready != 0));
+        SetProp(env, stats, "qualityTier", MakeInt32(env, qualityTier));
+        SetProp(env, stats, "rttMs", MakeDouble(env, finiteOrNeg(s.rtt_ms)));
+        SetProp(env, stats, "jitterMs", MakeDouble(env, finiteOrNeg(s.jitter_ms)));
+        SetProp(env, stats, "packetLossPercent", MakeDouble(env, finiteOrNeg(s.packet_loss_percent)));
+        SetProp(env, stats, "windowPacketLossPercent", MakeDouble(env, finiteOrNeg(v2.window_packet_loss_percent)));
         SetProp(env, stats, "totalBytesSent", MakeUint64Number(env, s.total_bytes_sent));
         SetProp(env, stats, "totalBytesReceived", MakeUint64Number(env, s.total_bytes_received));
-        SetProp(env, stats, "availableOutgoingBitrateBps", MakeDouble(env, s.available_outgoing_bitrate_bps));
+        SetProp(env, stats, "uplinkKbps", MakeDouble(env, finiteOrNeg(v2.uplink_kbps)));
+        SetProp(env, stats, "downlinkKbps", MakeDouble(env, finiteOrNeg(v2.downlink_kbps)));
+        SetProp(env, stats, "availableOutgoingBitrateBps", MakeDouble(env, finiteOrNeg(s.available_outgoing_bitrate_bps)));
         SetProp(env, stats, "inboundPacketsReceived", MakeUint64Number(env, s.inbound_packets_received));
         SetProp(env, stats, "inboundPacketsLost", MakeInt64Number(env, s.inbound_packets_lost));
         SetProp(env, stats, "outboundPacketsSent", MakeUint64Number(env, s.outbound_packets_sent));
         SetProp(env, stats, "retransmittedPacketsSent", MakeUint64Number(env, s.retransmitted_packets_sent));
         SetProp(env, stats, "videoSendWidth", MakeUint32(env, s.video_send_width));
         SetProp(env, stats, "videoSendHeight", MakeUint32(env, s.video_send_height));
-        SetProp(env, stats, "videoSendFps", MakeDouble(env, s.video_send_fps));
+        SetProp(env, stats, "videoSendFps", MakeDouble(env, (std::isfinite(s.video_send_fps) && s.video_send_fps >= 0.0) ? s.video_send_fps : 0.0));
         SetProp(env, stats, "videoRecvWidth", MakeUint32(env, s.video_recv_width));
         SetProp(env, stats, "videoRecvHeight", MakeUint32(env, s.video_recv_height));
-        SetProp(env, stats, "videoRecvFps", MakeDouble(env, s.video_recv_fps));
+        SetProp(env, stats, "videoRecvFps", MakeDouble(env, (std::isfinite(s.video_recv_fps) && s.video_recv_fps >= 0.0) ? s.video_recv_fps : 0.0));
         SetProp(env, stats, "videoFreezeCount", MakeUint32(env, s.video_freeze_count));
         SetProp(env, stats, "videoFramesDropped", MakeUint32(env, s.video_frames_dropped));
-        SetProp(env, stats, "audioJitterBufferDelayMs", MakeDouble(env, s.audio_jitter_buffer_delay_ms));
+        SetProp(env, stats, "audioJitterBufferDelayMs", MakeDouble(env, finiteOrNeg(s.audio_jitter_buffer_delay_ms)));
+        SetProp(env, stats, "windowAudioJitterBufferDelayMs", MakeDouble(env, finiteOrNeg(v2.window_audio_jitter_buffer_delay_ms)));
+        SetProp(env, stats, "windowAudioConcealmentPercent", MakeDouble(env, finiteOrNeg(v2.window_audio_concealment_percent)));
         SetProp(env, stats, "audioConcealedSamples", MakeUint64Number(env, s.audio_concealed_samples));
         SetProp(env, stats, "audioTotalSamples", MakeUint64Number(env, s.audio_total_samples));
         SetProp(env, stats, "powerEfficientEncoder", MakeBool(env, s.power_efficient_encoder != 0));
         SetProp(env, stats, "powerEfficientDecoder", MakeBool(env, s.power_efficient_decoder != 0));
         SetProp(env, stats, "peerConnectionCount", MakeUint32(env, s.peer_connection_count));
         SetProp(env, stats, "successfulPeerConnectionCount", MakeUint32(env, s.successful_peer_connection_count));
-        SetProp(env, stats, "videoEncoderImpl", MakeString(env, s.video_encoder_impl));
-        SetProp(env, stats, "videoDecoderImpl", MakeString(env, s.video_decoder_impl));
+        SetProp(env, stats, "videoEncoderImpl",
+                MakeString(env, v2.video_encoder_impl[0] != '\0' ? v2.video_encoder_impl : s.video_encoder_impl));
+        SetProp(env, stats, "videoDecoderImpl",
+                MakeString(env, v2.video_decoder_impl[0] != '\0' ? v2.video_decoder_impl : s.video_decoder_impl));
         SetProp(env, stats, "videoSendCodec", MakeString(env, s.video_send_codec));
         SetProp(env, stats, "videoRecvCodec", MakeString(env, s.video_recv_codec));
         SetProp(env, stats, "audioCodec", MakeString(env, s.audio_codec));
@@ -2247,6 +2287,7 @@ napi_value MakeStatsResult(napi_env env,
         SetProp(env, stats, "transportProtocol", MakeString(env, s.transport_protocol));
         SetProp(env, stats, "remoteDataTrackDroppedFrames", MakeUint64Number(env, remote_dt_dropped_frames));
         SetProp(env, stats, "pipelineLatencyJson", MakeString(env, pipeline_latency.c_str()));
+        SetProp(env, stats, "pipelineLatencyV2Json", MakeString(env, pipeline_latency_v2.c_str()));
         SetProp(env, obj, "stats", stats);
     } else {
         SetProp(env, obj, "stats", MakeNull(env));
@@ -2259,9 +2300,10 @@ struct RoomStatsRequest {
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
     cohavora_status status = COHAVORA_STATUS_INVALID_STATE;
-    cohavora_room_stats_snapshot snapshot{};
+    cohavora_room_stats_snapshot_v2 snapshot{};
     uint64_t remote_data_track_dropped_frames = 0;
     std::string pipeline_latency = "[]";
+    std::string pipeline_latency_v2 = "[]";
 };
 
 napi_value NapiRoomGetStatsSnapshot(napi_env env, napi_callback_info info) {
@@ -2276,12 +2318,14 @@ napi_value NapiRoomGetStatsSnapshot(napi_env env, napi_callback_info info) {
         auto* req = static_cast<RoomStatsRequest*>(data);
         req->snapshot.struct_size = sizeof(req->snapshot);
         if (!req->box->destroyed.load(std::memory_order_acquire)) {
-            req->status = cohavora_room_get_stats_snapshot(req->box->room, &req->snapshot);
-            char pipeline[32768]{};
-            if (req->status == COHAVORA_STATUS_OK &&
-                cohavora_room_get_pipeline_latency_snapshot_v1(req->box->room, pipeline, sizeof(pipeline)) ==
-                    COHAVORA_STATUS_OK) {
-                req->pipeline_latency = pipeline;
+            req->status = cohavora_room_get_stats_snapshot_v2(req->box->room, &req->snapshot);
+            if (req->status == COHAVORA_STATUS_OK) {
+                char pipeline[32768]{};
+                if (cohavora_room_get_pipeline_latency_snapshot_v1(req->box->room, pipeline, sizeof(pipeline)) ==
+                        COHAVORA_STATUS_OK) {
+                    req->pipeline_latency = pipeline;
+                }
+                req->pipeline_latency_v2 = ReadPipelineLatencyV2Json(req->box->room);
             }
             if (req->box->remote_data_track_dropped_frames) {
                 req->remote_data_track_dropped_frames =
@@ -2295,7 +2339,9 @@ napi_value NapiRoomGetStatsSnapshot(napi_env env, napi_callback_info info) {
             napi_resolve_deferred(env, req->deferred, MakeStatsResult(env,
                 status == napi_ok ? req->status : COHAVORA_STATUS_INTERNAL_ERROR,
                 req->snapshot,
-                req->remote_data_track_dropped_frames, req->pipeline_latency));
+                req->remote_data_track_dropped_frames,
+                req->pipeline_latency,
+                req->pipeline_latency_v2));
             napi_delete_async_work(env, req->work);
         }
         req->box->ReleaseReference();
@@ -2327,6 +2373,250 @@ napi_value NapiRoomGetReliableBufferedAmount(napi_env env, napi_callback_info in
     SetProp(env, obj, "status", MakeInt32(env, st));
     SetProp(env, obj, "bytes", MakeUint64Number(env, bytes));
     return obj;
+}
+
+namespace {
+
+bool IsPlainJsObject(napi_env env, napi_value val) {
+    if (!val || IsNullOrUndefined(env, val)) return false;
+    napi_valuetype vt = napi_undefined;
+    if (napi_typeof(env, val, &vt) != napi_ok || vt != napi_object) return false;
+    bool is_arr = false;
+    if (napi_is_array(env, val, &is_arr) == napi_ok && is_arr) return false;
+    return true;
+}
+
+bool ReadRequiredStrictIntRange(napi_env env,
+                                napi_value obj,
+                                const char* key,
+                                int64_t min_val,
+                                int64_t max_val,
+                                int64_t* out) {
+    if (!out) return false;
+    napi_value v = GetProp(env, obj, key);
+    if (!v || IsNullOrUndefined(env, v)) return false;
+    napi_valuetype vt = napi_undefined;
+    if (napi_typeof(env, v, &vt) != napi_ok || vt != napi_number) return false;
+    double d = 0.0;
+    if (napi_get_value_double(env, v, &d) != napi_ok) return false;
+    if (!std::isfinite(d) || std::trunc(d) != d) return false;
+    if (d < static_cast<double>(min_val) || d > static_cast<double>(max_val)) return false;
+    *out = static_cast<int64_t>(d);
+    return true;
+}
+
+bool ReadOptionalStrictUint32(napi_env env,
+                              napi_value obj,
+                              const char* key,
+                              uint32_t def_val,
+                              uint32_t* out) {
+    if (!out) return false;
+    napi_value v = GetProp(env, obj, key);
+    if (!v || IsNullOrUndefined(env, v)) {
+        *out = def_val;
+        return true;
+    }
+    napi_valuetype vt = napi_undefined;
+    if (napi_typeof(env, v, &vt) != napi_ok || vt != napi_number) return false;
+    double d = 0.0;
+    if (napi_get_value_double(env, v, &d) != napi_ok) return false;
+    if (!std::isfinite(d) || std::trunc(d) != d || d < 0.0 || d > static_cast<double>(UINT32_MAX)) {
+        return false;
+    }
+    *out = static_cast<uint32_t>(d);
+    return true;
+}
+
+bool ReadOptionalStrictBool(napi_env env,
+                            napi_value obj,
+                            const char* key,
+                            bool def_val,
+                            bool* out) {
+    if (!out) return false;
+    napi_value v = GetProp(env, obj, key);
+    if (!v || IsNullOrUndefined(env, v)) {
+        *out = def_val;
+        return true;
+    }
+    napi_valuetype vt = napi_undefined;
+    if (napi_typeof(env, v, &vt) != napi_ok || vt != napi_boolean) return false;
+    return napi_get_value_bool(env, v, out) == napi_ok;
+}
+
+bool ReadOptionalStrictInt64(napi_env env,
+                             napi_value obj,
+                             const char* key,
+                             int64_t def_val,
+                             int64_t* out) {
+    if (!out) return false;
+    napi_value v = GetProp(env, obj, key);
+    if (!v || IsNullOrUndefined(env, v)) {
+        *out = def_val;
+        return true;
+    }
+    napi_valuetype vt = napi_undefined;
+    if (napi_typeof(env, v, &vt) != napi_ok) return false;
+    if (vt == napi_bigint) {
+        bool lossless = false;
+        return napi_get_value_bigint_int64(env, v, out, &lossless) == napi_ok && lossless;
+    }
+    if (vt == napi_number) {
+        double d = 0.0;
+        if (napi_get_value_double(env, v, &d) != napi_ok) return false;
+        constexpr double kMaxSafeInt = 9007199254740991.0;
+        if (!std::isfinite(d) || std::trunc(d) != d || d < -kMaxSafeInt || d > kMaxSafeInt) {
+            return false;
+        }
+        *out = static_cast<int64_t>(d);
+        return true;
+    }
+    return false;
+}
+
+bool ReadStrictStringArray(napi_env env,
+                           napi_value obj,
+                           const char* key,
+                           uint32_t max_len,
+                           std::vector<std::string>* out) {
+    if (!out) return false;
+    out->clear();
+    napi_value arr = GetProp(env, obj, key);
+    if (!arr || IsNullOrUndefined(env, arr)) return true;
+    bool is_arr = false;
+    if (napi_is_array(env, arr, &is_arr) != napi_ok || !is_arr) return false;
+    uint32_t len = 0;
+    if (napi_get_array_length(env, arr, &len) != napi_ok || len > max_len) return false;
+    out->reserve(len);
+    for (uint32_t i = 0; i < len; ++i) {
+        napi_value elem = nullptr;
+        std::string s;
+        if (napi_get_element(env, arr, i, &elem) != napi_ok || !GetUtf8(env, elem, &s)) {
+            out->clear();
+            return false;
+        }
+        out->push_back(std::move(s));
+    }
+    return true;
+}
+
+}  // namespace
+
+napi_value NapiRoomSetFrameTraceConfig(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 2) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    cohavora_room* room = GetRoom(env, argv[0]);
+    if (!room || !IsPlainJsObject(env, argv[1])) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+
+    int64_t mode = 0;
+    uint32_t sample_interval_ms = 0;
+    uint32_t diagnostic_duration_ms = 0;
+    uint32_t max_bytes_per_sec = 0;
+    bool sfu_strip_verified = false;
+    std::vector<std::string> target_sids;
+    if (!ReadRequiredStrictIntRange(env, argv[1], "mode",
+                                    COHAVORA_FRAME_TRACE_OFF, COHAVORA_FRAME_TRACE_DIAGNOSTIC, &mode) ||
+        !ReadOptionalStrictUint32(env, argv[1], "sampleIntervalMs", 0, &sample_interval_ms) ||
+        !ReadOptionalStrictUint32(env, argv[1], "diagnosticDurationMs", 0, &diagnostic_duration_ms) ||
+        !ReadOptionalStrictUint32(env, argv[1], "maxBytesPerSec", 0, &max_bytes_per_sec) ||
+        !ReadOptionalStrictBool(env, argv[1], "sfuTrailerStripVerified", false, &sfu_strip_verified) ||
+        !ReadStrictStringArray(env, argv[1], "targetTrackSids", 2, &target_sids)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+
+    std::vector<const char*> sid_ptrs;
+    sid_ptrs.reserve(target_sids.size());
+    for (const std::string& sid : target_sids) {
+        sid_ptrs.push_back(sid.c_str());
+    }
+
+    cohavora_frame_trace_config_v1 cfg{};
+    cfg.struct_size = sizeof(cfg);
+    cfg.mode = static_cast<int32_t>(mode);
+    cfg.sample_interval_ms = sample_interval_ms;
+    cfg.diagnostic_duration_ms = diagnostic_duration_ms;
+    cfg.max_bytes_per_sec = max_bytes_per_sec;
+    cfg.sfu_trailer_strip_verified = sfu_strip_verified ? 1u : 0u;
+    cfg.target_track_count = static_cast<uint8_t>(sid_ptrs.size());
+    cfg.target_track_sids = sid_ptrs.empty() ? nullptr : sid_ptrs.data();
+    return MakeInt32(env, cohavora_room_set_frame_trace_config_v1(room, &cfg));
+}
+
+napi_value NapiRoomGetFrameTraceSnapshot(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    cohavora_room* room = argc >= 1 ? GetRoom(env, argv[0]) : nullptr;
+    std::string json;
+    cohavora_status st = COHAVORA_STATUS_INVALID_ARGUMENT;
+    if (room) {
+        char stack_buf[32768]{};
+        size_t required = 0;
+        st = cohavora_room_get_frame_trace_snapshot_v1(room, stack_buf, sizeof(stack_buf), &required);
+        if (st == COHAVORA_STATUS_OK) {
+            json.assign(stack_buf);
+        } else if (st == COHAVORA_STATUS_BUFFER_TOO_SMALL && required > 1 && required <= 512u * 1024u) {
+            std::string buf(required, '\0');
+            size_t actual_required = 0;
+            st = cohavora_room_get_frame_trace_snapshot_v1(room, buf.data(), buf.size(), &actual_required);
+            if (st == COHAVORA_STATUS_OK) {
+                buf.resize(std::strlen(buf.c_str()));
+                json = std::move(buf);
+            }
+        }
+    }
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    SetProp(env, obj, "status", MakeInt32(env, st));
+    SetProp(env, obj, "json", st == COHAVORA_STATUS_OK ? MakeStringView(env, json) : MakeString(env, ""));
+    return obj;
+}
+
+napi_value NapiRoomReportFramePresentation(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 2) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    cohavora_room* room = GetRoom(env, argv[0]);
+    if (!room || !IsPlainJsObject(env, argv[1])) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+
+    int64_t frame_id = 0;
+    int64_t status = 0;
+    int64_t source = 0;
+    uint32_t present_id = 0;
+    uint32_t present_refresh_count = 0;
+    uint32_t sync_refresh_count = 0;
+    int64_t presented_at_steady_us = 0;
+    std::string track_sid;
+    if (!ReadRequiredStrictIntRange(env, argv[1], "frameId", 1, static_cast<int64_t>(UINT32_MAX), &frame_id) ||
+        !ReadRequiredStrictIntRange(env, argv[1], "status",
+                                    COHAVORA_PRESENTATION_PENDING, COHAVORA_PRESENTATION_RESET, &status) ||
+        !ReadRequiredStrictIntRange(env, argv[1], "source",
+                                    COHAVORA_PRESENTATION_SRC_NONE, COHAVORA_PRESENTATION_SRC_EXTERNAL_NATIVE, &source) ||
+        !ReadOptionalStrictUint32(env, argv[1], "presentId", 0, &present_id) ||
+        !ReadOptionalStrictUint32(env, argv[1], "presentRefreshCount", 0, &present_refresh_count) ||
+        !ReadOptionalStrictUint32(env, argv[1], "syncRefreshCount", 0, &sync_refresh_count) ||
+        !ReadOptionalStrictInt64(env, argv[1], "presentedAtSteadyUs", 0, &presented_at_steady_us) ||
+        !GetOptionalUtf8(env, GetProp(env, argv[1], "trackSid"), &track_sid)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+
+    cohavora_frame_presentation_v1 pres{};
+    pres.struct_size = sizeof(pres);
+    pres.frame_id = static_cast<uint32_t>(frame_id);
+    pres.status = static_cast<int32_t>(status);
+    pres.source = static_cast<int32_t>(source);
+    pres.present_id = present_id;
+    pres.present_refresh_count = present_refresh_count;
+    pres.sync_refresh_count = sync_refresh_count;
+    pres.presented_at_steady_us = presented_at_steady_us;
+    pres.track_sid = track_sid.empty() ? nullptr : track_sid.c_str();
+    return MakeInt32(env, cohavora_room_report_frame_presentation_v1(room, &pres));
 }
 
 // -------------------------------------------------------------------------
@@ -4519,6 +4809,9 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("roomAttachRecorder", &NapiRoomAttachRecorder));
     out.push_back(MakeMethod("roomGetStatsSnapshot", &NapiRoomGetStatsSnapshot));
     out.push_back(MakeMethod("roomGetReliableBufferedAmount", &NapiRoomGetReliableBufferedAmount));
+    out.push_back(MakeMethod("roomSetFrameTraceConfig", &NapiRoomSetFrameTraceConfig));
+    out.push_back(MakeMethod("roomGetFrameTraceSnapshot", &NapiRoomGetFrameTraceSnapshot));
+    out.push_back(MakeMethod("roomReportFramePresentation", &NapiRoomReportFramePresentation));
 
     out.push_back(MakeMethod("videoSourceCreate", &NapiVideoSourceCreate));
     out.push_back(MakeMethod("videoSourcePushFrame", &NapiVideoSourcePushFrame));

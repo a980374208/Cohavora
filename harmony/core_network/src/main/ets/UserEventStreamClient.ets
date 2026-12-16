@@ -1,7 +1,7 @@
 import { webSocket } from '@kit.NetworkKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { JSON, util } from '@kit.ArkTS';
-import { BusinessNativeBridge, CohavoraLogger, NativeRetrySchedule } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger, NativePresencePlanResult, NativeRetrySchedule } from 'core_kernel';
 import {
   ActiveSessionInfo,
   CallInviteMessage,
@@ -83,8 +83,8 @@ export class UserEventStreamClient {
   private reconnectTimerId: number = -1;
   private probeTimerId: number = -1;
   private lastWsActivityMs: number = 0;
-  private fixedWatchIds: Array<string> = [];
-  private viewportWatchIds: Array<string> = [];
+  private presenceHandle: number = 0;
+  private viewportTimerId: number = -1;
   private onRecoverableAccessExpired: WsTokenRefreshNeededHandler | null = null;
 
   private eventListeners: Array<UserStreamEventListener> = [];
@@ -220,6 +220,7 @@ export class UserEventStreamClient {
     this.activeToken = token;
     this.lastSeq = Math.max(0, sinceSeq);
     this.activeAuthGen = authGen;
+    this.presenceHandle = BusinessNativeBridge.presenceWatchCreate(authGen);
     this.retryAttempt = 0;
     this.connectionSerial += 1;
     this.openConnection(this.connectionSerial, authGen, true);
@@ -230,8 +231,10 @@ export class UserEventStreamClient {
     this.clearTimers();
     this.closeCurrentSocket('client_stop');
     this.activeToken = '';
-    this.fixedWatchIds = [];
-    this.viewportWatchIds = [];
+    if (this.presenceHandle > 0) {
+      BusinessNativeBridge.presenceWatchDestroy(this.presenceHandle);
+      this.presenceHandle = 0;
+    }
     this.setState(EventStreamConnectionState.DISCONNECTED);
   }
 
@@ -243,12 +246,26 @@ export class UserEventStreamClient {
   }
 
   public sendPresenceWatch(fixedUserIds: Array<string>, viewportUserIds: Array<string>): void {
-    this.fixedWatchIds = fixedUserIds.slice();
-    this.viewportWatchIds = viewportUserIds.slice();
-    if (this.state !== EventStreamConnectionState.CONNECTED || this.ws === null) {
-      return;
+    const handle = this.presenceHandle;
+    if (handle === 0) return;
+    const socket = this.ws;
+    const gen = this.activeAuthGen;
+    const connected = this.state === EventStreamConnectionState.CONNECTED && socket !== null;
+    // Stage the page first: a changed fixed set dispatches both lists together.
+    const delay = BusinessNativeBridge.presenceSetViewportIds(handle, gen, 0, viewportUserIds);
+    const plan = BusinessNativeBridge.presenceSetFixedIds(handle, gen, fixedUserIds, connected);
+    if (!connected || socket === null) return;
+    this.clearViewportTimer();
+    if (plan.shouldSend) {
+      this.writePresenceWatch(socket, plan);
+    } else if (delay >= 0) {
+      this.viewportTimerId = setTimeout(() => {
+        if (this.ws !== socket || this.presenceHandle !== handle) return;
+        this.viewportTimerId = -1;
+        const pending = BusinessNativeBridge.presenceFlushIfDue(handle, gen, Date.now(), true, true);
+        if (pending.shouldSend) this.writePresenceWatch(socket, pending);
+      }, delay);
     }
-    this.writePresenceWatch(this.ws);
   }
 
   private openConnection(serial: number, authGen: number, initial: boolean): void {
@@ -278,10 +295,9 @@ export class UserEventStreamClient {
       }
       this.retryAttempt = 0;
       this.lastWsActivityMs = Date.now();
+      const plan = BusinessNativeBridge.presenceOnStreamConnected(this.presenceHandle, authGen);
+      if (plan.shouldSend) this.writePresenceWatch(socket, plan);
       this.setState(EventStreamConnectionState.CONNECTED);
-      if (this.fixedWatchIds.length > 0 || this.viewportWatchIds.length > 0) {
-        this.writePresenceWatch(socket);
-      }
       this.startHeartbeat(serial);
     });
 
@@ -517,7 +533,15 @@ export class UserEventStreamClient {
     }
   }
 
+  private clearViewportTimer(): void {
+    if (this.viewportTimerId >= 0) {
+      clearTimeout(this.viewportTimerId);
+      this.viewportTimerId = -1;
+    }
+  }
+
   private clearTimers(): void {
+    this.clearViewportTimer();
     if (this.heartbeatTimerId >= 0) {
       clearInterval(this.heartbeatTimerId);
       this.heartbeatTimerId = -1;
@@ -542,14 +566,20 @@ export class UserEventStreamClient {
     });
   }
 
-  private writePresenceWatch(socket: webSocket.WebSocket): void {
+  private async writePresenceWatch(socket: webSocket.WebSocket, plan: NativePresencePlanResult): Promise<void> {
     const payload: Record<string, Object> = {};
     payload['type'] = 'presence.watch';
-    payload['fixedUserIDs'] = this.fixedWatchIds;
-    payload['userIDs'] = this.viewportWatchIds;
-    socket.send(JSON.stringify(payload)).catch((err: Object) => {
-      CohavoraLogger.warn('UserEventStream', 'sendPresenceWatch', err);
-    });
+    payload['fixedUserIDs'] = plan.fixedIds;
+    payload['userIDs'] = plan.viewportIds;
+    try {
+      if (await socket.send(JSON.stringify(payload))) return;
+    } catch (err) {
+      CohavoraLogger.warn('UserEventStream', 'sendPresenceWatch', err as Object);
+    }
+    // The core marks a dispatched plan sent. Allow the same input to retry after failure.
+    if (this.ws === socket && this.presenceHandle > 0) {
+      BusinessNativeBridge.presenceOnStreamDisconnected(this.presenceHandle, this.activeAuthGen);
+    }
   }
 
   private dispatchFrame(root: Record<string, Object>, serial: number, authGen: number): void {
@@ -792,6 +822,9 @@ export class UserEventStreamClient {
   private setState(next: EventStreamConnectionState): void {
     if (this.state === next) {
       return;
+    }
+    if (this.state === EventStreamConnectionState.CONNECTED && this.presenceHandle > 0) {
+      BusinessNativeBridge.presenceOnStreamDisconnected(this.presenceHandle, this.activeAuthGen);
     }
     this.state = next;
     for (let i: number = 0; i < this.stateListeners.length; i++) {

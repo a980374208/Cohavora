@@ -142,6 +142,7 @@ export interface RawNapiDataTrackSubscribeOptions {
 }
 
 export interface RawNapiParticipantInfo {
+  sid?: string;
   identity: string;
   name: string;
   isLocal: boolean;
@@ -170,12 +171,21 @@ export interface RawNapiResolveTrackSidResult {
 
 export interface RawNapiRoomStats {
   pipelineLatencyJson?: string;
+  pipelineLatencyV2Json?: string;
   timestampMs: number;
+  nativeTimestampMs?: number;
+  monotonicSampledMs?: number;
+  statsCachedReport?: boolean;
+  windowReady?: boolean;
+  qualityTier?: number;
   rttMs: number;
   jitterMs: number;
   packetLossPercent: number;
+  windowPacketLossPercent?: number;
   totalBytesSent: number;
   totalBytesReceived: number;
+  uplinkKbps?: number;
+  downlinkKbps?: number;
   availableOutgoingBitrateBps: number;
   inboundPacketsReceived: number;
   inboundPacketsLost: number;
@@ -190,6 +200,8 @@ export interface RawNapiRoomStats {
   videoFreezeCount: number;
   videoFramesDropped: number;
   audioJitterBufferDelayMs: number;
+  windowAudioJitterBufferDelayMs?: number;
+  windowAudioConcealmentPercent?: number;
   audioConcealedSamples: number;
   audioTotalSamples: number;
   powerEfficientEncoder: boolean;
@@ -780,6 +792,31 @@ export interface RawNapiMinutesExtractResult {
   tasks: Array<number>;
 }
 
+export interface RawNapiFrameTraceConfig {
+  mode: number;
+  sampleIntervalMs?: number;
+  diagnosticDurationMs?: number;
+  maxBytesPerSec?: number;
+  sfuTrailerStripVerified?: boolean;
+  targetTrackSids?: Array<string>;
+}
+
+export interface RawNapiFrameTraceSnapshotResult {
+  status: number;
+  json: string;
+}
+
+export interface RawNapiFramePresentationReport {
+  frameId: number;
+  status: number;
+  source: number;
+  presentId?: number;
+  presentRefreshCount?: number;
+  syncRefreshCount?: number;
+  presentedAtSteadyUs?: number;
+  trackSid?: string;
+}
+
 export interface RawNapiUintBytesResult {
   status: number;
   bytes: number;
@@ -1219,6 +1256,9 @@ export interface CohavoraOhosNapiModule {
   roomAttachRecorder(room: Object, recorder: Object | null): number;
   roomGetStatsSnapshot(room: Object): Promise<RawNapiRoomStatsResult>;
   roomGetReliableBufferedAmount(room: Object): RawNapiUintBytesResult;
+  roomSetFrameTraceConfig(room: Object, config: RawNapiFrameTraceConfig): number;
+  roomGetFrameTraceSnapshot(room: Object): RawNapiFrameTraceSnapshotResult;
+  roomReportFramePresentation(room: Object, report: RawNapiFramePresentationReport): number;
 
   videoSourceCreate(runtime: Object, width: number, height: number): RawNapiSourceCreateResult;
   videoSourcePushFrame(source: Object, frame: RawNapiVideoFrameInput): number;

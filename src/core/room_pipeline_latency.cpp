@@ -4,8 +4,11 @@
 #include "rtc/rtc_video_source.h"
 #include "telemetry/session_telemetry.h"
 #include "telemetry/stats.h"
+#include "telemetry/frame_trace_controller.h"
+#include "telemetry/pipeline_latency_metrics.h"
 
 #include <algorithm>
+#include <asio/steady_timer.hpp>
 #include <cmath>
 #include <nlohmann/json.hpp>
 
@@ -13,30 +16,30 @@ namespace livekit {
 namespace {
 using Clock = std::chrono::steady_clock;
 using Json = nlohmann::json;
+using namespace telemetry::pipeline;
 using telemetry::PipelineLatencyRow;
+using telemetry::kPipelineLifetime;
 
-constexpr auto kSampleInterval = std::chrono::milliseconds(1800);
-constexpr auto kPublisherLifetime = std::chrono::seconds(6);
 constexpr std::size_t kMaxPacketBytes = 1024;
-constexpr double kMaxMetricMs = 10'000;
-
-double Metric(double value) {
-    return std::isfinite(value) && value >= 0 && value <= kMaxMetricMs ? value : -1.0;
-}
 
 double WireMetric(const Json& value) {
     if (!value.is_number()) return -1.0;
     return Metric(value.get<double>());
 }
 
-struct WindowAverage {
-    double seconds = 0;
-    uint64_t count = 0;
+// Length-prefix externally supplied strings so delimiters cannot alias a
+// different stream. Changes of dimensions, RID or codec start a new layer.
+std::string Part(const std::string& value) {
+    return std::to_string(value.size()) + ":" + value;
+}
 
-    double Ms() const {
-        return count ? Metric(seconds * 1000 / static_cast<double>(count)) : -1.0;
-    }
-};
+template<class Stream>
+std::string StreamKey(const Stream& stream) {
+    std::string key = Part(stream.id) + Part(stream.ssrc) + Part(stream.mid) + Part(stream.codec_id);
+    if constexpr (requires { stream.rid; }) key += Part(stream.rid) + Part(stream.scalability_mode);
+    return key + (stream.frame_width_available ? std::to_string(stream.frame_width) : "?") + "x" +
+           (stream.frame_height_available ? std::to_string(stream.frame_height) : "?");
+}
 
 bool TrackSidValid(const std::string& sid) {
     return !sid.empty() && sid.size() <= 64 &&
@@ -48,31 +51,84 @@ bool TrackSidValid(const std::string& sid) {
 
 } // namespace
 
-std::string telemetry::PipelineLatencyJson(const std::vector<PipelineLatencyRow>& rows, double audio_playout_ms) {
-    auto result = Json::array();
-    if (rows.empty() && audio_playout_ms >= 0.0) {
-        result.push_back({{"kind", "room_audio"}, {"audioPlayoutMs", audio_playout_ms}});
-    }
-    for (const auto& r : rows) {
-        result.push_back({{"trackSid", r.track_sid}, {"local", r.local},
-            {"captureMs", r.capture_ms}, {"encodeMs", r.encode_ms},
-            {"sendQueueMs", r.send_queue_ms}, {"linkRttMs", r.link_rtt_ms},
-            {"networkRttEstimateMs", r.estimated_network_ms},
-            {"assemblyMs", r.assembly_ms}, {"jitterBufferMs", r.jitter_buffer_ms},
-            {"decodeMs", r.decode_ms}, {"renderMs", r.render_ms},
-            {"renderDrawMs", r.render_draw_ms}, {"audioPlayoutMs", r.audio_playout_ms}});
-    }
-    return result.dump();
+std::string telemetry::PipelineLatencyJson(const PipelineLatencyWindow& window) {
+    return pipeline::ProjectRows(window).dump();
 }
 
 std::string Room::PipelineLatencySnapshotJson() const {
+    telemetry::PipelineWindowPtr window;
+    std::vector<std::string> sids;
+    {
+        std::lock_guard room_lock(room_mutex_);
+        std::lock_guard stats_lock(pipeline_latency_mutex_);
+        if (!pipeline_window_ || connection_state_ != ConnectionState::Connected ||
+            pipeline_latency_generation_ != session_generation_.load(std::memory_order_acquire) ||
+            Clock::now() - pipeline_sample_at_ > kPipelineLifetime) return "[]";
+        window = pipeline_window_;
+        sids = pipeline_sids_;
+    }
+    return ProjectRows(*window, &sids, Clock::now()).dump();
+}
+
+std::string Room::PipelineLatencyStructuredJson() const {
+    telemetry::PipelineWindowPtr window;
+    {
+        std::lock_guard room_lock(room_mutex_);
+        std::lock_guard stats_lock(pipeline_latency_mutex_);
+        if (!pipeline_window_ || connection_state_ != ConnectionState::Connected ||
+            pipeline_latency_generation_ != session_generation_.load(std::memory_order_acquire) ||
+            Clock::now() - pipeline_sample_at_ > kPipelineLifetime) return "[]";
+        window = pipeline_window_;
+    }
+    const auto now = Clock::now();
+    telemetry::PipelineLatencyWindow copy = *window;
+    for (auto& row : copy.rows) {
+        if (row.local || row.remote_age_ms < 0 || now <= copy.sampled_at) continue;
+        const auto total_age = (now - copy.sampled_at) + std::chrono::milliseconds(row.remote_age_ms);
+        if (total_age <= kPipelineLifetime) continue;
+        for (auto stage : {Stage::Capture, Stage::Encode, Stage::SendQueue, Stage::NetworkEstimate}) {
+            if (row[stage].ms >= 0.0 || row[stage].reason == Reason::RemoteWindowUnknown ||
+                row[stage].reason == Reason::Ok) {
+                row[stage] = {-1.0, 0, Reason::Expired, row[stage].resolution_us};
+            }
+        }
+    }
+    return ProjectRows(copy).dump();
+}
+
+std::unordered_map<uint64_t, Room::PipelineDisplayInfo>
+Room::PipelineDisplayNames(uint64_t generation) const {
+    std::unordered_map<uint64_t, PipelineDisplayInfo> names;
     std::lock_guard room_lock(room_mutex_);
     std::lock_guard stats_lock(pipeline_latency_mutex_);
-    if (connection_state_ != ConnectionState::Connected || pipeline_latency_generation_ != session_generation_.load(std::memory_order_acquire) ||
-        Clock::now() - pipeline_sample_at_ > kPublisherLifetime) {
-        return "[]";
+    if (!pipeline_window_ || pipeline_latency_generation_ != generation ||
+        !IsNativeGenerationCurrentLocked(generation) || connection_state_ != ConnectionState::Connected ||
+        Clock::now() - pipeline_sample_at_ > kPipelineLifetime) return names;
+    const auto& rows = pipeline_window_->rows;
+    for (size_t i = 0; i < rows.size() && i < pipeline_sids_.size(); ++i) {
+        const auto& sid = pipeline_sids_[i];
+        const auto& row = rows[i];
+        if (row.local) {
+            if (local_participant_) {
+                if (auto pub = local_participant_->get_publication(sid))
+                    names.emplace(row.track_index, PipelineDisplayInfo{{}, pub->SnapshotState().source});
+            }
+            continue;
+        }
+        for (const auto& sink : remote_track_sinks_) {
+            if (sink.track_key.publication_sid != sid) continue;
+            const auto it = remote_participants_.find(sink.track_key.participant.sid);
+            if (it == remote_participants_.end()) continue;
+            const auto& participant = it->second;
+            if (auto pub = participant->get_publication(sid)) {
+                auto name = participant->name();
+                if (name.empty()) name = participant->identity();
+                names.emplace(row.track_index, PipelineDisplayInfo{std::move(name), pub->SnapshotState().source});
+            }
+            break;
+        }
     }
-    return telemetry::PipelineLatencyJson(pipeline_rows_, pipeline_audio_playout_ms_);
+    return names;
 }
 
 void Room::ReceivePipelineLatency(std::shared_ptr<RemoteParticipant> sender,
@@ -84,12 +140,8 @@ void Room::ReceivePipelineLatency(std::shared_ptr<RemoteParticipant> sender,
     const auto sid = packet[0].get<std::string>();
     if (!TrackSidValid(sid)) return;
     const auto sequence = packet[1].get<uint64_t>();
-    PipelineLatencyRow row;
-    row.track_sid = sid;
-    row.capture_ms = WireMetric(packet[2]);
-    row.encode_ms = WireMetric(packet[3]);
-    row.send_queue_ms = WireMetric(packet[4]);
-    row.link_rtt_ms = WireMetric(packet[5]);
+    const std::array<double, 4> values{WireMetric(packet[2]), WireMetric(packet[3]),
+                                       WireMetric(packet[4]), WireMetric(packet[5])};
 
     std::lock_guard room_lock(room_mutex_);
     if (!IsNativeGenerationCurrentLocked(generation) ||
@@ -109,11 +161,16 @@ void Room::ReceivePipelineLatency(std::shared_ptr<RemoteParticipant> sender,
         return;
     }
     std::erase_if(pipeline_publishers_, [now](const auto& item) {
-        return now - item.second.received_at > kPublisherLifetime;
+        return now - item.second.received_at > kPipelineLifetime;
     });
     if (pipeline_publishers_.size() < telemetry::kMaxPipelineTracks || pipeline_publishers_.contains(sid)) {
-        pipeline_publishers_.insert_or_assign(sid, PublisherLatency{row, sender_sid, sequence, now});
+        pipeline_publishers_.insert_or_assign(sid, PublisherLatency{values, sender_sid, sequence, now});
     }
+}
+
+void Room::ResetPipelineSampling() {
+    std::lock_guard room_lock(room_mutex_);
+    InvalidatePipelineSamplingLocked();
 }
 
 void Room::InvalidatePipelineSamplingLocked() {
@@ -123,11 +180,16 @@ void Room::InvalidatePipelineSamplingLocked() {
     pipeline_peer_coverage_ = 0;
     pipeline_baselines_.clear();
     pipeline_publishers_.clear();
-    pipeline_rows_.clear();
-    pipeline_audio_playout_ms_ = -1.0;
+    pipeline_tracks_.clear();
+    pipeline_sids_.clear();
+    pipeline_window_.reset();
+    ResetFrameTraceForReconnectLocked();
 }
 
 bool Room::SamplePipelineLatency(RoomStatsReport& report, uint64_t generation, Clock::time_point requested_at) {
+    report.pipeline_latency.reset();
+    report.pipeline_reused = false;
+    report.audio_playout_ms = -1;
     if (report.reports.empty()) return false;
     struct Binding {
         std::string sid;
@@ -145,7 +207,7 @@ bool Room::SamplePipelineLatency(RoomStatsReport& report, uint64_t generation, C
         if (!IsNativeGenerationCurrentLocked(generation) ||
             connection_state_ != ConnectionState::Connected) return false;
         std::lock_guard stats_lock(pipeline_latency_mutex_);
-        if (requested_at <= pipeline_not_before_ || Clock::now() - requested_at > kPublisherLifetime) return false;
+        if (requested_at <= pipeline_not_before_ || Clock::now() - requested_at > kPipelineLifetime) return false;
         sender = local_participant_;
         if (sender) {
             for (const auto& [sid, publication] : sender->tracks()) {
@@ -172,45 +234,55 @@ bool Room::SamplePipelineLatency(RoomStatsReport& report, uint64_t generation, C
             pipeline_peer_coverage_ = 0;
             pipeline_baselines_.clear();
             pipeline_publishers_.clear();
-            pipeline_rows_.clear();
-            pipeline_audio_playout_ms_ = -1.0;
+            pipeline_tracks_.clear();
+            pipeline_window_.reset();
+            pipeline_origin_at_ = requested_at;
+            if (auto owner = session_telemetry_.lock()) pipeline_origin_at_ = owner->session_started_at();
         }
         if (requested_at <= pipeline_sample_at_) return false;
         unsigned peer_coverage = 0;
         for (const auto& stats : report.reports) {
             peer_coverage |= 1u << static_cast<unsigned>(stats.peer_role);
         }
-        if (peer_coverage == pipeline_peer_coverage_ &&
-            requested_at - pipeline_sample_at_ < kSampleInterval) {
-            report.audio_playout_ms = pipeline_audio_playout_ms_;
+        if (pipeline_window_ && Reuse(peer_coverage, pipeline_peer_coverage_, requested_at - pipeline_sample_at_)) {
+            report.pipeline_latency = pipeline_window_;
+            report.pipeline_reused = true;
+            report.audio_playout_ms = pipeline_window_->audio_playout.ms;
             return true;
         }
         const auto now = Clock::now();
-        const bool window_valid = requested_at - pipeline_sample_at_ <= kPublisherLifetime;
+        const bool window_valid = pipeline_window_ && Fresh(requested_at - pipeline_sample_at_);
+        const bool frame_window_valid = pipeline_window_ && Fresh(now - pipeline_window_->sampled_at);
+        auto window = std::make_shared<telemetry::PipelineLatencyWindow>();
+        window->room_generation = generation;
+        window->revision = ++pipeline_revision_;
+        window->sampled_at = now;
+        const auto relative_us = [&](Clock::time_point time) {
+            return std::chrono::duration_cast<std::chrono::microseconds>(time - pipeline_origin_at_).count();
+        };
+        window->end_us = relative_us(now);
+        window->start_us = pipeline_window_ ? pipeline_window_->end_us : window->end_us;
+        window->request_end_us = relative_us(requested_at);
+        window->request_start_us = pipeline_window_ ? pipeline_window_->request_end_us : window->request_end_us;
+        window->rows.reserve(bindings.size());
         pipeline_sample_at_ = requested_at;
         pipeline_peer_coverage_ = peer_coverage;
-        pipeline_rows_.clear();
+        pipeline_sids_.clear();
+        decltype(pipeline_tracks_) next_tracks;
         decltype(pipeline_baselines_) next_baselines;
 
         const auto accumulate = [&](const std::string& key, const PipelineCounters& current,
                                     std::array<WindowAverage, 6>& sums) {
             const auto previous = pipeline_baselines_.find(key);
-            if (window_valid && previous != pipeline_baselines_.end()) {
-                for (std::size_t i = 0; i < current.size(); ++i) {
-                    const auto& a = previous->second[i];
-                    const auto& b = current[i];
-                    if (std::isfinite(a.total) && std::isfinite(b.total) &&
-                        a.total >= 0 && b.total >= a.total && b.count > a.count) {
-                        sums[i].seconds += b.total - a.total;
-                        sums[i].count += b.count - a.count;
-                    }
-                }
+            if (next_baselines.size() >= telemetry::kMaxPipelineTracks * 8 ||
+                !next_baselines.emplace(key, current).second) return;
+            for (std::size_t i = 0; i < current.size(); ++i) {
+                sums[i].Add(previous == pipeline_baselines_.end() ? nullptr : &previous->second[i],
+                            current[i], window_valid);
             }
-            if (next_baselines.size() < telemetry::kMaxPipelineTracks * 8)
-                next_baselines.emplace(key, current);
         };
 
-        WindowAverage playout;
+        std::array<WindowAverage, 6> audio{};
         for (std::size_t pc = 0; pc < report.reports.size(); ++pc) {
             const auto& stats = report.reports[pc];
             const auto key = "audio/" + stats.PeerKey(pc) + "/";
@@ -218,23 +290,34 @@ bool Room::SamplePipelineLatency(RoomStatsReport& report, uint64_t generation, C
                 if (!stream.total_playout_delay_available || !stream.total_samples_count_available) continue;
                 PipelineCounters counters{};
                 counters[0] = {stream.total_playout_delay, stream.total_samples_count};
-                std::array<WindowAverage, 6> sums{};
-                accumulate(key + stream.id, counters, sums);
-                playout.seconds += sums[0].seconds;
-                playout.count += sums[0].count;
+                accumulate(key + stream.id, counters, audio);
             }
         }
-        pipeline_audio_playout_ms_ = playout.Ms();
-        report.audio_playout_ms = pipeline_audio_playout_ms_;
+        window->audio_playout = audio[0].Result();
+        report.audio_playout_ms = window->audio_playout.ms;
 
         for (const auto& binding : bindings) {
             PipelineLatencyRow row;
-            row.track_sid = binding.sid;
             row.local = !binding.render;
             const auto rtt = row.local ? report.publisher_rtt_ms : report.subscriber_rtt_ms;
-            row.link_rtt_ms = rtt > 0 ? Metric(rtt) : -1.0;
-            row.audio_playout_ms = pipeline_audio_playout_ms_;
-            const auto prefix = binding.sid + "/" + std::to_string(binding.serial) + "/";
+            // The legacy summary defaults to zero when no pair reported RTT.
+            const bool zero_rtt_reported = rtt == 0 && std::any_of(report.reports.begin(), report.reports.end(),
+                [&](const auto& stats) {
+                    using Role = StatsReport::PeerRole;
+                    if (stats.peer_role != Role::Shared &&
+                        stats.peer_role != (row.local ? Role::Publisher : Role::Subscriber)) return false;
+                    return std::any_of(stats.candidate_pairs.begin(), stats.candidate_pairs.end(), [](const auto& pair) {
+                        return pair.current_pair && pair.current_round_trip_time_available &&
+                               pair.current_round_trip_time == 0;
+                    });
+                });
+            if ((rtt > 0 || zero_rtt_reported) && Metric(rtt) >= 0) row[Stage::LinkRtt] = {rtt, 0, Reason::Ok};
+            const auto prefix = std::string(row.local ? "out/" : "in/") + Part(binding.sid) +
+                Part(binding.rtc_id) + Part(binding.participant_sid) + std::to_string(binding.serial) + "/";
+            const auto last = pipeline_tracks_.find(prefix);
+            const bool seen = last != pipeline_tracks_.end();
+            row.track_index = seen ? last->second : ++pipeline_next_track_;
+            next_tracks.emplace(prefix, row.track_index);
             std::array<WindowAverage, 6> sums{};
             for (std::size_t pc = 0; pc < report.reports.size(); ++pc) {
                 const auto& stats = report.reports[pc];
@@ -259,7 +342,7 @@ bool Room::SamplePipelineLatency(RoomStatsReport& report, uint64_t generation, C
                         if (stream.total_packet_send_delay && stream.packets_sent_available)
                             counters[1] = {*stream.total_packet_send_delay, stream.packets_sent};
                         if (stream.packets_sent_available) counters[5] = {0.0, stream.packets_sent};
-                        accumulate(key + stream.id, counters, sums);
+                        accumulate(key + StreamKey(stream), counters, sums);
                     }
                 } else {
                     for (const auto& stream : stats.inbound_rtp) {
@@ -271,50 +354,61 @@ bool Room::SamplePipelineLatency(RoomStatsReport& report, uint64_t generation, C
                         if (stream.jitter_buffer_delay_available && stream.jitter_buffer_emitted_count_available)
                             counters[3] = {stream.jitter_buffer_delay, stream.jitter_buffer_emitted_count};
                         if (stream.total_decode_time_available && stream.frames_decoded_available)
-                            counters[4] = {stream.total_decode_time, stream.frames_decoded};
-                        accumulate(key + stream.id, counters, sums);
+                            counters[4] = {stream.total_decode_time, stream.frames_decoded, stream.decode_resolution_us};
+                        accumulate(key + StreamKey(stream), counters, sums);
                     }
                 }
             }
 
             if (row.local) {
                 if (binding.capture) {
-                    const auto ms = binding.capture->TakeCapturePreprocessMs();
-                    if (window_valid) row.capture_ms = ms;
+                    row[Stage::Capture] = Frames(binding.capture->TakeCapturePreprocess(), seen, frame_window_valid);
+                    row.capture_overwritten_total = binding.capture->CaptureOverwrittenFrames();
                 }
-                row.encode_ms = sums[0].Ms();
-                row.send_queue_ms = sums[1].Ms();
+                row[Stage::Encode] = sums[0].Result();
+                row[Stage::SendQueue] = sums[1].Result();
+                for (auto stage : {Stage::NetworkEstimate, Stage::Assembly, Stage::JitterBuffer,
+                                   Stage::Decode, Stage::Submit, Stage::Draw})
+                    row[stage].reason = Reason::NotApplicable;
                 if (sums[5].count && sender && sender->permission().can_publish_data) {
                     const auto sequence = std::chrono::duration_cast<std::chrono::milliseconds>(
                         now.time_since_epoch()).count();
                     const auto wire = Json::array({binding.sid, static_cast<uint64_t>(sequence),
-                        row.capture_ms, row.encode_ms, row.send_queue_ms, row.link_rtt_ms}).dump();
-                    packets.emplace_back(wire.begin(), wire.end());
+                        row[Stage::Capture].ms, row[Stage::Encode].ms, row[Stage::SendQueue].ms,
+                        row[Stage::LinkRtt].ms}).dump();
+                    if (wire.size() <= kMaxPacketBytes) packets.emplace_back(wire.begin(), wire.end());
                 }
             } else {
-                const auto render_ms = binding.render->pipeline_submit.TakeMs();
-                const auto draw_ms = binding.render->pipeline_draw.TakeMs();
-                if (window_valid) {
-                    row.render_ms = render_ms;
-                    row.render_draw_ms = draw_ms;
-                }
-                row.assembly_ms = sums[2].Ms();
-                row.jitter_buffer_ms = sums[3].Ms();
-                row.decode_ms = sums[4].Ms();
+                row[Stage::Submit] = Frames(binding.render->pipeline_submit.Take(), seen, frame_window_valid);
+                row[Stage::Draw] = Frames(binding.render->pipeline_draw.Take(), seen, frame_window_valid, true);
+                row[Stage::Assembly] = sums[2].Result();
+                row[Stage::JitterBuffer] = sums[3].Result();
+                row[Stage::Decode] = sums[4].Result();
                 const auto entry = pipeline_publishers_.find(binding.sid);
                 if (entry != pipeline_publishers_.end() &&
-                    entry->second.participant_sid == binding.participant_sid &&
-                    now - entry->second.received_at <= kPublisherLifetime) {
-                    const auto& remote = entry->second.row;
-                    row.capture_ms = remote.capture_ms;
-                    row.encode_ms = remote.encode_ms;
-                    row.send_queue_ms = remote.send_queue_ms;
-                    if (row.link_rtt_ms >= 0 && remote.link_rtt_ms >= 0)
-                        row.estimated_network_ms = (row.link_rtt_ms + remote.link_rtt_ms) / 2;
+                    entry->second.participant_sid == binding.participant_sid) {
+                    const auto age = now - entry->second.received_at;
+                    row.remote_age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(age).count();
+                    const auto& values = entry->second.metrics;
+                    for (auto stage : {Stage::Capture, Stage::Encode, Stage::SendQueue, Stage::NetworkEstimate}) {
+                        if (!Fresh(age)) {
+                            row[stage].reason = Reason::Expired;
+                            continue;
+                        }
+                        const bool estimate = stage == Stage::NetworkEstimate;
+                        const double value = values[estimate ? 3 : static_cast<std::size_t>(stage)];
+                        if (value < 0 || (estimate && row[Stage::LinkRtt].ms < 0)) continue;
+                        row[stage] = {estimate ? (value + row[Stage::LinkRtt].ms) / 2 : value,
+                                      0, Reason::RemoteWindowUnknown};
+                    }
                 }
             }
-            pipeline_rows_.push_back(std::move(row));
+            pipeline_sids_.push_back(binding.sid);
+            window->rows.push_back(std::move(row));
         }
+        pipeline_tracks_ = std::move(next_tracks);
+        pipeline_window_ = std::move(window);
+        report.pipeline_latency = pipeline_window_;
         pipeline_baselines_ = std::move(next_baselines);
     }
     // PublishData takes the Room lock and applies the existing data encryption
@@ -323,6 +417,478 @@ bool Room::SamplePipelineLatency(RoomStatsReport& report, uint64_t generation, C
         PublishData(packet, false, {}, telemetry::kPipelinePublisherTopic, generation, sender.get());
     }
     return true;
+}
+
+struct Room::FrameTraceState {
+    mutable std::mutex mutex;
+    telemetry::FrameTraceEngine engine;
+    std::shared_ptr<asio::steady_timer> timer;
+    telemetry::SampledRecorderHub::LeaseHandle lease;
+    std::unordered_map<std::string, std::uint8_t> track_salts;
+    std::unordered_map<std::string, webrtc::scoped_refptr<RtcVideoSource>> active_sources;
+    std::uint64_t active_generation = 0;
+    std::shared_ptr<std::atomic<bool>> active_flag;
+};
+
+namespace {
+
+void DisableAutoSampleSources(
+        const std::vector<webrtc::scoped_refptr<RtcVideoSource>>& sources) noexcept {
+    for (const auto& src : sources) {
+        if (src) {
+            src->SetAutoSampleTraceIntervalUs(0, 0);
+        }
+    }
+}
+
+struct FrameTraceCleanup {
+    std::shared_ptr<void> lease;
+    std::vector<webrtc::scoped_refptr<RtcVideoSource>> sources;
+};
+
+void CancelTimerLocked(std::shared_ptr<asio::steady_timer>& timer) noexcept {
+    if (timer) {
+        std::error_code ec;
+        timer->cancel(ec);
+        timer.reset();
+    }
+}
+
+} // namespace
+
+bool Room::SetFrameTraceConfig(const telemetry::FrameTraceConfig& config) {
+    std::shared_ptr<void> cleanup_lease;
+    std::vector<webrtc::scoped_refptr<RtcVideoSource>> sources_to_clear;
+    std::uint64_t lease_id_to_clear = 0;
+    {
+        std::lock_guard room_lock(room_mutex_);
+        if (retired_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (!frame_trace_) {
+            if (config.mode == telemetry::FrameTraceMode::Off) {
+                return true;
+            }
+            frame_trace_ = std::make_shared<FrameTraceState>();
+            frame_trace_->active_flag = frame_trace_active_;
+        }
+        auto state = frame_trace_;
+        const auto now_us = telemetry::sampled::Now();
+        std::lock_guard state_lock(state->mutex);
+        state->engine.Configure(config, now_us);
+        if (config.mode == telemetry::FrameTraceMode::Off) {
+            CancelTimerLocked(state->timer);
+            state->active_generation = 0;
+            if (state->active_flag) {
+                state->active_flag->store(false, std::memory_order_release);
+            }
+            cleanup_lease = std::move(state->lease.token);
+            state->lease = {};
+            for (const auto& [_, src] : state->active_sources) {
+                if (src) sources_to_clear.push_back(src);
+            }
+            state->active_sources.clear();
+        } else if (connection_state_ == ConnectionState::Connected) {
+            const auto gen = session_generation_.load(std::memory_order_acquire);
+            state->active_generation = gen;
+            if (state->active_flag) {
+                state->active_flag->store(true, std::memory_order_release);
+            }
+            lease_id_to_clear = state->lease.id;
+            ScheduleFrameTraceTickLocked(state, gen, std::chrono::milliseconds(0));
+        } else {
+            CancelTimerLocked(state->timer);
+            state->active_generation = 0;
+            if (state->active_flag) {
+                state->active_flag->store(false, std::memory_order_release);
+            }
+            cleanup_lease = std::move(state->lease.token);
+            state->lease = {};
+            for (const auto& [_, src] : state->active_sources) {
+                if (src) sources_to_clear.push_back(src);
+            }
+            state->active_sources.clear();
+        }
+    }
+    DisableAutoSampleSources(sources_to_clear);
+    if (lease_id_to_clear != 0 && !cleanup_lease) {
+        telemetry::SampledRecorderHub::Default().SetTrackedRxSsrcs(lease_id_to_clear, {});
+    }
+    cleanup_lease.reset();
+    return true;
+}
+
+std::string Room::FrameTraceSnapshotJson() const {
+    std::shared_ptr<FrameTraceState> state;
+    {
+        std::lock_guard room_lock(room_mutex_);
+        state = frame_trace_;
+    }
+    const auto now_us = telemetry::sampled::Now();
+    if (!state) {
+        return telemetry::FrameTraceEngine().SnapshotJson(now_us);
+    }
+    std::lock_guard state_lock(state->mutex);
+    return state->engine.SnapshotJson(now_us);
+}
+
+bool Room::ReportFramePresentation(const telemetry::FramePresentationReport& report) {
+    if (!frame_trace_active_->load(std::memory_order_acquire) || report.frame_id == 0) {
+        return false;
+    }
+    std::shared_ptr<FrameTraceState> state;
+    {
+        std::lock_guard room_lock(room_mutex_);
+        if (connection_state_ != ConnectionState::Connected || !frame_trace_) {
+            return false;
+        }
+        state = frame_trace_;
+    }
+    const auto now_us = telemetry::sampled::Now();
+    std::lock_guard state_lock(state->mutex);
+    if (state->engine.mode() == telemetry::FrameTraceMode::Off) {
+        return false;
+    }
+    return state->engine.RecordExternalPresentation(report, now_us);
+}
+
+void Room::OnFrameTraceSessionConnectedLocked(uint64_t generation) {
+    if (!frame_trace_) {
+        return;
+    }
+    auto state = frame_trace_;
+    std::lock_guard state_lock(state->mutex);
+    if (state->engine.mode() == telemetry::FrameTraceMode::Off) {
+        return;
+    }
+    state->engine.ResetSession(telemetry::sampled::Now());
+    state->active_generation = generation;
+    if (state->active_flag) {
+        state->active_flag->store(true, std::memory_order_release);
+    }
+    ScheduleFrameTraceTickLocked(state, generation, std::chrono::milliseconds(0));
+}
+
+void Room::ResetFrameTraceForReconnectLocked() {
+    if (!frame_trace_) {
+        return;
+    }
+    auto state = frame_trace_;
+    std::lock_guard state_lock(state->mutex);
+    CancelTimerLocked(state->timer);
+    state->active_generation = 0;
+    if (state->active_flag) {
+        state->active_flag->store(false, std::memory_order_release);
+    }
+    for (const auto& [_, src] : state->active_sources) {
+        if (src) src->SetAutoSampleTraceIntervalUs(0, 0);
+    }
+    if (state->engine.mode() != telemetry::FrameTraceMode::Off) {
+        state->engine.ResetSession(telemetry::sampled::Now());
+    }
+}
+
+std::shared_ptr<void> Room::DetachFrameTraceSessionLocked(bool stop_mode) {
+    if (!frame_trace_) {
+        return {};
+    }
+    auto state = frame_trace_;
+    std::lock_guard state_lock(state->mutex);
+    CancelTimerLocked(state->timer);
+    state->active_generation = 0;
+    if (state->active_flag) {
+        state->active_flag->store(false, std::memory_order_release);
+    }
+    std::vector<webrtc::scoped_refptr<RtcVideoSource>> sources_to_release;
+    sources_to_release.reserve(state->active_sources.size());
+    for (const auto& [_, src] : state->active_sources) {
+        if (src) {
+            src->SetAutoSampleTraceIntervalUs(0, 0);
+            sources_to_release.push_back(src);
+        }
+    }
+    state->active_sources.clear();
+    const auto now_us = telemetry::sampled::Now();
+    if (stop_mode) {
+        state->engine.Configure(telemetry::FrameTraceConfig{}, now_us);
+    } else if (state->engine.mode() != telemetry::FrameTraceMode::Off) {
+        state->engine.ResetSession(now_us);
+    }
+    auto cleanup = std::move(state->lease.token);
+    state->lease = {};
+    if (sources_to_release.empty()) {
+        return cleanup;
+    }
+    return std::make_shared<FrameTraceCleanup>(
+        FrameTraceCleanup{std::move(cleanup), std::move(sources_to_release)});
+}
+
+void Room::OnFrameTraceParticipantDisconnected(const std::string& participant_sid) {
+    if (participant_sid.empty()) {
+        return;
+    }
+    std::shared_ptr<FrameTraceState> state;
+    {
+        std::lock_guard room_lock(room_mutex_);
+        state = frame_trace_;
+    }
+    if (!state) {
+        return;
+    }
+    std::lock_guard state_lock(state->mutex);
+    if (state->engine.mode() != telemetry::FrameTraceMode::Off) {
+        state->engine.OnParticipantDisconnected(participant_sid);
+    }
+}
+
+void Room::ScheduleFrameTraceTickLocked(
+        const std::shared_ptr<FrameTraceState>& state,
+        uint64_t generation,
+        std::chrono::milliseconds delay) {
+    if (!state) {
+        return;
+    }
+    if (!state->timer) {
+        state->timer = std::make_shared<asio::steady_timer>(executor_);
+    } else {
+        std::error_code ignored;
+        state->timer->cancel(ignored);
+    }
+    auto timer = state->timer;
+    timer->expires_after(delay);
+    std::weak_ptr<Room> weak_room = weak_from_this();
+    std::weak_ptr<FrameTraceState> weak_state = state;
+    timer->async_wait([weak_room, weak_state, generation](const std::error_code& ec) {
+        if (ec) {
+            return;
+        }
+        if (auto room = weak_room.lock()) {
+            room->RunFrameTraceTick(weak_state, generation);
+        }
+    });
+}
+
+void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t generation) {
+    auto state = weak_state.lock();
+    if (!state) {
+        return;
+    }
+
+    bool need_acquire = false;
+    {
+        std::lock_guard state_lock(state->mutex);
+        need_acquire = (state->engine.mode() != telemetry::FrameTraceMode::Off && !state->lease.token);
+    }
+    if (need_acquire) {
+        auto acquired = telemetry::SampledRecorderHub::Default().Acquire(
+            [weak_state](const std::vector<telemetry::sampled::Event>& events,
+                         std::uint64_t dropped,
+                         bool shared_recorder) {
+                if (auto owner = weak_state.lock()) {
+                    std::lock_guard state_lock(owner->mutex);
+                    owner->engine.IngestEvents(
+                        events, dropped, telemetry::sampled::Now(), shared_recorder);
+                }
+            });
+        std::shared_ptr<void> drop_token;
+        {
+            std::lock_guard room_lock(room_mutex_);
+            std::lock_guard state_lock(state->mutex);
+            if (IsNativeGenerationCurrentLocked(generation) &&
+                connection_state_ == ConnectionState::Connected &&
+                state->active_generation == generation &&
+                state->engine.mode() != telemetry::FrameTraceMode::Off &&
+                !state->lease.token) {
+                state->lease = std::move(acquired);
+                state->engine.SetStartEpoch(state->lease.start_epoch);
+            } else {
+                drop_token = std::move(acquired.token);
+            }
+        }
+        drop_token.reset();
+    }
+
+    telemetry::SampledRecorderHub::Default().DrainAndDispatch();
+
+    struct SourceSampleSetting {
+        webrtc::scoped_refptr<RtcVideoSource> source;
+        std::int64_t interval_us = 0;
+        std::uint8_t salt = 0;
+    };
+    std::vector<SourceSampleSetting> sample_updates;
+    std::vector<telemetry::FrameTraceOutgoingPacket> outgoing;
+    std::vector<std::uint32_t> desired_ssrcs;
+    std::uint64_t lease_id = 0;
+    bool diagnostic_expired = false;
+    std::shared_ptr<void> cleanup_lease;
+    std::shared_ptr<LocalParticipant> sender;
+    std::unordered_map<std::string, webrtc::scoped_refptr<RtcVideoSource>> retired_sources;
+
+    {
+        std::lock_guard room_lock(room_mutex_);
+        std::lock_guard state_lock(state->mutex);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            connection_state_ != ConnectionState::Connected ||
+            state->active_generation != generation ||
+            state->engine.mode() == telemetry::FrameTraceMode::Off) {
+            CancelTimerLocked(state->timer);
+            cleanup_lease = std::move(state->lease.token);
+            state->lease = {};
+            retired_sources = std::move(state->active_sources);
+        } else {
+            telemetry::FrameTraceTopology topo;
+            topo.session_enable_packet_trailer = session_enable_packet_trailer_;
+            topo.connected = true;
+            topo.generation = generation;
+
+            std::unordered_map<std::string, webrtc::scoped_refptr<RtcVideoSource>> current_sources;
+            std::unordered_map<std::string, std::uint8_t> current_salts;
+            sender = local_participant_;
+            if (sender) {
+                for (const auto& [sid, pub] : sender->tracks()) {
+                    if (!pub || !telemetry::IsValidFrameTraceTrackSid(sid)) {
+                        continue;
+                    }
+                    const auto snap = pub->SnapshotState();
+                    const auto video = std::dynamic_pointer_cast<LocalVideoTrack>(snap.track);
+                    if (!video) {
+                        continue;
+                    }
+                    auto salt_it = state->track_salts.find(sid);
+                    const std::uint8_t salt = (salt_it != state->track_salts.end() && salt_it->second != 0)
+                        ? salt_it->second
+                        : (state->track_salts[sid] = telemetry::AllocateFrameTraceSalt());
+                    const auto opts = video->publish_options();
+                    const bool has_frame_id = opts.frame_metadata_features && opts.frame_metadata_features->frame_id;
+                    const bool muted = snap.muted || video->muted();
+                    topo.local_tracks.push_back(telemetry::FrameTraceLocalTrackInfo{
+                        sid, salt, has_frame_id, muted});
+                    if (const auto src = video->rtc_source()) {
+                        current_sources.emplace(sid, src);
+                        current_salts.emplace(sid, salt);
+                    }
+                }
+            }
+
+            for (const auto& [psid, rp] : remote_participants_) {
+                if (!rp || psid.empty()) {
+                    continue;
+                }
+                topo.remote_peers.push_back(telemetry::FrameTraceRemotePeerInfo{psid, rp->identity()});
+            }
+            for (const auto& binding : remote_track_sinks_) {
+                if (!binding.media_binding ||
+                    !binding.media_binding->active.load(std::memory_order_acquire) ||
+                    !binding.telemetry_probe ||
+                    binding.audio_telemetry_probe) {
+                    continue;
+                }
+                const auto& sid = binding.track_key.publication_sid;
+                const auto& psid = binding.track_key.participant.sid;
+                if (!telemetry::IsValidFrameTraceTrackSid(sid) || psid.empty()) {
+                    continue;
+                }
+                const auto on_frames =
+                    binding.telemetry_probe->on_frame_count.load(std::memory_order_relaxed);
+                topo.remote_tracks.push_back(telemetry::FrameTraceRemoteTrackInfo{
+                    sid, psid, static_cast<std::uint32_t>(binding.binding_serial), on_frames});
+            }
+
+            const auto now_us = telemetry::sampled::Now();
+            state->engine.UpdateTopology(topo, now_us);
+
+            for (const auto& [sid, old_src] : state->active_sources) {
+                const auto cur_it = current_sources.find(sid);
+                if (old_src && (cur_it == current_sources.end() || cur_it->second != old_src)) {
+                    sample_updates.push_back(SourceSampleSetting{old_src, 0, 0});
+                }
+            }
+            for (const auto& [sid, src] : current_sources) {
+                const auto interval_us = state->engine.AutoSampleIntervalUsForTrack(sid);
+                sample_updates.push_back(SourceSampleSetting{src, interval_us, current_salts[sid]});
+            }
+            retired_sources = std::move(state->active_sources);
+            state->active_sources = std::move(current_sources);
+
+            auto tick = state->engine.Tick(now_us);
+            outgoing = std::move(tick.outgoing);
+            diagnostic_expired = tick.diagnostic_expired;
+            if (diagnostic_expired) {
+                CancelTimerLocked(state->timer);
+                state->active_generation = 0;
+                if (state->active_flag) {
+                    state->active_flag->store(false, std::memory_order_release);
+                }
+                cleanup_lease = std::move(state->lease.token);
+                state->lease = {};
+                for (const auto& [_, src] : state->active_sources) {
+                    if (src) sample_updates.push_back(SourceSampleSetting{src, 0, 0});
+                }
+                state->active_sources.clear();
+            } else {
+                desired_ssrcs = state->engine.DesiredTrackedRxSsrcs();
+                lease_id = state->lease.id;
+                ScheduleFrameTraceTickLocked(state, generation, std::chrono::milliseconds(250));
+            }
+        }
+    }
+
+    for (const auto& upd : sample_updates) {
+        if (upd.source) {
+            upd.source->SetAutoSampleTraceIntervalUs(upd.interval_us, upd.salt);
+        }
+    }
+    if (lease_id != 0 && !diagnostic_expired && !cleanup_lease) {
+        telemetry::SampledRecorderHub::Default().SetTrackedRxSsrcs(lease_id, desired_ssrcs);
+    }
+    cleanup_lease.reset();
+
+    if (sender && sender->permission().can_publish_data) {
+        for (const auto& pkt : outgoing) {
+            PublishData(
+                pkt.bytes, false, pkt.destination_identities,
+                std::string(telemetry::kFrameTraceTopic), generation, sender.get());
+        }
+    }
+}
+
+void Room::ReceiveFrameTrace(
+        std::shared_ptr<RemoteParticipant> sender,
+        const std::vector<uint8_t>& payload,
+        uint64_t generation) {
+    const auto recv_us = telemetry::sampled::Now();
+    if (!sender || payload.empty() || payload.size() > telemetry::kMaxFrameTraceWireBytes) {
+        return;
+    }
+    std::optional<telemetry::FrameTraceOutgoingPacket> reply;
+    std::shared_ptr<LocalParticipant> local;
+    {
+        std::lock_guard room_lock(room_mutex_);
+        if (!IsNativeGenerationCurrentLocked(generation) ||
+            connection_state_ != ConnectionState::Connected ||
+            !frame_trace_) {
+            return;
+        }
+        const auto sender_sid = sender->sid();
+        const auto found = remote_participants_.find(sender_sid);
+        if (found == remote_participants_.end() || found->second != sender) {
+            return;
+        }
+        local = local_participant_;
+        auto state = frame_trace_;
+        std::lock_guard state_lock(state->mutex);
+        reply = state->engine.OnIncomingMessage(
+            sender_sid,
+            sender->identity(),
+            std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size()),
+            recv_us,
+            [] { return telemetry::sampled::Now(); });
+    }
+    if (reply && local && local->permission().can_publish_data) {
+        PublishData(
+            reply->bytes, false, reply->destination_identities,
+            std::string(telemetry::kFrameTraceTopic), generation, local.get());
+    }
 }
 
 } // namespace livekit

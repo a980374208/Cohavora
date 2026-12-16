@@ -65,6 +65,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -116,6 +117,7 @@ import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.CopilotChatPanel
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.hasCompactImeViewport
 import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
@@ -685,6 +687,7 @@ fun HomeScreen(
             onDismissRequest = { activeSheet = null },
             sheetState = sheetState,
             windowInsets = WindowInsets.statusBars,
+            dragHandle = if (hasCompactImeViewport()) null else { { BottomSheetDefaults.DragHandle() } },
             containerColor = p.surface,
             contentColor = p.text
         ) {
@@ -694,6 +697,7 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .then(
                         when {
                             isAssistantSheet -> Modifier.fillMaxHeight(0.86f)
@@ -709,7 +713,6 @@ fun HomeScreen(
                             else -> Modifier
                         }
                     )
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .then(if (usesInnerScroll) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 18.dp),

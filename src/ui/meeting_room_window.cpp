@@ -442,6 +442,7 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 				image, QString::fromStdString(identity), std::move(frame));
 		});
 	_remoteRenderTimer = new QTimer(this);
+	_remoteRenderTimer->setTimerType(Qt::PreciseTimer);
 	connect(_remoteRenderTimer, &QTimer::timeout, this, &MeetingRoomWindow::onRemoteRenderTick);
 	_remoteRenderTimer->start(33);
 
@@ -626,6 +627,7 @@ void MeetingRoomWindow::showEvent(QShowEvent *e) {
 	setupNativeWindow();
 	tryActivateGpuBackend();
 	scheduleViewportIntent(true);
+	updateVideoLayout();
 }
 
 void MeetingRoomWindow::hideEvent(QHideEvent *e) {
@@ -775,7 +777,7 @@ void MeetingRoomWindow::initLayout() {
 	_transcriptSaveTimer = new QTimer(this);
 	_transcriptSaveTimer->setSingleShot(true);
 	connect(_transcriptSaveTimer, &QTimer::timeout,
-		this, &MeetingRoomWindow::flushPersistedMeetingTranscript);
+		this, [this] { flushPersistedMeetingTranscript(); });
 	loadPersistedMeetingTranscript();
 	connect(_transcriptSidebar, &OpenMeeting::MeetingTranscriptSidebarWidget::closeRequested, this, [this]() {
 		if (_activeSidebar == ActiveSidebar::Transcript) {
@@ -818,6 +820,7 @@ void MeetingRoomWindow::initLayout() {
 		this, &MeetingRoomWindow::scheduleTranscriptSave);
 	connect(_transcriptSidebar, &OpenMeeting::MeetingTranscriptSidebarWidget::minutesEdited,
 		this, [this](const OpenMeeting::MeetingMinutesDocument &) {
+			_minutesSavePending = true;
 			flushPersistedMeetingTranscript();
 		});
 	connect(_minutesService, &OpenMeeting::MeetingMinutesService::generatingChanged,
@@ -830,6 +833,7 @@ void MeetingRoomWindow::initLayout() {
 		this, [this](const OpenMeeting::MeetingMinutesDocument &doc) {
 			if (_transcriptSidebar) {
 				_transcriptSidebar->setMinutesDocument(doc);
+				_minutesSavePending = true;
 				if (_transcriptSidebar->model()) {
 					_lastMinutesTranscriptCount = _transcriptSidebar->model()->entries().size();
 				}
@@ -1441,9 +1445,6 @@ void MeetingRoomWindow::initLayout() {
 	}, lifetime());
 
 	bindCameraDeviceChanges();
-
-	_localGenTimer = new QTimer(this);
-	connect(_localGenTimer, &QTimer::timeout, this, &MeetingRoomWindow::onLocalVideoGenerated);
 }
 
 void MeetingRoomWindow::onTimerTick() {
@@ -1694,9 +1695,8 @@ void MeetingRoomWindow::loadPersistedMeetingChat() {
 	if (!_persistChatHistory || _chatPersistenceLoaded || !_chatSidebar) return;
 	const QString mId = effectiveMeetingId();
 	if (mId.isEmpty()) return;
-	_chatPersistenceLoaded = true;
 	_chatSidebar->setMeetingInfo(mId, windowTitle());
-	const auto saved = OpenMeeting::MeetingChatStore().loadMessages(chatAccountScopeKey(), mId);
+	const auto saved = OpenMeeting::MeetingChatStore().loadMessages(chatAccountScopeKey(), mId, &_chatPersistenceLoaded);
 	if (!saved.isEmpty()) {
 		_chatSidebar->setPersistedMessages(saved);
 	}
@@ -1716,7 +1716,7 @@ void MeetingRoomWindow::flushPersistedMeetingChat() {
 	if (mId.isEmpty()) return;
 	const auto all = _chatSidebar->allMessages();
 	if (all.isEmpty()) return;
-	if (!OpenMeeting::MeetingChatStore().saveMessages(chatAccountScopeKey(), mId, all)) {
+	if (!_chatPersistenceLoaded || !OpenMeeting::MeetingChatStore().saveMessages(chatAccountScopeKey(), mId, all)) {
 		QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not save meeting history."), this);
 	}
 }
@@ -1725,9 +1725,8 @@ void MeetingRoomWindow::loadPersistedMeetingTranscript() {
 	if (!_persistChatHistory || _transcriptPersistenceLoaded || !_transcriptSidebar) return;
 	const QString mId = effectiveMeetingId();
 	if (mId.isEmpty()) return;
-	_transcriptPersistenceLoaded = true;
 	_transcriptSidebar->setMeetingInfo(mId, windowTitle());
-	const auto archive = OpenMeeting::MeetingTranscriptStore().loadArchive(chatAccountScopeKey(), mId);
+	const auto archive = OpenMeeting::MeetingTranscriptStore().loadArchive(chatAccountScopeKey(), mId, &_transcriptPersistenceLoaded);
 	if (!archive.isEmpty()) {
 		_transcriptSidebar->setPersistedArchive(archive);
 		_lastMinutesTranscriptCount = archive.entries.size();
@@ -1739,7 +1738,7 @@ void MeetingRoomWindow::scheduleTranscriptSave() {
 	_transcriptSaveTimer->start(500);
 }
 
-void MeetingRoomWindow::flushPersistedMeetingTranscript() {
+void MeetingRoomWindow::flushPersistedMeetingTranscript(bool refreshMinutes) {
 	if (_transcriptSaveTimer && _transcriptSaveTimer->isActive()) {
 		_transcriptSaveTimer->stop();
 	}
@@ -1758,20 +1757,35 @@ void MeetingRoomWindow::flushPersistedMeetingTranscript() {
 		_room->e2ee_manager()->enabled() &&
 		_room->e2ee_manager()->encryption_type() != livekit::EncryptionType::NONE;
 	const bool coordinatorEncrypted = _coordinator && _coordinator->requiresEncryption();
-	if (roomEncrypted || coordinatorEncrypted) {
-		archive.e2eeRequired = true;
-	} else {
-		const auto existing = store.loadArchive(scope, mId);
-		if (existing.e2eeRequired.has_value() && *existing.e2eeRequired) {
+	bool writable = _transcriptPersistenceLoaded;
+	if (writable) {
+		const auto existing = store.loadArchive(scope, mId, &writable);
+		if (roomEncrypted || coordinatorEncrypted || existing.e2eeRequired.value_or(false)) {
 			archive.e2eeRequired = true;
 		} else if (_room || (_coordinator && _coordinator->state() != OpenMeeting::MeetingState::Idle)) {
 			archive.e2eeRequired = false;
-		} else if (existing.e2eeRequired.has_value()) {
+		} else {
 			archive.e2eeRequired = existing.e2eeRequired;
 		}
+		// The detail dialog can save newer minutes while this room is open.
+		if (writable && !_minutesSavePending) {
+			archive.minutes = existing.minutes;
+			const auto &minutes = archive.minutes;
+			if (refreshMinutes && !archive.entries.isEmpty() && (minutes.isEmpty() ||
+					(!minutes.isAiGenerated && minutes.rawMarkdown.trimmed().isEmpty() &&
+					 archive.entries.size() > _lastMinutesTranscriptCount))) {
+				archive.minutes = OpenMeeting::MeetingMinutesService::buildExtractiveMinutes(
+					mId, windowTitle(), archive.entries, collectTranscriptParticipantNames());
+				_transcriptSidebar->setMinutesDocument(archive.minutes);
+				_lastMinutesTranscriptCount = archive.entries.size();
+				_minutesSavePending = true;
+			}
+		}
 	}
-	if (!store.saveArchive(scope, mId, archive)) {
+	if (!writable || !store.saveArchive(scope, mId, archive)) {
 		QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not save meeting history."), this);
+	} else {
+		_minutesSavePending = false;
 	}
 }
 
@@ -4428,57 +4442,6 @@ void MeetingRoomWindow::receiveLocalVideoFrame(
 
 
 
-void MeetingRoomWindow::onLocalVideoGenerated() {
-	if (!_localVideoSource) return;
-
-	_localFrameStep++;
-	const int w = 1280;
-	const int h = 720;
-
-	livekit::VideoFrame frame = livekit::VideoFrame::create(w, h, livekit::VideoBufferType::RGBA);
-	uint8_t *data = frame.data();
-	if (!data) return;
-
-	const int shift = (_localFrameStep * 4) % w;
-	for (int y = 0; y < h; ++y) {
-		for (int x = 0; x < w; ++x) {
-			int idx = (y * w + x) * 4;
-			int col_sec = ((x + shift) * 7) / w;
-			uint8_t r = 0, g = 0, b = 0;
-			switch (col_sec % 7) {
-			case 0: r = 38; g = 110; b = 240; break;
-			case 1: r = 0; g = 180; b = 136; break;
-			case 2: r = 255; g = 125; b = 0; break;
-			case 3: r = 245; g = 63; b = 63; break;
-			case 4: r = 114; g = 46; b = 209; break;
-			case 5: r = 22, g = 93, b = 255; break;
-			case 6: r = 20, g = 201, b = 201; break;
-			}
-			if (y > h * 4 / 5) {
-				int bar_x = (_localFrameStep * 8) % w;
-				if (std::abs(x - bar_x) < 24) {
-					r = 255; g = 255; b = 255;
-				} else {
-					r = (x * 200) / w;
-					g = (y * 200) / h;
-					b = 100;
-				}
-			}
-			data[idx] = r;
-			data[idx + 1] = g;
-			data[idx + 2] = b;
-			data[idx + 3] = 255;
-		}
-	}
-
-	livekit::VideoCaptureOptions opts;
-	opts.timestamp_us = std::chrono::duration_cast<std::chrono::microseconds>(
-		std::chrono::steady_clock::now().time_since_epoch()).count();
-	opts.rotation = livekit::VideoRotation::VIDEO_ROTATION_0;
-
-	_localVideoSource->captureFrame(frame, opts);
-}
-
 void MeetingRoomWindow::applyParticipantPresentation(
 		const OpenMeeting::ParticipantPresentation &presentation) {
 	QPointer<MeetingRoomWindow> owner(this);
@@ -6072,7 +6035,11 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
         const auto context = _coordinator->diagnosticContext();
         _telemetryDialog = OpenLiveTelemetryDialog(this,
             {std::string(context.anonymous_session_id.View()), context.session_generation},
-            livekit::telemetry::InstalledTelemetryHistoryStore(), _coordinator->room());
+            livekit::telemetry::InstalledTelemetryHistoryStore(),
+            [this] {
+                if (_config.openSettingsPage)
+                    _config.openSettingsPage(0, 0, shareOverlayDialogParent());
+            }, _room);
     });
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::sessionStopping,
 		this, [this] {
@@ -7402,26 +7369,7 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	if (_minutesService) {
 		_minutesService->cancel();
 	}
-	if (_persistChatHistory && _transcriptSidebar && _transcriptSidebar->model()) {
-		const auto &entries = _transcriptSidebar->model()->entries();
-		if (!entries.isEmpty()) {
-			const auto &curMinutes = _transcriptSidebar->minutesDocument();
-			const bool canAutoRefresh = curMinutes.isEmpty() ||
-				(!curMinutes.isAiGenerated &&
-				 curMinutes.rawMarkdown.trimmed().isEmpty() &&
-				 entries.size() > _lastMinutesTranscriptCount);
-			if (canAutoRefresh) {
-				_transcriptSidebar->setMinutesDocument(
-					OpenMeeting::MeetingMinutesService::buildExtractiveMinutes(
-						effectiveMeetingId(),
-						windowTitle(),
-						entries,
-						collectTranscriptParticipantNames()));
-				_lastMinutesTranscriptCount = entries.size();
-			}
-		}
-	}
-	flushPersistedMeetingTranscript();
+	flushPersistedMeetingTranscript(true);
 	if (_sharePresentationController) {
 		_sharePresentationController->shutdown(false);
 	}
@@ -7461,7 +7409,6 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	if (_remoteRenderSession) _remoteRenderSession->Deactivate();
 	if (_meetingTimer) _meetingTimer->stop();
 	if (_remoteRenderTimer) _remoteRenderTimer->stop();
-	if (_localGenTimer) _localGenTimer->stop();
 	if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 	if (_localRecordingToastTimer) _localRecordingToastTimer->stop();
 	if (_localRecorderUiGate) _localRecorderUiGate->Revoke();

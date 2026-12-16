@@ -34,6 +34,7 @@
 #define COHAVORA_CAP_NATIVE_VIDEO_PUSH        (UINT64_C(1) << 4)
 #define COHAVORA_CAP_HW_VIDEOTOOLBOX          (UINT64_C(1) << 5)
 #define COHAVORA_CAP_HW_OHOS_AVCODEC          (UINT64_C(1) << 6)
+#define COHAVORA_CAP_SAMPLED_FRAME_TRACE_V1   (UINT64_C(1) << 7)
 
 #ifdef __cplusplus
 extern "C" {
@@ -358,6 +359,11 @@ typedef void (*cohavora_completion_fn)(
 typedef void (*cohavora_participant_visitor_v2_fn)(
     const char* identity, const char* name, uint8_t is_local, int32_t kind, void* user_data);
 
+/* V3 adds the borrowed participant SID without changing the V2 callback layout. */
+typedef void (*cohavora_participant_visitor_v3_fn)(
+    const char* identity, const char* name, uint8_t is_local, int32_t kind,
+    const char* sid, void* user_data);
+
 typedef enum cohavora_ice_transport_type {
     COHAVORA_ICE_TRANSPORT_ALL = 0,
     COHAVORA_ICE_TRANSPORT_RELAY = 1,
@@ -531,6 +537,34 @@ typedef struct cohavora_room_stats_snapshot {
     char quality_limitation_reason[32];
     char transport_protocol[16];
 } cohavora_room_stats_snapshot;
+
+typedef enum cohavora_qos_tier {
+    COHAVORA_QOS_TIER_EXCELLENT = 0,
+    COHAVORA_QOS_TIER_GOOD = 1,
+    COHAVORA_QOS_TIER_FAIR = 2,
+    COHAVORA_QOS_TIER_POOR = 3,
+    COHAVORA_QOS_TIER_CRITICAL = 4,
+    COHAVORA_QOS_TIER_UNKNOWN = 255
+} cohavora_qos_tier;
+
+/* Incremental v2 room stats snapshot with C++ single-source windowed deltas, full codec impl names, and native clock metadata. */
+typedef struct cohavora_room_stats_snapshot_v2 {
+    uint32_t struct_size;
+    cohavora_room_stats_snapshot base;
+    int64_t native_timestamp_ms;
+    int64_t monotonic_sampled_ms;
+    uint8_t stats_cached_report;
+    uint8_t window_ready;
+    uint8_t quality_tier;
+    uint8_t reserved_v2[5];
+    double uplink_kbps;
+    double downlink_kbps;
+    double window_packet_loss_percent;
+    double window_audio_jitter_buffer_delay_ms;
+    double window_audio_concealment_percent;
+    char video_encoder_impl[256];
+    char video_decoder_impl[256];
+} cohavora_room_stats_snapshot_v2;
 
 /* Media sources, tracks, and frame views */
 typedef struct cohavora_video_plane_view {
@@ -938,6 +972,8 @@ COHAVORA_KERNEL_C_API cohavora_connection_state cohavora_room_connection_state(
     const cohavora_room* room);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_visit_participants_v2(
     const cohavora_room* room, cohavora_participant_visitor_v2_fn visit, void* user_data);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_visit_participants_v3(
+    const cohavora_room* room, cohavora_participant_visitor_v3_fn visit, void* user_data);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_sid(
     const cohavora_room* room,
     char* out_buf,
@@ -1006,6 +1042,9 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_reliable_buffered_amount
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_stats_snapshot(
     const cohavora_room* room,
     cohavora_room_stats_snapshot* out_stats);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_stats_snapshot_v2(
+    const cohavora_room* room,
+    cohavora_room_stats_snapshot_v2* out_stats);
 
 /* Video frame ref-counting & explicit ownership release */
 /* Cached v1 pipeline samples as a UTF-8 JSON array. Use the normal room stats
@@ -1013,6 +1052,81 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_stats_snapshot(
  * With no video tracks, a room_audio entry carries audioPlayoutMs without a trackSid. */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_pipeline_latency_snapshot_v1(
     const cohavora_room* room, char* out_json, size_t out_capacity);
+/* Structured v2 pipeline samples (anonymized trackIndex, per-stage reason/availability/count/resolutionUs).
+ * Writes needed byte count (including NUL) to *out_required_bytes when non-NULL. */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_pipeline_latency_snapshot_v2(
+    const cohavora_room* room,
+    char* out_json,
+    size_t out_capacity,
+    size_t* out_required_bytes);
+
+typedef enum cohavora_frame_trace_mode {
+    COHAVORA_FRAME_TRACE_OFF = 0,
+    COHAVORA_FRAME_TRACE_NORMAL = 1,
+    COHAVORA_FRAME_TRACE_DIAGNOSTIC = 2
+} cohavora_frame_trace_mode;
+
+typedef enum cohavora_presentation_status {
+    COHAVORA_PRESENTATION_PENDING = 0,
+    COHAVORA_PRESENTATION_CONFIRMED = 1,
+    COHAVORA_PRESENTATION_SUPERSEDED = 2,
+    COHAVORA_PRESENTATION_DISJOINT = 3,
+    COHAVORA_PRESENTATION_OCCLUDED = 4,
+    COHAVORA_PRESENTATION_TIMEOUT = 5,
+    COHAVORA_PRESENTATION_UNSUPPORTED = 6,
+    COHAVORA_PRESENTATION_RESET = 7
+} cohavora_presentation_status;
+
+typedef enum cohavora_presentation_source {
+    COHAVORA_PRESENTATION_SRC_NONE = 0,
+    COHAVORA_PRESENTATION_SRC_DXGI_FRAME_STATS = 1,
+    COHAVORA_PRESENTATION_SRC_WAYLAND = 2,
+    COHAVORA_PRESENTATION_SRC_METAL = 3,
+    COHAVORA_PRESENTATION_SRC_EXTERNAL_NATIVE = 4
+} cohavora_presentation_source;
+
+typedef struct cohavora_frame_trace_config_v1 {
+    uint32_t struct_size;
+    int32_t mode;                        /* cohavora_frame_trace_mode */
+    uint32_t sample_interval_ms;         /* 0 uses mode default (1000 normal, 200 diagnostic) */
+    uint32_t diagnostic_duration_ms;     /* 0 uses default (30000 ms) */
+    uint32_t max_bytes_per_sec;          /* 0 uses default (2048 B/s) */
+    uint8_t sfu_trailer_strip_verified;  /* non-zero allows mixed-client publishing when SFU strips trailers */
+    uint8_t target_track_count;          /* 0..2 borrowed track SIDs */
+    uint8_t reserved[10];
+    const char* const* target_track_sids;
+} cohavora_frame_trace_config_v1;
+
+typedef struct cohavora_frame_presentation_v1 {
+    uint32_t struct_size;
+    uint32_t frame_id;
+    int32_t status;                      /* cohavora_presentation_status */
+    int32_t source;                      /* cohavora_presentation_source */
+    uint32_t present_id;
+    uint32_t present_refresh_count;
+    uint32_t sync_refresh_count;
+    uint32_t reserved;
+    int64_t presented_at_steady_us;      /* Must share the exact std::chrono::steady_clock microsecond epoch used by
+                                          * sampled::Now(); Linux Wayland (CLOCK_MONOTONIC) and Apple Metal
+                                          * (MTLDrawable.presentedTime) callers may populate this only when their
+                                          * presentation clock matches or is strictly converted from the same monotonic
+                                          * source, otherwise report COHAVORA_PRESENTATION_UNSUPPORTED. */
+    const char* track_sid;               /* optional borrowed UTF-8 track SID */
+} cohavora_frame_presentation_v1;
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_frame_trace_config_v1(
+    cohavora_room* room,
+    const cohavora_frame_trace_config_v1* config);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_frame_trace_snapshot_v1(
+    const cohavora_room* room,
+    char* out_json,
+    size_t out_capacity,
+    size_t* out_required_bytes);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_report_frame_presentation_v1(
+    cohavora_room* room,
+    const cohavora_frame_presentation_v1* report);
 
 /* Submit timing on a live retained frame, after a successful renderer submit. */
 COHAVORA_KERNEL_C_API void cohavora_video_frame_notify_rendered_v1(

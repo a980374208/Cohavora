@@ -2,6 +2,7 @@
 
 #include "dx11_types.h"
 #include "dx11_color_conversion.h"
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
@@ -22,8 +23,24 @@ public:
     bool Initialize(HWND hwnd, int width, int height);
     void Cleanup();
 
+    enum class SwapModel : std::uint32_t {
+        Discard = 0,
+        FlipDiscard = 1,
+        FlipSequential = 2,
+    };
+
+    struct PresentTiming {
+        UINT present_count = 0;
+        HRESULT present_hr = S_OK;
+        std::int64_t draw_submit_us = -1;
+        std::int64_t present_block_us = -1;
+    };
+
+    static SwapModel ResolveSwapModelFromEnv() noexcept;
+
 #if defined(LIVEKIT_DX11_FAILURE_INJECTION)
     static void SetForcedInitializationFailure(bool enabled);
+    static void SetForcedSwapModelFailureMask(std::uint32_t mask) noexcept;
 #endif
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
     void SetPresentHook(lk_render_dx11_before_present hook, void* context) noexcept;
@@ -42,6 +59,12 @@ public:
     void DrawPremultipliedOverlay(ID3D11ShaderResourceView* srv, const float* modulation = nullptr);
     bool EndFrame(bool vsync = true);
     HRESULT last_present_result() const { return last_present_result_; }
+    SwapModel requested_swap_model() const noexcept { return requested_swap_model_; }
+    SwapModel active_swap_model() const noexcept { return active_swap_model_; }
+    UINT swap_chain_flags() const noexcept { return swap_chain_flags_; }
+    bool supports_frame_statistics() const noexcept { return active_swap_model_ != SwapModel::Discard; }
+    PresentTiming last_present_timing() const noexcept { return last_present_timing_; }
+    bool PollFrameStatistics(HRESULT& out_hr, DXGI_FRAME_STATISTICS& out_stats) const;
 
     ID3D11Device* device() const { return device_.Get(); }
     ID3D11DeviceContext* context() const { return context_.Get(); }
@@ -66,7 +89,12 @@ private:
     int height_{0};
     bool initialized_{false};
     HRESULT last_present_result_{S_OK};
-    std::mutex render_mutex_;
+    SwapModel requested_swap_model_{SwapModel::Discard};
+    SwapModel active_swap_model_{SwapModel::Discard};
+    UINT swap_chain_flags_{0};
+    std::int64_t frame_begin_us_{0};
+    PresentTiming last_present_timing_{};
+    mutable std::mutex render_mutex_;
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
     lk_render_dx11_before_present before_present_hook_ = nullptr;
     void* present_hook_context_ = nullptr;

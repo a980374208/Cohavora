@@ -9,8 +9,11 @@
 #include "src/e2ee/meeting_encryption.h"
 #include "src/net/session_manager.h"
 #include "src/platform/qt_path.h"
+#include "src/core/room.h"
 #include "src/telemetry/build_identity.h"
 #include "src/telemetry/diagnostic_pipeline.h"
+#include "src/telemetry/frame_trace_controller.h"
+#include "src/telemetry/frame_trace_snapshot.h"
 #include "src/telemetry/log_redaction.h"
 #include "src/telemetry/telemetry_report.h"
 #include "src/ui/app_theme.h"
@@ -894,14 +897,182 @@ void AutomationHostBridge::dispatchOnUiThread(
 				}));
 			});
 
+		std::string frameTraceJson;
+		if (!recordId.empty()) {
+			if (auto *coordinator = resolveCoordinator()) {
+				if (auto room = coordinator->room()) {
+					frameTraceJson = room->FrameTraceSnapshotJson();
+				}
+			}
+		}
 		const bool accepted = recordId.empty()
 			? telemetryHistory_->ExportCurrent(destPath, std::move(exportCallback))
-			: telemetryHistory_->ExportReport(recordId, destPath, std::move(exportCallback), {}, firstUtcMs, lastUtcMs);
+			: telemetryHistory_->ExportReport(
+				recordId,
+				destPath,
+				std::move(exportCallback),
+				{},
+				firstUtcMs,
+				lastUtcMs,
+				std::move(frameTraceJson));
 		if (!accepted) {
 			state->complete(RequestOutcome::Failure(
 				RequestStatusCode::InvalidRequestState,
 				"Telemetry history store rejected export request."));
 		}
+		return;
+	}
+
+	if (requestType == "SetFrameTraceConfig") {
+		int modeVal = -1;
+		if (!requestData.contains("mode") || requestData["mode"].is_null()) {
+			modeVal = 0;
+		} else if (requestData["mode"].is_number_integer() && !requestData["mode"].is_boolean()) {
+			const int rawInt = requestData["mode"].get<int>();
+			if (rawInt >= 0 && rawInt <= 2) {
+				modeVal = rawInt;
+			}
+		} else if (requestData["mode"].is_string()) {
+			const QString norm = QString::fromStdString(requestData["mode"].get<std::string>()).trimmed().toLower();
+			if (norm == QStringLiteral("off") || norm == QStringLiteral("0")) {
+				modeVal = 0;
+			} else if (norm == QStringLiteral("normal") || norm == QStringLiteral("1")) {
+				modeVal = 1;
+			} else if (norm == QStringLiteral("diagnostic") || norm == QStringLiteral("diag") || norm == QStringLiteral("2")) {
+				modeVal = 2;
+			}
+		}
+		if (modeVal < 0 || modeVal > 2) {
+			complete(RequestOutcome::Failure(
+				RequestStatusCode::InvalidRequestField,
+				"mode must be 0..2 or off/normal/diagnostic."));
+			return;
+		}
+
+		bool enablePacketTrailer = (modeVal != 0);
+		(void)HasJsonBool(requestData, "enablePacketTrailer", "enable_packet_trailer", enablePacketTrailer);
+
+		int sampleIntervalMs = 0;
+		(void)HasJsonInt(requestData, "sampleIntervalMs", "sample_interval_ms", sampleIntervalMs);
+		int diagnosticDurationMs = 0;
+		(void)HasJsonInt(requestData, "diagnosticDurationMs", "diagnostic_duration_ms", diagnosticDurationMs);
+		int maxBytesPerSec = 0;
+		(void)HasJsonInt(requestData, "maxBytesPerSec", "max_bytes_per_sec", maxBytesPerSec);
+		if (sampleIntervalMs < 0 || diagnosticDurationMs < 0 || maxBytesPerSec < 0) {
+			complete(RequestOutcome::Failure(
+				RequestStatusCode::InvalidRequestField,
+				"FrameTrace intervals and budget must be non-negative."));
+			return;
+		}
+
+		bool sfuTrailerStripVerified = false;
+		(void)HasJsonBool(
+			requestData,
+			"sfuTrailerStripVerified",
+			"sfu_trailer_strip_verified",
+			sfuTrailerStripVerified);
+
+		std::vector<std::string> targetTrackSids;
+		const char *targetsKey = nullptr;
+		if (requestData.contains("targetTrackSids") && !requestData["targetTrackSids"].is_null()) {
+			targetsKey = "targetTrackSids";
+		} else if (requestData.contains("target_track_sids") && !requestData["target_track_sids"].is_null()) {
+			targetsKey = "target_track_sids";
+		}
+		if (targetsKey) {
+			const auto &arr = requestData[targetsKey];
+			if (!arr.is_array() || arr.size() > livekit::telemetry::kMaxFrameTraceTargetTracks) {
+				complete(RequestOutcome::Failure(
+					RequestStatusCode::InvalidRequestField,
+					"targetTrackSids must be an array of at most 2 track SIDs."));
+				return;
+			}
+			for (const auto &item : arr) {
+				if (!item.is_string()) {
+					complete(RequestOutcome::Failure(
+						RequestStatusCode::InvalidRequestField,
+						"targetTrackSids must contain valid opaque track SIDs."));
+					return;
+				}
+				const std::string sid = item.get<std::string>();
+				if (!livekit::telemetry::IsValidFrameTraceTrackSid(sid)) {
+					complete(RequestOutcome::Failure(
+						RequestStatusCode::InvalidRequestField,
+						"targetTrackSids must contain valid opaque track SIDs."));
+					return;
+				}
+				targetTrackSids.push_back(sid);
+			}
+		}
+
+		OpenMeeting::SetFrameTracePacketTrailerEnabledForNextSession(enablePacketTrailer);
+
+		livekit::telemetry::FrameTraceConfig cfg;
+		if (modeVal == 1) {
+			cfg.mode = livekit::telemetry::FrameTraceMode::Normal;
+		} else if (modeVal == 2) {
+			cfg.mode = livekit::telemetry::FrameTraceMode::Diagnostic;
+		} else {
+			cfg.mode = livekit::telemetry::FrameTraceMode::Off;
+		}
+		cfg.sample_interval_ms = static_cast<std::uint32_t>(sampleIntervalMs);
+		cfg.diagnostic_duration_ms = static_cast<std::uint32_t>(diagnosticDurationMs);
+		cfg.max_bytes_per_sec = static_cast<std::uint32_t>(maxBytesPerSec);
+		cfg.sfu_trailer_strip_verified = sfuTrailerStripVerified;
+		cfg.target_track_sids = std::move(targetTrackSids);
+
+		auto *coordinator = resolveCoordinator();
+		auto room = coordinator ? coordinator->room() : nullptr;
+		if (!room) {
+			complete(RequestOutcome::Success({
+				{"ok", true},
+				{"status", 0},
+				{"mode", modeVal},
+				{"enablePacketTrailer", enablePacketTrailer},
+				{"applied", false},
+			}));
+			return;
+		}
+
+		const bool applied = room->SetFrameTraceConfig(cfg);
+		if (!applied) {
+			complete(RequestOutcome::Failure(
+				RequestStatusCode::InvalidRequestState,
+				"Room::SetFrameTraceConfig rejected the configuration."));
+			return;
+		}
+		complete(RequestOutcome::Success({
+			{"ok", true},
+			{"status", 0},
+			{"mode", modeVal},
+			{"enablePacketTrailer", enablePacketTrailer},
+			{"applied", true},
+		}));
+		return;
+	}
+
+	if (requestType == "GetFrameTraceSnapshot") {
+		auto *coordinator = resolveCoordinator();
+		auto room = coordinator ? coordinator->room() : nullptr;
+		if (!room) {
+			complete(RequestOutcome::Success({
+				{"ok", false},
+				{"snapshot", nullptr},
+			}));
+			return;
+		}
+		auto sanitized = livekit::telemetry::frame_trace::SanitizeFrameTraceSnapshotJson(
+			room->FrameTraceSnapshotJson());
+		if (sanitized.is_null()) {
+			complete(RequestOutcome::Failure(
+				RequestStatusCode::InternalError,
+				"Malformed FrameTrace snapshot JSON."));
+			return;
+		}
+		complete(RequestOutcome::Success({
+			{"ok", true},
+			{"snapshot", std::move(sanitized)},
+		}));
 		return;
 	}
 

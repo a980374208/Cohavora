@@ -26,6 +26,7 @@
 #include "api/video/video_frame.h"
 #include "media/desktop_media_providers.h"
 
+#include "src/telemetry/pipeline_latency.h"
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDebug>
@@ -90,6 +91,16 @@ livekit::diagnostic::ErrorLayer DiagnosticLayer(HttpFailureLayer layer) noexcept
 
 using CoordinatorVideoEffectInterceptor = cohavora::media::SharedVideoEffectFrameInterceptor;
 
+std::atomic<bool> g_frameTracePacketTrailerNextSession{false};
+
+}
+
+bool FrameTracePacketTrailerEnabledForNextSession() noexcept {
+    return g_frameTracePacketTrailerNextSession.load(std::memory_order_acquire);
+}
+
+void SetFrameTracePacketTrailerEnabledForNextSession(bool enabled) noexcept {
+    g_frameTracePacketTrailerNextSession.store(enabled, std::memory_order_release);
 }
 
 livekit::SignalOptions ProductionMeetingSignalOptions(
@@ -109,6 +120,30 @@ livekit::SignalOptions ProductionMeetingSignalOptions(
     options.initial_connect_retries = 2;
     options.allow_insecure_transport = allowInsecureTransport;
     return options;
+}
+
+QVariantMap ProjectPipelineLatency(
+    const livekit::telemetry::Snapshot &snapshot,
+    std::chrono::steady_clock::time_point presentedAt) {
+    QVariantMap result;
+    result.insert(QStringLiteral("enabled"), snapshot.stats_sampling_enabled);
+    result.insert(QStringLiteral("revision"), QVariant::fromValue<qulonglong>(snapshot.revision));
+    result.insert(QStringLiteral("presentCount"), QVariant::fromValue<qulonglong>(snapshot.render_present_block_samples));
+    result.insert(QStringLiteral("presentUs"), QVariant::fromValue<qlonglong>(snapshot.render_present_block_total_us));
+    if (snapshot.stats_sampling_enabled && snapshot.pipeline_latency) {
+        const auto &window = *snapshot.pipeline_latency;
+        const auto json = livekit::telemetry::PipelineLatencyJson(window);
+        const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(json));
+        if (!document.isArray() || window.sampled_at == std::chrono::steady_clock::time_point{} ||
+                presentedAt < window.sampled_at) {
+            result.insert(QStringLiteral("invalid"), true);
+        } else {
+            result.insert(QStringLiteral("rows"), document.array().toVariantList());
+            result.insert(QStringLiteral("ageMs"), QVariant::fromValue<qlonglong>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(presentedAt - window.sampled_at).count()));
+        }
+    }
+    return result;
 }
 
 QVariantMap ProjectTelemetrySnapshot(
@@ -727,6 +762,18 @@ QVariantMap ProjectTelemetrySnapshot(
                       snapshot.window_inbound_retransmitted_packets));
     result.insert(QStringLiteral("windowInboundFecPackets"),
                   QVariant::fromValue<qulonglong>(snapshot.window_inbound_fec_packets));
+    result.insert(QStringLiteral("windowInboundNackCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_nack_count));
+    result.insert(QStringLiteral("windowInboundPliCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_pli_count));
+    result.insert(QStringLiteral("windowInboundFirCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_fir_count));
+    result.insert(QStringLiteral("windowOutboundNackCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_nack_count));
+    result.insert(QStringLiteral("windowOutboundPliCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_pli_count));
+    result.insert(QStringLiteral("windowOutboundFirCount"),
+                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_fir_count));
     result.insert(QStringLiteral("windowOutboundPackets"),
                   QVariant::fromValue<qulonglong>(snapshot.window_outbound_packets));
     result.insert(QStringLiteral("windowOutboundRetransmittedPackets"),
@@ -2067,6 +2114,7 @@ void MeetingCoordinator::applyContinuousStatsSamplingPreference(bool enabled) {
             }
         } else if (telemetry->IsStatsSamplingEnabledOnStrand()) {
             telemetry->StopStatsSamplingOnStrand();
+            room->ResetPipelineSampling();
         }
     });
 }
@@ -3047,8 +3095,12 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
             _admissionTelemetry.anonymousSessionId.toStdString();
         session->post([gate = _sessionUiGate, session, generation, diagnosticSessionId] {
             auto telemetry = session->telemetry();
+            // The history worker still receives every revision. Only the Qt
+            // projection is conflated, with one pending delivery per session.
+            using SnapshotPtr = livekit::telemetry::SessionTelemetry::SnapshotPtr;
+            auto latest = std::make_shared<std::atomic<SnapshotPtr>>();
             telemetry->SetSnapshotCallbackOnStrand(
-                [gate, generation, diagnosticSessionId](
+                [gate, generation, diagnosticSessionId, latest](
                     livekit::telemetry::SessionTelemetry::SnapshotPtr snapshot) {
                     if (const auto store =
                             livekit::telemetry::InstalledTelemetryHistoryStore()) {
@@ -3067,11 +3119,12 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                             livekit::diagnostic::EmitBusinessEvent(event);
                         }
                     }
-                    gate->Post([generation, snapshot = std::move(snapshot)](MeetingCoordinator* self) {
-                            if (!self->isCurrentSessionGenerationOnUiThread(generation)) return;
-                            const auto projection = ProjectTelemetrySnapshot(*snapshot);
-                            emit self->telemetrySnapshotChanged(projection);
-                        });
+                    if (latest->exchange(std::move(snapshot))) return;
+                    if (!gate->Post([generation, latest](MeetingCoordinator* self) {
+                        const auto current = latest->exchange(nullptr);
+                        if (!current || !self->isCurrentSessionGenerationOnUiThread(generation)) return;
+                        emit self->telemetrySnapshotChanged(ProjectTelemetrySnapshot(*current));
+                    })) latest->store(nullptr);
                 });
         });
     }
@@ -3299,15 +3352,20 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
     const bool allowInsecureTransport = isDebugHttpTransportEnabled();
     const auto nativeAudioPreferences = _mediaPrefs;
     const auto encryption = _admissionEncryption;
+    const bool enableFrameTraceTrailer = FrameTracePacketTrailerEnabledForNextSession();
+    _sessionFrameTraceTrailerEnabled = enableFrameTraceTrailer;
 
     const auto startThread = [&] {
         _sessionOwner->thread = std::thread([gate = _sessionUiGate, ioContext, room = std::move(room), session = std::move(session),
                                  audioSource = std::move(audioSource), videoSource = std::move(videoSource),
                                  audioMuted, videoEnabled, audioAvailable, videoAvailable,
                                  cameraVideoCodec, allowInsecureTransport, encryption, nativeAudioPreferences,
-                                 urlStr, tokenStr, sessionGeneration] {
-            const auto opts = ProductionMeetingSignalOptions(
+                                 enableFrameTraceTrailer, urlStr, tokenStr, sessionGeneration] {
+            auto opts = ProductionMeetingSignalOptions(
                 allowInsecureTransport);
+            if (enableFrameTraceTrailer) {
+                opts.enable_packet_trailer = true;
+            }
 
             const auto startupExecutor = session->strand();
             asio::co_spawn(startupExecutor,
@@ -3315,7 +3373,7 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                              audioSource = std::move(audioSource), videoSource = std::move(videoSource),
                              audioMuted, videoEnabled, audioAvailable, videoAvailable,
                              cameraVideoCodec, encryption, nativeAudioPreferences,
-                             urlStr, tokenStr, opts, sessionGeneration]() mutable -> asio::awaitable<void> {
+                             enableFrameTraceTrailer, urlStr, tokenStr, opts, sessionGeneration]() mutable -> asio::awaitable<void> {
                 MeetingStartupTransaction startup;
                 const auto handleStartupFailure = [&] {
                     const QString diagnostic = QString::fromStdString(
@@ -3446,6 +3504,11 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
 
                     livekit::VideoPublishOptions vopts;
                     vopts.video_codec = cameraVideoCodec;
+                    if (enableFrameTraceTrailer) {
+                        livekit::FrameMetadataFeatures feat{};
+                        feat.frame_id = true;
+                        vopts.frame_metadata_features = feat;
+                    }
                     auto videoTrack = livekit::LocalVideoTrack::createLocalVideoTrack(
                         "camera_video", videoSource, livekit::TrackSource::Camera, vopts);
                     videoTrack->set_muted(!effectiveVideoEnabled || !videoAvailable);
@@ -3726,6 +3789,7 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     _startupCommitted = false;
     _startupReconnectPending = false;
     _startupListenOnly = false;
+    _sessionFrameTraceTrailerEnabled = false;
     const bool wasRunning = _sessionRunning.exchange(false, std::memory_order_acq_rel);
     _sessionUiGate->Revoke();
     if (_sessionRuntime) _sessionRuntime->revokeCallbacks();
@@ -4109,6 +4173,11 @@ void MeetingCoordinator::startScreenShare(livekit::DesktopSource source, livekit
     options.source = livekit::TrackSource::ScreenShareVideo;
     options.video_codec = OpenMeeting::normalizeVideoCodecPreference(
         _mediaPrefs.screenShareVideoCodec).toStdString();
+    if (_sessionFrameTraceTrailerEnabled) {
+        livekit::FrameMetadataFeatures feat{};
+        feat.frame_id = true;
+        options.frame_metadata_features = feat;
+    }
     session->post( [session, quality, source = std::move(source), options = std::move(options), audio = std::move(audio)] {
         if (!session->acceptsDataOnStrand()) return;
         if (auto share = session->screenShareOnStrand()) {
@@ -4247,6 +4316,11 @@ void MeetingCoordinator::switchScreenShare(uint64_t expectedRun, livekit::Deskto
     options.source = livekit::TrackSource::ScreenShareVideo;
     options.video_codec = OpenMeeting::normalizeVideoCodecPreference(
         _mediaPrefs.screenShareVideoCodec).toStdString();
+    if (_sessionFrameTraceTrailerEnabled) {
+        livekit::FrameMetadataFeatures feat{};
+        feat.frame_id = true;
+        options.frame_metadata_features = feat;
+    }
     session->post([session, expectedRun, quality, source = std::move(source), options = std::move(options), audio = std::move(audio)] {
         if (!session->acceptsDataOnStrand()) return;
         if (auto share = session->screenShareOnStrand()) {

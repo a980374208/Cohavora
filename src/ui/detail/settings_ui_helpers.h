@@ -112,13 +112,6 @@ inline QFrame *makeSettingsCard(
 	return card;
 }
 
-inline void repolishSettingsWidget(QWidget *w) {
-	if (!w) return;
-	w->style()->unpolish(w);
-	w->style()->polish(w);
-	w->update();
-}
-
 inline QString formatHintToolTip(const QString &plainText) {
 	const QString trimmed = plainText.trimmed();
 	if (trimmed.isEmpty()) {

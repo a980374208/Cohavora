@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -22,6 +23,11 @@ struct D3d11AmfEncoderDiagnostics {
 
 D3d11AmfEncoderDiagnostics GetD3d11AmfEncoderDiagnostics() noexcept;
 void ResetD3d11AmfEncoderDiagnostics() noexcept;
+
+// Create once per preflight attempt. The returned factory shares only that
+// attempt's graphics device; each encoder still owns a separate AMF session.
+std::function<std::unique_ptr<webrtc::VideoEncoder>(const webrtc::SdpVideoFormat&)>
+MakeD3d11AmfPreflightFactory();
 
 // Creates a D3D11-native-capable AMF hardware VideoEncoder (without software
 // fallback wrapper), suitable for automatic hardware H.264/H.265 paths.

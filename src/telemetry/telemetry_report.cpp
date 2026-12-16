@@ -1,6 +1,7 @@
 #include "telemetry_report.h"
 #include "telemetry_checkpoint.h"
 #include "diagnostic_bundle.h"
+#include "pipeline_history.h"
 
 #include <nlohmann/json.hpp>
 
@@ -220,6 +221,9 @@ std::size_t SnapshotDynamicRetainedBytes(const Snapshot& snapshot) {
         snapshot.render_fine_interval_histogram.capacity() * sizeof(std::uint64_t) +
         snapshot.render_window_fine_interval_histogram.capacity() * sizeof(std::uint64_t);
     for (const auto field : text_fields) bytes += (snapshot.*field).capacity() + 1;
+    if (snapshot.pipeline_latency)
+        bytes += sizeof(PipelineLatencyWindow) + 64 +
+            snapshot.pipeline_latency->rows.capacity() * sizeof(PipelineLatencyRow);
     bytes += snapshot.metric_product_chains.capacity() * sizeof(MetricProductChainStatus);
     for (const auto& chain : snapshot.metric_product_chains)
         bytes += chain.metric_id.capacity() + chain.reason.capacity() + 2;
@@ -673,6 +677,9 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     base("stats.in_flight", s.stats_in_flight, "bool");
     base("stats.actual_peer_connections", static_cast<std::uint64_t>(s.actual_pc_count), "connections");
     base("stats.successful_peer_connections", static_cast<std::uint64_t>(s.successful_pc_count), "connections");
+    group("pipeline.v1.enabled", s.stats_sampling_enabled, "bool",
+          s.stats_sampling_enabled ? Availability::Valid : Availability::NotExpected,
+          s.stats_sampling_enabled ? "enabled" : "sampling_disabled");
     base("stats.requests_started", s.stats_requests_started, "requests");
     base("stats.requests_completed", s.stats_requests_completed, "requests");
     base("stats.request_timeouts", s.stats_request_timeouts, "requests");
@@ -1985,8 +1992,41 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     return rows;
 }
 
+namespace {
+template<class Emit>
+void ForEachPipelineMetric(const SafeTelemetryRecord& record, Emit emit) {
+    const auto& snapshot = record.snapshot;
+    if (!snapshot.pipeline_latency) return;
+    const auto& window = *snapshot.pipeline_latency;
+    if (!window.revision || window.rows.size() > kMaxPipelineTracks) return;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+        snapshot.generated_at - window.sampled_at);
+    if (!pipeline::Fresh(elapsed)) return;
+    const auto utc = (record.source_utc_ms ? record.source_utc_ms : record.captured_utc_ms)
+        - std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    const auto append = [&](Json row) {
+        row["definition_version"] = record.definition_version;
+        row["session_generation"] = snapshot.session_generation;
+        row["revision"] = snapshot.revision;
+        row["source_utc_ms"] = utc;
+        row["captured_utc_ms"] = utc;
+        row["source_monotonic_us"] = record.source_monotonic_us >= static_cast<std::uint64_t>(elapsed.count())
+            ? record.source_monotonic_us - elapsed.count() : 0;
+        emit(row);
+    };
+    for (const auto& track : window.rows) {
+        for (std::size_t i = 0; i < track.metrics.size(); ++i) {
+            const auto stage = static_cast<PipelineStage>(i);
+            if (track.local && stage > PipelineStage::LinkRtt) continue;
+            append(pipeline::HistoryMetric(window, &track, stage, track.metrics[i]));
+        }
+    }
+    append(pipeline::HistoryMetric(window, nullptr, PipelineStage::AudioPlayout, window.audio_playout));
+}
+} // namespace
+
 std::string SerializeSafeTelemetryCheckpointRecord(
-    const SafeTelemetryRecord& record) {
+    const SafeTelemetryRecord& record, bool include_pipeline) {
     // The metadata is identical for every metric in this snapshot. Avoid
     // allocating an eleven-member JSON object for each row; the JSON library
     // still owns string escaping, UTF-8 validation and typed value formatting.
@@ -2014,6 +2054,10 @@ std::string SerializeSafeTelemetryCheckpointRecord(
         AppendJsonValue(output, metric.value);
         output += "}\n";
     }
+    if (include_pipeline) ForEachPipelineMetric(record, [&](const Json& metric) {
+        output += metric.dump();
+        output += '\n';
+    });
     // Retained checkpoints are charged by capacity; release unused reserve.
     output.shrink_to_fit();
     return output;
@@ -2105,7 +2149,13 @@ TelemetryExportResult WriteTelemetryReportAtomically(
         ? "cohavora-telemetry-v1-" : "cohavora-telemetry-export-v1-";
     const auto name = prefix + std::to_string(final_record.captured_utc_ms) + "-" +
         final_record.anonymous_session_id;
-    const auto final_directory = destination_root / name;
+    auto final_directory = destination_root / name;
+    // The UI selects a parent directory, not the report's generated name.
+    // Exporting an unchanged live snapshot twice must never replace evidence.
+    if (!managed_history) {
+        for (unsigned copy = 2; copy <= 16 && std::filesystem::exists(final_directory, error); ++copy)
+            final_directory = destination_root / (name + "-" + std::to_string(copy));
+    }
     const auto temporary = destination_root /
         (".cohavora-telemetry-tmp-" + final_record.anonymous_session_id);
     if (std::filesystem::exists(final_directory, error) ||
@@ -2188,6 +2238,7 @@ TelemetryExportResult WriteTelemetryReportAtomically(
     json_row.reserve(1024);
     csv_cells.reserve(1024);
     csv << "captured_utc_ms,session_generation,revision,key,value,unit,availability,reason,measurement_point,definition_version\r\n";
+    std::uint64_t window_generation = 0, window_revision = 0;
     for (const auto& pointer : records) {
         if (!pointer) continue;
         if (is_cancelled()) {
@@ -2242,6 +2293,23 @@ TelemetryExportResult WriteTelemetryReportAtomically(
                 << csv_cells
                 << pointer->definition_version << "\r\n";
         }
+        const auto& window = pointer->snapshot.pipeline_latency;
+        if (window && (window->room_generation != window_generation || window->revision > window_revision)) {
+            ForEachPipelineMetric(*pointer, [&](const Json& row) {
+                jsonl << row.dump() << '\n';
+                // Keep the legacy column count. Include the window and binding
+                // keys in the CSV measurement point; JSONL is lossless.
+                csv << row.at("captured_utc_ms") << ',' << row.at("session_generation") << ','
+                    << row.at("revision") << ',' << row.at("key") << ',';
+                if (!row.at("value").is_null()) csv << row.at("value");
+                csv << ',' << row.at("unit") << ',' << row.at("availability") << ','
+                    << row.at("reason") << ",\"window:" << window->revision
+                    << ";track:" << row.at("trackIndex") << ";samples:" << row.at("sampleCount")
+                    << "\"," << pointer->definition_version << "\r\n";
+            });
+            window_generation = window->room_generation;
+            window_revision = window->revision;
+        }
     }
     jsonl.flush();
     csv.flush();
@@ -2289,10 +2357,11 @@ struct TelemetryHistoryStore::WorkerContext final {
         ExportCallback callback,
         std::shared_ptr<std::atomic_bool> cancelled = {},
         std::int64_t first_utc_ms = 0,
-        std::int64_t last_utc_ms = 0);
+        std::int64_t last_utc_ms = 0,
+        std::string frame_trace_snapshot_json = {});
     bool ClearReport(std::string record_id, MutationCallback callback = {});
     bool RetryCheckpoint(std::string record_id, MutationCallback callback = {});
-    void SetHistoryEnabled(bool enabled);
+    bool SetHistoryEnabled(bool enabled, MutationCallback callback);
 
     std::shared_ptr<const TelemetryStoreStatus> Status() const;
     std::vector<SafeTelemetryRecordPtr> CurrentRecords() const;
@@ -2424,6 +2493,7 @@ struct TelemetryHistoryStore::WorkerContext final {
         std::string record_id;
         std::int64_t first_utc_ms = 0;
         std::int64_t last_utc_ms = 0;
+        std::string frame_trace_snapshot_json;
         ExportCallback export_callback;
         MutationCallback mutation_callback;
         std::shared_ptr<std::atomic_bool> cancelled;
@@ -2469,6 +2539,8 @@ struct TelemetryHistoryStore::WorkerContext final {
     std::size_t current_record_bytes_ = 0;
     std::shared_ptr<RecordPool> record_pool_;
     // Worker-owned; previous sessions survive current_records_ replacement.
+    std::string window_session_;
+    std::uint64_t window_generation_ = 0, window_revision_ = 0, window_snapshot_revision_ = 0;
     std::deque<PendingReport> pending_reports_;
     std::map<std::string, TelemetryCheckpointVerifiedState> verified_checkpoints_;
     bool initial_refresh_done_ = false;
@@ -2526,7 +2598,8 @@ bool TelemetryHistoryStore::WorkerContext::SubmitSnapshot(
     StabilitySummary stability,
     std::string anonymous_session_id) {
     if (!snapshot) return false;
-    if (snapshot->metric_product_chains.size() > 64 ||
+    if ((snapshot->pipeline_latency && snapshot->pipeline_latency->rows.size() > kMaxPipelineTracks) ||
+        snapshot->metric_product_chains.size() > 64 ||
         snapshot->operation_summaries.size() > 64) return false;
     if (!anonymous_session_id.empty() &&
         (anonymous_session_id.size() != 32 ||
@@ -2633,7 +2706,8 @@ bool TelemetryHistoryStore::WorkerContext::ExportReport(
     ExportCallback callback,
     std::shared_ptr<std::atomic_bool> cancelled,
     std::int64_t first_utc_ms,
-    std::int64_t last_utc_ms) {
+    std::int64_t last_utc_ms,
+    std::string frame_trace_snapshot_json) {
     constexpr std::string_view v2 = "cohavora-telemetry-v2-";
     constexpr std::string_view v1 = "cohavora-telemetry-v1-";
     const auto suffix = record_id.starts_with(v2)
@@ -2665,6 +2739,12 @@ bool TelemetryHistoryStore::WorkerContext::ExportReport(
     job.record_id = std::move(record_id);
     job.first_utc_ms = first_utc_ms;
     job.last_utc_ms = last_utc_ms;
+    constexpr std::size_t kMaxFrameTraceQueuedBytes = 128u * 1024u;
+    if (frame_trace_snapshot_json.size() > kMaxFrameTraceQueuedBytes) {
+        job.frame_trace_snapshot_json = "{\"oversized\":true}";
+    } else {
+        job.frame_trace_snapshot_json = std::move(frame_trace_snapshot_json);
+    }
     job.destination = std::move(destination_root);
     job.export_callback = callback;
     job.cancelled = std::move(cancelled);
@@ -2709,11 +2789,12 @@ bool TelemetryHistoryStore::WorkerContext::RetryCheckpoint(
     return false;
 }
 
-void TelemetryHistoryStore::WorkerContext::SetHistoryEnabled(bool enabled) {
+bool TelemetryHistoryStore::WorkerContext::SetHistoryEnabled(bool enabled, MutationCallback callback) {
     Job job;
     job.kind = JobKind::SetHistoryEnabled;
     job.enabled = enabled;
-    Enqueue(std::move(job), true);
+    job.mutation_callback = std::move(callback);
+    return Enqueue(std::move(job), true);
 }
 
 std::shared_ptr<const TelemetryStoreStatus> TelemetryHistoryStore::WorkerContext::Status() const {
@@ -2859,6 +2940,7 @@ void TelemetryHistoryStore::WorkerContext::RunLoop() {
             case JobKind::ClearReport: HandleClear(std::move(job)); break;
             case JobKind::RetryCheckpoint: HandleRetry(std::move(job)); break;
             case JobKind::SetHistoryEnabled: {
+                bool cleanup_failed = false;
                 std::vector<std::string> report_ids;
                 {
                     std::lock_guard lock(mutex_);
@@ -2883,27 +2965,34 @@ void TelemetryHistoryStore::WorkerContext::RunLoop() {
                     PublishStatusLocked();
                 }
                 if (!job.enabled) {
+                    bool removed = true;
                     for (const auto& id : report_ids) {
-                        if (id.starts_with("cohavora-telemetry-v2-"))
-                            RemoveTelemetryCheckpoint(root_ / id);
-                        else
-                            RemoveKnownReport(root_ / id);
+                        removed &= id.starts_with("cohavora-telemetry-v2-")
+                            ? RemoveTelemetryCheckpoint(root_ / id)
+                            : RemoveKnownReport(root_ / id);
                     }
-                    if (!ClearTelemetryLossSummary(root_)) {
+                    if (!ClearTelemetryLossSummary(root_) || !removed) {
+                        cleanup_failed = true;
                         std::lock_guard lock(mutex_);
                         ++status_.write_failures;
                         status_.availability = Availability::Invalid;
-                        status_.reason = "met_06_loss_summary_clear_failed";
+                        status_.reason = removed ? "met_06_loss_summary_clear_failed" : "history_clear_failed";
                         PublishStatusLocked();
                     }
                     RefreshAndPruneReports();
                 }
+                auto callback = std::move(job.mutation_callback);
+                try { if (callback) callback(!cleanup_failed, cleanup_failed ? "history_clear_failed" : ""); }
+                catch (...) {}
                 break;
             }
             }
             if (!Stopped()) FlushPendingReports(false);
             if (!Stopped()) FlushLossRanges(false);
         } catch (...) {
+            if (job.kind == JobKind::SetHistoryEnabled && job.mutation_callback) {
+                try { job.mutation_callback(false, "worker_exception"); } catch (...) {}
+            }
             std::lock_guard lock(mutex_);
             ++status_.write_failures;
             status_.availability = Availability::Invalid;
@@ -3034,7 +3123,14 @@ void TelemetryHistoryStore::WorkerContext::HandleSnapshot(Job job) {
         record->complete = job.checkpoint.complete;
         record->snapshot = *job.snapshot;
         record->stability = job.stability;
-        job.checkpoint = MakeTelemetryCheckpointRecord(*record);
+        auto& window = record->snapshot.pipeline_latency;
+        const bool same_generation = window && window_session_ == job.anonymous_session_id &&
+            window_generation_ == window->room_generation;
+        if (same_generation && window->revision < window_revision_) window.reset();
+        // Suppress repeated writes only. CurrentRecords is also the live UI's
+        // input and must keep the same shared immutable window on reused polls.
+        const bool duplicate = same_generation && window && window->revision == window_revision_ &&
+            window_snapshot_revision_ != record->snapshot.revision;
         {
             std::lock_guard lock(mutex_);
             if (job.anonymous_session_id == current_session_id_ &&
@@ -3050,14 +3146,19 @@ void TelemetryHistoryStore::WorkerContext::HandleSnapshot(Job job) {
                     SnapshotDynamicRetainedBytes(record->snapshot) +
                     record->anonymous_session_id.capacity() + 1 +
                     StabilityRetainedBytes(record->stability);
+                // Never replace the one carrier of a new window by a later
+                // stats/UI revision in the same second that reuses that window.
                 if (!current_records_.empty() &&
-                    current_records_.back().record->source_utc_ms / 1000 == bucket) {
+                    current_records_.back().record->source_utc_ms / 1000 == bucket &&
+                    (!current_records_.back().record->snapshot.pipeline_latency ||
+                     current_records_.back().record->snapshot.pipeline_latency == window ||
+                     current_records_.back().record->snapshot.revision == record->snapshot.revision)) {
                     current_record_bytes_ -= current_records_.back().charge;
-                    current_records_.back() = {std::move(record), charge};
+                    current_records_.back() = {record, charge};
                     current_record_bytes_ += charge;
                     ++status_.one_second_buckets_coalesced;
                 } else {
-                    current_records_.push_back({std::move(record), charge});
+                    current_records_.push_back({record, charge});
                     current_record_bytes_ += charge;
                 }
                 while (current_records_.size() > memory_buckets_ ||
@@ -3070,6 +3171,16 @@ void TelemetryHistoryStore::WorkerContext::HandleSnapshot(Job job) {
                 status_.memory_bytes = current_record_bytes_;
             }
             PublishStatusLocked();
+            if (!status_.history_enabled) return;
+        }
+        // The immutable live record is visible before hashing or disk work.
+        // Deduplicate only the serialized window, never mutate a published DTO.
+        job.checkpoint = MakeTelemetryCheckpointRecord(*record, !duplicate);
+        if (window && !duplicate) {
+            window_session_ = job.anonymous_session_id;
+            window_generation_ = window->room_generation;
+            window_revision_ = window->revision;
+            window_snapshot_revision_ = record->snapshot.revision;
         }
     } catch (...) {
         std::lock_guard lock(mutex_);
@@ -3381,7 +3492,8 @@ void TelemetryHistoryStore::WorkerContext::HandleExport(Job job) {
             }
             if (selected) result = WriteTelemetryDiagnosticBundle(
                 root_, *selected, diagnostic_root_, job.destination,
-                job.cancelled, {job.first_utc_ms, job.last_utc_ms});
+                job.cancelled, {job.first_utc_ms, job.last_utc_ms},
+                job.frame_trace_snapshot_json);
             else result.reason = "report_not_indexed";
         } else {
             std::vector<SafeTelemetryRecordPtr> records;
@@ -3825,12 +3937,16 @@ bool TelemetryHistoryStore::ExportCurrent(std::filesystem::path p, ExportCallbac
     return context_->ExportCurrent(std::move(p), std::move(f), std::move(c));
 }
 bool TelemetryHistoryStore::ExportReport(std::string id, std::filesystem::path p, ExportCallback f,
-    std::shared_ptr<std::atomic_bool> c, std::int64_t first, std::int64_t last) {
-    return context_->ExportReport(std::move(id), std::move(p), std::move(f), std::move(c), first, last);
+    std::shared_ptr<std::atomic_bool> c, std::int64_t first, std::int64_t last,
+    std::string frame_trace_snapshot_json) {
+    return context_->ExportReport(std::move(id), std::move(p), std::move(f), std::move(c), first, last,
+        std::move(frame_trace_snapshot_json));
 }
 bool TelemetryHistoryStore::ClearReport(std::string id, MutationCallback f) { return context_->ClearReport(std::move(id), std::move(f)); }
 bool TelemetryHistoryStore::RetryCheckpoint(std::string id, MutationCallback f) { return context_->RetryCheckpoint(std::move(id), std::move(f)); }
-void TelemetryHistoryStore::SetHistoryEnabled(bool enabled) { context_->SetHistoryEnabled(enabled); }
+bool TelemetryHistoryStore::SetHistoryEnabled(bool enabled, MutationCallback callback) {
+    return context_->SetHistoryEnabled(enabled, std::move(callback));
+}
 std::shared_ptr<const TelemetryStoreStatus> TelemetryHistoryStore::Status() const { return context_->Status(); }
 std::vector<SafeTelemetryRecordPtr> TelemetryHistoryStore::CurrentRecords() const { return context_->CurrentRecords(); }
 

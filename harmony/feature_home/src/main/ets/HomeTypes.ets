@@ -137,6 +137,15 @@ export function scheduleItemKey(item: ScheduledMeetingItem): string {
   return item.meetingId.length > 0 ? item.meetingId : item.meetingNumber;
 }
 
+function sameIds(a?: Array<string>, b?: Array<string>): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  for (let i: number = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function scheduleItemSameContent(a: ScheduledMeetingItem, b: ScheduledMeetingItem): boolean {
   return (
     a.meetingId === b.meetingId &&
@@ -148,7 +157,16 @@ export function scheduleItemSameContent(a: ScheduledMeetingItem, b: ScheduledMee
     a.status === b.status &&
     a.hasPassword === b.hasPassword &&
     a.canJoin === b.canJoin &&
-    a.canCancel === b.canCancel
+    a.canCancel === b.canCancel &&
+    a.hostUserId === b.hostUserId &&
+    a.isInstant === b.isInstant &&
+    a.repeatType === b.repeatType &&
+    a.password === b.password &&
+    a.e2eeConfirmed === b.e2eeConfirmed &&
+    a.e2eeEnabled === b.e2eeEnabled &&
+    a.e2eeRequired === b.e2eeRequired &&
+    sameIds(a.participantIds, b.participantIds) &&
+    sameIds(a.inviteeIds, b.inviteeIds)
   );
 }
 

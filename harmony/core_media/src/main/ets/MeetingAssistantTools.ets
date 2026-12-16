@@ -14,6 +14,7 @@ import {
   OrgMember,
   ParticipantUiState,
   QosMetricsSnapshot,
+  QosTier,
   ScheduledMeetingItem,
   TranscriptSegment,
   UserProfile,
@@ -448,26 +449,36 @@ export class MeetingAssistantTools {
       if (toolId === 'get_telemetry_snapshot') {
         MeetingAssistantTools.assertOnlyKeys(args, []);
         const m: MeetingUiState = executor.getMeetingState();
+        const qos: QosMetricsSnapshot | undefined = executor.getQosSnapshot?.();
+        const hasQos: boolean = qos !== undefined && qos.timestampMs > 0;
         const rec: Record<string, Object> = {};
+        rec['available'] = hasQos;
         rec['connected'] = m.connected;
         rec['reconnecting'] = m.reconnecting;
         rec['reconnectAttempt'] = m.reconnectAttempt;
         rec['e2eeEnabled'] = m.e2eeEnabled;
-        rec['e2eeStatusText'] = m.e2eeStatusText;
         rec['participantCount'] = m.participants.length;
         rec['speechEnabled'] = m.captionSettings.enabled;
         rec['screenShareEnabled'] = m.screenShareEnabled;
-        const qos: QosMetricsSnapshot | undefined = executor.getQosSnapshot?.();
-        if (qos !== undefined) {
-          rec['rttMs'] = qos.rttMs;
-          rec['jitterMs'] = qos.jitterMs;
-          rec['packetLossPct'] = qos.packetLossPct;
-          rec['outboundBitrateKbps'] = qos.outboundBitrateKbps;
-          rec['inboundBitrateKbps'] = qos.inboundBitrateKbps;
-          rec['availableSendBitrateKbps'] = qos.availableSendBitrateKbps;
-          rec['encodeFps'] = qos.encodeFps;
-          rec['decodeFps'] = qos.decodeFps;
-          rec['qosTier'] = qos.tier;
+        if (hasQos && qos !== undefined) {
+          const putNonNeg = (key: string, val: number | undefined): void => {
+            if (val !== undefined && Number.isFinite(val) && val >= 0) {
+              rec[key] = val;
+            }
+          };
+          putNonNeg('rttMs', qos.rttMs);
+          putNonNeg('jitterMs', qos.jitterMs);
+          putNonNeg('packetLossPct', qos.packetLossPct);
+          putNonNeg('outboundBitrateKbps', qos.outboundBitrateKbps);
+          putNonNeg('inboundBitrateKbps', qos.inboundBitrateKbps);
+          putNonNeg('availableSendBitrateKbps', qos.availableSendBitrateKbps);
+          putNonNeg('encodeFps', qos.encodeFps);
+          putNonNeg('decodeFps', qos.decodeFps);
+          putNonNeg('audioJitterBufferDelayMs', qos.audioJitterBufferDelayMs);
+          putNonNeg('audioConcealmentPct', qos.audioConcealmentPct);
+          if (qos.tier >= QosTier.EXCELLENT) {
+            rec['qosTier'] = qos.tier;
+          }
         }
         return JSON.stringify(rec);
       }

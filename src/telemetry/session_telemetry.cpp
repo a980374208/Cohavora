@@ -810,7 +810,10 @@ bool SessionTelemetry::RecordRemoteVideoRenderSubmit(
     event.related_time = decoded_at;
     event.measurement_point = std::move(measurement_point);
     event.render_probe = probe;
-    if (!Submit(std::move(event))) return false;
+    if (!Submit(std::move(event))) {
+        if (first) probe->first_event_submitted.store(false, std::memory_order_release);
+        return false;
+    }
     if (recovery_first) {
         probe->recovery_first_ns.store(submit_ns, std::memory_order_release);
     }
@@ -1003,12 +1006,30 @@ void SessionTelemetry::StartStatsSamplingOnStrand(
     }
     std::error_code ignored;
     stats_timer_.cancel(ignored);
+    if (stats_started_) InvalidateStatsOnStrand();
     stats_provider_ = std::move(provider);
     stats_interval_ = (std::max)(std::chrono::milliseconds(10), interval);
     stale_after_ = (std::max)(stats_interval_ * 3, std::chrono::milliseconds(100));
+    if (!stats_started_) pipeline_enabled_at_ = Clock::now();
     stats_started_ = true;
     RequestStatsSampleOnStrand();
     ScheduleNextStatsTickOnStrand();
+}
+
+void SessionTelemetry::InvalidateStatsOnStrand() {
+    AssertOnStrand();
+    ++stats_epoch_;
+    audio_stats_baselines_.clear();
+    inbound_network_baselines_.clear();
+    outbound_network_baselines_.clear();
+    remote_rtcp_baselines_.clear();
+    remote_outbound_rtcp_baselines_.clear();
+    data_channel_baselines_.clear();
+    video_quality_baselines_.clear();
+    video_stats_baselines_.clear();
+    transport_baselines_.clear();
+    state_.pipeline_latency.reset();
+    state_.pipeline_reused = false;
 }
 
 void SessionTelemetry::StopStatsSamplingOnStrand() {
@@ -1017,6 +1038,8 @@ void SessionTelemetry::StopStatsSamplingOnStrand() {
         return;
     }
     stats_started_ = false;
+    stats_provider_ = {};
+    InvalidateStatsOnStrand();
     std::error_code ignored;
     stats_timer_.cancel(ignored);
     PublishSnapshotOnStrand(Clock::now());
@@ -1042,6 +1065,7 @@ void SessionTelemetry::RequestStatsSampleOnStrand() {
         return;
     }
 
+    in_flight_epoch_ = stats_epoch_;
     stats_in_flight_ = true;
     const auto request_started = Clock::now();
     Event started;
@@ -1321,6 +1345,16 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         return;
     }
 
+    // Only evict inactive probes at capacity. Recovery owns its denominator
+    // independently, including tracks waiting for a replacement binding.
+    const auto reclaim = [&](auto& bindings, const auto& tracks) {
+        if (bindings.size() < kMaxSeries || bindings.contains(event.series_key)) return;
+        std::erase_if(bindings, [&](const auto& entry) {
+            const auto& probe = entry.second.probe;
+            return probe && !probe->active.load(std::memory_order_acquire) &&
+                !(recovery_.active && tracks.contains(entry.first));
+        });
+    };
     const auto emit_recovered_endpoint = [this](
             diagnostic::MediaKind media_kind,
             diagnostic::RecoveryMeasurement measurement,
@@ -1524,6 +1558,8 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         }
         if (event.operation_kind == OperationKind::ReconnectEpisode ||
             event.operation_kind == OperationKind::Disconnect) {
+            state_.pipeline_latency.reset();
+            state_.pipeline_reused = false;
             CloseUsableIntervalOnStrand(event.source_time);
         }
         if (event.operation_kind == OperationKind::Disconnect) {
@@ -1542,6 +1578,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             }
         }
         if (event.operation_kind == OperationKind::ReconnectEpisode) {
+            InvalidateStatsOnStrand();
             recovery_ = RecoveryState{};
             recovery_.active = true;
             recovery_.epoch = event.recovery_epoch;
@@ -1744,6 +1781,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             ++state_.mapping_failures;
             break;
         }
+        reclaim(media_, recovery_.tracks);
         auto found = media_.find(event.series_key);
         if (found == media_.end() && media_.size() >= kMaxSeries) {
             ++state_.capacity_drops;
@@ -1768,6 +1806,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         break;
     }
     case EventKind::RemoteVideoExpectation: {
+        reclaim(media_, recovery_.tracks);
         auto media = media_.find(event.series_key);
         if (media == media_.end()) {
             if (media_.size() >= kMaxSeries) {
@@ -1879,6 +1918,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             ++state_.mapping_failures;
             break;
         }
+        reclaim(audio_media_, recovery_.audio_tracks);
         auto found = audio_media_.find(event.series_key);
         if (found == audio_media_.end() && audio_media_.size() >= kMaxSeries) {
             ++state_.capacity_drops;
@@ -1903,6 +1943,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         break;
     }
     case EventKind::RemoteAudioExpectation: {
+        reclaim(audio_media_, recovery_.audio_tracks);
         auto media = audio_media_.find(event.series_key);
         if (media == audio_media_.end()) {
             if (audio_media_.size() >= kMaxSeries) {
@@ -2002,6 +2043,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             ++state_.mapping_failures;
             break;
         }
+        reclaim(render_media_, recovery_.render_tracks);
         auto found = render_media_.find(event.series_key);
         if (found == render_media_.end() && render_media_.size() >= kMaxSeries) {
             ++state_.capacity_drops;
@@ -2109,20 +2151,23 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         auto& render = media->second;
         if (!render.first_submit_seen) {
             render.first_submit_seen = true;
+            const auto first_ns = render.probe->first_submit_ns.load(std::memory_order_acquire);
+            const auto first_at = first_ns > 0
+                ? Clock::time_point(std::chrono::nanoseconds(first_ns)) : event.source_time;
             EmitFirstObservationOnStrand(diagnostic::MediaObservation::FirstRender,
-                render.endpoint_id, event.room_generation, event.binding_epoch, event.source_time);
+                render.endpoint_id, event.room_generation, event.binding_epoch, first_at);
             state_.render_first_frame_availability = Availability::Valid;
             state_.render_first_frame_reason = "first_unique_frame_submitted";
             state_.render_first_frame_measurement_point = event.measurement_point;
-            if (event.related_time != Clock::time_point{} &&
-                event.source_time >= event.related_time) {
+            if (first_at == event.source_time && event.related_time != Clock::time_point{} &&
+                first_at >= event.related_time) {
                 state_.last_decode_to_render_ms = MillisecondsBetween(
-                    event.related_time, event.source_time);
+                    event.related_time, first_at);
             }
             if (render.subscription_accepted != Clock::time_point{} &&
-                event.source_time >= render.subscription_accepted) {
+                first_at >= render.subscription_accepted) {
                 state_.last_subscribe_to_first_render_ms = MillisecondsBetween(
-                    render.subscription_accepted, event.source_time);
+                    render.subscription_accepted, first_at);
                 if (state_.first_subscribe_to_first_render_ms < 0) {
                     state_.first_subscribe_to_first_render_ms =
                         state_.last_subscribe_to_first_render_ms;
@@ -2130,18 +2175,18 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             }
             const auto connect = room_connect_starts_.find(event.room_generation);
             if (connect != room_connect_starts_.end() &&
-                event.source_time >= connect->second) {
+                first_at >= connect->second) {
                 state_.last_connect_to_first_render_ms = MillisecondsBetween(
-                    connect->second, event.source_time);
+                    connect->second, first_at);
             }
             if (latest_admission_accepted_at_ != Clock::time_point{} &&
-                event.source_time >= latest_admission_accepted_at_) {
+                first_at >= latest_admission_accepted_at_) {
                 if (state_.first_admission_to_first_render_ms < 0) {
                     state_.first_admission_to_first_render_ms = MillisecondsBetween(
-                        latest_admission_accepted_at_, event.source_time);
+                        latest_admission_accepted_at_, first_at);
                 }
                 state_.last_admission_to_first_render_ms = MillisecondsBetween(
-                    latest_admission_accepted_at_, event.source_time);
+                    latest_admission_accepted_at_, first_at);
             }
         }
         if (!recovery_.active || event.recovery_epoch == 0 ||
@@ -2199,8 +2244,12 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         auto found = local_publications_.find(event.series_key);
         if (found == local_publications_.end() &&
             local_publications_.size() >= kMaxSeries) {
-            ++state_.capacity_drops;
-            break;
+            found = std::find_if(local_publications_.begin(), local_publications_.end(),
+                [](const auto& entry) { return !entry.second.active; });
+            if (found == local_publications_.end()) {
+                ++state_.capacity_drops;
+                break;
+            }
         }
         if (found != local_publications_.end() && found->second.video_probe) {
             retired_device_format_changes_ +=
@@ -2226,6 +2275,8 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
                     event.source_time - previous.device_stall_started_at;
             }
         }
+        if (found != local_publications_.end() && found->first != event.series_key)
+            local_publications_.erase(found);
         LocalPublicationState publication;
         publication.registration_sequence = state_.local_publications + 1;
         publication.room_generation = event.room_generation;
@@ -3791,18 +3842,15 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
         for (const auto& stream : pc_report.outbound_rtp) {
             if (!stream.kind_available || stream.kind != "video") continue;
             ++outbound_streams;
-            if (stream.frame_width_available && stream.frame_height_available &&
-                static_cast<std::uint64_t>(stream.frame_width) * stream.frame_height >
-                    static_cast<std::uint64_t>(representative_width) *
-                        representative_height) {
-                representative_width = stream.frame_width;
-                representative_height = stream.frame_height;
-            }
-            if (stream.frames_per_second_available &&
-                std::isfinite(stream.frames_per_second) &&
-                stream.frames_per_second >= 0.0) {
-                representative_fps = (std::max)(
-                    representative_fps, stream.frames_per_second);
+            const auto pixels = stream.frame_width_available && stream.frame_height_available
+                ? static_cast<std::uint64_t>(stream.frame_width) * stream.frame_height : 0;
+            const auto best = static_cast<std::uint64_t>(representative_width) * representative_height;
+            const auto fps = stream.frames_per_second_available && std::isfinite(stream.frames_per_second)
+                && stream.frames_per_second >= 0 ? stream.frames_per_second : -1.0;
+            if (pixels > best || (pixels == best && fps > representative_fps)) {
+                representative_width = pixels ? stream.frame_width : 0;
+                representative_height = pixels ? stream.frame_height : 0;
+                representative_fps = fps;
             }
             if (stream.quality_limitation_reason_available) {
                 current_reasons.insert(QualityReason(
@@ -4049,18 +4097,15 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
             if (stream.frames_dropped_available) {
                 state_.inbound_video_frames_dropped += stream.frames_dropped;
             }
-            if (stream.frame_width_available && stream.frame_height_available &&
-                static_cast<std::uint64_t>(stream.frame_width) * stream.frame_height >
-                    static_cast<std::uint64_t>(state_.inbound_video_width) *
-                        state_.inbound_video_height) {
-                state_.inbound_video_width = stream.frame_width;
-                state_.inbound_video_height = stream.frame_height;
-            }
-            if (stream.frames_per_second_available &&
-                std::isfinite(stream.frames_per_second) &&
-                stream.frames_per_second >= 0.0) {
-                state_.inbound_video_fps = (std::max)(
-                    state_.inbound_video_fps, stream.frames_per_second);
+            const auto pixels = stream.frame_width_available && stream.frame_height_available
+                ? static_cast<std::uint64_t>(stream.frame_width) * stream.frame_height : 0;
+            const auto best = static_cast<std::uint64_t>(state_.inbound_video_width) * state_.inbound_video_height;
+            const auto fps = stream.frames_per_second_available && std::isfinite(stream.frames_per_second)
+                && stream.frames_per_second >= 0 ? stream.frames_per_second : -1.0;
+            if (pixels > best || (pixels == best && fps > state_.inbound_video_fps)) {
+                state_.inbound_video_width = pixels ? stream.frame_width : 0;
+                state_.inbound_video_height = pixels ? stream.frame_height : 0;
+                state_.inbound_video_fps = fps;
             }
             bool has_codec_detail = false;
             if (stream.codec_id_available) {
@@ -4392,6 +4437,7 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
                     best_source_pixels = pixels;
                     state_.video_source_width = src.width;
                     state_.video_source_height = src.height;
+                    state_.video_source_fps = fps_valid ? src.frames_per_second : -1.0;
                 }
             }
             if (src.frames_available) {
@@ -4399,7 +4445,7 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
                     state_.video_source_frames,
                     static_cast<std::uint64_t>(src.frames));
             }
-            if (fps_valid) {
+            if (!best_source_pixels && fps_valid) {
                 state_.video_source_fps = (std::max)(
                     state_.video_source_fps, src.frames_per_second);
             }
@@ -4529,9 +4575,24 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
     std::set<std::string> inbound_seen;
     std::set<std::string> outbound_seen;
 
+    // Use matching native report clocks. A cached report must not consume a
+    // baseline or turn a delayed callback into an apparent rate spike.
+    const auto elapsed_seconds = [&](const auto& previous, std::int64_t native_ms) {
+        if (native_ms > 0 && previous.native_ms > 0)
+            return static_cast<double>(native_ms - previous.native_ms) / 1000.0;
+        return std::chrono::duration<double>(received_at - previous.observed_at).count();
+    };
+    constexpr auto packet_pair = kPackets | kRetransmittedPackets;
+    std::uint64_t rx_packets = 0, rx_retransmits = 0, tx_packets = 0, tx_retransmits = 0;
     const auto update_baseline = [&](NetworkStatsBaseline& baseline,
             const NetworkStatsBaseline& current,
             bool inbound) {
+        const double elapsed = elapsed_seconds(baseline, current.native_ms);
+        if (baseline.initialized && elapsed <= 0) {
+            if (elapsed == 0) return;
+            baseline.initialized = false;
+            ++state_.counter_resets;
+        }
         bool reset = false;
         const auto common = baseline.availability_mask & current.availability_mask;
         const auto regressed = [&](std::uint32_t bit, std::uint64_t now,
@@ -4557,10 +4618,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
             baseline.initialized = false;
             ++state_.counter_resets;
         }
-        if (baseline.initialized && baseline.observed_at != Clock::time_point{} &&
-            received_at > baseline.observed_at) {
-            const auto elapsed = std::chrono::duration<double>(
-                received_at - baseline.observed_at).count();
+        if (baseline.initialized && elapsed > 0) {
             if ((common & kBytes) != 0) {
                 const auto bytes_delta = current.bytes - baseline.bytes;
                 if (inbound) {
@@ -4608,7 +4666,9 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
         if (baseline.initialized && recovery_common != 0) {
             ++warmed_streams;
             if (inbound) {
-                if ((common & (kRetransmittedPackets | kRetransmittedBytes)) != 0) {
+                if ((common & packet_pair) == packet_pair) {
+                    SaturatingAddUnsigned(rx_packets, current.packets - baseline.packets);
+                    SaturatingAddUnsigned(rx_retransmits, current.retransmitted_packets - baseline.retransmitted_packets);
                     ++inbound_retransmission_warmed;
                 }
                 if ((common & (kFecPackets | kFecBytes | kFecDiscarded)) != 0) {
@@ -4618,7 +4678,9 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                     ++inbound_feedback_warmed;
                 }
             } else {
-                if ((common & (kRetransmittedPackets | kRetransmittedBytes)) != 0) {
+                if ((common & packet_pair) == packet_pair) {
+                    SaturatingAddUnsigned(tx_packets, current.packets - baseline.packets);
+                    SaturatingAddUnsigned(tx_retransmits, current.retransmitted_packets - baseline.retransmitted_packets);
                     ++outbound_retransmission_warmed;
                 }
                 if ((common & (kNack | kPli | kFir)) != 0) {
@@ -4667,6 +4729,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
         for (const auto& stream : pc_report.inbound_rtp) {
             ++inbound_streams;
             NetworkStatsBaseline current;
+            current.native_ms = pc_report.timestamp_ms;
             if (stream.bytes_received_available) current.availability_mask |= kBytes;
             if (stream.packets_received_available) current.availability_mask |= kPackets;
             if (stream.packets_lost_available) current.availability_mask |= kPacketsLost;
@@ -4722,8 +4785,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                  kFecBytes | kFecDiscarded | kNack | kPli | kFir);
             if (recovery_fields != 0) {
                 ++supported_streams;
-                if ((recovery_fields &
-                     (kRetransmittedPackets | kRetransmittedBytes)) != 0) {
+                if ((current.availability_mask & packet_pair) == packet_pair) {
                     ++inbound_retransmission_supported;
                 }
                 if ((recovery_fields &
@@ -4750,6 +4812,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
         for (const auto& stream : pc_report.outbound_rtp) {
             ++outbound_streams;
             NetworkStatsBaseline current;
+            current.native_ms = pc_report.timestamp_ms;
             if (stream.bytes_sent_available) current.availability_mask |= kBytes;
             if (stream.packets_sent_available) current.availability_mask |= kPackets;
             if (stream.retransmitted_packets_sent_available) current.availability_mask |= kRetransmittedPackets;
@@ -4774,8 +4837,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                 (kRetransmittedPackets | kRetransmittedBytes | kNack | kPli | kFir);
             if (recovery_fields != 0) {
                 ++supported_streams;
-                if ((recovery_fields &
-                     (kRetransmittedPackets | kRetransmittedBytes)) != 0) {
+                if ((current.availability_mask & packet_pair) == packet_pair) {
                     ++outbound_retransmission_supported;
                 }
                 if ((recovery_fields & (kNack | kPli | kFir)) != 0) {
@@ -4858,6 +4920,9 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
             state_.inbound_packet_loss_ratio =
                 static_cast<double>(state_.window_inbound_packets_lost) /
                 denominator;
+        } else {
+            state_.inbound_packet_loss_availability = Availability::WarmingUp;
+            state_.inbound_packet_loss_reason = "no_packets_in_window";
         }
     }
     if (inbound_streams == 0) {
@@ -4873,15 +4938,11 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
             : "inbound_jitter_partial_coverage";
     }
     state_.inbound_retransmitted_packet_ratio =
-        inbound_retransmission_warmed == 0 ||
-        state_.window_inbound_packets == 0 ? -1.0
-        : static_cast<double>(state_.window_inbound_retransmitted_packets) /
-            static_cast<double>(state_.window_inbound_packets);
+        rx_packets == 0 || rx_retransmits > rx_packets ? -1.0
+        : static_cast<double>(rx_retransmits) / static_cast<double>(rx_packets);
     state_.outbound_retransmitted_packet_ratio =
-        outbound_retransmission_warmed == 0 ||
-        state_.window_outbound_packets == 0 ? -1.0
-        : static_cast<double>(state_.window_outbound_retransmitted_packets) /
-            static_cast<double>(state_.window_outbound_packets);
+        tx_packets == 0 || tx_retransmits > tx_packets ? -1.0
+        : static_cast<double>(tx_retransmits) / static_cast<double>(tx_packets);
     if (state_.network_recovery_streams == 0) {
         state_.network_recovery_availability = Availability::Unknown;
         state_.network_recovery_reason = "no_rtp_stats";
@@ -4923,6 +4984,10 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
         inbound_retransmission_warmed,
         state_.inbound_retransmission_availability,
         state_.inbound_retransmission_reason);
+    if (inbound_retransmission_warmed && state_.inbound_retransmitted_packet_ratio < 0) {
+        state_.inbound_retransmission_availability = rx_packets ? Availability::Invalid : Availability::WarmingUp;
+        state_.inbound_retransmission_reason = rx_packets ? "retransmit_count_exceeds_packets" : "no_packets_in_window";
+    }
     set_category(inbound_streams, inbound_fec_supported,
         inbound_fec_warmed, state_.inbound_fec_availability,
         state_.inbound_fec_reason);
@@ -4933,6 +4998,10 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
         outbound_retransmission_warmed,
         state_.outbound_retransmission_availability,
         state_.outbound_retransmission_reason);
+    if (outbound_retransmission_warmed && state_.outbound_retransmitted_packet_ratio < 0) {
+        state_.outbound_retransmission_availability = tx_packets ? Availability::Invalid : Availability::WarmingUp;
+        state_.outbound_retransmission_reason = tx_packets ? "retransmit_count_exceeds_packets" : "no_packets_in_window";
+    }
     set_category(outbound_streams, outbound_feedback_supported,
         outbound_feedback_warmed, state_.outbound_feedback_availability,
         state_.outbound_feedback_reason);
@@ -5400,6 +5469,12 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                 (dc.id.empty() ? std::to_string(state_.data_channel_count) : dc.id);
             dc_seen.insert(key);
             auto& baseline = data_channel_baselines_[key];
+            const auto elapsed = elapsed_seconds(baseline, pc_report.timestamp_ms);
+            if (baseline.initialized && elapsed == 0) continue;
+            if (baseline.initialized && elapsed < 0) {
+                baseline.initialized = false;
+                ++state_.counter_resets;
+            }
             const std::uint8_t common = baseline.availability_mask & current_mask;
             bool reset = false;
             if (baseline.initialized) {
@@ -5412,11 +5487,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                     ++state_.counter_resets;
                 }
             }
-            if (baseline.initialized && !reset && common != 0 &&
-                baseline.observed_at != Clock::time_point{} &&
-                received_at > baseline.observed_at) {
-                const auto elapsed = std::chrono::duration<double>(
-                    received_at - baseline.observed_at).count();
+            if (baseline.initialized && !reset && common != 0) {
                 if (elapsed > 0.0) {
                     ++dc_warmed;
                     std::uint64_t msg_delta = 0;
@@ -5451,6 +5522,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                     }
                 }
             }
+            baseline.native_ms = pc_report.timestamp_ms;
             baseline.messages_sent = dc.messages_sent;
             baseline.messages_received = dc.messages_received;
             baseline.bytes_sent = dc.bytes_sent;
@@ -5907,6 +5979,14 @@ void SessionTelemetry::CompleteStatsOnStrand(
     }
     stats_in_flight_ = false;
     const auto now = Clock::now();
+    // Keep the single-flight slot until its actual completion, including shutdown.
+    if (!stats_started_ || in_flight_epoch_ != stats_epoch_ || report.superseded) {
+        state_.stats_in_flight = false;
+        ++state_.late_callbacks;
+        if (stopping_) FinalizeStopOnStrand();
+        else PublishSnapshotOnStrand(now);
+        return;
+    }
     Event completed;
     completed.kind = provider_failed
         ? EventKind::StatsRequestRejected
@@ -5950,6 +6030,11 @@ void SessionTelemetry::CompleteStatsOnStrand(
             state_.codec_sender.sequence + 1, capture_unix_ms);
         sender.overflow = sender.overflow || publication_overflow;
         state_.codec_sender = std::move(sender);
+        if (stats_started_ && request_started >= pipeline_enabled_at_ && report.pipeline_latency &&
+            report.pipeline_latency->sampled_at >= recovery_.outage_started_at) {
+            state_.pipeline_latency = std::move(report.pipeline_latency);
+            state_.pipeline_reused = report.pipeline_reused;
+        }
         UpdateLocalPublishStatsOnStrand(report, now);
         UpdateVideoStatsOnStrand(report, now);
         UpdateNetworkStatsOnStrand(report, now);
@@ -6218,7 +6303,7 @@ void SessionTelemetry::ScheduleNextStatsTickOnStrand() {
     const auto weak = weak_from_this();
     stats_timer_.async_wait([weak](const std::error_code& error) {
         if (error) return;
-        if (const auto owner = weak.lock()) {
+        if (const auto owner = weak.lock(); owner && owner->stats_started_) {
             owner->RefreshOnStrand(Clock::now());
             owner->RequestStatsSampleOnStrand();
             owner->ScheduleNextStatsTickOnStrand();

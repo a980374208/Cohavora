@@ -1589,7 +1589,7 @@ internal fun AiAdvancedRuntimeCard(
     onUpdateActiveProfile: ((AiAgentProfile) -> AiAgentProfile) -> Unit,
     onResetDefaults: () -> Unit,
     onRequestClearHistory: () -> Unit,
-    historyClearedFeedback: Boolean,
+    historyClearedFeedback: Boolean?,
 ) {
     val p = CohavoraThemeTokens.palette
     val tempFormatted = remember(activeProfile.temperature) {
@@ -1750,10 +1750,10 @@ internal fun AiAdvancedRuntimeCard(
                             dangerStyle = true,
                             modifier = Modifier.testTag(CohavoraTestTags.SETTINGS_AI_CLEAR_HISTORY_BTN),
                         )
-                        if (historyClearedFeedback) {
+                        if (historyClearedFeedback != null) {
                             Text(
-                                text = tr(S.settings_ai_history_cleared_toast),
-                                color = p.accent,
+                                text = tr(if (historyClearedFeedback) S.settings_ai_history_cleared_toast else S.settings_ai_history_clear_failed),
+                                color = if (historyClearedFeedback) p.accent else p.danger,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )

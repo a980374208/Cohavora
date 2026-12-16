@@ -88,6 +88,7 @@ void CameraPreviewWidget::startPreview(
 	}
 
 	_meetingSource.reset();
+	if (_effectController && !_effectPipeline) setVideoEffectController(_effectController);
 	_input.Attach(_source);
 	livekit::CameraCaptureConfig config;
 	config.device_path = deviceId.toStdString();
@@ -108,6 +109,7 @@ void CameraPreviewWidget::startPreview(
 			_firstFrameWait.start();
 			_renderTimer.start();
 		} else {
+			stopPreview();
 			setStatus(QCoreApplication::translate("MeetingUI", "Unable to open the camera. Another application may be using it."), true);
 		}
 		return;
@@ -138,6 +140,11 @@ void CameraPreviewWidget::stopPreview() {
 	_renderTimer.stop();
 	_firstFrameWait.invalidate();
 	if (_camera) _camera->Stop();
+	// Retire only the private capture binding; the meeting source owns its effects.
+	if (_effectPipeline) {
+		_source->ClearFrameInterceptor();
+		_effectPipeline.reset();
+	}
 	_input.Detach();
 	_meetingSource.reset();
 	_frame = {};

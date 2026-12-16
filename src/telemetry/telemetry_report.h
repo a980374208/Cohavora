@@ -214,7 +214,7 @@ struct TelemetryExportResult {
 std::vector<SafeMetricRow> BuildSafeMetricRows(
     const SafeTelemetryRecord& record);
 std::string SerializeSafeTelemetryCheckpointRecord(
-    const SafeTelemetryRecord& record);
+    const SafeTelemetryRecord& record, bool include_pipeline = true);
 
 TelemetryExportResult WriteTelemetryReportAtomically(
     const std::vector<SafeTelemetryRecordPtr>& records,
@@ -285,10 +285,11 @@ public:
         ExportCallback callback,
         std::shared_ptr<std::atomic_bool> cancelled = {},
         std::int64_t first_utc_ms = 0,
-        std::int64_t last_utc_ms = 0);
+        std::int64_t last_utc_ms = 0,
+        std::string frame_trace_snapshot_json = {});
     bool ClearReport(std::string record_id, MutationCallback callback = {});
     bool RetryCheckpoint(std::string record_id, MutationCallback callback = {});
-    void SetHistoryEnabled(bool enabled);
+    bool SetHistoryEnabled(bool enabled, MutationCallback callback = {});
 
     std::shared_ptr<const TelemetryStoreStatus> Status() const;
     std::vector<SafeTelemetryRecordPtr> CurrentRecords() const;

@@ -56,15 +56,15 @@ AudioSource::AudioSource(int sample_rate, int num_channels, int queue_size_ms)
                 const auto wait_start = std::chrono::steady_clock::now();
                 {
                     std::unique_lock<std::mutex> lock(sink_mutex_);
+                    const uint64_t wait_us = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - wait_start).count());
                     queue_cv_.wait(lock, [this]() {
                         return closed_ || pcm_queue_.size() >= chunk_samples_;
                     });
                     if (closed_) {
                         return;
                     }
-                    const uint64_t wait_us = static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(
-                            std::chrono::steady_clock::now() - wait_start).count());
                     {
                         std::lock_guard<std::mutex> dlock(diag_mutex_);
                         lock_wait_ring_.Record(wait_us);

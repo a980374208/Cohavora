@@ -205,6 +205,7 @@ private:
     struct LocalVoteEntry {
         std::string poll_id;
         std::vector<std::int32_t> options;
+        std::uint64_t revision = 0;
     };
 
     PollEntry* findPoll(std::string_view poll_id) noexcept;
@@ -213,7 +214,9 @@ private:
         const PollEntry& entry,
         std::string_view voter_identity) const;
     std::vector<std::int32_t> lookupLocalOptions(std::string_view poll_id) const;
-    void setLocalOptions(std::string_view poll_id, std::vector<std::int32_t> options);
+    void setLocalOptions(std::string_view poll_id, std::vector<std::int32_t> options,
+                         std::uint64_t revision);
+    void replacePublicPolls(const std::vector<PollView>& views);
     void removeLocalOptions(std::string_view poll_id);
     bool evictOldestFinishedPoll();
     bool expireDeadlines(std::int64_t now_ms);

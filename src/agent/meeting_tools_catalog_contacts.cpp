@@ -214,8 +214,8 @@ bool parseRepeatRuleFromArgs(
 		!args.value(QStringLiteral("repeat_days_of_week")).toArray().isEmpty();
 	const bool hasEnd = args.contains(QStringLiteral("repeat_end_time")) && !args.value(QStringLiteral("repeat_end_time")).isNull() &&
 		!args.value(QStringLiteral("repeat_end_time")).toString().trimmed().isEmpty();
-	const bool hasTimes = args.contains(QStringLiteral("repeat_times")) && !args.value(QStringLiteral("repeat_times")).isNull() &&
-		args.value(QStringLiteral("repeat_times")).toInt(0) > 0;
+	const auto times = args.value(QStringLiteral("repeat_times"));
+	const bool hasTimes = !times.isUndefined() && !times.isNull();
 
 	if (!hasType && !hasUnit && !hasInterval && !hasDays && !hasEnd && !hasTimes) {
 		return true;
@@ -231,7 +231,17 @@ bool parseRepeatRuleFromArgs(
 		return false;
 	}
 
+	// Validate explicit controls before selecting a recurrence or applying defaults.
 	const int requestedInterval = args.value(QStringLiteral("repeat_interval")).toInt(0);
+	const int requestedTimes = times.toInt(0);
+	if (hasInterval && (requestedInterval < 1 || requestedInterval > 365)) {
+		outError = QStringLiteral("repeat_interval must be an integer between 1 and 365.");
+		return false;
+	}
+	if (hasTimes && (requestedTimes < 1 || requestedTimes > 1000)) {
+		outError = QStringLiteral("repeat_times must be an integer between 1 and 1000.");
+		return false;
+	}
 	if (type != MeetingRepeatType::Custom &&
 		(hasUnit || hasDays || hasTimes || requestedInterval > 1)) {
 		if (type == MeetingRepeatType::Daily && !hasUnit) {
@@ -268,8 +278,8 @@ bool parseRepeatRuleFromArgs(
 				? (hasDays ? QStringLiteral("Week") : QStringLiteral("Day"))
 				: normalizeCustomUnit(rawUnit);
 		}
-		outRule.interval = hasInterval ? args.value(QStringLiteral("repeat_interval")).toInt(0) : 1;
-		outRule.repeatTimes = hasTimes ? args.value(QStringLiteral("repeat_times")).toInt(0) : 0;
+		outRule.interval = hasInterval ? requestedInterval : 1;
+		outRule.repeatTimes = requestedTimes;
 
 		if (hasDays) {
 			const QJsonArray arr = args.value(QStringLiteral("repeat_days_of_week")).toArray();
@@ -402,9 +412,8 @@ bool parseBookingRequestFromArgs(
 		return false;
 	}
 
-	const int durationMinutes = args.contains(QStringLiteral("duration_minutes"))
-		? args.value(QStringLiteral("duration_minutes")).toInt(60)
-		: 60;
+	const auto duration = args.value(QStringLiteral("duration_minutes"));
+	const int durationMinutes = duration.isUndefined() || duration.isNull() ? 60 : duration.toInt(0);
 	if (durationMinutes < 1 || durationMinutes > 7 * 24 * 60) {
 		outError = QStringLiteral("duration_minutes must be between 1 and 10080.");
 		return false;

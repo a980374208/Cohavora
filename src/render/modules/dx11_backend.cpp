@@ -1,6 +1,8 @@
 #include "render/api/render_backend_api.h"
 #include "render/api/render_backend_dx11_native.h"
+#include "render/api/render_backend_dx11_presentation.h"
 #include "render/api/render_backend_dx11_texture.h"
+#include "telemetry/dxgi_presentation_win.h"
 #include <d3d11_4.h>
 #include <array>
 #include "render/api/render_backend_module_info.h"
@@ -344,6 +346,35 @@ lk_render_result LK_RENDER_CALL SetInspectionHooks(lk_render_device* d,
     return LK_RENDER_OK;
 }
 #endif
+static_assert(static_cast<uint32_t>(Dx11Renderer::SwapModel::Discard) == LK_RENDER_DX11_SWAP_DISCARD);
+static_assert(static_cast<uint32_t>(Dx11Renderer::SwapModel::FlipDiscard) == LK_RENDER_DX11_SWAP_FLIP_DISCARD);
+static_assert(static_cast<uint32_t>(Dx11Renderer::SwapModel::FlipSequential) == LK_RENDER_DX11_SWAP_FLIP_SEQUENTIAL);
+
+lk_render_result LK_RENDER_CALL GetLastPresent(
+        lk_render_device* d, lk_render_dx11_present_info_v1* out) noexcept {
+    if (!OnOwner(d) || !out || out->struct_size < sizeof(*out)) return LK_RENDER_INVALID_ARGUMENT;
+    if (!d->renderer.is_initialized()) return LK_RENDER_DEVICE_LOST;
+    const auto timing = d->renderer.last_present_timing();
+    *out = {sizeof(*out), timing.present_count, static_cast<int32_t>(timing.present_hr), 0,
+            timing.draw_submit_us, timing.present_block_us};
+    return LK_RENDER_OK;
+}
+lk_render_result LK_RENDER_CALL PollFrameStatistics(
+        lk_render_device* d, lk_render_dx11_frame_stats_v1* out) noexcept {
+    if (!OnOwner(d) || !out || out->struct_size < sizeof(*out)) return LK_RENDER_INVALID_ARGUMENT;
+    if (!d->renderer.is_initialized()) return LK_RENDER_DEVICE_LOST;
+    if (!d->renderer.supports_frame_statistics()) return LK_RENDER_UNSUPPORTED;
+    HRESULT hr = E_FAIL;
+    DXGI_FRAME_STATISTICS stats{};
+    if (!d->renderer.PollFrameStatistics(hr, stats)) return LK_RENDER_DEVICE_LOST;
+    int64_t sync_us = 0;
+    if (hr == S_OK) {
+        (void)livekit::telemetry::QpcToMicros(stats.SyncQPCTime, sync_us);
+    }
+    *out = {sizeof(*out), stats.PresentCount, stats.PresentRefreshCount,
+            stats.SyncRefreshCount, static_cast<int32_t>(hr), 0, sync_us};
+    return LK_RENDER_OK;
+}
 lk_render_result LK_RENDER_CALL Query(lk_render_device* d, uint32_t id, uint32_t version, uint32_t size, void* out) noexcept {
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
     if (id == LK_RENDER_EXT_DX11_INSPECTION_HOOKS && version == LK_RENDER_DX11_INSPECTION_HOOKS_V1) {
@@ -353,6 +384,19 @@ lk_render_result LK_RENDER_CALL Query(lk_render_device* d, uint32_t id, uint32_t
         return LK_RENDER_OK;
     }
 #endif
+    if (id == LK_RENDER_EXT_DX11_PRESENTATION && version == LK_RENDER_DX11_PRESENTATION_V1) {
+        if (!OnOwner(d) || !out || size < sizeof(lk_render_dx11_presentation_api_v1)) return LK_RENDER_INVALID_ARGUMENT;
+        if (!d->renderer.is_initialized()) return LK_RENDER_DEVICE_LOST;
+        *static_cast<lk_render_dx11_presentation_api_v1*>(out) = {
+            sizeof(lk_render_dx11_presentation_api_v1),
+            static_cast<uint32_t>(d->renderer.active_swap_model()),
+            static_cast<uint32_t>(d->renderer.requested_swap_model()),
+            d->renderer.supports_frame_statistics() ? 1u : 0u,
+            d,
+            GetLastPresent,
+            PollFrameStatistics};
+        return LK_RENDER_OK;
+    }
     if (id == LK_RENDER_EXT_DX11_TEXTURE && version == LK_RENDER_DX11_TEXTURE_V1) {
         if (!OnOwner(d) || !out || size < sizeof(lk_render_dx11_texture_api)) return LK_RENDER_INVALID_ARGUMENT;
         if (!d->context4 || !d->device5) return LK_RENDER_UNSUPPORTED;

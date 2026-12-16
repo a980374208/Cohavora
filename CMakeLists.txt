@@ -459,6 +459,12 @@ if(retained_vp8_sdk_hash STREQUAL "5f0cf912e593c9a279ee61a7e41400e38d633d0a89212
     endif()
 endif()
 
+# Only this Windows Release SDK was probed for VP8 native decode granularity.
+if(WIN32 AND retained_vp8_sdk_hash STREQUAL "86fb139c202b0e6940751a26973c14f2c730efe3e210faa50705d94cf6e68716")
+    set_property(SOURCE src/telemetry/stats_collector.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "$<$<OR:$<NOT:$<CONFIG:Debug>>,$<NOT:$<STREQUAL:${COHAVORA_DEBUG_DEPENDENCY_ABI},Debug>>>:COHAVORA_VP8_DECODE_RESOLUTION_US=1000>")
+endif()
+
 # The packaged WebRTC archive already prefixes its internal BoringSSL symbols.
 # Consumers must keep using the application's OpenSSL headers because public
 # ASIO SSL objects cross target boundaries. The prefix kit remains a required

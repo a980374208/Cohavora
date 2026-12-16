@@ -1,6 +1,8 @@
 #include "diagnostic_bundle.h"
 
 #include "telemetry_checkpoint.h"
+#include "frame_trace_snapshot.h"
+#include "pipeline_history.h"
 #include "telemetry_operation_timeline.h"
 #include "crash_evidence_provider.h"
 
@@ -289,7 +291,8 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
     const std::filesystem::path& diagnostic_root,
     const std::filesystem::path& destination_root,
     const std::shared_ptr<std::atomic_bool>& cancelled,
-    TelemetryExportRange range) {
+    TelemetryExportRange range,
+    std::string_view frame_trace_snapshot_json) {
     TelemetryExportResult result;
     result.reason = "invalid_report_id";
     bool legacy = false;
@@ -438,6 +441,9 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
         std::uint64_t omitted_metric_rows = 0;
         std::uint64_t omitted_string_values = 0;
         std::uint64_t omitted_by_range = 0;
+        bool pipeline_version_seen = false;
+        bool pipeline_enabled = false;
+        std::uint64_t pipeline_rows = 0;
         std::ofstream metrics(session / "telemetry" / "metrics.jsonl",
             std::ios::binary | std::ios::trunc);
         if (!metrics) {
@@ -488,13 +494,16 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                 const auto source_time = legacy
                     ? row.at("captured_utc_ms").get<std::int64_t>()
                     : row.at("source_utc_ms").get<std::int64_t>();
+                const auto key = row.at("key").get<std::string>();
+                const bool pipeline_flag = key == "pipeline.v1.enabled";
+                const bool pipeline_row = !pipeline_flag && key.starts_with(pipeline::kHistoryPrefix);
+                pipeline_version_seen |= pipeline_flag || pipeline_row;
                 if ((range.first_utc_ms && source_time < range.first_utc_ms) ||
                     (range.last_utc_ms && source_time > range.last_utc_ms)) {
                     ++omitted_by_range;
                     continue;
                 }
-                const auto key = row.at("key").get<std::string>();
-                if (!MetricKeys().contains(key)) {
+                if (!pipeline_row && !MetricKeys().contains(key)) {
                     ++omitted_metric_rows;
                     continue;
                 }
@@ -504,7 +513,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                     ++omitted_string_values;
                 }
                 const auto availability = row.value("availability", std::string{});
-                const Json safe{
+                Json safe{
                     {"source_utc_ms", source_time},
                     {"source_monotonic_us", legacy ? Json(nullptr) : Json(
                         row.at("source_monotonic_us").get<std::uint64_t>())},
@@ -515,6 +524,20 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                     {"availability", IsAvailability(availability)
                         ? availability : "UNKNOWN"},
                 };
+                if (pipeline_row) {
+                    auto projected = pipeline::SafeHistoryMetric(row, key);
+                    if (projected.is_null()) {
+                        ++omitted_metric_rows;
+                        continue;
+                    }
+                    projected["revision"] = safe.at("revision");
+                    safe.update(projected);
+                    ++pipeline_rows;
+                } else if (pipeline_flag) {
+                    pipeline_enabled |= value == true;
+                    safe["reason"] = value == true ? "enabled" :
+                        value == false ? "sampling_disabled" : "invalid";
+                }
                 metrics << safe.dump() << '\n';
                 if (!metrics) {
                     result.reason = "write_failed";
@@ -672,6 +695,10 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
             {"omitted_metric_rows", omitted_metric_rows},
             {"omitted_string_values", omitted_string_values},
             {"omitted_by_selected_range", omitted_by_range},
+            {"pipeline_rows", pipeline_rows},
+            {"pipeline_status", !pipeline_version_seen ? "not_recorded_in_version" :
+                pipeline_rows ? "recorded" : pipeline_enabled ? "no_window_in_range" :
+                omitted_by_range ? "no_data_in_range" : "sampling_disabled"},
             {"source_format", legacy ? "v1" : "v2"},
             {"source_integrity", legacy ? "legacy_unverified" : "sha256_verified"},
         };
@@ -699,9 +726,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
             cleanup();
             return result;
         }
-        Json files = Json::array();
-        std::uint64_t bundle_bytes = 0;
-        const std::array relative{
+        std::vector<std::filesystem::path> relative{
             std::filesystem::path("build.json"),
             std::filesystem::path("environment.json"),
             std::filesystem::path("diagnostics-health.json"),
@@ -712,6 +737,26 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
             std::filesystem::path("sessions") / session_id / "telemetry" /
                 "metrics.jsonl",
         };
+        bool frame_trace_invalid = false;
+        if (!frame_trace_snapshot_json.empty()) {
+            const auto sanitized_ft =
+                frame_trace::SanitizeFrameTraceSnapshotJson(frame_trace_snapshot_json);
+            if (!sanitized_ft.is_object()) {
+                frame_trace_invalid = true;
+            } else if (!frame_trace::IsFrameTraceSnapshotIdle(sanitized_ft)) {
+                const auto ft_rel =
+                    std::filesystem::path("sessions") / session_id / "telemetry" /
+                    "frame-trace.json";
+                if (!WriteJson(temporary / ft_rel, sanitized_ft)) {
+                    result.reason = "write_failed";
+                    cleanup();
+                    return result;
+                }
+                relative.push_back(ft_rel);
+            }
+        }
+        Json files = Json::array();
+        std::uint64_t bundle_bytes = 0;
         for (const auto& path : relative) {
             if (is_cancelled()) {
                 result.cancelled = true;
@@ -749,6 +794,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
         if (losses.value("availability", std::string{}) != "valid")
             missing.push_back("persistent_loss_summary");
         if (legacy) missing.push_back("legacy_source_integrity_and_run_identity");
+        if (frame_trace_invalid) missing.push_back("frame_trace_invalid");
         const bool has_reconnect = std::any_of(
             timeline.entries.begin(), timeline.entries.end(),
             [](const auto& event) {

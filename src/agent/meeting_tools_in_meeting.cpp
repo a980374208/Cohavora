@@ -3,6 +3,7 @@
 
 #include "src/agent/agent_coordinator.h"
 #include "src/core/meeting_coordinator.h"
+#include "src/core/telemetry_safe_summary.h"
 #include "src/net/session_manager.h"
 
 #include <QtCore/QCoreApplication>
@@ -246,7 +247,7 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 				payload.insert(QStringLiteral("available"), false);
 			} else {
 				payload.insert(QStringLiteral("available"), true);
-				payload.insert(QStringLiteral("snapshot"), QJsonObject::fromVariantMap(*ctx.telemetrySnapshot));
+				payload.insert(QStringLiteral("snapshot"), OpenMeeting::SafeTelemetrySummary(*ctx.telemetrySnapshot));
 			}
 			return makeOkResult(QStringLiteral("get_telemetry_snapshot"), payload);
 		};

@@ -5,88 +5,13 @@ private val MEETING_ID_STRIP_REGEX = Regex("[\\s\\-]+")
 fun normalizeMeetingId(raw: String): String =
     raw.replace(MEETING_ID_STRIP_REGEX, "").trim()
 
-/**
- * Meeting startup transaction state machine, strictly aligned with project architecture rules:
- * Idle -> ConnectingRoom -> RoomConnected -> StartingLocalMedia -> InMeeting
- * Only a single terminal transition is permitted; failure at any stage must roll back to Idle and increment generation to reject stale callbacks.
- */
+/** UI projection of the native session lifecycle. */
 enum class StartupPhase {
     Idle,
     ConnectingRoom,
     RoomConnected,
     StartingLocalMedia,
     InMeeting
-}
-
-data class StartupTransactionSnapshot(
-    val phase: StartupPhase = StartupPhase.Idle,
-    val generation: Long = 0L,
-    val failureReason: String? = null
-)
-
-class MeetingStartupStateMachine {
-    private var snapshot = StartupTransactionSnapshot()
-
-    fun current(): StartupTransactionSnapshot = snapshot
-
-    fun beginConnecting(): Long {
-        if (snapshot.phase != StartupPhase.Idle) {
-            return -1L
-        }
-        val nextGen = snapshot.generation + 1L
-        snapshot = StartupTransactionSnapshot(
-            phase = StartupPhase.ConnectingRoom,
-            generation = nextGen,
-            failureReason = null
-        )
-        return nextGen
-    }
-
-    fun onRoomConnected(generation: Long): Boolean {
-        if (generation != snapshot.generation || snapshot.phase != StartupPhase.ConnectingRoom) {
-            return false
-        }
-        snapshot = snapshot.copy(phase = StartupPhase.RoomConnected)
-        return true
-    }
-
-    fun onStartingLocalMedia(generation: Long): Boolean {
-        if (generation != snapshot.generation || snapshot.phase != StartupPhase.RoomConnected) {
-            return false
-        }
-        snapshot = snapshot.copy(phase = StartupPhase.StartingLocalMedia)
-        return true
-    }
-
-    fun onInMeeting(generation: Long): Boolean {
-        if (generation != snapshot.generation ||
-            (snapshot.phase != StartupPhase.StartingLocalMedia && snapshot.phase != StartupPhase.RoomConnected)
-        ) {
-            return false
-        }
-        snapshot = snapshot.copy(phase = StartupPhase.InMeeting)
-        return true
-    }
-
-    fun rollback(generation: Long, reason: String? = null): Boolean {
-        if (generation != snapshot.generation || snapshot.phase == StartupPhase.Idle) {
-            return false
-        }
-        snapshot = StartupTransactionSnapshot(
-            phase = StartupPhase.Idle,
-            generation = snapshot.generation + 1L,
-            failureReason = reason
-        )
-        return true
-    }
-
-    fun reset() {
-        snapshot = StartupTransactionSnapshot(
-            phase = StartupPhase.Idle,
-            generation = snapshot.generation + 1L,
-            failureReason = null
-        )
-    }
 }
 
 enum class MeetingLayoutMode {
@@ -525,6 +450,9 @@ data class MeetingRoomUiState(
     val remoteControl: RemoteControlUiState = RemoteControlUiState(),
     val remoteMediaPlan: RemoteMediaPlanStatusUi = RemoteMediaPlanStatusUi(),
     val subscribedVideoTrackKeys: Set<String> = emptySet(),
+    val frameTraceActive: Boolean = false,
+    val frameTraceMode: FrameTraceModeUi = FrameTraceModeUi.Off,
+    val renderedVideoTrackKeys: Set<String> = emptySet(),
     val systemNetworkHint: SystemNetworkHint = SystemNetworkHint.None
 ) {
     val isRealMeetingActive: Boolean
@@ -728,6 +656,22 @@ object MeetingStageSelector {
     fun resolveSidebarLimit(shortestWidthDp: Int): Int =
         if (isTabletFormFactor(shortestWidthDp)) 4 else 3
 
+    data class ParticipantPage(val demandPage: Int, val members: List<ParticipantUi>)
+
+    fun participantPages(
+        participants: List<ParticipantUi>,
+        mode: MeetingLayoutMode,
+        demandCapacity: Int
+    ): List<ParticipantPage> {
+        // Match VideoDemandPolicy::OrderedSeats. Display names can change mid-call.
+        val seats = participants.filterNot { it.participantKind == ParticipantKind.Agent }
+            .sortedWith(compareByDescending<ParticipantUi> { it.isLocal }.thenBy { it.identity })
+        val pageSize = if (mode == MeetingLayoutMode.ImmersivePip) 2 else demandCapacity
+        return seats.chunked(demandCapacity).flatMapIndexed { index, group ->
+            group.chunked(pageSize).map { ParticipantPage(index, it) }
+        }.ifEmpty { listOf(ParticipantPage(0, emptyList())) }
+    }
+
     fun resolveStagePagerPageCount(
         hasRemoteShare: Boolean,
         layoutMode: MeetingLayoutMode,
@@ -736,11 +680,7 @@ object MeetingStageSelector {
         if (hasRemoteShare) {
             return resolveSharePagerPageCount(true, layoutMode, gridPageCount)
         }
-        return if (layoutMode == MeetingLayoutMode.Grid2x2) {
-            gridPageCount.coerceAtLeast(1)
-        } else {
-            1
-        }
+        return gridPageCount.coerceAtLeast(1)
     }
 
     fun resolveSharePagerPageCount(
@@ -749,10 +689,6 @@ object MeetingStageSelector {
         gridPageCount: Int
     ): Int {
         if (!hasRemoteShare) return 1
-        return if (layoutMode == MeetingLayoutMode.Grid2x2) {
-            1 + gridPageCount.coerceAtLeast(1)
-        } else {
-            2
-        }
+        return 1 + gridPageCount.coerceAtLeast(1)
     }
 }

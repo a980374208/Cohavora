@@ -531,6 +531,8 @@ def check_repo_release_hygiene(ohos_root: Path) -> List[str]:
 
 
 class VerifyOhosReleaseSelfTest(unittest.TestCase):
+    tool_paths: Dict[str, Optional[Path]] = {}
+
     def _build_unsigned_hap(self, path: Path, module_json: Dict[str, object]) -> None:
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("module.json", json.dumps(module_json))
@@ -709,30 +711,6 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(norm, "a1" * 32)
 
-    def test_forged_signing_block_and_unsigned_rejected(self) -> None:
-        """A synthetic ZIP comment with HAP_SIG_BLOCK_MAGIC_V2 must NEVER pass cryptographic verification."""
-        valid_hex = "1f" * 32
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            fake_cert = tmp_dir / "fake_release.cer"
-            der_body = b"\x30\x30CN=Cohavora Release App,O=Cohavora,C=CN"
-            fake_cert.write_bytes(der_body)
-
-            forged_hap = tmp_dir / "entry-default-signed.hap"
-            mod_json = {
-                "app": {"bundleName": "com.cohavora.app", "debug": False, "appProvisionType": "release"},
-                "module": {
-                    "name": "entry",
-                    "metadata": [{"name": UPDATE_PUBKEY_METADATA_NAME, "value": valid_hex}],
-                },
-            }
-            self._build_unsigned_hap(forged_hap, mod_json)
-            with zipfile.ZipFile(forged_hap, "a") as zf:
-                zf.comment = b"CN=Cohavora Release App" + HAP_SIG_BLOCK_MAGIC_V2
-
-            errs = verify_hap_archive(forged_hap, expected_pubkey_hex=valid_hex, cert_path=fake_cert)
-            self.assertNotEqual(errs, [], "Forged signing block without cryptographic signature must be rejected!")
-
     def test_missing_or_zero_pubkey_or_debug_app_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -745,7 +723,7 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
                 },
             }
             self._build_unsigned_hap(hap_path, mod_json)
-            errs = verify_hap_archive(hap_path)
+            errs = verify_hap_archive(hap_path, **self.tool_paths)
             self.assertTrue(any("unsigned filename" in e for e in errs))
             self.assertTrue(any("app.debug=true" in e for e in errs))
             self.assertTrue(any("appProvisionType='debug'" in e for e in errs))
@@ -753,7 +731,7 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
             self.assertTrue(any("trusted signer identity" in e for e in errs))
 
     def test_cryptographic_signed_release_hap_tamper_and_wrong_signer(self) -> None:
-        java, sign_tool, _, tool_errs = resolve_signing_tools()
+        java, sign_tool, _, tool_errs = resolve_signing_tools(**self.tool_paths)
         self.assertEqual(tool_errs, [], f"Signing tools must be available for cryptographic selftest: {tool_errs}")
         assert java is not None and sign_tool is not None
 
@@ -770,16 +748,41 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
                 },
             }
             self._build_unsigned_hap(unsigned_hap, mod_json)
+            # Mutate a stored payload, leaving module.json readable for the signature check.
+            payload = b"cohavora-selftest-payload"
+            with zipfile.ZipFile(unsigned_hap, "a") as zf:
+                zf.writestr("resources/selftest.bin", payload, compress_type=zipfile.ZIP_STORED)
             signer_cert, wrong_cert = self._provision_release_pki_and_sign(
                 tmp_dir, java, sign_tool, unsigned_hap, signed_hap
             )
 
             # 1. Valid cryptographically signed HAP with matching trusted signer passes.
-            errs_ok = verify_hap_archive(signed_hap, expected_pubkey_hex=valid_hex, cert_path=signer_cert)
+            errs_ok = verify_hap_archive(
+                signed_hap, expected_pubkey_hex=valid_hex, cert_path=signer_cert, **self.tool_paths
+            )
             self.assertEqual(errs_ok, [], f"Expected valid signed HAP to pass, got: {errs_ok}")
 
+            # Reuse the verified fixture so a missing tool or bad certificate cannot pass a negative case.
+            for forged in (False, True):
+                with self.subTest(unsigned=True, forged_comment=forged):
+                    candidate = tmp_dir / "candidate-signed.hap"
+                    candidate.write_bytes(unsigned_hap.read_bytes())
+                    if forged:
+                        with zipfile.ZipFile(candidate, "a") as zf:
+                            zf.comment = b"CN=Cohavora Release App" + HAP_SIG_BLOCK_MAGIC_V2
+                    errors = verify_hap_archive(
+                        candidate, expected_pubkey_hex=valid_hex, cert_path=signer_cert, **self.tool_paths
+                    )
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertTrue(
+                        errors[0].startswith("Cryptographic HAP signature verification failed (hap-sign-tool verify-app):"),
+                        errors,
+                    )
+
             # 2. Validly signed HAP checked against a DIFFERENT non-debug signer certificate is rejected.
-            errs_wrong_signer = verify_hap_archive(signed_hap, expected_pubkey_hex=valid_hex, cert_path=wrong_cert)
+            errs_wrong_signer = verify_hap_archive(
+                signed_hap, expected_pubkey_hex=valid_hex, cert_path=wrong_cert, **self.tool_paths
+            )
             self.assertTrue(
                 any("SHA-256 mismatch" in e for e in errs_wrong_signer),
                 f"Expected signer mismatch error, got: {errs_wrong_signer}",
@@ -788,14 +791,17 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
             # 3. Tampering 1 byte of signed payload inside HAP invalidates cryptographic signature.
             tampered_hap = tmp_dir / "entry-tampered-signed.hap"
             raw = bytearray(signed_hap.read_bytes())
-            needle = b"com.cohavora.app"
-            pos = raw.find(needle)
+            pos = raw.find(payload)
             self.assertGreaterEqual(pos, 0)
             raw[pos] = ord("x")
             tampered_hap.write_bytes(bytes(raw))
-            errs_tampered = verify_hap_archive(tampered_hap, expected_pubkey_hex=valid_hex, cert_path=signer_cert)
+            errs_tampered = verify_hap_archive(
+                tampered_hap, expected_pubkey_hex=valid_hex, cert_path=signer_cert, **self.tool_paths
+            )
             self.assertTrue(
-                any("Cryptographic HAP signature verification failed" in e or "Failed to read HAP" in e for e in errs_tampered),
+                len(errs_tampered) == 1 and errs_tampered[0].startswith(
+                    "Cryptographic HAP signature verification failed (hap-sign-tool verify-app):"
+                ),
                 f"Expected tampered HAP to fail verification, got: {errs_tampered}",
             )
 
@@ -812,7 +818,9 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
                 app_subject="C=CN,O=Cohavora,OU=Cohavora Dev,CN=Cohavora Debug App",
                 profile_type="debug",
             )
-            errs_dbg = verify_hap_archive(dbg_signed, expected_pubkey_hex=valid_hex, cert_path=dbg_cert)
+            errs_dbg = verify_hap_archive(
+                dbg_signed, expected_pubkey_hex=valid_hex, cert_path=dbg_cert, **self.tool_paths
+            )
             self.assertTrue(
                 any("Debug/local-CA certificate marker" in e for e in errs_dbg)
                 and any("profile type must be 'release'" in e for e in errs_dbg),
@@ -840,9 +848,17 @@ def main() -> int:
     parser.add_argument("--hap-sign-tool", default=None, help="Optional path to OpenHarmony hap-sign-tool.jar.")
     parser.add_argument("--deveco-home", default=None, help="Optional path to DevEco Studio installation root.")
     args = parser.parse_args()
+    tool_paths = {
+        "keytool_path": Path(args.keytool) if args.keytool else None,
+        "java_path": Path(args.java) if args.java else None,
+        "hap_sign_tool_path": Path(args.hap_sign_tool) if args.hap_sign_tool else None,
+        "deveco_home": Path(args.deveco_home) if args.deveco_home else None,
+    }
 
     if args.selftest:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(VerifyOhosReleaseSelfTest)
+        for case in suite:
+            case.tool_paths = tool_paths
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         return 0 if result.wasSuccessful() else 1
 
@@ -857,10 +873,6 @@ def main() -> int:
     cert_raw = args.cert or os.environ.get("COHAVORA_OHOS_CERTPATH", "")
     cert_path = Path(cert_raw) if cert_raw.strip() else None
     expected_cert_sha256 = args.expected_cert_sha256 or os.environ.get("COHAVORA_OHOS_EXPECTED_CERT_SHA256", "")
-    keytool_path = Path(args.keytool) if args.keytool else None
-    java_path = Path(args.java) if args.java else None
-    hap_sign_tool_path = Path(args.hap_sign_tool) if args.hap_sign_tool else None
-    deveco_home = Path(args.deveco_home) if args.deveco_home else None
 
     hap_path = (
         Path(args.hap)
@@ -874,10 +886,7 @@ def main() -> int:
             cert_path=cert_path,
             expected_cert_sha256=expected_cert_sha256,
             require_trusted_signer=True,
-            keytool_path=keytool_path,
-            java_path=java_path,
-            hap_sign_tool_path=hap_sign_tool_path,
-            deveco_home=deveco_home,
+            **tool_paths,
         )
     )
 

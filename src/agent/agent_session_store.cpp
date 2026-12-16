@@ -1,3 +1,4 @@
+#include "src/core/bounded_meeting_archive.h"
 #include "src/agent/agent_session_store.h"
 #include <QtCore/QElapsedTimer>
 
@@ -468,21 +469,11 @@ QString AgentSessionStore::sessionFilePath(const QString &accountKey) const {
 
 AgentSessionStore::LoadedSessions AgentSessionStore::loadAccountSessions(const QString &accountKey) const {
 	LoadedSessions loaded;
-	QFile file(sessionFilePath(accountKey));
-	if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
-		return loaded;
-	}
-	if (file.size() <= 0 || file.size() > kMaxSessionFileBytes) {
-		return loaded;
-	}
-	const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-	if (!doc.isObject()) {
-		return loaded;
-	}
-	const QJsonObject root = doc.object();
-	if (root.value(QStringLiteral("version")).toInt(0) != kStorageSchemaVersion) {
-		return loaded;
-	}
+	const auto source = readHistoryObject(sessionFilePath(accountKey), kStorageSchemaVersion,
+		QStringLiteral("sessions"), kMaxSessionFileBytes);
+	loaded.writable = source.has_value();
+	if (!source || source->isEmpty()) return loaded;
+	const auto &root = *source;
 	loaded.activeSessionId = root.value(QStringLiteral("activeSessionId")).toString();
 
 	const QJsonArray arr = root.value(QStringLiteral("sessions")).toArray();
@@ -595,6 +586,8 @@ bool AgentSessionStore::saveAccountSessions(
 	const auto bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
 	if (timings) timings->serializationNs = timer.nsecsElapsed() - timings->preparationNs;
 	if (bytes.size() > kMaxSessionFileBytes) return false;
+	if (!readHistoryObject(path, kStorageSchemaVersion, QStringLiteral("sessions"),
+			kMaxSessionFileBytes)) return false;
 	QSaveFile save(path);
 	if (!save.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
 		return false;

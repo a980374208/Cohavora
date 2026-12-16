@@ -195,12 +195,12 @@ internal class WhiteboardProjectionCoordinator(
                 }
             },
         )
-        CohavoraLog.i(TAG, "wb_configure", "status=$status doc=$docId local=$localId auth=$authId")
+        CohavoraLog.i(TAG, "wb_configure", "status=$status doc=$docId localRef=${CohavoraLog.ref(localId)} authRef=${CohavoraLog.ref(authId)}")
         if (status == 0) {
             whiteboardConfigured = true
             configuredWhiteboardDocId = docId
             configuredWhiteboardAuthority = authId
-            DiagnosticEventRingBuffer.record("Whiteboard", "INFO", "configured doc=$docId auth=$authId")
+            DiagnosticEventRingBuffer.record("Whiteboard", "INFO", "configured doc=$docId authRef=${CohavoraLog.ref(authId)}")
             lastWhiteboardStateCode = null
             mutableWhiteboardState.update {
                 WhiteboardProjectionState(
@@ -322,7 +322,7 @@ internal class WhiteboardProjectionCoordinator(
         CohavoraLog.i(
             TAG,
             "wb_projection",
-            "seq=$sequence state=$state doc=${parsed.documentId} auth=$authorityIdentity canEdit=$canEdit locked=$locked pages=${parsed.pages.size} strokes=$totalStrokes",
+            "seq=$sequence state=$state doc=${parsed.documentId} authRef=${CohavoraLog.ref(authorityIdentity.orEmpty())} canEdit=$canEdit locked=$locked pages=${parsed.pages.size} strokes=$totalStrokes",
         )
     }
 

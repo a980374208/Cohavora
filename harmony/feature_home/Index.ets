@@ -1,5 +1,9 @@
 export {
   HomeCallbacks,
+  scheduleItemKey,
+  scheduleItemSameContent,
+  historyRecordKey,
+  historyRecordSameContent,
   createDefaultHomeCallbacks
 } from './src/main/ets/HomeTypes';
 export {

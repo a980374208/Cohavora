@@ -8,6 +8,7 @@
 #include <QtCore/QObject>
 
 #include <functional>
+#include <memory>
 #include <optional>
 
 namespace OpenMeeting {
@@ -118,7 +119,12 @@ private:
     void handleAccountChange(bool reload);
     void invalidateUpcomingQuery();
     void invalidateDetailQuery(const QString &meetingId);
-    void refreshUpcomingWhenWritesSettle(const RequestContext &context);
+    struct WriteOpGuard;
+    std::shared_ptr<WriteOpGuard> beginWrite(const RequestContext &context,
+                                             MeetingWriteKind kind, const QString &meetingId);
+    void finishWrite(RequestContext context, quint64 id, MeetingWriteKind kind,
+                     QString meetingId, bool ok, const HttpError &error);
+    void refreshWhenWritesSettle(const RequestContext &context);
     void publishWriteFailure(MeetingWriteKind kind, const QString &meetingId,
                              const QString &message);
 
@@ -132,11 +138,11 @@ private:
     quint64 _upcomingGeneration = 0;
     quint64 _historyGeneration = 0;
     quint64 _detailGeneration = 0;
-    quint64 _operationGeneration = 0;
     std::optional<quint64> _bookingGeneration;
     QHash<QString, quint64> _meetingWriteGenerations;
     cohavora::catalog::MeetingCatalogCoordinator _catalogCore;
     bool _upcomingRefreshPending = false;
+    bool _historyRefreshPending = false;
 };
 
 } // namespace OpenMeeting

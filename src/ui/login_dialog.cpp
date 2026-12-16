@@ -295,7 +295,7 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
     }
     const QPointer<QWidget> card = findChild<QWidget *>(QStringLiteral("loginCard"));
     FramelessDialogFrameOptions frameOptions;
-    frameOptions.radius = 16;
+    frameOptions.radius = kLoginFrameRadius;
     frameOptions.resizable = false;
     frameOptions.captionHitTest = [this, card](QPoint point) {
         if (!card || !card->isVisibleTo(this) || !_segmentBar) return false;
@@ -392,9 +392,10 @@ void LoginDialog::initUI() {
     auto *headerTopRow = new QGridLayout();
     headerTopRow->setContentsMargins(0, 0, 0, 0);
     headerTopRow->setSpacing(0);
-    headerTopRow->setColumnMinimumWidth(0, 32);
+    constexpr int closeSize = 36;
+    headerTopRow->setColumnMinimumWidth(0, closeSize);
     headerTopRow->setColumnStretch(1, 1);
-    headerTopRow->setColumnMinimumWidth(2, 32);
+    headerTopRow->setColumnMinimumWidth(2, closeSize);
     headerTopRow->setRowMinimumHeight(0, 60);
 
     _brandBadge = new LoginBrandBadge(body);
@@ -402,8 +403,8 @@ void LoginDialog::initUI() {
 
     _closeBtn = new QPushButton(body);
     _closeBtn->setObjectName("closeBtn");
-    _closeBtn->setFixedSize(32, 32);
-    _closeBtn->setIconSize(QSize(16, 16));
+    _closeBtn->setFixedSize(closeSize, closeSize);
+    _closeBtn->setIconSize(QSize(20, 20));
     _closeBtn->setCursor(Qt::PointingHandCursor);
     _closeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Close"));
     _closeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
@@ -943,7 +944,7 @@ void LoginDialog::refreshThemeVisuals() {
     if (_transportGlyph) _transportGlyph->update();
     const bool serverExpanded = _advancedWidget && !_advancedWidget->isHidden();
     if (_closeBtn) {
-        _closeBtn->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::TextMuted));
+        _closeBtn->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::Text));
     }
     if (_advancedToggleBtn) {
         const auto toggleRole = serverExpanded ? AppTheme::ColorRole::Accent : AppTheme::ColorRole::TextSecondary;

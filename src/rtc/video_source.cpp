@@ -1,4 +1,5 @@
 #include "video_source.h"
+#include "core/detail/bounded_idle_worker_pool.h"
 #include <algorithm>
 #include <thread>
 
@@ -9,7 +10,7 @@ namespace {
 struct InterceptorInFlightGuard final {
     std::atomic<std::uint32_t>& counter;
     explicit InterceptorInFlightGuard(std::atomic<std::uint32_t>& c) noexcept : counter(c) {
-        counter.fetch_add(1u, std::memory_order_acq_rel);
+        counter.fetch_add(1u);
     }
     ~InterceptorInFlightGuard() {
         counter.fetch_sub(1u, std::memory_order_release);
@@ -19,6 +20,39 @@ struct InterceptorInFlightGuard final {
 };
 
 } // namespace
+
+// One binding per attachment. A capture holds this lease through the last
+// copy from the interceptor, even if the source is detached inside its callback.
+struct VideoSource::InterceptorBinding final {
+    explicit InterceptorBinding(std::shared_ptr<IVideoFrameInterceptor> value)
+        : interceptor(std::move(value)) {}
+
+    std::shared_ptr<IVideoFrameInterceptor> interceptor;
+    bool deferred = false;
+
+    ~InterceptorBinding() {
+        if (deferred) {
+            // The last lease can be released on a capture thread. Never join
+            // an inference worker or wait for a GPU there.
+            // If posting fails, destruction of the task still sends the
+            // notification exactly once, outside the source lock.
+            struct StopTask {
+                std::shared_ptr<IVideoFrameInterceptor> owner;
+                explicit StopTask(std::shared_ptr<IVideoFrameInterceptor> value) : owner(std::move(value)) {}
+                StopTask(StopTask&&) = default;
+                ~StopTask() { if (owner) owner->OnSourceStopped(); }
+                void operator()() { owner->OnSourceStopped(); owner.reset(); }
+            };
+            StopTask task(std::move(interceptor));
+            try {
+                static detail::BoundedIdleWorkerPool cleanup(1);
+                cleanup.Post(std::move(task));
+            } catch (...) {}
+        } else {
+            interceptor->OnSourceStopped();
+        }
+    }
+};
 
 VideoSource::VideoSource(int width, int height)
     : dimensions_((uint64_t(uint32_t(std::max(0, width))) << 32) | uint32_t(std::max(0, height))) {}
@@ -58,63 +92,42 @@ void VideoSource::addSink(FrameSink sink) {
 }
 
 void VideoSource::SetFrameInterceptor(std::shared_ptr<IVideoFrameInterceptor> interceptor) {
-    std::shared_ptr<IVideoFrameInterceptor> previous;
-    bool notify_previous = false;
+    std::shared_ptr<InterceptorBinding> previous;
     {
-        std::lock_guard<std::mutex> lock(interceptor_write_mutex_);
-        previous = std::exchange(interceptor_owner_, std::move(interceptor));
-        notify_previous = (previous && previous != interceptor_owner_);
-        if (interceptor_owner_) {
-            if (e2ee_required_.load(std::memory_order_acquire)) {
-                interceptor_owner_->OnE2eeRequiredChanged(true);
-            }
-            has_interceptor_.store(true, std::memory_order_release);
-        } else {
-            has_interceptor_.store(false, std::memory_order_release);
+        std::lock_guard lock(interceptor_write_mutex_);
+        if (!interceptor_owner_ || interceptor_owner_->interceptor != interceptor) {
+            auto next = interceptor ? std::make_shared<InterceptorBinding>(std::move(interceptor)) : nullptr;
+            previous = std::exchange(interceptor_owner_, std::move(next));
+            if (previous) previous->deferred = previous.use_count() > 1;
         }
+        if (interceptor_owner_ && e2ee_required_.load(std::memory_order_acquire)) {
+            interceptor_owner_->interceptor->OnE2eeRequiredChanged(true);
+        }
+        has_interceptor_.store(bool(interceptor_owner_), std::memory_order_release);
     }
-    if (notify_previous) {
-        previous->OnSourceStopped();
-    }
+    // Release outside the admission lock. Stop callbacks may re-enter the source.
 }
 
 void VideoSource::SetE2eeRequired(bool required) noexcept {
     e2ee_required_.store(required, std::memory_order_release);
-    std::shared_ptr<IVideoFrameInterceptor> current;
+    std::shared_ptr<InterceptorBinding> current;
     {
         std::lock_guard<std::mutex> lock(interceptor_write_mutex_);
         current = interceptor_owner_;
     }
     if (current) {
-        current->OnE2eeRequiredChanged(required);
+        current->interceptor->OnE2eeRequiredChanged(required);
     }
 }
 
 void VideoSource::ClearFrameInterceptor() {
-    std::shared_ptr<IVideoFrameInterceptor> previous;
-    {
-        std::lock_guard<std::mutex> lock(interceptor_write_mutex_);
-        has_interceptor_.store(false, std::memory_order_release);
-        previous = std::exchange(interceptor_owner_, nullptr);
-    }
-    if (previous) {
-        previous->OnSourceStopped();
-    }
+    SetFrameInterceptor(nullptr);
 }
 
 void VideoSource::SwapOnStop() noexcept {
-    try {
-        std::shared_ptr<IVideoFrameInterceptor> current;
-        {
-            std::lock_guard<std::mutex> lock(interceptor_write_mutex_);
-            current = interceptor_owner_;
-            std::vector<std::uint8_t>{}.swap(staging_buffer_);
-        }
-        if (current) {
-            current->OnSourceStopped();
-        }
-    } catch (...) {
-    }
+    ClearFrameInterceptor();
+    std::lock_guard lock(interceptor_write_mutex_);
+    std::vector<std::uint8_t>{}.swap(staging_buffer_);
 }
 
 void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOptions& options) {
@@ -126,17 +139,21 @@ void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOption
     VideoCaptureOptions intercepted_options = options;
     bool use_intercepted = false;
 
-    std::shared_ptr<IVideoFrameInterceptor> interceptor;
     if (has_interceptor_.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(interceptor_write_mutex_);
-        if (has_interceptor_.load(std::memory_order_acquire)) {
-            interceptor = interceptor_owner_;
-        }
-    }
-    if (interceptor) {
+        // Publish in-flight before the second admission check: Disable must
+        // see either a rejected frame or an outstanding capture.
         InterceptorInFlightGuard guard(interceptor_in_flight_);
-        use_intercepted = interceptor->InterceptFrame(
-            frame, options, intercepted_frame, intercepted_options);
+        std::shared_ptr<InterceptorBinding> binding;
+        {
+            std::lock_guard lock(interceptor_write_mutex_);
+            if (has_interceptor_.load()) {
+                binding = interceptor_owner_;
+            }
+        }
+        if (binding) {
+            use_intercepted = binding->interceptor->InterceptFrame(
+                frame, options, intercepted_frame, intercepted_options);
+        }
     }
 
     const VideoFrame& effective_frame = use_intercepted ? intercepted_frame : frame;

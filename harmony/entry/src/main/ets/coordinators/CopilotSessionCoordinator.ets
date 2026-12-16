@@ -445,7 +445,9 @@ export class CopilotSessionCoordinator {
       clearTimeout(this.historySaveTimerId);
       this.historySaveTimerId = -1;
     }
-    const loaded: PersistedCopilotHistory = this.aiHistoryStore.load(this.resolveAiHistoryScopeKey());
+    const loaded: PersistedCopilotHistory = activeChatProfile(this.host.getSettings()).persistHistory
+      ? this.aiHistoryStore.load(this.resolveAiHistoryScopeKey())
+      : { activeSessionId: '', sessions: [] };
     const mappedSessions: Array<MediaCopilotSession> = [];
     for (let i: number = 0; i < loaded.sessions.length; i++) {
       const item: StorageCopilotSession = loaded.sessions[i];
@@ -513,6 +515,7 @@ export class CopilotSessionCoordinator {
     const savedOk: boolean = this.aiHistoryStore.save(this.resolveAiHistoryScopeKey(), historyData);
     if (!savedOk) {
       CohavoraLogger.error(LOG_TAG, 'flushAiHistoryNow', 'AiSessionHistoryStore.save failed');
+      this.host.patchCopilotState({ statusBannerText: AppStrings.get('storage_ai_history_save_failed') });
     }
   }
 
@@ -946,16 +949,17 @@ export class CopilotSessionCoordinator {
     }
   }
 
-  public clearCurrentAccountAiHistory(): void {
+  public clearCurrentAccountAiHistory(): boolean {
     if (this.historySaveTimerId >= 0) {
       clearTimeout(this.historySaveTimerId);
       this.historySaveTimerId = -1;
     }
-    this.aiHistoryStore.clear(this.resolveAiHistoryScopeKey());
+    if (!this.aiHistoryStore.clear(this.resolveAiHistoryScopeKey())) return false;
     this.assistantSession.restorePersistedState({
       activeSessionId: '',
       sessions: []
     });
+    return true;
   }
 
   public navigateToAiSettingsFromCopilot(

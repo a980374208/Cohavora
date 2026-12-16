@@ -62,7 +62,7 @@ signals:
 	void raisedHandsRequested();
 	void layoutMenuRequested();
 	void agentMenuRequested(const QPoint &globalPos);
-	// Native child HWNDs (such as Dx11VideoCanvas) may prevent the top-level
+	// Native child HWNDs (such as ModuleVideoCanvas) may prevent the top-level
 	// WM_NCHITTEST path from reaching this QWidget. Blank title-bar presses
 	// therefore request a system drag explicitly as a reliable fallback.
 	void windowDragRequested();

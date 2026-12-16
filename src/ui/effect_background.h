@@ -3,6 +3,7 @@
 class QWidget;
 class QBoxLayout;
 namespace MeetingUI {
+inline constexpr int kLoginFrameRadius = 16;
 using EffectScene = Cohavora::Effects::Scene;
 using EffectState = Cohavora::Effects::State;
 // Decoration only. The optional boundary marks the start of interactive form

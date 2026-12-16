@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -381,6 +383,14 @@ fun CohavoraSwitchRow(
             )
         )
     }
+}
+
+// On short windows the keyboard may leave less than a toolbar plus one text field.
+@Composable
+fun hasCompactImeViewport(): Boolean {
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime.getBottom(density)
+    return ime > 0 && LocalConfiguration.current.screenHeightDp.dp - with(density) { ime.toDp() } < 240.dp
 }
 
 const val EXPANDED_LAYOUT_MIN_WIDTH_DP = 600

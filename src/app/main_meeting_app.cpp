@@ -678,10 +678,17 @@ int RunMeetingApp(int argc, char *argv[]) {
 				mainWindow->prepareForQuit();
 				mainWindow->close();
 			}
+			// Deleting a room can also destroy other top-level widgets in the snapshot.
+			QList<QPointer<MeetingUI::MeetingRoomWindow>> rooms;
 			for (auto* widget : QApplication::topLevelWidgets()) {
 				if (auto* room = qobject_cast<MeetingUI::MeetingRoomWindow*>(widget)) {
+					rooms.append(QPointer<MeetingUI::MeetingRoomWindow>(room));
+				}
+			}
+			for (const auto& room : rooms) {
+				if (room) {
 					room->close();
-					delete room;
+					delete room.data();
 				}
 			}
 			mainWindow.reset();

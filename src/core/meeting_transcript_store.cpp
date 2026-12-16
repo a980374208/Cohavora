@@ -3,7 +3,6 @@
 #include "src/core/service_account_scope.h"
 
 #include <QtCore/QCoreApplication>
-#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -23,46 +22,6 @@ namespace {
 constexpr int kTranscriptStorageSchemaVersion = 1;
 constexpr qint64 kMaxArchiveFileBytes = 8LL * 1024 * 1024;
 constexpr int kMaxPersistedTranscriptEntries = 5000;
-
-qint64 readInt64(const QJsonObject &obj, const QString &key, qint64 fallback = 0) {
-    const QJsonValue v = obj.value(key);
-    if (v.isUndefined() || v.isNull()) {
-        return fallback;
-    }
-    bool ok = false;
-    const qint64 res = v.toVariant().toLongLong(&ok);
-    return ok ? res : static_cast<qint64>(v.toDouble(static_cast<double>(fallback)));
-}
-
-QString sanitizePathSegment(const QString &raw, const QString &fallbackPrefix) {
-    const QString trimmed = raw.trimmed();
-    QString safe;
-    safe.reserve(trimmed.size());
-    bool allSafe = !trimmed.isEmpty();
-    for (const QChar ch : trimmed) {
-        if ((ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) ||
-            (ch >= QLatin1Char('A') && ch <= QLatin1Char('Z')) ||
-            (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
-            ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
-            safe.append(ch);
-        } else {
-            allSafe = false;
-            break;
-        }
-        if (safe.size() >= 64) {
-            allSafe = false;
-            break;
-        }
-    }
-    if (allSafe && !safe.isEmpty()) {
-        return safe;
-    }
-    if (trimmed.isEmpty()) {
-        return fallbackPrefix;
-    }
-    const QByteArray hash = QCryptographicHash::hash(trimmed.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return fallbackPrefix + QLatin1Char('_') + QString::fromLatin1(hash.left(32));
-}
 
 QJsonObject serializeTranscriptItem(const MeetingTranscriptItem &item) {
     QJsonObject obj;
@@ -95,7 +54,7 @@ bool deserializeTranscriptItem(const QJsonObject &obj, MeetingTranscriptItem &ou
     out.sourceText = obj.value(QStringLiteral("sourceText")).toString();
     out.sourceLanguage = obj.value(QStringLiteral("sourceLanguage")).toString();
     out.language = obj.value(QStringLiteral("language")).toString();
-    out.timestampMs = readInt64(obj, QStringLiteral("timestampMs"));
+    out.timestampMs = readMeetingArchiveInt64(obj, QStringLiteral("timestampMs"));
     out.isFinal = obj.value(QStringLiteral("isFinal")).toBool(true);
     out.isLocalSpeaker = obj.value(QStringLiteral("isLocalSpeaker")).toBool(false);
     out.isAgentGenerated = obj.value(QStringLiteral("isAgentGenerated")).toBool(false);
@@ -164,9 +123,9 @@ MeetingMinutesDocument deserializeMinutes(const QJsonObject &obj) {
     MeetingMinutesDocument m;
     m.meetingId = obj.value(QStringLiteral("meetingId")).toString();
     m.meetingTitle = obj.value(QStringLiteral("meetingTitle")).toString();
-    m.generatedAtMs = readInt64(obj, QStringLiteral("generatedAtMs"));
-    m.meetingStartedAtMs = readInt64(obj, QStringLiteral("meetingStartedAtMs"));
-    m.meetingEndedAtMs = readInt64(obj, QStringLiteral("meetingEndedAtMs"));
+    m.generatedAtMs = readMeetingArchiveInt64(obj, QStringLiteral("generatedAtMs"));
+    m.meetingStartedAtMs = readMeetingArchiveInt64(obj, QStringLiteral("meetingStartedAtMs"));
+    m.meetingEndedAtMs = readMeetingArchiveInt64(obj, QStringLiteral("meetingEndedAtMs"));
     for (const QJsonValue &v : obj.value(QStringLiteral("participants")).toArray()) {
         const QString s = v.toString().trimmed();
         if (!s.isEmpty()) {
@@ -233,9 +192,7 @@ QString MeetingTranscriptStore::accountScopeKey(
 
 QString MeetingTranscriptStore::archiveFilePath(
     const QString &accountScope, const QString &meetingId) const {
-    const QString safeScope = sanitizePathSegment(accountScope, QStringLiteral("anonymous"));
-    const QString safeMeeting = sanitizePathSegment(meetingId, QStringLiteral("meeting"));
-    return QDir(QDir(_baseDirectory).filePath(safeScope)).filePath(safeMeeting + QStringLiteral(".json"));
+    return meetingArchivePath(_baseDirectory, accountScope, meetingId);
 }
 
 bool MeetingTranscriptStore::hasArchive(
@@ -248,32 +205,20 @@ bool MeetingTranscriptStore::hasArchive(
 }
 
 MeetingTranscriptArchive MeetingTranscriptStore::loadArchive(
-    const QString &accountScope, const QString &meetingId) const {
+    const QString &accountScope, const QString &meetingId, bool *writable) const {
     MeetingTranscriptArchive result;
-    if (meetingId.trimmed().isEmpty()) {
-        return result;
-    }
-    QFile file(archiveFilePath(accountScope, meetingId));
-    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
-        return result;
-    }
-    if (file.size() <= 0 || file.size() > kMaxArchiveFileBytes) {
-        return result;
-    }
-    QJsonParseError err;
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        return result;
-    }
-    const QJsonObject root = doc.object();
-    if (root.value(QStringLiteral("version")).toInt() != kTranscriptStorageSchemaVersion) {
-        return result;
-    }
-
+    if (writable) *writable = false;
+    if (meetingId.trimmed().isEmpty()) return result;
+    const auto source = readHistoryObject(archiveFilePath(accountScope, meetingId),
+        kTranscriptStorageSchemaVersion, QStringLiteral("entries"), kMaxArchiveFileBytes, true);
+    if (!source) return result;
+    if (writable) *writable = true;
+    if (source->isEmpty()) return result;
+    const auto &root = *source;
     result.schemaVersion = kTranscriptStorageSchemaVersion;
     result.meetingId = root.value(QStringLiteral("meetingId")).toString();
     result.meetingTitle = root.value(QStringLiteral("meetingTitle")).toString();
-    result.updatedAtMs = readInt64(root, QStringLiteral("updatedAtMs"));
+    result.updatedAtMs = readMeetingArchiveInt64(root, QStringLiteral("updatedAtMs"));
     const QJsonValue e2eeVal = root.value(QStringLiteral("e2eeRequired"));
     if (e2eeVal.isBool()) {
         result.e2eeRequired = e2eeVal.toBool();
@@ -357,7 +302,9 @@ bool MeetingTranscriptStore::saveMinutes(
     if (meetingId.trimmed().isEmpty()) {
         return false;
     }
-    MeetingTranscriptArchive archive = loadArchive(accountScope, meetingId);
+    bool writable = false;
+    MeetingTranscriptArchive archive = loadArchive(accountScope, meetingId, &writable);
+    if (!writable) return false;
     archive.schemaVersion = kTranscriptStorageSchemaVersion;
     archive.meetingId = meetingId.trimmed();
     if (archive.meetingTitle.trimmed().isEmpty() && !minutes.meetingTitle.trimmed().isEmpty()) {

@@ -1736,9 +1736,33 @@ struct SharedTextureCacheEntry {
     ComPtr<ID3D11Texture2D> opened_texture;
 };
 
+// Scoped to an owned preflight attempt (including retirement on timeout).
+// Even with a common D3D device the six AMF contexts/components are independent.
+class AmfPreflightDeviceScope final {
+public:
+    ComPtr<ID3D11Device> Borrow(LUID adapter) {
+        const std::lock_guard lock(mutex_);
+        return device_ && adapter.LowPart == luid_.LowPart && adapter.HighPart == luid_.HighPart
+            ? device_ : ComPtr<ID3D11Device>{};
+    }
+
+    void Remember(LUID adapter, ID3D11Device* device) {
+        const std::lock_guard lock(mutex_);
+        if (!device_) {
+            device_ = device;
+            luid_ = adapter;
+        }
+    }
+private:
+    std::mutex mutex_;
+    ComPtr<ID3D11Device> device_;
+    LUID luid_{};
+};
+
 class D3d11AmfBackend final {
 public:
-    explicit D3d11AmfBackend(Codec codec) : codec_(codec) {}
+    explicit D3d11AmfBackend(Codec codec, std::shared_ptr<AmfPreflightDeviceScope> scope)
+        : codec_(codec), preflight_scope_(std::move(scope)) {}
     ~D3d11AmfBackend() {
         Close();
         if (slots_ && !InputsRetired()) {
@@ -1759,7 +1783,9 @@ public:
         return OpenInternal(config, /*preserve_external_device=*/false);
     }
 
-    Status OpenInternal(const Config& config, bool preserve_external_device) {
+    Status OpenInternal(const Config& config, bool preserve_external_device,
+                        ComPtr<ID3D11Device> rate_change_device = {}) {
+        const LUID rate_change_luid = session_.adapter_luid();
         CloseInternal(/*clear_external_device=*/!preserve_external_device);
         std::string retirement_reason;
         if (HardwareEncoderProbes().Check(HardwareEncoderVendor::kAmf,
@@ -1814,15 +1840,35 @@ public:
             }
             found_amd = true;
             capability_ = DescribeAdapter(index, desc, codec_);
-            last_status = session_.Open(
-                adapter.Get(), desc, &capability_,
-                has_external_luid ? external_device_.Get() : nullptr);
-            if (last_status == Status::kOk) {
-                last_status = InitializeEncoder();
-            } else {
+            const auto initialize = [&](ID3D11Device* device) {
+                const auto status = session_.Open(adapter.Get(), desc, &capability_, device);
+                if (status == Status::kOk) return InitializeEncoder();
                 error_ = capability_.reason;
+                return status;
+            };
+            ComPtr<ID3D11Device> reusable_device;
+            if (!has_external_luid) {
+                if (rate_change_device && desc.AdapterLuid.LowPart == rate_change_luid.LowPart &&
+                    desc.AdapterLuid.HighPart == rate_change_luid.HighPart) {
+                    reusable_device = rate_change_device;
+                } else if (preflight_scope_) {
+                    reusable_device = preflight_scope_->Borrow(desc.AdapterLuid);
+                }
+            }
+            last_status = initialize(has_external_luid ? external_device_.Get() : reusable_device.Get());
+            if (last_status != Status::kOk && reusable_device) {
+                const std::string operation_error = error_;
+                CloseInternal(/*clear_external_device=*/!preserve_external_device);
+                if (retirement_failed_) {
+                    return Fail(Status::kError, operation_error + "; " + close_error_);
+                }
+                reusable_device.Reset();
+                rate_change_device.Reset();
+                capability_ = DescribeAdapter(index, desc, codec_);
+                last_status = initialize(nullptr);
             }
             if (last_status == Status::kOk) {
+                if (preflight_scope_) preflight_scope_->Remember(desc.AdapterLuid, session_.device());
                 initialized_ = true;
                 need_idr_ = true;
                 error_.clear();
@@ -1862,7 +1908,12 @@ public:
                          << (codec_ == Codec::kH264 ? "H264" : "H265")
                          << " action=close_reinitialize bitrate="
                          << rates.bitrate_bps << " fps=" << rates.framerate_fps;
-        return OpenInternal(config, /*preserve_external_device=*/static_cast<bool>(external_device_));
+        // Rebuild the AMF encoder with fresh rate-dependent headers, not a new
+        // same-adapter D3D device. A rejected reuse still gets a fresh-device attempt.
+        const bool external = static_cast<bool>(external_device_);
+        const bool reuse_owned_device = codec_ == Codec::kH264 && !external;
+        return OpenInternal(config, /*preserve_external_device=*/external,
+            reuse_owned_device ? ComPtr<ID3D11Device>{session_.device()} : ComPtr<ID3D11Device>{});
     }
 
     // An idle capture-pool lease on the same device can be submitted directly.
@@ -2747,6 +2798,7 @@ private:
     }
 
     const Codec codec_;
+    const std::shared_ptr<AmfPreflightDeviceScope> preflight_scope_;
     Config config_;
     AmfCapability capability_;
     bool direct_input_rejected_ = false;
@@ -2788,7 +2840,8 @@ struct AmfWorkerResult {
 
 class D3d11AmfBackendWorker final {
 public:
-    explicit D3d11AmfBackendWorker(Codec codec) : codec_(codec) {}
+    explicit D3d11AmfBackendWorker(Codec codec, std::shared_ptr<AmfPreflightDeviceScope> scope = {})
+        : codec_(codec), preflight_scope_(std::move(scope)) {}
     ~D3d11AmfBackendWorker() { Close(); }
 
     Info GetInfo() const {
@@ -2809,7 +2862,7 @@ public:
         }
         try {
             worker_ = std::make_unique<Worker>(
-                std::make_unique<D3d11AmfBackend>(codec_),
+                std::make_unique<D3d11AmfBackend>(codec_, preflight_scope_),
                 [](D3d11AmfBackend& backend) {
                     backend.Close();
                     return Snapshot(backend, backend.LastCloseStatus());
@@ -2977,6 +3030,7 @@ private:
     }
 
     const Codec codec_;
+    const std::shared_ptr<AmfPreflightDeviceScope> preflight_scope_;
     std::unique_ptr<Worker> worker_;
     std::uint32_t framerate_ = 0;
     std::string error_;
@@ -3503,11 +3557,26 @@ void EnsureD3d11AmfCodecHooksRegistered() {
             [](const webrtc::SdpVideoFormat& format) {
                 return CreateD3d11AmfHardwareEncoder(format);
             };
+        hooks.make_d3d11_amf_preflight_factory = MakeD3d11AmfPreflightFactory;
         RegisterDesktopCodecHooks(std::move(hooks));
     });
 }
 
 }  // namespace
+
+std::function<std::unique_ptr<webrtc::VideoEncoder>(const webrtc::SdpVideoFormat&)>
+MakeD3d11AmfPreflightFactory() {
+    auto scope = std::make_shared<AmfPreflightDeviceScope>();
+    return [scope = std::move(scope)](const webrtc::SdpVideoFormat& format)
+            -> std::unique_ptr<webrtc::VideoEncoder> {
+        if (!webrtc::IsBackendH264FormatSupported(NormalizeAmfH264ProbeFormat(format))) {
+            return nullptr;
+        }
+        return std::make_unique<D3d11AmfVideoEncoder>(format,
+            std::make_unique<D3d11AmfBackendWorker>(Codec::kH264, scope),
+            webrtc::BackendFailurePolicy::kDefault);
+    };
+}
 
 std::unique_ptr<webrtc::VideoEncoder> CreateD3d11AmfHardwareEncoder(
     const webrtc::SdpVideoFormat& format,

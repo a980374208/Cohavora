@@ -110,6 +110,8 @@ namespace webrtc_checks_impl {
 }
 }
 
+#include "rtc/sampled_codec_observers.h"
+
 namespace livekit {
 
 namespace {
@@ -146,6 +148,7 @@ enum VideoEncoderCapabilityFlag : unsigned {
 #if !defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 std::atomic<unsigned> video_encoder_capability_flags{0};
 std::mutex video_encoder_capability_probe_mutex;
+std::mutex video_encoder_capability_commit_mutex;
 std::atomic<uint64_t> video_encoder_capability_generation{1};
 std::atomic<uint64_t> video_encoder_capability_probed_generation{0};
 #else
@@ -1613,13 +1616,17 @@ public:
             }
         }
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-        return CreateRegularEncoderWithState(
+        auto encoder = CreateRegularEncoderWithState(
             env, format, simulcast_factory_.get(),
             linux_preference_, linux_plan_, linux_approved_h264_);
 #else
-        return CreateRegularEncoderWithState(
+        auto encoder = CreateRegularEncoderWithState(
             env, format, simulcast_factory_.get(), preference_override_);
 #endif
+        if (encoder) {
+            return std::make_unique<telemetry::sampled::Encoder>(std::move(encoder));
+        }
+        return encoder;
     }
 
 private:
@@ -1816,6 +1823,8 @@ public:
         const webrtc::Environment& env,
         const webrtc::SdpVideoFormat& format) override {
         const auto observed = [](std::unique_ptr<webrtc::VideoDecoder> decoder) {
+            if (decoder)
+                decoder = std::make_unique<telemetry::sampled::Decoder>(std::move(decoder));
 #if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
             if (decoder) decoder = std::make_unique<CountedDecoder>(std::move(decoder));
 #endif
@@ -1947,6 +1956,10 @@ void RegisterDesktopCodecHooks(DesktopCodecHooks hooks) {
     if (hooks.create_d3d11_amf_hardware_encoder) {
         stored.create_d3d11_amf_hardware_encoder =
             std::move(hooks.create_d3d11_amf_hardware_encoder);
+    }
+    if (hooks.make_d3d11_amf_preflight_factory) {
+        stored.make_d3d11_amf_preflight_factory =
+            std::move(hooks.make_d3d11_amf_preflight_factory);
     }
     if (hooks.is_h265_decoder_available) {
         stored.is_h265_decoder_available =
@@ -2586,6 +2599,7 @@ void InvalidateVideoEncoderCapabilities(LinuxEncoderCapabilityReason reason) {
 }
 #else
 void InvalidateVideoEncoderCapabilities() {
+    std::lock_guard<std::mutex> commit_lock(video_encoder_capability_commit_mutex);
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
     if (HardwareRetirementFailed()) {
         video_encoder_capability_flags.store(kCapabilitiesReady, std::memory_order_release);
@@ -2676,6 +2690,7 @@ void ProbeVideoEncoderCapabilities() {
     // Software discovery must not set any vendor hardware capability bits.
     (void)CachedSoftwareFormats();
 #endif
+    std::lock_guard<std::mutex> commit_lock(video_encoder_capability_commit_mutex);
     bool retired = platform_codec_hardware_retirement_failed.load(std::memory_order_acquire);
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
     retired = retired || HardwareRetirementFailed();
@@ -3049,8 +3064,15 @@ VideoEncoderPreflightResult PreflightVideoEncoder(
                         const auto status =
                             webrtc::external_encoder::HardwareEncoderProbes().Run(
                                 vendor, nullptr, [&](std::string*) {
+                                    auto scoped_factory = factory;
+                                    if (vendor == Vendor::kAmf) {
+                                        const auto hooks = GetDesktopCodecHooks();
+                                        if (hooks.make_d3d11_amf_preflight_factory) {
+                                            scoped_factory = hooks.make_d3d11_amf_preflight_factory();
+                                        }
+                                    }
                                     checked = group.Check(
-                                        request, format, backend, factory, cancelled);
+                                        request, format, backend, scoped_factory, cancelled);
                                     using Status = webrtc::external_encoder::Status;
                                     return checked.status == PreflightStatus::RetirementFailed
                                         ? Status::kRetirementFailed
@@ -3790,7 +3812,7 @@ bool WebRTCManager::InitializeLocked() {
     pcf_deps.network_thread = network_thread_.get();
     pcf_deps.worker_thread = worker_thread_.get();
     pcf_deps.signaling_thread = signaling_thread_.get();
-    pcf_deps.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
+    pcf_deps.event_log_factory = std::make_unique<telemetry::sampled::Factory>();
     pcf_deps.env = env;
     if (network_thread_) {
         pcf_deps.socket_factory = network_thread_->socketserver();
