@@ -256,6 +256,7 @@ internal class MeetingAssistantSession(
     private var activeSessionId: String = ""
     private var chatMode: AiChatMode = AiChatMode.Agent
     private var e2eeContextAuthorized: Boolean = false
+    private var pendingPersistence: Pair<String, List<CopilotSessionData>>? = null
     private var persistenceListener: ((String, List<CopilotSessionData>) -> Unit)? = null
     private var cachedSessionSummaries: List<CopilotSessionSummaryUi>? = null
 
@@ -283,6 +284,7 @@ internal class MeetingAssistantSession(
 
     fun setPersistenceListener(listener: ((String, List<CopilotSessionData>) -> Unit)?) {
         synchronized(lock) {
+            pendingPersistence = null
             persistenceListener = listener
         }
     }
@@ -2220,9 +2222,17 @@ internal class MeetingAssistantSession(
                     if (!inMeeting || !allowMeetingData) continue
                     val q = state.qosMetrics
                     val info = if (q.available) {
-                        "rttMs=${q.rttMs}, packetLoss=${q.packetLossPercent}%, uplinkKbps=${q.uplinkKbps}, downlinkKbps=${q.downlinkKbps}, renderer=${state.rendererMetrics.rendererModeLabel}"
+                        val parts = ArrayList<String>(6)
+                        if (q.rttMs.isFinite() && q.rttMs >= 0.0) parts.add("rttMs=${q.rttMs}")
+                        if (q.packetLossPercent.isFinite() && q.packetLossPercent >= 0.0) {
+                            parts.add("packetLoss=${q.packetLossPercent}%")
+                        }
+                        if (q.uplinkKbps >= 0) parts.add("uplinkKbps=${q.uplinkKbps}")
+                        if (q.downlinkKbps >= 0) parts.add("downlinkKbps=${q.downlinkKbps}")
+                        parts.add("renderer=${SafeLogRedactor.redactText(state.rendererMetrics.rendererModeLabel)}")
+                        parts.joinToString(", ")
                     } else {
-                        "telemetry sampling pending; renderer=${state.rendererMetrics.rendererModeLabel}"
+                        "telemetry sampling pending; renderer=${SafeLogRedactor.redactText(state.rendererMetrics.rendererModeLabel)}"
                     }
                     sections.add("[Context #telemetry]\n$info")
                 }
@@ -2772,14 +2782,17 @@ internal class MeetingAssistantSession(
                 messages = s.uiMessages.takeLast(MAX_MESSAGES_PER_SESSION).map { it.copy(isStreaming = false) },
             )
         }
-        return activeSessionId to list
+        return (activeSessionId to list).also { pendingPersistence = it }
     }
 
     private fun notifyPersistence(snapshot: Pair<String, List<CopilotSessionData>>?) {
-        val listener = synchronized(lock) { persistenceListener } ?: return
-        if (snapshot != null) {
-            listener(snapshot.first, snapshot.second)
+        if (snapshot == null) return
+        val listener = synchronized(lock) {
+            if (pendingPersistence !== snapshot) return
+            pendingPersistence = null
+            persistenceListener
         }
+        listener?.invoke(snapshot.first, snapshot.second)
     }
 
     private fun summarizeToolJson(json: JSONObject): String {

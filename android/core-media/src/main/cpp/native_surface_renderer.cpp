@@ -7,6 +7,7 @@
 #include <GLES2/gl2ext.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <android/log.h>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -46,6 +47,24 @@ struct AHardwareBuffer;
 #ifndef EGL_UNSIGNALED_KHR
 #define EGL_UNSIGNALED_KHR 0x30F3
 #endif
+#ifndef EGL_TIMESTAMPS_ANDROID
+#define EGL_TIMESTAMPS_ANDROID 0x3430
+#endif
+#ifndef EGL_RENDERING_COMPLETE_TIME_ANDROID
+#define EGL_RENDERING_COMPLETE_TIME_ANDROID 0x3435
+#endif
+#ifndef EGL_COMPOSITION_LATCH_TIME_ANDROID
+#define EGL_COMPOSITION_LATCH_TIME_ANDROID 0x3436
+#endif
+#ifndef EGL_DISPLAY_PRESENT_TIME_ANDROID
+#define EGL_DISPLAY_PRESENT_TIME_ANDROID 0x343A
+#endif
+#ifndef EGL_TIMESTAMP_PENDING_ANDROID
+#define EGL_TIMESTAMP_PENDING_ANDROID static_cast<EGLnsecsANDROID>(-2)
+#endif
+#ifndef EGL_TIMESTAMP_INVALID_ANDROID
+#define EGL_TIMESTAMP_INVALID_ANDROID static_cast<EGLnsecsANDROID>(-1)
+#endif
 
 namespace {
 
@@ -62,6 +81,28 @@ using FnEglDupNativeFenceFdAndroid = EGLint(EGLAPIENTRYP)(EGLDisplay, EGLSyncKHR
 using FnEglGetSyncAttribKhr = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLSyncKHR, EGLint, EGLint*);
 using FnGlEglImageTargetTexture2DOes = void(GL_APIENTRYP)(GLenum, GLeglImageOES);
 using FnAHardwareBufferDescribe = void (*)(const AHardwareBuffer*, AHardwareBuffer_Desc*);
+using FnEglGetNextFrameIdAndroid = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLSurface, EGLuint64KHR*);
+using FnEglGetFrameTimestampSupportedAndroid = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLSurface, EGLint);
+using FnEglGetFrameTimestampsAndroid = EGLBoolean(EGLAPIENTRYP)(
+    EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint*, EGLnsecsANDROID*);
+
+bool HasEglExtension(const char* extensions, const char* target) {
+    if (!extensions || !target) return false;
+    const size_t targetLen = std::strlen(target);
+    if (targetLen == 0) return false;
+    const char* cur = extensions;
+    while (*cur) {
+        while (*cur == ' ') ++cur;
+        if (!*cur) break;
+        const char* end = cur;
+        while (*end && *end != ' ') ++end;
+        if (static_cast<size_t>(end - cur) == targetLen && std::strncmp(cur, target, targetLen) == 0) {
+            return true;
+        }
+        cur = end;
+    }
+    return false;
+}
 
 struct EglRendererContext {
     EGLDisplay display = EGL_NO_DISPLAY;
@@ -94,6 +135,10 @@ struct EglRendererContext {
     FnEglGetSyncAttribKhr getSyncAttrib = nullptr;
     FnGlEglImageTargetTexture2DOes imageTargetTex2D = nullptr;
     FnAHardwareBufferDescribe describeHardwareBuffer = nullptr;
+    bool hasFrameTimestampsExtension = false;
+    FnEglGetNextFrameIdAndroid getNextFrameId = nullptr;
+    FnEglGetFrameTimestampSupportedAndroid getFrameTimestampSupported = nullptr;
+    FnEglGetFrameTimestampsAndroid getFrameTimestamps = nullptr;
 
     std::vector<uint8_t> scratchPlane;
 };
@@ -103,6 +148,9 @@ struct EglWindowSurface {
     EGLSurface surface = EGL_NO_SURFACE;
     int width = 0;
     int height = 0;
+    bool timestampsSupported = false;
+    bool timestampsProbed = false;
+    bool timestampsLogged = false;
 };
 
 GLuint CompileShader(GLenum kind, const char* src) {
@@ -371,10 +419,7 @@ jboolean DrawI420WithUploader(
     glDisableVertexAttribArray(ctx->i420UvLoc);
 
     const bool ok = (glGetError() == GL_NO_ERROR);
-    if (ok) {
-        eglSwapBuffers(ctx->display, win->surface);
-    }
-    return ok ? JNI_TRUE : JNI_FALSE;
+    return ok && eglSwapBuffers(ctx->display, win->surface) == EGL_TRUE ? JNI_TRUE : JNI_FALSE;
 }
 
 constexpr const char* kCommonVert = R"(
@@ -529,6 +574,18 @@ RENDER_JNI(jlong, nativeCreateContext)(JNIEnv*, jclass) {
         eglGetProcAddress("glEGLImageTargetTexture2DOES"));
     ctx->describeHardwareBuffer = reinterpret_cast<FnAHardwareBufferDescribe>(
         dlsym(RTLD_DEFAULT, "AHardwareBuffer_describe"));
+
+    const char* eglExts = eglQueryString(ctx->display, EGL_EXTENSIONS);
+    ctx->getNextFrameId = reinterpret_cast<FnEglGetNextFrameIdAndroid>(
+        eglGetProcAddress("eglGetNextFrameIdANDROID"));
+    ctx->getFrameTimestampSupported = reinterpret_cast<FnEglGetFrameTimestampSupportedAndroid>(
+        eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
+    ctx->getFrameTimestamps = reinterpret_cast<FnEglGetFrameTimestampsAndroid>(
+        eglGetProcAddress("eglGetFrameTimestampsANDROID"));
+    ctx->hasFrameTimestampsExtension =
+        HasEglExtension(eglExts, "EGL_ANDROID_get_frame_timestamps") &&
+        ctx->getNextFrameId != nullptr &&
+        ctx->getFrameTimestamps != nullptr;
 
     contexts.acquire();
     return reinterpret_cast<jlong>(ctx.release());
@@ -737,10 +794,10 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
                     ctx->destroySync(ctx->display, sync);
                 }
             }
-            if (fenceFd < 0 && !alreadySignaled) {
+            ok = eglSwapBuffers(ctx->display, win->surface) == EGL_TRUE;
+            if (ok && fenceFd < 0 && !alreadySignaled) {
                 glFinish();
             }
-            eglSwapBuffers(ctx->display, win->surface);
         }
     }
 
@@ -749,6 +806,7 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
 
     if (!ok) {
         glFinish();
+        if (fenceFd >= 0) close(fenceFd);
         return kDrawFailed;
     }
 
@@ -815,6 +873,95 @@ RENDER_JNI(jboolean, nativeDrawI420Direct)(
             glBindTexture(GL_TEXTURE_2D, ctx->yuvTex[2]);
             return UploadPackedDirectPlane(env, ctx, vBuf, vBytes, cw, ch, vStride);
         });
+}
+
+RENDER_JNI(jboolean, nativeEnableWindowTimestamps)(
+    JNIEnv*, jclass, jlong ctxHandle, jlong windowHandle) {
+    auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
+    auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
+    if (!ctx || !win || ctx->display == EGL_NO_DISPLAY || win->surface == EGL_NO_SURFACE) {
+        return JNI_FALSE;
+    }
+    if (win->timestampsProbed) {
+        return win->timestampsSupported ? JNI_TRUE : JNI_FALSE;
+    }
+    win->timestampsProbed = true;
+    bool attrOk = false;
+    bool displaySupported = false;
+    bool latchSupported = false;
+    bool renderSupported = false;
+    if (ctx->hasFrameTimestampsExtension) {
+        attrOk = eglSurfaceAttrib(
+            ctx->display, win->surface, EGL_TIMESTAMPS_ANDROID, EGL_TRUE) == EGL_TRUE;
+        if (attrOk && ctx->getFrameTimestampSupported) {
+            displaySupported = ctx->getFrameTimestampSupported(
+                ctx->display, win->surface, EGL_DISPLAY_PRESENT_TIME_ANDROID) == EGL_TRUE;
+            latchSupported = ctx->getFrameTimestampSupported(
+                ctx->display, win->surface, EGL_COMPOSITION_LATCH_TIME_ANDROID) == EGL_TRUE;
+            renderSupported = ctx->getFrameTimestampSupported(
+                ctx->display, win->surface, EGL_RENDERING_COMPLETE_TIME_ANDROID) == EGL_TRUE;
+        }
+    }
+    win->timestampsSupported = attrOk && displaySupported;
+    if (!win->timestampsLogged) {
+        win->timestampsLogged = true;
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            "CohavoraEglTs",
+            "[EglTimestamps] ext=%d attr=%d display=%d latch=%d render=%d",
+            ctx->hasFrameTimestampsExtension ? 1 : 0,
+            attrOk ? 1 : 0,
+            displaySupported ? 1 : 0,
+            latchSupported ? 1 : 0,
+            renderSupported ? 1 : 0);
+    }
+    return win->timestampsSupported ? JNI_TRUE : JNI_FALSE;
+}
+
+RENDER_JNI(jlong, nativeBeginFrameTimestamp)(
+    JNIEnv*, jclass, jlong ctxHandle, jlong windowHandle) {
+    auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
+    auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
+    if (!ctx || !win || ctx->display == EGL_NO_DISPLAY || win->surface == EGL_NO_SURFACE ||
+        !win->timestampsSupported || !ctx->getNextFrameId) {
+        return -1;
+    }
+    EGLuint64KHR nextId = 0;
+    if (ctx->getNextFrameId(ctx->display, win->surface, &nextId) != EGL_TRUE) {
+        return -1;
+    }
+    if (nextId > static_cast<EGLuint64KHR>(std::numeric_limits<jlong>::max())) {
+        return -1;
+    }
+    return static_cast<jlong>(nextId);
+}
+
+RENDER_JNI(jlong, nativePollFrameTimestamp)(
+    JNIEnv*, jclass, jlong ctxHandle, jlong windowHandle, jlong eglFrameId) {
+    auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
+    auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
+    if (!ctx || !win || ctx->display == EGL_NO_DISPLAY || win->surface == EGL_NO_SURFACE ||
+        !win->timestampsSupported || !ctx->getFrameTimestamps || eglFrameId < 0) {
+        return -1;
+    }
+    const EGLint tsName = EGL_DISPLAY_PRESENT_TIME_ANDROID;
+    EGLnsecsANDROID value = EGL_TIMESTAMP_INVALID_ANDROID;
+    if (ctx->getFrameTimestamps(
+            ctx->display,
+            win->surface,
+            static_cast<EGLuint64KHR>(eglFrameId),
+            1,
+            &tsName,
+            &value) != EGL_TRUE) {
+        return -1;
+    }
+    if (value == EGL_TIMESTAMP_PENDING_ANDROID) {
+        return -2;
+    }
+    if (value == EGL_TIMESTAMP_INVALID_ANDROID || value < 0) {
+        return -1;
+    }
+    return static_cast<jlong>(value);
 }
 
 RENDER_JNI(void, nativeCloseFd)(JNIEnv*, jclass, jint fd) {

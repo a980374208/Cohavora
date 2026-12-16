@@ -259,12 +259,17 @@ export function createDefaultVideoEffectConfig(): VideoEffectConfigUi {
   };
 }
 
-export function normalizeVideoEffectConfig(cfg: VideoEffectConfigUi): VideoEffectConfigUi {
-  const cleanPluginId: string = cfg.externalPlugin.activePluginId.trim();
-  const cleanParamsRaw: string = cfg.externalPlugin.pluginParamsJson.trim();
-  const cleanParamsObj: Record<string, Object> | null =
-    cleanParamsRaw.length > 0 ? JsonFieldReader.parseRecord(cleanParamsRaw) : null;
+function videoPluginParams(cfg: VideoEffectConfigUi): Record<string, Object> {
+  const raw: string = cfg.externalPlugin.pluginParamsJson.trim();
+  return raw.length > 0 ? (JsonFieldReader.parseRecord(raw) ?? {}) : {};
+}
 
+export function normalizeVideoEffectConfig(cfg: VideoEffectConfigUi): VideoEffectConfigUi {
+  return normalizeVideoFields(cfg, videoPluginParams(cfg));
+}
+
+function normalizeVideoFields(cfg: VideoEffectConfigUi, params: Record<string, Object>): VideoEffectConfigUi {
+  const cleanPluginId: string = cfg.externalPlugin.activePluginId.trim();
   return {
     schemaVersion: 1,
     virtualBackground: {
@@ -297,7 +302,7 @@ export function normalizeVideoEffectConfig(cfg: VideoEffectConfigUi): VideoEffec
     externalPlugin: {
       activePluginId: cleanPluginId,
       active: cfg.externalPlugin.active && cleanPluginId.length > 0,
-      pluginParamsJson: cleanParamsObj !== null ? JSON.stringify(cleanParamsObj) : '{}'
+      pluginParamsJson: JSON.stringify(params)
     }
   };
 }
@@ -341,9 +346,8 @@ export function hasAnyActiveVideoEffect(cfg: VideoEffectConfigUi): boolean {
 }
 
 export function videoEffectConfigToJson(cfg: VideoEffectConfigUi): string {
-  const norm: VideoEffectConfigUi = normalizeVideoEffectConfig(cfg);
-  const pluginParamsRec: Record<string, Object> =
-    JsonFieldReader.parseRecord(norm.externalPlugin.pluginParamsJson) ?? {};
+  const pluginParamsRec: Record<string, Object> = videoPluginParams(cfg);
+  const norm: VideoEffectConfigUi = normalizeVideoFields(cfg, pluginParamsRec);
 
   const vbObj: Record<string, Object> = {
     'mode': norm.virtualBackground.mode,

@@ -55,7 +55,7 @@ export class OhosUpdateController {
   private state: AppUpdateUiState = createIdleAppUpdateUiState();
   private listeners: Array<(next: AppUpdateUiState) => void> = [];
   private activeDownloadSession: rcp.Session | null = null;
-  private downloadCancelled: boolean = false;
+  private downloadGeneration: number = 0;
   private allowCleartext: boolean = false;
   private lastIsDebugBuild: boolean = false;
 
@@ -419,7 +419,7 @@ export class OhosUpdateController {
   }
 
   public cancelDownload(): void {
-    this.downloadCancelled = true;
+    this.downloadGeneration++;
     const sess: rcp.Session | null = this.activeDownloadSession;
     this.activeDownloadSession = null;
     if (sess !== null) {
@@ -447,13 +447,13 @@ export class OhosUpdateController {
     }
   }
 
-  private async computeFileSha256HexAsync(filePath: string): Promise<string> {
+  private async computeFileSha256HexAsync(filePath: string, generation: number): Promise<string> {
     const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
     const file: fs.File = await fs.open(filePath, fs.OpenMode.READ_ONLY);
     try {
       const readBuf: ArrayBuffer = new ArrayBuffer(SHA256_READ_CHUNK_BYTES);
       while (true) {
-        if (this.downloadCancelled) {
+        if (generation !== this.downloadGeneration) {
           throw new Error('Download cancelled');
         }
         const bytesRead: number = await fs.read(file.fd, readBuf);
@@ -479,8 +479,9 @@ export class OhosUpdateController {
     if (info === null || info.downloadUrl.trim().length === 0) {
       return;
     }
-    this.lastIsDebugBuild = this.isDebugBuild(context);
-    if (!info.signatureVerified || (!this.lastIsDebugBuild && info.sha256Hex.length !== 64)) {
+    const debugBuild: boolean = this.isDebugBuild(context);
+    this.lastIsDebugBuild = debugBuild;
+    if (!info.signatureVerified || (!debugBuild && info.sha256Hex.length !== 64)) {
       this.emit({
         phase: AppUpdateCheckPhase.ERROR,
         info: info,
@@ -510,22 +511,24 @@ export class OhosUpdateController {
       return;
     }
 
+    const generation: number = this.downloadGeneration + 1;
     this.cancelDownload();
-    this.downloadCancelled = false;
+    if (generation !== this.downloadGeneration) return;
 
-    const destPath: string = `${context.cacheDir}/cohavora_update_${info.latestVersionCode}.hap`;
+    const destPath: string = `${context.cacheDir}/cohavora_update_${info.latestVersionCode}_${generation}.hap`;
     try {
       await fs.unlink(destPath);
     } catch (uPreErr) {
       CohavoraLogger.debug(LOG_TAG, 'download.preClean', CohavoraLogger.formatSafeError(uPreErr as Object));
     }
 
+    if (generation !== this.downloadGeneration) return;
     let lastPct: number = -1;
     const session: rcp.Session = this.createSecuredRcpSession(
       10000,
       60000,
       (totalSize: number, transferredSize: number) => {
-        if (this.downloadCancelled) {
+        if (generation !== this.downloadGeneration || this.activeDownloadSession === null) {
           return;
         }
         const pct: number = totalSize > 0
@@ -558,19 +561,13 @@ export class OhosUpdateController {
         sourceLabel: 'private'
       });
 
+      if (generation !== this.downloadGeneration) return;
       const resp: rcp.Response = await session.downloadToFile(dlEval.canonicalUrl, {
         kind: 'file',
         file: destPath
       });
 
-      if (this.downloadCancelled) {
-        try {
-          await fs.unlink(destPath);
-        } catch (uCancelErr) {
-          CohavoraLogger.debug(LOG_TAG, 'download.cancelUnlink', CohavoraLogger.formatSafeError(uCancelErr as Object));
-        }
-        return;
-      }
+      if (generation !== this.downloadGeneration) throw new Error('Download cancelled');
       if (resp.statusCode >= 300 && resp.statusCode < 400) {
         throw new Error('Update package download redirect blocked');
       }
@@ -578,9 +575,10 @@ export class OhosUpdateController {
         throw new Error(`HTTP ${resp.statusCode}`);
       }
 
-      const actualHex: string = await this.computeFileSha256HexAsync(destPath);
+      const actualHex: string = await this.computeFileSha256HexAsync(destPath, generation);
+      if (generation !== this.downloadGeneration) throw new Error('Download cancelled');
       if (
-        (info.sha256Hex.length === 64 || !this.lastIsDebugBuild) &&
+        (info.sha256Hex.length === 64 || !debugBuild) &&
         actualHex !== info.sha256Hex.toLowerCase()
       ) {
         throw new Error('SHA-256 verification failed');
@@ -596,13 +594,15 @@ export class OhosUpdateController {
         sourceLabel: 'private'
       });
     } catch (err) {
-      CohavoraLogger.warn(LOG_TAG, 'startPrivateDownload', err as Object);
+      if (generation === this.downloadGeneration) {
+        CohavoraLogger.warn(LOG_TAG, 'startPrivateDownload', err as Object);
+      }
       try {
         await fs.unlink(destPath);
       } catch (uErr) {
         CohavoraLogger.debug(LOG_TAG, 'download.failUnlink', CohavoraLogger.formatSafeError(uErr as Object));
       }
-      if (!this.downloadCancelled) {
+      if (generation === this.downloadGeneration) {
         this.emit({
           phase: AppUpdateCheckPhase.ERROR,
           info: info,
@@ -616,11 +616,11 @@ export class OhosUpdateController {
     } finally {
       if (this.activeDownloadSession === session) {
         this.activeDownloadSession = null;
-      }
-      try {
-        session.close();
-      } catch (dErr) {
-        CohavoraLogger.debug(LOG_TAG, 'download.sessionClose', CohavoraLogger.formatSafeError(dErr as Object));
+        try {
+          session.close();
+        } catch (dErr) {
+          CohavoraLogger.debug(LOG_TAG, 'download.sessionClose', CohavoraLogger.formatSafeError(dErr as Object));
+        }
       }
     }
   }

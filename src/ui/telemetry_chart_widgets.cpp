@@ -10,6 +10,9 @@
 #include <map>
 
 namespace MeetingUI {
+QString TelemetryMetricLabel(MetricId id) {
+    return QCoreApplication::translate("MeetingUI",TelemetryMetric(id).label);
+}
 QString TelemetryAvailabilityText(livekit::telemetry::Availability state) {
     using A=livekit::telemetry::Availability;
     switch(state) {
@@ -33,7 +36,9 @@ QString TelemetryReadingText(MetricId id,const MetricReading &r) {
     else if(TelemetryMetric(id).scale==1 && std::holds_alternative<std::int64_t>(r.value))
         value=QString::number(std::get<std::int64_t>(r.value));
     else value=QString::number(*v,'f',2);
-    return value+QStringLiteral(" ")+QString::fromUtf8(TelemetryMetric(id).unit)
+    return (id==MetricId::RenderBindings
+        ? QCoreApplication::translate("MeetingUI", "%1 video streams").arg(value)
+        : value+QStringLiteral(" ")+QString::fromUtf8(TelemetryMetric(id).unit))
         +(r.partial?QCoreApplication::translate("MeetingUI", " · Partial"):QString());
 }
 TelemetryTimeSeriesWidget::TelemetryTimeSeriesWidget(QWidget *parent):QWidget(parent) {
@@ -66,7 +71,7 @@ void TelemetryTimeSeriesWidget::changeEvent(QEvent *event) {
     }
 }
 void TelemetryTimeSeriesWidget::Rebuild() {
-    paths_.clear();legends_.clear();maximum_=1;
+    paths_.clear();fills_.clear();legends_.clear();maximum_=1;
     bool percentBounded=frame_ && !frame_->series.empty();
     double dataMax=0;
     if(frame_) for(const auto &series:frame_->series) {
@@ -85,23 +90,46 @@ void TelemetryTimeSeriesWidget::Rebuild() {
     if(!frame_)return;
     int left=8;
     for(const auto &series:frame_->series) {
-        const auto label=QString::fromUtf8(TelemetryMetric(series.id).label);
+        const auto label=TelemetryMetricLabel(series.id);
         const int w=fontMetrics().horizontalAdvance(label)+24;
         legends_.push_back(QRect(left,4,w,25));left+=w+6;
-        QPainterPath path;bool active=false;
-        if(!hidden_.count(series.id)) for(const auto &point:series.points) {
-            if(!point.value) {active=false;continue;}
-            const QPointF pos(X(point.time),PlotRect().bottom()-*point.value/maximum_*PlotRect().height());
-            if(active && !point.breakBefore) path.lineTo(pos);else path.moveTo(pos);
-            // A single real sample remains visible without interpolating missing data.
-            path.addEllipse(pos,1.5,1.5);path.moveTo(pos);active=true;
+        QPainterPath path, area;
+        QPointF last;
+        bool active = false;
+        const auto finish = [&] {
+            if (!active) return;
+            area.lineTo(last.x(),PlotRect().bottom());
+            area.closeSubpath();
+            path.addEllipse(last,1.8,1.8);
+            active = false;
+        };
+        if (!hidden_.count(series.id)) for (const auto &point : series.points) {
+            if (!point.value || point.breakBefore) finish();
+            if (!point.value) continue;
+            last = QPointF(X(point.time),PlotRect().bottom()-*point.value/maximum_*PlotRect().height());
+            if (!active) {
+                area.moveTo(last.x(),PlotRect().bottom());
+                path.moveTo(last);
+            } else path.lineTo(last);
+            area.lineTo(last);
+            active = true;
         }
+        finish();
+        fills_.push_back(std::move(area));
         paths_.push_back(std::move(path));
     }
 }
 void TelemetryTimeSeriesWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),palette().base());
-    p.setPen(palette().mid().color());p.drawRect(PlotRect());
+    p.setPen(palette().mid().color());
+    p.setBrush(palette().alternateBase());
+    p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),10,10);
+    p.setBrush(Qt::NoBrush);
+    const auto bounds = PlotRect();
+    for (int i=0;i<=4;++i) {
+        const auto y = bounds.top()+bounds.height()*i/4;
+        p.drawLine(QPointF(bounds.left(),y),QPointF(bounds.right(),y));
+    }
     p.setPen(palette().text().color());
     const auto plot=PlotRect();
     p.drawText(QRectF(0,plot.top()-11,plot.left()-6,22),Qt::AlignRight|Qt::AlignVCenter,maximumLabel_);
@@ -120,8 +148,16 @@ void TelemetryTimeSeriesWidget::paintEvent(QPaintEvent*) {
         const auto id=frame_->series[i].id;
         QColor color=property(i%2?"chartSecondaryColor":"chartPrimaryColor").value<QColor>();
         p.setPen(QPen(hidden_.count(id)?palette().mid().color():color,2));
-        p.drawText(legends_[i],Qt::AlignCenter,QString::fromUtf8(TelemetryMetric(id).label));
-        if(!hidden_.count(id)) {p.drawPath(paths_[i]);hasPoint|=!paths_[i].isEmpty();}
+        p.drawText(legends_[i],Qt::AlignCenter,TelemetryMetricLabel(id));
+        if(!hidden_.count(id)) {
+            QLinearGradient fade(0,plot.top(),0,plot.bottom());
+            auto tint=color;
+            tint.setAlpha(52);fade.setColorAt(0,tint);
+            tint.setAlpha(3);fade.setColorAt(1,tint);
+            p.fillPath(fills_[i],fade);
+            p.drawPath(paths_[i]);
+            hasPoint|=!paths_[i].isEmpty();
+        }
     }
     if(!hasPoint) {p.setPen(palette().text().color());p.drawText(PlotRect(),Qt::AlignCenter,QCoreApplication::translate("MeetingUI", "No valid samples in this range"));}
 }
@@ -139,26 +175,36 @@ void TelemetryTimeSeriesWidget::mouseMoveEvent(QMouseEvent *event) {
         for(const auto &point:series.points) {double d=std::abs(X(point.time)-event->pos().x());if(d<distance) {nearest=&point;distance=d;}}
         if(!nearest)continue;
         const double elapsed=std::max(0.0,std::chrono::duration<double>(nearest->time-frame_->timeOrigin).count());
-        lines << QCoreApplication::translate("MeetingUI", "%1 · +%2 s: %3 %4").arg(QString::fromUtf8(TelemetryMetric(series.id).label))
+        lines << QCoreApplication::translate("MeetingUI", "%1 · +%2 s: %3 %4").arg(TelemetryMetricLabel(series.id))
             .arg(elapsed,0,'f',1).arg(nearest->value?QString::number(*nearest->value,'f',2):QCoreApplication::translate("MeetingUI", "Missing"))
             .arg(QString::fromUtf8(TelemetryMetric(series.id).unit));
     }
     if(!lines.isEmpty())QToolTip::showText(event->globalPos(),lines.join('\n'),this);
 }
 void TelemetryTimeSeriesWidget::leaveEvent(QEvent*) {QToolTip::hideText();}
+namespace {
+void PaintPanel(QPainter &p, const QWidget &widget) {
+    p.setRenderHint(QPainter::Antialiasing);
+    p.fillRect(widget.rect(),widget.palette().base());
+    p.setPen(widget.palette().mid().color());
+    p.setBrush(widget.palette().alternateBase());
+    p.drawRoundedRect(QRectF(widget.rect()).adjusted(1,1,-1,-1),10,10);
+    p.setBrush(Qt::NoBrush);
+}
+}
 TelemetryStageBarsWidget::TelemetryStageBarsWidget(QWidget *parent):QWidget(parent) {
     AppTheme::applySurfacePalette(*this,AppTheme::Tone::Dark);
     setMinimumHeight(190);
 }
 void TelemetryStageBarsWidget::SetFrame(StageBarsFramePtr frame) {frame_=std::move(frame);update();}
 void TelemetryStageBarsWidget::paintEvent(QPaintEvent*) {
-    QPainter p(this);p.fillRect(rect(),palette().base());if(!frame_)return;
+    QPainter p(this);PaintPanel(p,*this);if(!frame_)return;
     double maximum=1;
     for(size_t i=0;i<4;++i) {auto v=frame_->readings[i].PlotValue(static_cast<MetricId>(size_t(MetricId::Convert)+i));if(v)maximum=std::max(maximum,*v);}
     for(size_t i=0;i<4;++i) {
         auto id=static_cast<MetricId>(size_t(MetricId::Convert)+i);const auto &r=frame_->readings[i];
         const int y=12+int(i)*43;p.setPen(palette().text().color());
-        p.drawText(10,y+13,QString::fromUtf8(TelemetryMetric(id).label)+QCoreApplication::translate("MeetingUI", ": ")+TelemetryReadingText(id,r));
+        p.drawText(10,y+13,TelemetryMetricLabel(id)+QCoreApplication::translate("MeetingUI", ": ")+TelemetryReadingText(id,r));
         if(auto v=r.PlotValue(id))p.fillRect(QRectF(10,y+20,(width()-20)*(*v/maximum),8),property("chartPrimaryColor").value<QColor>());
     }
 }
@@ -192,7 +238,7 @@ TelemetryHistogramWidget::TelemetryHistogramWidget(QWidget *parent):QWidget(pare
 void TelemetryHistogramWidget::SetFrame(HistogramFrame frame) {frame_=std::move(frame);update();}
 void TelemetryHistogramWidget::SetMode(bool fine,bool percentage) {fine_=fine;percentage_=percentage;update();}
 void TelemetryHistogramWidget::paintEvent(QPaintEvent*) {
-    QPainter p(this);p.fillRect(rect(),palette().base());p.setPen(palette().text().color());
+    QPainter p(this);PaintPanel(p,*this);p.setPen(palette().text().color());
     if(frame_.availability!=livekit::telemetry::Availability::Valid) {
         p.drawText(rect().adjusted(12,12,-12,-12),Qt::AlignCenter,QCoreApplication::translate("MeetingUI", "Frame interval: ")+TelemetryAvailabilityText(frame_.availability));return;
     }
@@ -465,7 +511,7 @@ int TelemetryStallWidget::FindHitIndex(const QPoint &pos) const {
 void TelemetryStallWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(),palette().base());
+    PaintPanel(p,*this);
     p.setPen(palette().text().color());
     p.drawText(12,22,QCoreApplication::translate("MeetingUI", "Stall Intervals · Per-binding, overlapping durations are not additive"));
     if(!frame_) {p.drawText(12,56,QCoreApplication::translate("MeetingUI", "Waiting for session events"));return;}
@@ -865,7 +911,7 @@ QString TelemetryTimelineWidget::Description(size_t index) const {
 void TelemetryTimelineWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.fillRect(rect(),palette().base());
+    PaintPanel(p,*this);
     p.setPen(palette().text().color());
     const QStringList names={QCoreApplication::translate("MeetingUI", "Join / Startup"),QCoreApplication::translate("MeetingUI", "Signaling"),QCoreApplication::translate("MeetingUI", "Local Publish"),
         QCoreApplication::translate("MeetingUI", "Receive / First Frame"),QCoreApplication::translate("MeetingUI", "Reconnect"),QCoreApplication::translate("MeetingUI", "Other Events")};

@@ -15,6 +15,14 @@ import {
   paletteForMode
 } from 'core_designsystem';
 
+import {
+  BUILTIN_VIDEO_EFFECT_SCHEMA_ID,
+  EffectSchemaGroupUi,
+  MediaEffectsUiState,
+  parseEffectSchemaGroups,
+  videoEffectConfigToJson
+} from 'core_media';
+
 export interface VideoEffectsVirtualBgConfig {
   mode: string;
   blurStrength: number;
@@ -275,6 +283,65 @@ export function createPlaceholderVideoPlugin(): VideoPluginCatalogItem {
     supportsInference: false,
     isTrustedForE2ee: true
   };
+}
+
+function schemaControlValue(parsed: Object | null, path: string, defaultValue: string): string {
+  const segments: Array<string> = path.split('.');
+  let cursor: Object | null = parsed;
+  for (let i: number = 0; i < segments.length; i++) {
+    if (cursor === null || typeof cursor !== 'object' || Array.isArray(cursor)) {
+      return defaultValue;
+    }
+    const rec: Record<string, Object> = cursor as Record<string, Object>;
+    const nextVal: Object | undefined = rec[segments[i]];
+    if (nextVal === undefined) {
+      return defaultValue;
+    }
+    cursor = nextVal;
+  }
+  return cursor !== null && typeof cursor !== 'object' ? String(cursor) : defaultValue;
+}
+
+export function buildVideoSchemaControls(state: MediaEffectsUiState): Array<VideoSchemaControlItem> {
+  const schemaGroups: Array<EffectSchemaGroupUi> = parseEffectSchemaGroups(state.selectedSchemaJson);
+  const controls: Array<VideoSchemaControlItem> = [];
+  if (!schemaGroups.some((group: EffectSchemaGroupUi) => group.properties.length > 0)) {
+    return controls;
+  }
+  const plugin: string = state.selectedSchemaPluginId.trim();
+  const raw: string = plugin.length === 0 || plugin === BUILTIN_VIDEO_EFFECT_SCHEMA_ID
+    ? videoEffectConfigToJson(state.videoConfig)
+    : state.videoConfig.externalPlugin.pluginParamsJson;
+  let parsed: Object | null = null;
+  if (raw.trim().length > 0) {
+    try {
+      parsed = JSON.parse(raw) as Object | null;
+    } catch (_) {
+      // Invalid plugin settings leave every control at its schema default.
+    }
+  }
+  for (let g: number = 0; g < schemaGroups.length; g++) {
+    const grp: EffectSchemaGroupUi = schemaGroups[g];
+    for (let p: number = 0; p < grp.properties.length; p++) {
+      const prop = grp.properties[p];
+      const opts: Array<VideoSchemaOptionItem> = [];
+      for (let o: number = 0; o < prop.options.length; o++) {
+        opts.push({ value: prop.options[o].value, label: prop.options[o].label });
+      }
+      controls.push({
+        key: prop.key,
+        path: prop.path,
+        type: prop.type,
+        label: prop.label,
+        currentValue: schemaControlValue(parsed, prop.path, prop.defaultValue),
+        minValue: prop.minValue,
+        maxValue: prop.maxValue,
+        stepValue: prop.stepValue,
+        options: opts
+      });
+    }
+  }
+  return controls;
 }
 
 export function createPlaceholderSchemaControl(): VideoSchemaControlItem {

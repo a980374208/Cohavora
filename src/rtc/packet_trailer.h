@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -95,6 +96,8 @@ private:
     mutable std::mutex send_mutex_;
     std::unordered_map<int64_t, VideoFrameMetadata> send_map_;
     std::deque<int64_t> send_order_;
+    std::atomic<std::size_t> pending_send_count_{0};
+    std::atomic<int64_t> max_send_ts_us_{(std::numeric_limits<int64_t>::min)()};
 
     mutable std::mutex recv_mutex_;
     std::unordered_map<uint32_t, RecvEntry> recv_map_;

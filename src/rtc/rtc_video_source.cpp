@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "telemetry/sampled_frame_trace.h"
+
 namespace livekit {
 
 namespace { std::atomic<std::uint64_t> live_rtc_video_sources{0}; }
@@ -73,6 +75,24 @@ void RtcVideoSource::SetFrameMetadataObserver(FrameMetadataObserver observer) {
     metadata_observer_ = std::move(observer);
 }
 
+void RtcVideoSource::SetAutoSampleTraceIntervalUs(
+    std::int64_t interval_us,
+    std::uint8_t token_salt) noexcept {
+    if (interval_us <= 0 || token_salt == 0) {
+        auto_sample_interval_us_.store(0, std::memory_order_release);
+        return;
+    }
+    const auto prev_interval = auto_sample_interval_us_.load(std::memory_order_acquire);
+    const auto prev_salt = auto_sample_salt_.load(std::memory_order_acquire);
+    if (prev_interval == interval_us &&
+        prev_salt == static_cast<std::uint32_t>(token_salt)) {
+        return;
+    }
+    auto_sample_salt_.store(token_salt, std::memory_order_release);
+    last_auto_sample_us_.store(0, std::memory_order_release);
+    auto_sample_interval_us_.store(interval_us, std::memory_order_release);
+}
+
 VideoFrameDiagnostics RtcVideoSource::frame_diagnostics() const noexcept {
     VideoFrameDiagnostics result;
     result.source_available = static_cast<bool>(lk_source_);
@@ -95,15 +115,53 @@ void RtcVideoSource::EnqueueFrame(const VideoFrame& frame, const VideoCaptureOpt
     // Sample the WebRTC system clock at capture-callback arrival so worker
     // scheduling/conversion latency never skews TimestampAligner.
     const std::int64_t arrival_system_us = webrtc::TimeMicros();
+    // TimeMicros can tick in whole milliseconds. Keep elapsed time off the media clock.
+    const auto arrival_steady = PreprocessClock::now();
+    std::optional<VideoCaptureOptions> sampled_options;
+    const auto sample_interval = auto_sample_interval_us_.load(std::memory_order_relaxed);
+    if (sample_interval > 0 && telemetry::sampled::recorder.Active() &&
+        !(options.metadata && options.metadata->frame_id)) {
+        const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            arrival_steady.time_since_epoch()).count();
+        std::int64_t last_us = last_auto_sample_us_.load(std::memory_order_relaxed);
+        while (last_us == 0 || now_us - last_us >= sample_interval) {
+            if (last_auto_sample_us_.compare_exchange_weak(
+                    last_us, now_us, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                const std::uint32_t salt =
+                    auto_sample_salt_.load(std::memory_order_acquire) & 0xFFu;
+                if (salt != 0) {
+                    const std::uint32_t seq =
+                        (auto_sample_seq_.fetch_add(1u, std::memory_order_relaxed) % 0x00FFFFFFu) + 1u;
+                    sampled_options.emplace(options);
+                    if (!sampled_options->metadata) {
+                        sampled_options->metadata.emplace();
+                    }
+                    sampled_options->metadata->frame_id = (salt << 24) | seq;
+                }
+                break;
+            }
+        }
+    }
+    const VideoCaptureOptions& effective_options = sampled_options ? *sampled_options : options;
+    if (effective_options.metadata && effective_options.metadata->frame_id)
+        telemetry::sampled::recorder.Write(telemetry::sampled::Point::Capture, *effective_options.metadata->frame_id);
     std::optional<PendingFrame> overwritten;
     {
         std::lock_guard<std::mutex> lock(mailbox_mutex_);
         if (stopping_) return;
         if (pending_frame_.has_value()) {
+            if (pending_frame_->options.metadata && pending_frame_->options.metadata->frame_id &&
+                telemetry::sampled::recorder.Active()) {
+                telemetry::sampled::recorder.Write(
+                    telemetry::sampled::Point::Drop,
+                    *pending_frame_->options.metadata->frame_id,
+                    static_cast<std::uint32_t>(telemetry::sampled::DropReason::CaptureOverwritten));
+            }
             overwritten = std::move(pending_frame_);
             dropped_frames_.fetch_add(1, std::memory_order_relaxed);
+            overwritten_frames_.fetch_add(1, std::memory_order_relaxed);
         }
-        pending_frame_.emplace(PendingFrame{frame, options, arrival_system_us});
+        pending_frame_.emplace(PendingFrame{frame, effective_options, arrival_system_us, arrival_steady});
     }
     overwritten.reset();
     mailbox_cv_.notify_one();
@@ -137,13 +195,13 @@ void RtcVideoSource::WorkerLoop() {
             pending_frame_.reset();
         }
         if (next) {
-            ProcessFrame(next->frame, next->options, next->arrival_system_us);
+            ProcessFrame(next->frame, next->options, next->arrival_system_us, next->arrival_steady);
         }
     }
 }
 
 void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOptions& options,
-                                  std::int64_t arrival_system_us) {
+                                  std::int64_t arrival_system_us, PreprocessClock::time_point arrival_steady) {
     const int width = frame.width();
     const int height = frame.height();
     if (width <= 0 || height <= 0 ||
@@ -442,10 +500,15 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
             observer(timestamp_us, *options.metadata);
         }
     }
-    capture_preprocess_.Add(std::chrono::microseconds(webrtc::TimeMicros() - arrival_system_us));
+    capture_preprocess_.Add(std::chrono::duration_cast<std::chrono::microseconds>(
+        PreprocessClock::now() - arrival_steady));
 #if defined(__ANDROID__)
     if (refresh_static_screen_) static_screen_frame_ = rtc_frame;
 #endif
+    if (options.metadata && options.metadata->frame_id && telemetry::sampled::recorder.Active()) {
+        telemetry::sampled::recorder.MarkSendSampled(timestamp_us);
+        telemetry::sampled::recorder.Write(telemetry::sampled::Point::Ready, *options.metadata->frame_id);
+    }
     OnFrame(rtc_frame);
 }
 

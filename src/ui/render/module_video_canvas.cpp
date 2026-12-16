@@ -16,7 +16,10 @@
 #include <set>
 #include <utility>
 #if defined(Q_OS_WIN)
+#include "render/api/render_backend_dx11_presentation.h"
 #include "render/native_screen_preview_win.h"
+#include "telemetry/dxgi_presentation_win.h"
+#include "telemetry/sampled_frame_trace.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
@@ -134,12 +137,73 @@ struct ModuleVideoCanvas::Worker {
             } else {
                 lk_render_dx11_texture_api texture_api{};
 #if defined(Q_OS_WIN)
+                lk_render_dx11_presentation_api_v1 presentation_api{};
                 if (device->QueryExtension(LK_RENDER_EXT_DX11_TEXTURE, LK_RENDER_DX11_TEXTURE_V1,
                         sizeof(texture_api), &texture_api) != LK_RENDER_OK ||
                     texture_api.struct_size != sizeof(texture_api) || texture_api.reserved || !texture_api.device)
                     texture_api = {};
+                if (device->QueryExtension(LK_RENDER_EXT_DX11_PRESENTATION, LK_RENDER_DX11_PRESENTATION_V1,
+                        sizeof(presentation_api), &presentation_api) != LK_RENDER_OK ||
+                    presentation_api.struct_size != sizeof(presentation_api) || !presentation_api.device)
+                    presentation_api = {};
 #endif
-                const auto description = Dx11DriverDescription(*device);
+                auto description = Dx11DriverDescription(*device);
+#if defined(Q_OS_WIN)
+                if (presentation_api.device) {
+                    if (presentation_api.swap_model == LK_RENDER_DX11_SWAP_FLIP_DISCARD)
+                        description += QStringLiteral(" [flip_discard]");
+                    else if (presentation_api.swap_model == LK_RENDER_DX11_SWAP_FLIP_SEQUENTIAL)
+                        description += QStringLiteral(" [flip_sequential]");
+                }
+                telemetry::DxgiPresentationQueue pending_present;
+                const auto emit_resolution = [](const telemetry::DxgiPresentationQueue::Resolution& r) noexcept {
+                    if (!telemetry::sampled::recorder.Active()) return;
+                    if (r.status == telemetry::PresentationStatus::Confirmed) {
+                        const bool sync_matched =
+                            r.present_refresh_count != 0 &&
+                            r.present_refresh_count == r.sync_refresh_count &&
+                            r.sync_us > 0;
+                        telemetry::sampled::recorder.Write(
+                            telemetry::sampled::Point::DisplayConfirmed,
+                            r.token,
+                            r.present_id,
+                            r.present_refresh_count,
+                            sync_matched ? r.sync_us : 0,
+                            sync_matched ? 1u : 0u);
+                    } else {
+                        telemetry::sampled::recorder.Write(
+                            telemetry::sampled::Point::DisplayUnavailable,
+                            r.token,
+                            static_cast<std::uint32_t>(r.status),
+                            r.stream);
+                    }
+                };
+                const auto poll_pending = [&]() noexcept {
+                    if (pending_present.Empty()) return;
+                    if (!telemetry::sampled::recorder.Active()) {
+                        pending_present.Clear(telemetry::PresentationStatus::Reset, [](const auto&) {});
+                        return;
+                    }
+                    if (device && presentation_api.poll_frame_statistics) {
+                        lk_render_dx11_frame_stats_v1 stats{};
+                        stats.struct_size = sizeof(stats);
+                        if (presentation_api.poll_frame_statistics(presentation_api.device, &stats) == LK_RENDER_OK) {
+                            pending_present.ApplyStatistics(
+                                static_cast<HRESULT>(stats.query_hr),
+                                telemetry::FrameStatisticsSample{
+                                    stats.present_count,
+                                    stats.present_refresh_count,
+                                    stats.sync_refresh_count,
+                                    stats.sync_us},
+                                emit_resolution);
+                        }
+                    }
+                    pending_present.Expire(
+                        telemetry::sampled::Now(),
+                        telemetry::DxgiPresentationQueue::kDefaultTimeoutUs,
+                        emit_resolution);
+                };
+#endif
                 const auto version = ModuleVersion(*device);
                 { std::lock_guard lock(mutex); driver = description; moduleVersion = version; }
                 busySince.store(0);
@@ -149,12 +213,24 @@ struct ModuleVideoCanvas::Worker {
                     std::function<void(BackendDevice&)> task;
                     {
                         std::unique_lock lock(mutex);
+#if defined(Q_OS_WIN)
+                        if (pending_present.Empty()) {
+                            wake.wait(lock, [&] { return stop.load() || bool(pending) || clearUploaded; });
+                        } else {
+                            wake.wait_for(lock, std::chrono::milliseconds(16),
+                                [&] { return stop.load() || bool(pending) || clearUploaded; });
+                        }
+#else
                         wake.wait(lock, [&] { return stop.load() || bool(pending) || clearUploaded; });
+#endif
                         if (stop.load()) break;
                         clear = std::exchange(clearUploaded, false);
                         scene = std::exchange(pending, {});
                         task = std::exchange(testTask, {});
                     }
+#if defined(Q_OS_WIN)
+                    poll_pending();
+#endif
                     if (clear) {
                         for (auto& [_, resource] : uploaded) device->Remove(resource.id);
                         uploaded.clear();
@@ -175,7 +251,13 @@ struct ModuleVideoCanvas::Worker {
                     busySince.store(Now());
                     result = device->Resize(scene->target);
                     if (result == LK_RENDER_NOT_READY) { busySince.store(0); continue; }
-                    if (result != LK_RENDER_OK) { failure.store(Failure(result)); break; }
+                    if (result != LK_RENDER_OK) {
+#if defined(Q_OS_WIN)
+                        pending_present.Clear(telemetry::PresentationStatus::Reset, emit_resolution);
+#endif
+                        failure.store(Failure(result));
+                        break;
+                    }
                     std::set<uint64_t> live;
                     for (const auto& resource : scene->resources) live.insert(resource.id.value);
                     for (auto it = uploaded.begin(); it != uploaded.end();) {
@@ -222,8 +304,20 @@ struct ModuleVideoCanvas::Worker {
                                 std::chrono::steady_clock::now() - render_started_at);
                     }
                     // Publish failure BEFORE destruction: driver cleanup can hang too.
-                    if (result != LK_RENDER_OK) { failure.store(Failure(result)); break; }
+                    if (result != LK_RENDER_OK) {
+#if defined(Q_OS_WIN)
+                        pending_present.Clear(telemetry::PresentationStatus::Reset, emit_resolution);
+#endif
+                        failure.store(Failure(result));
+                        break;
+                    }
                     if (stop.load()) break;
+#if defined(Q_OS_WIN)
+                    lk_render_dx11_present_info_v1 present_info{};
+                    present_info.struct_size = sizeof(present_info);
+                    const bool has_present_info = presentation_api.get_last_present &&
+                        presentation_api.get_last_present(presentation_api.device, &present_info) == LK_RENDER_OK;
+#endif
                     std::set<uint64_t> submitted_resources;
                     for (const auto& command : scene->commands) {
                         if (command.resource.value != 0) {
@@ -237,16 +331,64 @@ struct ModuleVideoCanvas::Worker {
                             canvas_timing.Add(*resource.frame->metadata);
                             resource.frame->metadata->NotifyRendered(
                                 scene->measurement_point.c_str(), submitted_at);
+#if defined(Q_OS_WIN)
+                            const auto& pkt_meta = resource.frame->metadata->packet_metadata;
+                            if (telemetry::sampled::recorder.Active() && pkt_meta && pkt_meta->frame_id &&
+                                !resource.frame->sampled_submitted.exchange(true, std::memory_order_acq_rel)) {
+                                const auto token = *pkt_meta->frame_id;
+                                const auto stream_id = static_cast<std::uint32_t>(resource.id.value);
+                                if (has_present_info && present_info.present_hr == DXGI_STATUS_OCCLUDED) {
+                                    telemetry::sampled::recorder.Write(
+                                        telemetry::sampled::Point::DisplayUnavailable,
+                                        token,
+                                        static_cast<std::uint32_t>(telemetry::PresentationStatus::Occluded),
+                                        stream_id);
+                                } else if (!has_present_info || !presentation_api.supports_frame_statistics ||
+                                           present_info.present_count == 0) {
+                                    telemetry::sampled::recorder.Write(
+                                        telemetry::sampled::Point::DisplayUnavailable,
+                                        token,
+                                        static_cast<std::uint32_t>(telemetry::PresentationStatus::Unsupported),
+                                        stream_id);
+                                } else if (!pending_present.Enqueue(
+                                               present_info.present_count, token, stream_id,
+                                               telemetry::sampled::Now())) {
+                                    telemetry::sampled::recorder.Write(
+                                        telemetry::sampled::Point::DisplayUnavailable,
+                                        token,
+                                        static_cast<std::uint32_t>(telemetry::PresentationStatus::Superseded),
+                                        stream_id);
+                                }
+                            }
+#endif
                         }
                     }
+#if defined(Q_OS_WIN)
+                    if (has_present_info && present_info.draw_submit_us >= 0 && present_info.present_block_us >= 0) {
+                        canvas_timing.Notify(
+                            CanvasRenderStage::DrawSubmit,
+                            std::chrono::microseconds(present_info.draw_submit_us));
+                        canvas_timing.Notify(
+                            CanvasRenderStage::PresentBlock,
+                            std::chrono::microseconds(present_info.present_block_us));
+                    } else {
+                        canvas_timing.Notify(
+                            CanvasRenderStage::PresentBlock, render_present_duration);
+                    }
+                    poll_pending();
+#else
                     // The frozen DX11 module ABI exposes Render+Present as one call.
                     canvas_timing.Notify(
                         CanvasRenderStage::PresentBlock, render_present_duration);
+#endif
                     if (task) task(*device);
                     if (stop.load()) break;
                     presentedScene.store(scene->sequence);
                     busySince.store(0);
                 }
+#if defined(Q_OS_WIN)
+                pending_present.Clear(telemetry::PresentationStatus::Reset, emit_resolution);
+#endif
             }
         } catch (...) {
             failure.store(RenderGpuFailure::RenderOwnerException);

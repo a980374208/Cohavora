@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.os.Build
 import android.os.CancellationSignal
-import android.util.Log
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiCaptionDisplayMode
 import com.cohavora.core.model.AiChatMode
@@ -61,7 +60,6 @@ import com.cohavora.core.network.MeetingCatalogCoordinatorBridge
 import com.cohavora.core.network.OpenMeetingHttpClient
 import com.cohavora.core.network.OpenMeetingJsonParsers
 import com.cohavora.core.network.S as NetworkS
-import com.cohavora.core.network.SafeLogRedactor
 import com.cohavora.core.network.ServiceEndpointPolicy
 import com.cohavora.core.network.SessionRecoveryAction
 import com.cohavora.core.network.TokenRefreshOutcome
@@ -93,6 +91,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.channels.Channel
+import com.cohavora.core.model.CopilotSessionData
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -201,6 +203,7 @@ class AppSessionController(
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val sessionJobs = kotlinx.coroutines.SupervisorJob()
     private val sessionScope = CoroutineScope(sessionJobs + mainDispatcher)
+    private var cancelPendingJoin: (() -> Unit)? = null
     @Volatile
     private var inFlightPushSyncKey: String? = null
     @Volatile
@@ -409,10 +412,57 @@ class AppSessionController(
         reloadActiveAiSecretState()
     }
 
-    fun clearSavedAiChatHistory() {
-        meetingEngine.setAssistantSessions("", emptyList())
-        val scopeKey = currentAccountScopeKey() ?: return
-        aiSessionHistoryStore.clearSessions(scopeKey)
+    private val historyWriteLock = Any()
+    @Volatile private var historyWrites: Channel<Pair<String, List<CopilotSessionData>>>? = null
+
+    private var historyWriter: Deferred<Boolean>? = null
+
+    private fun stopHistoryWrites(discard: Boolean = false) {
+        meetingEngine.setAssistantSessionPersistenceListener(null)
+        val old = historyWrites
+        if (discard) {
+            historyWrites = null
+            historyWriter = null
+            old?.cancel()
+        } else {
+            // Closing, unlike cancellation, delivers the last accepted snapshot to its original account.
+            old?.close()
+        }
+    }
+
+    private fun startHistoryWrites(key: String) {
+        val writes = Channel<Pair<String, List<CopilotSessionData>>>(Channel.CONFLATED)
+        historyWrites = writes
+        historyWriter = scope.async(Dispatchers.IO) {
+            var saved = true
+            for ((activeId, sessions) in writes) {
+                saved = synchronized(historyWriteLock) {
+                    if (historyWrites !== writes || !settingsStore.state.value.activeAiProfile().persistHistory) {
+                        return@synchronized true
+                    }
+                    runCatching { aiSessionHistoryStore.saveSessions(key, activeId, sessions) }.getOrDefault(false)
+                }
+                if (!saved) scope.launch {
+                    if (historyWrites === writes) mutableUiState.update {
+                        it.copy(statusMessage = AppStrings.get(S.app_ai_history_save_failed), statusIsError = true)
+                    }
+                }
+            }
+            saved
+        }
+        meetingEngine.setAssistantSessionPersistenceListener { activeId, sessions ->
+            if (settingsStore.state.value.activeAiProfile().persistHistory) writes.trySend(activeId to sessions)
+        }
+    }
+
+    fun clearSavedAiChatHistory(): Boolean {
+        val key = currentAccountScopeKey() ?: return false
+        stopHistoryWrites(discard = true)
+        // Drain an already started save before removing its files.
+        val cleared = synchronized(historyWriteLock) { aiSessionHistoryStore.clearSessions(key) }
+        if (cleared) meetingEngine.setAssistantSessions("", emptyList())
+        startHistoryWrites(key)
+        return cleared
     }
 
     fun resetActiveAiProfileAdvancedDefaults() {
@@ -723,6 +773,9 @@ class AppSessionController(
     }
 
     private fun retireAccountWork() {
+        cancelPendingJoin?.invoke()
+        cancelPendingJoin = null
+        stopHistoryWrites()
         stopHostRefresh()
         proactiveRefreshJob?.cancel()
         proactiveRefreshJob = null
@@ -827,16 +880,6 @@ class AppSessionController(
     init {
         meetingEngine.setAssistantChatMode(settingsStore.state.value.aiChatMode)
         meetingEngine.setTranslationIncludeLocalMic(settingsStore.state.value.aiTranslationIncludeLocalMic)
-        meetingEngine.setAssistantSessionPersistenceListener { activeId, sessions ->
-            val st = mutableUiState.value
-            val scopeKey = currentAccountScopeKey(st.currentUser)
-            if (st.isAuthenticated &&
-                scopeKey != null &&
-                settingsStore.state.value.activeAiProfile().persistHistory
-            ) {
-                aiSessionHistoryStore.saveSessions(scopeKey, activeId, sessions)
-            }
-        }
         observeAppLanguageChanges()
         observeEventStream()
         observeMeetingSessionEnded()
@@ -1067,7 +1110,7 @@ class AppSessionController(
                 appVersion = appVersion
             )) {
                 is ApiResult.Success -> {
-                    Log.i(E2E_LOG_TAG, "[Auth] login success userId=${result.data.userId}")
+                    CohavoraLog.i(E2E_LOG_TAG, "Auth", "login success")
                     completeAuthenticatedLogin(
                         session = result.data,
                         rememberAccount = remember,
@@ -1076,7 +1119,7 @@ class AppSessionController(
                     )
                 }
                 is ApiResult.Failure -> {
-                    Log.w(E2E_LOG_TAG, "[Auth] login failed code=${result.error.code} layer=${result.error.layer}")
+                    CohavoraLog.warn(E2E_LOG_TAG, "Auth", "login failed code=${result.error.code} layer=${result.error.layer}")
                     mutableUiState.update {
                         it.copy(
                             authBusy = false,
@@ -1449,7 +1492,7 @@ class AppSessionController(
         }
         val restored = credentialStore.restoreSession(mutableUiState.value.savedMeta, automatic)
         if (restored == null) {
-            Log.i(E2E_LOG_TAG, "[Auth] resumeSavedSession empty")
+            CohavoraLog.i(E2E_LOG_TAG, "Auth", "resumeSavedSession empty")
             mutableUiState.update {
                 it.copy(
                     hasSavedToken = credentialStore.hasSavedToken(),
@@ -1521,6 +1564,16 @@ class AppSessionController(
         httpClient.setSession(null)
         syncCoordinatorsAuthGeneration()
         teardownLocalSession(kickedNotice = null)
+        // Never wait on the UI thread or defer local credential revocation for disk I/O.
+        historyWriter?.let { closing ->
+            scope.launch {
+                if (!closing.await() && historyWriter === closing && !mutableUiState.value.isAuthenticated) {
+                    mutableUiState.update {
+                        it.copy(statusMessage = AppStrings.get(S.app_ai_history_save_failed), statusIsError = true)
+                    }
+                }
+            }
+        }
 
         val serverUrl = currentAccount?.serverBaseUrl ?: leavingSession?.serverBaseUrl
         val userId = currentAccount?.userId ?: leavingSession?.userId
@@ -2088,7 +2141,7 @@ class AppSessionController(
         )
     }
 
-    private fun executeJoinMeeting(
+    internal fun executeJoinMeeting(
         meetingId: String,
         password: String,
         titleOverride: String?,
@@ -2156,14 +2209,24 @@ class AppSessionController(
         }
 
         val authRev = httpClient.currentAuthRevision()
+        // Leaving while HTTP admission is pending must also invalidate its late result.
+        val cancel = {
+            keyBytesSnapshot?.fill(0)
+            onOutcome?.invoke(false, AppStrings.get(S.app_meeting_join_cancelled))
+            Unit
+        }
+        cancelPendingJoin = cancel
         mutableUiState.update { it.copy(actionBusy = true, statusMessage = null, statusIsError = false) }
         sessionScope.launch {
-            when (val res = httpClient.joinMeetingAndGetToken(existing?.id ?: cleanedId, password.trim())) {
+            val res = httpClient.joinMeetingAndGetToken(existing?.id ?: cleanedId, password.trim())
+            if (cancelPendingJoin !== cancel) return@launch
+            cancelPendingJoin = null
+            if (authRev != httpClient.currentAuthRevision()) {
+                keyBytesSnapshot?.fill(0)
+                return@launch
+            }
+            when (res) {
                 is ApiResult.Success -> {
-                    if (authRev != httpClient.currentAuthRevision()) {
-                        keyBytesSnapshot?.fill(0)
-                        return@launch
-                    }
                     if (meetingEngine.uiState.value.hasActiveMeeting) {
                         keyBytesSnapshot?.fill(0)
                         mutableUiState.update { it.copy(actionBusy = false) }
@@ -2420,6 +2483,11 @@ class AppSessionController(
     }
 
     fun leaveActiveMeeting() {
+        cancelPendingJoin?.let { cancel ->
+            cancelPendingJoin = null
+            mutableUiState.update { it.copy(actionBusy = false) }
+            cancel()
+        }
         val st = mutableUiState.value
         val meetingId = st.activeMeetingId
         val authRev = httpClient.currentAuthRevision()
@@ -2468,7 +2536,7 @@ class AppSessionController(
             val writeDone = catalogCoordinator.completeWriteOperation(authRev, writeId, res is ApiResult.Success)
             when (res) {
                 is ApiResult.Success -> {
-                    Log.i(E2E_LOG_TAG, "[Meeting] endMeeting ok meetingId=$meetingId")
+                    CohavoraLog.i(E2E_LOG_TAG, "Meeting", "endMeeting ok meetingRef=${CohavoraLog.ref(meetingId)}")
                     stopHostRefresh()
                     catalogCoordinator.setActiveMeeting(authRev, "", "")
                     meetingEngine.leaveRoom()
@@ -2489,7 +2557,7 @@ class AppSessionController(
                     onFinished()
                 }
                 is ApiResult.Failure -> {
-                    Log.w(E2E_LOG_TAG, "[Meeting] endMeeting failed meetingId=$meetingId code=${res.error.code}")
+                    CohavoraLog.warn(E2E_LOG_TAG, "Meeting", "endMeeting failed meetingRef=${CohavoraLog.ref(meetingId)} code=${res.error.code}")
                     val msg = formatApiError(AppStrings.get(S.app_err_prefix_end_meeting_all), res.error)
                     mutableUiState.update {
                         it.copy(
@@ -2754,6 +2822,32 @@ class AppSessionController(
         fromExplicitPasswordLogin: Boolean = false
     ) {
         retireAccountWork()
+        val revision = httpClient.currentAuthRevision()
+        val key = aiSessionHistoryStore.accountScopeKey(session.serverBaseUrl, session.userId)
+        val closing = historyWriter
+        sessionScope.launch {
+            // Login may finish before the previous account's final write. Wait without blocking the UI.
+            closing?.join()
+            val history = if (settingsStore.state.value.activeAiProfile().persistHistory) {
+                withContext(Dispatchers.IO) {
+                    synchronized(historyWriteLock) { aiSessionHistoryStore.loadSessions(key) }
+                }
+            } else null
+            if (httpClient.currentAuthRevision() != revision) return@launch
+            finishAuthenticatedLogin(session, rememberAccount, autoLogin, persistSession,
+                fromExplicitPasswordLogin, key, history)
+        }
+    }
+
+    private fun finishAuthenticatedLogin(
+        session: AuthUserSession,
+        rememberAccount: Boolean,
+        autoLogin: Boolean,
+        persistSession: Boolean,
+        fromExplicitPasswordLogin: Boolean,
+        historyScopeKey: String,
+        history: Pair<String, List<CopilotSessionData>>?,
+    ) {
         lockedByUserThisSession = false
         exitedFromError = false
         isColdStartLaunch = false
@@ -2797,13 +2891,12 @@ class AppSessionController(
         reloadActiveAiSecretState(session)
         val curSettings = settingsStore.state.value
         meetingEngine.setAssistantChatMode(curSettings.aiChatMode)
-        if (curSettings.activeAiProfile().persistHistory) {
-            val historyScopeKey = aiSessionHistoryStore.accountScopeKey(session.serverBaseUrl, session.userId)
-            val (savedActiveId, savedSessions) = aiSessionHistoryStore.loadSessions(historyScopeKey)
-            meetingEngine.setAssistantSessions(savedActiveId, savedSessions)
+        if (history != null && curSettings.activeAiProfile().persistHistory) {
+            meetingEngine.setAssistantSessions(history.first, history.second)
         } else {
             meetingEngine.setAssistantSessions("", emptyList())
         }
+        startHistoryWrites(historyScopeKey)
 
         eventStream.start(
             authGeneration = httpClient.currentAuthRevision(),
@@ -2902,7 +2995,7 @@ class AppSessionController(
             try {
                 val deviceId = pushRegistrationStore.getOrCreateDeviceId()
                 val appId = appContext.packageName.orEmpty().ifBlank { "com.cohavora.android" }
-                Log.i(E2E_LOG_TAG, "[Push] syncing device push token provider=$provider rev=$rev")
+                CohavoraLog.i(E2E_LOG_TAG, "Push", "syncing device push token provider=$provider rev=$rev")
                 val resResult = runSuspendCatching("register_push_token") {
                     httpClient.registerPushToken(
                         deviceId = deviceId,
@@ -2913,19 +3006,19 @@ class AppSessionController(
                     )
                 }
                 resResult.onFailure { err ->
-                    Log.w(E2E_LOG_TAG, "[Push] sync push token exception=${err.javaClass.simpleName}")
+                    CohavoraLog.warn(E2E_LOG_TAG, "Push", "sync push token exception=${err.javaClass.simpleName}")
                 }
                 val res = resResult.getOrNull()
                 if (rev == httpClient.currentAuthRevision() && res is ApiResult.Success) {
                     pushRegistrationStore.markServerSynced(user.userId, user.serverBaseUrl, provider, token)
-                    Log.i(E2E_LOG_TAG, "[Push] synced device push token provider=$provider")
+                    CohavoraLog.i(E2E_LOG_TAG, "Push", "synced device push token provider=$provider")
                 } else if (res is ApiResult.Failure) {
-                    Log.w(
+                    CohavoraLog.warn(
                         E2E_LOG_TAG,
-                        "[Push] sync push token failed provider=$provider code=${res.error.code} layer=${res.error.layer} msg=${SafeLogRedactor.redactText(res.error.message)}"
+                        "Push", "sync push token failed provider=$provider code=${res.error.code} layer=${res.error.layer}"
                     )
                 } else if (rev != httpClient.currentAuthRevision()) {
-                    Log.w(E2E_LOG_TAG, "[Push] sync push token discarded stale rev=$rev")
+                    CohavoraLog.warn(E2E_LOG_TAG, "Push", "sync push token discarded stale rev=$rev")
                 }
             } finally {
                 if (inFlightPushSyncKey == syncKey) {
@@ -2979,7 +3072,7 @@ class AppSessionController(
     private fun observeEventStream() {
         scope.launch {
             eventStream.state.collect { connState ->
-                Log.i(E2E_LOG_TAG, "[WS] streamState=$connState syncSeq=${mutableUiState.value.syncSeq}")
+                CohavoraLog.i(E2E_LOG_TAG, "WS", "streamState=$connState syncSeq=${mutableUiState.value.syncSeq}")
                 mutableUiState.update { it.copy(streamState = connState) }
                 val authRev = httpClient.currentAuthRevision()
                 if (connState == EventStreamConnectionState.Connected) {
@@ -3008,9 +3101,9 @@ class AppSessionController(
 
         when (ev) {
             is UserStreamEvent.Hello -> {
-                Log.i(
+                CohavoraLog.i(
                     E2E_LOG_TAG,
-                    "[WS] hello latestSeq=${ev.latestSeq} syncReset=${ev.syncResetRequired} incomingCall=${ev.activeIncomingCall?.callId.orEmpty()}"
+                    "WS", "hello latestSeq=${ev.latestSeq} syncReset=${ev.syncResetRequired} incomingCall=${ev.activeIncomingCall != null}"
                 )
                 if (ev.syncResetRequired && user != null) {
                     contactsOrgCoordinator.resetEventSeq(user.serverBaseUrl, user.userId)
@@ -3040,7 +3133,7 @@ class AppSessionController(
                 mutableUiState.update { it.copy(activeSessions = normalizeActiveSessions(ev.sessions, sid)) }
             }
             is UserStreamEvent.SessionKicked -> {
-                Log.w(E2E_LOG_TAG, "[WS] session.kicked reason=${ev.reason}")
+                CohavoraLog.warn(E2E_LOG_TAG, "WS", "session.kicked")
                 val rejV2 = AuthRequestPolicy.classifyV2(401, 0, ev.reason)
                 val notice = when (rejV2) {
                     CredentialRejectionV2.None,
@@ -3054,7 +3147,7 @@ class AppSessionController(
                 forceKickToLogin(notice)
             }
             is UserStreamEvent.SessionAuthRejected -> {
-                Log.w(E2E_LOG_TAG, "[WS] auth rejected reason=${ev.reason}")
+                CohavoraLog.warn(E2E_LOG_TAG, "WS", "auth rejected")
                 val rejV2 = AuthRequestPolicy.classifyV2(401, 0, ev.reason)
                 val notice = when (rejV2) {
                     CredentialRejectionV2.None,
@@ -3090,7 +3183,7 @@ class AppSessionController(
                 callSignalingCoordinator.handleCallAccepted(eventAuthRevision, ev.payload, nowMs, localInMeeting)
             }
             is UserStreamEvent.CallRejected -> {
-                Log.i(E2E_LOG_TAG, "[Call] rejected callId=${ev.session.callId}")
+                CohavoraLog.i(E2E_LOG_TAG, "Call", "rejected")
                 callSignalingCoordinator.handleTerminalCallStreamEvent(
                     eventAuthRevision,
                     com.cohavora.kernel.CallInviteNative.EVENT_REJECTED,
@@ -3101,7 +3194,7 @@ class AppSessionController(
                 )
             }
             is UserStreamEvent.CallCancelled -> {
-                Log.i(E2E_LOG_TAG, "[Call] cancelled callId=${ev.session.callId}")
+                CohavoraLog.i(E2E_LOG_TAG, "Call", "cancelled")
                 callSignalingCoordinator.handleTerminalCallStreamEvent(
                     eventAuthRevision,
                     com.cohavora.kernel.CallInviteNative.EVENT_CANCELLED,
@@ -3112,7 +3205,7 @@ class AppSessionController(
                 )
             }
             is UserStreamEvent.CallTimeout -> {
-                Log.i(E2E_LOG_TAG, "[Call] timeout callId=${ev.session.callId}")
+                CohavoraLog.i(E2E_LOG_TAG, "Call", "timeout")
                 callSignalingCoordinator.handleTerminalCallStreamEvent(
                     eventAuthRevision,
                     com.cohavora.kernel.CallInviteNative.EVENT_TIMEOUT,
@@ -3388,7 +3481,7 @@ class AppSessionController(
         coldStartAutoPromptConsumed = true
         retireAccountWork()
         pushRegistrationStore.clearSyncedFingerprints()
-        Log.w(E2E_LOG_TAG, "[Auth] forceKickToLogin")
+        CohavoraLog.warn(E2E_LOG_TAG, "Auth", "forceKickToLogin")
         meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
         eventStream.stop()
@@ -3409,6 +3502,39 @@ class AppSessionController(
                 }
             }
         }
+    }
+
+    internal fun joinDirectLiveKitForAutomation(
+        url: String,
+        token: String,
+        meetingId: String = "direct",
+        title: String = "FrameTrace Direct",
+        allowInsecure: Boolean = true,
+        micOn: Boolean = false,
+        camOn: Boolean = false,
+        localDisplayName: String = "android",
+    ) {
+        val settings = settingsStore.state.value
+        meetingEngine.joinRoom(
+            credentials = LiveKitAuthCredentials(
+                url = url,
+                token = token,
+                meetingId = meetingId,
+                e2eeRequired = false,
+            ),
+            title = title,
+            code = meetingId,
+            localDisplayName = localDisplayName,
+            allowInsecureHttp = allowInsecure,
+            autoMicOnJoin = micOn,
+            autoCamOnJoin = camOn,
+            enableE2ee = false,
+            codecPreference = settings.codecPreference,
+            audioRoute = settings.audioRoute,
+            initialFrontCamera = settings.preferFrontCamera,
+            cameraPreset = settings.cameraVideoPreset,
+        )
+        mutableNavEvents.tryEmit(AppNavEvent.NavigateMeeting)
     }
 
     private fun startRealMeetingWithCredentials(
@@ -3466,7 +3592,7 @@ class AppSessionController(
             e2eeKeyOverride?.fill(0)
             null
         }
-        Log.i(E2E_LOG_TAG, "[Call] startRealMeeting meetingId=${credentials.meetingId} allowInsecure=$allowInsecure")
+        CohavoraLog.i(E2E_LOG_TAG, "Call", "startRealMeeting meetingRef=${CohavoraLog.ref(credentials.meetingId)} allowInsecure=$allowInsecure")
         logPrejoinDeviceChecks()
         val (resolvedMic, resolvedCam) = resolveCallJoinMediaDefaults(
             mode = callMode,
@@ -3510,7 +3636,7 @@ class AppSessionController(
     private fun logPrejoinDeviceChecks() {
         val settings = settingsStore.state.value
         val check = deviceChecks.snapshot(settings.preferFrontCamera, settings.audioRoute)
-        Log.i(E2E_LOG_TAG, "[PrejoinDevices] mic=${check.microphone} camera=${check.camera} speaker=${check.speaker}")
+        CohavoraLog.i(E2E_LOG_TAG, "PrejoinDevices", "mic=${check.microphone} camera=${check.camera} speaker=${check.speaker}")
     }
 
     private fun stopOverlayAnnotationIfRunning() {
@@ -3522,7 +3648,6 @@ class AppSessionController(
     }
 
     internal fun closeForTest() {
-        meetingEngine.setAssistantSessionPersistenceListener(null)
         retireAccountWork()
         eventStream.stop()
         scope.cancel()

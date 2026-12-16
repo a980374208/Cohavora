@@ -40,6 +40,7 @@
 #include "rtc/android/h264_surface_decoder.h"
 #endif
 #include "telemetry/log_redaction.h"
+#include "telemetry/frame_trace_controller.h"
 #include "telemetry/stats.h"
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
 #include "src/automation/automation_ws_server.h"
@@ -1191,6 +1192,10 @@ public:
     void OnDisconnected(livekit::RoomDisconnectReason reason, const std::string&) override {
         auto owner = state_.lock();
         if (!owner) return;
+        {
+            std::lock_guard stats_lock(owner->stats_mutex);
+            owner->stats_baseline.Reset();
+        }
         std::vector<std::shared_ptr<RemoteDataTrackStreamState>> streams_to_close;
         {
             std::lock_guard lock(owner->data_mutex);
@@ -1218,6 +1223,10 @@ public:
     void OnReconnecting() override {
         auto owner = state_.lock();
         if (!owner) return;
+        {
+            std::lock_guard stats_lock(owner->stats_mutex);
+            owner->stats_baseline.Reset();
+        }
         auto ticket = owner->gate->TryEnter();
         if (!ticket) return;
         std::vector<std::shared_ptr<livekit::LocalAudioTrack>> tracks;
@@ -2235,18 +2244,14 @@ void TeardownRoomState(
     if (on_io_thread || state->gate->InCallbackOnThisThread()) {
         state->gate->CloseWithoutDrain();
         auto tracker = state->teardown_tracker;
-        if (tracker) {
-            try {
-                tracker->Spawn([owned = std::move(owned_room), s = std::move(state), closed, context]() mutable {
-                    TeardownRoomState(std::move(owned), std::move(s), closed, context);
-                });
-                return;
-            } catch (...) {
-            }
-        }
-        std::thread([owned = std::move(owned_room), s = std::move(state), closed, context]() mutable {
+        auto finish = [owned = std::move(owned_room), s = std::move(state), closed, context]() mutable {
             TeardownRoomState(std::move(owned), std::move(s), closed, context);
-        }).detach();
+        };
+        if (tracker) {
+            tracker->Spawn(std::move(finish));
+        } else {
+            std::thread(std::move(finish)).detach();
+        }
         return;
     }
 
@@ -2555,6 +2560,7 @@ uint64_t cohavora_kernel_capabilities(void) {
     if (livekit::IsPlatformVideoEncoderBackendRegistered("ohos_avcodec")) {
         caps |= COHAVORA_CAP_HW_OHOS_AVCODEC;
     }
+    caps |= COHAVORA_CAP_SAMPLED_FRAME_TRACE_V1;
     return caps;
 }
 
@@ -2886,6 +2892,10 @@ cohavora_status cohavora_room_connect_async(
             state->connect_in_flight = true;
             caption_agent = state->caption_agent;
         }
+        {
+            std::lock_guard stats_lock(state->stats_mutex);
+            state->stats_baseline.Reset();
+        }
 
         livekit::SignalOptions sig_opts;
         sig_opts.tls_trust_policy = state->runtime_lease->tls_policy();
@@ -2993,6 +3003,10 @@ cohavora_status cohavora_room_disconnect_async(
             }
             state->disconnect_in_flight = true;
         }
+        {
+            std::lock_guard stats_lock(state->stats_mutex);
+            state->stats_baseline.Reset();
+        }
 
         std::weak_ptr<RoomState> weak_state = state;
         asio::co_spawn(
@@ -3028,6 +3042,17 @@ cohavora_status cohavora_room_disconnect_async(
 
 cohavora_status cohavora_room_visit_participants_v2(
     const cohavora_room* room, cohavora_participant_visitor_v2_fn visit, void* user_data) {
+    if (!visit) return COHAVORA_STATUS_INVALID_ARGUMENT;
+    struct Legacy { cohavora_participant_visitor_v2_fn visit; void* data; } legacy{visit, user_data};
+    return cohavora_room_visit_participants_v3(room,
+        [](const char* identity, const char* name, uint8_t local, int32_t kind, const char*, void* ctx) {
+            auto& target = *static_cast<Legacy*>(ctx);
+            target.visit(identity, name, local, kind, target.data);
+        }, &legacy);
+}
+
+cohavora_status cohavora_room_visit_participants_v3(
+    const cohavora_room* room, cohavora_participant_visitor_v3_fn visit, void* user_data) {
     try {
         if (!room || !room->state || !visit) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const auto state = room->state;
@@ -3047,7 +3072,7 @@ cohavora_status cohavora_room_visit_participants_v2(
             const auto name = livekit::ResolveParticipantDisplayName(snapshot);
             const auto kind = static_cast<int32_t>(snapshot.kind);
             if (!snapshot.identity.empty()) {
-                visit(snapshot.identity.c_str(), name.c_str(), is_local ? 1u : 0u, kind, user_data);
+                visit(snapshot.identity.c_str(), name.c_str(), is_local ? 1u : 0u, kind, snapshot.sid.c_str(), user_data);
             }
         };
         deliver(local, true);
@@ -3797,6 +3822,456 @@ cohavora_status cohavora_room_get_remote_media_plan_status(
     }
 }
 
+namespace {
+
+constexpr auto kStatsWindowLifetime = std::chrono::seconds(6);
+constexpr std::size_t kMaxAudioJbBaselineStreams = 64;
+
+cohavora_qos_tier ComputeUnifiedQosTier(double rtt_ms, double loss_pct) noexcept {
+    const bool has_rtt = std::isfinite(rtt_ms) && rtt_ms >= 0.0;
+    const bool has_loss = std::isfinite(loss_pct) && loss_pct >= 0.0;
+    if (!has_rtt && !has_loss) {
+        return COHAVORA_QOS_TIER_UNKNOWN;
+    }
+    const double eff_rtt = has_rtt ? rtt_ms : 0.0;
+    const double eff_loss = has_loss ? loss_pct : 0.0;
+    if (eff_rtt > 600.0 || eff_loss >= 15.0) return COHAVORA_QOS_TIER_CRITICAL;
+    if (eff_rtt > 350.0 || eff_loss >= 8.0) return COHAVORA_QOS_TIER_POOR;
+    if (eff_rtt > 180.0 || eff_loss >= 3.0) return COHAVORA_QOS_TIER_FAIR;
+    if (eff_rtt > 80.0 || eff_loss >= 1.0) return COHAVORA_QOS_TIER_GOOD;
+    return COHAVORA_QOS_TIER_EXCELLENT;
+}
+
+struct StatsAggregationMeta {
+    int64_t native_timestamp_ms = 0;
+    bool has_inbound_pkts = false;
+    bool has_inbound_lost = false;
+    double max_remote_fraction_lost = -1.0;
+    bool has_audio_samples = false;
+    std::string video_encoder_impl;
+    std::string video_decoder_impl;
+    std::unordered_map<std::string, cohavora::kernel_c_detail::AudioJbBaseline> audio_jb_streams;
+};
+
+StatsAggregationMeta FillBaseRoomStatsSnapshot(
+    const livekit::RoomStatsReport& report,
+    cohavora_room_stats_snapshot& out_stats) {
+    StatsAggregationMeta meta;
+    std::memset(&out_stats, 0, sizeof(out_stats));
+    out_stats.struct_size = sizeof(out_stats);
+    out_stats.timestamp_ms = report.timestamp_ms;
+    out_stats.rtt_ms = -1.0;
+    out_stats.jitter_ms = -1.0;
+    out_stats.packet_loss_percent = -1.0;
+    out_stats.available_outgoing_bitrate_bps =
+        (std::isfinite(report.available_outgoing_bitrate) && report.available_outgoing_bitrate > 0.0)
+            ? report.available_outgoing_bitrate
+            : -1.0;
+    out_stats.audio_jitter_buffer_delay_ms = -1.0;
+    out_stats.total_bytes_sent = report.total_bytes_sent;
+    out_stats.total_bytes_received = report.total_bytes_received;
+    out_stats.peer_connection_count = report.actual_peer_connection_count;
+    out_stats.successful_peer_connection_count = report.successful_peer_connection_count;
+
+    const auto has_explicit_zero_rtt = [&](livekit::StatsReport::PeerRole target) {
+        for (const auto& sr : report.reports) {
+            if (sr.peer_role != livekit::StatsReport::PeerRole::Shared && sr.peer_role != target) {
+                continue;
+            }
+            for (const auto& cp : sr.candidate_pairs) {
+                if (cp.current_pair && cp.current_round_trip_time_available &&
+                    cp.current_round_trip_time == 0.0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    if (std::isfinite(report.publisher_rtt_ms) &&
+        (report.publisher_rtt_ms > 0.0 ||
+         (report.publisher_rtt_ms == 0.0 &&
+          has_explicit_zero_rtt(livekit::StatsReport::PeerRole::Publisher)))) {
+        out_stats.rtt_ms = report.publisher_rtt_ms;
+    } else if (std::isfinite(report.subscriber_rtt_ms) &&
+               (report.subscriber_rtt_ms > 0.0 ||
+                (report.subscriber_rtt_ms == 0.0 &&
+                 has_explicit_zero_rtt(livekit::StatsReport::PeerRole::Subscriber)))) {
+        out_stats.rtt_ms = report.subscriber_rtt_ms;
+    }
+
+    uint64_t best_send_pixels = 0;
+    double best_send_fps = -1.0;
+    uint64_t best_recv_pixels = 0;
+    double best_recv_fps = -1.0;
+    bool has_audio_jb = false;
+    bool has_audio_concealed = false;
+    bool has_audio_total = false;
+
+    for (std::size_t pc = 0; pc < report.reports.size(); ++pc) {
+        const auto& sr = report.reports[pc];
+        if (sr.timestamp_ms > meta.native_timestamp_ms) {
+            meta.native_timestamp_ms = sr.timestamp_ms;
+        }
+        if (out_stats.rtt_ms < 0.0) {
+            for (const auto& ri : sr.remote_inbound_rtp) {
+                if (ri.round_trip_time_available &&
+                    std::isfinite(ri.round_trip_time) &&
+                    ri.round_trip_time >= 0.0) {
+                    out_stats.rtt_ms = ri.round_trip_time * 1000.0;
+                    break;
+                }
+            }
+        }
+        for (const auto& ri : sr.remote_inbound_rtp) {
+            if (ri.fraction_lost_available &&
+                std::isfinite(ri.fraction_lost) &&
+                ri.fraction_lost >= 0.0) {
+                meta.max_remote_fraction_lost =
+                    std::max(meta.max_remote_fraction_lost, ri.fraction_lost);
+            }
+        }
+
+        if (out_stats.transport_protocol[0] == '\0') {
+            for (const auto& cp : sr.candidate_pairs) {
+                if (!cp.current_pair) continue;
+                std::string proto;
+                for (const auto& ic : sr.ice_candidates) {
+                    if (ic.id == cp.local_candidate_id) {
+                        if (ic.candidate_type_available && ic.candidate_type == "relay") {
+                            proto = "relay";
+                        } else if (ic.protocol_available && !ic.protocol.empty()) {
+                            proto = ic.protocol;
+                        }
+                        break;
+                    }
+                }
+                if (!proto.empty()) {
+                    CopyAsciiTruncated(out_stats.transport_protocol, sizeof(out_stats.transport_protocol), proto);
+                    break;
+                }
+            }
+        }
+
+        for (const auto& ob : sr.outbound_rtp) {
+            if (ob.packets_sent_available) {
+                out_stats.outbound_packets_sent += ob.packets_sent;
+            }
+            if (ob.retransmitted_packets_sent_available) {
+                out_stats.retransmitted_packets_sent += ob.retransmitted_packets_sent;
+            }
+            if (ob.kind == "video") {
+                const uint64_t pixels = (ob.frame_width_available && ob.frame_height_available)
+                    ? static_cast<uint64_t>(ob.frame_width) * ob.frame_height
+                    : 0u;
+                const double fps = (ob.frames_per_second_available &&
+                    std::isfinite(ob.frames_per_second) && ob.frames_per_second >= 0.0)
+                    ? ob.frames_per_second
+                    : -1.0;
+                if (pixels > best_send_pixels ||
+                    (pixels == best_send_pixels &&
+                     (fps > best_send_fps ||
+                      (fps == best_send_fps && pixels == 0 && out_stats.video_send_codec[0] == '\0')))) {
+                    best_send_pixels = pixels;
+                    best_send_fps = fps;
+                    out_stats.video_send_width = ob.frame_width_available ? ob.frame_width : 0u;
+                    out_stats.video_send_height = ob.frame_height_available ? ob.frame_height : 0u;
+                    out_stats.video_send_fps = fps >= 0.0 ? fps : 0.0;
+                    if (ob.power_efficient_encoder_available) {
+                        out_stats.power_efficient_encoder = ob.power_efficient_encoder ? 1 : 0;
+                    }
+                    if (ob.encoder_implementation_available) {
+                        meta.video_encoder_impl = ob.encoder_implementation;
+                        CopyAsciiTruncated(out_stats.video_encoder_impl, sizeof(out_stats.video_encoder_impl), ob.encoder_implementation);
+                    }
+                    if (ob.quality_limitation_reason_available) {
+                        CopyAsciiTruncated(out_stats.quality_limitation_reason, sizeof(out_stats.quality_limitation_reason), ob.quality_limitation_reason);
+                    }
+                    if (ob.codec_id_available) {
+                        const auto cname = ExtractCodecShortName(sr.codecs, ob.codec_id);
+                        if (!cname.empty()) {
+                            CopyAsciiTruncated(out_stats.video_send_codec, sizeof(out_stats.video_send_codec), cname);
+                        }
+                    }
+                }
+            } else if (ob.kind == "audio" && out_stats.audio_codec[0] == '\0' && ob.codec_id_available) {
+                const auto cname = ExtractCodecShortName(sr.codecs, ob.codec_id);
+                if (!cname.empty()) {
+                    CopyAsciiTruncated(out_stats.audio_codec, sizeof(out_stats.audio_codec), cname);
+                }
+            }
+        }
+
+        const auto peer_prefix = "audio/" + sr.PeerKey(pc) + "/";
+        for (const auto& ib : sr.inbound_rtp) {
+            if (ib.packets_received_available) {
+                out_stats.inbound_packets_received += ib.packets_received;
+                meta.has_inbound_pkts = true;
+            }
+            if (ib.packets_lost_available && ib.packets_lost >= 0) {
+                out_stats.inbound_packets_lost += ib.packets_lost;
+                meta.has_inbound_lost = true;
+            }
+            if (ib.jitter_available && std::isfinite(ib.jitter) && ib.jitter >= 0.0) {
+                out_stats.jitter_ms = std::max(out_stats.jitter_ms, ib.jitter * 1000.0);
+            }
+            if (ib.kind == "video") {
+                if (ib.freeze_count_available) {
+                    out_stats.video_freeze_count += ib.freeze_count;
+                }
+                if (ib.frames_dropped_available) {
+                    out_stats.video_frames_dropped += ib.frames_dropped;
+                }
+                const uint64_t pixels = (ib.frame_width_available && ib.frame_height_available)
+                    ? static_cast<uint64_t>(ib.frame_width) * ib.frame_height
+                    : 0u;
+                const double fps = (ib.frames_per_second_available &&
+                    std::isfinite(ib.frames_per_second) && ib.frames_per_second >= 0.0)
+                    ? ib.frames_per_second
+                    : -1.0;
+                if (pixels > best_recv_pixels ||
+                    (pixels == best_recv_pixels &&
+                     (fps > best_recv_fps ||
+                      (fps == best_recv_fps && pixels == 0 && out_stats.video_recv_codec[0] == '\0')))) {
+                    best_recv_pixels = pixels;
+                    best_recv_fps = fps;
+                    out_stats.video_recv_width = ib.frame_width_available ? ib.frame_width : 0u;
+                    out_stats.video_recv_height = ib.frame_height_available ? ib.frame_height : 0u;
+                    out_stats.video_recv_fps = fps >= 0.0 ? fps : 0.0;
+                    if (ib.power_efficient_decoder_available) {
+                        out_stats.power_efficient_decoder = ib.power_efficient_decoder ? 1 : 0;
+                    }
+                    if (ib.decoder_implementation_available) {
+                        meta.video_decoder_impl = ib.decoder_implementation;
+                        CopyAsciiTruncated(out_stats.video_decoder_impl, sizeof(out_stats.video_decoder_impl), ib.decoder_implementation);
+                    }
+                    if (ib.codec_id_available) {
+                        const auto cname = ExtractCodecShortName(sr.codecs, ib.codec_id);
+                        if (!cname.empty()) {
+                            CopyAsciiTruncated(out_stats.video_recv_codec, sizeof(out_stats.video_recv_codec), cname);
+                        }
+                    }
+                }
+            } else if (ib.kind == "audio") {
+                if (out_stats.audio_codec[0] == '\0' && ib.codec_id_available) {
+                    const auto cname = ExtractCodecShortName(sr.codecs, ib.codec_id);
+                    if (!cname.empty()) {
+                        CopyAsciiTruncated(out_stats.audio_codec, sizeof(out_stats.audio_codec), cname);
+                    }
+                }
+                if (ib.jitter_buffer_delay_available &&
+                    ib.jitter_buffer_emitted_count_available &&
+                    std::isfinite(ib.jitter_buffer_delay) &&
+                    ib.jitter_buffer_delay >= 0.0) {
+                    if (!has_audio_jb && ib.jitter_buffer_emitted_count > 0) {
+                        out_stats.audio_jitter_buffer_delay_ms =
+                            (ib.jitter_buffer_delay / static_cast<double>(ib.jitter_buffer_emitted_count)) * 1000.0;
+                        has_audio_jb = true;
+                    }
+                    if (meta.audio_jb_streams.size() < kMaxAudioJbBaselineStreams) {
+                        meta.audio_jb_streams.emplace(
+                            peer_prefix + ib.id,
+                            cohavora::kernel_c_detail::AudioJbBaseline{
+                                ib.jitter_buffer_delay,
+                                ib.jitter_buffer_emitted_count});
+                    }
+                }
+                if (ib.concealed_samples_available) {
+                    out_stats.audio_concealed_samples += ib.concealed_samples;
+                    has_audio_concealed = true;
+                }
+                if (ib.total_samples_received_available) {
+                    out_stats.audio_total_samples += ib.total_samples_received;
+                    has_audio_total = true;
+                }
+            }
+        }
+    }
+
+    meta.has_audio_samples = has_audio_concealed && has_audio_total;
+
+    if (meta.has_inbound_pkts && meta.has_inbound_lost) {
+        const uint64_t total_expected =
+            out_stats.inbound_packets_received + static_cast<uint64_t>(out_stats.inbound_packets_lost);
+        if (total_expected > 0) {
+            out_stats.packet_loss_percent = std::clamp(
+                (static_cast<double>(out_stats.inbound_packets_lost) * 100.0) / static_cast<double>(total_expected),
+                0.0,
+                100.0);
+        }
+    } else if (meta.max_remote_fraction_lost >= 0.0) {
+        out_stats.packet_loss_percent = std::clamp(meta.max_remote_fraction_lost * 100.0, 0.0, 100.0);
+    }
+    return meta;
+}
+
+void PopulateRoomStatsSnapshotV2(
+    cohavora::kernel_c_detail::RoomState& state,
+    uint64_t generation,
+    const livekit::RoomStatsReport& report,
+    std::chrono::steady_clock::time_point steady_now,
+    cohavora_room_stats_snapshot_v2& out_stats) {
+    std::memset(&out_stats, 0, sizeof(out_stats));
+    out_stats.struct_size = sizeof(out_stats);
+    out_stats.uplink_kbps = -1.0;
+    out_stats.downlink_kbps = -1.0;
+    out_stats.window_packet_loss_percent = -1.0;
+    out_stats.window_audio_jitter_buffer_delay_ms = -1.0;
+    out_stats.window_audio_concealment_percent = -1.0;
+    out_stats.quality_tier = static_cast<uint8_t>(COHAVORA_QOS_TIER_UNKNOWN);
+
+    auto meta = FillBaseRoomStatsSnapshot(report, out_stats.base);
+    CopyAsciiTruncated(out_stats.video_encoder_impl, sizeof(out_stats.video_encoder_impl), meta.video_encoder_impl);
+    CopyAsciiTruncated(out_stats.video_decoder_impl, sizeof(out_stats.video_decoder_impl), meta.video_decoder_impl);
+    const auto& base = out_stats.base;
+    out_stats.native_timestamp_ms = meta.native_timestamp_ms;
+    out_stats.monotonic_sampled_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(steady_now.time_since_epoch()).count();
+
+    const bool has_inbound_pair = meta.has_inbound_pkts && meta.has_inbound_lost;
+    const double remote_loss_fallback = (!has_inbound_pair && meta.max_remote_fraction_lost >= 0.0)
+        ? std::clamp(meta.max_remote_fraction_lost * 100.0, 0.0, 100.0)
+        : -1.0;
+
+    std::lock_guard stats_lock(state.stats_mutex);
+    auto& baseline = state.stats_baseline;
+
+    if (baseline.initialized &&
+        (baseline.generation != generation ||
+         steady_now < baseline.observed_at)) {
+        baseline.Reset();
+    }
+
+    const bool cached_report = baseline.initialized &&
+        out_stats.native_timestamp_ms > 0 &&
+        baseline.native_timestamp_ms > 0 &&
+        out_stats.native_timestamp_ms == baseline.native_timestamp_ms;
+
+    if (cached_report) {
+        out_stats.stats_cached_report = 1u;
+        if (baseline.has_last_window &&
+            steady_now >= baseline.last_fresh_window_at &&
+            steady_now - baseline.last_fresh_window_at <= kStatsWindowLifetime) {
+            out_stats.window_ready = 1u;
+            out_stats.uplink_kbps = baseline.last_uplink_kbps;
+            out_stats.downlink_kbps = baseline.last_downlink_kbps;
+            out_stats.window_packet_loss_percent = baseline.last_window_loss_pct;
+            out_stats.window_audio_jitter_buffer_delay_ms = baseline.last_window_audio_jb_ms;
+            out_stats.window_audio_concealment_percent = baseline.last_window_audio_concealment_pct;
+        } else if (remote_loss_fallback >= 0.0) {
+            out_stats.window_packet_loss_percent = remote_loss_fallback;
+        }
+        out_stats.quality_tier = static_cast<uint8_t>(ComputeUnifiedQosTier(
+            base.rtt_ms, out_stats.window_packet_loss_percent));
+        return;
+    }
+
+    if (baseline.initialized &&
+        steady_now - baseline.observed_at > kStatsWindowLifetime) {
+        baseline.Reset();
+    }
+
+    double elapsed_sec = -1.0;
+    if (baseline.initialized) {
+        if (out_stats.native_timestamp_ms > 0 && baseline.native_timestamp_ms > 0) {
+            elapsed_sec = static_cast<double>(out_stats.native_timestamp_ms - baseline.native_timestamp_ms) / 1000.0;
+        } else {
+            elapsed_sec = std::chrono::duration<double>(steady_now - baseline.observed_at).count();
+        }
+    }
+
+    const double max_window_sec =
+        std::chrono::duration<double>(kStatsWindowLifetime).count();
+    if (!baseline.initialized || elapsed_sec <= 0.0 || elapsed_sec > max_window_sec) {
+        if (remote_loss_fallback >= 0.0) {
+            out_stats.window_packet_loss_percent = remote_loss_fallback;
+        }
+        baseline.has_last_window = false;
+        baseline.last_uplink_kbps = -1.0;
+        baseline.last_downlink_kbps = -1.0;
+        baseline.last_window_loss_pct = -1.0;
+        baseline.last_window_audio_jb_ms = -1.0;
+        baseline.last_window_audio_concealment_pct = -1.0;
+    } else {
+        if (elapsed_sec > 0.05) {
+            if (base.total_bytes_sent >= baseline.bytes_sent) {
+                out_stats.uplink_kbps =
+                    (static_cast<double>(base.total_bytes_sent - baseline.bytes_sent) * 8.0) / elapsed_sec / 1000.0;
+            }
+            if (base.total_bytes_received >= baseline.bytes_received) {
+                out_stats.downlink_kbps =
+                    (static_cast<double>(base.total_bytes_received - baseline.bytes_received) * 8.0) / elapsed_sec / 1000.0;
+            }
+        }
+        if (has_inbound_pair && baseline.has_inbound_packets &&
+            base.inbound_packets_received >= baseline.inbound_packets_received &&
+            base.inbound_packets_lost >= baseline.inbound_packets_lost) {
+            const uint64_t d_recv = base.inbound_packets_received - baseline.inbound_packets_received;
+            const uint64_t d_lost = static_cast<uint64_t>(base.inbound_packets_lost - baseline.inbound_packets_lost);
+            const uint64_t d_total = d_recv + d_lost;
+            if (d_total > 0) {
+                out_stats.window_packet_loss_percent =
+                    std::clamp((static_cast<double>(d_lost) * 100.0) / static_cast<double>(d_total), 0.0, 100.0);
+            }
+        } else if (remote_loss_fallback >= 0.0) {
+            out_stats.window_packet_loss_percent = remote_loss_fallback;
+        }
+
+        double jb_delay_sum = 0.0;
+        uint64_t jb_emitted_sum = 0;
+        for (const auto& [k, cur] : meta.audio_jb_streams) {
+            const auto it = baseline.audio_jb_streams.find(k);
+            if (it == baseline.audio_jb_streams.end()) continue;
+            const auto& prev = it->second;
+            if (cur.total_delay >= prev.total_delay && cur.emitted_count > prev.emitted_count) {
+                jb_delay_sum += (cur.total_delay - prev.total_delay);
+                jb_emitted_sum += (cur.emitted_count - prev.emitted_count);
+            }
+        }
+        if (jb_emitted_sum > 0) {
+            out_stats.window_audio_jitter_buffer_delay_ms =
+                (jb_delay_sum / static_cast<double>(jb_emitted_sum)) * 1000.0;
+        }
+
+        if (meta.has_audio_samples && baseline.has_audio_samples &&
+            base.audio_total_samples > baseline.audio_total_samples &&
+            base.audio_concealed_samples >= baseline.audio_concealed_samples) {
+            const uint64_t d_concealed = base.audio_concealed_samples - baseline.audio_concealed_samples;
+            const uint64_t d_audio_total = base.audio_total_samples - baseline.audio_total_samples;
+            out_stats.window_audio_concealment_percent =
+                std::clamp((static_cast<double>(d_concealed) * 100.0) / static_cast<double>(d_audio_total), 0.0, 100.0);
+        }
+
+        out_stats.window_ready = 1u;
+        baseline.has_last_window = true;
+        baseline.last_fresh_window_at = steady_now;
+        baseline.last_uplink_kbps = out_stats.uplink_kbps;
+        baseline.last_downlink_kbps = out_stats.downlink_kbps;
+        baseline.last_window_loss_pct = out_stats.window_packet_loss_percent;
+        baseline.last_window_audio_jb_ms = out_stats.window_audio_jitter_buffer_delay_ms;
+        baseline.last_window_audio_concealment_pct = out_stats.window_audio_concealment_percent;
+    }
+
+    baseline.initialized = true;
+    baseline.generation = generation;
+    baseline.native_timestamp_ms = out_stats.native_timestamp_ms;
+    baseline.observed_at = steady_now;
+    baseline.bytes_sent = base.total_bytes_sent;
+    baseline.bytes_received = base.total_bytes_received;
+    baseline.has_inbound_packets = has_inbound_pair;
+    baseline.inbound_packets_received = base.inbound_packets_received;
+    baseline.inbound_packets_lost = base.inbound_packets_lost;
+    baseline.has_audio_samples = meta.has_audio_samples;
+    baseline.audio_concealed_samples = base.audio_concealed_samples;
+    baseline.audio_total_samples = base.audio_total_samples;
+    baseline.audio_jb_streams = std::move(meta.audio_jb_streams);
+
+    out_stats.quality_tier = static_cast<uint8_t>(ComputeUnifiedQosTier(
+        base.rtt_ms, out_stats.window_packet_loss_percent));
+}
+
+} // namespace
+
 cohavora_status cohavora_room_get_stats_snapshot(
     const cohavora_room* room,
     cohavora_room_stats_snapshot* out_stats) {
@@ -3825,181 +4300,45 @@ cohavora_status cohavora_room_get_stats_snapshot(
                 ? COHAVORA_STATUS_TIMEOUT : COHAVORA_STATUS_INVALID_STATE;
         }
 
-        std::memset(out_stats, 0, sizeof(*out_stats));
-        out_stats->struct_size = sizeof(*out_stats);
-        out_stats->timestamp_ms = report.timestamp_ms;
-        out_stats->rtt_ms = -1.0;
-        out_stats->jitter_ms = -1.0;
-        out_stats->packet_loss_percent = -1.0;
-        out_stats->available_outgoing_bitrate_bps =
-            (report.available_outgoing_bitrate > 0.0) ? report.available_outgoing_bitrate : -1.0;
-        out_stats->audio_jitter_buffer_delay_ms = -1.0;
-        out_stats->total_bytes_sent = report.total_bytes_sent;
-        out_stats->total_bytes_received = report.total_bytes_received;
-        out_stats->peer_connection_count = report.actual_peer_connection_count;
-        out_stats->successful_peer_connection_count = report.successful_peer_connection_count;
+        (void)FillBaseRoomStatsSnapshot(report, *out_stats);
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
 
-        if (report.publisher_rtt_ms > 0.0) {
-            out_stats->rtt_ms = report.publisher_rtt_ms;
-        } else if (report.subscriber_rtt_ms > 0.0) {
-            out_stats->rtt_ms = report.subscriber_rtt_ms;
+cohavora_status cohavora_room_get_stats_snapshot_v2(
+    const cohavora_room* room,
+    cohavora_room_stats_snapshot_v2* out_stats) {
+    try {
+        if (!room || !room->state || !HasValidStructSize(out_stats)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const auto state = room->state;
+        std::shared_ptr<livekit::Room> native;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight) {
+                return COHAVORA_STATUS_INVALID_STATE;
+            }
+            native = state->native_room;
+        }
+        auto ticket = state->gate->TryEnter();
+        if (!native || !ticket) {
+            return COHAVORA_STATUS_INVALID_STATE;
         }
 
-        bool has_inbound_pkts = false;
-        bool has_inbound_lost = false;
-        double max_remote_fraction_lost = -1.0;
-        uint64_t best_send_pixels = 0;
-        uint64_t best_recv_pixels = 0;
-        bool has_audio_jb = false;
-
-        for (const auto& sr : report.reports) {
-            if (out_stats->rtt_ms < 0.0) {
-                for (const auto& ri : sr.remote_inbound_rtp) {
-                    if (ri.round_trip_time_available && ri.round_trip_time > 0.0) {
-                        out_stats->rtt_ms = ri.round_trip_time * 1000.0;
-                        break;
-                    }
-                }
-            }
-            for (const auto& ri : sr.remote_inbound_rtp) {
-                if (ri.fraction_lost_available && ri.fraction_lost >= 0.0) {
-                    max_remote_fraction_lost = std::max(max_remote_fraction_lost, ri.fraction_lost);
-                }
-            }
-
-            if (out_stats->transport_protocol[0] == '\0') {
-                for (const auto& cp : sr.candidate_pairs) {
-                    if (!cp.current_pair) continue;
-                    std::string proto;
-                    for (const auto& ic : sr.ice_candidates) {
-                        if (ic.id == cp.local_candidate_id) {
-                            if (ic.candidate_type_available && ic.candidate_type == "relay") {
-                                proto = "relay";
-                            } else if (ic.protocol_available && !ic.protocol.empty()) {
-                                proto = ic.protocol;
-                            }
-                            break;
-                        }
-                    }
-                    if (!proto.empty()) {
-                        CopyAsciiTruncated(out_stats->transport_protocol, sizeof(out_stats->transport_protocol), proto);
-                        break;
-                    }
-                }
-            }
-
-            for (const auto& ob : sr.outbound_rtp) {
-                if (ob.packets_sent_available) {
-                    out_stats->outbound_packets_sent += ob.packets_sent;
-                }
-                if (ob.retransmitted_packets_sent_available) {
-                    out_stats->retransmitted_packets_sent += ob.retransmitted_packets_sent;
-                }
-                if (ob.kind == "video") {
-                    const uint64_t pixels = static_cast<uint64_t>(ob.frame_width) * ob.frame_height;
-                    if (pixels >= best_send_pixels && (pixels > 0 || out_stats->video_send_codec[0] == '\0')) {
-                        best_send_pixels = pixels;
-                        if (ob.frame_width_available) out_stats->video_send_width = ob.frame_width;
-                        if (ob.frame_height_available) out_stats->video_send_height = ob.frame_height;
-                        if (ob.frames_per_second_available) out_stats->video_send_fps = ob.frames_per_second;
-                        if (ob.power_efficient_encoder_available) {
-                            out_stats->power_efficient_encoder = ob.power_efficient_encoder ? 1 : 0;
-                        }
-                        if (ob.encoder_implementation_available) {
-                            CopyAsciiTruncated(out_stats->video_encoder_impl, sizeof(out_stats->video_encoder_impl), ob.encoder_implementation);
-                        }
-                        if (ob.quality_limitation_reason_available) {
-                            CopyAsciiTruncated(out_stats->quality_limitation_reason, sizeof(out_stats->quality_limitation_reason), ob.quality_limitation_reason);
-                        }
-                        if (ob.codec_id_available) {
-                            const auto cname = ExtractCodecShortName(sr.codecs, ob.codec_id);
-                            if (!cname.empty()) {
-                                CopyAsciiTruncated(out_stats->video_send_codec, sizeof(out_stats->video_send_codec), cname);
-                            }
-                        }
-                    }
-                } else if (ob.kind == "audio" && out_stats->audio_codec[0] == '\0' && ob.codec_id_available) {
-                    const auto cname = ExtractCodecShortName(sr.codecs, ob.codec_id);
-                    if (!cname.empty()) {
-                        CopyAsciiTruncated(out_stats->audio_codec, sizeof(out_stats->audio_codec), cname);
-                    }
-                }
-            }
-
-            for (const auto& ib : sr.inbound_rtp) {
-                if (ib.packets_received_available) {
-                    out_stats->inbound_packets_received += ib.packets_received;
-                    has_inbound_pkts = true;
-                }
-                if (ib.packets_lost_available && ib.packets_lost >= 0) {
-                    out_stats->inbound_packets_lost += ib.packets_lost;
-                    has_inbound_lost = true;
-                }
-                if (ib.jitter_available && ib.jitter >= 0.0) {
-                    out_stats->jitter_ms = std::max(out_stats->jitter_ms, ib.jitter * 1000.0);
-                }
-                if (ib.kind == "video") {
-                    if (ib.freeze_count_available) {
-                        out_stats->video_freeze_count += ib.freeze_count;
-                    }
-                    if (ib.frames_dropped_available) {
-                        out_stats->video_frames_dropped += ib.frames_dropped;
-                    }
-                    const uint64_t pixels = static_cast<uint64_t>(ib.frame_width) * ib.frame_height;
-                    if (pixels >= best_recv_pixels && (pixels > 0 || out_stats->video_recv_codec[0] == '\0')) {
-                        best_recv_pixels = pixels;
-                        if (ib.frame_width_available) out_stats->video_recv_width = ib.frame_width;
-                        if (ib.frame_height_available) out_stats->video_recv_height = ib.frame_height;
-                        if (ib.frames_per_second_available) out_stats->video_recv_fps = ib.frames_per_second;
-                        if (ib.power_efficient_decoder_available) {
-                            out_stats->power_efficient_decoder = ib.power_efficient_decoder ? 1 : 0;
-                        }
-                        if (ib.decoder_implementation_available) {
-                            CopyAsciiTruncated(out_stats->video_decoder_impl, sizeof(out_stats->video_decoder_impl), ib.decoder_implementation);
-                        }
-                        if (ib.codec_id_available) {
-                            const auto cname = ExtractCodecShortName(sr.codecs, ib.codec_id);
-                            if (!cname.empty()) {
-                                CopyAsciiTruncated(out_stats->video_recv_codec, sizeof(out_stats->video_recv_codec), cname);
-                            }
-                        }
-                    }
-                } else if (ib.kind == "audio") {
-                    if (out_stats->audio_codec[0] == '\0' && ib.codec_id_available) {
-                        const auto cname = ExtractCodecShortName(sr.codecs, ib.codec_id);
-                        if (!cname.empty()) {
-                            CopyAsciiTruncated(out_stats->audio_codec, sizeof(out_stats->audio_codec), cname);
-                        }
-                    }
-                    if (!has_audio_jb && ib.jitter_buffer_delay_available &&
-                        ib.jitter_buffer_emitted_count_available && ib.jitter_buffer_emitted_count > 0) {
-                        out_stats->audio_jitter_buffer_delay_ms =
-                            (ib.jitter_buffer_delay / static_cast<double>(ib.jitter_buffer_emitted_count)) * 1000.0;
-                        has_audio_jb = true;
-                    }
-                    if (ib.concealed_samples_available) {
-                        out_stats->audio_concealed_samples += ib.concealed_samples;
-                    }
-                    if (ib.total_samples_received_available) {
-                        out_stats->audio_total_samples += ib.total_samples_received;
-                    }
-                }
-            }
+        const uint64_t gen_before = native->session_generation();
+        const auto report = native->GetStatsSync();
+        if (native->session_generation() != gen_before ||
+            report.reports.empty() ||
+            report.successful_peer_connection_count != report.actual_peer_connection_count) {
+            return report.timed_out_peer_connection_count > 0
+                ? COHAVORA_STATUS_TIMEOUT : COHAVORA_STATUS_INVALID_STATE;
         }
 
-        if (has_inbound_pkts && has_inbound_lost) {
-            const uint64_t total_expected =
-                out_stats->inbound_packets_received + static_cast<uint64_t>(out_stats->inbound_packets_lost);
-            if (total_expected > 0) {
-                out_stats->packet_loss_percent = std::clamp(
-                    (static_cast<double>(out_stats->inbound_packets_lost) * 100.0) / static_cast<double>(total_expected),
-                    0.0,
-                    100.0);
-            }
-        } else if (max_remote_fraction_lost >= 0.0) {
-            out_stats->packet_loss_percent = std::clamp(max_remote_fraction_lost * 100.0, 0.0, 100.0);
-        }
-
+        PopulateRoomStatsSnapshotV2(
+            *state, gen_before, report, std::chrono::steady_clock::now(), *out_stats);
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -4024,6 +4363,172 @@ cohavora_status cohavora_room_get_pipeline_latency_snapshot_v1(
         if (json.size() >= out_capacity) return COHAVORA_STATUS_BUFFER_TOO_SMALL;
         std::memcpy(out_json, json.c_str(), json.size() + 1);
         return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_room_get_pipeline_latency_snapshot_v2(
+    const cohavora_room* room,
+    char* out_json,
+    size_t out_capacity,
+    size_t* out_required_bytes) {
+    try {
+        if (!room || !room->state || (!out_json && !out_required_bytes)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const auto state = room->state;
+        auto ticket = state->gate->TryEnter();
+        if (!ticket) return COHAVORA_STATUS_INVALID_STATE;
+        std::shared_ptr<livekit::Room> native;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
+            native = state->native_room;
+        }
+        if (!native) return COHAVORA_STATUS_INVALID_STATE;
+        const auto json = native->PipelineLatencyStructuredJson();
+        const size_t required = json.size() + 1;
+        if (out_required_bytes) {
+            *out_required_bytes = required;
+        }
+        if (!out_json || out_capacity < required) {
+            return COHAVORA_STATUS_BUFFER_TOO_SMALL;
+        }
+        std::memcpy(out_json, json.c_str(), required);
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+static_assert(static_cast<int32_t>(livekit::telemetry::FrameTraceMode::Off) == COHAVORA_FRAME_TRACE_OFF);
+static_assert(static_cast<int32_t>(livekit::telemetry::FrameTraceMode::Normal) == COHAVORA_FRAME_TRACE_NORMAL);
+static_assert(static_cast<int32_t>(livekit::telemetry::FrameTraceMode::Diagnostic) == COHAVORA_FRAME_TRACE_DIAGNOSTIC);
+static_assert(static_cast<int32_t>(livekit::telemetry::PresentationStatus::Pending) == COHAVORA_PRESENTATION_PENDING);
+static_assert(static_cast<int32_t>(livekit::telemetry::PresentationStatus::Reset) == COHAVORA_PRESENTATION_RESET);
+static_assert(static_cast<int32_t>(livekit::telemetry::PresentationSource::None) == COHAVORA_PRESENTATION_SRC_NONE);
+static_assert(static_cast<int32_t>(livekit::telemetry::PresentationSource::ExternalNative) == COHAVORA_PRESENTATION_SRC_EXTERNAL_NATIVE);
+
+cohavora_status cohavora_room_set_frame_trace_config_v1(
+    cohavora_room* room,
+    const cohavora_frame_trace_config_v1* config) {
+    try {
+        if (!room || !room->state || !config ||
+            config->struct_size != sizeof(cohavora_frame_trace_config_v1) ||
+            config->mode < COHAVORA_FRAME_TRACE_OFF ||
+            config->mode > COHAVORA_FRAME_TRACE_DIAGNOSTIC ||
+            config->target_track_count > livekit::telemetry::kMaxFrameTraceTargetTracks ||
+            (config->target_track_count > 0 && !config->target_track_sids)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        livekit::telemetry::FrameTraceConfig native_cfg;
+        native_cfg.mode = static_cast<livekit::telemetry::FrameTraceMode>(config->mode);
+        native_cfg.sample_interval_ms = config->sample_interval_ms;
+        native_cfg.diagnostic_duration_ms = config->diagnostic_duration_ms;
+        native_cfg.max_bytes_per_sec = config->max_bytes_per_sec;
+        native_cfg.sfu_trailer_strip_verified = (config->sfu_trailer_strip_verified != 0);
+        native_cfg.target_track_sids.reserve(config->target_track_count);
+        for (uint8_t i = 0; i < config->target_track_count; ++i) {
+            const char* sid = config->target_track_sids[i];
+            if (!sid || !livekit::telemetry::IsValidFrameTraceTrackSid(sid)) {
+                return COHAVORA_STATUS_INVALID_ARGUMENT;
+            }
+            native_cfg.target_track_sids.emplace_back(sid);
+        }
+        const auto state = room->state;
+        auto ticket = state->gate->TryEnter();
+        if (!ticket) return COHAVORA_STATUS_INVALID_STATE;
+        std::shared_ptr<livekit::Room> native;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
+            native = state->native_room;
+        }
+        if (!native) return COHAVORA_STATUS_INVALID_STATE;
+        return native->SetFrameTraceConfig(native_cfg)
+            ? COHAVORA_STATUS_OK
+            : COHAVORA_STATUS_INVALID_STATE;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_room_get_frame_trace_snapshot_v1(
+    const cohavora_room* room,
+    char* out_json,
+    size_t out_capacity,
+    size_t* out_required_bytes) {
+    try {
+        if (!room || !room->state || (!out_json && !out_required_bytes)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const auto state = room->state;
+        auto ticket = state->gate->TryEnter();
+        if (!ticket) return COHAVORA_STATUS_INVALID_STATE;
+        std::shared_ptr<livekit::Room> native;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
+            native = state->native_room;
+        }
+        if (!native) return COHAVORA_STATUS_INVALID_STATE;
+        const auto json = native->FrameTraceSnapshotJson();
+        const size_t required = json.size() + 1;
+        if (out_required_bytes) {
+            *out_required_bytes = required;
+        }
+        if (!out_json || out_capacity < required) {
+            return COHAVORA_STATUS_BUFFER_TOO_SMALL;
+        }
+        std::memcpy(out_json, json.c_str(), required);
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_room_report_frame_presentation_v1(
+    cohavora_room* room,
+    const cohavora_frame_presentation_v1* report) {
+    try {
+        if (!room || !room->state || !report ||
+            report->struct_size != sizeof(cohavora_frame_presentation_v1) ||
+            report->frame_id == 0 ||
+            report->status < COHAVORA_PRESENTATION_PENDING ||
+            report->status > COHAVORA_PRESENTATION_RESET ||
+            report->source < COHAVORA_PRESENTATION_SRC_NONE ||
+            report->source > COHAVORA_PRESENTATION_SRC_EXTERNAL_NATIVE) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        if (report->track_sid &&
+            !livekit::telemetry::IsValidFrameTraceTrackSid(report->track_sid)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        livekit::telemetry::FramePresentationReport native_report;
+        native_report.frame_id = report->frame_id;
+        native_report.status = static_cast<livekit::telemetry::PresentationStatus>(report->status);
+        native_report.source = static_cast<livekit::telemetry::PresentationSource>(report->source);
+        native_report.present_id = report->present_id;
+        native_report.present_refresh_count = report->present_refresh_count;
+        native_report.sync_refresh_count = report->sync_refresh_count;
+        native_report.presented_at_steady_us = report->presented_at_steady_us;
+        if (report->track_sid) {
+            native_report.track_sid = report->track_sid;
+        }
+        const auto state = room->state;
+        auto ticket = state->gate->TryEnter();
+        if (!ticket) return COHAVORA_STATUS_INVALID_STATE;
+        std::shared_ptr<livekit::Room> native;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
+            native = state->native_room;
+        }
+        if (!native) return COHAVORA_STATUS_INVALID_STATE;
+        return native->ReportFramePresentation(native_report)
+            ? COHAVORA_STATUS_OK
+            : COHAVORA_STATUS_INVALID_STATE;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
     }
@@ -4127,10 +4632,9 @@ cohavora_status cohavora_video_frame_get_metadata(
         }
         std::memset(out_metadata, 0, sizeof(*out_metadata));
         out_metadata->struct_size = sizeof(*out_metadata);
-        if (!frame->i420) {
-            return COHAVORA_STATUS_NOT_FOUND;
-        }
-        const auto& opt_meta = frame->i420->render_metadata().packet_metadata;
+        const auto& opt_meta = frame->i420
+                                   ? frame->i420->render_metadata().packet_metadata
+                                   : frame->native_render_metadata.packet_metadata;
         if (!opt_meta.has_value() || opt_meta->empty()) {
             return COHAVORA_STATUS_NOT_FOUND;
         }

@@ -1,4 +1,6 @@
 #include "detail/room_internal.h"
+#include "detail/server_control_listener.h"
+#include "telemetry/presentation_feedback.h"
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
 #include <nlohmann/json.hpp>
@@ -2844,6 +2846,12 @@ void Room::OnIncomingDataPacketAt(
         ReceivePipelineLatency(std::move(remote_p), real_payload, generation);
         return;
     }
+    if (real_topic == telemetry::kFrameTraceTopic) {
+        if (frame_trace_active_->load(std::memory_order_acquire)) {
+            ReceiveFrameTrace(std::move(remote_p), real_payload, generation);
+        }
+        return;
+    }
 
     // 2. Parse and dispatch structured Chat messages
     bool chat_dispatched = false;
@@ -2894,6 +2902,12 @@ void Room::OnIncomingDataPacketAt(
             EnqueueParticipantEventLocked(std::move(event), receive_policy, receive_policy_revision);
         }
         for (const auto& listener : listeners_snapshot) {
+            if (sender_context.origin == SenderOrigin::Server && real_topic.empty()) {
+                if (auto *control = dynamic_cast<detail::ServerControlListener*>(listener.get())) {
+                    DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision},
+                        listener, [&](RoomListener&) { control->OnServerControlAccepted(sender_context, real_payload); });
+                }
+            }
             DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision}, listener, [&](RoomListener& target) {
                 target.OnDataReceived(real_payload, remote_p, real_topic);
             }, true);

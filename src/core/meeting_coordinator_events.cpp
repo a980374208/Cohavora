@@ -71,6 +71,23 @@ MeetingCoordinator::CoordinatorRoomListener::CoordinatorRoomListener(MeetingCoor
 
 bool MeetingCoordinator::CoordinatorRoomListener::ConsumesParticipantEvents() const { return true; }
 
+void MeetingCoordinator::CoordinatorRoomListener::OnServerControlAccepted(
+        const livekit::SenderContext &sender, const std::vector<uint8_t> &payload) {
+    if (sender.origin != livekit::SenderOrigin::Server) return;
+    openmeeting::meeting::NotifyMeetingData notify;
+    if (!notify.ParseFromArray(payload.data(), static_cast<int>(payload.size())) ||
+        !notify.has_kickoffmeetingdata() ||
+        notify.kickoffmeetingdata().reasoncode() != openmeeting::meeting::KickOffReason::DuplicatedLogin) return;
+
+    // Reuse the Qt gate and its target/auth/session checks. A later queued copy
+    // sees the retired authentication generation and cannot invalidate twice.
+    livekit::ParticipantEvent event;
+    event.kind = livekit::ParticipantEventKind::DataReceived;
+    event.sender = sender;
+    event.data = payload;
+    OnParticipantEvent(event);
+}
+
 void MeetingCoordinator::CoordinatorRoomListener::OnParticipantEvent(const livekit::ParticipantEvent &event) {
     if (!_uiGate || !_uiGate->active() || _generation == 0) return;
     if (livekit::PublicationCatalog::Consumes(event.kind)) {

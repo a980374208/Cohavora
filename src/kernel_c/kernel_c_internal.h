@@ -15,6 +15,7 @@
 #include <asio.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -206,41 +208,45 @@ struct RemoteDataTrackStreamState final {
 
 class RemoteMediaPlanController;
 
-struct AsyncTeardownTracker final : public std::enable_shared_from_this<AsyncTeardownTracker> {
+struct AsyncTeardownTracker final {
     std::mutex mutex;
-    std::condition_variable cv;
     std::vector<std::thread> threads;
-    std::size_t active = 0;
+    std::vector<std::function<void()>> pending;
+
+    std::thread (*start)(const std::function<void()>&) =
+        [](const std::function<void()>& task) { return std::thread(task); };
 
     void Spawn(std::function<void()> fn) {
         std::lock_guard lock(mutex);
-        ++active;
-        try {
-            threads.emplace_back([self = shared_from_this(), fn = std::move(fn)]() mutable {
-                try {
-                    fn();
-                } catch (...) {
-                }
-                std::lock_guard done_lock(self->mutex);
-                if (self->active > 0) --self->active;
-                if (self->active == 0) self->cv.notify_all();
-            });
-        } catch (...) {
-            if (active > 0) --active;
-            if (active == 0) cv.notify_all();
-            throw;
+        // Allocate the slot before launching. Keep the owner intact until a
+        // worker has actually been started, including on a transient failure.
+        fn = [task = std::move(fn)] {
+            try { task(); } catch (...) {}
+        };
+        threads.emplace_back();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try {
+                threads.back() = start(fn);
+                return;
+            } catch (const std::system_error&) {
+            }
         }
+        // Cannot drain the caller's own callback. Retain for shutdown.
+        threads.pop_back();
+        pending.push_back(std::move(fn));
     }
 
     void JoinAll() {
         for (;;) {
             std::vector<std::thread> batch;
+            std::vector<std::function<void()>> retry;
             {
-                std::unique_lock lock(mutex);
-                cv.wait(lock, [this]() { return active == 0; });
+                std::lock_guard lock(mutex);
                 batch.swap(threads);
+                retry.swap(pending);
             }
-            if (batch.empty()) break;
+            if (batch.empty() && retry.empty()) break;
+            for (auto& task : retry) task();
             for (auto& t : batch) {
                 if (t.joinable()) {
                     if (t.get_id() == std::this_thread::get_id()) {
@@ -252,6 +258,36 @@ struct AsyncTeardownTracker final : public std::enable_shared_from_this<AsyncTea
             }
         }
     }
+};
+
+struct AudioJbBaseline {
+    double total_delay = 0.0;
+    uint64_t emitted_count = 0;
+};
+
+struct StatsDeltaBaseline {
+    bool initialized = false;
+    uint64_t generation = 0;
+    int64_t native_timestamp_ms = 0;
+    std::chrono::steady_clock::time_point observed_at{};
+    std::chrono::steady_clock::time_point last_fresh_window_at{};
+    uint64_t bytes_sent = 0;
+    uint64_t bytes_received = 0;
+    bool has_inbound_packets = false;
+    uint64_t inbound_packets_received = 0;
+    int64_t inbound_packets_lost = 0;
+    bool has_audio_samples = false;
+    uint64_t audio_concealed_samples = 0;
+    uint64_t audio_total_samples = 0;
+    std::unordered_map<std::string, AudioJbBaseline> audio_jb_streams;
+    bool has_last_window = false;
+    double last_uplink_kbps = -1.0;
+    double last_downlink_kbps = -1.0;
+    double last_window_loss_pct = -1.0;
+    double last_window_audio_jb_ms = -1.0;
+    double last_window_audio_concealment_pct = -1.0;
+
+    void Reset() { *this = StatsDeltaBaseline{}; }
 };
 
 struct RoomState final : public std::enable_shared_from_this<RoomState> {
@@ -319,6 +355,9 @@ struct RoomState final : public std::enable_shared_from_this<RoomState> {
 
     std::mutex rpc_mutex;
     std::unordered_map<std::string, RegisteredRpcBinding> registered_rpcs;
+
+    std::mutex stats_mutex;
+    StatsDeltaBaseline stats_baseline;
 };
 
 } // namespace cohavora::kernel_c_detail

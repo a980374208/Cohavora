@@ -288,14 +288,18 @@ std::vector<std::int32_t> PollRuntime::lookupLocalOptions(std::string_view poll_
     return {};
 }
 
-void PollRuntime::setLocalOptions(std::string_view poll_id, std::vector<std::int32_t> options) {
+void PollRuntime::setLocalOptions(std::string_view poll_id, std::vector<std::int32_t> options,
+                                  std::uint64_t revision) {
     for (auto& item : local_my_votes_) {
         if (item.poll_id == poll_id) {
+            // A public update can be ahead because somebody else voted.
+            if (revision < item.revision) return;
+            item.revision = revision;
             item.options = std::move(options);
             return;
         }
     }
-    local_my_votes_.push_back(LocalVoteEntry{std::string(poll_id), std::move(options)});
+    local_my_votes_.push_back(LocalVoteEntry{std::string(poll_id), std::move(options), revision});
 }
 
 void PollRuntime::removeLocalOptions(std::string_view poll_id) {
@@ -519,7 +523,7 @@ PollActionResult PollRuntime::castVote(
         idempotency_ring_.record(poll_id, caller_identity, req_id, entry->revision, canonical_options);
     }
     if (!config_.local_identity.empty() && caller_identity == config_.local_identity) {
-        setLocalOptions(poll_id, canonical_options);
+        setLocalOptions(poll_id, canonical_options, entry->revision);
     }
 
     res.ok = true;
@@ -858,10 +862,15 @@ bool PollRuntime::onInboundState(
 
     authority_epoch_ = pkt->authority_epoch;
     room_rev_ = pkt->room_rev;
-    polls_.clear();
-    polls_.reserve(pkt->polls.size());
+    replacePublicPolls(pkt->polls);
+    return true;
+}
 
-    for (const auto& pv : pkt->polls) {
+void PollRuntime::replacePublicPolls(const std::vector<PollView>& views) {
+    polls_.clear();
+    polls_.reserve(views.size());
+
+    for (const auto& pv : views) {
         PollEntry entry;
         entry.poll_id = pv.poll_id;
         entry.revision = pv.revision;
@@ -894,14 +903,16 @@ bool PollRuntime::onInboundState(
         }
         polls_.push_back(std::move(entry));
     }
-    return true;
+    std::erase_if(local_my_votes_, [this](const LocalVoteEntry& vote) {
+        return !findPoll(vote.poll_id);
+    });
 }
 
 void PollRuntime::applyLocalCastResponse(const PollCastRpcResponse& resp) {
-    if (!resp.ok || resp.poll_id.empty()) {
+    if (retired_ || !resp.ok || !findPoll(resp.poll_id)) {
         return;
     }
-    setLocalOptions(resp.poll_id, resp.my_options);
+    setLocalOptions(resp.poll_id, resp.my_options, resp.revision);
 }
 
 void PollRuntime::applySyncResponse(const PollSyncRpcResponse& resp) {
@@ -916,44 +927,15 @@ void PollRuntime::applySyncResponse(const PollSyncRpcResponse& resp) {
     }
     authority_epoch_ = resp.authority_epoch;
     room_rev_ = resp.room_rev;
-    polls_.clear();
-    polls_.reserve(resp.polls.size());
-    for (const auto& pv : resp.polls) {
-        PollEntry entry;
-        entry.poll_id = pv.poll_id;
-        entry.revision = pv.revision;
-        entry.title = pv.title;
-        entry.status = pv.status;
-        entry.choice_mode = pv.choice_mode;
-        entry.min_choices = pv.min_choices;
-        entry.max_choices = pv.max_choices;
-        entry.anonymous = pv.anonymous;
-        entry.allow_change_vote = pv.allow_change_vote;
-        entry.visibility = pv.visibility;
-        entry.publish_on_close = pv.publish_on_close;
-        entry.created_at_ms = pv.created_at_ms;
-        entry.deadline_ms = pv.deadline_ms;
-        if (!pv.anonymous) {
-            entry.creator_identity = pv.creator_identity;
-        }
-        entry.total_voters = pv.total_voters;
-        entry.total_votes = pv.counts_visible ? pv.total_votes : 0;
-        entry.option_texts.reserve(pv.options.size());
-        entry.option_counts.reserve(pv.options.size());
-        entry.replica_sample_voters.resize(pv.options.size());
-        for (std::size_t i = 0; i < pv.options.size(); ++i) {
-            entry.option_texts.push_back(pv.options[i].text);
-            entry.option_counts.push_back(pv.counts_visible ? pv.options[i].count : 0);
-            if (!pv.anonymous && pv.counts_visible) {
-                entry.replica_sample_voters[i] = pv.options[i].voters;
-            }
-        }
-        polls_.push_back(std::move(entry));
-    }
+    replacePublicPolls(resp.polls);
 
-    local_my_votes_.clear();
-    for (const auto& [pid, opts] : resp.my_votes) {
-        local_my_votes_.push_back(LocalVoteEntry{pid, opts});
+    // A sync describes this member at each poll's revision, even when the
+    // public broadcast for that room revision has already arrived.
+    for (const auto& poll : polls_) {
+        const auto mine = std::find_if(resp.my_votes.begin(), resp.my_votes.end(),
+            [&](const auto& vote) { return vote.first == poll.poll_id; });
+        setLocalOptions(poll.poll_id, mine == resp.my_votes.end() ? std::vector<std::int32_t>{} : mine->second,
+                        poll.revision);
     }
 }
 

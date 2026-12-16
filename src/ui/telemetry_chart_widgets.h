@@ -6,6 +6,7 @@
 #include <functional>
 
 namespace MeetingUI {
+QString TelemetryMetricLabel(MetricId id);
 class TelemetryTimeSeriesWidget final : public QWidget {
 public:
     explicit TelemetryTimeSeriesWidget(QWidget *parent=nullptr);
@@ -25,7 +26,7 @@ private:
     double X(TelemetryClock::time_point time) const;
     ChartFramePtr frame_;
     std::set<MetricId> hidden_;
-    std::vector<QPainterPath> paths_;
+    std::vector<QPainterPath> paths_, fills_;
     std::vector<QRect> legends_;
     double maximum_=1;
     QRectF plotRect_;

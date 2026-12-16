@@ -15,11 +15,16 @@ TelemetryPanelController::TelemetryPanelController(Reader reader,QObject *parent
 }
 void TelemetryPanelController::BindSession(SessionKey key) {
     Q_ASSERT(thread()==QThread::currentThread());
-    timer_.stop(); previous_.reset(); key_=key; model_.BindSession(std::move(key)); seconds_=0; keepCollecting_=false; stopped_=false;
+    timer_.stop(); frozen_.reset(); previous_.reset(); key_=key; model_.BindSession(std::move(key)); seconds_=0; keepCollecting_=false; stopped_=false;
     if(visible_) { Refresh(); timer_.start(); }
 }
 void TelemetryPanelController::SetView(TelemetryPage page,int seconds) {
-    page_=page; seconds_=seconds==60 || seconds==300?seconds:0;
+    page_=page;
+    if (frozen_) {
+        if (visible_) emit FrameReady(frozen_);
+        return;
+    }
+    seconds_=seconds==60 || seconds==300?seconds:0;
     model_.SetHistoryWindow(seconds_);
     if(visible_ && !stopped_) Publish(true);
 }
@@ -35,12 +40,25 @@ void TelemetryPanelController::SetKeepCollecting(bool enabled) {
     keepCollecting_=enabled;
     if(keepCollecting_ || visible_) timer_.start(); else timer_.stop();
 }
-void TelemetryPanelController::Stop() { timer_.stop(); visible_=false; stopped_=true; keepCollecting_=false; seconds_=0; previous_.reset(); model_.Clear(); }
+void TelemetryPanelController::SetFrozen(bool frozen) {
+    if (stopped_ || bool(frozen_) == frozen) return;
+    if (frozen) {
+        if (const auto pipeline=livekit::diagnostic::InstalledBusinessPipeline())
+            model_.ReconcileTimeline(pipeline->RecentTimeline(key_.anonymousId,key_.generation));
+        frozen_ = model_.BuildMutableFrame(seconds_, previous_ ? previous_->end : TelemetryClock::now());
+        if (visible_) emit FrameReady(frozen_);
+    } else {
+        frozen_.reset();
+        previous_.reset();
+        if (visible_) Refresh();
+    }
+}
+void TelemetryPanelController::Stop() { frozen_.reset(); timer_.stop(); visible_=false; stopped_=true; keepCollecting_=false; seconds_=0; previous_.reset(); model_.Clear(); }
 void TelemetryPanelController::Refresh() {
     if((!visible_ && !keepCollecting_) || stopped_) return;
     const auto records=reader_(); model_.Reconcile(records);
     // Persistent collection must not refresh hidden tables or chart widgets.
-    if(visible_) Publish();
+    if(visible_ && !frozen_) Publish();
 }
 void TelemetryPanelController::Publish(bool forceMemory) {
     const auto now=TelemetryClock::now();
@@ -48,7 +66,7 @@ void TelemetryPanelController::Publish(bool forceMemory) {
         if(const auto pipeline=livekit::diagnostic::InstalledBusinessPipeline())
             model_.ReconcileTimeline(pipeline->RecentTimeline(key_.anonymousId,key_.generation));
     }
-    auto frame=model_.BuildMutableFrame(seconds_,now);
+    auto frame=model_.BuildMutableFrame(seconds_,now,page_);
     bool refresh=forceMemory || !previous_ || frame->waiting || now-memoryPublishedAt_>=std::chrono::seconds(5);
     for(auto id:{MetricId::PrivateMemory,MetricId::WorkingSet}) {
         const auto i=static_cast<size_t>(id);

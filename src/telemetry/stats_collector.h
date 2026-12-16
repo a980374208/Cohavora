@@ -30,6 +30,9 @@ struct RtcStatsCollectionResult {
 using RtcStatsLateCompletion = std::function<void()>;
 
 struct RtcStatsState {
+    // One request owns the queued payload until signaling claims it or the
+    // last waiter goes away. No WebRTC ref crosses the task ABI by value.
+    std::shared_ptr<void> pending_task;
     std::mutex mutex;
     std::condition_variable cv;
     bool done{false};

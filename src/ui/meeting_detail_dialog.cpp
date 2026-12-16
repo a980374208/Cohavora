@@ -451,7 +451,8 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	const auto scope = OpenMeeting::MeetingTranscriptStore::accountScopeKey(
 		_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
 	OpenMeeting::MeetingTranscriptStore store;
-	OpenMeeting::MeetingTranscriptArchive archive = store.loadArchive(scope, _meetingId);
+	bool archiveWritable = false;
+	OpenMeeting::MeetingTranscriptArchive archive = store.loadArchive(scope, _meetingId, &archiveWritable);
 	const QString title = (_detail && !_detail->record.title.trimmed().isEmpty())
 		? _detail->record.title.trimmed()
 		: (!archive.meetingTitle.trimmed().isEmpty()
@@ -557,7 +558,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 		}
 		archive.minutes.rawMarkdown = minutesEditor->toPlainText().trimmed();
 		archive.minutes.generatedAtMs = QDateTime::currentMSecsSinceEpoch();
-		if (!store.saveMinutes(scope, _meetingId, archive.minutes)) {
+		if (!archiveWritable || !store.saveMinutes(scope, _meetingId, archive.minutes)) {
 			minutesMeta->setText(QCoreApplication::translate("MeetingUI", "Could not save meeting history."));
 			return;
 		}
@@ -577,7 +578,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 		[&](const OpenMeeting::MeetingMinutesDocument &doc) {
 			setEffectState(minutesTab, doc.isAiGenerated ? EffectState::Completed : EffectState::Idle);
 			archive.minutes = doc;
-			if (!store.saveMinutes(scope, _meetingId, archive.minutes)) {
+			if (!archiveWritable || !store.saveMinutes(scope, _meetingId, archive.minutes)) {
 				minutesMeta->setText(QCoreApplication::translate("MeetingUI", "Could not save meeting history."));
 				return;
 			}

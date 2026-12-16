@@ -153,17 +153,6 @@ class RemoteControlRecord {
   }
 }
 
-class CallInviteRecord {
-  public readonly selfUserId: string;
-  public authGen: number = 1;
-  public activeCallId: string = '';
-  public phaseName: string = 'idle';
-
-  constructor(selfUserId: string) {
-    this.selfUserId = selfUserId;
-  }
-}
-
 export interface NativeBiometricPolicyInput {
   hasSavedToken: boolean;
   biometricProtected: boolean;
@@ -206,7 +195,6 @@ export class BusinessNativeBridge {
   private static readonly sessionRecords: Map<number, SessionLifecycleRecord> =
     new Map<number, SessionLifecycleRecord>();
   private static readonly rcRecords: Map<number, RemoteControlRecord> = new Map<number, RemoteControlRecord>();
-  private static readonly callRecords: Map<number, CallInviteRecord> = new Map<number, CallInviteRecord>();
   private static sharedMediaIntentHandle: number = 0;
   private static sharedMediaIntentGen: number = 0;
 
@@ -1196,14 +1184,11 @@ export class BusinessNativeBridge {
     }
     const mod: CohavoraOhosNapiModule = BusinessNativeBridge.mod('callInviteSetAuthGeneration');
     mod.callInviteSetAuthGeneration(ext, 1);
-    const handle: number = KernelNativeBridge.registerExternalHandle(ext);
-    BusinessNativeBridge.callRecords.set(handle, new CallInviteRecord(selfUserId));
-    return handle;
+    return KernelNativeBridge.registerExternalHandle(ext);
   }
 
   public static callInviteDestroy(handle: number): void {
     const ext: Object | null = KernelNativeBridge.releaseExternalHandle(handle);
-    BusinessNativeBridge.callRecords.delete(handle);
     if (ext !== null) {
       BusinessNativeBridge.mod('callInviteDestroy').callInviteDestroy(ext);
     }
@@ -1219,11 +1204,6 @@ export class BusinessNativeBridge {
     const res: RawNapiCallInviteSnapshot = BusinessNativeBridge
       .mod('callInviteReduceJson')
       .callInviteReduceJson(ext, eventJson, nowMs, localInMeeting);
-    const rec: CallInviteRecord | undefined = BusinessNativeBridge.callRecords.get(handle);
-    if (rec !== undefined) {
-      rec.activeCallId = res.activeCallId;
-      rec.phaseName = res.phase;
-    }
     return {
       stateJson: res.stateJson,
       activeCallId: res.activeCallId,
@@ -1270,12 +1250,12 @@ export class BusinessNativeBridge {
     };
   }
 
-  public static presenceWatchCreate(): number {
+  public static presenceWatchCreate(authGeneration: number = 1): number {
     const ext: Object | null = BusinessNativeBridge.mod('presenceCreate').presenceCreate();
     if (ext === null) {
       throw new CohavoraNativeAbiError('presenceCreate', 'Native presence coordinator was null.');
     }
-    BusinessNativeBridge.mod('presenceReset').presenceReset(ext, 1);
+    BusinessNativeBridge.mod('presenceReset').presenceReset(ext, authGeneration);
     return KernelNativeBridge.registerExternalHandle(ext);
   }
 
@@ -2158,10 +2138,6 @@ export class BusinessNativeBridge {
     authGeneration: number
   ): NativeCallTransitionResult {
     const ext: Object = KernelNativeBridge.resolveExternalHandle('callInviteSetAuthGeneration', handle);
-    const rec: CallInviteRecord | undefined = BusinessNativeBridge.callRecords.get(handle);
-    if (rec !== undefined) {
-      rec.authGen = authGeneration;
-    }
     return BusinessNativeBridge
       .mod('callInviteSetAuthGeneration')
       .callInviteSetAuthGeneration(ext, authGeneration) as NativeCallTransitionResult;

@@ -1,0 +1,16 @@
+#pragma once
+
+#include "src/core/room.h"
+
+namespace livekit::detail {
+
+// An admitted server control can be followed immediately by a terminal Leave.
+// Offer it before participant queue retirement, without changing RoomListener ABI
+// or the ordered delivery of ordinary participant events.
+class ServerControlListener : public RoomListener {
+public:
+    virtual void OnServerControlAccepted(const SenderContext &sender,
+                                         const std::vector<uint8_t> &payload) = 0;
+};
+
+} // namespace livekit::detail

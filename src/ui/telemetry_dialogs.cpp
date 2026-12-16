@@ -1,3 +1,4 @@
+#include "telemetry_accessible_table.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/telemetry_dialogs.h"
 #include "src/ui/telemetry_mvd_models.h"
@@ -12,6 +13,8 @@
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSettings>
+#include "src/platform/uia_window_cleanup.h"
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QDialog>
@@ -29,6 +32,80 @@
 #include <vector>
 
 namespace MeetingUI {
+
+QTableView *CreateTelemetryTableView(QWidget *parent) {
+    return MakeAccessibleTelemetryView(parent);
+}
+
+
+void BindTelemetryHistorySwitch(QCheckBox *box, QLabel *statusLabel,
+    const std::shared_ptr<livekit::telemetry::TelemetryHistoryStore> &store,
+    std::function<void()> cleared) {
+    if (!store) return;
+    QObject::connect(box, &QCheckBox::clicked, box, [box, store, statusLabel, cleared](bool enabled) {
+        const auto current = store->Status();
+        const bool before = current && current->history_enabled;
+        box->setChecked(before);
+        if (enabled == before) return;
+        QPointer<QCheckBox> guard(box);
+        if (!enabled) {
+            QPointer<QMessageBox> prompt = new QMessageBox(QMessageBox::Warning,
+                QCoreApplication::translate("MeetingUI", "Disable telemetry history?"),
+                QCoreApplication::translate("MeetingUI", "This clears saved local telemetry reports and stops saving new ones. This cannot be undone."),
+                QMessageBox::NoButton, box->window());
+            prompt->setObjectName(QStringLiteral("telemetryDisableHistoryConfirm"));
+            auto *remove = prompt->addButton(QCoreApplication::translate("MeetingUI", "Disable and clear"), QMessageBox::DestructiveRole);
+            auto *cancel = prompt->addButton(QMessageBox::Cancel);
+            prompt->setDefaultButton(cancel);
+            prompt->setEscapeButton(cancel);
+            AppTheme::setTone(*prompt, box->window()->property("meetingUiTone").toByteArray() == "light"
+                ? AppTheme::Tone::Light : AppTheme::Tone::Dark);
+            prompt->exec();
+            if (!prompt) return;
+            const bool confirmed = prompt->clickedButton() == remove;
+            Platform::DisconnectUiaForWidgetTree(prompt);
+            prompt->deleteLater();
+            if (!guard) return;
+            if (!confirmed) {
+                box->setFocus();
+                return;
+            }
+        }
+        box->setEnabled(false);
+        const auto dispatcher = OpenMeeting::detail::QtDispatchEndpoint::Create();
+        const std::weak_ptr<livekit::telemetry::TelemetryHistoryStore> weak(store);
+        const auto finish = [guard, weak, statusLabel, cleared](bool ok, bool removed) {
+            const auto owner = weak.lock();
+            const auto state = owner ? owner->Status() : nullptr;
+            if (!guard || !state) return;
+            guard->setChecked(state->history_enabled);
+            guard->setEnabled(true);
+            if (removed) cleared();
+            statusLabel->setText(!ok
+                ? QCoreApplication::translate("MeetingUI", "History change incomplete. Check saved reports and retry.")
+                : state->history_enabled
+                    ? QCoreApplication::translate("MeetingUI", "Local history enabled")
+                    : QCoreApplication::translate("MeetingUI", "Local history disabled and cleared"));
+        };
+        if (!dispatcher || !store->SetHistoryEnabled(enabled,
+            [dispatcher, finish, enabled](bool ok, std::string reason) {
+                const bool removed = ok && !enabled;
+                // A cleanup failure still leaves history disabled. Do not
+                // retain the store or release its last owner on the worker.
+                if (ok || reason == "history_clear_failed") {
+                    QSettings settings;
+                    const auto key = QStringLiteral("telemetry/historyEnabled");
+                    if (settings.value(key, true).toBool() != enabled) {
+                        settings.setValue(key, enabled);
+                        settings.sync();
+                        ok &= settings.status() == QSettings::NoError;
+                    }
+                }
+                dispatcher->Post([finish, ok, removed] { finish(ok, removed); });
+            })) finish(false, false);
+    });
+}
+
 
 QString LocalizeTelemetryDisplayText(const QString &value) {
 	static const QHash<QString, QString> translations = {
@@ -66,6 +143,8 @@ QString LocalizeTelemetryDisplayText(const QString &value) {
 		{QStringLiteral("unknown"), QCoreApplication::translate("TelemetryDisplay", "unknown")},
 		{QStringLiteral("not_sampled"), QCoreApplication::translate("TelemetryDisplay", "not_sampled")},
 		{QStringLiteral("stats_complete"), QCoreApplication::translate("TelemetryDisplay", "stats_complete")},
+		{QStringLiteral("room_not_connected"), QCoreApplication::translate("TelemetryDisplay", "room_not_connected")},
+		{QStringLiteral("session_not_stopped"), QCoreApplication::translate("TelemetryDisplay", "session_not_stopped")},
 		{QStringLiteral("stats_partial_coverage"), QCoreApplication::translate("TelemetryDisplay", "stats_partial_coverage")},
 		{QStringLiteral("stats_timeout"), QCoreApplication::translate("TelemetryDisplay", "stats_timeout")},
 		{QStringLiteral("sample_stale"), QCoreApplication::translate("TelemetryDisplay", "sample_stale")},
@@ -452,9 +531,11 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 	summaryModel->setHeaders({
 		QCoreApplication::translate("MeetingUI", "Latest session"),
 		QCoreApplication::translate("MeetingUI", "Value")});
-	auto *summary = new QTableView(dialog);
+	auto *summary = CreateTelemetryTableView(dialog);
 	summary->setObjectName(QStringLiteral("telemetryPostSummary"));
 	summary->setModel(summaryModel);
+    summary->setShowGrid(false);
+    summary->verticalHeader()->setDefaultSectionSize(34);
 	summary->setItemDelegate(new TelemetryTableItemDelegate(summary));
 	summary->setMouseTracking(true);
 	summary->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
@@ -578,8 +659,7 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 	layout->addLayout(commands);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
 	buttons->setObjectName(QStringLiteral("telemetryPostButtons"));
-	buttons->button(QDialogButtonBox::Close)->setIcon(
-		dialog->style()->standardIcon(QStyle::SP_DialogCloseButton));
+	buttons->button(QDialogButtonBox::Close)->setIcon(QIcon());
 	buttons->button(QDialogButtonBox::Close)->setObjectName(QStringLiteral("telemetryPostClose"));
 	layout->addWidget(buttons);
 
@@ -588,9 +668,10 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 		[clearButton](const QModelIndex &current, const QModelIndex &) {
 			clearButton->setEnabled(current.isValid());
 		});
-	QObject::connect(historyEnabled, &QCheckBox::toggled, dialog, [store](bool enabled) {
-		if (store) store->SetHistoryEnabled(enabled);
-		QSettings().setValue(QStringLiteral("telemetry/historyEnabled"), enabled);
+	BindTelemetryHistorySwitch(historyEnabled, state, store, [reportsModel, clearButton, exportButton] {
+		reportsModel->setEntries({});
+		clearButton->setEnabled(false);
+		exportButton->setEnabled(false);
 	});
 	QObject::connect(clearButton, &QPushButton::clicked, dialog,
 		[store, reports, reportsModel, clearButton, exportButton] {

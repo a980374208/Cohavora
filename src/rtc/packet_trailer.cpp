@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "telemetry/sampled_frame_trace.h"
+
 namespace livekit {
 namespace {
 
@@ -238,6 +240,9 @@ void PacketTrailerTransformer::TransformSend(
     if (enabled_.load(std::memory_order_acquire) && features_.any()) {
         const auto meta = LookupSendMetadata(*frame);
         if (!meta.empty()) {
+            if (meta.frame_id)
+                telemetry::sampled::recorder.OnTrailerOut(
+                    ssrc, frame->GetTimestamp(), *meta.frame_id);
             const auto updated = AppendPacketTrailer(frame->GetData(), meta, features_);
             if (updated.size() != frame->GetData().size()) {
                 frame->SetData(webrtc::ArrayView<const uint8_t>(updated));
@@ -260,6 +265,9 @@ void PacketTrailerTransformer::TransformReceive(
             if (auto meta = ExtractPacketTrailer(data, stripped)) {
                 frame->SetData(webrtc::ArrayView<const uint8_t>(stripped));
                 const uint32_t rtp_ts = frame->GetTimestamp();
+                if (meta->frame_id)
+                    telemetry::sampled::recorder.OnTrailerIn(
+                        ssrc, rtp_ts, *meta->frame_id);
                 std::lock_guard<std::mutex> lock(recv_mutex_);
                 if (active_recv_ssrc_ != 0 && active_recv_ssrc_ != ssrc) {
                     for (auto it = recv_order_.begin(); it != recv_order_.end();) {
@@ -305,6 +313,11 @@ void PacketTrailerTransformer::StoreSendMetadata(
         send_order_.push_back(aligned_us);
     }
     send_map_[aligned_us] = std::move(metadata);
+    auto prev_max = max_send_ts_us_.load(std::memory_order_relaxed);
+    if (aligned_us > prev_max) {
+        max_send_ts_us_.store(aligned_us, std::memory_order_release);
+    }
+    pending_send_count_.store(send_map_.size(), std::memory_order_release);
 }
 
 std::optional<VideoFrameMetadata> PacketTrailerTransformer::LookupReceiveMetadata(
@@ -326,6 +339,10 @@ VideoFrameMetadata PacketTrailerTransformer::LookupSendMetadata(
     const webrtc::TransformableFrameInterface& frame) const {
     const auto capture_time = frame.CaptureTime();
     if (!capture_time.has_value()) {
+        return {};
+    }
+    if (pending_send_count_.load(std::memory_order_acquire) == 0 ||
+        capture_time->us() > max_send_ts_us_.load(std::memory_order_acquire)) {
         return {};
     }
     std::lock_guard<std::mutex> lock(send_mutex_);

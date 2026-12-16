@@ -59,6 +59,17 @@ export interface ChatMessage {
   transferFailed?: boolean;
 }
 
+// Engine snapshots are ordered by displayOrder and keep the newest 500 rows.
+export function countNewRemoteMessages(messages: Array<ChatMessage>, after: number): number {
+  let count: number = 0;
+  for (let i: number = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.displayOrder <= after) break;
+    if (!message.isLocal && message.recalled !== true) count++;
+  }
+  return count;
+}
+
 export interface TranscriptSegment {
   segmentId: string;
   speakerIdentity: string;

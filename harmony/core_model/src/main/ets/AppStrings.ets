@@ -237,6 +237,7 @@ reg('chat_attachment_too_large', '附件超出允许的大小限制', 'Attachmen
 reg('chat_attachment_invalid_type', '不支持该附件文件类型', 'Unsupported attachment file type.');
 
 // Storage & Credentials
+reg('storage_ai_history_save_failed', '助手历史未保存，当前修改可能在退出后丢失。', 'Assistant history was not saved. Changes may be lost on exit.');
 reg('storage_credential_save_failed', '保存登录凭证失败', 'Failed to persist credentials securely.');
 reg('storage_session_invalid', '本地会话已失效，需要重新登录', 'Saved session is invalid; sign-in required.');
 

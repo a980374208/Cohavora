@@ -1769,11 +1769,31 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             }
         }
 
-        auto conn_res = co_await SignalClient::Connect(
-            attempt_url, attempt_token, attempt_options, early_offer_bytes,
-            [self, generation](const SignalEvent& event) {
-            self->HandleSignalEvent(event, generation);
-        });
+        // Before Join commits there is no installed signal client to close.
+        // Register cancellation on the same strand as this attempt's waits.
+        auto join_strand = asio::make_strand(co_await asio::this_coro::executor);
+        auto cancel = std::make_shared<asio::cancellation_signal>();
+        auto join = [&]() -> asio::awaitable<ConnectResult> {
+            {
+                std::lock_guard lock(room_mutex_);
+                if (generation != session_generation_.load(std::memory_order_acquire)) {
+                    throw OperationError(OperationKind::Connect, OperationErrorCode::Cancelled,
+                                         "signal_join", "connect operation was cancelled");
+                }
+                cancel_pending_join_ = [join_strand, cancel] {
+                    asio::post(join_strand, [cancel] {
+                        cancel->emit(asio::cancellation_type::terminal);
+                    });
+                };
+            }
+            co_return co_await SignalClient::Connect(
+                attempt_url, attempt_token, attempt_options, early_offer_bytes,
+                [self, generation](const SignalEvent& event) {
+                    self->HandleSignalEvent(event, generation);
+                });
+        };
+        auto conn_res = co_await asio::co_spawn(join_strand, join(),
+            asio::bind_cancellation_slot(cancel->slot(), asio::use_awaitable));
         attempt_signal = conn_res.client;
 
         if (conn_res.error || !conn_res.join_response) {
@@ -1809,6 +1829,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                                      "join_commit",
                                      "connect operation was cancelled");
             }
+        cancel_pending_join_ = {};
         signal_client_ = attempt_signal;
         installed_session_generation_ = generation;
         join_response_ = join_res;
@@ -2218,6 +2239,7 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         suppress_next_connected_event_ = false;
         EnqueueRosterLocked();
         ScheduleSubscriptionDrainLocked();
+        OnFrameTraceSessionConnectedLocked(generation);
     }
 
     if (notify_connected) {
@@ -2431,6 +2453,7 @@ void Room::Disconnect(RoomDisconnectReason reason) {
     PendingOperationCleanup pending;
     std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
     std::shared_ptr<E2eeManager> disconnect_e2ee;
+    std::shared_ptr<void> frame_trace_cleanup;
     std::vector<std::string> session_identities;
     uint64_t disconnected_generation = 0;
     {
@@ -2439,6 +2462,7 @@ void Room::Disconnect(RoomDisconnectReason reason) {
             installed_session_generation_ == 0 &&
             !reconnect_active_) {
             CancelPendingDtmfLocked();
+            frame_trace_cleanup = DetachFrameTraceSessionLocked(true);
             retired_events.swap(participant_events_);
             return; // The lock is destroyed before the local payload queue.
         }
@@ -2502,6 +2526,7 @@ void Room::Disconnect(RoomDisconnectReason reason) {
         ClearSubscriptionSessionLocked();
         ResetReliableDataStateLocked();
         CancelIceDisconnectWatchLocked(-1);
+        frame_trace_cleanup = DetachFrameTraceSessionLocked(true);
         pending = TakePendingOperationsLocked();
         telemetry_owner = session_telemetry_.lock();
     }
@@ -2519,6 +2544,7 @@ void Room::Disconnect(RoomDisconnectReason reason) {
         true);
 
     retired_events.clear();
+    frame_trace_cleanup.reset();
 
     FailPendingOperations(std::move(pending),
                           OperationErrorCode::Cancelled,
@@ -2599,6 +2625,7 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
     PendingOperationCleanup pending;
     std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
     std::shared_ptr<E2eeManager> disconnect_e2ee;
+    std::shared_ptr<void> frame_trace_cleanup;
     std::vector<std::string> session_identities;
     uint64_t disconnected_generation = 0;
     {
@@ -2607,6 +2634,7 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
             installed_session_generation_ == 0 &&
             !reconnect_active_) {
             CancelPendingDtmfLocked();
+            frame_trace_cleanup = DetachFrameTraceSessionLocked(true);
             retired_events.swap(participant_events_);
             co_return; // Payloads outlive the lock, including this early exit.
         }
@@ -2670,6 +2698,7 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
         ClearSubscriptionSessionLocked();
         ResetReliableDataStateLocked();
         CancelIceDisconnectWatchLocked(-1);
+        frame_trace_cleanup = DetachFrameTraceSessionLocked(true);
         pending = TakePendingOperationsLocked();
         telemetry_owner = session_telemetry_.lock();
     }
@@ -2687,6 +2716,7 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
         true);
 
     retired_events.clear();
+    frame_trace_cleanup.reset();
 
     FailPendingOperations(std::move(pending),
                           OperationErrorCode::Cancelled,
@@ -2821,6 +2851,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
     std::vector<RemoteTrackSinkBinding> track_sinks;
     PendingOperationCleanup pending;
     std::shared_ptr<E2eeManager> disconnect_e2ee;
+    std::shared_ptr<void> frame_trace_cleanup;
     std::vector<std::string> session_identities;
     uint64_t disconnected_generation = 0;
     {
@@ -2830,6 +2861,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
             installed_session_generation_ == 0) {
             server_disconnect_finalizing_ = false;
             CancelPendingDtmfLocked();
+            frame_trace_cleanup = DetachFrameTraceSessionLocked(true);
             retired_events.swap(participant_events_);
             co_return;
         }
@@ -2894,11 +2926,13 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         ClearSubscriptionSessionLocked();
         ResetReliableDataStateLocked();
         CancelIceDisconnectWatchLocked(-1);
+        frame_trace_cleanup = DetachFrameTraceSessionLocked(true);
         suppress_next_connected_event_ = false;
         pending = TakePendingOperationsLocked();
     }
 
     retired_events.clear();
+    frame_trace_cleanup.reset();
 
     FailPendingOperations(std::move(pending),
                           OperationErrorCode::SessionClosed,
@@ -3302,6 +3336,7 @@ asio::awaitable<void> Room::WaitForReliableDataChannel(
 }
 
 Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
+    if (auto cancel = std::exchange(cancel_pending_join_, {})) cancel();
     // Retire only this bundle's streams, under the same lock as DC commits.
     for (auto& [id, entry] : active_text_readers_) entry.reader->OnStreamClose("session closed", {});
     for (auto& [id, entry] : active_byte_readers_) entry.reader->OnStreamClose("session closed", {});
@@ -5016,6 +5051,9 @@ void Room::UpdateParticipants(
 
     for (const auto& p : disconnected) {
         CancelPendingRpcsForParticipant(p->identity());
+        if (frame_trace_active_->load(std::memory_order_acquire)) {
+            OnFrameTraceParticipantDisconnected(p->sid());
+        }
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
                 target.OnParticipantDisconnected(p);
@@ -6479,6 +6517,7 @@ asio::awaitable<void> Room::AttemptReconnect(
         if (!full_restart) {
             try {
                 std::shared_ptr<SignalClient> signal;
+                webrtc::scoped_refptr<webrtc::PeerConnectionInterface> negotiating_publisher;
                 {
                     std::lock_guard lock(room_mutex_);
                     if (!IsSignalGenerationCurrentLocked(reconnect_generation) ||
@@ -6486,6 +6525,11 @@ asio::awaitable<void> Room::AttemptReconnect(
                         co_return;
                     }
                     signal = signal_client_;
+                    // A failed SendAsync resets negotiation_state_ to Idle even
+                    // though WebRTC still has the unsent local offer.
+                    if (require_media_connection_) {
+                        negotiating_publisher = publisher_pc_;
+                    }
                 }
                 if (!signal) {
                     throw OperationError(OperationKind::Reconnect,
@@ -6494,6 +6538,17 @@ asio::awaitable<void> Room::AttemptReconnect(
                                          "signal client is missing");
                 }
 
+                // If the old stream lost the answer, ICE restart would queue behind
+                // the outstanding offer until the reconnect attempt times out.
+                if (negotiating_publisher && negotiating_publisher->signaling_state() ==
+                        webrtc::PeerConnectionInterface::SignalingState::kHaveLocalOffer) {
+                    throw OperationError(OperationKind::Reconnect,
+                                         OperationErrorCode::NegotiationFailed,
+                                         "signal_resume",
+                                         "publisher offer outstanding on disconnected signal stream",
+                                         true);
+                }
+                negotiating_publisher = nullptr;
                 auto restart_res = co_await signal->Restart(attempt_budget);
                 if (restart_res.error || !restart_res.reconnect_response) {
                     throw OperationError(OperationKind::Reconnect,
@@ -6585,6 +6640,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                     FinishSubscriptionRecoveryLocked(subscription_snapshot, signal);
                     EnqueueRosterLocked();
                     ScheduleSubscriptionDrainLocked();
+                    OnFrameTraceSessionConnectedLocked(reconnect_generation);
                     reconnected_delivery.kind = LifecycleListenerEventKind::Reconnected;
                     reconnected_delivery.generation = reconnect_generation;
                     reconnected_delivery.required_state = ConnectionState::Connected;
@@ -6628,6 +6684,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                 std::vector<RemoteTrackSinkBinding> old_track_sinks;
                 std::uint64_t retired_media_generation = 0;
                 PendingOperationCleanup old_pending;
+                std::shared_ptr<void> frame_trace_cleanup;
                 LifecycleListenerDelivery reconnected_delivery;
                 {
                     std::lock_guard lock(room_mutex_);
@@ -6712,6 +6769,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                     pending_track_queue_.clear();
                     ResetReliableDataStateLocked();
                     CancelIceDisconnectWatchLocked(-1);
+                    frame_trace_cleanup = DetachFrameTraceSessionLocked(false);
                     connection_state_ = ConnectionState::Disconnected;
                     suppress_next_connected_event_ = true;
                     reconnect_generation =
@@ -6725,6 +6783,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                     }
                 }
                 retired_events.clear();
+                frame_trace_cleanup.reset();
                 FailPendingOperations(std::move(old_pending),
                                       OperationErrorCode::Cancelled,
                                       "full_restart",
@@ -7708,6 +7767,11 @@ asio::awaitable<RoomStatsReport> Room::GetStats(
                    std::move(late_completion), executor_lifetime_),
                false, true);
     }
+    if (session_generation_.load(std::memory_order_acquire) != generation) {
+        RoomStatsReport discarded;
+        discarded.superseded = true;
+        co_return discarded;
+    }
     SamplePipelineLatency(room_report, generation, requested_at);
     co_return room_report;
 }
@@ -7732,7 +7796,35 @@ PublisherMediaObjectCounts Room::GetPublisherMediaObjectCounts() const {
     return result;
 }
 
+// WebRTC proxies may wait for the signaling thread, which needs room_mutex_
+// for ICE. Pin the native object, then reconcile concurrent changes after each call.
+void Room::ApplyRemoteOutput(const OutputBinding& binding, bool apply_volume) {
+    const auto& [track, native] = binding;
+    const auto& bound_track = track;
+    const auto desired = [&bound_track] {
+        return !bound_track->muted() && !bound_track->playout_muted() && bound_track->volume() > 0.001;
+    };
+    std::unique_lock lock(room_mutex_);
+    while (track->rtc_track() == native) {
+        if (apply_volume) {
+            const double volume = track->volume();
+            lock.unlock();
+            static_cast<webrtc::AudioTrackInterface*>(native.get())->SetVolume(volume);
+            lock.lock();
+            if (track->rtc_track() != native) return;
+            if (track->volume() < volume || track->volume() > volume) continue;
+            apply_volume = false;
+        }
+        const bool enabled = desired();
+        lock.unlock();
+        native->set_enabled(enabled);
+        lock.lock();
+        if (desired() == enabled) return;
+    }
+}
+
 void Room::SetParticipantVolume(const std::string& identity_or_sid, double volume) {
+    std::vector<OutputBinding> bindings;
     std::string changed_identity;
     std::vector<std::pair<std::shared_ptr<Participant>,
                           std::shared_ptr<TrackPublication>>> changed;
@@ -7741,8 +7833,11 @@ void Room::SetParticipantVolume(const std::string& identity_or_sid, double volum
         for (auto& [sid, p] : remote_participants_) {
             if (p->identity() == identity_or_sid || p->sid() == identity_or_sid) {
                 for (auto& [tsid, pub] : p->tracks()) {
-                    if (pub && pub->track() && pub->track()->kind() == TrackKind::Audio) {
-                        pub->track()->set_volume(volume);
+                    if (auto track = pub ? pub->track() : nullptr; track && track->kind() == TrackKind::Audio) {
+                        track->volume_ = volume;
+                        if (auto native = track->rtc_track()) {
+                            bindings.push_back({track, std::move(native)});
+                        }
                         changed_identity = p->identity();
                         changed.emplace_back(p, pub);
                     }
@@ -7750,6 +7845,7 @@ void Room::SetParticipantVolume(const std::string& identity_or_sid, double volum
             }
         }
     }
+    for (const auto& binding : bindings) ApplyRemoteOutput(binding, true);
     if (const auto telemetry_owner = session_telemetry_.lock()) {
         for (const auto& [participant, publication] : changed) {
             const auto snapshot = publication->SnapshotState();
@@ -7770,6 +7866,7 @@ void Room::SetParticipantVolume(const std::string& identity_or_sid, double volum
 }
 
 void Room::SetParticipantMuted(const std::string& identity_or_sid, bool muted) {
+    std::vector<OutputBinding> bindings;
     std::string changed_identity;
     std::vector<std::pair<std::shared_ptr<Participant>,
                           std::shared_ptr<TrackPublication>>> changed;
@@ -7778,8 +7875,11 @@ void Room::SetParticipantMuted(const std::string& identity_or_sid, bool muted) {
         for (auto& [sid, p] : remote_participants_) {
             if (p->identity() == identity_or_sid || p->sid() == identity_or_sid) {
                 for (auto& [tsid, pub] : p->tracks()) {
-                    if (pub && pub->track() && pub->track()->kind() == TrackKind::Audio) {
-                        pub->track()->set_playout_muted(muted);
+                    if (auto track = pub ? pub->track() : nullptr; track && track->kind() == TrackKind::Audio) {
+                        track->playout_muted_.store(muted, std::memory_order_relaxed);
+                        if (auto native = track->rtc_track()) {
+                            bindings.push_back({track, std::move(native)});
+                        }
                         changed_identity = p->identity();
                         changed.emplace_back(p, pub);
                     }
@@ -7787,6 +7887,7 @@ void Room::SetParticipantMuted(const std::string& identity_or_sid, bool muted) {
             }
         }
     }
+    for (const auto& binding : bindings) ApplyRemoteOutput(binding, false);
     if (const auto telemetry_owner = session_telemetry_.lock()) {
         for (const auto& [participant, publication] : changed) {
             const auto snapshot = publication->SnapshotState();
@@ -7806,6 +7907,7 @@ void Room::SetParticipantMuted(const std::string& identity_or_sid, bool muted) {
 }
 
 void Room::SetAudioOutputMuted(bool muted) {
+    std::vector<OutputBinding> bindings;
     std::vector<std::pair<std::shared_ptr<Participant>,
                           std::shared_ptr<TrackPublication>>> changed;
     {
@@ -7813,13 +7915,17 @@ void Room::SetAudioOutputMuted(bool muted) {
         audio_output_muted_ = muted;
         for (auto& [sid, p] : remote_participants_) {
             for (auto& [tsid, pub] : p->tracks()) {
-                if (pub && pub->track() && pub->track()->kind() == TrackKind::Audio) {
-                    pub->track()->set_output_muted(muted);
+                if (auto track = pub ? pub->track() : nullptr; track && track->kind() == TrackKind::Audio) {
+                    track->output_muted_.store(muted, std::memory_order_relaxed);
+                    if (auto native = track->rtc_track()) {
+                        bindings.push_back({track, std::move(native)});
+                    }
                     changed.emplace_back(p, pub);
                 }
             }
         }
     }
+    for (const auto& binding : bindings) ApplyRemoteOutput(binding, false);
     if (const auto telemetry_owner = session_telemetry_.lock()) {
         for (const auto& [participant, publication] : changed) {
             const auto snapshot = publication->SnapshotState();

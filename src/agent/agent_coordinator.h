@@ -382,6 +382,7 @@ private:
 	quint64 _historyRevision = 0;
 	bool _historyWriteQueued = false;
 	HistoryError _historyError = HistoryError::None;
+	bool _historyWritable = true;
 	// Retain a failed account's latest intent until it is selected and can retry.
 	struct UnsavedHistory {
 		AgentSessionStore::LoadedSessions snapshot;

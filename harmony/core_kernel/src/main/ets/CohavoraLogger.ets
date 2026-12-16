@@ -16,6 +16,32 @@ const PRE_INIT_DETAIL: string = '<detail-suppressed-pre-init>';
 export class CohavoraLogger {
   public static readonly DOMAIN: number = 0xD001;
   private static nativeReady: boolean = false;
+  private static readonly refSeedA: number =
+    ((Date.now() ^ Math.floor(Math.random() * 0x100000000)) >>> 0) || 0x9e3779b1;
+  private static readonly refSeedB: number =
+    ((Math.floor(Math.random() * 0x100000000) ^ 0x85ebca6b) >>> 0) || 0xc2b2ae35;
+
+  public static ref(value: string): string {
+    if (value.length === 0) {
+      return 'none';
+    }
+    let h1: number = (0x811c9dc5 ^ CohavoraLogger.refSeedA) >>> 0;
+    let h2: number = (0x01000193 ^ CohavoraLogger.refSeedB) >>> 0;
+    for (let i: number = 0; i < value.length; i++) {
+      const code: number = value.charCodeAt(i);
+      h1 ^= code & 0xFF;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 ^= ((code >>> 8) & 0xFF) ^ (code & 0xFF) ^ (i & 0xFF);
+      h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+    }
+    h1 ^= h2 >>> 16;
+    h1 = Math.imul(h1, 0x7feb352d) >>> 0;
+    h2 ^= h1 >>> 15;
+    h2 = Math.imul(h2, 0x846ca68b) >>> 0;
+    const p1: string = h1.toString(16).padStart(8, '0');
+    const p2: string = h2.toString(16).padStart(8, '0');
+    return `r${p1}${p2}`;
+  }
 
   public static setNativeReady(ready: boolean): void {
     CohavoraLogger.nativeReady = ready;

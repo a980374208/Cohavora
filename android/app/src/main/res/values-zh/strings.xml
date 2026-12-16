@@ -182,6 +182,7 @@
     <string name="app_meeting_invalid_code">请输入有效的会议号</string>
     <string name="app_assistant_returned_to_meeting">已回到当前会议。</string>
     <string name="app_meeting_other_in_progress">当前正在进行其他会议，请先离开当前会议再加入</string>
+    <string name="app_meeting_join_cancelled">已取消入会。</string>
     <string name="app_meeting_join_busy">当前有会议入会操作正在进行，请稍候。</string>
     <string name="app_meeting_fallback_title_with_id">会议 %s</string>
     <string name="app_meeting_key_invalid_ascii">会议共享密钥须为 1 至 4096 个可打印 ASCII 字符</string>
@@ -212,6 +213,7 @@
     <string name="app_err_prefix_rename_group">重命名分组失败</string>
     <string name="app_group_deleted_status">已删除分组</string>
     <string name="app_err_prefix_delete_group">删除分组失败</string>
+    <string name="app_ai_history_save_failed">无法在此设备上保存 AI 对话历史。</string>
     <string name="app_profile_nickname_empty">昵称不能为空</string>
     <string name="app_profile_updated_status">个人资料已更新</string>
     <string name="app_call_blocked_in_meeting">当前已在会议中，请先结束当前会议</string>

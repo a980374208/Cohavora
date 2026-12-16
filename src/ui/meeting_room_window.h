@@ -211,7 +211,6 @@ protected:
 
 private slots:
 	void onTimerTick();
-	void onLocalVideoGenerated();
 	void onRemoteRenderTick();
 
 private:
@@ -625,7 +624,7 @@ private:
 	void flushPersistedMeetingChat();
 	void loadPersistedMeetingTranscript();
 	void scheduleTranscriptSave();
-	void flushPersistedMeetingTranscript();
+	void flushPersistedMeetingTranscript(bool refreshMinutes = false);
 	QStringList collectTranscriptParticipantNames() const;
 	bool markChatEnvelopeHandled(const QString &senderIdentity, int64_t seq, const QString &text);
 	QTimer *_chatSaveTimer = nullptr;
@@ -633,6 +632,7 @@ private:
 	bool _persistChatHistory = false;
 	bool _chatPersistenceLoaded = false;
 	bool _transcriptPersistenceLoaded = false;
+	bool _minutesSavePending = false;
 	int _lastMinutesTranscriptCount = 0;
 	QStringList _recentChatEnvelopeKeys;
 	void openCopilotSettingsDialog();
@@ -662,7 +662,7 @@ private:
 	void syncLocalRecordingUi();
 	std::filesystem::path buildDefaultLocalRecordingPath() const;
 
-	// Local camera capture and simulated stream
+	// Local camera capture
 	std::shared_ptr<livekit::CameraSourceManager> _cameraManager;
 	std::optional<livekit::CameraCaptureConfig> _settingsCameraSwitch;
 	std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
@@ -714,8 +714,6 @@ private:
 	bool _microphoneStateCommit = false;
 #endif
 	bool _usingRealCamera = false;
-	QTimer *_localGenTimer = nullptr;
-	int _localFrameStep = 0;
 
 	// Local microphone capture
 	std::shared_ptr<livekit::MicrophoneCapture> _wasapiCap;

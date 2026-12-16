@@ -3,7 +3,6 @@
 #include "src/core/service_account_scope.h"
 
 #include <QtCore/QCoreApplication>
-#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -23,46 +22,6 @@ namespace {
 constexpr int kChatStorageSchemaVersion = 1;
 constexpr qint64 kMaxHistoryFileBytes = 4LL * 1024 * 1024;
 constexpr int kMaxPersistedMessages = 2000;
-
-qint64 readInt64(const QJsonObject &obj, const QString &key, qint64 fallback = 0) {
-    const QJsonValue v = obj.value(key);
-    if (v.isUndefined() || v.isNull()) {
-        return fallback;
-    }
-    bool ok = false;
-    const qint64 res = v.toVariant().toLongLong(&ok);
-    return ok ? res : static_cast<qint64>(v.toDouble(static_cast<double>(fallback)));
-}
-
-QString sanitizePathSegment(const QString &raw, const QString &fallbackPrefix) {
-    const QString trimmed = raw.trimmed();
-    QString safe;
-    safe.reserve(trimmed.size());
-    bool allSafe = !trimmed.isEmpty();
-    for (const QChar ch : trimmed) {
-        if ((ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) ||
-            (ch >= QLatin1Char('A') && ch <= QLatin1Char('Z')) ||
-            (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
-            ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
-            safe.append(ch);
-        } else {
-            allSafe = false;
-            break;
-        }
-        if (safe.size() >= 64) {
-            allSafe = false;
-            break;
-        }
-    }
-    if (allSafe && !safe.isEmpty()) {
-        return safe;
-    }
-    if (trimmed.isEmpty()) {
-        return fallbackPrefix;
-    }
-    const QByteArray hash = QCryptographicHash::hash(trimmed.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return fallbackPrefix + QLatin1Char('_') + QString::fromLatin1(hash.left(32));
-}
 
 QString messageTypeToString(ChatMessageType type) {
     switch (type) {
@@ -141,8 +100,8 @@ bool deserializeMessage(const QJsonObject &obj, ChatMessageItem &out) {
     out.senderIdentity = obj.value(QStringLiteral("senderIdentity")).toString();
     out.senderName = obj.value(QStringLiteral("senderName")).toString();
     out.type = msgType;
-    out.timestamp = readInt64(obj, QStringLiteral("timestamp"));
-    out.seq = readInt64(obj, QStringLiteral("seq"));
+    out.timestamp = readMeetingArchiveInt64(obj, QStringLiteral("timestamp"));
+    out.seq = readMeetingArchiveInt64(obj, QStringLiteral("seq"));
     out.isMine = obj.value(QStringLiteral("isMine")).toBool(false);
     out.status = MessageSendStatus::Sent;
     out.progress = 100;
@@ -153,12 +112,12 @@ bool deserializeMessage(const QJsonObject &obj, ChatMessageItem &out) {
     }
     out.isRecalled = obj.value(QStringLiteral("isRecalled")).toBool(false);
     if (out.isRecalled) {
-        out.recalledAt = readInt64(obj, QStringLiteral("recalledAt"));
+        out.recalledAt = readMeetingArchiveInt64(obj, QStringLiteral("recalledAt"));
         out.recalledByName = obj.value(QStringLiteral("recalledByName")).toString();
     } else {
         out.text = obj.value(QStringLiteral("text")).toString();
         out.fileName = obj.value(QStringLiteral("fileName")).toString();
-        out.fileSize = readInt64(obj, QStringLiteral("fileSize"));
+        out.fileSize = readMeetingArchiveInt64(obj, QStringLiteral("fileSize"));
         out.localFilePath = obj.value(QStringLiteral("localFilePath")).toString();
     }
     return true;
@@ -191,9 +150,7 @@ QString MeetingChatStore::accountScopeKey(
 
 QString MeetingChatStore::historyFilePath(
     const QString &accountScope, const QString &meetingId) const {
-    const QString safeScope = sanitizePathSegment(accountScope, QStringLiteral("anonymous"));
-    const QString safeMeeting = sanitizePathSegment(meetingId, QStringLiteral("meeting"));
-    return QDir(QDir(_baseDirectory).filePath(safeScope)).filePath(safeMeeting + QStringLiteral(".json"));
+    return meetingArchivePath(_baseDirectory, accountScope, meetingId);
 }
 
 bool MeetingChatStore::hasHistory(
@@ -206,27 +163,16 @@ bool MeetingChatStore::hasHistory(
 }
 
 QVector<ChatMessageItem> MeetingChatStore::loadMessages(
-    const QString &accountScope, const QString &meetingId) const {
+    const QString &accountScope, const QString &meetingId, bool *writable) const {
     QVector<ChatMessageItem> result;
-    if (meetingId.trimmed().isEmpty()) {
-        return result;
-    }
-    QFile file(historyFilePath(accountScope, meetingId));
-    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
-        return result;
-    }
-    if (file.size() <= 0 || file.size() > kMaxHistoryFileBytes) {
-        return result;
-    }
-    QJsonParseError err;
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        return result;
-    }
-    const QJsonObject root = doc.object();
-    if (root.value(QStringLiteral("version")).toInt() != kChatStorageSchemaVersion) {
-        return result;
-    }
+    if (writable) *writable = false;
+    if (meetingId.trimmed().isEmpty()) return result;
+    const auto source = readHistoryObject(historyFilePath(accountScope, meetingId),
+        kChatStorageSchemaVersion, QStringLiteral("messages"), kMaxHistoryFileBytes, true);
+    if (!source) return result;
+    if (writable) *writable = true;
+    if (source->isEmpty()) return result;
+    const auto &root = *source;
     const QJsonArray array = root.value(QStringLiteral("messages")).toArray();
     result.reserve(std::min(array.size(), kMaxPersistedMessages));
     for (const QJsonValue &val : array) {

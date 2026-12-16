@@ -94,7 +94,7 @@ bool IsTelemetryRunActive(const std::filesystem::path& root,
                           std::string_view process_run_id);
 
 TelemetryCheckpointRecord MakeTelemetryCheckpointRecord(
-    const SafeTelemetryRecord& record);
+    const SafeTelemetryRecord& record, bool include_pipeline = true);
 
 struct TelemetryCheckpointVerifiedSegment {
     std::string file;

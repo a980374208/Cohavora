@@ -1,10 +1,13 @@
 package com.cohavora.kernel
 
 import android.util.Log
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Unified redacting logger for Cohavora Android modules.
- * All dynamic details and throwable messages pass through [redact] before hitting Logcat.
+ * Dynamic details pass through [redact]. Only exception types are logged.
  */
 object CohavoraLog {
     private const val DEFAULT_TAG = "Cohavora"
@@ -15,6 +18,27 @@ object CohavoraLog {
 
     @Volatile
     private var androidLogStubbed: Boolean = false
+
+    // Process-local correlation only. No table of raw IDs and no persistent key.
+    private val correlationMac by lazy {
+        val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
+    }
+
+    fun ref(value: String): String {
+        if (value.isEmpty()) return "none"
+        val mac = correlationMac
+        val bytes = synchronized(mac) { mac.doFinal(value.toByteArray(Charsets.UTF_8)) }
+        val digits = "0123456789abcdef"
+        return buildString(17) {
+            append('r')
+            for (i in 0 until 8) {
+                val n = bytes[i].toInt() and 255
+                append(digits[n ushr 4])
+                append(digits[n and 15])
+            }
+        }
+    }
 
     fun redact(raw: String): String {
         if (raw.isEmpty()) return ""
@@ -39,6 +63,10 @@ object CohavoraLog {
         emit("I", tag, msg)
     }
 
+    fun warn(tag: String, op: String, detail: String) {
+        emit("W", tag, formatOperationDetail(op, detail))
+    }
+
     fun w(tag: String, op: String, throwable: Throwable? = null) {
         val msg = "[$op] ${formatSafeThrowable(throwable)}"
         emit("W", tag, msg)
@@ -60,14 +88,7 @@ object CohavoraLog {
 
     private fun formatSafeThrowable(throwable: Throwable?): String {
         if (throwable == null) return "none"
-        val typeName = throwable.javaClass.simpleName.ifEmpty { throwable.javaClass.name }
-        val rawMsg = throwable.message?.trim().orEmpty()
-        if (rawMsg.isEmpty()) return typeName
-        val safeMsg = redact(rawMsg)
-            .replace('\n', ' ')
-            .replace('\r', ' ')
-            .take(MAX_DETAIL_CHARS)
-        return "$typeName: $safeMsg"
+        return throwable.javaClass.simpleName.ifEmpty { "Throwable" }
     }
 
     private fun emit(level: String, tag: String, msg: String) {

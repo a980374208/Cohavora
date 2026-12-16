@@ -2,6 +2,8 @@
 
 #include "telemetry_report.h"
 
+#include <string_view>
+
 namespace livekit::telemetry {
 
 struct TelemetryExportRange {
@@ -15,6 +17,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
     const std::filesystem::path& diagnostic_root,
     const std::filesystem::path& destination_root,
     const std::shared_ptr<std::atomic_bool>& cancelled = {},
-    TelemetryExportRange range = {});
+    TelemetryExportRange range = {},
+    std::string_view frame_trace_snapshot_json = {});
 
 } // namespace livekit::telemetry

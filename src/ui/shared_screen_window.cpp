@@ -296,7 +296,9 @@ void SharedScreenWindow::setFrame(const QImage& image, livekit::render::VideoRen
     _view->update();
 }
 void SharedScreenWindow::setGpuFrame(livekit::render::VideoRenderFrame::Ptr frame) {
-    if (!_gpu || !_canvas || !_canvas->rendererReady() || !viewing() || !frame) return;
+    // A static share can arrive only once while the detached canvas is starting.
+    if (!_gpu || !_canvas || (!_canvas->rendererReady() && !_canvas->rendererPending()) ||
+        !viewing() || !frame) return;
     const auto& view = frame->view();
     updateFrameGeometry(view.width, view.height, view.rotation_degrees);
     updateTransform();

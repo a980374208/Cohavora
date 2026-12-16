@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/core/meeting_coordinator.h"
+#include "src/core/detail/server_control_listener.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 
 #include <QtCore/QJsonDocument>
@@ -90,12 +91,14 @@ inline void CopyParticipantState(const std::shared_ptr<livekit::Participant> &pa
 
 } // namespace mc_detail
 
-class MeetingCoordinator::CoordinatorRoomListener : public livekit::RoomListener {
+class MeetingCoordinator::CoordinatorRoomListener : public livekit::detail::ServerControlListener {
 public:
     CoordinatorRoomListener(MeetingCoordinator *c,
                             const std::shared_ptr<MeetingSessionRuntime> &session);
 
     bool ConsumesParticipantEvents() const override;
+    void OnServerControlAccepted(const livekit::SenderContext &sender,
+                                 const std::vector<uint8_t> &payload) override;
 
     void OnParticipantEvent(const livekit::ParticipantEvent &event) override;
 

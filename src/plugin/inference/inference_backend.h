@@ -505,8 +505,103 @@ inline void ConvertMaskOutputToU8(const float* raw,
         pixels > 0 ? static_cast<float>(sum_fg / static_cast<double>(pixels)) : 0.0f;
 }
 
+// Only promote dark pixels just above a compact, warm face candidate. The fixed
+// portrait prior alone cuts through hair as soon as the speaker moves sideways.
+inline void SeedFallbackHair(const InferenceFrameView& frame, uint32_t w, uint32_t h,
+                             std::vector<uint8_t>& mask) {
+    constexpr int cols = 48, rows = 32;
+    enum Tone : uint8_t { Other, Dark, Warm };
+    auto tone = [&](uint32_t x, uint32_t y) {
+        uint8_t r = 0, g = 0, b = 0;
+        SampleRgbAt(frame, x, y, r, g, b);
+        // Exclude green-dominant shadows (e.g. foliage) even if their luma is low.
+        if (r + 2 * g + b < 4 * 112 && 2 * g <= r + b + 8) {
+            return Dark;
+        }
+        const float cb = 128.0f - 0.168736f * r - 0.331264f * g + 0.5f * b;
+        const float cr = 128.0f + 0.5f * r - 0.418688f * g - 0.081312f * b;
+        // Require stronger chroma than the per-pixel skin floor: this cue affects neighbours.
+        return cb >= 77 && cb <= 122 && cr >= 140 && cr <= 173 ? Warm : Other;
+    };
+    auto center = [](uint32_t i, uint32_t extent, uint32_t count) {
+        return static_cast<uint32_t>(((uint64_t{i} * 2 + 1) * extent) / (uint64_t{count} * 2));
+    };
+    Tone grid[rows][cols];
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            grid[y][x] = tone(center(x, frame.width, cols), center(y, frame.height, rows));
+        }
+    }
+
+    int best = 0, cx = 0, cy = 0;
+    for (int y = 3; y < rows - 3; ++y) {
+        for (int x = 4; x < cols - 4; ++x) {
+            if (grid[y][x] != Warm ||
+                std::count(&grid[y - 1][x - 1], &grid[y - 1][x + 2], Dark) == 0) {
+                continue;
+            }
+            // Look for adjoining patches, not an isolated skin pixel or a wide horizontal band.
+            int face = 0, crown = 0, sides = 0, dark_sides = 0;
+            for (int i = 0; i < 4; ++i) {
+                const auto& line = grid[y + i];
+                face += static_cast<int>(std::count(&line[x - 2], &line[x + 3], Warm));
+                sides += (line[x - 3] == Warm) + (line[x + 3] == Warm);
+            }
+            for (int i = 1; i <= 3; ++i) {
+                const auto& line = grid[y - i];
+                crown += static_cast<int>(std::count(&line[x - 2], &line[x + 3], Dark));
+                dark_sides += (line[x - 4] == Dark) + (line[x + 4] == Dark);
+            }
+            const int score = face + crown - sides;
+            if (face >= 10 && crown >= 6 && sides <= 4 && dark_sides < 6 && score > best) {
+                best = score;
+                cx = x;
+                cy = y;
+            }
+        }
+    }
+    if (!best) {
+        return;
+    }
+
+    // Follow the crown upwards from the forehead. Stop at a gap. Only
+    // real dark samples can propagate; a one-texel fringe covers fine strands.
+    constexpr uint8_t seed = 2, fringe = 1;
+    const uint32_t left = center(cx - 4, w, cols);
+    const uint32_t right = center(cx + 4, w, cols);
+    const uint32_t top = center(std::max(0, cy - 7), h, rows);
+    const uint32_t bottom = center(cy - 1, h, rows);
+    for (uint32_t y = bottom + 1; y-- > top;) {
+        bool found = false;
+        for (uint32_t x = left; x <= right; ++x) {
+            if (y == bottom) {
+                if (x < center(cx - 2, w, cols) || x > center(cx + 2, w, cols)) {
+                    continue;
+                }
+            } else {
+                const auto* below = mask.data() + size_t{y + 1} * w;
+                if (std::count(below + (x > 2 ? x - 2 : 0), below + std::min(x + 3, w), seed) == 0) {
+                    continue;
+                }
+            }
+            if (tone(center(x, frame.width, w), center(y, frame.height, h)) != Dark) {
+                continue;
+            }
+            found = true;
+            mask[size_t{y} * w + x] = seed;
+            for (uint32_t row = y ? y - 1 : 0; row <= std::min(y + 1, h - 1); ++row) {
+                auto* line = mask.data() + size_t{row} * w;
+                std::replace(line + (x ? x - 1 : 0), line + std::min(x + 2, w), uint8_t{0}, fringe);
+            }
+        }
+        if (!found) {
+            break;
+        }
+    }
+}
+
 // Deterministic zero-dependency fallback when no external ORT/LiteRT/MindSpore runtime or model
-// is deployed: computes a lightweight skin-tone + center-portrait mask and coarse face landmarks.
+// is deployed: computes a lightweight skin-tone + hair + center-portrait mask and coarse face landmarks.
 inline void RunLightweightFallbackSegmentation(const InferenceFrameView& frame,
                                                uint32_t target_w,
                                                uint32_t target_h,
@@ -516,7 +611,8 @@ inline void RunLightweightFallbackSegmentation(const InferenceFrameView& frame,
     const size_t pixels = size_t{w} * h;
     out_result.mask_width = w;
     out_result.mask_height = h;
-    out_result.mask_u8.resize(pixels);
+    out_result.mask_u8.assign(pixels, 0);
+    SeedFallbackHair(frame, w, h, out_result.mask_u8);
 
     double sum_fg = 0.0;
     for (uint32_t dy = 0; dy < h; ++dy) {
@@ -537,7 +633,7 @@ inline void RunLightweightFallbackSegmentation(const InferenceFrameView& frame,
             const float ey = (ny - 0.58f) / 0.48f;
             const float torso_dist = ex * ex + ey * ey;
             float prob = std::clamp(1.15f - 0.75f * torso_dist, 0.0f, 1.0f);
-            if (skin) {
+            if (skin || out_result.mask_u8[size_t{dy} * w + dx]) {
                 prob = std::max(prob, 0.92f);
             }
             const uint8_t q = static_cast<uint8_t>(std::clamp(std::lround(prob * 255.0f), 0L, 255L));

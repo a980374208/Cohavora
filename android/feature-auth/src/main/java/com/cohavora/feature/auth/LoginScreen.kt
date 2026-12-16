@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -225,9 +228,10 @@ fun LoginScreen(
             .fillMaxSize()
             .testTag(CohavoraTestTags.LOGIN_SCREEN)
             .background(p.bg)
-            .verticalScroll(rememberScrollState())
-            .imePadding()
+            // Shrink the scroll viewport so focused fields stay above the IME.
+            .windowInsetsPadding(WindowInsets.ime.add(WindowInsets(bottom = 12.dp)))
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
     ) {
         EffectBox(
             scene = EffectScene.Login,

@@ -44,6 +44,7 @@ void RegisterDesktopMediaProviders() {
             [](const webrtc::SdpVideoFormat& format) {
                 return CreateD3d11AmfHardwareEncoder(format);
             };
+        codec_hooks.make_d3d11_amf_preflight_factory = MakeD3d11AmfPreflightFactory;
 #endif
 #if defined(COHAVORA_HAS_H265_DECODER)
         codec_hooks.is_h265_decoder_available = []() {

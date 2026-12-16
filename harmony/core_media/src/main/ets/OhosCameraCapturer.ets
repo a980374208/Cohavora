@@ -47,6 +47,7 @@ export class OhosCameraCapturer {
   private active: boolean = false;
   private currentPreset: VideoQualityPreset = VideoQualityPreset.HD_720P;
   private currentVideoCodec: string = 'auto';
+  private frameMetadataFlags: number = 0;
 
   constructor(context: common.Context) {
     this.context = context;
@@ -62,6 +63,10 @@ export class OhosCameraCapturer {
 
   public getPublishedTrackSid(): string {
     return this.publishedTrackSid;
+  }
+
+  public setFrameMetadataFlags(flags: number): void {
+    this.frameMetadataFlags = flags > 0 ? (flags & 0xFF) : 0;
   }
 
   public hasHardwareCamera(): boolean {
@@ -105,7 +110,8 @@ export class OhosCameraCapturer {
       fps: dims.fps,
       maxBitrateBps: dims.maxBitrateBps,
       simulcast: true,
-      videoCodec: this.currentVideoCodec
+      videoCodec: this.currentVideoCodec,
+      frameMetadataFlags: this.frameMetadataFlags
     };
 
     try {
@@ -137,7 +143,7 @@ export class OhosCameraCapturer {
     }
   }
 
-  public async switchCamera(roomHandle: number): Promise<string> {
+  public async switchCamera(roomHandle: number, beforeRepublish?: () => void): Promise<string> {
     const prevFront: boolean = this.frontCamera;
     const nextFront: boolean = !prevFront;
     if (
@@ -158,6 +164,8 @@ export class OhosCameraCapturer {
       }
     }
     try {
+      // Republish destroys the old source, so detach while its handle still resolves.
+      beforeRepublish?.();
       return await this.startCaptureAndPublish(roomHandle, nextFront, this.currentPreset, this.currentVideoCodec);
     } catch (err) {
       this.frontCamera = prevFront;

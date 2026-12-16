@@ -36,6 +36,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +57,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -115,6 +118,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -122,6 +126,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -148,6 +153,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
@@ -188,6 +194,7 @@ import com.cohavora.core.designsystem.ShareInteractionMode
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.ZoomableShareViewportContainer
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.hasCompactImeViewport
 import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.media.AiModelCatalogClient
@@ -195,9 +202,12 @@ import com.cohavora.core.media.AnnotationSyncBus
 import com.cohavora.core.media.DanmakuSizeTierUi
 import com.cohavora.core.media.DanmakuStyleUi
 import com.cohavora.core.media.DanmakuUiState
+import com.cohavora.core.media.FrameTraceSnapshotParser
 import com.cohavora.core.media.MediaEffectsUiState
 import com.cohavora.core.media.MediaOperationCapabilities
 import com.cohavora.core.media.MediaOperationCapability
+import com.cohavora.core.media.LocalDirectSurfaceRenderedKeys
+import com.cohavora.core.media.LocalPreferDirectVideoSurface
 import com.cohavora.core.media.NativeVideoSurfaceView
 import com.cohavora.core.media.PollCreateInput
 import com.cohavora.core.media.PollExportFormatUi
@@ -221,6 +231,9 @@ import com.cohavora.core.model.CopilotConversationUiState
 import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotSummaryUi
 import com.cohavora.core.model.FloatingDockState
+import com.cohavora.core.model.FrameTraceModeUi
+import com.cohavora.core.model.FrameTraceSnapshotUi
+import com.cohavora.core.model.FrameTraceTrackUi
 import com.cohavora.core.model.MeetingCaptionEntry
 import com.cohavora.core.model.MeetingLayoutMode
 import com.cohavora.core.model.MeetingLiveTickerUi
@@ -230,6 +243,8 @@ import com.cohavora.core.model.MeetingStageSelector
 import com.cohavora.core.model.NetworkQualityTier
 import com.cohavora.core.model.NormalizedPoint
 import com.cohavora.core.model.ParticipantUi
+import com.cohavora.core.model.PipelineLatencySample
+import com.cohavora.core.model.PipelineStageMetric
 import com.cohavora.core.model.QosHistorySample
 import com.cohavora.core.model.RemoteControlPhase
 import com.cohavora.core.model.RoomAgentTranslationConfig
@@ -246,6 +261,7 @@ import com.cohavora.core.model.VoiceInputTarget
 import com.cohavora.core.model.VoiceInputUiState
 import com.cohavora.core.model.WhiteboardStrokeUi
 import com.cohavora.core.model.WhiteboardTool
+import com.cohavora.core.model.formatAudioConcealmentSummary
 import com.cohavora.core.model.remoteSipParticipants
 import com.cohavora.core.model.resolveSipDtmfTargetIdentity
 import com.cohavora.feature.meeting.danmaku.DanmakuStageOverlay
@@ -288,7 +304,8 @@ private enum class TelemetryTab(val labelRef: AppStringRef) {
     Network(S.meeting_telemetry_tab_network),
     Video(S.meeting_telemetry_tab_video),
     Audio(S.meeting_telemetry_tab_audio),
-    RendererDiag(S.meeting_telemetry_tab_renderer)
+    RendererDiag(S.meeting_telemetry_tab_renderer),
+    FrameTrace(S.meeting_telemetry_tab_frame_trace)
 }
 
 private enum class CopilotSheetTab {
@@ -474,6 +491,10 @@ fun MeetingScreen(
     onImportChvpack: (String) -> Unit = {},
     onLoadMediaPluginSchema: (String) -> Unit = {},
     onApplyMediaPluginParams: (String, String) -> Unit = { _, _ -> },
+    frameTraceSnapshotFlow: StateFlow<FrameTraceSnapshotUi?>? = null,
+    onSetFrameTraceMode: (FrameTraceModeUi) -> Unit = {},
+    onFrameTracePanelVisibleChanged: (Boolean) -> Unit = {},
+    onRefreshFrameTrace: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
@@ -775,24 +796,6 @@ fun MeetingScreen(
         )
     }
     val primaryParticipant = stageSelection.primary
-    val pipParticipant = stageSelection.pip
-    val secondaryParticipants = stageSelection.secondary
-
-    val handleTileDoubleTap: (ParticipantUi) -> Unit = { tapped ->
-        val res = MeetingStageSelector.onTileDoubleTap(
-            tapped = tapped,
-            layoutMode = layoutMode,
-            participants = participants,
-            currentPinnedId = pinnedParticipantId,
-            currentPreviousPrimaryId = previousPrimaryId
-        )
-        layoutMode = res.nextLayoutMode
-        pinnedParticipantId = res.nextPinnedId
-        previousPrimaryId = res.nextPreviousPrimaryId
-        if (res.switchedToName != null) {
-            showLocalBanner(AppStrings.get(S.meeting_banner_switched_main, res.switchedToName!!))
-        }
-    }
 
     val mirrorLocalFrontCamera = camMirror && roomState.frontCamera
     val remoteShareTrackKey = roomState.activeScreenShareTrackKey?.takeIf { !shareState.active }
@@ -942,12 +945,17 @@ fun MeetingScreen(
     }
 
     val stageShortestSideDp = minOf(stageWidthDpNow, stageHeightDpNow)
-    val gridPageSize = MeetingStageSelector.resolveGridPageSize(stageShortestSideDp)
+    val gridPageSize = if (layoutMode == MeetingLayoutMode.Grid2x2)
+        MeetingStageSelector.resolveGridPageSize(stageShortestSideDp) else 4
     val sidebarLimit = MeetingStageSelector.resolveSidebarLimit(stageShortestSideDp)
 
-    val gridPages = remember(participants, gridPageSize) {
-        participants.chunked(gridPageSize).ifEmpty { listOf(emptyList()) }
+    val budget = MeetingStageSelector.resolveVideoBudget(stageShortestSideDp)
+    val capacity = minOf(gridPageSize, budget - if (hasRemoteShare && !voiceOnlyMode) 1 else 0)
+    val gridPages = remember(participants, layoutMode, capacity) {
+        MeetingStageSelector.participantPages(participants, layoutMode, capacity)
     }
+    fun pageStage(items: List<ParticipantUi>) =
+        MeetingStageSelector.resolveStage(items, pinnedParticipantId, previousPrimaryId)
     val pagerPageCount = MeetingStageSelector.resolveStagePagerPageCount(
         hasRemoteShare = hasRemoteShare,
         layoutMode = layoutMode,
@@ -974,19 +982,55 @@ fun MeetingScreen(
         }
     }
 
-    val usesStagePager = hasRemoteShare || (layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1)
+    LaunchedEffect(layoutMode, pinnedParticipantId) {
+        if (layoutMode != MeetingLayoutMode.Grid2x2 && pinnedParticipantId != null) {
+            val target = gridPages.indexOfFirst { page -> page.members.any { it.identity == pinnedParticipantId } }
+            if (target >= 0 && (!hasRemoteShare || pagerState.currentPage > 0)) {
+                pagerState.scrollToPage(target + if (hasRemoteShare) 1 else 0)
+            }
+        }
+    }
+    val usesStagePager = hasRemoteShare || gridPages.size > 1
+    var pagerInteraction by remember { mutableIntStateOf(0) }
+    var pagerVisible by remember { mutableStateOf(true) }
+    // Keep the page controls independent of the meeting toolbar and media updates.
+    LaunchedEffect(usesStagePager, pagerInteraction) {
+        pagerVisible = usesStagePager
+        if (usesStagePager) {
+            delay(15_000L)
+            pagerVisible = false
+        }
+    }
     val currentPagerPage = if (usesStagePager) pagerState.currentPage.coerceIn(0, (pagerPageCount - 1).coerceAtLeast(0)) else 0
     val allowAutoHideChrome = (hasRemoteShare && currentPagerPage == 0) || isLandscape
     val isSharePageZero = hasRemoteShare && currentPagerPage == 0 && !shareSwappedWithSpeaker
     val isShareDetached = hasRemoteShare && !isSharePageZero
-    val intentLayoutMode = if (isSharePageZero) MeetingLayoutMode.ImmersivePip else layoutMode
-    val intentPage = when {
-        hasRemoteShare && currentPagerPage >= 1 -> currentPagerPage - 1
-        !hasRemoteShare && layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1 -> currentPagerPage
-        else -> 0
+    val memberPage = gridPages[(currentPagerPage - if (hasRemoteShare) 1 else 0).coerceIn(0, gridPages.lastIndex)]
+    val handleTileDoubleTap: (ParticipantUi) -> Unit = { tapped ->
+        val res = MeetingStageSelector.onTileDoubleTap(
+            tapped = tapped,
+            layoutMode = layoutMode,
+            participants = if (layoutMode == MeetingLayoutMode.Grid2x2) participants else memberPage.members,
+            currentPinnedId = pinnedParticipantId,
+            currentPreviousPrimaryId = previousPrimaryId
+        )
+        layoutMode = res.nextLayoutMode
+        pinnedParticipantId = res.nextPinnedId
+        previousPrimaryId = res.nextPreviousPrimaryId
+        if (res.switchedToName != null) {
+            showLocalBanner(AppStrings.get(S.meeting_banner_switched_main, res.switchedToName!!))
+        }
     }
+
+    val pipParticipant = pageStage(memberPage.members).pip
+    // Participant pages use the native grid's contiguous demand window even when
+    // the same seats are presented as a speaker strip or a two-person PiP.
+    val participantStage = !hasRemoteShare || currentPagerPage > 0
+    val intentLayoutMode = if (participantStage) MeetingLayoutMode.Grid2x2 else MeetingLayoutMode.ImmersivePip
+    val intentPage = if (participantStage) memberPage.demandPage else 0
+    val localSeat = if (participantStage) participants.any { it.isLocal } else camEnabled
     val intentShareKey = if (isSharePageZero) remoteShareTrackKey else null
-    val intentPinnedId = if (isSharePageZero) null else pinnedParticipantId
+    val intentPinnedId = if (participantStage || isSharePageZero) null else pinnedParticipantId
     val intentDetachedActive = isShareDetached && !voiceOnlyMode && remoteShareTrackKey != null
 
     LaunchedEffect(
@@ -998,7 +1042,8 @@ fun MeetingScreen(
         stageHeightDpNow,
         dprNow,
         voiceOnlyMode,
-        camEnabled,
+        localSeat,
+        participantStage,
         shareState.active,
         intentPinnedId,
         intentShareKey,
@@ -1015,8 +1060,8 @@ fun MeetingScreen(
                     stageHeightDp = stageHeightDpNow,
                     devicePixelRatio = dprNow,
                     remoteVideoEnabled = !voiceOnlyMode,
-                    localParticipantPresent = camEnabled,
-                    localScreenSharePresent = shareState.active,
+                    localParticipantPresent = localSeat,
+                    localScreenSharePresent = !participantStage && shareState.active,
                     pinnedParticipantId = intentPinnedId,
                     shareTrackKey = intentShareKey,
                     detachedShareActive = intentDetachedActive,
@@ -1082,10 +1127,22 @@ fun MeetingScreen(
         allowedByVoiceMode && member.cameraEnabled
     }
 
+    CompositionLocalProvider(
+        LocalPreferDirectVideoSurface provides roomState.frameTraceActive,
+        LocalDirectSurfaceRenderedKeys provides roomState.renderedVideoTrackKeys,
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .testTag(CohavoraTestTags.MEETING_SCREEN)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any { it.pressed && !it.previousPressed }) pagerInteraction++
+                    }
+                }
+            }
             .background(p.stageBg)
             .onSizeChanged { rootStageSize = it }
     ) {
@@ -1366,7 +1423,8 @@ fun MeetingScreen(
                             }
                         }
                     } else {
-                        val gridItems = gridPages[(page - 1).coerceIn(0, gridPages.lastIndex)]
+                        val gridItems = gridPages[(page - 1).coerceIn(0, gridPages.lastIndex)].members
+                        val selection = pageStage(gridItems)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1385,9 +1443,8 @@ fun MeetingScreen(
                         ) {
                             MeetingParticipantLayoutStage(
                                 layoutMode = layoutMode,
-                                participants = participants,
-                                primaryParticipant = primaryParticipant,
-                                secondaryParticipants = secondaryParticipants,
+                                primaryParticipant = selection.primary,
+                                secondaryParticipants = selection.secondary,
                                 gridItems = gridItems,
                                 sidebarLimit = sidebarLimit,
                                 isLandscape = isLandscape,
@@ -1404,11 +1461,13 @@ fun MeetingScreen(
                                 onDetachSurface = onDetachSurface
                             )
 
-                            if (layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1) {
+                            if (gridPages.size > 1) {
                                 GridPagerIndicatorPill(
+                                    visible = pagerVisible,
                                     currentPage = page - 1,
                                     totalPages = gridPages.size,
                                     onSelectPage = { targetGridPage ->
+                                        pagerInteraction++
                                         coroutineScope.launch {
                                             pagerState.animateScrollToPage((targetGridPage + 1).coerceIn(1, pagerPageCount - 1))
                                         }
@@ -1524,7 +1583,7 @@ fun MeetingScreen(
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(roomState.connectionState.label, color = Color(0xB3FFFFFF), fontSize = 14.sp)
                         }
-                    } else if (layoutMode == MeetingLayoutMode.Grid2x2 && gridPages.size > 1) {
+                    } else if (gridPages.size > 1) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             HorizontalPager(
                                 state = pagerState,
@@ -1532,12 +1591,12 @@ fun MeetingScreen(
                                     .fillMaxSize()
                                     .testTag(CohavoraTestTags.MEETING_STAGE_PAGER)
                             ) { page ->
-                                val pageItems = gridPages[page.coerceIn(0, gridPages.lastIndex)]
+                                val pageItems = gridPages[page.coerceIn(0, gridPages.lastIndex)].members
+                                val selection = pageStage(pageItems)
                                 MeetingParticipantLayoutStage(
-                                    layoutMode = MeetingLayoutMode.Grid2x2,
-                                    participants = participants,
-                                    primaryParticipant = primaryParticipant,
-                                    secondaryParticipants = secondaryParticipants,
+                                    layoutMode = layoutMode,
+                                    primaryParticipant = selection.primary,
+                                    secondaryParticipants = selection.secondary,
                                     gridItems = pageItems,
                                     sidebarLimit = sidebarLimit,
                                     isLandscape = isLandscape,
@@ -1555,9 +1614,11 @@ fun MeetingScreen(
                                 )
                             }
                             GridPagerIndicatorPill(
+                                visible = pagerVisible,
                                 currentPage = currentPagerPage,
                                 totalPages = gridPages.size,
                                 onSelectPage = { targetPage ->
+                                    pagerInteraction++
                                     coroutineScope.launch {
                                         pagerState.animateScrollToPage(targetPage.coerceIn(0, gridPages.lastIndex))
                                     }
@@ -1568,12 +1629,12 @@ fun MeetingScreen(
                             )
                         }
                     } else {
+                        val singleStage = pageStage(gridPages.first().members)
                         MeetingParticipantLayoutStage(
                             layoutMode = layoutMode,
-                            participants = participants,
-                            primaryParticipant = primaryParticipant,
-                            secondaryParticipants = secondaryParticipants,
-                            gridItems = gridPages.first(),
+                            primaryParticipant = singleStage.primary,
+                            secondaryParticipants = singleStage.secondary,
+                            gridItems = gridPages.first().members,
                             sidebarLimit = sidebarLimit,
                             isLandscape = isLandscape,
                             shouldAttachCam = { shouldAttachCam(it) },
@@ -1644,7 +1705,6 @@ fun MeetingScreen(
             !(shareState.active && participants.size <= 1 && !camEnabled) &&
             layoutMode == MeetingLayoutMode.ImmersivePip &&
             pipParticipant != null &&
-            pipParticipant.identity != primaryParticipant?.identity &&
             !voiceOnlyMode
         ) {
             DraggableSpeakerPip(
@@ -1654,7 +1714,7 @@ fun MeetingScreen(
                 audioMuted = pipParticipant.audioMuted,
                 speaking = pipParticipant.speaking,
                 videoTrackKey = pipParticipant.cameraTrackKey,
-                attachSurface = (!hasRemoteShare || (pagerState.currentPage > 0 && !pagerState.isScrollInProgress)) &&
+                attachSurface = !pagerState.isScrollInProgress &&
                     shouldAttachCam(pipParticipant),
                 isLandscape = isLandscape,
                 dockState = speakerPipDockState,
@@ -2119,7 +2179,7 @@ fun MeetingScreen(
                     .onSizeChanged { bottomOverlayTotalPx = it.height },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (hasRemoteShare && pagerPageCount > 1) {
+                if (pagerVisible && hasRemoteShare && pagerPageCount in 2..12) {
                     Row(
                         modifier = Modifier
                             .padding(bottom = 4.dp)
@@ -2374,6 +2434,7 @@ fun MeetingScreen(
             onDismissRequest = { activeSheet = null },
             sheetState = sheetState,
             windowInsets = WindowInsets.statusBars,
+            dragHandle = if (hasCompactImeViewport()) null else { { BottomSheetDefaults.DragHandle() } },
             containerColor = p.surface,
             contentColor = p.text
         ) {
@@ -3466,12 +3527,16 @@ fun MeetingScreen(
                             rendererMetrics = rendererMetrics,
                             liveTickerFlow = liveTickerFlow,
                             rendererMetricsFlow = rendererMetricsFlow,
+                            frameTraceSnapshotFlow = frameTraceSnapshotFlow,
                             activeTab = telemetryTab,
                             exportResult = diagExportResult,
                             onSelectTab = { telemetryTab = it },
                             onExportDiagnostics = {
                                 diagExportResult = onExportDiagnostics() ?: AppStrings.get(S.meeting_diag_export_failed)
-                            }
+                            },
+                            onSetFrameTraceMode = onSetFrameTraceMode,
+                            onFrameTracePanelVisibleChanged = onFrameTracePanelVisibleChanged,
+                            onRefreshFrameTrace = onRefreshFrameTrace
                         )
                     }
 
@@ -3539,6 +3604,7 @@ fun MeetingScreen(
                         val recoveryModifier = Modifier
                             .fillMaxWidth()
                             .testTag(CohavoraTestTags.MEETING_E2EE_RECOVER_SHEET)
+                            .verticalScroll(rememberScrollState())
                         Column(
                             modifier = recoveryModifier,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -3862,6 +3928,7 @@ fun MeetingScreen(
         }
         }
     }
+    }
 }
 
 @Composable
@@ -4083,8 +4150,9 @@ private fun MeetingTopQosPill(
         val loss = if (qos.packetLossPercent >= 0.0) {
             String.format(Locale.getDefault(), "%.1f%%", qos.packetLossPercent)
         } else "–"
-        val bitrate = maxOf(qos.uplinkKbps, qos.downlinkKbps).toInt().coerceAtLeast(0)
-        "${rtt}ms · $loss · ${bitrate}kbps"
+        val bitrateVal = maxOf(qos.uplinkKbps, qos.downlinkKbps)
+        val bitrate = if (bitrateVal >= 0) "${bitrateVal}kbps" else "–"
+        "${rtt}ms · $loss · $bitrate"
     } else {
         "QoS"
     }
@@ -4115,11 +4183,28 @@ private fun TelemetrySheetContent(
     onSelectTab: (TelemetryTab) -> Unit,
     onExportDiagnostics: () -> Unit,
     liveTickerFlow: StateFlow<MeetingLiveTickerUi>? = null,
-    rendererMetricsFlow: StateFlow<VideoRendererMetrics>? = null
+    rendererMetricsFlow: StateFlow<VideoRendererMetrics>? = null,
+    frameTraceSnapshotFlow: StateFlow<FrameTraceSnapshotUi?>? = null,
+    onSetFrameTraceMode: (FrameTraceModeUi) -> Unit = {},
+    onFrameTracePanelVisibleChanged: (Boolean) -> Unit = {},
+    onRefreshFrameTrace: () -> Unit = {}
 ) {
     val p = CohavoraThemeTokens.palette
     val qos = liveTickerFlow?.collectAsState()?.value?.qosMetrics ?: roomState.qosMetrics
     val liveRendererMetrics = rendererMetricsFlow?.collectAsState()?.value ?: rendererMetrics
+    val liveFrameTrace = frameTraceSnapshotFlow?.collectAsState()?.value
+    val latestVisibilityCallback by rememberUpdatedState(onFrameTracePanelVisibleChanged)
+    val isFrameTraceTab = activeTab == TelemetryTab.FrameTrace
+    DisposableEffect(isFrameTraceTab) {
+        if (isFrameTraceTab) {
+            latestVisibilityCallback(true)
+        }
+        onDispose {
+            if (isFrameTraceTab) {
+                latestVisibilityCallback(false)
+            }
+        }
+    }
     val tierTone = when (qos.qualityTier) {
         NetworkQualityTier.Excellent -> BadgeTone.Success
         NetworkQualityTier.Good -> BadgeTone.Accent
@@ -4138,9 +4223,9 @@ private fun TelemetrySheetContent(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(tr(S.meeting_telemetry_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Text(
                     tr(if (qos.available) S.meeting_telemetry_sub_active else S.meeting_telemetry_sub_waiting),
@@ -4151,17 +4236,21 @@ private fun TelemetrySheetContent(
             StatusBadgePill(qos.qualityTier.label, tierTone)
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             TelemetryTab.entries.forEach { tab ->
                 val selected = activeTab == tab
                 Box(
                     modifier = Modifier
-                        .weight(1f)
                         .clip(RoundedCornerShape(999.dp))
                         .background(if (selected) p.accent else p.surfaceAlt)
                         .border(1.dp, if (selected) p.accent else p.border, RoundedCornerShape(999.dp))
                         .clickable { onSelectTab(tab) }
-                        .padding(vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -4181,7 +4270,7 @@ private fun TelemetrySheetContent(
             QosStatMiniCard(tr(S.meeting_telemetry_loss), if (qos.packetLossPercent >= 0.0) String.format(Locale.US, "%.1f%%", qos.packetLossPercent) else "-", Modifier.weight(1f))
             QosStatMiniCard(
                 tr(S.meeting_telemetry_throughput),
-                if (qos.available) "${qos.uplinkKbps}/${qos.downlinkKbps}k" else "—",
+                if (qos.available && qos.uplinkKbps >= 0 && qos.downlinkKbps >= 0) "${qos.uplinkKbps}/${qos.downlinkKbps}k" else "—",
                 Modifier.weight(1f)
             )
         }
@@ -4193,8 +4282,8 @@ private fun TelemetrySheetContent(
                     Spacer(Modifier.height(6.dp))
                     QosSparklineChart(
                         history = qos.history,
-                        primaryExtractor = { it.uplinkKbps.toFloat() },
-                        secondaryExtractor = { it.downlinkKbps.toFloat() },
+                        primaryExtractor = { if (it.uplinkKbps >= 0) it.uplinkKbps.toFloat() else null },
+                        secondaryExtractor = { if (it.downlinkKbps >= 0) it.downlinkKbps.toFloat() else null },
                         primaryColor = Color(0xFF22C55E),
                         secondaryColor = Color(0xFF38BDF8),
                         unit = "kbps",
@@ -4202,7 +4291,9 @@ private fun TelemetrySheetContent(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (qos.available) tr(S.meeting_telemetry_bitrate_legend, qos.uplinkKbps, qos.downlinkKbps) else "—",
+                        if (qos.available && qos.uplinkKbps >= 0 && qos.downlinkKbps >= 0) {
+                            tr(S.meeting_telemetry_bitrate_legend, qos.uplinkKbps, qos.downlinkKbps)
+                        } else "—",
                         color = p.textSub,
                         fontSize = 10.5.sp
                     )
@@ -4212,7 +4303,7 @@ private fun TelemetrySheetContent(
                     Spacer(Modifier.height(6.dp))
                     QosSparklineChart(
                         history = qos.history,
-                        primaryExtractor = { it.rttMs.toFloat().coerceAtLeast(0f) },
+                        primaryExtractor = { if (it.rttMs.isFinite() && it.rttMs >= 0.0) it.rttMs.toFloat() else null },
                         secondaryExtractor = null,
                         primaryColor = Color(0xFFF59E0B),
                         secondaryColor = Color.Transparent,
@@ -4233,31 +4324,78 @@ private fun TelemetrySheetContent(
                 if (qos.pipelineLatency.isEmpty()) {
                     Text(tr(S.meeting_pipeline_waiting), color = p.textSub)
                 }
-                fun ms(value: Double) = if (value >= 0.0) String.format(Locale.getDefault(), "%.1f ms", value) else "—"
                 qos.pipelineLatency.forEach { row ->
-                    CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
-                        Text(
-                            tr(if (row.local) S.meeting_pipeline_local else S.meeting_pipeline_remote, row.trackSid),
-                            color = p.text, fontWeight = FontWeight.Bold,
+                    val rowTitle = when {
+                        row.trackIndex > 0L -> tr(
+                            if (row.local) S.meeting_pipeline_local_indexed else S.meeting_pipeline_remote_indexed,
+                            row.trackIndex
                         )
-                        QosKeyValueRow(tr(S.meeting_pipeline_capture), ms(row.captureMs))
-                        QosKeyValueRow(tr(S.meeting_pipeline_encode), ms(row.encodeMs))
-                        QosKeyValueRow(tr(S.meeting_pipeline_send), ms(row.sendQueueMs))
+                        row.trackRef.isNotBlank() -> tr(
+                            if (row.local) S.meeting_pipeline_local else S.meeting_pipeline_remote,
+                            row.trackRef
+                        )
+                        else -> tr(
+                            if (row.local) S.meeting_pipeline_local else S.meeting_pipeline_remote,
+                            "—"
+                        )
+                    }
+                    CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                        Text(rowTitle, color = p.text, fontWeight = FontWeight.Bold)
+                        QosKeyValueRow(
+                            tr(S.meeting_pipeline_capture),
+                            formatPipelineStageLatency(row.stages["captureMs"], row.captureMs)
+                        )
+                        QosKeyValueRow(
+                            tr(S.meeting_pipeline_encode),
+                            formatPipelineStageLatency(row.stages["encodeMs"], row.encodeMs)
+                        )
+                        QosKeyValueRow(
+                            tr(S.meeting_pipeline_send),
+                            formatPipelineStageLatency(row.stages["sendQueueMs"], row.sendQueueMs)
+                        )
                         if (row.local) {
-                            QosKeyValueRow(tr(S.meeting_pipeline_link_rtt), ms(row.linkRttMs))
+                            QosKeyValueRow(
+                                tr(S.meeting_pipeline_link_rtt),
+                                formatPipelineStageLatency(row.stages["linkRttMs"], row.linkRttMs)
+                            )
                         } else {
-                            QosKeyValueRow(tr(S.meeting_pipeline_network), ms(row.networkRttEstimateMs))
-                            QosKeyValueRow(tr(S.meeting_pipeline_receive), "${ms(row.assemblyMs)} / ${ms(row.jitterBufferMs)}")
-                            QosKeyValueRow(tr(S.meeting_pipeline_decode), ms(row.decodeMs))
-                            QosKeyValueRow(tr(S.meeting_pipeline_render), ms(row.renderMs))
-                            QosKeyValueRow(tr(S.meeting_pipeline_draw), ms(row.renderDrawMs))
+                            QosKeyValueRow(
+                                tr(S.meeting_pipeline_network),
+                                formatPipelineStageLatency(row.stages["networkRttEstimateMs"], row.networkRttEstimateMs)
+                            )
+                            QosKeyValueRow(
+                                tr(S.meeting_pipeline_receive),
+                                "${formatPipelineStageLatency(row.stages["assemblyMs"], row.assemblyMs)} / ${formatPipelineStageLatency(row.stages["jitterBufferMs"], row.jitterBufferMs)}"
+                            )
+                            QosKeyValueRow(
+                                tr(S.meeting_pipeline_decode),
+                                formatPipelineStageLatency(row.stages["decodeMs"], row.decodeMs)
+                            )
+                            QosKeyValueRow(
+                                tr(S.meeting_pipeline_render),
+                                formatPipelineStageLatency(row.stages["renderMs"], row.renderMs)
+                            )
+                            QosKeyValueRow(
+                                tr(S.meeting_pipeline_draw),
+                                formatPipelineStageLatency(row.stages["renderDrawMs"], row.renderDrawMs)
+                            )
                         }
                     }
                 }
 
                 CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr(S.meeting_telemetry_local_enc), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            tr(S.meeting_telemetry_local_enc),
+                            color = p.text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
                         StatusBadgePill(tr(if (qos.hardwareEncoder) S.meeting_telemetry_hw_enc else S.meeting_telemetry_sw_auto), if (qos.hardwareEncoder) BadgeTone.Success else BadgeTone.Accent)
                     }
                     Spacer(Modifier.height(6.dp))
@@ -4266,8 +4404,18 @@ private fun TelemetrySheetContent(
                     QosKeyValueRow(tr(S.meeting_telemetry_limit_reason), qos.qualityLimitationReason.ifBlank { "none" })
                 }
                 CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr(S.meeting_telemetry_remote_dec), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            tr(S.meeting_telemetry_remote_dec),
+                            color = p.text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
                         StatusBadgePill(tr(if (qos.hardwareDecoder) S.meeting_telemetry_hw_dec else S.meeting_telemetry_sw_auto), if (qos.hardwareDecoder) BadgeTone.Success else BadgeTone.Accent)
                     }
                     Spacer(Modifier.height(6.dp))
@@ -4278,10 +4426,9 @@ private fun TelemetrySheetContent(
             }
 
             TelemetryTab.Audio -> {
-                val playout = qos.audioPlayoutMs
                 QosKeyValueRow(
                     tr(S.meeting_pipeline_audio),
-                    if (playout >= 0.0) String.format(Locale.getDefault(), "%.1f ms", playout) else "—"
+                    formatPipelineStageLatency(qos.audioPlayoutStage, qos.audioPlayoutMs)
                 )
                 CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
                     QosKeyValueRow(tr(S.meeting_telemetry_audio_codec), qos.audioCodec.ifBlank { "opus" })
@@ -4292,6 +4439,10 @@ private fun TelemetrySheetContent(
                     QosKeyValueRow(
                         tr(S.meeting_telemetry_plc_rate),
                         if (qos.audioConcealmentPercent >= 0.0) String.format(Locale.US, "%.2f%%", qos.audioConcealmentPercent) else "-"
+                    )
+                    QosKeyValueRow(
+                        tr(S.meeting_telemetry_plc_samples),
+                        formatAudioConcealmentSummary(qos.audioConcealedSamples, qos.audioTotalSamples)
                     )
                     QosKeyValueRow(tr(S.meeting_telemetry_audio_device), roomState.activeAudioDeviceLabel.ifBlank { roomState.audioRoute.label })
                 }
@@ -4315,8 +4466,344 @@ private fun TelemetrySheetContent(
                     Text(msg, color = p.accent, fontSize = 11.5.sp)
                 }
             }
+
+            TelemetryTab.FrameTrace -> {
+                FrameTraceTabContent(
+                    roomState = roomState,
+                    snapshot = liveFrameTrace,
+                    onSetMode = onSetFrameTraceMode,
+                    onRefresh = onRefreshFrameTrace,
+                )
+            }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FrameTraceTabContent(
+    roomState: MeetingRoomUiState,
+    snapshot: FrameTraceSnapshotUi?,
+    onSetMode: (FrameTraceModeUi) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val p = CohavoraThemeTokens.palette
+    val effectiveMode = snapshot?.mode ?: roomState.frameTraceMode
+    val gate = snapshot?.trailerGate ?: "disabled"
+    val remSec = snapshot?.diagnosticRemainingMs?.takeIf { it > 0L }?.let { (it + 999L) / 1000L } ?: 0L
+    val modeBadgeLabel = when {
+        effectiveMode == FrameTraceModeUi.Diagnostic && remSec > 0L -> tr(S.meeting_ft_mode_diag_rem, remSec)
+        effectiveMode == FrameTraceModeUi.Diagnostic -> tr(S.meeting_ft_mode_diagnostic)
+        effectiveMode == FrameTraceModeUi.Normal -> tr(S.meeting_ft_mode_normal)
+        else -> tr(S.meeting_ft_mode_off)
+    }
+    val modeBadgeTone = when (effectiveMode) {
+        FrameTraceModeUi.Normal -> BadgeTone.Success
+        FrameTraceModeUi.Diagnostic -> BadgeTone.Warning
+        FrameTraceModeUi.Off -> BadgeTone.Accent
+    }
+    val (gateLabelRef, gateHintRef, gateTone) = when (gate) {
+        "open" -> Triple(S.meeting_ft_gate_open, S.meeting_ft_gate_hint_open, BadgeTone.Success)
+        "open_sfu_verified" -> Triple(S.meeting_ft_gate_open_sfu, S.meeting_ft_gate_hint_open_sfu, BadgeTone.Success)
+        "blocked_no_local_trailer" -> Triple(S.meeting_ft_gate_no_trailer, S.meeting_ft_gate_hint_no_trailer, BadgeTone.Warning)
+        "blocked_no_track_frame_id" -> Triple(S.meeting_ft_gate_no_frame_id, S.meeting_ft_gate_hint_no_frame_id, BadgeTone.Warning)
+        "blocked_no_capable_peer" -> Triple(S.meeting_ft_gate_no_peer, S.meeting_ft_gate_hint_no_peer, BadgeTone.Warning)
+        "blocked_mixed_client" -> Triple(S.meeting_ft_gate_mixed, S.meeting_ft_gate_hint_mixed, BadgeTone.Danger)
+        else -> Triple(S.meeting_ft_gate_disabled, S.meeting_ft_gate_hint_disabled, BadgeTone.Accent)
+    }
+
+    CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                tr(S.meeting_ft_title),
+                color = p.text,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusBadgePill(modeBadgeLabel, modeBadgeTone)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(p.surface)
+                        .border(1.dp, p.border, RoundedCornerShape(999.dp))
+                        .clickable(enabled = roomState.isRealMeetingActive) { onRefresh() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        tr(S.meeting_ft_refresh),
+                        color = if (roomState.isRealMeetingActive) p.text else p.textMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                FrameTraceModeUi.Off to tr(S.meeting_ft_mode_off),
+                FrameTraceModeUi.Normal to tr(S.meeting_ft_mode_normal),
+                FrameTraceModeUi.Diagnostic to tr(S.meeting_ft_mode_diagnostic),
+            ).forEach { (mode, label) ->
+                val selected = roomState.frameTraceMode == mode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) p.accent else p.surface)
+                        .border(1.dp, if (selected) p.accent else p.border, RoundedCornerShape(10.dp))
+                        .clickable(enabled = roomState.isRealMeetingActive) { onSetMode(mode) }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (!roomState.isRealMeetingActive) p.textMuted else if (selected) p.onAccent else p.text,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                tr(S.meeting_ft_gate_label),
+                color = p.textSub,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f)
+            )
+            StatusBadgePill(tr(gateLabelRef), gateTone)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(tr(gateHintRef), color = p.textSub, fontSize = 10.5.sp)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            tr(if (roomState.frameTraceActive) S.meeting_ft_surface_hint else S.meeting_ft_off_hint),
+            color = p.textMuted,
+            fontSize = 10.5.sp
+        )
+    }
+
+    val tracks = snapshot?.tracks.orEmpty()
+    var selectedTrackSid by rememberSaveable { mutableStateOf("") }
+    val sortedTrackSids = tracks.keys.sorted()
+    val defaultTrackSid = sortedTrackSids.firstOrNull { sid ->
+        val t = tracks[sid]
+        t != null && t.tracked && t.completedCount > 0L
+    } ?: sortedTrackSids.firstOrNull().orEmpty()
+    val resolvedTrackSid = if (selectedTrackSid in tracks) selectedTrackSid else defaultTrackSid
+    val selectedTrack: FrameTraceTrackUi? = tracks[resolvedTrackSid]
+
+    if (sortedTrackSids.size > 1) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            sortedTrackSids.forEach { sid ->
+                val trackItem = tracks[sid]
+                val selected = sid == resolvedTrackSid
+                val suffix = if (trackItem?.tracked == true) tr(S.meeting_ft_tracked_suffix) else ""
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) p.accent else p.surfaceAlt)
+                        .border(1.dp, if (selected) p.accent else p.border, RoundedCornerShape(999.dp))
+                        .clickable { selectedTrackSid = sid }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "$sid$suffix",
+                        color = if (selected) p.onAccent else p.text,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    val peers = snapshot?.peers.orEmpty()
+    val resolvedPeer = selectedTrack?.participantSid?.takeIf { it.isNotEmpty() }?.let { peers[it] }
+        ?: peers.values.firstOrNull()
+    val clockState = resolvedPeer?.clockState ?: selectedTrack?.latestFrame?.clockState ?: "invalid"
+    val hasPeerClock = resolvedPeer != null || selectedTrack?.latestFrame != null
+    val clockUncUs = resolvedPeer?.clockUncertaintyUs ?: selectedTrack?.latestFrame?.clockUncertaintyUs ?: 0L
+    val acceptedSamples = resolvedPeer?.acceptedClockSamples ?: 0L
+    val clockStateText = when (clockState) {
+        "valid" -> tr(S.meeting_ft_clock_valid)
+        "warming_up" -> tr(S.meeting_ft_clock_warming_up)
+        "uncertain" -> tr(S.meeting_ft_clock_uncertain)
+        "stale" -> tr(S.meeting_ft_clock_stale)
+        else -> tr(S.meeting_ft_clock_invalid)
+    }
+    val clockCardVal = when {
+        snapshot == null || (!snapshot.hasData && !hasPeerClock) -> "--"
+        !hasPeerClock -> tr(S.meeting_ft_clock_waiting)
+        clockState == "valid" || clockState == "uncertain" ->
+            "$clockStateText (${FrameTraceSnapshotParser.formatUncertaintyUs(clockUncUs)})"
+        else -> clockStateText
+    }
+    val submitP50 = selectedTrack?.stages?.get("e2eCaptureToSubmitUs")?.takeIf { it.n > 0L }?.p50Us
+    val displayP50 = selectedTrack?.stages?.get("e2eCaptureToDisplayUs")?.takeIf { it.n > 0L }?.p50Us
+    val presentP50 = selectedTrack?.stages?.get("submitToDisplayUs")?.takeIf { it.n > 0L }?.p50Us
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        QosStatMiniCard(tr(S.meeting_ft_clock_label), clockCardVal, Modifier.weight(1f))
+        QosStatMiniCard(tr(S.meeting_ft_e2e_submit), FrameTraceSnapshotParser.formatUs(submitP50), Modifier.weight(1f))
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        QosStatMiniCard(tr(S.meeting_ft_e2e_display), FrameTraceSnapshotParser.formatUs(displayP50), Modifier.weight(1f))
+        QosStatMiniCard(tr(S.meeting_ft_present_delta), FrameTraceSnapshotParser.formatUs(presentP50), Modifier.weight(1f))
+    }
+
+    if (selectedTrack?.trailerStripped == true) {
+        Text(tr(S.meeting_ft_trailer_stripped), color = p.danger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+    if (hasPeerClock && clockState != "valid") {
+        Text(
+            tr(S.meeting_ft_clock_not_valid_hint, clockStateText, acceptedSamples.toInt()),
+            color = p.warning,
+            fontSize = 11.sp
+        )
+    }
+
+    if (selectedTrack != null) {
+        CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+            Text(tr(S.meeting_ft_stages_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(tr(S.meeting_ft_no_sum_note), color = p.textMuted, fontSize = 10.sp)
+            Spacer(Modifier.height(8.dp))
+            val latest = selectedTrack.latestFrame
+            FrameTraceSnapshotParser.STAGE_ORDER.forEach { stageKey ->
+                val stage = selectedTrack.stages[stageKey]
+                val stageLabel = when (stageKey) {
+                    "rtcPreprocessUs" -> tr(S.meeting_ft_stage_rtc_preprocess)
+                    "encoderWaitUs" -> tr(S.meeting_ft_stage_encoder_wait)
+                    "encodeUs" -> tr(S.meeting_ft_stage_encode)
+                    "encodeToTrailerUs" -> tr(S.meeting_ft_stage_encode_to_trailer)
+                    "trailerToFirstRtpUs" -> tr(S.meeting_ft_stage_trailer_to_first_rtp)
+                    "networkOneWayUs" -> tr(S.meeting_ft_stage_network_one_way)
+                    "rxSpanUs" -> tr(S.meeting_ft_stage_rx_span)
+                    "lastRtpToTrailerUs" -> tr(S.meeting_ft_stage_last_rtp_to_trailer)
+                    "trailerToDecodeUs" -> tr(S.meeting_ft_stage_trailer_to_decode)
+                    "decodeUs" -> tr(S.meeting_ft_stage_decode)
+                    "decodeDeliveryUs" -> tr(S.meeting_ft_stage_decode_delivery)
+                    "renderQueueUs" -> tr(S.meeting_ft_stage_render_queue)
+                    "rxTrailerToSubmitUs" -> tr(S.meeting_ft_stage_rx_trailer_to_submit)
+                    "submitToDisplayUs" -> tr(S.meeting_ft_stage_submit_to_display)
+                    "e2eCaptureToSubmitUs" -> tr(S.meeting_ft_stage_e2e_submit)
+                    "e2eCaptureToDisplayUs" -> tr(S.meeting_ft_stage_e2e_display)
+                    else -> stageKey
+                }
+                val kindLabel = when (stage?.kind) {
+                    "measured" -> tr(S.meeting_ft_kind_measured)
+                    "estimated_native_presentation" -> tr(S.meeting_ft_kind_native_pres)
+                    "estimated" -> tr(S.meeting_ft_kind_estimated)
+                    else -> tr(S.meeting_ft_kind_unavailable)
+                }
+                val uncSuffix = when (stageKey) {
+                    "networkOneWayUs" -> (latest?.networkUncertaintyUs?.takeIf { it > 0L } ?: clockUncUs.takeIf { clockState == "valid" })
+                    "e2eCaptureToSubmitUs", "e2eCaptureToDisplayUs" ->
+                        (latest?.e2eUncertaintyUs?.takeIf { it > 0L } ?: clockUncUs.takeIf { clockState == "valid" })
+                    else -> null
+                }?.let { " · ${FrameTraceSnapshotParser.formatUncertaintyUs(it)}" }.orEmpty()
+                val nVal = stage?.n ?: 0L
+                val pStr = if (nVal > 0L && stage != null) {
+                    "${FrameTraceSnapshotParser.formatUs(stage.p50Us)} / ${FrameTraceSnapshotParser.formatUs(stage.p95Us)} / ${FrameTraceSnapshotParser.formatUs(stage.p99Us)}"
+                } else {
+                    "-- / -- / --"
+                }
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(stageLabel, color = p.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(pStr, color = p.text, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Text(
+                        "$kindLabel · n=$nVal${if (nVal > 0L) uncSuffix else ""}",
+                        color = p.textMuted,
+                        fontSize = 9.5.sp
+                    )
+                }
+            }
+        }
+    } else if (snapshot != null && snapshot.hasData) {
+        CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+            Text(tr(S.meeting_ft_no_tracks), color = p.textSub, fontSize = 11.5.sp)
+        }
+    }
+
+    if (snapshot != null && snapshot.hasData) {
+        val c = snapshot.counters
+        CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+            Text(tr(S.meeting_ft_counters_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+            Spacer(Modifier.height(6.dp))
+            QosKeyValueRow(tr(S.meeting_ft_tx_sent), "${c.txSentFrames} / ${c.txSentBatches}")
+            QosKeyValueRow(tr(S.meeting_ft_rx_matched), "${c.rxMatched} / ${c.rxTrailersSeen}")
+            QosKeyValueRow(tr(S.meeting_ft_missing), "${c.rxMissingTrailer}/${c.rxMissingTx}/${c.rxExpired}")
+            QosKeyValueRow(
+                tr(S.meeting_ft_dropped),
+                "${c.txDroppedCaptureOverwrite}/${c.txDroppedCapacity}/${c.txBudgetDropped}/${c.recorderDropped}"
+            )
+            if (selectedTrack != null) {
+                val pc = selectedTrack.presentationCounts
+                val presLine = listOf(
+                    "${tr(S.meeting_ft_pres_confirmed)}=${pc.confirmed}",
+                    "${tr(S.meeting_ft_pres_timeout)}=${pc.timeout}",
+                    "${tr(S.meeting_ft_pres_unsupported)}=${pc.unsupported}",
+                    "${tr(S.meeting_ft_pres_superseded)}=${pc.superseded}",
+                    "${tr(S.meeting_ft_pres_disjoint)}=${pc.disjoint}",
+                    "${tr(S.meeting_ft_pres_occluded)}=${pc.occluded}",
+                    "${tr(S.meeting_ft_pres_reset)}=${pc.reset}",
+                    "${tr(S.meeting_ft_pres_pending)}=${pc.pending}",
+                ).joinToString(" · ")
+                Spacer(Modifier.height(4.dp))
+                Text("${tr(S.meeting_ft_pres_counts)}: $presLine", color = p.textSub, fontSize = 10.sp)
+                selectedTrack.latestFrame?.let { lf ->
+                    val lfStatus = when (lf.presentationStatus) {
+                        "confirmed" -> tr(S.meeting_ft_pres_confirmed)
+                        "pending" -> tr(S.meeting_ft_pres_pending)
+                        "superseded" -> tr(S.meeting_ft_pres_superseded)
+                        "disjoint" -> tr(S.meeting_ft_pres_disjoint)
+                        "occluded" -> tr(S.meeting_ft_pres_occluded)
+                        "timeout" -> tr(S.meeting_ft_pres_timeout)
+                        "reset" -> tr(S.meeting_ft_pres_reset)
+                        else -> tr(S.meeting_ft_pres_unsupported)
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "${tr(S.meeting_ft_latest_frame)} #${lf.frameId} · $lfStatus · " +
+                            "T01→T19 ${FrameTraceSnapshotParser.formatUs(lf.e2eCaptureToSubmitUs)} · " +
+                            "T19→T20 ${FrameTraceSnapshotParser.formatUs(lf.submitToDisplayUs)} · " +
+                            "T01→T20 ${FrameTraceSnapshotParser.formatUs(lf.e2eCaptureToDisplayUs)}",
+                        color = p.textSub,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+    }
+
+    Text(tr(S.meeting_ft_unavailable_note), color = p.textMuted, fontSize = 10.sp)
 }
 
 @Composable
@@ -4342,26 +4829,71 @@ private fun QosKeyValueRow(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        Text(label, color = p.textSub, fontSize = 11.5.sp)
-        Text(value, color = p.text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = label,
+            color = p.textSub,
+            fontSize = 11.5.sp,
+            modifier = Modifier.widthIn(max = 168.dp)
+        )
+        Text(
+            text = value,
+            color = p.text,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
+        )
     }
+}
+
+@Composable
+private fun formatPipelineStageLatency(
+    stage: PipelineStageMetric?,
+    fallbackMs: Double
+): String {
+    if (stage != null) {
+        return when (stage.reason) {
+            "ok" -> if (stage.ms.isFinite() && stage.ms >= 0.0) {
+                String.format(Locale.getDefault(), "%.1f ms", stage.ms)
+            } else "—"
+            "remote_window_unknown" -> if (stage.ms.isFinite() && stage.ms >= 0.0) {
+                String.format(Locale.getDefault(), "~%.1f ms", stage.ms)
+            } else "—"
+            "quantized_zero" -> tr(S.meeting_pipeline_status_quantized_zero)
+            "warming_up" -> tr(S.meeting_pipeline_status_warming_up)
+            "no_samples" -> tr(S.meeting_pipeline_status_no_samples)
+            "counter_reset" -> tr(S.meeting_pipeline_status_counter_reset)
+            "expired" -> tr(S.meeting_pipeline_status_expired)
+            "unsupported" -> tr(S.meeting_pipeline_status_unsupported)
+            else -> "—"
+        }
+    }
+    return if (fallbackMs.isFinite() && fallbackMs >= 0.0) {
+        String.format(Locale.getDefault(), "%.1f ms", fallbackMs)
+    } else "—"
 }
 
 @Composable
 private fun QosSparklineChart(
     history: List<QosHistorySample>,
-    primaryExtractor: (QosHistorySample) -> Float,
-    secondaryExtractor: ((QosHistorySample) -> Float)?,
+    primaryExtractor: (QosHistorySample) -> Float?,
+    secondaryExtractor: ((QosHistorySample) -> Float?)?,
     primaryColor: Color,
     secondaryColor: Color,
     unit: String,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
-    if (history.size < 2) {
+    val values1 = history.map(primaryExtractor).map { v -> if (v != null && v.isFinite() && v >= 0f) v else null }
+    val values2 = secondaryExtractor?.let { ext ->
+        history.map(ext).map { v -> if (v != null && v.isFinite() && v >= 0f) v else null }
+    } ?: emptyList()
+    val valid1 = values1.filterNotNull()
+    val valid2 = values2.filterNotNull()
+    if (valid1.size < 2 && valid2.size < 2) {
         Box(
             modifier = modifier
                 .clip(RoundedCornerShape(10.dp))
@@ -4372,37 +4904,62 @@ private fun QosSparklineChart(
         }
         return
     }
-    val values1 = history.map(primaryExtractor)
-    val values2 = secondaryExtractor?.let { ext -> history.map(ext) } ?: emptyList()
-    val maxVal = maxOf(1f, values1.maxOrNull() ?: 1f, values2.maxOrNull() ?: 1f)
-    Box(
+    val maxVal = maxOf(1f, valid1.maxOrNull() ?: 1f, valid2.maxOrNull() ?: 1f)
+    Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(p.bg.copy(alpha = 0.55f))
             .padding(8.dp)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawLine(p.border, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), strokeWidth = 1.dp.toPx())
-            fun buildSeriesPath(vals: List<Float>): Path = Path().apply {
-                vals.forEachIndexed { idx, v ->
-                    val x = if (vals.size <= 1) 0f else (idx.toFloat() / (vals.size - 1)) * w
-                    val y = h - ((v / maxVal).coerceIn(0f, 1f) * (h - 4.dp.toPx())) - 2.dp.toPx()
-                    if (idx == 0) moveTo(x, y) else lineTo(x, y)
-                }
-            }
-            if (values2.isNotEmpty()) {
-                drawPath(buildSeriesPath(values2), color = secondaryColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-            }
-            drawPath(buildSeriesPath(values1), color = primaryColor, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
-        }
         Text(
             text = tr(S.meeting_telemetry_chart_peak, maxVal.toInt(), unit),
             color = p.textMuted,
             fontSize = 9.5.sp,
-            modifier = Modifier.align(Alignment.TopEnd)
+            modifier = Modifier.align(Alignment.End)
         )
+        Spacer(Modifier.height(2.dp))
+        Canvas(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            val w = size.width
+            val h = size.height
+            drawLine(p.border, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), strokeWidth = 1.dp.toPx())
+            fun drawSeries(vals: List<Float?>, color: Color, strokeWidthPx: Float) {
+                if (vals.isEmpty()) return
+                val path = Path()
+                val singlePoints = ArrayList<Offset>()
+                var active = false
+                var runLen = 0
+                var lastPt = Offset.Zero
+                vals.forEachIndexed { idx, v ->
+                    if (v == null) {
+                        if (active && runLen == 1) singlePoints.add(lastPt)
+                        active = false
+                        runLen = 0
+                        return@forEachIndexed
+                    }
+                    val x = if (vals.size <= 1) 0f else (idx.toFloat() / (vals.size - 1)) * w
+                    val y = h - ((v / maxVal).coerceIn(0f, 1f) * (h - 4.dp.toPx())) - 2.dp.toPx()
+                    val pt = Offset(x, y)
+                    if (!active) {
+                        path.moveTo(x, y)
+                        active = true
+                        runLen = 1
+                    } else {
+                        path.lineTo(x, y)
+                        runLen += 1
+                    }
+                    lastPt = pt
+                }
+                if (active && runLen == 1) singlePoints.add(lastPt)
+                drawPath(path, color = color, style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round))
+                singlePoints.forEach { pt ->
+                    drawCircle(color = color, radius = 2.dp.toPx(), center = pt)
+                }
+            }
+            if (values2.isNotEmpty()) {
+                drawSeries(values2, secondaryColor, 2.dp.toPx())
+            }
+            drawSeries(values1, primaryColor, 2.2.dp.toPx())
+        }
     }
 }
 
@@ -4430,6 +4987,7 @@ private fun TopBarIconPill(icon: ImageVector, desc: String, onClick: () -> Unit)
 
 @Composable
 private fun GridPagerIndicatorPill(
+    visible: Boolean,
     currentPage: Int,
     totalPages: Int,
     onSelectPage: (Int) -> Unit,
@@ -4437,6 +4995,37 @@ private fun GridPagerIndicatorPill(
 ) {
     if (totalPages <= 1) return
     val clamped = currentPage.coerceIn(0, totalPages - 1)
+    val jump = tr(S.meeting_page_jump)
+    val previous = tr(S.meeting_page_prev)
+    val next = tr(S.meeting_page_next)
+    var showJump by remember { mutableStateOf(false) }
+    if (showJump) {
+        var input by remember { mutableStateOf("") }
+        val target = input.toIntOrNull()?.takeIf { it in 1..totalPages }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showJump = false },
+            title = { Text(jump) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { if (it.all(Char::isDigit)) input = it },
+                    label = { Text("$jump (1–$totalPages)") },
+                    singleLine = true,
+                    isError = input.isNotEmpty() && target == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = target != null, onClick = {
+                    showJump = false
+                    if (target != null) onSelectPage(target - 1)
+                }) { Text(jump) }
+            },
+            dismissButton = { TextButton(onClick = { showJump = false }) { Text(tr(S.meeting_cancel)) } }
+        )
+    }
+    if (!visible) return
+    val button = androidx.compose.ui.semantics.Role.Button
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
@@ -4448,10 +5037,10 @@ private fun GridPagerIndicatorPill(
     ) {
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(Color(0x26FFFFFF))
-                .clickable(enabled = clamped > 0) { onSelectPage(clamped - 1) },
+                .clickable(role = button, onClickLabel = previous, enabled = clamped > 0) { onSelectPage(clamped - 1) },
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -4463,16 +5052,18 @@ private fun GridPagerIndicatorPill(
         }
         Text(
             text = "${clamped + 1} / $totalPages",
+            modifier = Modifier.clickable(role = button, onClickLabel = jump) { showJump = true }
+                .padding(vertical = 6.dp),
             color = Color.White,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
         )
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(Color(0x26FFFFFF))
-                .clickable(enabled = clamped + 1 < totalPages) { onSelectPage(clamped + 1) },
+                .clickable(role = button, onClickLabel = next, enabled = clamped + 1 < totalPages) { onSelectPage(clamped + 1) },
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -4488,7 +5079,6 @@ private fun GridPagerIndicatorPill(
 @Composable
 private fun MeetingParticipantLayoutStage(
     layoutMode: MeetingLayoutMode,
-    participants: List<ParticipantUi>,
     primaryParticipant: ParticipantUi?,
     secondaryParticipants: List<ParticipantUi>,
     gridItems: List<ParticipantUi>,
@@ -4601,7 +5191,7 @@ private fun MeetingParticipantLayoutStage(
         }
 
         MeetingLayoutMode.Grid2x2 -> {
-            val items = gridItems.ifEmpty { participants.take(4) }
+            val items = gridItems
             val columns = when {
                 items.size <= 1 -> 1
                 items.size == 2 -> if (isLandscape) 2 else 1

@@ -92,8 +92,6 @@ public:
         setMinimumSize(1, 1);
     }
 
-    QString hoveredKey() const { return _hoveredKey; }
-
     void clearInteractionState() {
         _hoveredKey.clear();
         _pressedPinKey.clear();
@@ -597,7 +595,10 @@ void FloatingMemberListWindow::setAlwaysOnTop(bool enabled) {
 void FloatingMemberListWindow::updateGpuFrame(
         const std::string& renderKey,
         livekit::render::VideoRenderFrame::Ptr frame) {
-    if (!_gpu || !_canvas || !_canvas->rendererReady() || !viewing() || !frame || renderKey.empty()) {
+    // A static source may not send another frame after asynchronous startup.
+    // The canvas already keeps only the latest frame per render key.
+    if (!_gpu || !_canvas || (!_canvas->rendererReady() && !_canvas->rendererPending()) ||
+        !viewing() || !frame || renderKey.empty()) {
         return;
     }
     _canvas->updateFrame(renderKey, std::move(frame));

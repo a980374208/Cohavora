@@ -67,6 +67,7 @@ export {
   MeetingUiState,
   createInitialMeetingUiState,
   cloneChatMessages,
+  countNewRemoteMessages,
   cloneMeetingUiState,
   VoiceInputPhase,
   VoiceInputTarget,
@@ -115,7 +116,22 @@ export {
   QosTier,
   QosMetricsSnapshot,
   PipelineLatencySample,
-  createEmptyQosSnapshot
+  PipelineStageMetric,
+  createEmptyQosSnapshot,
+  FrameTraceModeUi,
+  frameTraceModeWireName,
+  parseFrameTraceModeName,
+  frameTraceModeFromWire,
+  FrameTraceApplyResult,
+  FrameTraceCountersUi,
+  createEmptyFrameTraceCounters,
+  FrameTracePeerUi,
+  FrameTracePresentationCountsUi,
+  createEmptyFrameTracePresentationCounts,
+  FrameTraceStageUi,
+  FrameTraceLatestFrameUi,
+  FrameTraceTrackUi,
+  FrameTraceSnapshotUi
 } from './src/main/ets/QosModels';
 
 export {

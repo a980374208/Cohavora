@@ -488,7 +488,7 @@ export struct SettingsScreen {
   @Prop speechProbeResult: CopilotProbeResultUi = createIdleCopilotProbeResult();
   onProbeChat?: (profile: AiAgentProfile, draftKey?: string) => void;
   onProbeSpeech?: (endpointUrl: string, model: string, draftKey?: string) => void;
-  onClearAiHistory?: () => void;
+  onClearAiHistory?: () => boolean;
   @Prop @Watch('onReturnToCallerPropChanged') returnToCallerOnBack: boolean = false;
   onNavigateBackToCaller?: () => void;
   @Prop biometricAvailable: boolean = false;
@@ -3148,10 +3148,8 @@ export struct SettingsScreen {
     const extClear = this.onClearAiHistory !== undefined
       ? this.onClearAiHistory
       : this.callbacks.onClearAiHistory;
-    if (extClear !== undefined) {
-      extClear();
-    }
-    this.showToastMsg(this.t('ai_clear_history_done'));
+    const cleared: boolean = extClear !== undefined && extClear();
+    this.showToastMsg(this.t(cleared ? 'ai_clear_history_done' : 'ai_clear_history_failed'));
     this.closeAiSheet();
   }
 

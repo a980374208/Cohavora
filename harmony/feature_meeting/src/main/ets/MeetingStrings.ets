@@ -32,6 +32,7 @@ const QOS_METRIC_LABELS_ZH: Record<string, string> = {
   'Audio Codec': '音频编解码器',
   'Audio Route': '音频路由',
   'Jitter Buffer': '抖动缓冲',
+  'PLC Concealment Rate': '音频丢包补偿率',
   'Concealed / Total': '丢包补偿 / 总采样',
   'Rx / Tx Packets': '收包 / 发包',
   'Peer Connections': '活跃连接 / 总连接',
@@ -552,6 +553,14 @@ export class MeetingStrings {
     return MeetingStrings.isEn() ? 'PIN' : '已固定';
   }
 
+  public static jumpPage(): string {
+    return MeetingStrings.isEn() ? 'Go to page' : '跳转到页';
+  }
+
+  public static pageAction(forward: boolean): string {
+    return MeetingStrings.isEn() ? (forward ? 'Next page' : 'Previous page') : (forward ? '下一页' : '上一页');
+  }
+
   public static pageIndicator(page: number, total: number): string {
     return MeetingStrings.isEn() ? `Page ${page}/${total}` : `第 ${page}/${total} 页`;
   }
@@ -582,6 +591,301 @@ export class MeetingStrings {
 
   public static qosTabDiagnostics(): string {
     return MeetingStrings.isEn() ? 'Render / Diagnostics' : '渲染与诊断';
+  }
+
+  public static qosTabFrameTrace(): string {
+    return MeetingStrings.isEn() ? 'Frame Trace' : '同帧追踪';
+  }
+
+  public static ftTitle(): string {
+    return MeetingStrings.isEn() ? 'Sampled Frame Trace' : '同帧抽样追踪';
+  }
+
+  public static ftModeOff(): string {
+    return MeetingStrings.isEn() ? 'Off' : '关闭';
+  }
+
+  public static ftModeNormal(): string {
+    return MeetingStrings.isEn() ? 'Normal (1 Hz)' : '常规 (1 Hz)';
+  }
+
+  public static ftModeDiagnostic(): string {
+    return MeetingStrings.isEn() ? 'Diag (5 Hz · 30s)' : '诊断 (5 Hz · 30秒)';
+  }
+
+  public static ftModeDiagRem(seconds: number): string {
+    return MeetingStrings.isEn() ? `Diag ${seconds}s` : `诊断 ${seconds}秒`;
+  }
+
+  public static ftRefresh(): string {
+    return MeetingStrings.isEn() ? 'Refresh' : '刷新';
+  }
+
+  public static ftOffHint(): string {
+    return MeetingStrings.isEn()
+      ? 'Frame trace is off. No TX sampling or packet trailers run in the background.'
+      : '同帧追踪已关闭，后台零发端抽样与零包尾开销。';
+  }
+
+  public static ftPlatformHint(): string {
+    return MeetingStrings.isEn()
+      ? 'HarmonyOS 6.0.0(20) measures up to EGL submit (T01→T19); without a native display presentation timestamp API, T20 stays unavailable (never fabricated).'
+      : 'HarmonyOS 6.0.0(20) 当前实测至 EGL 提交终点 (T01→T19)；因无系统确认上屏时间戳接口，T20 保持不可用（绝不捏造）。';
+  }
+
+  public static ftGateLabel(): string {
+    return MeetingStrings.isEn() ? 'Trailer gate' : '包尾门控';
+  }
+
+  public static ftGateText(gate: string): string {
+    if (gate === 'open') {
+      return MeetingStrings.isEn() ? 'Open' : '已开启';
+    }
+    if (gate === 'open_sfu_verified') {
+      return MeetingStrings.isEn() ? 'Open (SFU verified)' : '已开启（SFU 已验证）';
+    }
+    if (gate === 'blocked_no_local_trailer') {
+      return MeetingStrings.isEn() ? 'Blocked: no local trailer' : '已阻断：本地包尾未开启';
+    }
+    if (gate === 'blocked_no_track_frame_id') {
+      return MeetingStrings.isEn() ? 'Blocked: no frame ID' : '已阻断：轨未启用帧标识';
+    }
+    if (gate === 'blocked_no_capable_peer') {
+      return MeetingStrings.isEn() ? 'Blocked: no capable peer' : '已阻断：无支持的对端';
+    }
+    if (gate === 'blocked_mixed_client') {
+      return MeetingStrings.isEn() ? 'Blocked: mixed clients' : '已阻断：混部未验证剥离';
+    }
+    return MeetingStrings.isEn() ? 'Disabled' : '已禁用';
+  }
+
+  public static ftGateHint(gate: string): string {
+    if (gate === 'open') {
+      return MeetingStrings.isEn()
+        ? 'Trailer gate is open; sampled frames carry cross-peer frame IDs.'
+        : '包尾门控已开启；抽样帧正在携带跨端帧标识。';
+    }
+    if (gate === 'open_sfu_verified') {
+      return MeetingStrings.isEn()
+        ? 'Trailer gate is open (mixed-client SFU stripping verified).'
+        : '包尾门控已开启（已验证混部 SFU 剥离能力）。';
+    }
+    if (gate === 'blocked_no_local_trailer') {
+      return MeetingStrings.isEn()
+        ? 'Local packet trailer was disabled when joining this room. Enable tracing and rejoin to tag TX/RX frames.'
+        : '本次入会未启用本地包尾。如需标记收发抽样帧，请在开启追踪后重新入会。';
+    }
+    if (gate === 'blocked_no_track_frame_id') {
+      return MeetingStrings.isEn()
+        ? 'No unmuted local video track publishes frame_id metadata yet.'
+        : '当前无未静音且启用 frame_id 的本地视频轨。';
+    }
+    if (gate === 'blocked_no_capable_peer') {
+      return MeetingStrings.isEn()
+        ? 'Waiting for a peer advertising cohavora.telemetry.ft.v1 support.'
+        : '正在等待对端通告支持 cohavora.telemetry.ft.v1。';
+    }
+    if (gate === 'blocked_mixed_client') {
+      return MeetingStrings.isEn()
+        ? 'Mixed-client room blocked until SFU trailer stripping is verified.'
+        : '混部房间暂未验证 SFU 剥离能力，已安全阻断。';
+    }
+    return MeetingStrings.isEn()
+      ? 'Tracing is off; packet trailers and sampler queues are idle.'
+      : '追踪已关闭；包尾发送与抽样队列处于空闲状态。';
+  }
+
+  public static ftTrailerStripped(): string {
+    return MeetingStrings.isEn()
+      ? 'Warning: SFU or forwarding path appears to strip packet trailers on this track.'
+      : '警告：检测到 SFU 或转发链路疑似剥离了该轨道的包尾。';
+  }
+
+  public static ftClockLabel(): string {
+    return MeetingStrings.isEn() ? 'Clock sync' : '跨端校时';
+  }
+
+  public static ftClockWaiting(): string {
+    return MeetingStrings.isEn() ? 'Waiting' : '等待对端';
+  }
+
+  public static ftClockText(state: string): string {
+    if (state === 'valid') {
+      return MeetingStrings.isEn() ? 'Valid' : '有效';
+    }
+    if (state === 'warming_up') {
+      return MeetingStrings.isEn() ? 'Warming up' : '预热中';
+    }
+    if (state === 'uncertain') {
+      return MeetingStrings.isEn() ? 'Uncertain' : '约';
+    }
+    if (state === 'stale') {
+      return MeetingStrings.isEn() ? 'Stale' : '已过期';
+    }
+    return MeetingStrings.isEn() ? 'Invalid' : '无效';
+  }
+
+  public static ftClockNotValidHint(stateText: string, samples: number): string {
+    return MeetingStrings.isEn()
+      ? `Clock sync is ${stateText} (${samples} samples); one-way network and E2E totals stay unavailable until Valid.`
+      : `当前跨端校时为「${stateText}」（样本 ${samples} 个）；达到「有效」前单向网络耗时与端到端总耗时保持不可用。`;
+  }
+
+  public static ftE2eSubmit(): string {
+    return MeetingStrings.isEn() ? 'T01→T19 Submit' : 'T01→T19 提交';
+  }
+
+  public static ftE2eDisplay(): string {
+    return MeetingStrings.isEn() ? 'T01→T20 Display' : 'T01→T20 上屏';
+  }
+
+  public static ftPresentDelta(): string {
+    return MeetingStrings.isEn() ? 'T19→T20 Present' : 'T19→T20 呈现';
+  }
+
+  public static ftStagesTitle(): string {
+    return MeetingStrings.isEn() ? 'Per-stage percentiles (P50 / P95 / P99)' : '分阶段百分位耗时 (P50 / P95 / P99)';
+  }
+
+  public static ftNoSumNote(): string {
+    return MeetingStrings.isEn()
+      ? 'Independent per-stage percentiles; do not sum stage medians or combine with rolling-window averages.'
+      : '各阶段分位数值独立统计，请勿相加，亦勿与滚动窗口平均值混算。';
+  }
+
+  public static ftKindText(kind: string, hasSamples: boolean): string {
+    if (!hasSamples) {
+      return MeetingStrings.isEn() ? 'Unavailable' : '不可用';
+    }
+    if (kind === 'measured') {
+      return MeetingStrings.isEn() ? 'Measured' : '实测';
+    }
+    if (kind === 'estimated_native_presentation') {
+      return MeetingStrings.isEn() ? 'Native presentation est.' : '原生上屏估算';
+    }
+    if (kind === 'estimated') {
+      return MeetingStrings.isEn() ? 'Estimated (clock-synced)' : '跨端校时估算';
+    }
+    return MeetingStrings.isEn() ? 'Unavailable' : '不可用';
+  }
+
+  public static ftStageLabel(stageKey: string): string {
+    if (stageKey === 'rtcPreprocessUs') {
+      return MeetingStrings.isEn() ? 'RTC preprocess (T01→T03)' : 'RTC 前处理 (T01→T03)';
+    }
+    if (stageKey === 'encoderWaitUs') {
+      return MeetingStrings.isEn() ? 'Encoder wait (T03→T04)' : '编码等待 (T03→T04)';
+    }
+    if (stageKey === 'encodeUs') {
+      return MeetingStrings.isEn() ? 'Encode (T04→T05)' : '编码 (T04→T05)';
+    }
+    if (stageKey === 'encodeToTrailerUs') {
+      return MeetingStrings.isEn() ? 'Encode → trailer (T05→T06)' : '编码输出→包尾 (T05→T06)';
+    }
+    if (stageKey === 'trailerToFirstRtpUs') {
+      return MeetingStrings.isEn() ? 'Trailer → first RTP (T06→T07)' : '包尾→RTP首发 (T06→T07)';
+    }
+    if (stageKey === 'networkOneWayUs') {
+      return MeetingStrings.isEn() ? 'Network one-way (T07→T09)' : '单向网络传输 (T07→T09)';
+    }
+    if (stageKey === 'rxSpanUs') {
+      return MeetingStrings.isEn() ? 'RX packet span (T09→T10)' : '收包跨度 (T09→T10)';
+    }
+    if (stageKey === 'lastRtpToTrailerUs') {
+      return MeetingStrings.isEn() ? 'Last RTP → trailer (T10→T11)' : '末包→解包尾 (T10→T11)';
+    }
+    if (stageKey === 'trailerToDecodeUs') {
+      return MeetingStrings.isEn() ? 'Trailer → decode (T11→T13)' : '解包尾→解码开始 (T11→T13)';
+    }
+    if (stageKey === 'decodeUs') {
+      return MeetingStrings.isEn() ? 'Decode (T13→T14)' : '解码 (T13→T14)';
+    }
+    if (stageKey === 'decodeDeliveryUs') {
+      return MeetingStrings.isEn() ? 'Decode delivery (T14→T15)' : '解码交付 (T14→T15)';
+    }
+    if (stageKey === 'renderQueueUs') {
+      return MeetingStrings.isEn() ? 'Render queue (T15→T17)' : '渲染队列 (T15→T17)';
+    }
+    if (stageKey === 'rxTrailerToSubmitUs') {
+      return MeetingStrings.isEn() ? 'RX trailer → submit (T11→T19)' : '收端解包尾→提交 (T11→T19)';
+    }
+    if (stageKey === 'submitToDisplayUs') {
+      return MeetingStrings.isEn() ? 'Submit → display (T19→T20)' : '提交→系统上屏 (T19→T20)';
+    }
+    if (stageKey === 'e2eCaptureToSubmitUs') {
+      return MeetingStrings.isEn() ? 'E2E capture → submit (T01→T19)' : '端到端 采集→提交 (T01→T19)';
+    }
+    if (stageKey === 'e2eCaptureToDisplayUs') {
+      return MeetingStrings.isEn() ? 'E2E capture → display (T01→T20)' : '端到端 采集→上屏 (T01→T20)';
+    }
+    return stageKey;
+  }
+
+  public static ftCountersTitle(): string {
+    return MeetingStrings.isEn() ? 'Counters & latest frame' : '计数统计与最新样本帧';
+  }
+
+  public static ftTxSent(): string {
+    return MeetingStrings.isEn() ? 'TX sent' : '发端已发';
+  }
+
+  public static ftRxMatched(): string {
+    return MeetingStrings.isEn() ? 'RX matched / trailers' : '收端配对 / 包尾';
+  }
+
+  public static ftMissing(): string {
+    return MeetingStrings.isEn() ? 'Missing (trailer/TX/expired)' : '缺失 (缺包尾/缺TX/超时)';
+  }
+
+  public static ftDropped(): string {
+    return MeetingStrings.isEn() ? 'Drops (ovw/cap/budget/pool)' : '丢弃 (覆盖/容量/预算/池满)';
+  }
+
+  public static ftPresCounts(): string {
+    return MeetingStrings.isEn() ? 'Presentation counts' : '上屏反馈状态计数';
+  }
+
+  public static ftLatestFrame(): string {
+    return MeetingStrings.isEn() ? 'Latest frame' : '最新样本帧';
+  }
+
+  public static ftPresStatusText(status: string): string {
+    if (status === 'confirmed') {
+      return MeetingStrings.isEn() ? 'Confirmed' : '已确认';
+    }
+    if (status === 'pending') {
+      return MeetingStrings.isEn() ? 'Pending' : '待确认';
+    }
+    if (status === 'superseded') {
+      return MeetingStrings.isEn() ? 'Superseded' : '已覆盖';
+    }
+    if (status === 'disjoint') {
+      return MeetingStrings.isEn() ? 'Disjoint' : '时间轴重置';
+    }
+    if (status === 'occluded') {
+      return MeetingStrings.isEn() ? 'Occluded' : '被遮挡';
+    }
+    if (status === 'timeout') {
+      return MeetingStrings.isEn() ? 'Timeout' : '超时';
+    }
+    if (status === 'reset') {
+      return MeetingStrings.isEn() ? 'Reset' : '重置清除';
+    }
+    return MeetingStrings.isEn() ? 'Unsupported' : '不支持';
+  }
+
+  public static ftUnavailableNote(): string {
+    return MeetingStrings.isEn()
+      ? 'Unavailable without estimation (never fabricated): camera sensor exposure, pacer/NIC egress, SFU up/down split, exclusive jitter buffer, GPU execution, display photons.'
+      : '以下环节无可用实测途径，保持空缺（绝不捏造）：摄像头传感器曝光、Pacer/网卡出线、SFU 上下行拆分、Jitter Buffer 独占耗时、GPU 实际执行、显示器发光。';
+  }
+
+  public static ftNoTracks(): string {
+    return MeetingStrings.isEn() ? 'Waiting for remote video track samples.' : '暂无远端视频轨道同帧样本。';
+  }
+
+  public static ftTrackedSuffix(): string {
+    return MeetingStrings.isEn() ? ' (tracked)' : ' (已订阅追踪)';
   }
 
   public static qosExportDiagnosticsBtn(): string {
@@ -617,9 +921,12 @@ export class MeetingStrings {
   }
 
   public static qosQualityLabel(tier: number): string {
+    if (tier < 0) {
+      return MeetingStrings.isEn() ? 'Unknown' : '未知';
+    }
     const labels: Array<string> = MeetingStrings.isEn() ? ['Excellent', 'Good', 'Fair', 'Poor', 'Critical'] :
       ['极佳', '良好', '一般', '较差', '很差'];
-    return labels[tier] ?? '—';
+    return labels[tier] ?? (MeetingStrings.isEn() ? 'Unknown' : '未知');
   }
 
   public static qosBitrateLegend(up: number, down: number): string {
@@ -633,6 +940,26 @@ export class MeetingStrings {
     return `${title} · ${sid}`;
   }
 
+  public static pipelineTrackLabelByIndex(local: boolean, trackIndex: number, fallbackRef: string): string {
+    const title: string = MeetingStrings.isEn() ? (local ? 'Local video' : 'Remote video') :
+      (local ? '本端视频' : '远端视频');
+    if (trackIndex > 0) {
+      return `${title} #${trackIndex}`;
+    }
+    return fallbackRef.length > 0 ? `${title} · ${fallbackRef}` : title;
+  }
+
+  public static pipelineReasonLabel(reason: string): string {
+    const en: boolean = MeetingStrings.isEn();
+    if (reason === 'warming_up') return en ? 'Warming up' : '预热采样中';
+    if (reason === 'no_samples') return en ? 'No samples' : '暂无样本';
+    if (reason === 'counter_reset') return en ? 'Counters reset' : '计数器已重置';
+    if (reason === 'expired') return en ? 'Expired' : '已过期';
+    if (reason === 'unsupported') return en ? 'Unsupported' : '当前不支持';
+    if (reason === 'quantized_zero') return en ? '< 1 ms (coarse)' : '< 1 ms（粗粒度归零）';
+    return '—';
+  }
+
   public static qosMetricLabel(label: string): string {
     return MeetingStrings.isEn() ? label : (QOS_METRIC_LABELS_ZH[label] ?? label);
   }
@@ -641,7 +968,7 @@ export class MeetingStrings {
     if (MeetingStrings.isEn()) {
       return isHw ? 'Hardware' : 'Software';
     }
-    return isHw ? '硬件加速' : '软件编解';
+    return isHw ? '硬件加速' : '软件编解码';
   }
 
   public static tabCaptionsMinutes(): string {

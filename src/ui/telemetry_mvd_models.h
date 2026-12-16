@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app_theme.h"
+#include <QtCore/QCoreApplication>
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QAbstractTableModel>
 #include <QtCore/QModelIndex>
@@ -317,6 +319,35 @@ public:
 
 		const QRect textRect = opt.rect.adjusted(kPadX, kPadY, -kPadX, -kPadY);
 		if (textRect.isValid() && !opt.text.isEmpty()) {
+			// Mark measurement availability only. A valid sample is not a QoE verdict.
+			const bool availability = !disabled && !selected && !hovered
+				&& index.model()->headerData(index.column(), Qt::Horizontal).toString()
+					== QCoreApplication::translate("MeetingUI", "Availability");
+			QColor accent;
+			if (availability) {
+				if (opt.text == QCoreApplication::translate("TelemetryDisplay", "VALID"))
+					accent = AppTheme::color(AppTheme::ColorRole::Success);
+				else if (opt.text == QCoreApplication::translate("TelemetryDisplay", "WARMING_UP"))
+					accent = AppTheme::color(AppTheme::ColorRole::Warning);
+				else if (opt.text == QCoreApplication::translate("TelemetryDisplay", "INVALID"))
+					accent = AppTheme::color(AppTheme::ColorRole::Danger);
+			}
+			if (accent.isValid()) {
+				painter->setRenderHint(QPainter::Antialiasing);
+				QRect pill = textRect.adjusted(-5, -2, 5, 2);
+				pill.setWidth(std::min(pill.width(), opt.fontMetrics.horizontalAdvance(opt.text) + 10));
+				painter->setPen(accent);
+				accent.setAlpha(28);
+				painter->setBrush(accent);
+				painter->drawRoundedRect(pill, 7, 7);
+				painter->setPen(fg);
+			}
+			if (opt.state.testFlag(QStyle::State_HasFocus)) {
+				painter->setBrush(Qt::NoBrush);
+				painter->setPen(selected ? fg : opt.palette.color(cg, QPalette::Highlight));
+				painter->drawRect(opt.rect.adjusted(1, 1, -2, -2));
+				painter->setPen(fg);
+			}
 			if (opt.text.contains(QLatin1Char('\n'))) {
 				painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, opt.text);
 			} else {

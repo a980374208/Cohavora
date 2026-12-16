@@ -333,7 +333,11 @@ asio::awaitable<ConnectResult> SignalClient::Connect(
         std::shared_ptr<proto::JoinResponse> join_res = nullptr;
         std::error_code ec;
         try {
-            join_res = co_await client->ConnectInternal(publisher_offer_sdp);
+            // SignalStream derives its WebSocket strand from this executor.
+            // Serialize the timer wait and callback handoff with reads, even
+            // when the caller supplies a multi-threaded pool.
+            join_res = co_await asio::co_spawn(asio::make_strand(executor),
+                client->ConnectInternal(publisher_offer_sdp), asio::use_awaitable);
         } catch (const std::system_error& e) {
             ec = e.code();
         } catch (const std::exception&) {
@@ -399,7 +403,10 @@ asio::awaitable<RestartResult> SignalClient::Restart(
     }
     
     try {
-        auto reconnect_res = co_await ReconnectInternal(attempt_timeout);
+        // Keep the same handoff guarantee for the replacement stream.
+        auto executor = co_await asio::this_coro::executor;
+        auto reconnect_res = co_await asio::co_spawn(asio::make_strand(executor),
+            ReconnectInternal(attempt_timeout), asio::use_awaitable);
         co_return RestartResult{reconnect_res, {}};
     } catch (const std::system_error& e) {
         reconnecting_.store(false, std::memory_order_release);
@@ -971,85 +978,59 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::ConnectAtUrl
         }
     }
 
-    if (response) {
-        if (!response->alternative_url().empty()) {
-            std::error_code redirect_error;
-            auto redirect = AdmitCredentialUrl(
-                response->alternative_url(), CredentialUrlKind::LiveKitBase,
-                derived_policy, redirect_error);
-            if (!redirect) throw std::system_error(redirect_error);
-            const std::string redirect_url = FormatCredentialUrl(*redirect);
-            if (!allow_redirect || redirect_url == canonical_base_url) {
-                throw std::system_error(std::make_error_code(std::errc::too_many_links));
-            }
-            std::shared_ptr<SignalStream> redirected_stream;
-            {
-                std::unique_lock<std::shared_mutex> lock(stream_mutex_);
-                redirected_stream = std::move(stream_);
-            }
-            if (redirected_stream) co_await redirected_stream->Close(false);
-            auto redirected = co_await ConnectAtUrlInternal(
-                redirect_url, publisher_offer_sdp, false);
-            co_return redirected;
+    bool negotiated_v1 = use_v1;
+    if (!response) {
+        // /rtc/v1 being absent is the only compatibility signal that permits
+        // protocol downgrade. Authentication, overload, timeout and transport
+        // failures must remain visible and must never be hidden by a v0 retry.
+        if (!use_v1 || !IsWebSocketHttpStatus(*first_error, 404)) {
+            co_await ValidateInternal(v1_or_v0_url, tok);
+            throw std::system_error(*first_error);
         }
-        {
-            std::lock_guard<std::mutex> lock(url_mutex_);
-            url_ = canonical_base_url;
+
+        const std::string v0_url = GetLivekitUrl(
+            canonical_base_url, tok, options_, derived_policy,
+            false, false, "", std::nullopt);
+        std::optional<std::error_code> v0_error;
+        try {
+            response = co_await TryConnectInternal(v0_url);
+        } catch (const std::system_error& error) {
+            v0_error = error.code();
         }
-        secure_transport_required_ = secure_transport_required_ || admitted_base->secure;
-        single_pc_mode_active_ = use_v1;
-        co_return response;
+        if (!response) {
+            co_await ValidateInternal(v0_url, tok);
+            throw std::system_error(*v0_error);
+        }
+        negotiated_v1 = false;
     }
 
-    // /rtc/v1 being absent is the only compatibility signal that permits
-    // protocol downgrade. Authentication, overload, timeout and transport
-    // failures must remain visible and must never be hidden by a v0 retry.
-    if (!use_v1 || !IsWebSocketHttpStatus(*first_error, 404)) {
-        co_await ValidateInternal(v1_or_v0_url, tok);
-        throw std::system_error(*first_error);
-    }
-
-    const std::string v0_url = GetLivekitUrl(
-        canonical_base_url, tok, options_, derived_policy,
-        false, false, "", std::nullopt);
-    std::optional<std::error_code> v0_error;
-    response.reset();
-    try {
-        response = co_await TryConnectInternal(v0_url);
-    } catch (const std::system_error& error) {
-        v0_error = error.code();
-    }
-    if (response) {
-        if (!response->alternative_url().empty()) {
-            std::error_code redirect_error;
-            auto redirect = AdmitCredentialUrl(
-                response->alternative_url(), CredentialUrlKind::LiveKitBase,
-                derived_policy, redirect_error);
-            if (!redirect) throw std::system_error(redirect_error);
-            const std::string redirect_url = FormatCredentialUrl(*redirect);
-            if (!allow_redirect || redirect_url == canonical_base_url) {
-                throw std::system_error(std::make_error_code(std::errc::too_many_links));
-            }
-            std::shared_ptr<SignalStream> redirected_stream;
-            {
-                std::unique_lock<std::shared_mutex> lock(stream_mutex_);
-                redirected_stream = std::move(stream_);
-            }
-            if (redirected_stream) co_await redirected_stream->Close(false);
-            auto redirected = co_await ConnectAtUrlInternal(
-                redirect_url, publisher_offer_sdp, false);
-            co_return redirected;
+    if (!response->alternative_url().empty()) {
+        std::error_code redirect_error;
+        auto redirect = AdmitCredentialUrl(
+            response->alternative_url(), CredentialUrlKind::LiveKitBase,
+            derived_policy, redirect_error);
+        if (!redirect) throw std::system_error(redirect_error);
+        const std::string redirect_url = FormatCredentialUrl(*redirect);
+        if (!allow_redirect || redirect_url == canonical_base_url) {
+            throw std::system_error(std::make_error_code(std::errc::too_many_links));
         }
+        std::shared_ptr<SignalStream> redirected_stream;
         {
-            std::lock_guard<std::mutex> lock(url_mutex_);
-            url_ = canonical_base_url;
+            std::unique_lock<std::shared_mutex> lock(stream_mutex_);
+            redirected_stream = std::move(stream_);
         }
-        secure_transport_required_ = secure_transport_required_ || admitted_base->secure;
-        single_pc_mode_active_ = false;
-        co_return response;
+        if (redirected_stream) co_await redirected_stream->Close(false);
+        auto redirected = co_await ConnectAtUrlInternal(
+            redirect_url, publisher_offer_sdp, false);
+        co_return redirected;
     }
-    co_await ValidateInternal(v0_url, tok);
-    throw std::system_error(*v0_error);
+    {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        url_ = canonical_base_url;
+    }
+    secure_transport_required_ = secure_transport_required_ || admitted_base->secure;
+    single_pc_mode_active_ = negotiated_v1;
+    co_return response;
 }
 
 asio::awaitable<std::shared_ptr<proto::ReconnectResponse>> SignalClient::ReconnectInternal(

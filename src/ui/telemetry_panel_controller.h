@@ -15,6 +15,7 @@ public:
     void SetView(TelemetryPage page, int seconds);
     void SetPresentationVisible(bool visible);
     void SetKeepCollecting(bool enabled);
+    void SetFrozen(bool frozen);
     void Stop();
     bool IsPolling() const { return timer_.isActive(); }
 signals:
@@ -23,7 +24,7 @@ private:
     friend struct TelemetryPanelControllerInspectionAccess;
     void Refresh();
     void Publish(bool forceMemory=false);
-    PanelFramePtr previous_;
+    PanelFramePtr previous_, frozen_;
     TelemetryClock::time_point memoryPublishedAt_{};
     Reader reader_;
     SessionKey key_;

@@ -23,7 +23,7 @@ public:
     [[nodiscard]] bool hasHistory(
         const QString &accountScope, const QString &meetingId) const;
     [[nodiscard]] QVector<ChatMessageItem> loadMessages(
-        const QString &accountScope, const QString &meetingId) const;
+        const QString &accountScope, const QString &meetingId, bool *writable = nullptr) const;
     bool saveMessages(
         const QString &accountScope,
         const QString &meetingId,

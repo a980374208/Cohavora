@@ -29,6 +29,11 @@ class AiSessionHistoryStore internal constructor(
     private val baseDir: File,
 ) {
     private val lock = Any()
+    // An empty UI after a failed load is not permission to replace the archive.
+    // Absent means this scope has not been checked (e.g. persistence enabled mid-session).
+    // null: unreadable; zero size: absent. Never reread the whole archive on autosave.
+    private data class ArchiveStamp(val size: Long, val modified: Long)
+    private val archiveStamps = mutableMapOf<String, ArchiveStamp?>()
 
     constructor(context: Context) : this(
         baseDir = resolveDefaultBaseDir(context)
@@ -46,12 +51,17 @@ class AiSessionHistoryStore internal constructor(
             val safeScope = sanitizeScopeKey(scopeKey)
             val target = File(baseDir, "$safeScope.json")
             val backup = File(baseDir, "$safeScope.json.bak")
-            val file = if (target.isFile) {
-                target
-            } else if (backup.isFile) {
-                if (backup.renameTo(target) && target.isFile) target else backup
-            } else {
-                return "" to emptyList()
+            archiveStamps[safeScope] = null
+            val file = when {
+                target.isFile -> target
+                target.exists() -> return "" to emptyList()
+                backup.isFile -> backup
+                else -> {
+                    if (!backup.exists() && (!baseDir.exists() || baseDir.canRead())) {
+                        archiveStamps[safeScope] = ArchiveStamp(0L, 0L)
+                    }
+                    return "" to emptyList()
+                }
             }
             val len = file.length()
             if (len <= 0L || len > MAX_SESSION_FILE_BYTES) return "" to emptyList()
@@ -96,6 +106,10 @@ class AiSessionHistoryStore internal constructor(
                     )
                     if (sessions.size >= MAX_PERSISTED_SESSIONS) break
                 }
+                // Recover only after validation; even a backup-only future version must stay intact.
+                if (file == target || backup.renameTo(target)) {
+                    archiveStamps[safeScope] = ArchiveStamp(len, target.lastModified())
+                }
                 activeSessionId to sessions
             }.getOrElse { "" to emptyList() }
         }
@@ -108,6 +122,10 @@ class AiSessionHistoryStore internal constructor(
     ): Boolean {
         synchronized(lock) {
             val safeScope = sanitizeScopeKey(scopeKey)
+            if (safeScope !in archiveStamps) loadSessions(safeScope)
+            val expected = archiveStamps[safeScope] ?: return false
+            val backup = File(baseDir, "$safeScope.json.bak")
+            if (backup.exists() && !backup.isFile) return false
             if (!baseDir.exists() && !baseDir.mkdirs()) {
                 return false
             }
@@ -147,6 +165,12 @@ class AiSessionHistoryStore internal constructor(
             val target = File(baseDir, "$safeScope.json")
             val tmp = File(baseDir, "$safeScope.json.tmp")
             return runCatchingLogged(LOG_TAG, "saveSessions") {
+                if (expected.size == 0L) {
+                    if (target.exists() || backup.exists()) return@runCatchingLogged false
+                } else if (!target.isFile || target.length() != expected.size ||
+                    target.lastModified() != expected.modified) {
+                    return@runCatchingLogged false
+                }
                 java.io.FileOutputStream(tmp).use { fos ->
                     fos.write(payloadBytes)
                     fos.flush()
@@ -155,7 +179,6 @@ class AiSessionHistoryStore internal constructor(
                 if (!tmp.renameTo(target)) {
                     // Windows File.renameTo refuses to overwrite an existing destination file.
                     // Never delete the previous target unless its backup has been safely committed.
-                    val backup = File(baseDir, "$safeScope.json.bak")
                     if (backup.exists() && !backup.delete()) {
                         tmp.delete()
                         return@runCatchingLogged false
@@ -176,6 +199,7 @@ class AiSessionHistoryStore internal constructor(
                         backup.delete()
                     }
                 }
+                archiveStamps[safeScope] = ArchiveStamp(payloadBytes.size.toLong(), target.lastModified())
                 true
             }.getOrElse {
                 tmp.delete()
@@ -187,11 +211,12 @@ class AiSessionHistoryStore internal constructor(
     fun clearSessions(scopeKey: String): Boolean {
         synchronized(lock) {
             val safeScope = sanitizeScopeKey(scopeKey)
-            val target = File(baseDir, "$safeScope.json")
-            File(baseDir, "$safeScope.json.tmp").delete()
-            File(baseDir, "$safeScope.json.bak").delete()
-            if (!target.exists()) return true
-            return target.delete()
+            for (suffix in listOf(".json.tmp", ".json.bak", ".json")) {
+                val file = File(baseDir, "$safeScope$suffix")
+                if (!runCatching { !file.exists() || file.delete() }.getOrDefault(false)) return false
+            }
+            archiveStamps.remove(safeScope)
+            return true
         }
     }
 
@@ -452,9 +477,6 @@ class AiSessionHistoryStore internal constructor(
         if (firstUserText.isEmpty()) return "Copilot Session"
         return if (firstUserText.length > 40) firstUserText.take(37) + "..." else firstUserText
     }
-
-    private fun sessionFile(scopeKey: String): File =
-        File(baseDir, "${sanitizeScopeKey(scopeKey)}.json")
 
     private fun sanitizeScopeKey(raw: String): String {
         val trimmed = raw.trim()

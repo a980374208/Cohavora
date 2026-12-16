@@ -49,7 +49,7 @@ void MeetingCatalogCoordinator::ResetForAuthGeneration(std::uint64_t auth_gen) {
     min_valid_history_gen_ = history_generation_ + 1;
     ++detail_seq_;
     ++write_seq_;
-    in_flight_writes_ = 0;
+    active_writes_.clear();
     upcoming_refresh_pending_ = false;
     history_refresh_pending_ = false;
     std::unordered_map<std::string, std::uint64_t>{}.swap(detail_generations_);
@@ -63,6 +63,7 @@ RefreshBeginResult MeetingCatalogCoordinator::BeginUpcomingRefresh(std::uint64_t
         return {false, true, 0};
     }
     ++upcoming_generation_;
+    if (active_writes_.empty()) upcoming_refresh_pending_ = false;
     return {true, false, upcoming_generation_};
 }
 
@@ -75,7 +76,7 @@ RefreshCompleteResult MeetingCatalogCoordinator::CompleteUpcomingRefresh(
         return {false, false, false, true, false, upcoming_refresh_pending_};
     }
     ++upcoming_generation_;
-    if (in_flight_writes_ > 0 || list_gen < min_valid_upcoming_gen_) {
+    if (!active_writes_.empty() || list_gen < min_valid_upcoming_gen_) {
         upcoming_refresh_pending_ = true;
         return {true, false, true, false, true, true};
     }
@@ -91,6 +92,7 @@ RefreshBeginResult MeetingCatalogCoordinator::BeginHistoryRefresh(std::uint64_t 
         return {false, true, 0};
     }
     ++history_generation_;
+    if (active_writes_.empty()) history_refresh_pending_ = false;
     return {true, false, history_generation_};
 }
 
@@ -103,7 +105,7 @@ RefreshCompleteResult MeetingCatalogCoordinator::CompleteHistoryRefresh(
         return {false, false, false, true, false, history_refresh_pending_};
     }
     ++history_generation_;
-    if (in_flight_writes_ > 0 || list_gen < min_valid_history_gen_) {
+    if (!active_writes_.empty() || list_gen < min_valid_history_gen_) {
         history_refresh_pending_ = true;
         return {true, false, true, false, true, true};
     }
@@ -146,10 +148,10 @@ WriteBeginResult MeetingCatalogCoordinator::BeginWriteOperation(std::uint64_t au
         ++stale_response_count_;
         return {false, true, 0};
     }
-    ++in_flight_writes_;
+    active_writes_.insert(++write_seq_);
     min_valid_upcoming_gen_ = upcoming_generation_ + 1;
     min_valid_history_gen_ = history_generation_ + 1;
-    return {true, false, ++write_seq_};
+    return {true, false, write_seq_};
 }
 
 WriteCompleteResult MeetingCatalogCoordinator::CompleteWriteOperation(
@@ -157,17 +159,19 @@ WriteCompleteResult MeetingCatalogCoordinator::CompleteWriteOperation(
     std::uint64_t write_id,
     bool ok,
     bool also_refresh_history) {
-    if (auth_gen != auth_generation_ || write_id == 0 || write_id > write_seq_ || in_flight_writes_ == 0) {
+    if (auth_gen != auth_generation_ || !active_writes_.erase(write_id)) {
         ++stale_response_count_;
         return {false, true, false, false};
     }
-    --in_flight_writes_;
+    // A read started while the write was pending can also return a stale snapshot.
+    min_valid_upcoming_gen_ = upcoming_generation_ + 1;
+    min_valid_history_gen_ = history_generation_ + 1;
     if (ok) {
         upcoming_refresh_pending_ = true;
         if (also_refresh_history) history_refresh_pending_ = true;
     }
     WriteCompleteResult res{true, false, false, false};
-    if (in_flight_writes_ == 0) {
+    if (active_writes_.empty()) {
         res.should_refresh_upcoming = upcoming_refresh_pending_;
         upcoming_refresh_pending_ = false;
         res.should_refresh_history = history_refresh_pending_;

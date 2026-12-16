@@ -33,6 +33,8 @@ import {
   CopilotMessageUi,
   CopilotProbeResultUi,
   CopilotSlashCommand,
+  FrameTraceApplyResult,
+  FrameTraceSnapshotUi,
   FriendRequestItem,
   GroupInfo,
   IncomingCallBannerState,
@@ -64,9 +66,9 @@ import {
   createIdleAppUpdateUiState,
   createIdleCopilotConversationState,
   createIdleVoiceInputState,
+  frameTraceModeWireName,
   createInitialMeetingUiState,
-  isScheduledMeetingE2eeEnabled,
-  resolveScheduledMeetingE2eeConfirmed
+  isScheduledMeetingE2eeEnabled
 } from 'core_model';
 import {
   BusinessNativeBridge,
@@ -120,6 +122,7 @@ import {
   AudioDenoiseModeUi,
   CrashEvidenceStore,
   DiagnosticsSupport,
+  FrameTraceSnapshotParser,
   MediaEffectsController,
   MeetingRoomEngine,
   StructuredMeetingMinutes,
@@ -132,7 +135,9 @@ import {
   createDefaultShareProtectionOptions
 } from 'feature_share';
 import { ContactsCallbacks } from 'feature_contacts';
-import { HomeCallbacks } from 'feature_home';
+import {
+  HomeCallbacks, scheduleItemKey, scheduleItemSameContent, historyRecordKey, historyRecordSameContent
+} from 'feature_home';
 import { AuthBiometricHelper, BiometricTokenResult, LoginCallbacks } from 'feature_auth';
 import {
   AiSettingsProfileScope,
@@ -407,6 +412,7 @@ export class AppSessionController
   private lastMicTaskMuted: boolean = false;
   private lastShareTaskActive: boolean = false;
   private meetingJoinOpGen: number = 0;
+  private catalogGeneration: number = 0;
   private catalogCoordinator: MeetingCatalogCoordinatorBridge | null = null;
 
   public readonly scheduleDataSource: CohavoraLazyDataSource<ScheduledMeetingItem> =
@@ -2374,9 +2380,10 @@ export class AppSessionController
       await this.credentialStore.clearActiveSession();
     }
 
+    if (rev !== this.authRevision) return;
     this.callCoord.initForSession(session.userId);
-    this.catalogCoordinator = new MeetingCatalogCoordinatorBridge();
-    this.contactsCoord.initForSession();
+    this.catalogCoordinator?.close();
+    this.catalogCoordinator = new MeetingCatalogCoordinatorBridge(rev);
 
     const cachedEntry: ScopedContactsCacheEntry | null = await this.contactsCoord.loadCachedContacts(
       session.serverBaseUrl,
@@ -3113,6 +3120,12 @@ export class AppSessionController
     if (session === null || session.imToken.length === 0) {
       return;
     }
+    const bridge = this.catalogCoordinator;
+    if (bridge === null || rev !== this.authRevision) return;
+    const ticket = bridge.beginRefresh();
+    if (!ticket.accepted) return;
+    this.catalogGeneration = ticket.generation;
+    let catalog: MeetingScheduleCatalog | null = null;
     this.patchSnapshot({ catalogLoading: true });
     try {
       const profBody: Record<string, Object> = {};
@@ -3122,7 +3135,8 @@ export class AppSessionController
         profBody,
         OpenMeetingJsonParsers.parseUserProfile
       );
-      if (rev !== this.authRevision) {
+      if (rev !== this.authRevision || bridge !== this.catalogCoordinator ||
+          this.catalogGeneration !== ticket.generation) {
         return;
       }
       if (profRes.ok && profRes.data !== null) {
@@ -3137,47 +3151,45 @@ export class AppSessionController
         meetBody,
         OpenMeetingJsonParsers.parseMeetingCatalog
       );
-      if (rev !== this.authRevision || !catRes.ok || catRes.data === null) {
-        return;
-      }
-      this.applyMeetingCatalog(catRes.data);
+      if (catRes.ok) catalog = catRes.data;
     } finally {
-      if (rev === this.authRevision) {
-        this.patchSnapshot({ catalogLoading: false });
+      if (rev === this.authRevision && bridge === this.catalogCoordinator) {
+        const result = bridge.completeRefresh(ticket.generation, catalog !== null);
+        if (result.accepted && this.catalogGeneration === ticket.generation) {
+          if (result.commitSnapshot && catalog !== null) {
+            this.scheduleDataSource.updateItems(catalog.upcomingMeetings, scheduleItemKey, scheduleItemSameContent);
+            this.historyDataSource.updateItems(catalog.meetingRecords, historyRecordKey, historyRecordSameContent);
+            this.patchSnapshot({ catalog: catalog, catalogLoading: false });
+          } else {
+            this.patchSnapshot({ catalogLoading: false });
+          }
+        }
       }
     }
   }
 
-  private applyMeetingCatalog(cat: MeetingScheduleCatalog): void {
-    if (this.catalogCoordinator !== null) {
-      try {
-        const catPayload: Record<string, Object> = {};
-        catPayload['meetings'] = cat.upcomingMeetings;
-        this.catalogCoordinator.applyJson(JSON.stringify(catPayload));
-      } catch (catErr) {
-        CohavoraLogger.warn(LOG_TAG, 'applyMeetingCatalog.nativeSync', catErr as Object);
+  private async writeSchedule(path: string, body: Record<string, Object>, e2ee?: boolean): Promise<Record<string, Object> | null> {
+    const bridge = this.catalogCoordinator;
+    if (bridge === null) return null;
+    const rev: number = this.authRevision;
+    const ticket = bridge.beginWrite();
+    if (!ticket.accepted) return null;
+    let ok: boolean = false;
+    let result: Record<string, Object> | null = null;
+    try {
+      const response = await this.httpClient.postJson<Record<string, Object>>(
+        path, body, (rec: Record<string, Object>) => rec, '', e2ee
+      );
+      ok = response.ok;
+      result = response.data;
+    } finally {
+      if (rev === this.authRevision && bridge === this.catalogCoordinator) {
+        const done = bridge.completeWrite(ticket.writeId, ok);
+        // Reconcile even an unsuccessful request: a timeout can follow a server commit.
+        if (done.accepted && (done.shouldRefreshUpcoming || !ok)) await this.refreshProfileAndCatalog(rev);
       }
     }
-    this.patchSnapshot({ catalog: cat });
-    this.scheduleDataSource.updateItems(
-      cat.upcomingMeetings,
-      (m: ScheduledMeetingItem) => m.meetingId,
-      (a: ScheduledMeetingItem, b: ScheduledMeetingItem) =>
-        a.meetingId === b.meetingId &&
-        a.title === b.title &&
-        a.status === b.status &&
-        a.startTimeMs === b.startTimeMs &&
-        a.durationMinutes === b.durationMinutes &&
-        a.hasPassword === b.hasPassword &&
-        resolveScheduledMeetingE2eeConfirmed(a) === resolveScheduledMeetingE2eeConfirmed(b) &&
-        isScheduledMeetingE2eeEnabled(a) === isScheduledMeetingE2eeEnabled(b)
-    );
-    this.historyDataSource.updateItems(
-      cat.meetingRecords,
-      (r: MeetingRecordItem) => r.recordId,
-      (a: MeetingRecordItem, b: MeetingRecordItem) =>
-        a.recordId === b.recordId && a.title === b.title && a.summaryText === b.summaryText
-    );
+    return ok && rev === this.authRevision && bridge === this.catalogCoordinator ? result : null;
   }
 
   public async createImmediateMeeting(key: string = ''): Promise<boolean> {
@@ -3562,10 +3574,10 @@ export class AppSessionController
     e2eeEnabled: boolean,
     repeatType: string = 'None',
     inviteeUserIds: Array<string> = []
-  ): Promise<void> {
+  ): Promise<Record<string, Object> | null> {
     const session: AuthSession | null = this.snapshot.session;
     if (session === null) {
-      return;
+      return null;
     }
     const cleanRepeat: string = repeatType.trim().length > 0 ? repeatType.trim() : 'None';
     const creatorInfo: Record<string, Object> = {};
@@ -3597,14 +3609,7 @@ export class AppSessionController
       body['inviteeUserIDs'] = inviteeUserIds;
     }
 
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.BOOK_MEETING,
-      body,
-      (_r: Record<string, Object>) => true,
-      '',
-      e2eeEnabled
-    );
-    await this.refreshProfileAndCatalog(this.authRevision);
+    return this.writeSchedule(OpenMeetingEndpoints.BOOK_MEETING, body, e2eeEnabled);
   }
 
   private async updateScheduledMeeting(
@@ -3640,12 +3645,7 @@ export class AppSessionController
     body['repeatInfo'] = repeatInfo;
     body['inviteeUserIDs'] = inviteeUserIds;
 
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.UPDATE_MEETING,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshProfileAndCatalog(this.authRevision);
+    await this.writeSchedule(OpenMeetingEndpoints.UPDATE_MEETING, body);
   }
 
   private async fetchMeetingDetail(meetingId: string): Promise<ScheduledMeetingItem | null> {
@@ -3745,21 +3745,16 @@ export class AppSessionController
     return '';
   }
 
-  private async cancelScheduledMeeting(meetingId: string): Promise<void> {
+  private async cancelScheduledMeeting(meetingId: string): Promise<boolean> {
     const session: AuthSession | null = this.snapshot.session;
     if (session === null || meetingId.length === 0) {
-      return;
+      return false;
     }
     const body: Record<string, Object> = {};
     body['meetingID'] = meetingId;
     body['userID'] = session.userId;
     body['endType'] = 0;
-    await this.httpClient.postJson<boolean>(
-      OpenMeetingEndpoints.END_MEETING,
-      body,
-      (_r: Record<string, Object>) => true
-    );
-    await this.refreshProfileAndCatalog(this.authRevision);
+    return (await this.writeSchedule(OpenMeetingEndpoints.END_MEETING, body)) !== null;
   }
 
   // --- Contacts & OrgTree (delegated to ContactsDirectoryCoordinator) ---
@@ -4372,7 +4367,7 @@ export class AppSessionController
         });
       },
       onClearAiHistory: () => {
-        this.clearCurrentAccountAiHistory();
+        return this.clearCurrentAccountAiHistory();
       },
       onNavigateBackToCaller: () => {
         this.returnFromAiSettingsToCaller();
@@ -4798,11 +4793,19 @@ export class AppSessionController
     }
     if (method === 'ExportDiagnosticsBundle') {
       const crashRecords = new CrashEvidenceStore(this.context).loadRecent();
+      const rawFt: string | null = this.meetingEngine.getFrameTraceSnapshotJson();
+      const ftParsed: FrameTraceSnapshotUi | null = FrameTraceSnapshotParser.parse(rawFt);
+      const ftObj: Record<string, Object | null> | null =
+        ftParsed !== null && ftParsed.hasData ? FrameTraceSnapshotParser.toSanitizedJson(ftParsed) : null;
+      const ftSummary: string = ftParsed !== null && ftParsed.hasData
+        ? `mode=${frameTraceModeWireName(ftParsed.mode)} gate=${ftParsed.trailerGate} tracks=${ftParsed.tracks.length}`
+        : '';
       const report: string = DiagnosticsSupport.buildRedactedReport(
         this.snapshot.settings.serverUrl,
         this.snapshot.meetingState.meetingId,
         this.meetingEngine.getLatestQos(),
-        crashRecords
+        crashRecords,
+        ftSummary
       );
       const fileName: string = `cohavora_ohos_diag_${Date.now()}.txt`;
       const reportPath: string = `${this.context.cacheDir}/${fileName}`;
@@ -4822,6 +4825,95 @@ export class AppSessionController
       out['reportPath'] = reportPath;
       out['fileName'] = fileName;
       out['sizeBytes'] = bytes.byteLength;
+      out['qos'] = DiagnosticsSupport.buildRedactedQosObject(this.meetingEngine.getLatestQos());
+      if (ftObj !== null) {
+        out['frameTrace'] = ftObj as Object;
+      }
+      return JSON.stringify(out);
+    }
+    if (method === 'SetFrameTraceConfig') {
+      const rawMode: Object | undefined = args['mode'];
+      let modeVal: number = -1;
+      if (rawMode === undefined || rawMode === null) {
+        modeVal = 0;
+      } else if (typeof rawMode === 'number') {
+        if (Number.isInteger(rawMode) && rawMode >= 0 && rawMode <= 2) {
+          modeVal = rawMode;
+        }
+      } else if (typeof rawMode === 'string') {
+        const norm: string = rawMode.trim().toLowerCase();
+        if (norm === 'off' || norm === '0') {
+          modeVal = 0;
+        } else if (norm === 'normal' || norm === '1') {
+          modeVal = 1;
+        } else if (norm === 'diagnostic' || norm === 'diag' || norm === '2') {
+          modeVal = 2;
+        }
+      }
+      if (modeVal < 0 || modeVal > 2) {
+        throw new Error('mode must be 0..2 or off/normal/diagnostic.');
+      }
+      const enablePacketTrailer: boolean = args['enablePacketTrailer'] !== undefined
+        ? JsonFieldReader.bool(args, 'enablePacketTrailer', modeVal !== 0)
+        : (modeVal !== 0);
+      const sampleIntervalMs: number = JsonFieldReader.num(args, 'sampleIntervalMs', 0);
+      const diagnosticDurationMs: number = JsonFieldReader.num(args, 'diagnosticDurationMs', 0);
+      const maxBytesPerSec: number = JsonFieldReader.num(args, 'maxBytesPerSec', 0);
+      const sfuTrailerStripVerified: boolean = JsonFieldReader.bool(args, 'sfuTrailerStripVerified', false);
+      if (
+        !Number.isInteger(sampleIntervalMs) || sampleIntervalMs < 0 || sampleIntervalMs > 0xFFFFFFFF ||
+        !Number.isInteger(diagnosticDurationMs) || diagnosticDurationMs < 0 || diagnosticDurationMs > 0xFFFFFFFF ||
+        !Number.isInteger(maxBytesPerSec) || maxBytesPerSec < 0 || maxBytesPerSec > 0xFFFFFFFF
+      ) {
+        throw new Error('FrameTrace intervals and budget must be non-negative 32-bit integers.');
+      }
+      const rawTargets: Object | undefined = args['targetTrackSids'];
+      const targetTrackSids: Array<string> = [];
+      if (rawTargets !== undefined && rawTargets !== null) {
+        if (!Array.isArray(rawTargets) || rawTargets.length > 2) {
+          throw new Error('targetTrackSids must be an array of at most 2 track SIDs.');
+        }
+        const items: Array<Object> = rawTargets as Array<Object>;
+        for (let i: number = 0; i < items.length; i++) {
+          if (typeof items[i] !== 'string' || !FrameTraceSnapshotParser.isSafeOpaqueSid(items[i] as string)) {
+            throw new Error('targetTrackSids must contain valid opaque track SIDs.');
+          }
+          targetTrackSids.push(items[i] as string);
+        }
+      }
+      const applyRes: FrameTraceApplyResult = this.meetingEngine.setFrameTraceConfig(
+        modeVal,
+        enablePacketTrailer,
+        sampleIntervalMs,
+        diagnosticDurationMs,
+        maxBytesPerSec,
+        sfuTrailerStripVerified,
+        targetTrackSids
+      );
+      if (applyRes.status !== 0) {
+        throw new Error(`setFrameTraceConfig failed (${applyRes.status})`);
+      }
+      out['ok'] = true;
+      out['status'] = applyRes.status;
+      out['mode'] = modeVal;
+      out['enablePacketTrailer'] = enablePacketTrailer;
+      out['applied'] = applyRes.applied;
+      return JSON.stringify(out);
+    }
+    if (method === 'GetFrameTraceSnapshot') {
+      const rawFt: string | null = this.meetingEngine.getFrameTraceSnapshotJson();
+      if (rawFt === null || rawFt.length === 0) {
+        const emptyRes: Record<string, Object | null> = {};
+        emptyRes['ok'] = false;
+        emptyRes['snapshot'] = null;
+        return JSON.stringify(emptyRes);
+      }
+      const parsedFt: Record<string, Object> | null = JsonFieldReader.parseRecord(rawFt);
+      if (parsedFt === null) {
+        throw new Error('Malformed FrameTrace snapshot JSON.');
+      }
+      out['ok'] = true;
+      out['snapshot'] = parsedFt;
       return JSON.stringify(out);
     }
     if (method === 'GetAuthState') {
@@ -4951,27 +5043,28 @@ export class AppSessionController
     if (method === 'book_meeting' || method === 'BookMeeting') {
       const delayMin: number = Math.max(1, JsonFieldReader.num(args, 'delayMinutes', 5));
       const startMs: number = JsonFieldReader.num(args, 'startTimeMs', Date.now() + delayMin * 60 * 1000);
-      await this.bookMeeting(
+      const response = await this.bookMeeting(
         JsonFieldReader.str(args, 'title', 'Cohavora Scheduled Meeting'),
         startMs,
         JsonFieldReader.num(args, 'durationMin', JsonFieldReader.num(args, 'durationMinutes', 30)),
         JsonFieldReader.str(args, 'password'),
         JsonFieldReader.bool(args, 'e2eeEnabled', JsonFieldReader.bool(args, 'e2eeRequired', false))
       );
-      out['ok'] = true;
+      const detail = response === null ? null :
+        JsonFieldReader.obj(response, 'meetingDetail') ?? JsonFieldReader.obj(response, 'detail') ?? response;
+      const booked: ScheduledMeetingItem | null = detail === null ? null :
+        OpenMeetingJsonParsers.parseScheduledMeeting(detail);
+      const id: string = booked?.meetingId ?? '';
+      out['ok'] = id.length > 0;
       out['upcomingCount'] = this.snapshot.catalog.upcomingMeetings.length;
-      const latest: ScheduledMeetingItem | null = this.snapshot.catalog.upcomingMeetings.length > 0
-        ? this.snapshot.catalog.upcomingMeetings[0]
-        : null;
-      out['latestUpcomingId'] = latest !== null ? latest.meetingId : '';
-      out['meetingId'] = latest !== null ? latest.meetingId : '';
-      out['meetingCode'] = latest !== null ? latest.meetingNumber : '';
-      out['title'] = latest !== null ? latest.title : '';
+      out['latestUpcomingId'] = id;
+      out['meetingId'] = id;
+      out['meetingCode'] = booked?.meetingNumber ?? '';
+      out['title'] = booked?.title ?? '';
       return JSON.stringify(out);
     }
     if (method === 'cancel_meeting') {
-      await this.cancelScheduledMeeting(JsonFieldReader.str(args, 'meetingId'));
-      out['ok'] = true;
+      out['ok'] = await this.cancelScheduledMeeting(JsonFieldReader.str(args, 'meetingId'));
       out['upcomingCount'] = this.snapshot.catalog.upcomingMeetings.length;
       return JSON.stringify(out);
     }
@@ -5281,6 +5374,7 @@ export class AppSessionController
       out['render'] = renderObj;
       out['screenShareActive'] = share;
       out['qos'] = qosObj;
+      out['qosDetail'] = DiagnosticsSupport.buildRedactedQosObject(qos);
       return JSON.stringify(out);
     }
     if (method === 'RequestAppQuit') {
@@ -5351,8 +5445,8 @@ export class AppSessionController
     await this.copilotCoord.probeSpeechProfile(endpointUrl, model, draftKey);
   }
 
-  public clearCurrentAccountAiHistory(): void {
-    this.copilotCoord.clearCurrentAccountAiHistory();
+  public clearCurrentAccountAiHistory(): boolean {
+    return this.copilotCoord.clearCurrentAccountAiHistory();
   }
 
   public navigateToAiSettingsFromCopilot(
@@ -5851,7 +5945,7 @@ export class AppSessionController
         e2eeKey: string
       ): Promise<boolean> =>
         this.joinMeeting(code, password, micOn, camOn, e2eeEnabled, e2eeKey),
-      (meetingId: string): Promise<void> => this.cancelScheduledMeeting(meetingId)
+      async (meetingId: string): Promise<void> => { await this.cancelScheduledMeeting(meetingId); }
     );
   }
 }

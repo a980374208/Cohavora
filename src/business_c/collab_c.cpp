@@ -1,13 +1,17 @@
+#include "annotation_view_json.h"
 #include "business_c_common.h"
 
 #include "src/core/annotation/annotation_packet_codec.h"
 #include "src/core/moderation/meeting_moderation_codec.h"
 #include "src/core/transcript/live_transcript_aggregator.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cstring>
 #include <mutex>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -92,6 +96,53 @@ cohavora_business_status WriteBinaryBuffer(
 }
 
 } // namespace
+
+namespace cohavora::business_c {
+
+void SerializeAnnotationView(const cohavora_annotation_packet_view* view, void* ud) {
+    if (!view || !ud) return;
+    nlohmann::json obj = {
+        {"action", view->action},
+        {"shareOwner", view->share_owner ? view->share_owner : ""},
+        {"shareTrackSid", view->share_track_sid ? view->share_track_sid : ""},
+        {"revision", view->revision},
+        {"inVideo", view->in_video != 0},
+        {"authorId", view->author_id ? view->author_id : ""},
+        {"hasStroke", view->has_stroke != 0},
+        {"hasLaser", view->has_laser_point != 0},
+    };
+    if (view->has_stroke != 0) {
+        nlohmann::json pts = nlohmann::json::array();
+        if (view->points) {
+            for (size_t i = 0; i < view->point_count; ++i) {
+                pts.push_back(nlohmann::json::array({view->points[i].x, view->points[i].y}));
+            }
+        }
+        nlohmann::json stroke = {
+            {"id", view->stroke_id ? view->stroke_id : ""},
+            {"tool", view->tool},
+            {"colorArgb", view->color_argb},
+            {"width", view->width},
+            {"points", std::move(pts)},
+            {"hasStart", view->has_start != 0},
+            {"hasEnd", view->has_end != 0},
+            {"text", view->text ? view->text : ""},
+        };
+        if (view->has_start != 0) {
+            stroke["start"] = nlohmann::json::array({view->start.x, view->start.y});
+        }
+        if (view->has_end != 0) {
+            stroke["end"] = nlohmann::json::array({view->end.x, view->end.y});
+        }
+        obj["stroke"] = std::move(stroke);
+    }
+    if (view->has_laser_point != 0) {
+        obj["laser"] = nlohmann::json::array({view->laser_point.x, view->laser_point.y});
+    }
+    *static_cast<std::string*>(ud) = obj.dump();
+}
+
+} // namespace cohavora::business_c
 
 struct cohavora_annotation_tracker {
     std::mutex mutex;

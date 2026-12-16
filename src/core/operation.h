@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace livekit {
 
@@ -134,10 +135,10 @@ inline bool CompleteAwaitable(const std::shared_ptr<AwaitableState<T>>& state, T
     {
         std::lock_guard lock(state->mutex);
         if (state->completed) return false;
-        state->completed = true;
         state->value = std::move(value);
+        state->completed = true;
+        state->timer->cancel();
     }
-    state->timer->cancel();
     return true;
 }
 
@@ -147,8 +148,8 @@ inline bool CompleteAwaitable(const std::shared_ptr<AwaitableState<void>>& state
         std::lock_guard lock(state->mutex);
         if (state->completed) return false;
         state->completed = true;
+        state->timer->cancel();
     }
-    state->timer->cancel();
     return true;
 }
 
@@ -161,77 +162,51 @@ inline bool FailAwaitable(const std::shared_ptr<AwaitableState<T>>& state,
         if (state->completed) return false;
         state->completed = true;
         state->error = std::move(error);
+        state->timer->cancel();
     }
-    state->timer->cancel();
     return true;
 }
 
 template <typename T>
 asio::awaitable<T> WaitAwaitable(
-    const std::shared_ptr<AwaitableState<T>>& state,
+    std::shared_ptr<AwaitableState<T>> state,
     std::chrono::milliseconds timeout,
     OperationKind operation,
     OperationErrorCode timeout_code,
     std::string stage) {
+    bool ready;
     {
         std::lock_guard lock(state->mutex);
-        if (state->completed) {
-            if (state->error) std::rethrow_exception(state->error);
-            co_return *state->value;
-        }
-        state->timer->expires_after(timeout);
+        ready = state->completed;
+    }
+    if (!ready) {
+        // use_awaitable is lazy. Serialize the actual registration with cancel,
+        // without holding the mutex across suspension.
+        std::error_code ec;
+        auto token = asio::redirect_error(asio::use_awaitable, ec);
+        co_await asio::async_initiate<decltype(token), void(std::error_code)>(
+            [s = state.get(), timeout](auto handler) {
+                std::lock_guard lock(s->mutex);
+                s->timer->expires_after(s->completed ? std::chrono::milliseconds::zero() : timeout);
+                s->timer->async_wait(std::move(handler));
+            }, token);
     }
 
-    std::error_code ec;
-    co_await state->timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
-
-    std::exception_ptr error;
-    std::optional<T> value;
-    {
-        std::lock_guard lock(state->mutex);
-        if (!state->completed) {
-            state->completed = true;
-            state->error = std::make_exception_ptr(OperationError(
-                operation, timeout_code, stage, stage + " timed out", true));
-        }
-        error = state->error;
-        value = state->value;
-    }
-    if (error) std::rethrow_exception(error);
-    co_return std::move(*value);
-}
-
-template <>
-inline asio::awaitable<void> WaitAwaitable<void>(
-    const std::shared_ptr<AwaitableState<void>>& state,
-    std::chrono::milliseconds timeout,
-    OperationKind operation,
-    OperationErrorCode timeout_code,
-    std::string stage) {
-    {
-        std::lock_guard lock(state->mutex);
-        if (state->completed) {
-            if (state->error) std::rethrow_exception(state->error);
-            co_return;
-        }
-        state->timer->expires_after(timeout);
-    }
-
-    std::error_code ec;
-    co_await state->timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
-
-    std::exception_ptr error;
     {
         std::lock_guard lock(state->mutex);
         if (!state->completed) {
-            state->completed = true;
             state->error = std::make_exception_ptr(OperationError(
                 operation, timeout_code, stage, stage + " timed out", true));
+            state->completed = true;
         }
-        error = state->error;
     }
-    if (error) std::rethrow_exception(error);
-    co_return;
+    // The terminal result is immutable. Do not resume the caller under the lock.
+    if (state->error) std::rethrow_exception(state->error);
+    if constexpr (std::is_void_v<T>) {
+        co_return;
+    } else {
+        co_return *state->value;
+    }
 }
 
 } // namespace livekit

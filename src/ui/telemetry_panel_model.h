@@ -9,7 +9,7 @@
 namespace MeetingUI {
 using TelemetryClock = livekit::telemetry::Snapshot::Clock;
 using PanelMetricValue = livekit::telemetry::MetricValue;
-enum class TelemetryPage { Network, Audio, Resources, Video, Timeline };
+enum class TelemetryPage { Overview = -1, Network, Audio, Resources, Video, Timeline, Pipeline, FrameTrace };
 enum class MetricId { Receive, Send, Rtt, Jitter, Loss, Retransmit, Bandwidth,
     AudioDelay, AudioTarget, Concealment, Cpu, UiLag, PrivateMemory, WorkingSet,
     Threads, Handles, Growth, SubmitFps, StallActive, StallCount, StallDuration,
@@ -91,8 +91,10 @@ struct PanelFrame {
     std::uint64_t renderEventDrops = 0;
     int retainedSeconds = 0;
     bool waiting = true;
+    bool samplingEnabled = false;
     HistogramFrame histogram;
     TimelineFramePtr timeline;
+    livekit::telemetry::SafeTelemetryRecordPtr sourceRecord;
 };
 using PanelFramePtr = std::shared_ptr<const PanelFrame>;
 class TelemetryPanelModel {
@@ -110,7 +112,8 @@ private:
     // The controller adjusts memory presentation before publishing immutable
     // ownership. Never hand this mutable builder to a frame consumer.
     std::shared_ptr<PanelFrame> BuildMutableFrame(
-        int windowSeconds, TelemetryClock::time_point now);
+        int windowSeconds, TelemetryClock::time_point now,
+        std::optional<TelemetryPage> page = {});
     struct WindowSample {
         TelemetryClock::time_point begin{}, end{};
         std::uint64_t scope = 0, bindings = 0, fineBindings = 0;
@@ -128,6 +131,7 @@ private:
         std::uint64_t revision, resets;
         std::array<MetricReading, static_cast<size_t>(MetricId::Count)> readings;
         WindowSample window;
+        bool samplingEnabled = false;
         std::uint64_t renderEventDrops = 0;
     };
     SessionKey key_;

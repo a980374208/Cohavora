@@ -194,8 +194,16 @@ std::optional<ClockMappedTime> MapClockInterval(
         point - uncertainty <= minimum || point + uncertainty >= maximum) {
         return std::nullopt;
     }
+    // An asymmetric exchange can pull the least-squares point outside the
+    // causal envelope of the *other clock probes*. Keep the original
+    // uncertainty gate above. Never use the media ACK or ground truth to
+    // choose an estimate, and never tighten the reported uncertainty.
+    if (lower > upper) return std::nullopt;
+    const auto feasible = std::clamp(point, std::floor(lower), std::ceil(upper));
+    if (feasible - uncertainty <= minimum || feasible + uncertainty >= maximum)
+        return std::nullopt;
     ClockMappedTime result;
-    result.local_time_us = static_cast<std::int64_t>(point);
+    result.local_time_us = static_cast<std::int64_t>(feasible);
     result.uncertainty_us = uncertainty;
     result.lower_bound_us = result.local_time_us - uncertainty;
     result.upper_bound_us = result.local_time_us + uncertainty;

@@ -4346,7 +4346,7 @@ void AgentCoordinator::onAuthSessionChanged() {
 	drainHistoryWrites();
 	if (_historyError != HistoryError::None && _profile.persistChatHistory) {
 		syncActiveSessionSnapshot(false);
-		_unsavedHistory.insert(_currentAccountKey, {{_activeSessionId, _sessions}, _historyError});
+		_unsavedHistory.insert(_currentAccountKey, {{_activeSessionId, _sessions, _historyWritable}, _historyError});
 	}
 
 	_activeToolRound.reset();
@@ -4401,6 +4401,7 @@ void AgentCoordinator::loadAccountSessionsFromDisk() {
 	_messages.clear();
 
 	auto unsaved = _unsavedHistory.take(_currentAccountKey);
+	_historyWritable = unsaved.snapshot.writable;
 	const bool hasLocalEdits = _profile.persistChatHistory && !unsaved.snapshot.sessions.isEmpty();
 	const QString pendingRemovalKey = QStringLiteral("agent/historyRemovalPending/") + _currentAccountKey;
 	if (_settings->value(pendingRemovalKey, false).toBool()) {
@@ -4408,6 +4409,7 @@ void AgentCoordinator::loadAccountSessionsFromDisk() {
 			_settings->remove(pendingRemovalKey);
 			_settings->sync();
 			unsaved.error = HistoryError::None;
+			_historyWritable = true;
 		} else {
 			unsaved.error = HistoryError::Remove;
 		}
@@ -4417,6 +4419,8 @@ void AgentCoordinator::loadAccountSessionsFromDisk() {
 		_activeSessionId = unsaved.snapshot.activeSessionId;
 	} else if (_profile.persistChatHistory && unsaved.error != HistoryError::Remove) {
 		auto loaded = _sessionStore.loadAccountSessions(_currentAccountKey);
+		_historyWritable = loaded.writable;
+		if (!_historyWritable) unsaved.error = HistoryError::Save;
 		_sessions = std::move(loaded.sessions);
 		_activeSessionId = loaded.activeSessionId;
 	}
@@ -4490,7 +4494,7 @@ void AgentCoordinator::schedulePersistSessions() {
 
 void AgentCoordinator::flushPersistSessions() {
 	_persistTimer.stop();
-	if (!_profile.persistChatHistory || _historyError == HistoryError::Remove) return;
+	if (!_profile.persistChatHistory || !_historyWritable || _historyError == HistoryError::Remove) return;
 	if (_historyWrite.valid()) {
 		_historyWriteQueued = true;
 		return;
@@ -4540,6 +4544,7 @@ bool AgentCoordinator::removeSavedHistory() {
 	++_historyRevision;
 	if (_historyWrite.valid()) _historyWrite.get();
 	const bool removed = _sessionStore.clearAccountSessions(_currentAccountKey);
+	if (removed) _historyWritable = true;
 	const QString pendingRemovalKey = QStringLiteral("agent/historyRemovalPending/") + _currentAccountKey;
 	if (!removed) _settings->setValue(pendingRemovalKey, true);
 	else _settings->remove(pendingRemovalKey);

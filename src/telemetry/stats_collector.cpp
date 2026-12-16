@@ -4,10 +4,57 @@
 #include <cstring>
 #include <iostream>
 #include <type_traits>
+#include <map>
 
 namespace livekit {
 
 namespace {
+
+// The packaged WebRTC task ABI only accepts small trivial captures. The
+// registry is non-owning: dropping a queued task cannot keep the waiter or
+// its native refs alive. A late task cannot claim a reused pointer address.
+template<class Payload>
+struct PendingStatsTask {
+    using Id = std::uint64_t;
+    struct Registry {
+        std::mutex mutex;
+        Id next = 0;
+        std::map<Id, std::weak_ptr<Payload>> entries;
+    };
+    static Registry& registry() {
+        static Registry value;
+        return value;
+    }
+    static Id install(const std::shared_ptr<RtcStatsState>& state, Payload payload) {
+        auto& r = registry();
+        Id id;
+        {
+            std::lock_guard lock(r.mutex);
+            id = ++r.next;
+        }
+        std::shared_ptr<Payload> owned(new Payload(std::move(payload)), [id](Payload* ptr) {
+            auto& r = registry();
+            {
+                std::lock_guard lock(r.mutex);
+                r.entries.erase(id);
+            }
+            delete ptr;
+        });
+        {
+            std::lock_guard lock(r.mutex);
+            r.entries.emplace(id, owned);
+        }
+        std::lock_guard lock(state->mutex);
+        state->pending_task = std::move(owned);
+        return id;
+    }
+    static std::shared_ptr<Payload> take(Id id) {
+        auto& r = registry();
+        std::lock_guard lock(r.mutex);
+        auto entry = r.entries.extract(id);
+        return entry.empty() ? nullptr : entry.mapped().lock();
+    }
+};
 
 const char* DirectionName(webrtc::RtpTransceiverDirection direction) {
     switch (direction) {
@@ -127,14 +174,14 @@ void RtcStatsCollectorBridge::OnStatsDelivered(const webrtc::scoped_refptr<const
             if (parsed) {
                 parsed->senders = state_->senders;
                 parsed->senders_available = state_->senders_available;
-                state_->report = *parsed;
+                if (!state_->completion) state_->report = std::move(*parsed);
                 state_->status = RtcStatsCollectionStatus::Success;
             } else {
                 state_->status = RtcStatsCollectionStatus::Failed;
             }
             state_->done = true;
             result.status = state_->status;
-            result.report = std::move(parsed);
+            if (state_->completion) result.report = std::move(parsed);
             completion = std::move(state_->completion);
         }
     }
@@ -638,6 +685,19 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
         }
     }
 
+#if defined(COHAVORA_VP8_DECODE_RESOLUTION_US)
+    // Source metadata only: an observed zero tick is not a zero-cost frame.
+    for (auto& stream : result.inbound_rtp) {
+        if (!stream.total_decode_time_available || !stream.codec_id_available ||
+            !stream.decoder_implementation_available || stream.decoder_implementation != "libvpx") continue;
+        for (const auto& codec : result.codecs) {
+            if (codec.id == stream.codec_id && codec.mime_type_available && codec.mime_type == "video/VP8") {
+                stream.decode_resolution_us = COHAVORA_VP8_DECODE_RESOLUTION_US;
+                break;
+            }
+        }
+    }
+#endif
     // The selected relationship is defined by RTCTransportStats. nominated is
     // intentionally ignored because it is not proof that a pair carries media.
     for (const auto& transport : result.transports) {
@@ -668,18 +728,21 @@ bool RequestRtcStats(
     // The bundled WebRTC and the application's Abseil headers use different
     // AnyInvocable move/dispose operation values. Only a small trivial closure
     // may cross PostTask's ABI boundary: its manager ignores those values.
-    // Keep ref-counted ownership in an explicit payload and destroy it here,
-    // rather than in the type-erased task manager (as for SDP/media tasks).
     struct StatsTaskParams {
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
-        std::shared_ptr<RtcStatsState> state;
+        std::weak_ptr<RtcStatsState> waiter;
     };
-    auto* params = new StatsTaskParams{std::move(peer_connection), std::move(state)};
-    auto task = [params] {
-        std::unique_ptr<StatsTaskParams> owned(params);
+    using Pending = PendingStatsTask<StatsTaskParams>;
+    const auto id = Pending::install(state, StatsTaskParams{std::move(peer_connection), state});
+    auto task = [id] {
+        auto owned = Pending::take(id);
+        if (!owned) return;
+        const auto waiter = owned->waiter.lock();
+        if (!waiter) return;
         {
-            std::lock_guard lock(owned->state->mutex);
-            if (owned->state->done) return;
+            std::lock_guard lock(waiter->mutex);
+            waiter->pending_task.reset();
+            if (waiter->done) return;
         }
         std::vector<RtpSenderDiagnostic> senders;
         bool senders_available = false;
@@ -693,12 +756,12 @@ bool RequestRtcStats(
             // existing RTP collection when a sender snapshot cannot be read.
         }
         {
-            std::lock_guard lock(owned->state->mutex);
-            if (owned->state->done) return;
-            owned->state->senders = std::move(senders);
-            owned->state->senders_available = senders_available;
+            std::lock_guard lock(waiter->mutex);
+            if (waiter->done) return;
+            waiter->senders = std::move(senders);
+            waiter->senders_available = senders_available;
         }
-        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        auto callback = RtcStatsCollectorBridge::Create(waiter);
         // WebRTC retains the callback until delivery. The task itself owns no
         // callback reference whose destruction could cross the ABI boundary.
         owned->peer->GetStats(callback.get());
@@ -721,17 +784,22 @@ bool RequestRtcSenderStats(
     struct SenderStatsParams {
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
         webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;
-        std::shared_ptr<RtcStatsState> state;
+        std::weak_ptr<RtcStatsState> waiter;
     };
-    auto* params = new SenderStatsParams{
-        std::move(peer_connection), std::move(sender), std::move(state)};
-    auto task = [params] {
-        std::unique_ptr<SenderStatsParams> owned(params);
+    using Pending = PendingStatsTask<SenderStatsParams>;
+    const auto id = Pending::install(state, SenderStatsParams{
+        std::move(peer_connection), std::move(sender), state});
+    auto task = [id] {
+        auto owned = Pending::take(id);
+        if (!owned) return;
+        const auto waiter = owned->waiter.lock();
+        if (!waiter) return;
         {
-            std::lock_guard lock(owned->state->mutex);
-            if (owned->state->done) return;
+            std::lock_guard lock(waiter->mutex);
+            waiter->pending_task.reset();
+            if (waiter->done) return;
         }
-        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        auto callback = RtcStatsCollectorBridge::Create(waiter);
         owned->peer->GetStats(std::move(owned->sender), std::move(callback));
     };
     static_assert(std::is_trivially_copyable_v<decltype(task)>);
@@ -752,17 +820,22 @@ bool RequestRtcReceiverStats(
     struct ReceiverStatsParams {
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
         webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver;
-        std::shared_ptr<RtcStatsState> state;
+        std::weak_ptr<RtcStatsState> waiter;
     };
-    auto* params = new ReceiverStatsParams{
-        std::move(peer_connection), std::move(receiver), std::move(state)};
-    auto task = [params] {
-        std::unique_ptr<ReceiverStatsParams> owned(params);
+    using Pending = PendingStatsTask<ReceiverStatsParams>;
+    const auto id = Pending::install(state, ReceiverStatsParams{
+        std::move(peer_connection), std::move(receiver), state});
+    auto task = [id] {
+        auto owned = Pending::take(id);
+        if (!owned) return;
+        const auto waiter = owned->waiter.lock();
+        if (!waiter) return;
         {
-            std::lock_guard lock(owned->state->mutex);
-            if (owned->state->done) return;
+            std::lock_guard lock(waiter->mutex);
+            waiter->pending_task.reset();
+            if (waiter->done) return;
         }
-        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        auto callback = RtcStatsCollectorBridge::Create(waiter);
         owned->peer->GetStats(std::move(owned->receiver), std::move(callback));
     };
     static_assert(std::is_trivially_copyable_v<decltype(task)>);
@@ -785,14 +858,19 @@ std::optional<StatsReport> CollectRtcSenderStatsSync(
     struct LookupParams {
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
         std::string track_id;
-        std::shared_ptr<RtcStatsState> state;
+        std::weak_ptr<RtcStatsState> waiter;
     };
-    auto* params = new LookupParams{std::move(peer_connection), track_id, state};
-    auto task = [params] {
-        std::unique_ptr<LookupParams> owned(params);
+    using Pending = PendingStatsTask<LookupParams>;
+    const auto id = Pending::install(state, LookupParams{std::move(peer_connection), track_id, state});
+    auto task = [id] {
+        auto owned = Pending::take(id);
+        if (!owned) return;
+        const auto waiter = owned->waiter.lock();
+        if (!waiter) return;
         {
-            std::lock_guard lock(owned->state->mutex);
-            if (owned->state->done) return;
+            std::lock_guard lock(waiter->mutex);
+            waiter->pending_task.reset();
+            if (waiter->done) return;
         }
         webrtc::scoped_refptr<webrtc::RtpSenderInterface> matched;
         for (const auto& sender : owned->peer->GetSenders()) {
@@ -803,14 +881,14 @@ std::optional<StatsReport> CollectRtcSenderStatsSync(
         }
         if (!matched) {
             {
-                std::lock_guard lock(owned->state->mutex);
-                owned->state->done = true;
-                owned->state->status = RtcStatsCollectionStatus::Rejected;
+                std::lock_guard lock(waiter->mutex);
+                waiter->done = true;
+                waiter->status = RtcStatsCollectionStatus::Rejected;
             }
-            owned->state->cv.notify_all();
+            waiter->cv.notify_all();
             return;
         }
-        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        auto callback = RtcStatsCollectorBridge::Create(waiter);
         owned->peer->GetStats(std::move(matched), std::move(callback));
     };
     static_assert(std::is_trivially_copyable_v<decltype(task)>);
@@ -844,14 +922,19 @@ std::optional<StatsReport> CollectRtcReceiverStatsSync(
     struct LookupParams {
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer;
         std::string track_id;
-        std::shared_ptr<RtcStatsState> state;
+        std::weak_ptr<RtcStatsState> waiter;
     };
-    auto* params = new LookupParams{std::move(peer_connection), track_id, state};
-    auto task = [params] {
-        std::unique_ptr<LookupParams> owned(params);
+    using Pending = PendingStatsTask<LookupParams>;
+    const auto id = Pending::install(state, LookupParams{std::move(peer_connection), track_id, state});
+    auto task = [id] {
+        auto owned = Pending::take(id);
+        if (!owned) return;
+        const auto waiter = owned->waiter.lock();
+        if (!waiter) return;
         {
-            std::lock_guard lock(owned->state->mutex);
-            if (owned->state->done) return;
+            std::lock_guard lock(waiter->mutex);
+            waiter->pending_task.reset();
+            if (waiter->done) return;
         }
         webrtc::scoped_refptr<webrtc::RtpReceiverInterface> matched;
         for (const auto& receiver : owned->peer->GetReceivers()) {
@@ -862,14 +945,14 @@ std::optional<StatsReport> CollectRtcReceiverStatsSync(
         }
         if (!matched) {
             {
-                std::lock_guard lock(owned->state->mutex);
-                owned->state->done = true;
-                owned->state->status = RtcStatsCollectionStatus::Rejected;
+                std::lock_guard lock(waiter->mutex);
+                waiter->done = true;
+                waiter->status = RtcStatsCollectionStatus::Rejected;
             }
-            owned->state->cv.notify_all();
+            waiter->cv.notify_all();
             return;
         }
-        auto callback = RtcStatsCollectorBridge::Create(owned->state);
+        auto callback = RtcStatsCollectorBridge::Create(waiter);
         owned->peer->GetStats(std::move(matched), std::move(callback));
     };
     static_assert(std::is_trivially_copyable_v<decltype(task)>);

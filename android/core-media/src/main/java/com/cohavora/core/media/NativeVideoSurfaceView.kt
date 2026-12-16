@@ -2,24 +2,39 @@ package com.cohavora.core.media
 
 import android.content.Context
 import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.cohavora.core.model.CameraPreviewGeometry
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+val LocalPreferDirectVideoSurface = compositionLocalOf { false }
+val LocalDirectSurfaceRenderedKeys = compositionLocalOf { emptySet<String>() }
 
 /**
  * Lifecycle lease coordinating asynchronous unbinding of Surface and SurfaceTexture:
@@ -72,6 +87,7 @@ internal class SurfaceLease(
 
 private class SurfaceLeaseState {
     var activeSurface: Surface? = null
+    var activeDirectSurface: Surface? = null
     var activeLease: SurfaceLease? = null
     var activeTextureView: TextureView? = null
     var hadCameraGeometry: Boolean = false
@@ -106,9 +122,15 @@ fun NativeVideoSurfaceView(
     val latestAspect by rememberUpdatedState(cameraPreviewAspectRatio)
     val latestGeometry by rememberUpdatedState(cameraPreviewGeometry)
     val latestMirror by rememberUpdatedState(mirrorHorizontal)
+    val preferDirect = LocalPreferDirectVideoSurface.current &&
+        !isZOrderMediaOverlay &&
+        cameraPreviewGeometry == null &&
+        cameraPreviewAspectRatio == null &&
+        trackKey != MeetingRoomEngine.LOCAL_CAMERA_KEY
+    val directRenderedKeys = if (preferDirect) LocalDirectSurfaceRenderedKeys.current else emptySet()
 
-    key(trackKey, isZOrderMediaOverlay) {
-        val state = remember(trackKey, isZOrderMediaOverlay) { SurfaceLeaseState() }
+    key(trackKey, isZOrderMediaOverlay, preferDirect) {
+        val state = remember(trackKey, isZOrderMediaOverlay, preferDirect) { SurfaceLeaseState() }
         val detachActiveSurface: () -> Unit = {
             val owned = state.activeSurface
             val lease = state.activeLease
@@ -118,13 +140,101 @@ fun NativeVideoSurfaceView(
                 lease.requestDetach { done -> latestDestroyed(trackKey, owned, done) }
             }
         }
-
-        DisposableEffect(trackKey, isZOrderMediaOverlay) {
-            onDispose {
-                state.activeTextureView = null
-                detachActiveSurface()
+        val detachDirectSurfaceSync: (Surface?) -> Unit = { targetSurface ->
+            val owned = state.activeDirectSurface
+            val toDetach = when {
+                owned == null -> null
+                targetSurface == null || targetSurface === owned -> {
+                    state.activeDirectSurface = null
+                    state.activeSurface = null
+                    owned
+                }
+                else -> null
+            }
+            if (toDetach != null) {
+                val latch = CountDownLatch(1)
+                latestDestroyed(trackKey, toDetach) { latch.countDown() }
+                runCatching { latch.await(500L, TimeUnit.MILLISECONDS) }
             }
         }
+
+        DisposableEffect(trackKey, isZOrderMediaOverlay, preferDirect) {
+            onDispose {
+                state.activeTextureView = null
+                if (preferDirect) {
+                    detachDirectSurfaceSync(null)
+                } else {
+                    detachActiveSurface()
+                }
+            }
+        }
+
+        if (preferDirect) {
+            LaunchedEffect(trackKey, trackKey in directRenderedKeys) {
+                if (trackKey in directRenderedKeys) {
+                    latestFirstFrame(trackKey)
+                }
+            }
+            val density = LocalDensity.current
+            val cornerRadiusPx = with(density) { 18.dp.toPx() }
+            AndroidView(
+                modifier = modifier,
+                factory = { context ->
+                    SurfaceView(context).apply {
+                        setZOrderOnTop(false)
+                        setZOrderMediaOverlay(false)
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            outlineProvider = object : ViewOutlineProvider() {
+                                override fun getOutline(view: View, outline: Outline) {
+                                    if (view.width > 0 && view.height > 0) {
+                                        outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+                                    }
+                                }
+                            }
+                            clipToOutline = true
+                        }
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                val surface = holder.surface
+                                if (surface == null || !surface.isValid) return
+                                val rect = holder.surfaceFrame
+                                val w = if (rect != null && rect.width() > 0) rect.width() else this@apply.width
+                                val h = if (rect != null && rect.height() > 0) rect.height() else this@apply.height
+                                if (w > 0 && h > 0) {
+                                    detachDirectSurfaceSync(null)
+                                    state.activeDirectSurface = surface
+                                    state.activeSurface = surface
+                                    latestAvailable(trackKey, surface, w, h)
+                                }
+                            }
+
+                            override fun surfaceChanged(
+                                holder: SurfaceHolder,
+                                format: Int,
+                                width: Int,
+                                height: Int
+                            ) {
+                                if (width <= 0 || height <= 0) return
+                                val surface = holder.surface
+                                if (surface == null || !surface.isValid) return
+                                if (state.activeDirectSurface !== surface) {
+                                    detachDirectSurfaceSync(null)
+                                    state.activeDirectSurface = surface
+                                    state.activeSurface = surface
+                                    latestAvailable(trackKey, surface, width, height)
+                                } else {
+                                    latestResized(trackKey, width, height)
+                                }
+                            }
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                detachDirectSurfaceSync(holder.surface)
+                            }
+                        })
+                    }
+                }
+            )
+        } else {
 
         DisposableEffect(trackKey, isZOrderMediaOverlay, cameraPreviewGeometry != null) {
             if (cameraPreviewGeometry == null) {
@@ -300,6 +410,7 @@ fun NativeVideoSurfaceView(
                 }
             }
         )
+        }
     }
 }
 

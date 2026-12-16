@@ -4,6 +4,7 @@ import { JSON, util } from '@kit.ArkTS';
 import {
   BusinessNativeBridge,
   CohavoraLogger,
+  KERNEL_FRAME_META_FRAME_ID,
   KernelConnectionState,
   KernelLocalVideoTarget,
   KernelNativeBridge,
@@ -17,6 +18,7 @@ import {
   NativeConnectOptions,
   NativeE2eeRatchetResult,
   NativeE2eeStatus,
+  NativeFrameTraceConfig,
   NativeMicCaptureConfig,
   NativeOutboundEnqueueResult,
   NativeOutboundPollResult,
@@ -40,6 +42,9 @@ import {
   ChatMessage,
   DEFAULT_AI_AGENT_PROFILE_ID,
   DEFAULT_AI_SPEECH_PROFILE_ID,
+  FrameTraceApplyResult,
+  FrameTraceModeUi,
+  FrameTraceSnapshotUi,
   MediaIntentAction,
   MediaIntentOutcome,
   MeetingDisconnectNotice,
@@ -70,9 +75,11 @@ import {
   createEmptyWhiteboardScene,
   createIdleRemoteControlState,
   createInitialMeetingUiState,
+  frameTraceModeFromWire,
+  frameTraceModeWireName,
   resolvePublishVideoCodec
 } from 'core_model';
-import { JsonFieldReader, OpenMeetingJsonParsers } from 'core_network';
+import { JsonFieldReader, OpenMeetingJsonParsers, SafeLogRedactor } from 'core_network';
 import { AiSecretStore } from 'core_storage';
 import { AiModelCapabilitiesResolver } from './AiModelCapabilities';
 import {
@@ -86,6 +93,7 @@ import {
 import { CrashEvidenceRecord, CrashEvidenceStore } from './CrashEvidenceStore';
 import { DanmakuPollController } from './DanmakuPollController';
 import { DiagnosticsSupport } from './DiagnosticsSupport';
+import { FrameTraceSnapshotParser } from './FrameTraceSnapshotParser';
 import { LiveTranscriptAggregator, TranscriptListener } from './LiveTranscriptAggregator';
 import { LocalMeetingRecorder } from './LocalMeetingRecorder';
 import { MediaEffectsController } from './MediaEffectsController';
@@ -223,6 +231,13 @@ export class MeetingRoomEngine {
   private readonly qosRoomsInFlight: Set<number> = new Set<number>();
   private qosPollTimerId: number = -1;
   private qosSampleEpoch: number = 0;
+  private frameTraceMode: FrameTraceModeUi = FrameTraceModeUi.OFF;
+  private frameTraceEnablePacketTrailer: boolean = false;
+  private frameTraceSampleIntervalMs: number = 0;
+  private frameTraceDiagnosticDurationMs: number = 0;
+  private frameTraceMaxBytesPerSec: number = 0;
+  private frameTraceSfuStripVerified: boolean = false;
+  private frameTraceTargetTrackSids: Array<string> = [];
   private outboundPumpTimerId: number = -1;
   private outboundPumping: boolean = false;
   private chatSeq: number = 0;
@@ -271,7 +286,7 @@ export class MeetingRoomEngine {
   private viewportDetachedShareTrackSid: string = '';
   private viewportVisibleIdentities: Array<string> = [];
   private participantIncarnationCounter: number = 1;
-  private participantIncarnations: Map<string, number> = new Map<string, number>();
+  private participantIncarnations: Map<string, NativeParticipantIdentityKey> = new Map<string, NativeParticipantIdentityKey>();
   private participantSids: Map<string, string> = new Map<string, string>();
 
   private settings: UserSettings = createDefaultUserSettings();
@@ -775,24 +790,137 @@ export class MeetingRoomEngine {
   }
 
   public buildDiagnosticsExportJson(serverUrl: string): string {
-    const crashes: Array<CrashEvidenceRecord> = this.crashEvidenceStore.loadRecent();
+    const rawCrashes: Array<CrashEvidenceRecord> = this.crashEvidenceStore.loadRecent();
+    const safeCrashes: Array<CrashEvidenceRecord> = [];
+    for (let i: number = 0; i < rawCrashes.length; i++) {
+      const r: CrashEvidenceRecord = rawCrashes[i];
+      safeCrashes.push({
+        recordedAtMs: r.recordedAtMs,
+        category: SafeLogRedactor.redactText(r.category),
+        summary: SafeLogRedactor.redactText(r.summary),
+        details: SafeLogRedactor.redactText(r.details)
+      });
+    }
     const snap: QosMetricsSnapshot = this.qosTracker.getLatest();
+    const ftParsed: FrameTraceSnapshotUi | null = FrameTraceSnapshotParser.parse(this.getFrameTraceSnapshotJson());
+    const ftObj: Record<string, Object | null> | null =
+      ftParsed !== null && ftParsed.hasData ? FrameTraceSnapshotParser.toSanitizedJson(ftParsed) : null;
+    const ftSummary: string = ftParsed !== null && ftParsed.hasData
+      ? `mode=${frameTraceModeWireName(ftParsed.mode)} gate=${ftParsed.trailerGate} tracks=${ftParsed.tracks.length}`
+      : '';
     const out: Record<string, Object> = {};
     out['exportedAtMs'] = Date.now();
-    out['meetingId'] = this.state.meetingId;
-    out['meetingNumber'] = this.state.meetingNumber;
+    out['meetingRef'] = this.state.meetingId.length > 0 ? CohavoraLogger.ref(this.state.meetingId) : 'none';
+    out['meetingNumberRef'] =
+      this.state.meetingNumber.length > 0 ? CohavoraLogger.ref(this.state.meetingNumber) : 'none';
     out['redactedSummary'] = DiagnosticsSupport.buildRedactedReport(
       serverUrl,
       this.state.meetingId,
       snap,
-      crashes
+      safeCrashes,
+      ftSummary
     );
-    out['latestQos'] = snap;
+    out['latestQos'] = DiagnosticsSupport.buildRedactedQosObject(snap);
     out['qosHistoryCount'] = this.qosTracker.getHistory().length;
-    out['mediaPlanSummary'] = this.getMediaPlanSummaryJson();
-    out['recentCrashCount'] = crashes.length;
-    out['recentCrashes'] = crashes;
+    out['mediaPlanSummary'] = SafeLogRedactor.redactText(this.getMediaPlanSummaryJson());
+    out['recentCrashCount'] = safeCrashes.length;
+    out['recentCrashes'] = safeCrashes;
+    if (ftObj !== null) {
+      out['frameTrace'] = ftObj as Object;
+    }
     return JSON.stringify(out);
+  }
+
+  public getFrameTraceMode(): FrameTraceModeUi {
+    return this.frameTraceMode;
+  }
+
+  public isFrameTracePacketTrailerEnabled(): boolean {
+    return this.frameTraceEnablePacketTrailer;
+  }
+
+  private syncVideoPublisherFrameMetadataFlags(): void {
+    const flags: number = this.frameTraceEnablePacketTrailer ? KERNEL_FRAME_META_FRAME_ID : 0;
+    this.cameraCapturer.setFrameMetadataFlags(flags);
+    this.screenShareManager.setFrameMetadataFlags(flags);
+  }
+
+  private buildNativeFrameTraceConfig(): NativeFrameTraceConfig {
+    return {
+      mode: this.frameTraceMode,
+      sampleIntervalMs: this.frameTraceSampleIntervalMs,
+      diagnosticDurationMs: this.frameTraceDiagnosticDurationMs,
+      maxBytesPerSec: this.frameTraceMaxBytesPerSec,
+      sfuTrailerStripVerified: this.frameTraceSfuStripVerified,
+      targetTrackSids: this.frameTraceTargetTrackSids.slice(0)
+    };
+  }
+
+  public setFrameTraceConfig(
+    mode: number,
+    enablePacketTrailer: boolean = mode !== 0,
+    sampleIntervalMs: number = 0,
+    diagnosticDurationMs: number = 0,
+    maxBytesPerSec: number = 0,
+    sfuTrailerStripVerified: boolean = false,
+    targetTrackSids: Array<string> = []
+  ): FrameTraceApplyResult {
+    if (
+      !Number.isInteger(mode) || mode < 0 || mode > 2 ||
+      !Number.isInteger(sampleIntervalMs) || sampleIntervalMs < 0 || sampleIntervalMs > 0xFFFFFFFF ||
+      !Number.isInteger(diagnosticDurationMs) || diagnosticDurationMs < 0 || diagnosticDurationMs > 0xFFFFFFFF ||
+      !Number.isInteger(maxBytesPerSec) || maxBytesPerSec < 0 || maxBytesPerSec > 0xFFFFFFFF ||
+      targetTrackSids.length > 2
+    ) {
+      return { status: 1, applied: false };
+    }
+    for (let i: number = 0; i < targetTrackSids.length; i++) {
+      if (!FrameTraceSnapshotParser.isSafeOpaqueSid(targetTrackSids[i])) {
+        return { status: 1, applied: false };
+      }
+    }
+    this.frameTraceMode = frameTraceModeFromWire(mode);
+    this.frameTraceEnablePacketTrailer = enablePacketTrailer;
+    this.frameTraceSampleIntervalMs = sampleIntervalMs;
+    this.frameTraceDiagnosticDurationMs = diagnosticDurationMs;
+    this.frameTraceMaxBytesPerSec = maxBytesPerSec;
+    this.frameTraceSfuStripVerified = sfuTrailerStripVerified;
+    this.frameTraceTargetTrackSids = targetTrackSids.slice(0);
+    this.syncVideoPublisherFrameMetadataFlags();
+
+    const activeRoom: number = this.roomHandle;
+    if (activeRoom <= 0) {
+      return { status: 0, applied: false };
+    }
+    try {
+      const rc: number = KernelNativeBridge.roomSetFrameTraceConfig(activeRoom, this.buildNativeFrameTraceConfig());
+      return { status: rc, applied: rc === 0 };
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'setFrameTraceConfig', err as Object);
+      return { status: 1, applied: false };
+    }
+  }
+
+  public getFrameTraceSnapshotJson(): string | null {
+    const activeRoom: number = this.roomHandle;
+    if (activeRoom <= 0) {
+      return null;
+    }
+    try {
+      return KernelNativeBridge.roomGetFrameTraceSnapshot(activeRoom);
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'readFrameTraceSnapshot', err as Object);
+      return null;
+    }
+  }
+
+  public readParsedFrameTraceSnapshot(): FrameTraceSnapshotUi | null {
+    const raw: string | null = this.getFrameTraceSnapshotJson();
+    const parsed: FrameTraceSnapshotUi | null = FrameTraceSnapshotParser.parse(raw);
+    if (parsed !== null && parsed.mode === FrameTraceModeUi.OFF && this.frameTraceMode === FrameTraceModeUi.DIAGNOSTIC) {
+      this.frameTraceMode = FrameTraceModeUi.OFF;
+    }
+    return parsed;
   }
 
   public setDisconnectNoticeListener(listener: MeetingDisconnectNoticeListener | null): void {
@@ -1294,6 +1422,8 @@ export class MeetingRoomEngine {
       this.viewportPageSize = initialBudget.defaultGridPageSize;
       this.viewportMaxTiles = initialBudget.defaultGridPageSize;
 
+      this.syncVideoPublisherFrameMetadataFlags();
+
       const connectOpts: NativeConnectOptions = {
         url: params.livekitUrl,
         token: params.livekitToken,
@@ -1301,6 +1431,7 @@ export class MeetingRoomEngine {
         adaptiveStream: true,
         dynacast: true,
         connectTimeoutMs: 12000,
+        enablePacketTrailer: this.frameTraceEnablePacketTrailer,
         videoBudget: initialBudget.videoBudget,
         defaultGridPageSize: initialBudget.defaultGridPageSize,
         sidebarLimit: initialBudget.sidebarLimit
@@ -1631,7 +1762,7 @@ export class MeetingRoomEngine {
     const gen: number = this.currentRoomGeneration;
     const room: number = this.roomHandle;
     try {
-      await this.cameraCapturer.switchCamera(room);
+      await this.cameraCapturer.switchCamera(room, (): void => this.detachLocalCameraEffectsSource());
       if (
         gen !== this.currentRoomGeneration ||
         this.roomHandle !== room ||
@@ -1913,7 +2044,9 @@ export class MeetingRoomEngine {
         visible.push(this.state.participants[i].identity);
       }
     }
-    const rawPinned: string = (this.state.pinnedParticipantId.length > 0
+    // A native pin changes the demand plan to speaker mode. In a paged grid
+    // the UI applies the pin within its current window instead.
+    const rawPinned: string = this.viewportLayoutMode === 0 ? '' : (this.state.pinnedParticipantId.length > 0
       ? this.state.pinnedParticipantId
       : this.state.spotlightParticipantId).trim();
     const pinnedIsLocal: boolean = rawPinned.length > 0 &&
@@ -3222,6 +3355,8 @@ export class MeetingRoomEngine {
       onConnectionState: (connState: number, reason: number, message: string): void => {
         if (gen !== this.currentRoomGeneration) return;
         if (connState === KernelConnectionState.CONNECTED) {
+          const recovered: boolean = this.state.reconnecting;
+          this.retirePreviousRoomKeys();
           this.state.connected = true;
           this.state.reconnecting = false;
           this.state.reconnectAttempt = 0;
@@ -3240,6 +3375,19 @@ export class MeetingRoomEngine {
           }
           this.applyCurrentViewportMediaPlan();
           this.recorder.rebindRoom(this.roomHandle);
+          if (!recovered && this.frameTraceMode !== FrameTraceModeUi.OFF && this.roomHandle > 0) {
+            try {
+              const ftRc: number = KernelNativeBridge.roomSetFrameTraceConfig(
+                this.roomHandle,
+                this.buildNativeFrameTraceConfig()
+              );
+              if (ftRc !== 0) {
+                CohavoraLogger.warn(LOG_TAG, 'connectedApplyFrameTrace', `rc=${ftRc}`);
+              }
+            } catch (err) {
+              CohavoraLogger.warn(LOG_TAG, 'connectedApplyFrameTrace', err as Object);
+            }
+          }
           if (this.state.micEnabled) {
             this.ensureMicPublished()
               .then((): void => {
@@ -3381,10 +3529,16 @@ export class MeetingRoomEngine {
         participantName: string,
         _metadata: string,
         participantKind?: number,
-        isSip?: boolean
+        isSip?: boolean,
+        participantSid?: string
       ): void => {
         if (gen !== this.currentRoomGeneration) return;
         if (eventType === 0) {
+          const sid: string = participantSid ?? '';
+          if ((this.participantSids.get(participantIdentity) ?? '') !== sid) {
+            this.retireParticipantKey(participantIdentity);
+            this.participantSids.set(participantIdentity, sid);
+          }
           const resolvedSip: boolean =
             isSip === true || participantKind === KernelNativeBridge.PARTICIPANT_KIND_SIP;
           const activeHost: string =
@@ -4308,19 +4462,37 @@ export class MeetingRoomEngine {
     }
   }
 
-  private makeParticipantKey(identity: string): NativeParticipantIdentityKey {
-    let inc: number | undefined = this.participantIncarnations.get(identity);
-    if (inc === undefined) {
-      this.participantIncarnationCounter++;
-      inc = this.participantIncarnationCounter;
-      this.participantIncarnations.set(identity, inc);
+  private retirePreviousRoomKeys(): void {
+    if (this.roomHandle <= 0 || this.participantIncarnations.size === 0) return;
+    let generation: number;
+    try {
+      generation = KernelNativeBridge.roomGetSessionGeneration(this.roomHandle);
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'connectedParticipantGeneration', err as Object);
+      return;
     }
-    return {
-      nativeRoomGeneration: this.roomHandle > 0 ? KernelNativeBridge.roomGetSessionGeneration(this.roomHandle) : 0,
-      incarnation: inc,
-      sid: this.participantSids.get(identity) ?? identity,
+    if (generation <= 0) return;
+    // A full restart can leave the roster unchanged. A soft resume keeps its generation.
+    this.participantIncarnations.forEach((key: NativeParticipantIdentityKey, identity: string): void => {
+      if (key.nativeRoomGeneration !== generation) this.retireParticipantKey(identity, true);
+    });
+  }
+
+  private makeParticipantKey(identity: string): NativeParticipantIdentityKey {
+    const generation: number = this.roomHandle > 0 ? KernelNativeBridge.roomGetSessionGeneration(this.roomHandle) : 0;
+    const old: NativeParticipantIdentityKey | undefined = this.participantIncarnations.get(identity);
+    if (old !== undefined) {
+      if (old.nativeRoomGeneration === generation) return old;
+      if (generation > 0) this.retireParticipantKey(identity, true);
+    }
+    const key: NativeParticipantIdentityKey = {
+      nativeRoomGeneration: generation,
+      incarnation: ++this.participantIncarnationCounter,
+      sid: this.participantSids.get(identity) ?? '',
       identity: identity
     };
+    if (generation > 0 || old === undefined) this.participantIncarnations.set(identity, key);
+    return key;
   }
 
   private collectRemoteIdentities(): Array<string> {
@@ -4515,13 +4687,22 @@ export class MeetingRoomEngine {
     });
   }
 
+  private retireParticipantKey(identity: string, keepSid: boolean = false): void {
+    const key: NativeParticipantIdentityKey | undefined = this.participantIncarnations.get(identity);
+    this.participantIncarnations.delete(identity);
+    if (!keepSid) this.participantSids.delete(identity);
+    if (key !== undefined && this.chatTransferSession !== null) {
+      const result = this.chatTransferSession.cancelParticipantTransfers(key, Date.now());
+      if (result !== null) this.applyAttachmentSteps(result.steps);
+    }
+  }
+
   private removeRemoteParticipant(identity: string): void {
     this.state.participants = this.state.participants.filter(
       (p: ParticipantUiState) => p.identity !== identity
     );
-    this.participantIncarnations.delete(identity);
+    this.retireParticipantKey(identity);
     this.directoryNamedParticipants.delete(identity);
-    this.participantSids.delete(identity);
     if (this.state.activeShareParticipantId === identity) {
       this.state.activeShareParticipantId = '';
       this.state.activeShareTrackSid = '';

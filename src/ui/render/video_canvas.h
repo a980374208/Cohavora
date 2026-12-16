@@ -71,6 +71,7 @@ protected:
         const VideoFrameGeometry geometry;
         const RenderFrameMetadata::Ptr metadata;
         VideoRenderFrame::Ptr pixels;
+        mutable std::atomic<bool> sampled_submitted{false};
     };
     void render();
     // Read only on the UI owner; render workers receive a copy in their scene.
@@ -114,6 +115,8 @@ private:
     bool canShowTileToolTip(const QPoint&) const;
     void scheduleTileToolTip(const QPoint&);
     void showTileToolTip();
+    void scheduleCoalescedRender();
+    void flushDirtyRender();
     struct Decoration {
         DecorationPainter painter;
         ToolTipProvider toolTip;
@@ -138,6 +141,10 @@ private:
     QString visible_tool_tip_;
     std::atomic<bool> frame_dirty_{false};
     bool renderer_unavailable_emitted_ = false;
+    uint64_t render_generation_ = 1;
+    bool queued_render_pending_ = false;
+    bool in_render_flush_ = false;
+    bool rendering_stopped_ = false;
     bool surface_render_expected_ = false;
     RenderExpectationReason hidden_expectation_reason_ = RenderExpectationReason::SurfaceHidden;
     std::set<std::string> visible_tile_keys_;

@@ -165,6 +165,10 @@ public:
     void ClearLutImage() noexcept;
 
     void Start();
+    // CPU output views borrow storage until the interceptor finishes copying.
+    [[nodiscard]] std::unique_lock<std::mutex> TryAcquireFrameLease() {
+        return std::unique_lock(frame_mutex_, std::try_to_lock);
+    }
     void Stop() noexcept;
     [[nodiscard]] bool NeedsAsyncShutdown() const noexcept;
     void ResetCircuitBreaker() noexcept;
@@ -252,6 +256,7 @@ private:
     std::shared_ptr<VideoEffectController> controller_;
     VideoEffectPipelineOptions options_{};
 
+    std::mutex frame_mutex_;
     mutable std::mutex renderer_mutex_;
     std::shared_ptr<IVideoEffectRenderer> renderer_;
 

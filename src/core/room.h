@@ -50,6 +50,8 @@ class SessionTelemetry;
 struct VideoActivityProbe;
 struct AudioActivityProbe;
 struct RenderActivityProbe;
+struct FrameTraceConfig;
+struct FramePresentationReport;
 enum class OperationOutcome;
 }
 
@@ -442,6 +444,17 @@ public:
         std::function<void()> late_completion = {});
     RoomStatsReport GetStatsSync();
     std::string PipelineLatencySnapshotJson() const;
+    std::string PipelineLatencyStructuredJson() const;
+    // Live UI only. Never include names in snapshots, history or exports.
+    struct PipelineDisplayInfo {
+        std::string name;
+        TrackSource source = TrackSource::Unknown;
+    };
+    std::unordered_map<uint64_t, PipelineDisplayInfo> PipelineDisplayNames(uint64_t generation) const;
+    void ResetPipelineSampling();
+    bool SetFrameTraceConfig(const telemetry::FrameTraceConfig& config);
+    std::string FrameTraceSnapshotJson() const;
+    bool ReportFramePresentation(const telemetry::FramePresentationReport& report);
 
     static webrtc::PeerConnectionInterface::RTCConfiguration BuildRtcConfiguration(
         const std::optional<RtcConfig>& user_cfg,
@@ -688,6 +701,11 @@ private:
 #endif
     void OnRemoteTrackAdded(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver,
                             webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track, uint64_t generation);
+    struct OutputBinding {
+        std::shared_ptr<Track> track;
+        webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> native;
+    };
+    void ApplyRemoteOutput(const OutputBinding& binding, bool apply_volume);
     void OnRemoteTrackResolved(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver,
                                webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track,
                                std::string participant_sid, std::string track_sid,
@@ -1180,6 +1198,7 @@ private:
     std::mutex retirement_mutex_;
     asio::any_io_executor executor_;
     std::shared_ptr<SignalClient> signal_client_;
+    std::function<void()> cancel_pending_join_;
     std::shared_ptr<proto::JoinResponse> join_response_;
     std::vector<std::string> enabled_publish_codecs_;
     RoomInfo room_info_;
@@ -1306,13 +1325,9 @@ private:
                                std::chrono::steady_clock::time_point requested_at);
     void ReceivePipelineLatency(std::shared_ptr<RemoteParticipant> sender,
                                 const std::vector<uint8_t>& payload, uint64_t generation);
-    struct PipelineCounter {
-        double total = -1.0;
-        uint64_t count = 0;
-    };
-    using PipelineCounters = std::array<PipelineCounter, 6>;
+    using PipelineCounters = std::array<telemetry::PipelineCounter, 6>;
     struct PublisherLatency {
-        telemetry::PipelineLatencyRow row;
+        std::array<double, 4> metrics;
         std::string participant_sid;
         uint64_t sequence = 0;
         std::chrono::steady_clock::time_point received_at;
@@ -1324,8 +1339,26 @@ private:
     unsigned pipeline_peer_coverage_ = 0;
     std::unordered_map<std::string, PipelineCounters> pipeline_baselines_;
     std::unordered_map<std::string, PublisherLatency> pipeline_publishers_;
-    std::vector<telemetry::PipelineLatencyRow> pipeline_rows_;
-    double pipeline_audio_playout_ms_ = -1.0;
+    std::chrono::steady_clock::time_point pipeline_origin_at_{};
+    uint64_t pipeline_revision_ = 0;
+    uint64_t pipeline_next_track_ = 0;
+    std::unordered_map<std::string, uint64_t> pipeline_tracks_;
+    std::vector<std::string> pipeline_sids_;
+    telemetry::PipelineWindowPtr pipeline_window_;
+    struct FrameTraceState;
+    void ReceiveFrameTrace(std::shared_ptr<RemoteParticipant> sender,
+                           const std::vector<uint8_t>& payload, uint64_t generation);
+    void OnFrameTraceSessionConnectedLocked(uint64_t generation);
+    void ResetFrameTraceForReconnectLocked();
+    std::shared_ptr<void> DetachFrameTraceSessionLocked(bool stop_mode);
+    void OnFrameTraceParticipantDisconnected(const std::string& participant_sid);
+    void ScheduleFrameTraceTickLocked(const std::shared_ptr<FrameTraceState>& state,
+                                      uint64_t generation,
+                                      std::chrono::milliseconds delay);
+    void RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t generation);
+    std::shared_ptr<FrameTraceState> frame_trace_;
+    std::shared_ptr<std::atomic<bool>> frame_trace_active_ =
+        std::make_shared<std::atomic<bool>>(false);
     std::vector<RemoteTrackSinkBinding> remote_track_sinks_;
     std::weak_ptr<render::RemoteVideoFramePipeline> remote_video_pipeline_;
     std::unordered_map<const RemoteTrackPublication*, uint64_t>
@@ -1615,9 +1648,6 @@ private:
         const std::string& track_sid, uint64_t generation = 0);
     void FlushPendingTracks(const std::string& participant_sid, uint64_t generation);
     void RemoveExpiredPendingTracks();
-
-    // Simulcast parameter configuration and synchronization
-    static void ApplySimulcastParameters(webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender, const VideoPublishOptions& opts);
 
     // Internal private methods
     asio::awaitable<void> AttemptReconnect(

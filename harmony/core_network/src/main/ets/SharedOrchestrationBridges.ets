@@ -3,6 +3,10 @@ import {
   BusinessNativeBridge,
   NativeCallInviteSnapshot,
   NativeMeetingCatalogResult,
+  NativeCatalogBeginResult,
+  NativeCatalogCompleteResult,
+  NativeCatalogWriteBeginResult,
+  NativeCatalogWriteCompleteResult,
   NativePresenceWatchResult
 } from 'core_kernel';
 
@@ -39,8 +43,29 @@ export class CallInviteCoordinatorBridge {
 export class MeetingCatalogCoordinatorBridge {
   private handle: number;
 
-  constructor() {
+  private readonly revision: number;
+
+  constructor(revision: number = 1) {
+    this.revision = revision;
     this.handle = BusinessNativeBridge.meetingCatalogCreate();
+    BusinessNativeBridge.catalogResetForAuthGeneration(this.handle, revision);
+  }
+
+  // The server returns upcoming, recent and history together in one snapshot.
+  public beginRefresh(): NativeCatalogBeginResult {
+    return BusinessNativeBridge.catalogBeginUpcomingRefresh(this.handle, this.revision);
+  }
+
+  public completeRefresh(generation: number, ok: boolean): NativeCatalogCompleteResult {
+    return BusinessNativeBridge.catalogCompleteUpcomingRefresh(this.handle, this.revision, generation, ok);
+  }
+
+  public beginWrite(): NativeCatalogWriteBeginResult {
+    return BusinessNativeBridge.catalogBeginWrite(this.handle, this.revision);
+  }
+
+  public completeWrite(id: number, ok: boolean): NativeCatalogWriteCompleteResult {
+    return BusinessNativeBridge.catalogCompleteWrite(this.handle, this.revision, id, ok, false);
   }
 
   public applyJson(payloadJson: string): NativeMeetingCatalogResult {

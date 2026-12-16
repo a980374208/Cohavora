@@ -261,46 +261,50 @@ function buildMessageKey(msg: CopilotMessageUi): string {
   return msg.id;
 }
 
-function buildMessageRenderSignature(msg: CopilotMessageUi): string {
-  const thinkingLen: number = msg.thinking !== undefined ? msg.thinking.length : 0;
-  const thinkingDur: number = msg.thinkingDurationMs !== undefined ? msg.thinkingDurationMs : 0;
-  const streamFlag: string = msg.streaming === true ? '1' : '0';
-  const cancelFlag: string = msg.canceled === true ? '1' : '0';
-  const errLen: number = msg.errorText !== undefined ? msg.errorText.length : 0;
-
-  let stepsSig: string = '';
-  if (msg.toolSteps !== undefined) {
-    for (let i: number = 0; i < msg.toolSteps.length; i++) {
-      const s: CopilotToolStepUi = msg.toolSteps[i];
-      stepsSig += `${s.id}:${s.status}:${s.summary.length};`;
-    }
-  }
-
-  let actionsSig: string = '';
-  const actions: Array<CopilotPendingActionUi> = collectPendingActions(msg);
-  for (let i: number = 0; i < actions.length; i++) {
-    const a: CopilotPendingActionUi = actions[i];
-    actionsSig += `${a.id}:${a.status}:${a.resultText.length};`;
-  }
-
-  let imagesSig: string = '';
-  if (msg.images !== undefined) {
-    for (let i: number = 0; i < msg.images.length; i++) {
-      const img: CopilotImageAttachment = msg.images[i];
-      imagesSig += `${img.id}:${img.base64Data.length > 0 ? 1 : 0}:${img.width}x${img.height};`;
-    }
-  }
-
-  const followupsLen: number = msg.followups !== undefined ? msg.followups.length : 0;
-  const chipsLen: number = msg.contextChips !== undefined ? msg.contextChips.length : 0;
-  return `${msg.id}_${msg.role}_${msg.content.length}_${thinkingLen}_${thinkingDur}_${streamFlag}_${cancelFlag}_${errLen}_${stepsSig}_${actionsSig}_${imagesSig}_${followupsLen}_${chipsLen}`;
-}
-
 function sameCopilotPanelMessage(a: CopilotMessageUi, b: CopilotMessageUi): boolean {
-  return buildMessageRenderSignature(a) === buildMessageRenderSignature(b) &&
-    a.content === b.content &&
-    (a.thinking ?? '') === (b.thinking ?? '') &&
-    (a.errorText ?? '') === (b.errorText ?? '');
+  if (a === b) return true;
+  if (a.id !== b.id || a.role !== b.role || a.content !== b.content || a.createdAtMs !== b.createdAtMs ||
+    a.thinking !== b.thinking || a.thinkingDurationMs !== b.thinkingDurationMs ||
+    a.streaming !== b.streaming || a.canceled !== b.canceled || a.errorText !== b.errorText) return false;
+
+  const stepsA = a.toolSteps ?? [];
+  const stepsB = b.toolSteps ?? [];
+  if (stepsA.length !== stepsB.length) return false;
+  for (let i = 0; i < stepsA.length; i++) {
+    const x = stepsA[i];
+    const y = stepsB[i];
+    if (x.id !== y.id || x.toolId !== y.toolId || x.label !== y.label ||
+      x.status !== y.status || x.summary !== y.summary || x.pendingId !== y.pendingId) return false;
+  }
+  const actionsA = collectPendingActions(a);
+  const actionsB = collectPendingActions(b);
+  if (actionsA.length !== actionsB.length) return false;
+  for (let i = 0; i < actionsA.length; i++) {
+    const x = actionsA[i];
+    const y = actionsB[i];
+    if (x.id !== y.id || x.toolId !== y.toolId || x.status !== y.status || x.preview !== y.preview ||
+      x.resultText !== y.resultText || x.callId !== y.callId || x.inMeeting !== y.inMeeting) return false;
+  }
+  const imagesA = a.images ?? [];
+  const imagesB = b.images ?? [];
+  if (imagesA.length !== imagesB.length) return false;
+  for (let i = 0; i < imagesA.length; i++) {
+    const x = imagesA[i];
+    const y = imagesB[i];
+    if (x.id !== y.id || x.fileName !== y.fileName || x.mimeType !== y.mimeType || x.width !== y.width ||
+      x.height !== y.height || x.originalSizeBytes !== y.originalSizeBytes || x.base64Data !== y.base64Data) return false;
+  }
+  const followupsA = a.followups ?? [];
+  const followupsB = b.followups ?? [];
+  if (followupsA.length !== followupsB.length) return false;
+  for (let i = 0; i < followupsA.length; i++) {
+    const x = followupsA[i];
+    const y = followupsB[i];
+    if (x.label !== y.label || x.prompt !== y.prompt || x.primary !== y.primary) return false;
+  }
+  const chipsA = a.contextChips ?? [];
+  const chipsB = b.contextChips ?? [];
+  return chipsA.length === chipsB.length && chipsA.every((chip: CopilotContextChipKind, i: number) => chip === chipsB[i]);
 }
 
 function sessionKey(s: CopilotSessionSummaryUi): string {
@@ -2438,7 +2442,7 @@ export struct CopilotChatPanel {
                 }
               })
               .key((msg: CopilotMessageUi) =>
-                `${buildMessageRenderSignature(msg)}_${this.thinkingVersion}_${this.resolveThinkingExpanded(msg) ? 1 : 0}_${this.canCompose() ? 1 : 0}_${this.conversationState.canRetryLastTurn ? 1 : 0}`
+                `${msg.id}_${this.thinkingVersion}_${this.resolveThinkingExpanded(msg) ? 1 : 0}_${this.canCompose() ? 1 : 0}_${this.conversationState.canRetryLastTurn ? 1 : 0}`
               )
               .virtualScroll(buildRepeatVirtualScrollOptions(this.messagesSnapshot.length, true))
 

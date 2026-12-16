@@ -44,13 +44,12 @@ import {
   VideoEffectsSheet,
   VideoPluginCatalogItem,
   VideoSchemaControlItem,
-  VideoSchemaOptionItem,
+  buildVideoSchemaControls,
   VirtualBgPresetItem,
   createDefaultVideoEffectsConfigState
 } from 'feature_meeting';
 import {
   BUILTIN_VIDEO_EFFECT_SCHEMA_ID,
-  EffectSchemaGroupUi,
   MediaEffectsController,
   MediaEffectsControllerListener,
   MediaEffectsUiState,
@@ -62,7 +61,6 @@ import {
   VirtualBackgroundPresetUi,
   createDefaultVideoEffectConfig,
   defaultVirtualBgPresets,
-  parseEffectSchemaGroups,
   parseVirtualBackgroundModeWire,
   videoEffectConfigToJson
 } from 'core_media';
@@ -353,8 +351,8 @@ struct Index {
       CohavoraLogger.warn(LOG_TAG, 'probeSpeechProfile', err);
     });
   };
-  private readonly handleClearAiHistory = (): void => {
-    this.controller?.clearCurrentAccountAiHistory();
+  private readonly handleClearAiHistory = (): boolean => {
+    return this.controller?.clearCurrentAccountAiHistory() ?? false;
   };
   private readonly handleNavigateBackToCaller = (): void => {
     this.controller?.returnFromAiSettingsToCaller();
@@ -1077,45 +1075,6 @@ struct Index {
     this.detachSettingsEffectsListener();
   }
 
-  private resolveSettingsSchemaControlValue(
-    path: string,
-    defaultValue: string,
-    state: MediaEffectsUiState
-  ): string {
-    const targetPlugin: string = state.selectedSchemaPluginId.trim();
-    const isBuiltin: boolean = targetPlugin.length === 0 || targetPlugin === BUILTIN_VIDEO_EFFECT_SCHEMA_ID;
-    const rawJson: string = isBuiltin
-      ? videoEffectConfigToJson(state.videoConfig)
-      : state.videoConfig.externalPlugin.pluginParamsJson;
-    if (rawJson.trim().length === 0) {
-      return defaultValue;
-    }
-    try {
-      const parsed: Object | null = JSON.parse(rawJson) as Object | null;
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return defaultValue;
-      }
-      const segments: Array<string> = path.split('.');
-      let cursor: Object = parsed;
-      for (let i: number = 0; i < segments.length; i++) {
-        if (cursor === null || typeof cursor !== 'object' || Array.isArray(cursor)) {
-          return defaultValue;
-        }
-        const rec: Record<string, Object> = cursor as Record<string, Object>;
-        const nextVal: Object | undefined = rec[segments[i]];
-        if (nextVal === undefined) {
-          return defaultValue;
-        }
-        cursor = nextVal;
-      }
-      if (cursor !== null && typeof cursor !== 'object') {
-        return String(cursor);
-      }
-    } catch (_) {
-    }
-    return defaultValue;
-  }
-
   private syncSettingsEffectsFromState(state: MediaEffectsUiState): void {
     this.settingsEffectsLatestState = state;
     const cfg: VideoEffectConfigUi = state.videoConfig;
@@ -1195,30 +1154,7 @@ struct Index {
     }
     this.settingsEffectsPlugins = plugins;
 
-    const schemaGroups: Array<EffectSchemaGroupUi> = parseEffectSchemaGroups(state.selectedSchemaJson);
-    const controls: Array<VideoSchemaControlItem> = [];
-    for (let g: number = 0; g < schemaGroups.length; g++) {
-      const grp: EffectSchemaGroupUi = schemaGroups[g];
-      for (let p: number = 0; p < grp.properties.length; p++) {
-        const prop = grp.properties[p];
-        const opts: Array<VideoSchemaOptionItem> = [];
-        for (let o: number = 0; o < prop.options.length; o++) {
-          opts.push({ value: prop.options[o].value, label: prop.options[o].label });
-        }
-        controls.push({
-          key: prop.key,
-          path: prop.path,
-          type: prop.type,
-          label: prop.label,
-          currentValue: this.resolveSettingsSchemaControlValue(prop.path, prop.defaultValue, state),
-          minValue: prop.minValue,
-          maxValue: prop.maxValue,
-          stepValue: prop.stepValue,
-          options: opts
-        });
-      }
-    }
-    this.settingsEffectsSchemaControls = controls;
+    this.settingsEffectsSchemaControls = buildVideoSchemaControls(state);
     this.settingsEffectsE2eeRequired = state.e2eeRequired;
     this.settingsEffectsE2eeBlockedId = state.e2eeBlockedPluginId;
     this.settingsEffectsStatusMessage = state.lastActionError ? state.lastActionMessage : '';

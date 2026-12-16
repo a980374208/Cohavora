@@ -655,40 +655,29 @@ internal class AutomationWsHost(
                     val micOn = if (req.has("micOn")) req.optBoolean("micOn") else null
                     val camOn = if (req.has("camOn")) req.optBoolean("camOn") else null
 
-                    app.sessionController.joinMeeting(
+                    val admission = kotlinx.coroutines.CompletableDeferred<Pair<Boolean, String>>()
+                    app.sessionController.executeJoinMeeting(
                         meetingId = meetingId,
                         password = password,
+                        titleOverride = null,
                         micOn = micOn,
                         camOn = camOn,
                         enableE2ee = e2eeRequired,
-                        e2eeKey = e2eeKey
+                        e2eeKey = e2eeKey,
+                        displayNameOverride = null,
+                        onOutcome = { ok, message ->
+                            admission.complete(ok to if (ok) app.sessionController.uiState.value.activeMeetingId else message)
+                        }
                     )
-
                     scope.launch {
                         try {
-                            val settled = withTimeoutOrNull(20_000L) {
-                                delay(80L)
-                                while (true) {
-                                    val s = app.sessionController.uiState.value
-                                    val r = app.meetingEngine.uiState.value
-                                    if (!s.actionBusy && (r.hasActiveMeeting || s.activeMeetingId.isNotEmpty() || !s.statusMessage.isNullOrBlank())) {
-                                        return@withTimeoutOrNull Pair(s, r)
-                                    }
-                                    delay(50L)
-                                }
-                                @Suppress("UNREACHABLE_CODE")
-                                Pair(app.sessionController.uiState.value, app.meetingEngine.uiState.value)
-                            }
-                            if (settled == null) {
+                            val result = withTimeoutOrNull(20_000L) { admission.await() }
+                            if (result == null) {
                                 completeOnce(false, STATUS_TIMEOUT, "Timed out waiting for JoinMeeting admission.")
+                            } else if (!result.first || result.second.isEmpty()) {
+                                completeOnce(false, STATUS_INVALID_STATE, if (result.first) "JoinMeeting failed." else result.second)
                             } else {
-                                val (s, r) = settled
-                                val activeId = s.activeMeetingId.ifEmpty { r.meetingId }
-                                if (activeId.isNotEmpty()) {
-                                    completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true).put("meetingId", activeId))
-                                } else {
-                                    completeOnce(false, STATUS_INVALID_STATE, s.statusMessage ?: "JoinMeeting failed.")
-                                }
+                                completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true).put("meetingId", result.second))
                             }
                         } finally {
                             completeOnce(false, STATUS_SHUTTING_DOWN, "Cancelled during host shutdown.")
@@ -1192,6 +1181,116 @@ internal class AutomationWsHost(
                             .put("packId", packId ?: JSONObject.NULL)
                             .put("lastActionStatus", st.lastActionStatus)
                     )
+                }
+
+                "SetFrameTraceConfig" -> {
+                    val modeRaw = req.opt("mode")
+                    val mode = when (modeRaw) {
+                        is Number -> modeRaw.toInt()
+                        is String -> when (modeRaw.trim().lowercase()) {
+                            "off", "0" -> 0
+                            "normal", "1" -> 1
+                            "diagnostic", "diag", "2" -> 2
+                            else -> -1
+                        }
+                        null, JSONObject.NULL -> 0
+                        else -> -1
+                    }
+                    if (mode !in 0..2) {
+                        completeOnce(false, STATUS_INVALID_FIELD, "mode must be 0..2 or off/normal/diagnostic.")
+                        return
+                    }
+                    val enablePacketTrailer = if (req.has("enablePacketTrailer")) {
+                        req.optBoolean("enablePacketTrailer", mode != 0)
+                    } else {
+                        mode != 0
+                    }
+                    val sampleIntervalMs = req.optInt("sampleIntervalMs", 0)
+                    val diagnosticDurationMs = req.optInt("diagnosticDurationMs", 0)
+                    val maxBytesPerSec = req.optInt("maxBytesPerSec", 0)
+                    val sfuTrailerStripVerified = req.optBoolean("sfuTrailerStripVerified", false)
+                    if (sampleIntervalMs < 0 || diagnosticDurationMs < 0 || maxBytesPerSec < 0) {
+                        completeOnce(false, STATUS_INVALID_FIELD, "FrameTrace intervals and budget must be non-negative.")
+                        return
+                    }
+                    app.meetingEngine.setFrameTraceConfig(
+                        mode = mode,
+                        enablePacketTrailer = enablePacketTrailer,
+                        sampleIntervalMs = sampleIntervalMs,
+                        diagnosticDurationMs = diagnosticDurationMs,
+                        maxBytesPerSec = maxBytesPerSec,
+                        sfuTrailerStripVerified = sfuTrailerStripVerified
+                    ) { rc, applied ->
+                        completeOnce(
+                            rc == 0,
+                            if (rc == 0) STATUS_OK else STATUS_INVALID_STATE,
+                            if (rc == 0) null else "setFrameTraceConfig failed ($rc)",
+                            data = JSONObject()
+                                .put("ok", rc == 0)
+                                .put("status", rc)
+                                .put("mode", mode)
+                                .put("enablePacketTrailer", enablePacketTrailer)
+                                .put("applied", applied)
+                        )
+                    }
+                }
+
+                "GetFrameTraceSnapshot" -> {
+                    app.meetingEngine.getFrameTraceSnapshotJson { json ->
+                        if (json != null) {
+                            val parsed = runCatching { JSONObject(json) }.getOrNull()
+                            if (parsed != null) {
+                                completeOnce(
+                                    true,
+                                    STATUS_OK,
+                                    data = JSONObject().put("ok", true).put("snapshot", parsed)
+                                )
+                            } else {
+                                completeOnce(
+                                    false,
+                                    STATUS_INTERNAL_ERROR,
+                                    "Malformed FrameTrace snapshot JSON.",
+                                    data = JSONObject().put("ok", false).put("snapshot", JSONObject.NULL)
+                                )
+                            }
+                        } else {
+                            completeOnce(
+                                true,
+                                STATUS_OK,
+                                data = JSONObject().put("ok", false).put("snapshot", JSONObject.NULL)
+                            )
+                        }
+                    }
+                }
+
+                "JoinLiveKitRoom" -> {
+                    if (!isOptInBuild()) {
+                        completeOnce(false, STATUS_INVALID_STATE, "JoinLiveKitRoom requires opt-in debug/dev build.")
+                        return
+                    }
+                    val url = req.optString("url", "").trim()
+                    val token = req.optString("token", "").trim()
+                    if (url.isEmpty() || token.isEmpty()) {
+                        completeOnce(false, STATUS_INVALID_FIELD, "url and token are required.")
+                        return
+                    }
+                    val meetingId = req.optString("meetingId", "direct").trim().ifEmpty { "direct" }
+                    val title = req.optString("title", "FrameTrace Direct").trim().ifEmpty { "FrameTrace Direct" }
+                    val allowInsecure = req.optBoolean("allowInsecure", true)
+                    val micOn = req.optBoolean("micOn", false)
+                    val camOn = req.optBoolean("camOn", false)
+                    val displayName = req.optString("displayName", "android").trim().ifEmpty { "android" }
+                    app.sessionController.joinDirectLiveKitForAutomation(
+                        url = url,
+                        token = token,
+                        meetingId = meetingId,
+                        title = title,
+                        allowInsecure = allowInsecure,
+                        micOn = micOn,
+                        camOn = camOn,
+                        localDisplayName = displayName
+                    )
+                    completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true).put("meetingId", meetingId))
                 }
 
                 "RequestAppQuit" -> {

@@ -599,6 +599,8 @@ struct Snapshot {
     bool ui_probe_in_flight = false;
 
     bool stats_sampling_enabled = false;
+    PipelineWindowPtr pipeline_latency;
+    bool pipeline_reused = false;
     bool stats_in_flight = false;
     std::uint32_t actual_pc_count = 0;
     std::uint32_t successful_pc_count = 0;
@@ -1221,6 +1223,7 @@ public:
     SessionTelemetry& operator=(const SessionTelemetry&) = delete;
 
     std::uint64_t generation() const noexcept { return session_generation_; }
+    Clock::time_point session_started_at() const noexcept { return session_started_at_; }
     bool Submit(Event event);
     std::string StartOperation(
         OperationKind kind,
@@ -1461,6 +1464,7 @@ private:
         std::uint64_t pli = 0;
         std::uint64_t fir = 0;
         std::uint32_t availability_mask = 0;
+        std::int64_t native_ms = 0;
         Clock::time_point observed_at{};
         bool initialized = false;
     };
@@ -1477,6 +1481,7 @@ private:
         std::uint64_t bytes_sent = 0;
         std::uint64_t bytes_received = 0;
         std::uint8_t availability_mask = 0;
+        std::int64_t native_ms = 0;
         Clock::time_point observed_at{};
         bool initialized = false;
     };
@@ -1715,7 +1720,11 @@ private:
     asio::steady_timer stats_timer_;
     std::chrono::milliseconds stats_interval_{std::chrono::seconds(1)};
     std::chrono::milliseconds stale_after_{std::chrono::seconds(3)};
+    void InvalidateStatsOnStrand();
+    std::uint64_t stats_epoch_ = 0;
+    std::uint64_t in_flight_epoch_ = 0;
     bool stats_started_ = false;
+    Clock::time_point pipeline_enabled_at_{};
     bool stats_in_flight_ = false;
     ResourceProvider resource_provider_;
     UiProbeDispatcher ui_probe_dispatcher_;

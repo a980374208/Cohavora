@@ -123,10 +123,10 @@ public:
     void SetFrameInterceptor(std::shared_ptr<IVideoFrameInterceptor> interceptor);
     // Immediately blocks new frames from entering the interceptor without waiting on UI thread.
     void DisableFrameInterceptor() noexcept {
-        has_interceptor_.store(false, std::memory_order_release);
+        has_interceptor_.store(false);
     }
     bool HasInFlightInterceptor() const noexcept {
-        return interceptor_in_flight_.load(std::memory_order_acquire) != 0u;
+        return interceptor_in_flight_.load() != 0u;
     }
     void ClearFrameInterceptor();
     void SwapOnStop() noexcept;
@@ -151,7 +151,8 @@ private:
     std::atomic<std::uint32_t> interceptor_in_flight_{0};
     std::atomic<bool> e2ee_required_{false};
     mutable std::mutex interceptor_write_mutex_;
-    std::shared_ptr<IVideoFrameInterceptor> interceptor_owner_;
+    struct InterceptorBinding;
+    std::shared_ptr<InterceptorBinding> interceptor_owner_;
     mutable std::mutex sink_mutex_;
     std::vector<FrameSink> sinks_;
     std::vector<std::weak_ptr<Subscription::State>> subscriptions_;

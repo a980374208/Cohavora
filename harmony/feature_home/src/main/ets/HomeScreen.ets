@@ -71,8 +71,6 @@ import {
 import { MeetingHistoryDelegate, ScheduleMeetingDelegate } from './ScheduleMeetingDelegate';
 import {
   HomeMinutesHistoryDelegate,
-  copilotMessageKey,
-  sameHomeCopilotMessage,
   sameSavedMinutesItem,
   savedMinutesKey
 } from './mvd/HomeCopilotDelegates';
@@ -236,7 +234,7 @@ export struct HomeScreen {
   @Prop actionBusy: boolean = false;
   @Prop userSettings: UserSettings = createDefaultUserSettings();
   @Prop savedE2eeKey: string = '';
-  @Prop @Watch('onCopilotMessagesPropChanged') copilotMessages: Array<CopilotMessageUi> = [];
+  @Prop copilotMessages: Array<CopilotMessageUi> = [];
   @Prop copilotBusy: boolean = false;
   @Prop copilotConversationState: CopilotConversationUiState = createIdleCopilotConversationState();
   @Prop copilotEndpointConfigured: boolean = false;
@@ -294,8 +292,6 @@ export struct HomeScreen {
   onCancelCopilotVoiceInput: (() => void) | undefined = undefined;
   onClearCopilotVoiceInputError: (() => void) | undefined = undefined;
 
-  copilotDataSource: CohavoraLazyDataSource<CopilotMessageUi> =
-    new CohavoraLazyDataSource<CopilotMessageUi>();
   savedMinutesDataSource: CohavoraLazyDataSource<SavedMeetingMinutesItem> =
     new CohavoraLazyDataSource<SavedMeetingMinutesItem>();
   activeSessionsDataSource: CohavoraLazyDataSource<ActiveSessionInfo> =
@@ -303,10 +299,8 @@ export struct HomeScreen {
 
   @State scheduleCount: number = 0;
   @State historyCount: number = 0;
-  @State copilotCount: number = 0;
   @State savedMinutesCount: number = 0;
   @State activeSessionsCount: number = 0;
-  @State copilotSnapshot: Array<CopilotMessageUi> = [];
   @State savedMinutesSnapshot: Array<SavedMeetingMinutesItem> = [];
   @State inspectedMinutes: SavedMeetingMinutesItem | null = null;
   @State isWideLayout: boolean = false;
@@ -379,7 +373,7 @@ export struct HomeScreen {
     this.syncFallbackCatalogIfNeeded();
     this.scheduleCount = this.scheduleDataSource.totalCount();
     this.historyCount = this.historyDataSource.totalCount();
-    this.syncCopilotAndMinutesDataSources();
+    this.syncMinutesDataSource();
     this.syncActiveSessionsDataSource();
     this.lastHandledReopenCopilotNonce = this.reopenCopilotNonce;
   }
@@ -391,12 +385,8 @@ export struct HomeScreen {
     }
   }
 
-  onCopilotMessagesPropChanged(): void {
-    this.syncCopilotAndMinutesDataSources();
-  }
-
   onSavedMinutesPropChanged(): void {
-    this.syncCopilotAndMinutesDataSources();
+    this.syncMinutesDataSource();
   }
 
   onOpenMinutesHistorySignalChanged(): void {
@@ -418,15 +408,7 @@ export struct HomeScreen {
     this.activeSessionsCount = this.activeSessionsDataSource.totalCount();
   }
 
-  private syncCopilotAndMinutesDataSources(): void {
-    this.copilotDataSource.updateItems(
-      this.copilotMessages,
-      copilotMessageKey,
-      sameHomeCopilotMessage
-    );
-    this.copilotSnapshot = this.copilotDataSource.getAllSnapshot();
-    this.copilotCount = this.copilotSnapshot.length;
-
+  private syncMinutesDataSource(): void {
     this.savedMinutesDataSource.updateItems(
       this.savedMinutesList,
       savedMinutesKey,
@@ -513,8 +495,8 @@ export struct HomeScreen {
 
   private countPendingCopilotActions(): number {
     let total: number = 0;
-    for (let i: number = 0; i < this.copilotSnapshot.length; i++) {
-      const msg: CopilotMessageUi = this.copilotSnapshot[i];
+    for (let i: number = 0; i < this.copilotMessages.length; i++) {
+      const msg: CopilotMessageUi = this.copilotMessages[i];
       if (msg.pendingActions !== undefined && msg.pendingActions.length > 0) {
         for (let j: number = 0; j < msg.pendingActions.length; j++) {
           const act: CopilotPendingActionUi = msg.pendingActions[j];
@@ -531,8 +513,8 @@ export struct HomeScreen {
 
   private exportLobbyCopilotMarkdownFallback(): void {
     const lines: Array<string> = [`# ${this.t('copilot_lobby_title')}`];
-    for (let i: number = 0; i < this.copilotSnapshot.length; i++) {
-      const m: CopilotMessageUi = this.copilotSnapshot[i];
+    for (let i: number = 0; i < this.copilotMessages.length; i++) {
+      const m: CopilotMessageUi = this.copilotMessages[i];
       const speaker: string = m.role === 'user'
         ? this.t('copilot_user_label')
         : (m.role === 'error' ? this.t('copilot_error_label') : this.t('copilot_assistant_label'));
@@ -1951,7 +1933,7 @@ export struct HomeScreen {
     HomeAssistantEntryCard({
       pendingCount: this.countPendingCopilotActions(),
       busy: this.copilotBusy || this.copilotConversationState.streaming,
-      messageCount: this.copilotCount,
+      messageCount: this.copilotMessages.length,
       inMeetingPaused: this.hasActiveMeeting,
       onOpen: () => {
         this.openAiCopilotSheet();
@@ -2160,7 +2142,7 @@ export struct HomeScreen {
       CopilotChatPanel({
         themeMode: this.themeMode,
         appLangCode: this.appLangCode,
-        messages: this.copilotSnapshot,
+        messages: this.copilotMessages,
         conversationState: this.resolvedCopilotConversationState(),
         inMeeting: false,
         e2eeEnabled: false,
@@ -2844,6 +2826,8 @@ export struct HomeScreen {
       }
     })
     .bindSheet($$this.sheetVisible, this.renderActiveSheetBuilder(), {
+      keyboardAvoidMode: this.activeSheet === HomeActiveSheet.AI_COPILOT
+        ? SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE : SheetKeyboardAvoidMode.TRANSLATE_AND_SCROLL,
       height: (this.activeSheet === HomeActiveSheet.AI_COPILOT || this.activeSheet === HomeActiveSheet.ACTIVE_SESSIONS)
         ? SheetSize.LARGE
         : SheetSize.FIT_CONTENT,

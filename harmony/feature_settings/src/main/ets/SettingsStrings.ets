@@ -459,7 +459,8 @@ addSetStr('ai_info_captions_body', '支持双语并列、仅看译文与仅看�
 addSetStr('ai_clear_history_btn', '清除当前账号 AI 对话历史', 'Clear Account AI Chat History');
 addSetStr('ai_clear_history_title', '清除 AI 对话历史？', 'Clear AI Chat History?');
 addSetStr('ai_clear_history_desc', '将清空当前账号保存在本地的所有 AI 助手会话记录，服务商配置与密钥不受影响。', 'Clears locally saved AI assistant conversations for this account. Profiles and keys remain intact.');
-addSetStr('ai_clear_history_done', '已请求清除当前账号 AI 对话历史', 'Cleared saved AI chat history');
+addSetStr('ai_clear_history_done', '已清除当前账号 AI 对话历史', 'Cleared saved AI chat history');
+addSetStr('ai_clear_history_failed', '未能清除全部 AI 对话历史，请重试。', 'Could not clear all saved AI chat history. Please retry.');
 
 addSetStr('search_ai_profiles_title', 'AI 多配置档管理', 'AI Configuration Profiles');
 addSetStr('search_ai_profiles_sub', '切换、新建、复制或删除独立的模型服务商配置档', 'Switch, create, duplicate, or delete isolated provider profiles');

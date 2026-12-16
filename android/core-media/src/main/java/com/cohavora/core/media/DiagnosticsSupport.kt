@@ -9,6 +9,7 @@ import com.cohavora.core.model.MeetingRoomUiState
 import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.VideoRendererMetrics
 import com.cohavora.core.network.SafeLogRedactor
+import com.cohavora.kernel.CohavoraLog
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -187,7 +188,8 @@ object AndroidDiagnosticsExporter {
         generatedAtMs: Long = System.currentTimeMillis(),
         crashEvidence: List<CrashEvidenceRecord> = CrashEvidenceStore.snapshot(),
         liveTicker: MeetingLiveTickerUi? = null,
-        rendererMetrics: VideoRendererMetrics = roomState.rendererMetrics
+        rendererMetrics: VideoRendererMetrics = roomState.rendererMetrics,
+        frameTraceSnapshotJson: String? = null
     ): RedactedReport {
         val root = JSONObject()
         root.put("schemaVersion", 1)
@@ -224,7 +226,7 @@ object AndroidDiagnosticsExporter {
         root.put(
             "meeting",
             JSONObject().apply {
-                put("meetingId", SafeLogRedactor.redactText(roomState.meetingId))
+                put("meetingId", roomState.meetingId.takeIf { it.isNotEmpty() }?.let(CohavoraLog::ref).orEmpty())
                 put("startupPhase", roomState.startupPhase.name)
                 put("startupOutcome", roomState.startupOutcome.name)
                 put("audioStartupState", roomState.audioStartupState.name)
@@ -274,8 +276,69 @@ object AndroidDiagnosticsExporter {
                 put("audioCodec", SafeLogRedactor.redactText(q.audioCodec))
                 put("audioJitterBufferMs", q.audioJitterBufferMs)
                 put("audioConcealmentPercent", q.audioConcealmentPercent)
+                put("audioConcealedSamples", q.audioConcealedSamples)
+                put("audioTotalSamples", q.audioTotalSamples)
                 put("transportProtocol", SafeLogRedactor.redactText(q.transportProtocol))
                 put("peerConnectionCount", q.peerConnectionCount)
+                put("windowReady", q.windowReady)
+                put("statsCachedReport", q.statsCachedReport)
+                if (q.audioPlayoutMs.isFinite() && q.audioPlayoutMs >= 0.0) {
+                    put("audioPlayoutMs", q.audioPlayoutMs)
+                }
+                q.audioPlayoutStage?.let { stage ->
+                    put("audioPlayoutStage", JSONObject().apply {
+                        if (stage.ms.isFinite() && stage.ms >= 0.0) put("value", stage.ms)
+                        put("availability", SafeLogRedactor.redactText(stage.availability))
+                        put("reason", SafeLogRedactor.redactText(stage.reason))
+                        stage.sampleCount?.let { put("sampleCount", it) }
+                    })
+                }
+                put("pipelineLatency", JSONArray().apply {
+                    for (row in q.pipelineLatency) {
+                        put(JSONObject().apply {
+                            if (row.trackIndex > 0L) {
+                                put("trackIndex", row.trackIndex)
+                            } else if (row.trackRef.isNotBlank()) {
+                                put("trackRef", row.trackRef)
+                            } else if (row.trackSid.isNotBlank()) {
+                                put("trackRef", CohavoraLog.ref(row.trackSid))
+                            }
+                            put("local", row.local)
+                            if (row.local) {
+                                put("captureOverwrittenTotal", row.captureOverwrittenTotal)
+                            } else {
+                                row.remoteAgeMs?.let { put("remoteAgeMs", it) }
+                            }
+                            if (row.stages.isNotEmpty()) {
+                                val stagesJson = JSONObject()
+                                row.stages.forEach { (k, st) ->
+                                    stagesJson.put(k, JSONObject().apply {
+                                        if (st.ms.isFinite() && st.ms >= 0.0) put("value", st.ms)
+                                        put("availability", SafeLogRedactor.redactText(st.availability))
+                                        put("reason", SafeLogRedactor.redactText(st.reason))
+                                        st.sampleCount?.let { put("sampleCount", it) }
+                                        st.resolutionUs?.let { put("resolutionUs", it) }
+                                    })
+                                }
+                                put("metrics", stagesJson)
+                            } else {
+                                fun putStageVal(k: String, v: Double) {
+                                    if (v.isFinite() && v >= 0.0) put(k, v)
+                                }
+                                putStageVal("captureMs", row.captureMs)
+                                putStageVal("encodeMs", row.encodeMs)
+                                putStageVal("sendQueueMs", row.sendQueueMs)
+                                putStageVal("linkRttMs", row.linkRttMs)
+                                putStageVal("networkRttEstimateMs", row.networkRttEstimateMs)
+                                putStageVal("assemblyMs", row.assemblyMs)
+                                putStageVal("jitterBufferMs", row.jitterBufferMs)
+                                putStageVal("decodeMs", row.decodeMs)
+                                putStageVal("renderMs", row.renderMs)
+                                putStageVal("renderDrawMs", row.renderDrawMs)
+                            }
+                        })
+                    }
+                })
             }
         )
 
@@ -331,6 +394,9 @@ object AndroidDiagnosticsExporter {
         }
         root.put("crash_evidence_count", crashEvidenceArray.length())
         root.put("crash_evidence", crashEvidenceArray)
+        FrameTraceSnapshotParser.sanitizeRawJson(frameTraceSnapshotJson)?.let {
+            root.put("frameTrace", it)
+        }
         return RedactedReport(root.toString(2))
     }
 
@@ -354,9 +420,11 @@ object AndroidDiagnosticsExporter {
                 "e2ee=${roomState.e2eeEnabled} audio=${SafeLogRedactor.redactText(roomState.activeAudioDeviceLabel.ifBlank { roomState.audioRoute.label })}"
         )
         if (qos.available) {
+            val upText = if (qos.uplinkKbps >= 0) "${qos.uplinkKbps}kbps" else "-"
+            val downText = if (qos.downlinkKbps >= 0) "${qos.downlinkKbps}kbps" else "-"
             sb.appendLine(
                 "QoS: tier=${qos.qualityTier.name} rtt=${formatNum(qos.rttMs)}ms jitter=${formatNum(qos.jitterMs)}ms " +
-                    "loss=${formatNum(qos.packetLossPercent)}% up=${qos.uplinkKbps}kbps down=${qos.downlinkKbps}kbps " +
+                    "loss=${formatNum(qos.packetLossPercent)}% up=$upText down=$downText " +
                     "send=${SafeLogRedactor.redactText(qos.videoSendResolution)}@${qos.videoSendFps.toInt()}(${SafeLogRedactor.redactText(qos.videoSendCodec)})"
             )
         } else {
@@ -398,8 +466,22 @@ object AndroidDiagnosticsExporter {
     ): File {
         val dir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val outFile = File(dir, "cohavora-diag-$stamp.json")
-        outFile.writeText(report.text, Charsets.UTF_8)
+        var outFile = File(dir, "cohavora-diag-$stamp.json")
+        if (outFile.exists()) {
+            for (copy in 2..16) {
+                val candidate = File(dir, "cohavora-diag-$stamp-$copy.json")
+                if (!candidate.exists()) {
+                    outFile = candidate
+                    break
+                }
+            }
+        }
+        val tmpFile = File(dir, ".cohavora-diag-$stamp-${System.nanoTime()}.tmp")
+        tmpFile.writeText(report.text, Charsets.UTF_8)
+        if (!tmpFile.renameTo(outFile)) {
+            outFile.writeText(report.text, Charsets.UTF_8)
+            runCatching { tmpFile.delete() }
+        }
 
         val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
             ?.sortedByDescending { it.lastModified() }

@@ -119,6 +119,7 @@ void TelemetryPanelModel::Reconcile(std::span<const SafeTelemetryRecordPtr> reco
         if(cached!=cache.end()) { next.push_back(*cached->second); continue; }
         const auto &s = record->snapshot;
         Sample sample{record, s.generated_at, s.revision, s.counter_resets, {}};
+        sample.samplingEnabled=s.stats_sampling_enabled;
         sample.renderEventDrops=s.render_timeline_event_drops;
         auto put = [&](MetricId id, auto value, Availability native, int domain,
                        bool supported = true, bool partial = false) {
@@ -252,7 +253,7 @@ PanelFramePtr TelemetryPanelModel::BuildFrame(int windowSeconds, TelemetryClock:
 }
 
 std::shared_ptr<PanelFrame> TelemetryPanelModel::BuildMutableFrame(
-        int windowSeconds, TelemetryClock::time_point now) {
+        int windowSeconds, TelemetryClock::time_point now, std::optional<TelemetryPage> page) {
     auto frame = std::make_shared<PanelFrame>();
     const int seconds=historySeconds_ ? historySeconds_ : (windowSeconds==0?300:std::clamp(windowSeconds,1,300));
     frame->end = now; frame->begin = now-std::chrono::seconds(seconds);
@@ -263,7 +264,9 @@ std::shared_ptr<PanelFrame> TelemetryPanelModel::BuildMutableFrame(
     frame->timeline=timeline_;
     if (!history.empty()) {
         frame->waiting = false;
+        frame->samplingEnabled = history.back().samplingEnabled;
         frame->sourceRevision = history.back().revision;
+        frame->sourceRecord = history.back().origin.lock();
         frame->renderEventDrops = history.back().renderEventDrops;
         frame->readings = history.back().readings;
         frame->retainedSeconds = int(std::chrono::duration_cast<std::chrono::seconds>(
@@ -273,7 +276,16 @@ std::shared_ptr<PanelFrame> TelemetryPanelModel::BuildMutableFrame(
         auto &series = frame->series[i]; series.id = static_cast<MetricId>(i);
         TelemetryClock::time_point previous{}; std::uint64_t resets=0,scope=0;
 
-        for (const auto &s : history) {
+        const bool plotted = !page ||
+            (*page == TelemetryPage::Overview && (series.id <= MetricId::Send ||
+                series.id == MetricId::Cpu || series.id == MetricId::PrivateMemory)) ||
+            (*page == TelemetryPage::Network && (frame->samplingEnabled
+                ? series.id <= MetricId::Retransmit
+                : series.id == MetricId::Cpu || series.id == MetricId::PrivateMemory)) ||
+            (*page == TelemetryPage::Audio && series.id >= MetricId::AudioDelay && series.id <= MetricId::Concealment) ||
+            (*page == TelemetryPage::Resources && series.id >= MetricId::Cpu && series.id <= MetricId::WorkingSet) ||
+            (*page == TelemetryPage::Video && series.id == MetricId::WindowSubmitFps);
+        if (plotted) for (const auto &s : history) {
             const auto &r = s.readings[i];
             auto value = r.PlotValue(series.id);
             // Unavailability starts at the observation, not retroactively at the
@@ -309,6 +321,7 @@ std::shared_ptr<PanelFrame> TelemetryPanelModel::BuildMutableFrame(
     if (historySeconds_ && !chartHistoryBegin_ && hasHistory) chartHistoryBegin_=availableBegin;
     if (historySeconds_ && chartHistoryBegin_) frame->begin=std::max(frame->begin,*chartHistoryBegin_);
     else if (hasHistory) frame->begin = std::max(frame->begin, availableBegin);
+    if (page && *page != TelemetryPage::Video) return frame;
     auto &hist=frame->histogram;
     if(!history.empty()) {
         const auto &latest=history.back().window;

@@ -114,7 +114,7 @@ export interface SettingsCallbacks {
   onDeleteProfile?: (scope: AiSettingsProfileScope, id: string) => void;
   onProbeChat?: (profile: AiAgentProfile, draftKey?: string) => void;
   onProbeSpeech?: (endpointUrl: string, model: string, draftKey?: string) => void;
-  onClearAiHistory?: () => void;
+  onClearAiHistory?: () => boolean;
   onNavigateBackToCaller?: () => void;
   onConsumeNavRequest?: () => void;
 }
