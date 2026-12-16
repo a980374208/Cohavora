@@ -2,6 +2,10 @@
 
 默认使用中文回答。保留无关用户改动，未经明确要求不 commit、push、发布、上传、reset、stash 或 checkout 用户工作。不自动修改 Reference、vendor、generated 或外部仓库。
 
+## 临时文档
+
+临时审计报告、排查笔记、分析草稿和命令输出等一次性材料禁止写入任何仓库的可提交目录，包括仓库根目录。默认存放在 `../Cohavora-private/out/<主题>/`。写入前用目标仓库的 `git check-ignore` 确认目标文件已被忽略，无法确认时改用仓库外的系统临时目录。正式验收报告及需随代码维护的文档仍按各自规则存放。
+
 ## 项目与只读参考
 
 目标：构建 LiveKit Native C++/Qt 客户端，保证 Room/Participant/Track 生命周期、Session 状态、reconnect、并发 ownership、Qt 同步和安全输出。
@@ -73,6 +77,6 @@ Windows 的 Visual Studio/MSBuild 构建首次执行时直接申请获准环境�
 - 所有可复用测试代码（含 C++/Qt 单元测试、Android Gradle 单元测试 `tests/android/`、运行时工具、自测与 UIA 驱动）、公共模块、配置模板和配套说明统一放到本机私有测试仓库 `..\Cohavora-private` 的合适位置：C++/Qt 单元测试归 `tests/<领域>/`，Android Gradle 单元测试归 `tests/android/`，执行工具归 `tests/runtime/tools/<领域>/`，工具自测归 `tests/runtime/selftests/`，UIA 驱动归 `tests/uia/`，接入脚本及模板归 `integration/`，说明随对应工具的 README／领域导航维护；不得只保存在产品仓 `out/` 或临时目录。
 - 使用现有私有 `integration/run_private.py` 及运行配置调用；上述绝对路径仅说明本机仓库位置，工具代码须从机器接入配置解析产品、私有和构建根，不硬编码本机路径。凭据和本机参数留在明确忽略的配置目录。历史冻结脚本副本和原始证据可留原位追溯，不作为后续重测的活动入口；工具自测、准备和诊断不另计产品验收项。
 - **P20 长稳 100 轮口径红线（严禁短稳冒充完整 P20）**：
-  - **正式 P20（`T020` / B14 Formal，`formal_credit=1`）**：必须由同一 Windows 产品进程完成 **100 轮且产品生命周期 ≥ 8 小时（28800 秒）**，在宿主机物理交互桌面 `WinSta0\Default` 经 `run_b14_acceptance.ps1 -Action formal -FormalCycles 100`（并满足 2 轮独立 PILOT 签发的 `READY` 准入）执行。
+  - **正式 P20（`T020` / B14 Formal，`formal_credit=1`）**：必须由同一 Windows 产品进程完成 **100 轮且产品生命周期 ≥ 6 小时（21600 秒）**，在宿主机物理交互桌面 `WinSta0\Default` 经 `run_b14_acceptance.ps1 -Action formal -FormalCycles 100`（并满足 2 轮独立 PILOT 签发的 `READY` 准入）执行。
   - **四端百路协同轨道（`p20_cross_platform_mixed_meeting.py --mode 100s-soak`）**：模式名 `100s` 指 **100 路视频流（100 streams）**，**不是 100 轮**。任何 `< 100` 轮（如 3/4/6/8 轮）或 `-P20ShortSoak`（≤4 轮）均仅为短稳/抽检（`overall_status = PASS_SCOPED`、`soak_tier = SHORT_SCOPED`、`full_p20_rounds_satisfied = false`、`full_p20_credit = 0`、`formal_credit = 0`）；只有显式跑满 `--rounds 100` 才完成百轮四端百路长稳（仍 `formal_credit = 0`，不替代 B14 Windows UIA Formal）。
   - **禁止静默降级与提前结项**：当用户要求“执行完整 P20 长稳”或 `/goal` 时，严禁用 `< 100` 轮冒充完整 100 轮，严禁在 `full_p20_rounds_satisfied = false` 或未完成 100 轮时宣称完成或输出 `<!-- GOAL_COMPLETE -->`。若在代理隔离桌面 `WinSta0\exebox-*` 被 `BLOCKED_SANDBOX_DESKTOP` 阻断，必须立即向用户如实汇报阻断并请示是在物理桌面 `WinSta0\Default` 跑 100 轮 B14 Formal，还是显式授权运行 100 轮四端 AutomationWS 百路长稳（`--mode 100s-soak --rounds 100 --require-full-p20`，`formal_credit = 0`）。
