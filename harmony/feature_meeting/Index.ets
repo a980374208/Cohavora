@@ -48,6 +48,7 @@ export {
   VideoPluginCatalogItem,
   VideoSchemaOptionItem,
   VideoSchemaControlItem,
+  buildVideoSchemaControls,
   VideoEffectsSheetStrings,
   defaultVideoEffectsSheetStrings,
   createPlaceholderVirtualBgPreset,

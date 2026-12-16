@@ -47,7 +47,9 @@ public:
                         const livekit::VideoCaptureOptions& in_options,
                         livekit::VideoFrame& out_frame,
                         livekit::VideoCaptureOptions& out_options) override {
-        if (!pipeline_ || !pipeline_->ShouldProcess()) {
+        if (!pipeline_) return false;
+        auto lease = pipeline_->TryAcquireFrameLease();
+        if (!lease || !pipeline_->ShouldProcess()) {
             return false;
         }
         if (in_frame.width() <= 0 || in_frame.height() <= 0) {
@@ -202,8 +204,7 @@ public:
     void OnSourceStopped() noexcept override {
         if (pipeline_) {
             pipeline_->Stop();
-        }
-        if (renderer_) {
+        } else if (renderer_) {
             renderer_->ReleaseResources();
         }
     }

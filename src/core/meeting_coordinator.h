@@ -64,10 +64,15 @@ class VideoEffectPipeline;
 
 namespace OpenMeeting {
 
+QVariantMap ProjectPipelineLatency(
+    const livekit::telemetry::Snapshot &snapshot,
+    std::chrono::steady_clock::time_point presentedAt);
 QVariantMap ProjectTelemetrySnapshot(
     const livekit::telemetry::Snapshot &snapshot);
 livekit::SignalOptions ProductionMeetingSignalOptions(
     bool allowInsecureTransport);
+bool FrameTracePacketTrailerEnabledForNextSession() noexcept;
+void SetFrameTracePacketTrailerEnabledForNextSession(bool enabled) noexcept;
 
 enum class MeetingState {
     Idle,               // Idle / ready
@@ -835,6 +840,7 @@ private:
     std::shared_ptr<livekit::Room> _room;
     std::shared_ptr<CoordinatorRoomListener> _roomListener;
     std::atomic<bool> _sessionRunning{false};
+    bool _sessionFrameTraceTrailerEnabled = false;
     // Qt-thread owned session state. Startup and transport recovery complete on
     // separate callbacks, so neither may independently clear Reconnecting.
     std::shared_ptr<livekit::diagnostic::UiTimingMeasurement> _pageTiming;

@@ -431,17 +431,25 @@ QPushButton[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="l
 
 QPushButton[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][objectName="closeBtn"],
 [uiStyle="login-dialog-this"] QPushButton[objectName="closeBtn"] {
-    background: transparent;
-    border: none;
-    color: @text-muted@;
-    border-radius: 8px;
+    background: @surface@;
+    border: 1px solid @border@;
+    border-radius: 18px;
     padding: 0;
 }
 
 QPushButton[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][objectName="closeBtn"]:hover,
 [uiStyle="login-dialog-this"] QPushButton[objectName="closeBtn"]:hover {
     background: @danger-soft@;
-    color: @danger@;
+    border-color: @danger@;
+}
+
+[uiStyle="login-dialog-this"] QPushButton[objectName="closeBtn"]:pressed {
+    background: @danger-soft@;
+    border: 2px solid @danger@;
+}
+
+[uiStyle="login-dialog-this"] QPushButton[objectName="closeBtn"]:focus {
+    border: 2px solid @accent@;
 }
 
 QCheckBox[uiStyle="login-dialog-this"][uiStyle="login-dialog-this"][uiStyle="login-dialog-this"],

@@ -87,6 +87,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -139,6 +140,7 @@ import com.cohavora.core.designsystem.CohavoraComboBox
 import com.cohavora.core.designsystem.LocalAppLanguage
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.hasCompactImeViewport
 import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.kernel.KernelInfoProvider
@@ -322,7 +324,7 @@ fun SettingsScreen(
             )
         }
     },
-    onClearSavedAiHistory: () -> Unit = {},
+    onClearSavedAiHistory: () -> Boolean = { false },
     onResetAiAdvancedDefaults: () -> Unit = {
         onUpdateActiveAiProfile { cur ->
             cur.copy(
@@ -641,7 +643,7 @@ fun SettingsScreen(
     var showCreateSpeechProfileDialog by rememberSaveable { mutableStateOf(false) }
     var pendingDeleteSpeechProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     var showClearHistoryDialog by rememberSaveable { mutableStateOf(false) }
-    var historyClearedFeedback by rememberSaveable { mutableStateOf(false) }
+    var historyClearedFeedback by remember { mutableStateOf<Boolean?>(null) }
     var activeAiInfoDialog by remember { mutableStateOf<Pair<AppStringRef, AppStringRef>?>(null) }
 
     var fetchingModels by remember { mutableStateOf(false) }
@@ -821,6 +823,7 @@ fun SettingsScreen(
     }
 
     val isWide = rememberIsExpandedLayout()
+    val compactIme = hasCompactImeViewport()
     val activeDetailPage = if (isWide && currentPage == SettingsPage.Root) SettingsPage.General else currentPage
 
     LaunchedEffect(navRequest) {
@@ -1459,7 +1462,7 @@ fun SettingsScreen(
 
     val renderRootPane: @Composable (selectedCategory: SettingsPage?, paneModifier: Modifier) -> Unit = { selectedCategory, paneModifier ->
         Column(modifier = paneModifier) {
-            EffectBox(EffectScene.Panel, renderBackground = selectedCategory == null) {
+            if (compactIme) Spacer(Modifier.statusBarsPadding()) else EffectBox(EffectScene.Panel, renderBackground = selectedCategory == null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1849,8 +1852,7 @@ fun SettingsScreen(
 
     val renderDetailPane: @Composable (page: SettingsPage, showBackButton: Boolean, paneModifier: Modifier) -> Unit = { page, showBackButton, paneModifier ->
         Column(modifier = paneModifier) {
-            // Secondary subpage top bar: optional Back + title + status badge
-            EffectBox(EffectScene.Panel, renderBackground = true) {
+            if (compactIme) Spacer(Modifier.statusBarsPadding()) else EffectBox(EffectScene.Panel, renderBackground = true) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1920,7 +1922,7 @@ fun SettingsScreen(
                 }
             }
 
-            when (page) {
+            if (!compactIme) when (page) {
                 SettingsPage.AudioVideo -> SubTabCapsuleRow(
                     tabs = AvSubTab.entries,
                     selected = avSubTab,
@@ -3500,6 +3502,7 @@ fun SettingsScreen(
             },
             sheetState = sheetState,
             windowInsets = WindowInsets.statusBars,
+            dragHandle = if (hasCompactImeViewport()) null else { { BottomSheetDefaults.DragHandle() } },
             containerColor = p.surface,
             contentColor = p.text
         ) {
@@ -4103,8 +4106,7 @@ fun SettingsScreen(
             title = tr(S.settings_ai_clear_history_confirm_title),
             body = tr(S.settings_ai_clear_history_confirm_body),
             onConfirm = {
-                onClearSavedAiHistory()
-                historyClearedFeedback = true
+                historyClearedFeedback = onClearSavedAiHistory()
                 showClearHistoryDialog = false
             },
             onDismiss = { showClearHistoryDialog = false },

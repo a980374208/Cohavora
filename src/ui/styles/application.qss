@@ -1310,6 +1310,34 @@ QDialog[uiStyle="telemetry-panel"],
     font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
     font-size: 13px;
 }
+[uiStyle="telemetry-panel"] QFrame#telemetryCard,
+[uiStyle="telemetry-panel"] QFrame#telemetryHealth,
+[uiStyle="telemetry-panel"] QLabel#telemetryAudioEmpty,
+[uiStyle="telemetry-panel"] QLabel#telemetryNetworkEmpty {
+    background: @surface-alt@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+}
+[uiStyle="telemetry-panel"] QLabel#telemetryLiveSummary,
+[uiStyle="telemetry-panel"] QLabel#telemetryCaption {
+    background: transparent;
+    color: @text-secondary@;
+}
+[uiStyle="telemetry-panel"] QLabel#telemetryValue {
+    background: transparent;
+    font-family: "Consolas", "Microsoft YaHei";
+    font-size: 22px;
+    font-weight: bold;
+}
+[uiStyle="telemetry-panel"] QLabel#telemetryBadge {
+    background: @accent-soft@;
+    color: @text@;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-weight: bold;
+}
+[uiStyle="telemetry-panel"] QLabel#telemetryBadge[uiStyle="critical"] { border: 2px solid @danger@; }
+[uiStyle="telemetry-panel"] QLabel#telemetryBadge[uiStyle="caution"] { border: 2px solid @warning@; }
 [uiStyle="telemetry-panel"] QPushButton {
     background: @surface-alt@;
     color: @text@;
@@ -1329,6 +1357,17 @@ QDialog[uiStyle="telemetry-panel"],
     color: @text-muted@;
     border-color: @border@;
 }
+[uiStyle="telemetry-panel"] QLineEdit#telemetryMetricSearch,
+[uiStyle="telemetry-panel"] QDateTimeEdit {
+    background: @surface-alt@;
+    color: @text@;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid @border@;
+}
+[uiStyle="telemetry-panel"] QDateTimeEdit:disabled { color: @text-muted@; }
+[uiStyle="telemetry-panel"] QDateTimeEdit:focus,
+[uiStyle="telemetry-panel"] QLineEdit#telemetryMetricSearch:focus { border-color: @accent@; }
 [uiStyle="telemetry-panel"] QTabWidget::pane {
     border: 1px solid @border@;
     border-radius: 6px;
@@ -1340,7 +1379,10 @@ QDialog[uiStyle="telemetry-panel"],
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
 }
-[uiStyle="telemetry-panel"] QTabBar::tab:selected { background: @hover@; }
+[uiStyle="telemetry-panel"] QTabBar::tab:selected {
+    background: @hover@;
+    border-bottom: 2px solid @accent@;
+}
 [uiStyle="telemetry-panel"] QHeaderView::section {
     background: @surface-alt@;
     color: @text@;

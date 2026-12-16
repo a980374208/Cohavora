@@ -22,7 +22,6 @@ import {
   OpenMeetingEndpoints,
   OpenMeetingHttpClient,
   OpenMeetingJsonParsers,
-  PresenceWatchCoordinatorBridge,
   UserEventStreamClient,
   UserStreamEvent
 } from 'core_network';
@@ -67,7 +66,6 @@ export class ContactsDirectoryCoordinator {
   private readonly directorySearchNames: Map<string, string> = new Map<string, string>();
   private latestOrgTree: OrgTreeModel = createEmptyOrgTree();
   private starredIds: Set<string> = new Set<string>();
-  private presenceCoordinator: PresenceWatchCoordinatorBridge | null = null;
   private contactSearchTimerId: number = -1;
   private inFlightContactsRefresh: Promise<void> | null = null;
   private inFlightContactsRev: number = -1;
@@ -84,10 +82,6 @@ export class ContactsDirectoryCoordinator {
     this.host = host;
   }
 
-  public initForSession(): void {
-    this.presenceCoordinator = new PresenceWatchCoordinatorBridge();
-  }
-
   public clearTimers(): void {
     if (this.contactSearchTimerId >= 0) {
       clearTimeout(this.contactSearchTimerId);
@@ -99,10 +93,6 @@ export class ContactsDirectoryCoordinator {
     this.clearTimers();
     this.inFlightContactsRefresh = null;
     this.inFlightContactsRev = -1;
-    if (this.presenceCoordinator !== null) {
-      this.presenceCoordinator.close();
-      this.presenceCoordinator = null;
-    }
     this.contactsDataSource.updateItems([], (c: ContactUser) => c.userId, (a, b) => a.userId === b.userId);
     this.friendRequestsDataSource.updateItems(
       [],
@@ -275,15 +265,6 @@ export class ContactsDirectoryCoordinator {
 
   public watchVisibleContacts(viewportIds: Array<string>, fixedIds: Array<string> = []): void {
     const mergedFixed: Array<string> = fixedIds.length > 0 ? fixedIds : viewportIds;
-    if (this.presenceCoordinator !== null) {
-      try {
-        const pObj: Record<string, Object> = {};
-        pObj['ids'] = mergedFixed;
-        this.presenceCoordinator.applyJson(JSON.stringify(pObj));
-      } catch (pErr) {
-        CohavoraLogger.warn(LOG_TAG, 'watchVisibleContacts.applyJson', pErr as Object);
-      }
-    }
     this.eventStream.sendPresenceWatch(mergedFixed, viewportIds);
   }
 

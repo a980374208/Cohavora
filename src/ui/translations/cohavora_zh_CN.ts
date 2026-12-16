@@ -3,6 +3,318 @@
 <context>
     <name>MeetingUI</name>
     <message>
+        <source> microseconds per frame</source>
+        <translation> 微秒每帧</translation>
+    </message>
+    <message>
+        <source> microseconds per packet</source>
+        <translation> 微秒每包</translation>
+    </message>
+    <message>
+        <source> microseconds per sample</source>
+        <translation> 微秒每个采样</translation>
+    </message>
+    <message>
+        <source> microseconds per output</source>
+        <translation> 微秒每次输出</translation>
+    </message>
+    <message>
+        <source> microseconds</source>
+        <translation> 微秒</translation>
+    </message>
+    <message>
+        <source>%1 video streams</source>
+        <translation>%1 路</translation>
+    </message>
+    <message>
+        <source>Pipeline stream</source>
+        <translation>流水线媒体流</translation>
+    </message>
+    <message>
+        <source>Copy safe summary</source>
+        <translation>复制脱敏摘要</translation>
+    </message>
+    <message>
+        <source>Safe JSON copied</source>
+        <translation>已复制脱敏 JSON</translation>
+    </message>
+    <message>
+        <source>Actual Buffer Delay</source>
+        <translation>实际缓冲延迟</translation>
+    </message>
+    <message>
+        <source>Target Buffer Delay</source>
+        <translation>目标缓冲延迟</translation>
+    </message>
+    <message>
+        <source>Audio Concealment Ratio</source>
+        <translation>音频丢包补偿率</translation>
+    </message>
+    <message>
+        <source>Threads</source>
+        <translation>线程数</translation>
+    </message>
+    <message>
+        <source>Handles</source>
+        <translation>句柄数</translation>
+    </message>
+    <message>
+        <source>Window Total Submit Rate</source>
+        <translation>窗口合计提交率</translation>
+    </message>
+    <message>
+        <source>Continuous Video Bindings</source>
+        <translation>连续视频绑定数</translation>
+    </message>
+    <message>
+        <source>Cumulative Stall Count</source>
+        <translation>累计停顿次数</translation>
+    </message>
+    <message>
+        <source>Session events</source>
+        <translation>会话事件</translation>
+    </message>
+    <message>
+        <source>Trimmed events</source>
+        <translation>已裁剪事件</translation>
+    </message>
+    <message>
+        <source>Dropped events</source>
+        <translation>丢弃事件</translation>
+    </message>
+    <message>
+        <source>Audio buffer and concealment statistics require WebRTC sampling.</source>
+        <translation>开启 WebRTC 采样后，可查看音频缓冲延迟与丢包补偿率。</translation>
+    </message>
+    <message>
+        <source>Local</source>
+        <translation>本地</translation>
+    </message>
+    <message>
+        <source>All streams</source>
+        <translation>全部媒体流</translation>
+    </message>
+    <message>
+        <source>Render state %1    Total stall time %2    Dropped observations %3</source>
+        <translation>渲染状态 %1    累计停顿 %2    丢失观测 %3</translation>
+    </message>
+    <message>
+        <source>Save safe snapshot</source>
+        <translation>保存脱敏快照</translation>
+    </message>
+    <message>
+        <source>Snapshot saved</source>
+        <translation>已保存快照</translation>
+    </message>
+    <message>
+        <source>Could not save snapshot</source>
+        <translation>快照保存失败</translation>
+    </message>
+    <message>
+        <source>Snapshot</source>
+        <translation>快照</translation>
+    </message>
+    <message>
+        <source>Session %1    Admission %2    Reconnects %3    Path switches %4</source>
+        <translation>会话时长 %1    入会耗时 %2    重连 %3 次    路径切换 %4 次</translation>
+    </message>
+    <message>
+        <source>Degraded / in progress</source>
+        <translation>降级成功 / 进行中</translation>
+    </message>
+    <message>
+        <source>Changes since previous sample</source>
+        <translation>相邻采样变化</translation>
+    </message>
+    <message>
+        <source>ICE path changed</source>
+        <translation>ICE 路径切换</translation>
+    </message>
+    <message>
+        <source>Renderer fallback</source>
+        <translation>渲染后端回退</translation>
+    </message>
+    <message>
+        <source>Decoder changed</source>
+        <translation>解码器变化</translation>
+    </message>
+    <message>
+        <source>Encoder changed</source>
+        <translation>编码器变化</translation>
+    </message>
+    <message>
+        <source>Receive resolution changed</source>
+        <translation>接收分辨率变化</translation>
+    </message>
+    <message>
+        <source>Search metrics or field names</source>
+        <translation>搜索指标或字段名</translation>
+    </message>
+    <message>
+        <source>UTC start</source>
+        <translation>UTC 开始时间</translation>
+    </message>
+    <message>
+        <source>UTC end</source>
+        <translation>UTC 结束时间</translation>
+    </message>
+    <message>
+        <source>Save JSON</source>
+        <translation>保存 JSON</translation>
+    </message>
+    <message>
+        <source>UI Probe Lag</source>
+        <translation>界面探测延迟</translation>
+    </message>
+    <message>
+        <source>Working Set</source>
+        <translation>工作集</translation>
+    </message>
+    <message>
+        <source>Est. Available Send Bandwidth</source>
+        <translation>估算可用发送带宽</translation>
+    </message>
+    <message>
+        <source>Private Memory Growth Slope</source>
+        <translation>私有内存增长速率</translation>
+    </message>
+    <message>
+        <source>Cumulative Avg Submit FPS</source>
+        <translation>累计平均提交帧率</translation>
+    </message>
+    <message>
+        <source>Current Render Stall</source>
+        <translation>当前渲染停顿</translation>
+    </message>
+    <message>
+        <source>Cumulative Stall Duration</source>
+        <translation>累计停顿时长</translation>
+    </message>
+    <message>
+        <source>Max Convert Time</source>
+        <translation>最大转换耗时</translation>
+    </message>
+    <message>
+        <source>Max Upload Time</source>
+        <translation>最大上传耗时</translation>
+    </message>
+    <message>
+        <source>Max Draw Time</source>
+        <translation>最大绘制耗时</translation>
+    </message>
+    <message>
+        <source>Max Present Block Time</source>
+        <translation>最大呈现阻塞耗时</translation>
+    </message>
+    <message>
+        <source>RTP Receive</source>
+        <translation>接收码率</translation>
+    </message>
+    <message>
+        <source>RTP Send</source>
+        <translation>发送码率</translation>
+    </message>
+    <message>
+        <source>Media Path RTT</source>
+        <translation>媒体路径 RTT</translation>
+    </message>
+    <message>
+        <source>Receive Jitter</source>
+        <translation>接收抖动</translation>
+    </message>
+    <message>
+        <source>Receive Loss</source>
+        <translation>接收丢包率</translation>
+    </message>
+    <message>
+        <source>Receive Retransmit</source>
+        <translation>接收重传率</translation>
+    </message>
+    <message>
+        <source>Private Memory</source>
+        <translation>私有内存</translation>
+    </message>
+    <message>
+        <source>General settings</source>
+        <translation>通用设置</translation>
+    </message>
+    <message>
+        <source>Freeze view</source>
+        <translation>冻结视图</translation>
+    </message>
+    <message>
+        <source>Resume live</source>
+        <translation>恢复实时</translation>
+    </message>
+    <message>
+        <source>Session duration</source>
+        <translation>会话时长</translation>
+    </message>
+    <message>
+        <source>Reconnect episodes</source>
+        <translation>重连次数</translation>
+    </message>
+    <message>
+        <source>UI probe delay</source>
+        <translation>界面探测延迟</translation>
+    </message>
+    <message>
+        <source>Render stalled</source>
+        <translation>渲染停顿</translation>
+    </message>
+    <message>
+        <source>Sampling off</source>
+        <translation>采样已关闭</translation>
+    </message>
+    <message>
+        <source>Sampling timeout</source>
+        <translation>采样超时</translation>
+    </message>
+    <message>
+        <source>Sampling on</source>
+        <translation>采样已开启</translation>
+    </message>
+    <message>
+        <source>WebRTC sampling is off. Enable “Continuously collect WebRTC stats every second” in General settings. Resource monitoring continues.</source>
+        <translation>资源监测仍在运行。如需网络和媒体数据，请在通用设置中开启“每秒持续采集 WebRTC 统计信息”。</translation>
+    </message>
+    <message>
+        <source>Receive %1    Send %2    RTT %3    Loss %4</source>
+        <translation>接收 %1    发送 %2    RTT %3    丢包 %4</translation>
+    </message>
+    <message>
+        <source>No network samples while WebRTC sampling is off. After enabling it, allow two samples for bitrate and loss.</source>
+        <translation>WebRTC 采样已关闭。开启后，码率与丢包率需要两个连续样本才能计算。</translation>
+    </message>
+    <message>
+        <source>WebRTC sampling was off at capture. Network and media statistics are unavailable.</source>
+        <translation>生成快照时 WebRTC 采样已关闭，网络及媒体统计不可用。</translation>
+    </message>
+    <message>
+        <source>Disable telemetry history?</source>
+        <translation>关闭遥测历史记录？</translation>
+    </message>
+    <message>
+        <source>This clears saved local telemetry reports and stops saving new ones. This cannot be undone.</source>
+        <translation>将删除已保存的本地遥测报告，并停止保存新报告。此操作无法撤销。</translation>
+    </message>
+    <message>
+        <source>Disable and clear</source>
+        <translation>关闭并清除</translation>
+    </message>
+    <message>
+        <source>History change incomplete. Check saved reports and retry.</source>
+        <translation>未能完整应用更改，请检查本地报告并重试。</translation>
+    </message>
+    <message>
+        <source>Local history enabled</source>
+        <translation>已开启本地历史记录</translation>
+    </message>
+    <message>
+        <source>Local history disabled and cleared</source>
+        <translation>已关闭并清除本地历史记录</translation>
+    </message>
+    <message>
         <source>Background effects</source>
         <translation>背景特效</translation>
     </message>
@@ -8642,6 +8954,37 @@ The host can launch a live poll during the meeting.</source><translation>暂无�
     <message><source>Signed in on %1 other device(s).</source><translation>当前账号同时在其他 %1 台设备登录。</translation></message>
     <message><source>Also signed in on %1 other device(s): %2</source><translation>当前账号同时在其他 %1 台设备登录：%2</translation></message>
     <message><source>No SIP phone participant is currently in the room; DTMF keypad is disabled.</source><translation>当前会中暂无 SIP 电话参会成员，DTMF 拨号盘已禁用。</translation></message>
+    <message><source>Sampling disabled</source><translation>采样已关闭</translation></message>
+    <message><source>Expired</source><translation>已过期</translation></message>
+    <message><source>Remote window unknown</source><translation>远端窗口未知</translation></message>
+    <message><source>Not reported</source><translation>未上报</translation></message>
+    <message><source>Invalid sample</source><translation>样本无效</translation></message>
+    <message><source>Not applicable</source><translation>不适用</translation></message>
+    <message><source>Unsupported by backend</source><translation>后端不支持</translation></message>
+    <message><source>Counters reset</source><translation>统计已重置</translation></message>
+    <message><source>No valid samples</source><translation>无有效样本</translation></message>
+    <message><source>Waiting for next window</source><translation>等待下一窗口</translation></message>
+    <message><source>Not recorded in this version</source><translation>该版本未记录</translation></message>
+    <message><source>0 µs (single packet)</source><translation>0 µs（单包）</translation></message>
+    <message><source>Reported zero, clock resolution %1</source><translation>报告值 0，时钟粒度 %1</translation></message>
+    <message><source> · Received %1 ms ago</source><translation> · 本地接收距今 %1 ms</translation></message>
+    <message><source>Send queue per packet</source><translation>每包发送排队</translation></message>
+    <message><source>Subscriber link RTT</source><translation>收端链路 RTT</translation></message>
+    <message><source>Network estimate (both RTTs)</source><translation>网络估算（双端 RTT）</translation></message>
+    <message><source>Multi-packet assembly</source><translation>多包组帧</translation></message>
+    <message><source>Jitter buffer</source><translation>抖动缓冲</translation></message>
+    <message><source>Decode delivery to first submit</source><translation>解码交付至首次提交</translation></message>
+    <message><source>Track draw and submit</source><translation>逐轨绘制与提交</translation></message>
+    <message><source>Present blocking time</source><translation>Present 阻塞时间</translation></message>
+    <message><source>Canvas</source><translation>画布</translation></message>
+    <message><source>Session total</source><translation>会话累计</translation></message>
+    <message><source>Link</source><translation>链路</translation></message>
+    <message><source>Availability / reason</source><translation>状态与原因</translation></message>
+    <message><source>Scope</source><translation>范围</translation></message>
+    <message><source>Samples</source><translation>样本数</translation></message>
+    <message><source>Window / revision</source><translation>时间窗与版本</translation></message>
+    <message><source>Source</source><translation>来源</translation></message>
+    <message><source>Independent measurements. Windows may overlap. Do not sum.</source><translation>各项独立统计，时间窗可能重叠，请勿相加。</translation></message>
     <message>
         <source>Pipeline latency</source>
         <translation>流水线耗时</translation>
@@ -8837,7 +9180,106 @@ Retained omitted %13 · Pipeline drops %14; first frame is native observation, o
 测量端点 %7 · 会话 %8 / 房间 %9 / 恢复 %10
 operation %11
 parent %12
-保留事件裁剪 %13 · 管线丢弃 %14；首帧为原生观测，其余生命周期为入队观测</translation></message><message><source>Join / Startup</source><translation>入会 / 启动</translation></message><message><source>Signaling</source><translation>信令连接</translation></message><message><source>Local Publish</source><translation>本地发布</translation></message><message><source>Receive / First Frame</source><translation>接收 / 首帧</translation></message><message><source>Reconnect</source><translation>重连恢复</translation></message><message><source>Other Events</source><translation>其他事件</translation></message><message><source>No swimlane stages for selected operation (%1 render stalls routed to Video Diagnostics)</source><translation>所选操作无泳道阶段（已将 %1 条渲染停顿分流至「视频诊断」）</translation></message><message><source>No retained events for selected operation</source><translation>所选操作暂无保留事件</translation></message><message><source>0 s</source><translation>0 秒</translation></message><message><source>%1 s (selected event span)</source><translation>%1 秒（所选事件跨度）</translation></message><message><source>Solid: paired stage · Capsule: first-frame cluster · Dot: milestone · -&gt;/?: missing end/start · Unknown time: %1</source><translation>实线：配对阶段 · 胶囊：首帧批次聚类 · 圆点：单点里程碑 · →/？：缺结束/开始 · 时间未知 %1 条</translation></message><message><source> · %1 stalls routed to Video Diagnostics</source><translation> · 已分流 %1 条停顿至「视频诊断」</translation></message></context>
+保留事件裁剪 %13 · 管线丢弃 %14；首帧为原生观测，其余生命周期为入队观测</translation></message><message><source>Join / Startup</source><translation>入会 / 启动</translation></message><message><source>Signaling</source><translation>信令连接</translation></message><message><source>Local Publish</source><translation>本地发布</translation></message><message><source>Receive / First Frame</source><translation>接收 / 首帧</translation></message><message><source>Reconnect</source><translation>重连恢复</translation></message><message><source>Other Events</source><translation>其他事件</translation></message><message><source>No swimlane stages for selected operation (%1 render stalls routed to Video Diagnostics)</source><translation>所选操作无泳道阶段（已将 %1 条渲染停顿分流至「视频诊断」）</translation></message><message><source>No retained events for selected operation</source><translation>所选操作暂无保留事件</translation></message><message><source>0 s</source><translation>0 秒</translation></message><message><source>%1 s (selected event span)</source><translation>%1 秒（所选事件跨度）</translation></message><message><source>Solid: paired stage · Capsule: first-frame cluster · Dot: milestone · -&gt;/?: missing end/start · Unknown time: %1</source><translation>实线：配对阶段 · 胶囊：首帧批次聚类 · 圆点：单点里程碑 · →/？：缺结束/开始 · 时间未知 %1 条</translation></message><message><source> · %1 stalls routed to Video Diagnostics</source><translation> · 已分流 %1 条停顿至「视频诊断」</translation></message>
+    <message><source>Frame Trace</source><translation>同帧追踪</translation></message>
+    <message><source>Normal (1 Hz)</source><translation>常规 (1 Hz)</translation></message>
+    <message><source>Diagnostic (5 Hz, 30 s)</source><translation>诊断 (5 Hz, 30 秒)</translation></message>
+    <message><source>Diag (%1s)</source><translation>诊断 (%1秒)</translation></message>
+    <message><source>Diagnostic</source><translation>诊断</translation></message>
+    <message><source>Open</source><translation>已开启</translation></message>
+    <message><source>Open (SFU verified)</source><translation>已开启（SFU 已验证）</translation></message>
+    <message><source>Blocked: no local trailer</source><translation>已阻断：入会未开启包尾</translation></message>
+    <message><source>Blocked: no frame ID feature</source><translation>已阻断：本地轨未启用帧标识</translation></message>
+    <message><source>Blocked: no capable peer</source><translation>已阻断：尚无支持的对端</translation></message>
+    <message><source>Blocked: mixed clients</source><translation>已阻断：混部房间未验证剥离</translation></message>
+    <message><source>Trailer gate is open; sampled frames carry cross-peer frame IDs.</source><translation>包尾门控已开启；抽样帧正在携带跨端帧标识。</translation></message>
+    <message><source>Trailer gate is open (mixed-client SFU stripping verified).</source><translation>包尾门控已开启（已验证混部房间 SFU 剥离能力）。</translation></message>
+    <message><source>Local packet trailer was disabled at join. Enable &quot;Packet trailer on next join&quot; and rejoin to tag TX/RX frames.</source><translation>本次入会未开启本地包尾。如需标记收发抽样帧，请勾选“下次入会开启包尾”并重新入会。</translation></message>
+    <message><source>No active unmuted local video track carries frame_id metadata.</source><translation>当前无未静音且启用 frame_id 元数据的本地视频轨。</translation></message>
+    <message><source>Waiting for a peer advertising cohavora.telemetry.ft.v1 support.</source><translation>正在等待对端通告支持 cohavora.telemetry.ft.v1。</translation></message>
+    <message><source>Blocked in mixed-client room until SFU trailer stripping is verified.</source><translation>混部房间暂未验证 SFU 剥离包尾，已安全阻断。</translation></message>
+    <message><source>Frame trace is off. No TX sampling, packet trailers, or Recorder events are emitted.</source><translation>同帧追踪已关闭：不产生发端抽样、包尾或事件池写入。</translation></message>
+    <message><source>Uncertain</source><translation>约</translation></message>
+    <message><source>Invalid</source><translation>无效</translation></message>
+    <message><source>Confirmed</source><translation>已确认</translation></message>
+    <message><source>Superseded</source><translation>已覆盖</translation></message>
+    <message><source>Disjoint</source><translation>时间轴重置</translation></message>
+    <message><source>Occluded</source><translation>被遮挡</translation></message>
+    <message><source>DXGI FrameStatistics</source><translation>DXGI 帧统计</translation></message>
+    <message><source>Wayland presentation-time</source><translation>Wayland 上屏反馈</translation></message>
+    <message><source>Metal presentedTime</source><translation>Metal presentedTime</translation></message>
+    <message><source>Native surface timestamps</source><translation>原生 Surface 时间戳</translation></message>
+    <message><source>Measured</source><translation>实测</translation></message>
+    <message><source>Native presentation est.</source><translation>原生上屏估算</translation></message>
+    <message><source>Estimated (clock-synced)</source><translation>跨端校时估算</translation></message>
+    <message><source>RTC preprocess (T01→T03)</source><translation>RTC 前处理 (T01→T03)</translation></message>
+    <message><source>Encoder wait (T03→T04)</source><translation>编码等待 (T03→T04)</translation></message>
+    <message><source>Encode (T04→T05)</source><translation>编码 (T04→T05)</translation></message>
+    <message><source>Encode → trailer (T05→T06)</source><translation>编码输出→包尾 (T05→T06)</translation></message>
+    <message><source>Trailer → first RTP (T06→T07)</source><translation>包尾→RTP首发 (T06→T07)</translation></message>
+    <message><source>Network one-way (T07→T09)</source><translation>单向网络传输 (T07→T09)</translation></message>
+    <message><source>RX packet span (T09→T10)</source><translation>收包跨度 (T09→T10)</translation></message>
+    <message><source>Last RTP → trailer (T10→T11)</source><translation>末包→解包尾 (T10→T11)</translation></message>
+    <message><source>Trailer → decode start (T11→T13)</source><translation>解包尾→解码开始 (T11→T13)</translation></message>
+    <message><source>Decode (T13→T14)</source><translation>解码 (T13→T14)</translation></message>
+    <message><source>Decode delivery (T14→T15)</source><translation>解码交付 (T14→T15)</translation></message>
+    <message><source>Render queue (T15→T17)</source><translation>渲染队列 (T15→T17)</translation></message>
+    <message><source>RX trailer → submit (T11→T19)</source><translation>收端解包尾→提交 (T11→T19)</translation></message>
+    <message><source>Submit → display (T19→T20)</source><translation>提交→系统上屏 (T19→T20)</translation></message>
+    <message><source>E2E capture → submit (T01→T19)</source><translation>端到端 采集→提交 (T01→T19)</translation></message>
+    <message><source>E2E capture → display (T01→T20)</source><translation>端到端 采集→上屏 (T01→T20)</translation></message>
+    <message><source>Independent per-stage percentiles across sampled frames. Do not sum stage medians or combine with rolling-window pipeline averages.
+Unavailable without estimation (never fabricated): camera sensor exposure, pacer/NIC egress, SFU up/down split, exclusive jitter buffer, GPU execution, display photons.</source><translation>以下为同帧抽样各阶段独立分位数，请勿将各阶段中位数相加，亦勿与滚动窗口平均值混算。
+无可用实测途径的环节保持空缺（绝不捏造）：摄像头传感器曝光、Pacer/网卡出线、SFU 上下行拆分、Jitter Buffer 独占耗时、GPU 实际执行、显示器发光。</translation></message>
+    <message><source>No active sampled frame trace in this session.</source><translation>当前会话暂无活动同帧追踪数据。</translation></message>
+    <message><source>Waiting</source><translation>等待对端</translation></message>
+    <message><source>%1 (%2)</source><translation>%1 (%2)</translation></message>
+    <message><source>%1 · Clock-synced</source><translation>%1 · 跨端校时</translation></message>
+    <message><source>Clock-synced</source><translation>跨端校时</translation></message>
+    <message><source>Requires valid clock sync</source><translation>需先完成有效校时</translation></message>
+    <message><source>No samples</source><translation>暂无样本</translation></message>
+    <message><source>%1 · T01→T19 (submit)</source><translation>%1 · T01→T19 (提交)</translation></message>
+    <message><source>T01→T19 (submit)</source><translation>T01→T19 (提交)</translation></message>
+    <message><source>%1 · T01→T20 (display)</source><translation>%1 · T01→T20 (上屏)</translation></message>
+    <message><source>T01→T20 (display)</source><translation>T01→T20 (上屏)</translation></message>
+    <message><source>Requires T20 + valid clock</source><translation>需有效校时与 T20 上屏</translation></message>
+    <message><source>T19→T20 · %1</source><translation>T19→T20 · %1</translation></message>
+    <message><source>Display stats unavailable</source><translation>暂无上屏反馈</translation></message>
+    <message><source>Same-clock domain</source><translation>同机单调时钟域</translation></message>
+    <message><source>Gate: %1 · %2</source><translation>门控：%1 · %2</translation></message>
+    <message><source>Warning: SFU or peer appears to strip packet trailers on this track.</source><translation>警告：检测到 SFU 或转发链路疑似剥离此轨道包尾。</translation></message>
+    <message><source>Clock sync is %1 (%2 accepted samples); one-way network and E2E totals remain unavailable until Valid.</source><translation>跨端时钟同步状态为「%1」（有效往返样本 %2 个）；达到「有效」前单向网络耗时与端到端总耗时保持不可用。</translation></message>
+    <message><source>Display presentation (T20) unavailable under default Discard swap model; T01→T19 reflects render submit.</source><translation>默认 Discard 交换链下系统上屏反馈 (T20) 不可用；E2E 采集→提交 (T01→T19) 反映渲染提交耗时。</translation></message>
+    <message><source>Display presentation (T20) has no confirmed frames on this track yet; T01→T19 reflects render submit.</source><translation>此轨道暂未收到系统上屏确认 (T20) 样本；当前 E2E 采集→提交 (T01→T19) 反映渲染提交耗时。</translation></message>
+    <message><source>TX sent: %1 frames (%2 batches) · TX dropped (overwrite/cap/budget): %3/%4/%5</source><translation>发端已发：%1 帧（%2 批）· 发端丢弃（覆盖/容量/预算）：%3/%4/%5</translation></message>
+    <message><source>RX matched: %1 / trailers %2 · Missing (trailer/TX/expired): %3/%4/%5 · Recorder drops: %6</source><translation>收端已配对：%1 帧（收到包尾 %2）· 缺失（缺包尾/缺TX/超时）：%3/%4/%5 · 记录池溢出：%6</translation></message>
+    <message><source>Track %1 · Completed: %2 · Presentation (confirmed/timeout/unsupported/disjoint/occluded/superseded/reset/pending): %3/%4/%5/%6/%7/%8/%9/%10</source><translation>轨道 %1 · 已完成样本：%2 · 上屏状态（确认/超时/不支持/时间轴重置/遮挡/覆盖/重置清除/等待）：%3/%4/%5/%6/%7/%8/%9/%10</translation></message>
+    <message><source>Latest frame #%1 · Clock %2 · Presentation %3 (%4) · T01→T19 %5 · T19→T20 %6 · T01→T20 %7</source><translation>最新样本帧 #%1 · 校时 %2 · 上屏 %3（%4）· T01→T19 %5 · T19→T20 %6 · T01→T20 %7</translation></message>
+    <message><source>Stage</source><translation>阶段</translation></message>
+    <message><source>P50</source><translation>P50</translation></message>
+    <message><source>P95</source><translation>P95</translation></message>
+    <message><source>P99</source><translation>P99</translation></message>
+    <message><source>Data kind</source><translation>数据性质</translation></message>
+    <message><source>Uncertainty / note</source><translation>误差界与说明</translation></message>
+    <message><source>Frame trace stage latencies</source><translation>同帧抽样分阶段耗时表</translation></message>
+    <message><source>Per-stage percentiles across sampled frames. Do not sum stage medians or combine with rolling-window averages.</source><translation>同帧抽样分阶段百分位耗时。请勿将各阶段中位数相加或与滚动窗口均值混算。</translation></message>
+    <message><source>No frame trace data to save</source><translation>暂无可保存的同帧追踪数据</translation></message>
+    <message><source>Save frame trace snapshot</source><translation>保存同帧追踪快照</translation></message>
+    <message><source>Frame trace snapshot saved</source><translation>同帧追踪快照已保存</translation></message>
+    <message><source>Could not save frame trace snapshot</source><translation>同帧追踪快照保存失败</translation></message>
+    <message><source>Sampling mode</source><translation>采样模式</translation></message>
+    <message><source>Frame trace sampling mode</source><translation>同帧追踪采样模式</translation></message>
+    <message><source>Target track</source><translation>目标轨道</translation></message>
+    <message><source>Frame trace target track</source><translation>同帧追踪目标轨道</translation></message>
+    <message><source>No remote tracks</source><translation>暂无远端轨道</translation></message>
+    <message><source>Packet trailer on next join</source><translation>下次入会开启包尾</translation></message>
+    <message><source>Opt in to LKTS frame-ID packet trailers on the next meeting join. Default stays off; mid-meeting changes take effect on next join.</source><translation>勾选后仅在下次入会时启用 LKTS 帧标识包尾（默认关闭；会中修改将在下次入会生效）。</translation></message>
+    <message><source>Mode</source><translation>模式</translation></message>
+    <message><source>Clock sync</source><translation>跨端校时</translation></message>
+    <message><source>E2E T01→T19</source><translation>E2E 提交 T01→T19</translation></message>
+    <message><source>E2E T01→T20</source><translation>E2E 上屏 T01→T20</translation></message>
+    <message><source>Sampled frames · Independent of rolling window</source><translation>同帧抽样 · 独立于滚动图窗</translation></message>
+</context>
 <context>
     <name>MeetingUI::InkColorPicker</name>
     <message><source>Color palette</source><translation>取色板</translation></message>
@@ -9372,6 +9814,14 @@ parent %12
 </context>
 <context>
     <name>TelemetryDisplay</name>
+    <message>
+        <source>room_not_connected</source>
+        <translation>房间尚未连接</translation>
+    </message>
+    <message>
+        <source>session_not_stopped</source>
+        <translation>离会后可评估资源回落</translation>
+    </message>
     <message>
         <source>VALID</source>
         <translation>有效</translation>

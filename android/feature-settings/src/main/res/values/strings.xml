@@ -493,6 +493,7 @@
     <string name="settings_ai_clear_history_btn">Clear Saved History</string>
     <string name="settings_ai_clear_history_confirm_title">Clear Saved AI History?</string>
     <string name="settings_ai_clear_history_confirm_body">Remove all locally saved AI assistant conversation sessions on this device?</string>
+    <string name="settings_ai_history_clear_failed">Could not clear all saved AI history. Please retry.</string>
     <string name="settings_ai_history_cleared_toast">Saved AI history cleared</string>
     <string name="settings_ai_custom_headers_label">Custom HTTP headers (optional)</string>
     <string name="settings_ai_custom_headers_placeholder">One per line, e.g. X-Workspace: team-a</string>

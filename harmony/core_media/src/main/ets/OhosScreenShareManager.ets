@@ -89,6 +89,7 @@ export class OhosScreenShareManager {
   private lastFailureReason: ScreenShareFailureReason = ScreenShareFailureReason.NONE;
   private options: ScreenShareOptions = createDefaultScreenShareOptions();
   private preferredVideoCodec: string = 'auto';
+  private frameMetadataFlags: number = 0;
 
   private readonly onStopped: (room: number) => void;
   public onStateChanged?: () => void;
@@ -106,6 +107,10 @@ export class OhosScreenShareManager {
 
   public isSharing(): boolean {
     return this.sharing;
+  }
+
+  public setFrameMetadataFlags(flags: number): void {
+    this.frameMetadataFlags = flags > 0 ? (flags & 0xFF) : 0;
   }
 
   public isStarting(): boolean {
@@ -340,7 +345,7 @@ export class OhosScreenShareManager {
       const videoOptions: NativePublishVideoOptions = {
         name: 'screen', source: KernelTrackSource.SCREEN_SHARE, width: options.frameWidth,
         height: options.frameHeight, fps: fps, maxBitrateBps: options.highClarityMode ? 2500000 : 1400000,
-        simulcast: false, videoCodec: this.preferredVideoCodec
+        simulcast: false, videoCodec: this.preferredVideoCodec, frameMetadataFlags: this.frameMetadataFlags
       };
       const publication = new Promise<boolean>((resolve) => { this.finishPending = resolve; });
       this.armWatchdog(5000, generation, () => {

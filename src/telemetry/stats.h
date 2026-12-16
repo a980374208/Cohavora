@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "telemetry/pipeline_latency.h"
+
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -110,6 +112,8 @@ struct InboundRtpStreamStats {
     bool jitter_buffer_minimum_delay_available{false};
     bool jitter_buffer_emitted_count_available{false};
     bool audio_level_available{false};
+    // Native cumulative time remains seconds; this is not a precision upgrade.
+    std::uint32_t decode_resolution_us = 0;
 };
 
 struct AudioPlayoutStats {
@@ -422,6 +426,9 @@ struct RoomStatsReport {
     std::uint32_t timed_out_peer_connection_count{0};
     std::uint32_t rejected_peer_connection_count{0};
     double audio_playout_ms{-1.0};
+    telemetry::PipelineWindowPtr pipeline_latency;
+    bool pipeline_reused = false;
+    bool superseded = false;
 };
 
 } // namespace livekit

@@ -14,6 +14,7 @@ export const EXPECTED_KERNEL_ABI_TAG: string = 'v1';
 export const EXPECTED_BUSINESS_ABI_VERSION: number = 1;
 export const EXPECTED_BUSINESS_ABI_TAG: string = 'v1';
 export const NATIVE_NAPI_LIBRARY_NAME: string = 'cohavora_ohos_napi';
+export const KERNEL_FRAME_META_FRAME_ID: number = 2;
 
 export enum KernelVideoEncoderPreference {
   AUTO = 0,
@@ -172,7 +173,8 @@ export interface NativeRoomCallbacks {
     participantName: string,
     metadata: string,
     participantKind?: number,
-    isSip?: boolean
+    isSip?: boolean,
+    participantSid?: string
   ) => void;
   onTrackEvent?: (
     eventType: number,
@@ -437,12 +439,20 @@ export interface NativeViewportMediaPlan {
 
 export interface NativeQosStats {
   pipelineLatencyJson?: string;
+  pipelineLatencyV2Json?: string;
   timestampMs: number;
+  nativeTimestampMs?: number;
+  monotonicSampledMs?: number;
+  statsCachedReport?: boolean;
+  windowReady?: boolean;
   rttMs: number;
   jitterMs: number;
   packetLossPct: number;
+  windowPacketLossPercent?: number;
   totalBytesSent: number;
   totalBytesReceived: number;
+  uplinkKbps?: number;
+  downlinkKbps?: number;
   availableSendBitrateKbps: number;
   encodeFps: number;
   decodeFps: number;
@@ -460,6 +470,8 @@ export interface NativeQosStats {
   videoFreezeCount?: number;
   videoFramesDropped?: number;
   audioJitterBufferDelayMs?: number;
+  windowAudioJitterBufferDelayMs?: number;
+  windowAudioConcealmentPercent?: number;
   audioConcealedSamples?: number;
   audioTotalSamples?: number;
   powerEfficientEncoder?: boolean;
@@ -483,6 +495,31 @@ export interface NativeE2eeStatus {
   encryptedFrames: number;
   decryptedFrames: number;
   decryptErrors: number;
+}
+
+export interface NativeFrameTraceConfig {
+  mode: number;
+  sampleIntervalMs?: number;
+  diagnosticDurationMs?: number;
+  maxBytesPerSec?: number;
+  sfuTrailerStripVerified?: boolean;
+  targetTrackSids?: Array<string>;
+}
+
+export interface NativeFrameTraceSnapshotResult {
+  status: number;
+  json: string;
+}
+
+export interface NativeFramePresentationReport {
+  frameId: number;
+  status: number;
+  source: number;
+  presentId?: number;
+  presentRefreshCount?: number;
+  syncRefreshCount?: number;
+  presentedAtSteadyUs?: number;
+  trackSid?: string;
 }
 
 export interface NativeXComponentMetrics {

@@ -12,7 +12,6 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
-import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import com.cohavora.core.model.AiAgentProfile
@@ -34,6 +33,8 @@ import com.cohavora.core.model.CopilotContextChipKind
 import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotSessionData
 import com.cohavora.core.model.CopilotSummaryUi
+import com.cohavora.core.model.FrameTraceModeUi
+import com.cohavora.core.model.FrameTraceSnapshotUi
 import com.cohavora.core.model.LifecycleTrackKind
 import com.cohavora.core.model.LiveKitAuthCredentials
 import com.cohavora.core.model.MediaIntentActions
@@ -48,7 +49,6 @@ import com.cohavora.core.model.MeetingRoomUiState
 import com.cohavora.core.model.MeetingAssistantUi
 import com.cohavora.core.model.MeetingAssistantReadContext
 import com.cohavora.core.model.MeetingSpeechMode
-import com.cohavora.core.model.MeetingStartupStateMachine
 import com.cohavora.core.model.NetworkQualityTier
 import com.cohavora.core.model.ParticipantKind
 import com.cohavora.core.model.ParticipantUi
@@ -146,6 +146,18 @@ interface KernelRoomApi {
         onComplete: (status: Int, safeDetail: String?) -> Unit
     ): Int = connectAsync(roomHandle, url, token, timeoutMs, allowInsecure, signalingOnly, onComplete)
 
+    fun connectAsyncV2(
+        roomHandle: Long,
+        url: String,
+        token: String,
+        timeoutMs: Int,
+        allowInsecure: Boolean,
+        signalingOnly: Boolean,
+        autoSubscribe: Boolean,
+        enablePacketTrailer: Boolean,
+        onComplete: (status: Int, safeDetail: String?) -> Unit
+    ): Int = connectAsync(roomHandle, url, token, timeoutMs, allowInsecure, signalingOnly, autoSubscribe, onComplete)
+
     fun configureRemoteMediaPlan(
         roomHandle: Long,
         videoBudget: Int,
@@ -233,6 +245,17 @@ interface KernelRoomApi {
         onResult: (status: Int, sid: String?, detail: String?) -> Unit
     ): Int
 
+    fun publishVideoEx(
+        roomHandle: Long,
+        sourceHandle: Long,
+        kind: Int,
+        name: String,
+        codec: String,
+        simulcast: Boolean,
+        frameMetadataFlags: Int,
+        onResult: (status: Int, sid: String?, detail: String?) -> Unit
+    ): Int = publishVideo(roomHandle, sourceHandle, kind, name, codec, simulcast, onResult)
+
     fun setLocalTrackMuted(
         roomHandle: Long,
         sid: String,
@@ -312,6 +335,28 @@ interface KernelRoomApi {
 
     fun reliableBufferedAmount(roomHandle: Long): Long = 0L
     fun roomStatsJson(roomHandle: Long): String? = null
+    fun setFrameTraceConfig(
+        roomHandle: Long,
+        mode: Int,
+        sampleIntervalMs: Int = 0,
+        diagnosticDurationMs: Int = 0,
+        maxBytesPerSec: Int = 0,
+        sfuTrailerStripVerified: Boolean = false
+    ): Int = 13
+
+    fun frameTraceSnapshotJson(roomHandle: Long): String? = null
+    fun videoFrameTraceId(frameHandle: Long): Long = 0L
+    fun reportFramePresentation(
+        roomHandle: Long,
+        frameId: Long,
+        status: Int,
+        source: Int,
+        presentId: Long,
+        presentRefreshCount: Int = 0,
+        syncRefreshCount: Int = 0,
+        presentedAtSteadyUs: Long = 0L,
+        trackSid: String? = null
+    ): Int = 0
 
     fun submitWhiteboardCommand(
         roomHandle: Long,
@@ -403,6 +448,34 @@ object NativeKernelRoomApi : KernelRoomApi {
         allowInsecure,
         signalingOnly
     ) { status, detail -> onComplete(status, detail) }
+
+    override fun connectAsyncV2(
+        roomHandle: Long,
+        url: String,
+        token: String,
+        timeoutMs: Int,
+        allowInsecure: Boolean,
+        signalingOnly: Boolean,
+        autoSubscribe: Boolean,
+        enablePacketTrailer: Boolean,
+        onComplete: (Int, String?) -> Unit
+    ): Int = if (enablePacketTrailer) {
+        KernelV1.connectAsyncV2(
+            roomHandle,
+            url,
+            token,
+            timeoutMs,
+            autoSubscribe,
+            allowInsecure,
+            signalingOnly,
+            false,
+            false,
+            true,
+            null
+        ) { status, detail -> onComplete(status, detail) }
+    } else {
+        connectAsync(roomHandle, url, token, timeoutMs, allowInsecure, signalingOnly, autoSubscribe, onComplete)
+    }
 
     override fun configureRemoteMediaPlan(
         roomHandle: Long,
@@ -563,6 +636,32 @@ object NativeKernelRoomApi : KernelRoomApi {
         onResult(status, sid, detail)
     }
 
+    override fun publishVideoEx(
+        roomHandle: Long,
+        sourceHandle: Long,
+        kind: Int,
+        name: String,
+        codec: String,
+        simulcast: Boolean,
+        frameMetadataFlags: Int,
+        onResult: (Int, String?, String?) -> Unit
+    ): Int = if (frameMetadataFlags != 0) {
+        KernelV1.publishVideoEx(
+            roomHandle,
+            sourceHandle,
+            kind,
+            name,
+            codec,
+            simulcast,
+            frameMetadataFlags,
+            0
+        ) { status, _, sid, _, _, detail ->
+            onResult(status, sid, detail)
+        }
+    } else {
+        publishVideo(roomHandle, sourceHandle, kind, name, codec, simulcast, onResult)
+    }
+
     override fun setLocalTrackMuted(
         roomHandle: Long,
         sid: String,
@@ -673,6 +772,50 @@ object NativeKernelRoomApi : KernelRoomApi {
     override fun reliableBufferedAmount(roomHandle: Long) = KernelV1.reliableBufferedAmount(roomHandle)
     override fun roomStatsJson(roomHandle: Long): String? =
         KernelV1.roomStatsJson(roomHandle)
+    override fun setFrameTraceConfig(
+        roomHandle: Long,
+        mode: Int,
+        sampleIntervalMs: Int,
+        diagnosticDurationMs: Int,
+        maxBytesPerSec: Int,
+        sfuTrailerStripVerified: Boolean
+    ): Int = KernelV1.setFrameTraceConfig(
+        roomHandle,
+        mode,
+        sampleIntervalMs,
+        diagnosticDurationMs,
+        maxBytesPerSec,
+        sfuTrailerStripVerified,
+        null
+    )
+
+    override fun frameTraceSnapshotJson(roomHandle: Long): String? =
+        KernelV1.frameTraceSnapshotJson(roomHandle)
+
+    override fun videoFrameTraceId(frameHandle: Long): Long =
+        KernelV1.videoFrameTraceId(frameHandle)
+
+    override fun reportFramePresentation(
+        roomHandle: Long,
+        frameId: Long,
+        status: Int,
+        source: Int,
+        presentId: Long,
+        presentRefreshCount: Int,
+        syncRefreshCount: Int,
+        presentedAtSteadyUs: Long,
+        trackSid: String?
+    ): Int = KernelV1.reportFramePresentation(
+        roomHandle,
+        frameId,
+        status,
+        source,
+        presentId,
+        presentRefreshCount,
+        syncRefreshCount,
+        presentedAtSteadyUs,
+        trackSid
+    )
 
     override fun submitWhiteboardCommand(
         roomHandle: Long,
@@ -910,7 +1053,8 @@ class MeetingRoomEngine internal constructor(
     private val statsPollInFlight = AtomicBoolean(false)
     private val qosTracker = QosStatsTracker()
     private var statsTickCounter: Long = 0L
-    private var lastStatsSampleAtMs: Long = 0L
+    private var hasStatsSample: Boolean = false
+    private var lastStatsSampleMonoNanos: Long = 0L
     private var qosConnectionEpoch: Long = 0L
     private val mutableUiState = MutableStateFlow(MeetingRoomUiState())
     val uiState: StateFlow<MeetingRoomUiState> = mutableUiState.asStateFlow()
@@ -995,10 +1139,12 @@ class MeetingRoomEngine internal constructor(
 
     private val closed = AtomicBoolean(false)
     private val pendingOneShotTasks = AtomicInteger(0)
-    private val stateMachine = MeetingStartupStateMachine()
 
     private val mutableLiveTicker = MutableStateFlow(MeetingLiveTickerUi())
     val liveTicker: StateFlow<MeetingLiveTickerUi> = mutableLiveTicker.asStateFlow()
+
+    private val mutableFrameTraceSnapshot = MutableStateFlow<FrameTraceSnapshotUi?>(null)
+    val frameTraceSnapshot: StateFlow<FrameTraceSnapshotUi?> = mutableFrameTraceSnapshot.asStateFlow()
 
     private val mutableSessionEnded = MutableSharedFlow<Pair<String, String?>>(extraBufferCapacity = 8)
     val sessionEnded: SharedFlow<Pair<String, String?>> = mutableSessionEnded.asSharedFlow()
@@ -1041,7 +1187,6 @@ class MeetingRoomEngine internal constructor(
     private var startupDiagnosticTerminalEpoch = 0L
     private var reconnectDiagnosticRevision = 0L
     private var reconnectDiagnosticPending = false
-    private var activeTxGen: Long = 0L
     private var startupRollbackInFlight: Boolean = false
     private var startupAudioOpRev: Long = 0L
     private var startupVideoOpRev: Long = 0L
@@ -1071,6 +1216,14 @@ class MeetingRoomEngine internal constructor(
     private var screenAudioSource: Long = 0L
     private var screenVideoPublishedSid: String = ""
     private var annotationRevision = 0L
+    private var frameTraceEnablePacketTrailer: Boolean = false
+    private var frameTraceMode: Int = 0
+    private var frameTraceSampleIntervalMs: Int = 0
+    private var frameTraceDiagnosticDurationMs: Int = 0
+    private var frameTraceMaxBytesPerSec: Int = 0
+    private var frameTraceSfuStripVerified: Boolean = false
+    private var frameTraceUiVisible: Boolean = false
+    private var frameTraceWarmupTask: ScheduledFuture<*>? = null
     @Volatile private var annotationSource: Pair<String, String>? = null
     private val annotationReceived = mutableMapOf<Pair<Pair<String, String>, Pair<String, Boolean>>, Long>()
 
@@ -1222,6 +1375,13 @@ class MeetingRoomEngine internal constructor(
                 }
             }
         }
+        videoRenderRouter.setOnFirstFrameRenderedListener { bindingKey ->
+            if (closed.get()) return@setOnFirstFrameRenderedListener
+            mutableUiState.update { st ->
+                if (bindingKey in st.renderedVideoTrackKeys) st
+                else st.copy(renderedVideoTrackKeys = st.renderedVideoTrackKeys + bindingKey)
+            }
+        }
         AnnotationSyncBus.setOutboundSender { msg ->
             val epoch = generation
             val sourceAtInput = annotationSource
@@ -1277,11 +1437,8 @@ class MeetingRoomEngine internal constructor(
         cameraPreset: CameraVideoPreset = CameraVideoPreset.Hd,
     ) = post {
         cleanupCurrentSession(keepRuntime = true)
-        stateMachine.reset()
 
         val epoch = ++generation
-        val txGen = stateMachine.beginConnecting()
-        activeTxGen = txGen
         startupRollbackInFlight = false
         startupAudioOpRev = 0L
         startupVideoOpRev = 0L
@@ -1352,14 +1509,14 @@ class MeetingRoomEngine internal constructor(
             assistant = meetingAssistant.currentUiSnapshot(),
         )
 
-        Log.i(
+        CohavoraLog.i(
             E2E_LOG_TAG,
-            "[Room] joinRoom meetingId=${credentials.meetingId} allowInsecure=$allowInsecureHttp e2ee=$enableE2ee"
+            "Room", "joinRoom meetingRef=${CohavoraLog.ref(credentials.meetingId)} allowInsecure=$allowInsecureHttp e2ee=$enableE2ee"
         )
         DiagnosticEventRingBuffer.record(
             "Room",
             "INFO",
-            "joinRoom id=${credentials.meetingId} codec=${codecPreference.name} frontCam=$initialFrontCamera e2ee=$enableE2ee"
+            "joinRoom meetingRef=${CohavoraLog.ref(credentials.meetingId)} codec=${codecPreference.name} frontCam=$initialFrontCamera e2ee=$enableE2ee"
         )
         val url = credentials.url.trim()
         val token = credentials.token.trim()
@@ -1368,7 +1525,6 @@ class MeetingRoomEngine internal constructor(
                 MeetingDiagnosticOutcome.Failure, MeetingDiagnosticError.MissingCredentials)
             recordStartupTerminal(epoch, MeetingDiagnosticStage.StartingRoom,
                 MeetingDiagnosticOutcome.Failure, MeetingDiagnosticError.MissingCredentials)
-            stateMachine.rollback(txGen, AppStrings.get(S.media_room_missing_credentials))
             lifecycle.onConnectFailed(epoch)
             val terminal = lifecycle.completeTeardown(epoch).snapshot
             logLifecycle(epoch, "missing_credentials", terminal)
@@ -1451,14 +1607,15 @@ class MeetingRoomEngine internal constructor(
                 submitEffectiveViewportIntentLocked(force = true)
             }
 
-            val submitStatus = api.connectAsync(
+            val submitStatus = api.connectAsyncV2(
                 roomHandle = roomHandle,
                 url = url,
                 token = token,
                 timeoutMs = 15_000,
                 allowInsecure = allowInsecureHttp,
                 signalingOnly = false,
-                autoSubscribe = !remoteMediaPlanEnabled
+                autoSubscribe = !remoteMediaPlanEnabled,
+                enablePacketTrailer = frameTraceEnablePacketTrailer
             ) { result, detail ->
                 forEpoch(epoch) {
                     if (startupRollbackInFlight ||
@@ -1486,11 +1643,10 @@ class MeetingRoomEngine internal constructor(
 
     fun leaveRoom() = post {
         val st = mutableUiState.value
-        Log.i(E2E_LOG_TAG, "[Room] leaveRoom meetingId=${st.meetingId}")
+        CohavoraLog.i(E2E_LOG_TAG, "Room", "leaveRoom meetingRef=${CohavoraLog.ref(st.meetingId)}")
         val activeRoom = roomHandle
         if (activeRoom == 0L) {
             cleanupCurrentSession(keepRuntime = true)
-            stateMachine.reset()
             mutableUiState.value = MeetingRoomUiState(assistant = meetingAssistant.currentUiSnapshot())
             return@post
         }
@@ -1535,6 +1691,7 @@ class MeetingRoomEngine internal constructor(
         }
         stopLocalMediaCapturers()
         videoRenderRouter.bindEpoch(null)
+        videoRenderRouter.setPresentationReporter(null)
         speakingRefreshTask?.cancel(false)
         speakingRefreshTask = null
         tickerTask?.cancel(false)
@@ -1551,7 +1708,6 @@ class MeetingRoomEngine internal constructor(
                 val terminal = lifecycle.completeTeardown(leaveEpoch).snapshot
                 logLifecycle(leaveEpoch, "leave_complete", terminal)
                 cleanupCurrentSession(keepRuntime = true)
-                stateMachine.reset()
                 mutableUiState.value = MeetingRoomUiState(assistant = meetingAssistant.currentUiSnapshot())
             }
         }
@@ -1993,13 +2149,14 @@ class MeetingRoomEngine internal constructor(
             val codecName = resolveVideoCodecName(activeCodecPref)
             val capturedRoom = roomHandle
             val capturedSource = videoSource
-            val res = api.publishVideo(
+            val res = api.publishVideoEx(
                 roomHandle = capturedRoom,
                 sourceHandle = capturedSource,
                 kind = TRACK_SOURCE_CAMERA,
                 name = "camera",
                 codec = codecName,
-                simulcast = true
+                simulcast = true,
+                frameMetadataFlags = if (frameTraceEnablePacketTrailer) 2 else 0
             ) { status, sid, detail ->
                 val delivery: () -> Unit = {
                     val isSameSession = (generation == epoch && roomHandle == capturedRoom && roomHandle != 0L &&
@@ -2321,7 +2478,7 @@ class MeetingRoomEngine internal constructor(
         runCatchingLogged(E2E_LOG_TAG, "start_local_recording") {
             localRecorder.start(dir, st.meetingCode.ifBlank { st.meetingId })
         }.onSuccess { file ->
-            DiagnosticEventRingBuffer.record("Recording", "INFO", "started ${file.name}")
+            DiagnosticEventRingBuffer.record("Recording", "INFO", "started")
             mutableLiveTicker.update { it.copy(localRecordingSeconds = 0L) }
             mutableUiState.update {
                 it.copy(
@@ -2357,7 +2514,7 @@ class MeetingRoomEngine internal constructor(
         } else {
             val kb = maxOf(1L, (result.bytesWritten + 1023L) / 1024L)
             val summary = AppStrings.get(S.media_rec_saved_summary, result.file.name, kb)
-            DiagnosticEventRingBuffer.record("Recording", "INFO", "stopped ${result.file.name} bytes=${result.bytesWritten}")
+            DiagnosticEventRingBuffer.record("Recording", "INFO", "stopped bytes=${result.bytesWritten}")
             mutableLiveTicker.update { it.copy(localRecordingSeconds = 0L) }
             mutableUiState.update {
                 it.copy(
@@ -3244,7 +3401,7 @@ class MeetingRoomEngine internal constructor(
         val peerId = trackKey.substring(0, splitIdx)
         val trackSid = trackKey.substring(splitIdx + 1)
         val peerName = st.participants.firstOrNull { it.identity == peerId }?.displayName ?: peerId
-        DiagnosticEventRingBuffer.record("RemoteCtrl", "INFO", "request peer=$peerId track=$trackSid")
+        DiagnosticEventRingBuffer.record("RemoteCtrl", "INFO", "request participantRef=${CohavoraLog.ref(peerId)} trackRef=${CohavoraLog.ref(trackSid)}")
         remoteControlController.requestControl(peerId, peerName, trackSid)
     }
 
@@ -3321,7 +3478,7 @@ class MeetingRoomEngine internal constructor(
         }
         val status = runCatchingLogged(E2E_LOG_TAG, "set_audio_output_muted") { api.setAudioOutputMuted(room, muted) }.getOrDefault(-1)
         if (status != 0) {
-            Log.w(E2E_LOG_TAG, "[Audio] setAudioOutputMuted($muted) failed status=$status")
+            CohavoraLog.warn(E2E_LOG_TAG, "Audio", "setAudioOutputMuted($muted) failed status=$status")
         }
         mutableUiState.update {
             it.copy(
@@ -3495,7 +3652,7 @@ class MeetingRoomEngine internal constructor(
                                 publishScreenAudioSourceLocked(epoch, shareRevision, audioRev)
                             }
                             rebuildParticipants()
-                            Log.i("CohavoraE2E", "[ScreenShare] first-frame ready")
+                            CohavoraLog.i("CohavoraE2E", "ScreenShare", "first-frame ready")
                             startup(true)
                         }
                     },
@@ -3933,12 +4090,12 @@ class MeetingRoomEngine internal constructor(
 
         if (rc == 0) {
             lastSubmittedKernelPayload = payload
-            Log.i(
+            CohavoraLog.i(
                 E2E_LOG_TAG,
-                "[Room] viewport submit rev=$nextRev mode=${payload.layoutMode} stage=${payload.stageContent} page=${payload.page} visible=${payload.windowVisible} remoteVideo=${payload.remoteVideoEnabled} detached=${payload.detachedShareActive}"
+                "Room", "viewport submit rev=$nextRev mode=${payload.layoutMode} stage=${payload.stageContent} page=${payload.page} visible=${payload.windowVisible} remoteVideo=${payload.remoteVideoEnabled} detached=${payload.detachedShareActive}"
             )
         } else {
-            Log.w(E2E_LOG_TAG, "[Room] viewport submit failed rev=$nextRev rc=$rc")
+            CohavoraLog.warn(E2E_LOG_TAG, "Room", "viewport submit failed rev=$nextRev rc=$rc")
         }
     }
 
@@ -4007,6 +4164,10 @@ class MeetingRoomEngine internal constructor(
             return
         }
         videoRenderRouter.detachSurfaceByToken(trackKey, expectedSurface, onDetached)
+        mutableUiState.update { st ->
+            if (trackKey in st.renderedVideoTrackKeys) st.copy(renderedVideoTrackKeys = st.renderedVideoTrackKeys - trackKey)
+            else st
+        }
         if (api === NativeKernelRoomApi) post {
             val current = visibleRemoteSurfaces[trackKey]?.get()
             if (expectedSurface == null || current == null || current === expectedSurface) {
@@ -4023,6 +4184,131 @@ class MeetingRoomEngine internal constructor(
 
     fun showBanner(message: String) = post {
         mutableUiState.update { it.copy(bannerMessage = message) }
+    }
+
+    private fun syncPresentationReportingLocked() {
+        val active = frameTraceMode != 0
+        val modeUi = FrameTraceModeUi.fromWire(frameTraceMode)
+        mutableUiState.update { st ->
+            if (st.frameTraceActive == active && st.frameTraceMode == modeUi) {
+                st
+            } else {
+                st.copy(frameTraceActive = active, frameTraceMode = modeUi)
+            }
+        }
+        val activeRoom = roomHandle
+        val activeEpoch = generation
+        if (!active || closed.get() || activeRoom == 0L) {
+            videoRenderRouter.setPresentationReporter(null)
+            return
+        }
+        videoRenderRouter.setPresentationReporter { ev ->
+            val (_, parsedSid) = parseTrackKey(ev.trackKey)
+            val sid = parsedSid ?: ev.trackKey.takeIf { it.isNotBlank() }
+            synchronized(statsLifetimeLock) {
+                if (!closed.get() && frameTraceMode != 0 && generation == activeEpoch && roomHandle == activeRoom) {
+                    api.reportFramePresentation(
+                        activeRoom,
+                        ev.frameId,
+                        ev.status,
+                        ev.source,
+                        ev.presentId,
+                        ev.presentRefreshCount,
+                        ev.syncRefreshCount,
+                        ev.presentedAtSteadyUs,
+                        sid
+                    )
+                }
+            }
+        }
+    }
+
+    private fun refreshFrameTraceSnapshotLocked(epoch: Long) {
+        if (closed.get() || generation != epoch || roomHandle == 0L ||
+            mutableUiState.value.connectionState != RoomConnectionBannerState.Connected
+        ) {
+            return
+        }
+        val raw = runCatchingLogged(E2E_LOG_TAG, "read_frame_trace_snapshot") {
+            api.frameTraceSnapshotJson(roomHandle)
+        }.getOrNull() ?: return
+        val parsed = FrameTraceSnapshotParser.parse(raw) ?: return
+        mutableFrameTraceSnapshot.value = parsed
+        if (parsed.mode == FrameTraceModeUi.Off && frameTraceMode == 2) {
+            frameTraceMode = 0
+            syncPresentationReportingLocked()
+        }
+    }
+
+    fun setFrameTracePanelVisible(visible: Boolean) = post {
+        frameTraceUiVisible = visible
+        if (visible) {
+            refreshFrameTraceSnapshotLocked(generation)
+        }
+    }
+
+    fun refreshFrameTraceSnapshot() = post {
+        refreshFrameTraceSnapshotLocked(generation)
+    }
+
+    fun setFrameTraceConfig(
+        mode: Int,
+        enablePacketTrailer: Boolean = mode != 0,
+        sampleIntervalMs: Int = 0,
+        diagnosticDurationMs: Int = 0,
+        maxBytesPerSec: Int = 0,
+        sfuTrailerStripVerified: Boolean = false,
+        onResult: (status: Int, applied: Boolean) -> Unit = { _, _ -> }
+    ) = post {
+        if (mode !in 0..2 || sampleIntervalMs < 0 || diagnosticDurationMs < 0 || maxBytesPerSec < 0) {
+            onResult(1, false)
+            return@post
+        }
+        frameTraceWarmupTask?.cancel(false)
+        frameTraceWarmupTask = null
+        frameTraceMode = mode
+        frameTraceEnablePacketTrailer = enablePacketTrailer
+        frameTraceSampleIntervalMs = sampleIntervalMs
+        frameTraceDiagnosticDurationMs = diagnosticDurationMs
+        frameTraceMaxBytesPerSec = maxBytesPerSec
+        frameTraceSfuStripVerified = sfuTrailerStripVerified
+        syncPresentationReportingLocked()
+        val active = roomHandle
+        if (active == 0L) {
+            onResult(0, false)
+            return@post
+        }
+        val rc = api.setFrameTraceConfig(
+            active,
+            mode,
+            sampleIntervalMs,
+            diagnosticDurationMs,
+            maxBytesPerSec,
+            sfuTrailerStripVerified
+        )
+        if (rc == 0 && frameTraceUiVisible) {
+            val epoch = generation
+            refreshFrameTraceSnapshotLocked(epoch)
+            if (mode != 0) {
+                frameTraceWarmupTask = owner.schedule(
+                    {
+                        forEpoch(epoch) {
+                            if (frameTraceUiVisible && frameTraceMode != 0) {
+                                refreshFrameTraceSnapshotLocked(epoch)
+                            }
+                        }
+                    },
+                    300L,
+                    TimeUnit.MILLISECONDS
+                )
+            }
+        }
+        onResult(rc, rc == 0)
+    }
+
+    fun getFrameTraceSnapshotJson(onResult: (String?) -> Unit) = post {
+        val active = roomHandle
+        onResult(if (active != 0L) api.frameTraceSnapshotJson(active) else null)
     }
 
     private fun handleConnected(epoch: Long) {
@@ -4059,17 +4345,6 @@ class MeetingRoomEngine internal constructor(
                 MeetingDiagnosticOutcome.Success)
             if (transition.snapshot.startupTerminal) {
                 recordSettledStartup(epoch, transition.snapshot)
-            }
-        }
-
-        if (!recovered) {
-            val txGen = activeTxGen
-            if (stateMachine.current().phase == StartupPhase.ConnectingRoom) {
-                stateMachine.onRoomConnected(txGen)
-                stateMachine.onStartingLocalMedia(txGen)
-            }
-            if (transition.snapshot.startupCommitted) {
-                stateMachine.onInMeeting(txGen)
             }
         }
 
@@ -4120,6 +4395,23 @@ class MeetingRoomEngine internal constructor(
             runCatchingLogged(E2E_LOG_TAG, "restore_speaker_muted") { api.setAudioOutputMuted(roomHandle, true) }
         }
 
+        if (!recovered && frameTraceMode != 0) {
+            val rc = runCatchingLogged(E2E_LOG_TAG, "apply_frame_trace_connected") {
+                api.setFrameTraceConfig(
+                    roomHandle,
+                    frameTraceMode,
+                    frameTraceSampleIntervalMs,
+                    frameTraceDiagnosticDurationMs,
+                    frameTraceMaxBytesPerSec,
+                    frameTraceSfuStripVerified
+                )
+            }.getOrDefault(-1)
+            if (rc != 0) {
+                CohavoraLog.warn(E2E_LOG_TAG, "FrameTrace", "apply_frame_trace_connected failed rc=$rc")
+            }
+        }
+        syncPresentationReportingLocked()
+
         if (remoteMediaPlanEnabled) {
             submitEffectiveViewportIntentLocked(force = true)
         }
@@ -4147,14 +4439,14 @@ class MeetingRoomEngine internal constructor(
         bannerIsStartupMediaDegraded = false
         startSystemNetworkHints(epoch)
         logLifecycle(epoch, if (recovered) "reconnected" else "connected", transition.snapshot)
-        Log.i(
+        CohavoraLog.i(
             E2E_LOG_TAG,
-            "[Room] connected meetingId=${mutableUiState.value.meetingId} recovered=$recovered e2ee=${mutableUiState.value.e2eeEnabled}"
+            "Room", "connected meetingRef=${CohavoraLog.ref(mutableUiState.value.meetingId)} recovered=$recovered e2ee=${mutableUiState.value.e2eeEnabled}"
         )
         DiagnosticEventRingBuffer.record(
             "Room",
             "INFO",
-            "connected id=${mutableUiState.value.meetingId} recovered=$recovered e2ee=${mutableUiState.value.e2eeEnabled}"
+            "connected meetingRef=${CohavoraLog.ref(mutableUiState.value.meetingId)} recovered=$recovered e2ee=${mutableUiState.value.e2eeEnabled}"
         )
 
         whiteboardCoordinator.configureRequested()
@@ -4242,8 +4534,8 @@ class MeetingRoomEngine internal constructor(
         diagnosticEvent(epoch, MeetingDiagnosticEvent.ReconnectStarted, MeetingDiagnosticStage.Reconnecting,
             revision = ++reconnectDiagnosticRevision)
 
-        Log.i(E2E_LOG_TAG, "[Room] reconnecting meetingId=${mutableUiState.value.meetingId}")
-        DiagnosticEventRingBuffer.record("Room", "WARN", "reconnecting id=${mutableUiState.value.meetingId}")
+        CohavoraLog.i(E2E_LOG_TAG, "Room", "reconnecting meetingRef=${CohavoraLog.ref(mutableUiState.value.meetingId)}")
+        DiagnosticEventRingBuffer.record("Room", "WARN", "reconnecting meetingRef=${CohavoraLog.ref(mutableUiState.value.meetingId)}")
         attachmentReconnectGeneration = nativeRoomGeneration
         reconnectPreviousNativeGeneration = nativeRoomGeneration
         reconnectRetiredPeers.clear()
@@ -4269,6 +4561,7 @@ class MeetingRoomEngine internal constructor(
             remoteSpeakingUntilMs.clear()
         }
         videoRenderRouter.bindEpoch(null)
+        videoRenderRouter.setPresentationReporter(null)
 
         if ((transition.actions and SessionLifecycleActions.ROLLBACK_ROOM) != 0L) {
             rollbackStartupLocked(epoch, AppStrings.get(S.media_room_required_media_interrupted_reconnect))
@@ -4375,11 +4668,11 @@ class MeetingRoomEngine internal constructor(
                 DiagnosticEventRingBuffer.record(
                     "AudioFocus",
                     "WARN",
-                    "interrupted transient=${event.transient} hadMic=$hadActiveMic reason=${event.reason}"
+                    "interrupted transient=${event.transient} hadMic=$hadActiveMic"
                 )
                 if ((tr.actions and MediaIntentActions.PAUSE_SHARE) != 0L) {
                     screenShareManager?.setPaused(true, bySystemCall = true)
-                    DiagnosticEventRingBuffer.record("Share", "WARN", "paused screen share by system call: ${event.reason}")
+                    DiagnosticEventRingBuffer.record("Share", "WARN", "paused screen share by system call")
                 }
                 if ((tr.actions and MediaIntentActions.SUSPEND_MIC) != 0L) {
                     ++micRevision
@@ -4704,8 +4997,11 @@ class MeetingRoomEngine internal constructor(
                 if (++statsTickCounter % 2L == 0L) {
                     triggerStatsSampleLocked(epoch)
                 }
-                if (lastStatsSampleAtMs != 0L &&
-                    System.currentTimeMillis() - lastStatsSampleAtMs !in 0L..QOS_SAMPLE_LIFETIME_MS
+                if (frameTraceUiVisible && frameTraceMode != 0) {
+                    refreshFrameTraceSnapshotLocked(epoch)
+                }
+                if (hasStatsSample &&
+                    System.nanoTime() - lastStatsSampleMonoNanos !in 0L..QOS_SAMPLE_LIFETIME_NANOS
                 ) {
                     clearQosSampleLocked()
                 }
@@ -4731,7 +5027,7 @@ class MeetingRoomEngine internal constructor(
         if (!statsPollInFlight.compareAndSet(false, true)) return
         val sampleGeneration = nativeRoomGeneration
         val sampleConnectionEpoch = qosConnectionEpoch
-        val requestedAtMs = System.currentTimeMillis()
+        val requestedAtNanos = System.nanoTime()
         val submitted = runCatchingLogged(E2E_LOG_TAG, "submit_stats_sample") {
             statsExecutor.execute {
                 try {
@@ -4743,10 +5039,11 @@ class MeetingRoomEngine internal constructor(
                         if (roomHandle != room || nativeRoomGeneration != sampleGeneration ||
                             qosConnectionEpoch != sampleConnectionEpoch ||
                             mutableUiState.value.connectionState != RoomConnectionBannerState.Connected ||
-                            System.currentTimeMillis() - requestedAtMs !in 0L..QOS_SAMPLE_LIFETIME_MS
+                            System.nanoTime() - requestedAtNanos !in 0L..QOS_SAMPLE_LIFETIME_NANOS
                         ) return@forEpoch
                         val parsed = qosTracker.ingestRawJson(raw) ?: return@forEpoch
-                        lastStatsSampleAtMs = requestedAtMs
+                        lastStatsSampleMonoNanos = requestedAtNanos
+                        hasStatsSample = true
                         mutableLiveTicker.update { it.copy(qosMetrics = parsed) }
                     }
                 } finally {
@@ -4761,7 +5058,8 @@ class MeetingRoomEngine internal constructor(
     }
 
     private fun clearQosSampleLocked() {
-        lastStatsSampleAtMs = 0L
+        hasStatsSample = false
+        lastStatsSampleMonoNanos = 0L
         qosTracker.reset()
         mutableLiveTicker.update { it.copy(qosMetrics = MeetingQosMetrics()) }
     }
@@ -4829,7 +5127,7 @@ class MeetingRoomEngine internal constructor(
         val unchanged = onlyIfChanged && previous.size == snapshot.size && snapshot.indices.all { i ->
             val old = previous[i]
             val new = snapshot[i]
-            old.identity == new.identity && old.name == new.name && old.isLocal == new.isLocal
+            old.identity == new.identity && old.name == new.name && old.isLocal == new.isLocal && old.kind == new.kind
         } && resolvedFallbackNames.all { (id, display) -> resolveParticipantName(null, id, id) == display }
         if (!unchanged && remoteHandRaised.isNotEmpty()) {
             val present = snapshot.mapTo(HashSet()) { it.identity }
@@ -5060,9 +5358,9 @@ class MeetingRoomEngine internal constructor(
     }
 
     private fun logLifecycle(epoch: Long, event: String, snap: SessionLifecycleSnapshot) {
-        Log.i(
+        CohavoraLog.i(
             E2E_LOG_TAG,
-            "[Room] lifecycle backend=${lifecycle.backendName} gen=$epoch event=$event " +
+            "Room", "lifecycle backend=${lifecycle.backendName} gen=$epoch event=$event " +
                 "phase=${snap.phase.name} outcome=${snap.startupOutcome.name} " +
                 "audio=${snap.audioState.name} video=${snap.videoState.name} " +
                 "ready=${snap.operationalReady} autoResume=${snap.allowAutoResumeMediaAfterReconnect} " +
@@ -5170,7 +5468,7 @@ class MeetingRoomEngine internal constructor(
         bannerIsStartupMediaDegraded = false
         clearPendingStartupPermissionsLocked()
         val endedId = mutableUiState.value.meetingId
-        Log.w(E2E_LOG_TAG, "[Room] rollbackStartupLocked epoch=$expectedEpoch reason=$reason")
+        CohavoraLog.warn(E2E_LOG_TAG, "Room", "rollbackStartupLocked epoch=$expectedEpoch error=${error.name}")
         val snap = lifecycle.snapshot()
         val stage = when (error) {
             MeetingDiagnosticError.RuntimeUnavailable, MeetingDiagnosticError.CreateRoomFailed,
@@ -5196,7 +5494,6 @@ class MeetingRoomEngine internal constructor(
                 lifecycle.onCancelOrLeave(expectedEpoch)
             }
         }
-        stateMachine.rollback(activeTxGen, reason)
         cleanupCurrentSession(keepRuntime = true)
         val terminal = lifecycle.completeTeardown(expectedEpoch).snapshot
         logLifecycle(expectedEpoch, "rollback", terminal)
@@ -5277,7 +5574,6 @@ class MeetingRoomEngine internal constructor(
         }
         projectLifecycleSnapshot(tr.snapshot, banner)
         if ((tr.actions and (SessionLifecycleActions.NOTIFY_OPERATIONAL_READY or SessionLifecycleActions.NOTIFY_DEGRADED)) != 0L) {
-            stateMachine.onInMeeting(activeTxGen)
             recordSettledStartup(expectedEpoch, tr.snapshot)
             logLifecycle(expectedEpoch, "startup_settled", tr.snapshot)
         } else {
@@ -5395,6 +5691,9 @@ class MeetingRoomEngine internal constructor(
         speakingRefreshTask = null
         tickerTask?.cancel(false)
         tickerTask = null
+        frameTraceWarmupTask?.cancel(false)
+        frameTraceWarmupTask = null
+        mutableFrameTraceSnapshot.value = null
         attachmentSendTask?.cancel(false)
         attachmentSendTask = null
         val cancelledAttachmentIds = ArrayList<String>().apply {
@@ -5425,7 +5724,8 @@ class MeetingRoomEngine internal constructor(
         leaveTimeoutTask = null
         statsTickCounter = 0L
         ++qosConnectionEpoch
-        lastStatsSampleAtMs = 0L
+        hasStatsSample = false
+        lastStatsSampleMonoNanos = 0L
         qosTracker.reset()
         mutableLiveTicker.value = MeetingLiveTickerUi()
         audioInterruptedBySystem = false
@@ -5437,6 +5737,7 @@ class MeetingRoomEngine internal constructor(
         stopLocalMediaCapturers()
         clearRemoteAudio()
         videoRenderRouter.bindEpoch(null)
+        videoRenderRouter.setPresentationReporter(null)
         runCatchingLogged(E2E_LOG_TAG, "abandon_audio_focus") { audioFocusAbandoner() }
         runCatchingLogged(E2E_LOG_TAG, "stop_audio_hotplug") { audioHotplugStopper() }
         runCatchingLogged(E2E_LOG_TAG, "release_audio_route") { audioRouteReleaser() }
@@ -5511,7 +5812,8 @@ class MeetingRoomEngine internal constructor(
         mutableUiState.update {
             it.copy(
                 remoteMediaPlan = RemoteMediaPlanStatusUi(),
-                subscribedVideoTrackKeys = emptySet()
+                subscribedVideoTrackKeys = emptySet(),
+                renderedVideoTrackKeys = emptySet()
             )
         }
 
@@ -5628,7 +5930,7 @@ class MeetingRoomEngine internal constructor(
             api.recoverE2eeSharedKey(handle, keyBytes, activeGen)
         }.getOrDefault(-1)
         if (status == 0) {
-            Log.i(E2E_LOG_TAG, "[Room] recoverKey ok meetingId=${st.meetingId} gen=$activeGen")
+            CohavoraLog.i(E2E_LOG_TAG, "Room", "recoverKey ok meetingRef=${CohavoraLog.ref(st.meetingId)} gen=$activeGen")
             DiagnosticEventRingBuffer.record("Room", "INFO", "recoverKey ok gen=$activeGen")
             mutableUiState.update {
                 it.copy(
@@ -5638,7 +5940,7 @@ class MeetingRoomEngine internal constructor(
             }
             onResult?.invoke(true)
         } else {
-            Log.w(E2E_LOG_TAG, "[Room] recoverKey failed meetingId=${st.meetingId} status=$status")
+            CohavoraLog.warn(E2E_LOG_TAG, "Room", "recoverKey failed meetingRef=${CohavoraLog.ref(st.meetingId)} status=$status")
             DiagnosticEventRingBuffer.record("Room", "WARN", "recoverKey failed status=$status gen=$activeGen")
             mutableUiState.update {
                 it.copy(
@@ -5744,7 +6046,7 @@ class MeetingRoomEngine internal constructor(
         override fun onDisconnected(reasonCode: Int, safeDetail: String?) = forEpoch(epoch) {
             val cur = mutableUiState.value.connectionState
             val endedId = mutableUiState.value.meetingId
-            Log.i(E2E_LOG_TAG, "[Room] onDisconnected state=$cur reason=$reasonCode detail=${safeDetail.orEmpty()}")
+            CohavoraLog.i(E2E_LOG_TAG, "Room", "onDisconnected state=$cur reason=$reasonCode")
             if (startupRollbackInFlight || cur == RoomConnectionBannerState.Leaving || cur == RoomConnectionBannerState.Idle) {
                 return@forEpoch
             }
@@ -5765,7 +6067,6 @@ class MeetingRoomEngine internal constructor(
             cleanupCurrentSession(keepRuntime = true)
             val terminal = lifecycle.completeTeardown(epoch).snapshot
             logLifecycle(epoch, "disconnected", terminal)
-            stateMachine.reset()
             mutableUiState.value = MeetingRoomUiState(
                 startupPhase = mapLifecyclePhase(terminal.phase),
                 startupOutcome = terminal.startupOutcome,
@@ -5789,14 +6090,14 @@ class MeetingRoomEngine internal constructor(
         }
 
         override fun onError(status: Int, safeDetail: String?) = forEpoch(epoch) {
-            Log.w(E2E_LOG_TAG, "[Room] onError status=$status detail=${safeDetail.orEmpty()}")
+            CohavoraLog.warn(E2E_LOG_TAG, "Room", "onError status=$status")
             if (!safeDetail.isNullOrBlank()) {
                 mutableUiState.update { it.copy(bannerMessage = safeDetail) }
             }
         }
 
         override fun onSubscribed(participant: String, sid: String, kind: Int, source: Int) = forEpoch(epoch) {
-            Log.i(E2E_LOG_TAG, "[Room] onSubscribed participant=$participant sid=$sid kind=$kind source=$source")
+            CohavoraLog.i(E2E_LOG_TAG, "Room", "onSubscribed participantRef=${CohavoraLog.ref(participant)} trackRef=${CohavoraLog.ref(sid)} kind=$kind source=$source")
             val trackKey = "$participant:$sid"
             val liveGen = if (roomHandle != 0L) {
                 runCatchingLogged(E2E_LOG_TAG, "read_room_gen_subscribed") { api.roomSessionGeneration(roomHandle) }.getOrDefault(0L)
@@ -5821,7 +6122,7 @@ class MeetingRoomEngine internal constructor(
         }
 
         override fun onUnsubscribed(participant: String, sid: String, kind: Int) = forEpoch(epoch) {
-            Log.i(E2E_LOG_TAG, "[Room] onUnsubscribed participant=$participant sid=$sid kind=$kind")
+            CohavoraLog.i(E2E_LOG_TAG, "Room", "onUnsubscribed participantRef=${CohavoraLog.ref(participant)} trackRef=${CohavoraLog.ref(sid)} kind=$kind")
             val trackKey = "$participant:$sid"
             when (kind) {
                 TRACK_KIND_VIDEO -> {
@@ -5829,6 +6130,10 @@ class MeetingRoomEngine internal constructor(
                     remoteVideoTrackGenerations.remove(trackKey)
                     if (remoteVideoTracks[participant]?.isEmpty() == true) {
                         remoteVideoTracks.remove(participant)
+                    }
+                    mutableUiState.update { st ->
+                        if (trackKey in st.renderedVideoTrackKeys) st.copy(renderedVideoTrackKeys = st.renderedVideoTrackKeys - trackKey)
+                        else st
                     }
                 }
                 TRACK_KIND_AUDIO -> {
@@ -5970,7 +6275,7 @@ class MeetingRoomEngine internal constructor(
         override fun onEncryption(participant: String, sid: String, state: Int) = forEpoch(epoch) {
             if (state == 1 && localIdentity.isNotEmpty() && participant.isNotEmpty()) {
                 val direction = if (participant == localIdentity) "send" else "receive"
-                Log.i(E2E_LOG_TAG, "[E2EE] media cryptor ok direction=$direction")
+                CohavoraLog.i(E2E_LOG_TAG, "E2EE", "media cryptor ok direction=$direction")
             }
             val label = when (state) {
                 1 -> AppStrings.get(S.media_e2ee_encrypted)
@@ -6059,9 +6364,9 @@ class MeetingRoomEngine internal constructor(
                     )
                 )
             }
-            Log.i(
+            CohavoraLog.i(
                 E2E_LOG_TAG,
-                "[Room] mediaPlan applied meetingId=${mutableUiState.value.meetingId} gen=${result.nativeRoomGeneration} cat=${result.catalogRevision} pol=${result.policyRevision} view=${result.viewRevision} mode=${result.effectiveMode} page=${result.page}/${result.pageCount} accepted=${result.accepted} pendingRec=${result.pendingReconnect} pendingSend=${result.pendingSend} reject=${result.rejectionReason} videos=${selectedKeys.size} audios=${result.selectedAudioCount}"
+                "Room", "mediaPlan applied meetingRef=${CohavoraLog.ref(mutableUiState.value.meetingId)} gen=${result.nativeRoomGeneration} cat=${result.catalogRevision} pol=${result.policyRevision} view=${result.viewRevision} mode=${result.effectiveMode} page=${result.page}/${result.pageCount} accepted=${result.accepted} pendingRec=${result.pendingReconnect} pendingSend=${result.pendingSend} reject=${result.rejectionReason} videos=${selectedKeys.size} audios=${result.selectedAudioCount}"
             )
         }
     }
@@ -6071,7 +6376,14 @@ class MeetingRoomEngine internal constructor(
     private fun appendSortedChatMessages(
         existing: List<ChatMessageUi>,
         item: ChatMessageUi
-    ): List<ChatMessageUi> = (existing + item).sortedBy { it.displayOrder }
+    ): List<ChatMessageUi> {
+        val appended = existing + item
+        return if (existing.isEmpty() || item.displayOrder >= existing.last().displayOrder) {
+            appended
+        } else {
+            appended.sortedBy { it.displayOrder }
+        }
+    }
 
     private fun ensureMediaEffectsRuntimeBoundLocked(e2eeRequired: Boolean) {
         if (api !== NativeKernelRoomApi || closed.get()) return
@@ -6323,10 +6635,8 @@ class MeetingRoomEngine internal constructor(
         while (prevIt.hasNext()) {
             val (id, oldTuple) = prevIt.next()
             val cur = currentMap[id]
-            if (cur == null) {
-                val shouldCancelNow = attachmentReconnectGeneration == 0L ||
-                    nativeRoomGeneration > attachmentReconnectGeneration
-                if (shouldCancelNow) {
+            if (cur == null || oldTuple.third != cur.sid) {
+                if (attachmentReconnectGeneration == 0L || nativeRoomGeneration > attachmentReconnectGeneration) {
                     val failedIds = attachmentCoordinator.cancelParticipantInbound(
                         oldTuple.first, oldTuple.second, oldTuple.third, id, nowMs
                     )
@@ -6337,13 +6647,14 @@ class MeetingRoomEngine internal constructor(
                 prevIt.remove()
             }
         }
-        for ((id, _) in currentMap) {
-            val peerSid = ""
+        for ((id, participant) in currentMap) {
+            val peerSid = participant.sid
             val existing = activePeerIncarnations[id]
             if (existing == null || existing.first != nativeRoomGeneration || existing.third != peerSid) {
                 val newInc = ++participantIncarnationCounter
                 val retired = reconnectRetiredPeers[id]
-                if (attachmentReconnectGeneration != 0L && retired != null && retired.third == peerSid &&
+                if (attachmentReconnectGeneration != 0L && peerSid.isNotEmpty() &&
+                    retired != null && retired.third == peerSid &&
                     nativeRoomGeneration > attachmentReconnectGeneration
                 ) {
                     attachmentCoordinator.restoreParticipantInbound(
@@ -6366,7 +6677,9 @@ class MeetingRoomEngine internal constructor(
         val validSenders = HashSet<String>()
         for (p in lastSnapshotParticipants) {
             if (!p.isLocal && p.identity.isNotEmpty()) {
-                activeSids[p.identity] = ""
+                val peer = activePeerIncarnations[p.identity] ?: continue
+                if (peer.first != nativeRoomGeneration) continue
+                if (peer.third.isNotEmpty()) activeSids[p.identity] = peer.third
                 validSenders.add(p.identity)
             }
         }
@@ -6775,6 +7088,7 @@ class MeetingRoomEngine internal constructor(
         private const val E2E_LOG_TAG = "CohavoraE2E"
         private const val PLACEHOLDER_PARTICIPANT_NAME = "participant-name"
         private const val QOS_SAMPLE_LIFETIME_MS = 6_000L
+        private val QOS_SAMPLE_LIFETIME_NANOS = TimeUnit.MILLISECONDS.toNanos(QOS_SAMPLE_LIFETIME_MS)
 
         const val LOCAL_CAMERA_KEY = "__local_camera__"
         const val WINDOWS_CHAT_TOPIC = "chat"

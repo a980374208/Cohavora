@@ -14,8 +14,6 @@ public:
     enum class Phase {
         ConnectingRoom,
         StartingLocalMedia,
-        AudioPublished,
-        VideoPublished,
         Committed,
         RollingBack,
         Failed,
@@ -25,9 +23,6 @@ public:
     [[nodiscard]] Phase phase() const { return _phase; }
     [[nodiscard]] bool mediaStartupBegan() const {
         return _phase != Phase::ConnectingRoom;
-    }
-    [[nodiscard]] bool readyToCommit() const {
-        return _phase == Phase::VideoPublished || _phase == Phase::Committed;
     }
     [[nodiscard]] bool isTerminal() const {
         return _phase == Phase::Committed ||
@@ -39,20 +34,8 @@ public:
         return transition(Phase::ConnectingRoom, Phase::StartingLocalMedia);
     }
 
-    bool markAudioPublished() {
-        return transition(Phase::StartingLocalMedia, Phase::AudioPublished);
-    }
-
-    bool markVideoPublished() {
-        return transition(Phase::AudioPublished, Phase::VideoPublished);
-    }
-
     bool markMediaBatchPublished() {
         return transition(Phase::StartingLocalMedia, Phase::Committed);
-    }
-
-    bool commit() {
-        return transition(Phase::VideoPublished, Phase::Committed);
     }
 
     bool beginRollback() {

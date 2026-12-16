@@ -68,6 +68,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -104,6 +105,7 @@ import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.hasCompactImeViewport
 import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
@@ -149,6 +151,7 @@ fun ContactsScreen(
 ) {
     val p = CohavoraThemeTokens.palette
     val isWide = rememberIsExpandedLayout()
+    val compactIme = hasCompactImeViewport()
 
     var query by rememberSaveable { mutableStateOf("") }
     var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: Contact groups, 1: Enterprise org tree
@@ -251,7 +254,7 @@ fun ContactsScreen(
     val renderListPane: @Composable (selectedUserId: String?, paneModifier: Modifier) -> Unit = { selectedUserId, paneModifier ->
         LazyColumn(
             state = listState,
-            modifier = paneModifier,
+            modifier = paneModifier.imePadding(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -586,7 +589,7 @@ fun ContactsScreen(
             .fillMaxSize()
             .background(p.bg)
     ) {
-        EffectBox(EffectScene.Panel, renderBackground = true) {
+        if (compactIme) Spacer(Modifier.statusBarsPadding()) else EffectBox(EffectScene.Panel, renderBackground = true) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -618,7 +621,7 @@ fun ContactsScreen(
             }
         }
 
-        statusMessage?.let { msg ->
+        if (!compactIme) statusMessage?.let { msg ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -657,8 +660,8 @@ fun ContactsScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
                                 .imePadding()
+                                .verticalScroll(rememberScrollState())
                                 .padding(
                                     start = 20.dp,
                                     end = 20.dp,
@@ -690,6 +693,7 @@ fun ContactsScreen(
             onDismissRequest = { selectedContact = null },
             sheetState = sheetState,
             windowInsets = WindowInsets.statusBars,
+            dragHandle = if (hasCompactImeViewport()) null else { { BottomSheetDefaults.DragHandle() } },
             containerColor = p.surface,
             contentColor = p.text
         ) {
@@ -718,6 +722,7 @@ fun ContactsScreen(
             },
             sheetState = sheetState,
             windowInsets = WindowInsets.statusBars,
+            dragHandle = if (hasCompactImeViewport()) null else { { BottomSheetDefaults.DragHandle() } },
             containerColor = p.surface,
             contentColor = p.text
         ) {

@@ -40,7 +40,8 @@ Most open-source conferencing clients wrap a browser in Electron or leave deskto
 Cohavora extracts all real-time communication and meeting business logic into a **UI-agnostic pure C++20 kernel** (`cohavora_kernel_rtc` + `cohavora_business_core`), exposing stable **dual C11 ABIs** (`cohavora_kernel_c` + `cohavora_business_c`) as well as JNI and HarmonyOS NAPI bridges. Platform clients only handle native UI rendering and OS media capture/presentation without duplicating protocol or session state machines.
 
 - **What lives in the kernel**: WebRTC media transport, LiveKit signaling & region/reconnect state machines, `Session Strand` serialized callback dispatch, room-level E2EE & key handling, collaborative whiteboard & remote-control state, AI Copilot / streaming ASR / real-time translation / meeting minutes, 48 kHz pure-C++ WAV local recording, and business account/org-tree/1v1 call orchestration.
-- **Standalone SDK build**: Pass `-DCOHAVORA_BUILD_KERNEL_ONLY=ON` to build the pure C++ / dual C11 ABI libraries and CLI samples (`simple_room`, `simple_rpc`) without Qt.
+- **Standalone SDK build** — Set `-DCOHAVORA_BUILD_KERNEL_ONLY=ON` to build the C++ kernel and both C11 ABI libraries without Qt. This mode disables the CLI samples even if you request them.
+- **CLI samples** — Configure with `-DCOHAVORA_BUILD_KERNEL_ONLY=OFF -DCOHAVORA_BUILD_SAMPLES=ON`, then explicitly build the `simple_room` and `simple_rpc` targets. The `windows-x64` configure preset enables both targets. Its build preset selects only `cohavora_app` by default.
 - **Key entry points**: [C11 Kernel ABI](src/kernel_c/cohavora_kernel_c.h) · [C11 Business ABI](src/business_c/cohavora_business_c.h) · [Meeting Coordinator](src/core/meeting_coordinator.cpp) · [JNI Bridge](src/kernel_jni/) · [Kernel Build Presets](docs/guides/BUILD.md#cross-platform-pure-c-kernel--apple-macos--ios)
 
 ```mermaid

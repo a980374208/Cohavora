@@ -493,6 +493,7 @@
     <string name="settings_ai_clear_history_btn">清除已保存历史</string>
     <string name="settings_ai_clear_history_confirm_title">清除已保存的 AI 历史？</string>
     <string name="settings_ai_clear_history_confirm_body">确定删除本机上所有已持久化的 AI 助手历史会话吗？</string>
+    <string name="settings_ai_history_clear_failed">未能清除全部 AI 历史，请重试。</string>
     <string name="settings_ai_history_cleared_toast">已清除本地保存的 AI 历史</string>
     <string name="settings_ai_custom_headers_label">自定义 HTTP 请求头（可选）</string>
     <string name="settings_ai_custom_headers_placeholder">每行一条，例如 X-Workspace: team-a</string>
