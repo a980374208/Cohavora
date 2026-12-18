@@ -2,8 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export enum CallType {
+  UNKNOWN = 'unknown',
   AUDIO = 'audio',
   VIDEO = 'video'
+}
+
+export function parseCallTypeWire(raw: string | undefined | null): CallType {
+  if (raw === undefined || raw === null) {
+    return CallType.UNKNOWN;
+  }
+  const clean: string = raw.trim().toLowerCase();
+  if (clean === 'audio') {
+    return CallType.AUDIO;
+  }
+  if (clean === 'video') {
+    return CallType.VIDEO;
+  }
+  return CallType.UNKNOWN;
 }
 
 export enum CallPhase {

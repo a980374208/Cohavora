@@ -733,6 +733,7 @@ public:
     enum class StreamState {
         Active,
         Paused,
+        Unknown,
     };
 
     struct StateSnapshot {

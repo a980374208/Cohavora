@@ -6,7 +6,6 @@ import { BusinessNativeBridge, CohavoraLogger } from 'core_kernel';
 import {
   AiAgentProfile,
   AiChatMode,
-  AiProtocolDialect,
   AppLanguage,
   AppStrings,
   ChatMessage,
@@ -27,10 +26,8 @@ import {
   QosTier,
   ScheduledMeetingItem,
   TranscriptSegment,
-  UserSettings,
   cloneAiAgentProfile,
   copilotContextChipHashTag,
-  createDefaultAiAgentProfile,
   isValidCopilotImageAttachment
 } from 'core_model';
 import { JsonFieldReader, SafeLogRedactor } from 'core_network';
@@ -828,17 +825,6 @@ export class MeetingAssistantSession {
     return out;
   }
 
-  public async askWithExecutor(
-    prompt: string,
-    executor: AssistantHostExecutor,
-    endpointUrl: string,
-    apiKey: string,
-    model: string = 'gpt-4o-mini'
-  ): Promise<CopilotMessageUi> {
-    const profile: AiAgentProfile = this.resolveProfileForLegacyArgs(executor, endpointUrl, model);
-    return this.askWithProfile(prompt, executor, profile, apiKey);
-  }
-
   public async askWithProfile(
     prompt: string,
     executor: AssistantHostExecutor,
@@ -1194,7 +1180,7 @@ export class MeetingAssistantSession {
         }
       }
     } else {
-      const updatedFallback: CopilotMessageUi | null = this.updateLegacyMessagePendingAction(actionId, 'rejected', '');
+      const updatedFallback: CopilotMessageUi | null = this.updateStoredPendingAction(actionId, 'rejected', '');
       this.notify();
       this.notifyPersistence();
       return updatedFallback;
@@ -1482,140 +1468,6 @@ export class MeetingAssistantSession {
     return out;
   }
 
-  /**
-   * Legacy compatibility entry point when no host executor is needed.
-   */
-  public async ask(
-    prompt: string,
-    meetingState: MeetingUiState,
-    endpointUrl: string,
-    apiKey: string,
-    model: string = 'gpt-4o-mini'
-  ): Promise<AssistantTurnMessage> {
-    const trimmedPrompt: string = prompt.trim();
-    const session: ManagedCopilotSession = this.getCurrentSession();
-    const userMsg: CopilotMessageUi = {
-      id: util.generateRandomUUID(true),
-      role: 'user',
-      content: trimmedPrompt,
-      createdAtMs: Date.now()
-    };
-    this.appendUiMessageToSession(session, userMsg);
-    this.appendTurnToSession(session, {
-      id: userMsg.id,
-      role: TurnRole.USER,
-      content: trimmedPrompt,
-      images: [],
-      toolCalls: [],
-      toolCallId: '',
-      toolName: '',
-      thinkingBlocks: [],
-      pendingId: '',
-      failedOrCancelled: false,
-      contextChips: []
-    });
-
-    const profile: AiAgentProfile = createDefaultAiAgentProfile();
-    profile.protocol = AiProtocolDialect.OPENAI_CHAT_SSE;
-    profile.endpointUrl = endpointUrl.trim();
-    profile.model = model.trim().length > 0 ? model.trim() : 'gpt-4o-mini';
-
-    if (!AiStreamingTransport.isValidProfileConfig(profile, apiKey)) {
-      const errTurn: AssistantTurnMessage = {
-        id: util.generateRandomUUID(true),
-        role: 'error',
-        content: AppStrings.get('assistant_not_configured'),
-        createdAtMs: Date.now()
-      };
-      this.appendUiMessageToSession(session, errTurn);
-      this.notify();
-      return errTurn;
-    }
-
-    const snapshot: MeetingAssistantContextSnapshot = new MeetingAssistantContextSnapshot(meetingState);
-    const descriptors: Array<Record<string, Object>> = MeetingAssistantTools.buildOpenAiToolDescriptors();
-    const sysPrompt: string =
-      'You are the Cohavora in-meeting AI assistant. Answer concisely based on meeting tools and context.';
-    let replyText: string = '';
-
-    for (let step: number = 0; step < 3; step++) {
-      const turnsForReq: Array<TurnPayload> = this.buildTurnsForRequest(session.id, 16, step);
-      let completed: StreamCompletedMessage;
-      try {
-        completed = await AiStreamingTransport.executeNonStreaming(
-          profile,
-          apiKey,
-          sysPrompt,
-          turnsForReq,
-          descriptors
-        );
-      } catch (err) {
-        CohavoraLogger.warn(LOG_TAG, 'legacyAsk.executeNonStreaming', err as Object);
-        break;
-      }
-
-      if (completed.toolCalls.length === 0) {
-        replyText = completed.content.trim();
-        this.appendTurnToSession(session, {
-          id: util.generateRandomUUID(true),
-          role: TurnRole.ASSISTANT,
-          content: replyText,
-          images: [],
-          toolCalls: [],
-          toolCallId: '',
-          toolName: '',
-          thinkingBlocks: completed.thinkingBlocks,
-          pendingId: '',
-          failedOrCancelled: false,
-          contextChips: []
-        });
-        break;
-      }
-
-      this.appendTurnToSession(session, {
-        id: util.generateRandomUUID(true),
-        role: TurnRole.ASSISTANT,
-        content: completed.content,
-        images: [],
-        toolCalls: completed.toolCalls,
-        toolCallId: '',
-        toolName: '',
-        thinkingBlocks: completed.thinkingBlocks,
-        pendingId: '',
-        failedOrCancelled: false,
-        contextChips: []
-      });
-
-      for (let t: number = 0; t < completed.toolCalls.length; t++) {
-        const tc: StreamToolCall = completed.toolCalls[t];
-        const toolResult: string = MeetingAssistantTools.executeToolCall(tc.name, snapshot);
-        this.appendTurnToSession(session, {
-          id: util.generateRandomUUID(true),
-          role: TurnRole.TOOL,
-          content: toolResult,
-          images: [],
-          toolCalls: [],
-          toolCallId: tc.id,
-          toolName: tc.name,
-          thinkingBlocks: [],
-          pendingId: '',
-          failedOrCancelled: false,
-          contextChips: []
-        });
-      }
-    }
-
-    const finalTurn: AssistantTurnMessage = {
-      id: util.generateRandomUUID(true),
-      role: replyText.length > 0 ? 'assistant' : 'error',
-      content: replyText.length > 0 ? replyText : AppStrings.get('error_request_timeout'),
-      createdAtMs: Date.now()
-    };
-    this.appendUiMessageToSession(session, finalTurn);
-    this.notify();
-    return finalTurn;
-  }
-
   private async restartFromUserMessageId(
     userMessageId: string,
     overridePrompt: string | null,
@@ -1798,7 +1650,6 @@ export class MeetingAssistantSession {
           role: 'assistant',
           content: baselineContent,
           createdAtMs: existingMsg.createdAtMs,
-          pendingAction: existingMsg.pendingAction,
           pendingActions: baselinePendingActions.length > 0 ? baselinePendingActions : undefined,
           thinking: baselineThinking,
           thinkingDurationMs: baselineThinkingDurMs,
@@ -1886,7 +1737,6 @@ export class MeetingAssistantSession {
           role: cur.role,
           content: nextContent,
           createdAtMs: cur.createdAtMs,
-          pendingAction: cur.pendingAction,
           pendingActions: cur.pendingActions,
           thinking: nextThinking,
           thinkingDurationMs: nextThinkingDur,
@@ -2003,7 +1853,6 @@ export class MeetingAssistantSession {
           role: partialContent.trim().length > 0 ? 'assistant' : 'error',
           content: errContent,
           createdAtMs: cur !== null ? cur.createdAtMs : Date.now(),
-          pendingAction: cur?.pendingAction,
           pendingActions: cur?.pendingActions,
           thinking: partialThinking,
           thinkingDurationMs: baselineThinkingDurMs + finalRoundDur,
@@ -2071,7 +1920,6 @@ export class MeetingAssistantSession {
           role: 'assistant',
           content: displayContent,
           createdAtMs: cur !== null ? cur.createdAtMs : Date.now(),
-          pendingAction: cur?.pendingAction,
           pendingActions: cur?.pendingActions,
           thinking: mergedThinking,
           thinkingDurationMs: totalDur,
@@ -2111,7 +1959,6 @@ export class MeetingAssistantSession {
         role: 'assistant',
         content: mergedContent,
         createdAtMs: Date.now(),
-        pendingAction: roundPendingActions.length > 0 ? roundPendingActions[0] : undefined,
         pendingActions: roundPendingActions.length > 0 ? roundPendingActions : undefined,
         thinking: mergedThinking,
         thinkingDurationMs: totalDur,
@@ -2402,7 +2249,6 @@ export class MeetingAssistantSession {
           role: 'assistant',
           content: displayContent,
           createdAtMs: Date.now(),
-          pendingAction: roundPendingActions[0],
           pendingActions: roundPendingActions,
           thinking: mergedThinking,
           thinkingDurationMs: totalDur,
@@ -2424,7 +2270,6 @@ export class MeetingAssistantSession {
         role: 'assistant',
         content: mergedContent,
         createdAtMs: Date.now(),
-        pendingAction: roundPendingActions.length > 0 ? roundPendingActions[0] : undefined,
         pendingActions: roundPendingActions.length > 0 ? roundPendingActions : undefined,
         thinking: mergedThinking,
         thinkingDurationMs: totalDur,
@@ -2444,7 +2289,6 @@ export class MeetingAssistantSession {
         ? this.mergeSegments(cur.content, limitNote)
         : limitNote,
       createdAtMs: cur !== null ? cur.createdAtMs : Date.now(),
-      pendingAction: cur?.pendingAction,
       pendingActions: cur?.pendingActions,
       thinking: cur?.thinking,
       thinkingDurationMs: cur?.thinkingDurationMs,
@@ -2685,30 +2529,6 @@ export class MeetingAssistantSession {
     );
   }
 
-  private resolveProfileForLegacyArgs(
-    executor: AssistantHostExecutor,
-    endpointUrl: string,
-    model: string
-  ): AiAgentProfile {
-    const cleanEp: string = endpointUrl.trim();
-    const cleanModel: string = model.trim().length > 0 ? model.trim() : 'gpt-4o-mini';
-    const settings: UserSettings = executor.getSettings();
-    const profiles: Array<AiAgentProfile> = settings.aiProfiles;
-    for (let i: number = 0; i < profiles.length; i++) {
-      const p: AiAgentProfile = profiles[i];
-      if (p.id === settings.activeAiProfileId && p.endpointUrl.trim() === cleanEp) {
-        const cloned: AiAgentProfile = cloneAiAgentProfile(p);
-        cloned.model = cleanModel;
-        return cloned;
-      }
-    }
-    const fallback: AiAgentProfile = createDefaultAiAgentProfile();
-    fallback.protocol = AiProtocolDialect.OPENAI_CHAT_SSE;
-    fallback.endpointUrl = cleanEp;
-    fallback.model = cleanModel;
-    return fallback;
-  }
-
   private cancelActiveTurnInternal(reason: string): void {
     this.sessionGeneration += 1;
     this.busy = false;
@@ -2727,7 +2547,6 @@ export class MeetingAssistantSession {
           role: m.role,
           content: merged,
           createdAtMs: m.createdAtMs,
-          pendingAction: m.pendingAction,
           pendingActions: m.pendingActions,
           thinking: m.thinking,
           thinkingDurationMs: m.thinkingDurationMs,
@@ -2854,7 +2673,6 @@ export class MeetingAssistantSession {
       role: msg.role,
       content: msg.content,
       createdAtMs: msg.createdAtMs,
-      pendingAction: msg.pendingAction,
       pendingActions: msg.pendingActions,
       thinking: msg.thinking,
       thinkingDurationMs: msg.thinkingDurationMs,
@@ -2879,19 +2697,6 @@ export class MeetingAssistantSession {
     if (msg === null) {
       return;
     }
-    let nextPendingAction: CopilotPendingActionUi | undefined = msg.pendingAction;
-    if (msg.pendingAction !== undefined && msg.pendingAction.id === actionId) {
-      nextPendingAction = {
-        id: msg.pendingAction.id,
-        toolId: msg.pendingAction.toolId,
-        preview: msg.pendingAction.preview,
-        status: actionStatus,
-        resultText: resultText,
-        callId: msg.pendingAction.callId,
-        inMeeting: msg.pendingAction.inMeeting
-      };
-    }
-
     let nextPendingActions: Array<CopilotPendingActionUi> | undefined = msg.pendingActions;
     if (msg.pendingActions !== undefined) {
       const updatedArr: Array<CopilotPendingActionUi> = [];
@@ -2940,7 +2745,6 @@ export class MeetingAssistantSession {
       role: msg.role,
       content: msg.content,
       createdAtMs: msg.createdAtMs,
-      pendingAction: nextPendingAction,
       pendingActions: nextPendingActions,
       thinking: msg.thinking,
       thinkingDurationMs: msg.thinkingDurationMs,
@@ -2953,7 +2757,7 @@ export class MeetingAssistantSession {
     });
   }
 
-  private updateLegacyMessagePendingAction(
+  private updateStoredPendingAction(
     actionId: string,
     status: CopilotPendingActionStatus,
     resultText: string
@@ -2961,7 +2765,7 @@ export class MeetingAssistantSession {
     const session: ManagedCopilotSession = this.getCurrentSession();
     for (let i: number = session.uiMessages.length - 1; i >= 0; i--) {
       const m: CopilotMessageUi = session.uiMessages[i];
-      if (m.pendingAction !== undefined && m.pendingAction.id === actionId) {
+      if (m.pendingActions?.some((action: CopilotPendingActionUi): boolean => action.id === actionId)) {
         this.updateUiPendingAndStep(
           session,
           m.id,
@@ -3218,7 +3022,6 @@ export class MeetingAssistantSession {
       content: m.content,
       createdAtMs: m.createdAtMs,
       images: copiedImages,
-      pendingAction: m.pendingAction,
       pendingActions: m.pendingActions !== undefined ? m.pendingActions.slice() : undefined,
       thinking: m.thinking,
       thinkingDurationMs: m.thinkingDurationMs,

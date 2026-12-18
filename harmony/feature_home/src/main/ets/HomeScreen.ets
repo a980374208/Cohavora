@@ -507,8 +507,6 @@ export struct HomeScreen {
             total += 1;
           }
         }
-      } else if (msg.pendingAction !== undefined && msg.pendingAction.status === 'pending') {
-        total += 1;
       }
     }
     return total;

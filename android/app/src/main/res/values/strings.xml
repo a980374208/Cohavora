@@ -251,4 +251,5 @@
     <string name="app_session_refresh_expired">Long-lived session expired; please sign in again</string>
     <string name="app_overlay_annotation">Markup</string>
     <string name="app_overlay_annotation_viewers_only">Markup\nViewers only</string>
+    <string name="app_unsupported_call">Unsupported call type</string>
 </resources>

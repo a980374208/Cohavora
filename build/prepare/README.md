@@ -12,7 +12,7 @@ Linux 本地构建的 WebRTC SDK 使用其自身的 `metadata/package.json` 作�
 
 ## Native E2EE backend overlay
 
-E2EE 使用独立小型源码包与固定基础 SDK 配套；不替换 vendor 文件，不混用 Flutter 自定义音频 ABI。当前默认 profile 为 `e2ee-backend-profile.json`，基础 SDK 为 `webrtc-51ef663-cohavora-bssl-dual-v3`。
+E2EE 使用独立小型源码包与固定基础 SDK 配套；不替换 vendor 文件，不混用 Flutter 自定义音频 ABI。当前默认 profile 为 `e2ee-backend-codecs-profile.json`，基础 SDK 为 `webrtc-7f7e8b6-cohavora-bssl-dual-v5`。
 
 从已按固定上游源码生成的 repair/guard 输入打包：
 

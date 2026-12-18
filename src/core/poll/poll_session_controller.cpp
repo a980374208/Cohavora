@@ -77,7 +77,6 @@ bool SendTopicViaRoom(
     user->set_payload(payload.data(), payload.size());
     for (const auto& dest : destinations) {
         if (!dest.empty()) {
-            user->add_destination_identities(dest);
             packet.add_destination_identities(dest);
         }
     }

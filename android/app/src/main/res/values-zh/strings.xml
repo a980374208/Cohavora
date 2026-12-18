@@ -251,4 +251,5 @@
     <string name="app_session_refresh_expired">登录态已长期失效，请重新登录</string>
     <string name="app_overlay_annotation">批注</string>
     <string name="app_overlay_annotation_viewers_only">批注\n仅观看者可见</string>
+    <string name="app_unsupported_call">不支持的通话类型</string>
 </resources>

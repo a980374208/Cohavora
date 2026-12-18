@@ -62,6 +62,8 @@ export struct ScheduleMeetingDelegate {
         return HomeStrings.tr('status_ended', this.appLangCode);
       case MeetingRecordStatus.CANCELLED:
         return HomeStrings.tr('status_cancelled', this.appLangCode);
+      case MeetingRecordStatus.UNKNOWN:
+        return HomeStrings.tr('status_unsupported', this.appLangCode);
       default:
         return HomeStrings.tr('status_scheduled', this.appLangCode);
     }
@@ -75,6 +77,8 @@ export struct ScheduleMeetingDelegate {
         return StatusBadgeTone.NEUTRAL;
       case MeetingRecordStatus.CANCELLED:
         return StatusBadgeTone.DANGER;
+      case MeetingRecordStatus.UNKNOWN:
+        return StatusBadgeTone.WARNING;
       default:
         return StatusBadgeTone.ACCENT;
     }
@@ -130,7 +134,7 @@ export struct ScheduleMeetingDelegate {
           .alignItems(HorizontalAlign.Start)
 
           Column({ space: 6 }) {
-            if (this.item.canJoin || this.isActiveMeeting) {
+            if (this.item.status !== MeetingRecordStatus.UNKNOWN && (this.item.canJoin || this.isActiveMeeting)) {
               Button(
                 this.isActiveMeeting
                   ? HomeStrings.tr('return_meeting_btn', this.appLangCode)
@@ -209,7 +213,9 @@ export struct ScheduleMeetingDelegate {
       }
       .width('100%')
       .onClick(() => {
-        this.onInspect(this.item);
+        if (this.item.status !== MeetingRecordStatus.UNKNOWN) {
+          this.onInspect(this.item);
+        }
       })
     }
   }

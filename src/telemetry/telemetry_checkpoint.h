@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace livekit::telemetry {
@@ -156,6 +157,8 @@ std::uint64_t TelemetryCheckpointArtifactBytes(
     const std::filesystem::path& report_directory);
 bool DiscardCorruptTelemetryCheckpointArtifacts(
     const std::filesystem::path& report_directory);
+// Retired managed reports participate in quota accounting only.
+bool IsRetiredTelemetryDirectory(std::string_view name) noexcept;
 std::optional<std::uint64_t> TelemetryHistoryOwnedBytes(
     const std::filesystem::path& root);
 bool PersistTelemetryLossRanges(

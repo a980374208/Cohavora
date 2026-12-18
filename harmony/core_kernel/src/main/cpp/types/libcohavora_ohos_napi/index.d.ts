@@ -173,7 +173,6 @@ export interface RawNapiResolveTrackSidResult {
 }
 
 export interface RawNapiRoomStats {
-  pipelineLatencyJson?: string;
   pipelineLatencyV2Json?: string;
   timestampMs: number;
   nativeTimestampMs?: number;
@@ -388,7 +387,7 @@ export interface RawNapiViewportIntent {
 }
 
 export interface RawNapiRoomDataCallbacks {
-  onDataReceived?: (participantIdentity: string, topic: string, payload: Uint8Array) => void;
+  onDataReceived?: (participantIdentity: string, topic: string, payload: Uint8Array, origin: number) => void;
   onRemoteDataTrackPublished?: (
     participantIdentity: string,
     trackSid: string,

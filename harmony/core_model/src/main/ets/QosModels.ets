@@ -40,7 +40,7 @@ export interface PipelineLatencySample {
 }
 
 export interface QosMetricsSnapshot {
-  pipelineLatency?: Array<PipelineLatencySample>;
+  pipelineLatencyV2?: Array<PipelineLatencySample>;
   audioPlayoutMs?: number;
   audioPlayoutStage?: PipelineStageMetric;
   timestampMs: number;

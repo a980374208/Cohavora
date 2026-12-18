@@ -50,7 +50,7 @@ struct MeetingHostData {
 struct KickOffMeetingData {
     std::string user_id;
     std::string nickname;
-    int32_t reason_code = 0;
+    std::optional<int32_t> reason_code;
     std::string reason;
 };
 

@@ -1048,6 +1048,15 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
     // 1. KickOff removal signaling
     if (notify.has_kickoffmeetingdata()) {
         const auto &kick = notify.kickoffmeetingdata();
+        if (!kick.has_reasoncode()) return;
+        switch (kick.reasoncode()) {
+        case openmeeting::meeting::KickOffReason::DuplicatedLogin:
+        case openmeeting::meeting::KickOffReason::Offline:
+        case openmeeting::meeting::KickOffReason::Logout:
+            break;
+        default:
+            return;
+        }
         QString targetUser = QString::fromStdString(kick.userid());
         if (targetUser == localUserId) {
             QString reason = QString::fromStdString(kick.reason());
@@ -1094,7 +1103,7 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
             const auto &op = streamData.operation(i);
             if (QString::fromStdString(op.userid()) == localUserId) {
                 if (op.has_cameraonentry()) {
-                    const bool camEnable = op.cameraonentry();
+                    const bool camEnable = op.cameraonentry().value();
                     gate->Post([sessionGeneration, sender, camEnable, opUser](MeetingCoordinator* self) {
                         if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
                             !self->isSenderContextCurrentOnUiThread(sender)) return;
@@ -1103,7 +1112,7 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                 }
 
                 if (op.has_microphoneonentry()) {
-                    const bool micEnable = op.microphoneonentry();
+                    const bool micEnable = op.microphoneonentry().value();
                     gate->Post([sessionGeneration, sender, micEnable, opUser](MeetingCoordinator* self) {
                         if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
                             !self->isSenderContextCurrentOnUiThread(sender)) return;

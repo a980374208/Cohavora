@@ -572,7 +572,6 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			AgentToolRisk::RequiresConfirmation,
 			AgentToolScope::ActiveMeeting,
 		};
-		t.legacyToolDefinitions = false;
 		t.isAvailable = [](const AgentToolViewContext &ctx) {
 			return ctx.canShareMeetingData && ctx.meeting != nullptr;
 		};
@@ -645,7 +644,6 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			AgentToolRisk::ReadOnly,
 			AgentToolScope::ActiveMeeting,
 		};
-		t.legacyToolDefinitions = false;
 		t.isAvailable = [](const AgentToolViewContext &ctx) {
 			return ctx.canShareMeetingData && ctx.meeting != nullptr;
 		};
@@ -684,7 +682,6 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			AgentToolRisk::RequiresConfirmation,
 			AgentToolScope::ActiveMeeting,
 		};
-		t.legacyToolDefinitions = false;
 		t.isAvailable = [](const AgentToolViewContext &ctx) {
 			return ctx.canShareMeetingData && ctx.meeting != nullptr;
 		};
@@ -975,7 +972,6 @@ void MeetingToolRegistry::registerHostModerationTools() {
 			AgentToolRisk::RequiresConfirmation,
 			AgentToolScope::MeetingHost,
 		};
-		pollTool.legacyToolDefinitions = false;
 		pollTool.isAvailable = [](const AgentToolViewContext &ctx) {
 			return ctx.canShareMeetingData && ctx.meeting != nullptr && ctx.meeting->isHost();
 		};

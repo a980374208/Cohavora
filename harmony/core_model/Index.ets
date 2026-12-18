@@ -19,7 +19,8 @@ export {
   CallInviteMessage,
   CallSession,
   IncomingCallBannerState,
-  createIdleCallSession
+  createIdleCallSession,
+  parseCallTypeWire
 } from './src/main/ets/CallModels';
 
 export {

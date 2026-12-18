@@ -28,7 +28,7 @@ public:
         std::cout << "==================================================" << std::endl;
     }
 
-    void OnDisconnected(const std::string& reason) override {
+    void OnDisconnected(livekit::RoomDisconnectReason, const std::string& reason) override {
         std::cout << "\n[INFO] SimpleRpc::OnDisconnected - Reason: "
                   << (reason.empty() ? "Normal Disconnect"
                                      : livekit::secure_log::OpaqueSummary("room_disconnect"))
