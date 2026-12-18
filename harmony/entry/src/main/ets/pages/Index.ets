@@ -2,10 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { componentUtils, curves } from '@kit.ArkUI';
 import {
   APP_LANGUAGE_STORAGE_KEY,
-  AiAgentProfile,
   AiCaptionDisplayMode,
   AiChatMode,
-  AiSecretStoragePolicy,
   AppStrings,
   AppUpdateCheckPhase,
   AppearanceMode,
@@ -36,7 +34,7 @@ import {
 import { LoginScreen } from 'feature_auth';
 import { HomeScreen } from 'feature_home';
 import { ContactsScreen } from 'feature_contacts';
-import { SettingsScreen, AiSettingsProfileScope } from 'feature_settings';
+import { SettingsScreen, SettingsCallbacks, createDefaultSettingsCallbacks } from 'feature_settings';
 import {
   MeetingScreen,
   MeetingStrings,
@@ -269,100 +267,7 @@ struct Index {
   private readonly handleClearCopilotVoiceInputError = (): void => {
     this.controller?.clearCopilotVoiceInputError();
   };
-  private readonly handleToggleBiometric = (enabled: boolean): void => {
-    this.controller?.toggleBiometricProtection(enabled).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'toggleBiometricProtection', err);
-    });
-  };
-  private readonly handleLogoutWithChoice = (choice: number): void => {
-    this.controller?.logoutWithChoice(choice).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'logoutWithChoice', err);
-    });
-  };
-  private readonly handleSelectDenoiseMode = (mode: string): void => {
-    this.controller?.selectAudioDenoiseMode(mode);
-  };
-  private readonly handleImportChvpack = (sandboxPath: string, requireE2eeSignature: boolean): void => {
-    this.controller?.importMediaChvpack(sandboxPath, requireE2eeSignature);
-  };
-  private readonly handleRefreshMediaPluginCatalog = (): void => {
-    this.controller?.refreshMediaPluginCatalog();
-  };
-  private readonly handleSetMediaPluginActive = (pluginId: string, active: boolean): void => {
-    this.controller?.setMediaPluginActive(pluginId, active);
-  };
-  private readonly handleRefreshAudioDiagnostics = (): void => {
-    this.controller?.refreshAudioDiagnostics();
-  };
-  private readonly handleConsumeNavRequest = (): void => {
-    this.controller?.consumeSettingsNavRequest();
-  };
-  private readonly handleSaveProfileSecret = (
-    scope: AiSettingsProfileScope,
-    profileId: string,
-    secret: string,
-    policy: AiSecretStoragePolicy
-  ): void => {
-    this.controller?.saveProfileSecret(scope, profileId, secret, policy).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'saveProfileSecret', err);
-    });
-  };
-  private readonly handleClearProfileSecret = (scope: AiSettingsProfileScope, profileId: string): void => {
-    this.controller?.clearProfileSecret(scope, profileId).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'clearProfileSecret', err);
-    });
-  };
-  private readonly handleChangeSecretPolicy = (
-    scope: AiSettingsProfileScope,
-    profileId: string,
-    policy: AiSecretStoragePolicy
-  ): void => {
-    this.controller?.changeSecretPolicy(scope, profileId, policy).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'changeSecretPolicy', err);
-    });
-  };
-  private readonly handleSelectProfile = (scope: AiSettingsProfileScope, id: string): void => {
-    this.controller?.selectProfile(scope, id).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'selectProfile', err);
-    });
-  };
-  private readonly handleCreateProfile = (scope: AiSettingsProfileScope): void => {
-    this.controller?.createProfile(scope).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'createProfile', err);
-    });
-  };
-  private readonly handleDuplicateProfile = (scope: AiSettingsProfileScope, id: string): void => {
-    this.controller?.duplicateProfile(scope, id).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'duplicateProfile', err);
-    });
-  };
-  private readonly handleDeleteProfile = (scope: AiSettingsProfileScope, id: string): void => {
-    this.controller?.deleteProfile(scope, id).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'deleteProfile', err);
-    });
-  };
-  private readonly handleProbeChat = (profile: AiAgentProfile, draftKey?: string): void => {
-    this.controller?.probeChatProfile(profile, draftKey).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'probeChatProfile', err);
-    });
-  };
-  private readonly handleProbeSpeech = (endpointUrl: string, model: string, draftKey?: string): void => {
-    this.controller?.probeSpeechProfile(endpointUrl, model, draftKey).catch((err: Object) => {
-      CohavoraLogger.warn(LOG_TAG, 'probeSpeechProfile', err);
-    });
-  };
-  private readonly handleClearAiHistory = (): boolean => {
-    return this.controller?.clearCurrentAccountAiHistory() ?? false;
-  };
-  private readonly handleNavigateBackToCaller = (): void => {
-    this.controller?.returnFromAiSettingsToCaller();
-  };
-  private readonly handleBackHandlerRegister = (fn: () => boolean): void => {
-    this.controller?.registerSettingsBackHandler(fn);
-  };
-  private readonly handleSubPageChanged = (inSubPage: boolean): void => {
-    this.controller?.setSettingsInSubPage(inSubPage);
-  };
+  private pageSettingsCallbacks: SettingsCallbacks = createDefaultSettingsCallbacks();
   private readonly handleClearSavedCredentials = (): void => {
     this.controller?.clearSavedCredentialsFromLogin().catch((err: Object) => {
       CohavoraLogger.warn(LOG_TAG, 'clearSavedCredentialsFromLogin', err);
@@ -532,6 +437,7 @@ struct Index {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const ctrl: AppSessionController = AppSessionController.getOrCreate(ctx);
     this.controller = ctrl;
+    this.pageSettingsCallbacks = ctrl.createSettingsCallbacks(this.handleOpenSettingsVideoEffects);
 
     ctrl.requestRoomKey = (label: string): Promise<string> => {
       if (this.completeKeyPrompt !== null) return Promise.resolve('');
@@ -1512,29 +1418,7 @@ struct Index {
               biometricAvailable: this.snapshot.biometricAvailable,
               biometricProtected: this.snapshot.biometricProtected,
               biometricBusy: this.snapshot.biometricToggleBusy,
-              callbacks: this.controller.getSettingsCallbacks(),
-              onToggleBiometric: this.handleToggleBiometric,
-              onLogoutWithChoice: this.handleLogoutWithChoice,
-              onSelectDenoiseMode: this.handleSelectDenoiseMode,
-              onImportChvpack: this.handleImportChvpack,
-              onRefreshMediaPluginCatalog: this.handleRefreshMediaPluginCatalog,
-              onSetMediaPluginActive: this.handleSetMediaPluginActive,
-              onRefreshAudioDiagnostics: this.handleRefreshAudioDiagnostics,
-              onOpenVideoEffects: this.handleOpenSettingsVideoEffects,
-              onConsumeNavRequest: this.handleConsumeNavRequest,
-              onSaveProfileSecret: this.handleSaveProfileSecret,
-              onClearProfileSecret: this.handleClearProfileSecret,
-              onChangeSecretPolicy: this.handleChangeSecretPolicy,
-              onSelectProfile: this.handleSelectProfile,
-              onCreateProfile: this.handleCreateProfile,
-              onDuplicateProfile: this.handleDuplicateProfile,
-              onDeleteProfile: this.handleDeleteProfile,
-              onProbeChat: this.handleProbeChat,
-              onProbeSpeech: this.handleProbeSpeech,
-              onClearAiHistory: this.handleClearAiHistory,
-              onNavigateBackToCaller: this.handleNavigateBackToCaller,
-              onBackHandlerRegister: this.handleBackHandlerRegister,
-              onSubPageChanged: this.handleSubPageChanged
+              callbacks: this.pageSettingsCallbacks
             })
             .width('100%')
             .height('100%')

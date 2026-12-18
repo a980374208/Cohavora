@@ -219,7 +219,9 @@ export default class EntryAbility extends UIAbility {
         pushCmd.voipPushCallId = callId;
         pushCmd.voipPushCallerName = callerName;
         pushCmd.voipPushCallerUserId = callerUserId;
-        pushCmd.voipPushCallType = callType === CallType.AUDIO ? 'audio' : 'video';
+        pushCmd.voipPushCallType = callType === CallType.AUDIO
+          ? 'audio'
+          : (callType === CallType.VIDEO ? 'video' : 'unknown');
         EntryRuntimeBridge.dispatchWantCommand(pushCmd);
       }
     );

@@ -30,9 +30,14 @@ void WriteTag(std::vector<uint8_t>& out, uint32_t field, uint32_t wire) {
     WriteVarint(out, (static_cast<uint64_t>(field) << 3) | static_cast<uint64_t>(wire));
 }
 
-void WriteBool(std::vector<uint8_t>& out, uint32_t field, bool value) {
-    WriteTag(out, field, 0);
-    out.push_back(value ? 1u : 0u);
+void WriteBoolValue(std::vector<uint8_t>& out, uint32_t field, bool value) {
+    // A present, empty BoolValue means false. Omitting the wrapper means no change.
+    WriteTag(out, field, 2);
+    WriteVarint(out, value ? 2u : 0u);
+    if (value) {
+        WriteTag(out, 1, 0);
+        WriteVarint(out, 1);
+    }
 }
 
 void WriteInt32Varint(std::vector<uint8_t>& out, uint32_t field, int32_t value) {
@@ -119,6 +124,27 @@ private:
     size_t end_ = 0;
 };
 
+bool ReadBoolValue(WireReader& reader, const uint8_t* data, std::optional<bool>& value) {
+    size_t start = 0, end = 0;
+    if (!reader.ReadLengthDelimited(start, end)) return false;
+    WireReader nested(data, start, end);
+    // Singular submessages merge on repeated occurrences, as in generated protobuf.
+    bool result = value.value_or(false);
+    while (nested.HasRemaining()) {
+        uint64_t tag = 0;
+        if (!nested.ReadVarint(tag) || tag < 8 || tag > UINT32_MAX) return false;
+        if (tag == 8) {
+            uint64_t v = 0;
+            if (!nested.ReadVarint(v)) return false;
+            result = v != 0;
+        } else if (!nested.Skip(static_cast<uint32_t>(tag & 7u))) {
+            return false;
+        }
+    }
+    value = result;
+    return true;
+}
+
 bool DecodeStreamOperateData(const uint8_t* data, size_t start, size_t end, StreamOperateData& out) {
     WireReader reader(data, start, end);
     while (reader.HasRemaining()) {
@@ -142,14 +168,10 @@ bool DecodeStreamOperateData(const uint8_t* data, size_t start, size_t end, Stre
                 const uint32_t o_wire = static_cast<uint32_t>(o_tag & 0x7u);
                 if (o_field == 1 && o_wire == 2) {
                     if (!op_reader.ReadString(op.user_id)) return false;
-                } else if (o_field == 2 && o_wire == 0) {
-                    uint64_t v = 0;
-                    if (!op_reader.ReadVarint(v)) return false;
-                    op.camera_on_entry = (v != 0);
-                } else if (o_field == 3 && o_wire == 0) {
-                    uint64_t v = 0;
-                    if (!op_reader.ReadVarint(v)) return false;
-                    op.microphone_on_entry = (v != 0);
+                } else if (o_field == 2 && o_wire == 2) {
+                    if (!ReadBoolValue(op_reader, data, op.camera_on_entry)) return false;
+                } else if (o_field == 3 && o_wire == 2) {
+                    if (!ReadBoolValue(op_reader, data, op.microphone_on_entry)) return false;
                 } else if (!op_reader.Skip(o_wire)) {
                     return false;
                 }
@@ -196,14 +218,15 @@ bool DecodeKickOffData(const uint8_t* data, size_t start, size_t end, KickOffMee
         } else if (field == 3 && wire == 0) {
             uint64_t v = 0;
             if (!reader.ReadVarint(v)) return false;
-            out.reason_code = static_cast<int32_t>(static_cast<uint32_t>(v));
+            if (v > static_cast<uint64_t>(KickOffReason::Logout)) return false;
+            out.reason_code = static_cast<int32_t>(v);
         } else if (field == 4 && wire == 2) {
             if (!reader.ReadString(out.reason)) return false;
         } else if (!reader.Skip(wire)) {
             return false;
         }
     }
-    return true;
+    return out.reason_code.has_value();
 }
 
 } // namespace
@@ -227,10 +250,10 @@ std::optional<std::vector<uint8_t>> EncodeNotifyMeetingData(const NotifyMeetingD
                 WriteString(item, 1, op.user_id);
             }
             if (op.camera_on_entry.has_value()) {
-                WriteBool(item, 2, *op.camera_on_entry);
+                WriteBoolValue(item, 2, *op.camera_on_entry);
             }
             if (op.microphone_on_entry.has_value()) {
-                WriteBool(item, 3, *op.microphone_on_entry);
+                WriteBoolValue(item, 3, *op.microphone_on_entry);
             }
             WriteBytes(stream_op, 1, item.data(), item.size());
         }
@@ -259,9 +282,9 @@ std::optional<std::vector<uint8_t>> EncodeNotifyMeetingData(const NotifyMeetingD
         if (!msg.kick_off.nickname.empty()) {
             WriteString(kick_bytes, 2, msg.kick_off.nickname);
         }
-        if (msg.kick_off.reason_code != 0) {
-            WriteInt32Varint(kick_bytes, 3, msg.kick_off.reason_code);
-        }
+        const auto code = msg.kick_off.reason_code;
+        if (!code || *code < 0 || *code > static_cast<int32_t>(KickOffReason::Logout)) return std::nullopt;
+        WriteInt32Varint(kick_bytes, 3, *code);
         if (!msg.kick_off.reason.empty()) {
             WriteString(kick_bytes, 4, msg.kick_off.reason);
         }

@@ -30,6 +30,7 @@ import nativeKernel, {
 } from 'libcohavora_ohos_napi.so';
 import {
   CohavoraNativeAbiError,
+  EXPECTED_KERNEL_ABI_TAG,
   EXPECTED_KERNEL_ABI_VERSION,
   KernelConnectionState,
   KernelParticipantKind,
@@ -57,6 +58,7 @@ import {
   NativePublishAudioOptions,
   NativePublishVideoOptions,
   NativeQosStats,
+  KernelSenderOrigin,
   NativeRoomCallbacks,
   NativeRpcCallResult,
   NativeRpcInvocation,
@@ -214,6 +216,14 @@ export class KernelNativeBridge {
       throw new CohavoraNativeAbiError(
         'verifyAbiCompatibility',
         `Kernel C ABI version mismatch: expected ${EXPECTED_KERNEL_ABI_VERSION}, got ${actualVersion}`,
+        actualVersion
+      );
+    }
+    const actualTag: string = mod.kernelAbiTag();
+    if (actualTag !== EXPECTED_KERNEL_ABI_TAG) {
+      throw new CohavoraNativeAbiError(
+        'verifyAbiCompatibility',
+        `Kernel C ABI tag mismatch: expected ${EXPECTED_KERNEL_ABI_TAG}, got ${actualTag}`,
         actualVersion
       );
     }
@@ -490,10 +500,10 @@ export class KernelNativeBridge {
     });
 
     mod.roomSetDataCallbacks(res.room, {
-      onDataReceived: (participantIdentity: string, topic: string, payload: Uint8Array): void => {
+      onDataReceived: (participantIdentity: string, topic: string, payload: Uint8Array, origin: number): void => {
         if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
         const buf: ArrayBuffer = KernelNativeBridge.copyUint8ToArrayBuffer(payload);
-        rec.callbacks.onDataPacket?.(participantIdentity, topic, buf, true);
+        rec.callbacks.onDataPacket?.(participantIdentity, topic, buf, true, origin as KernelSenderOrigin);
       },
       onRemoteDataTrackPublished: (
         participantIdentity: string,
@@ -1269,18 +1279,7 @@ export class KernelNativeBridge {
     const availSendKbps: number =
       Number.isFinite(s.availableOutgoingBitrateBps) && s.availableOutgoingBitrateBps >= 0
         ? Math.round(s.availableOutgoingBitrateBps / 1000) : -1;
-    let tier: number = -1;
-    if (s.qualityTier !== undefined) {
-      tier = s.qualityTier;
-    } else if (rttMs >= 0 || packetLossPct >= 0) {
-      const effRtt: number = rttMs >= 0 ? rttMs : 0;
-      const effLoss: number = packetLossPct >= 0 ? packetLossPct : 0;
-      if (effRtt > 600 || effLoss >= 15) tier = 4;
-      else if (effRtt > 350 || effLoss >= 8) tier = 3;
-      else if (effRtt > 180 || effLoss >= 3) tier = 2;
-      else if (effRtt > 80 || effLoss >= 1) tier = 1;
-      else tier = 0;
-    }
+    const tier: number = s.windowReady === true ? (s.qualityTier ?? -1) : -1;
     return {
       timestampMs: s.timestampMs,
       nativeTimestampMs: s.nativeTimestampMs,
@@ -1316,7 +1315,6 @@ export class KernelNativeBridge {
           ? s.audioJitterBufferDelayMs : -1,
       windowAudioJitterBufferDelayMs: s.windowAudioJitterBufferDelayMs,
       windowAudioConcealmentPercent: s.windowAudioConcealmentPercent,
-      pipelineLatencyJson: s.pipelineLatencyJson,
       pipelineLatencyV2Json: s.pipelineLatencyV2Json,
       audioConcealedSamples: s.audioConcealedSamples,
       audioTotalSamples: s.audioTotalSamples,
@@ -3130,17 +3128,41 @@ export class KernelNativeBridge {
     });
   }
 
+  private static normalizeParticipantKind(rawKind: number): KernelParticipantKind {
+    switch (rawKind) {
+      case KernelParticipantKind.STANDARD:
+        return KernelParticipantKind.STANDARD;
+      case KernelParticipantKind.INGRESS:
+        return KernelParticipantKind.INGRESS;
+      case KernelParticipantKind.EGRESS:
+        return KernelParticipantKind.EGRESS;
+      case KernelParticipantKind.SIP:
+        return KernelParticipantKind.SIP;
+      case KernelParticipantKind.AGENT:
+        return KernelParticipantKind.AGENT;
+      case KernelParticipantKind.CONNECTOR:
+        return KernelParticipantKind.CONNECTOR;
+      case KernelParticipantKind.BRIDGE:
+        return KernelParticipantKind.BRIDGE;
+      default:
+        return KernelParticipantKind.UNKNOWN;
+    }
+  }
+
   private static readParticipantKind(item: RawNapiParticipantInfo): number {
     const rec: Record<string, Object> = (item as Object) as Record<string, Object>;
     const rawKind: Object | undefined = rec['kind'];
-    if (typeof rawKind === 'number' && Number.isFinite(rawKind)) {
-      return rawKind;
+    if (rawKind !== undefined) {
+      if (typeof rawKind === 'number' && Number.isInteger(rawKind)) {
+        return KernelNativeBridge.normalizeParticipantKind(rawKind);
+      }
+      return KernelParticipantKind.UNKNOWN;
     }
     const rawIsSip: Object | undefined = rec['isSip'];
     if (typeof rawIsSip === 'boolean' && rawIsSip) {
       return KernelParticipantKind.SIP;
     }
-    return KernelParticipantKind.STANDARD;
+    return KernelParticipantKind.UNKNOWN;
   }
 
   private static syncRoomParticipants(rec: RoomStateRecord): void {
@@ -3187,7 +3209,7 @@ export class KernelNativeBridge {
     for (let i: number = 0; i < departed.length; i++) {
       const id: string = departed[i];
       const oldName: string = rec.knownParticipants.get(id) ?? id;
-      const oldKind: number = rec.knownParticipantKinds.get(id) ?? KernelParticipantKind.STANDARD;
+      const oldKind: number = rec.knownParticipantKinds.get(id) ?? KernelParticipantKind.UNKNOWN;
       rec.knownParticipants.delete(id);
       rec.knownParticipantKinds.delete(id);
       rec.knownParticipantSids.delete(id);

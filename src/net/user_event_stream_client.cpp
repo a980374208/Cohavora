@@ -5,6 +5,7 @@
 
 #include "src/core/session_shutdown_service.h"
 #include "src/core/user_event_retry_policy.h"
+#include "src/core/wire_compatibility.h"
 #include "src/net/session_manager.h"
 #include "src/signal/websocket_client.h"
 #include "src/telemetry/log_redaction.h"
@@ -24,6 +25,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <random>
 #include <thread>
 
@@ -45,10 +48,93 @@ qint64 readFrameInt64(const QJsonObject &obj, const QString &key) {
     return static_cast<qint64>(v.toDouble(0.0));
 }
 
+bool isSessionContractEventType(const QString &type) {
+    return type == QStringLiteral("session.kicked") ||
+           type == QStringLiteral("session.devices_changed");
+}
+
+bool hasD3SessionVersionOrCapabilityKeys(const cohavora::wire::Json &obj) {
+    return obj.contains("major") || obj.contains("minor") ||
+           obj.contains("capabilities") || obj.contains("requiredCapabilities");
+}
+
+bool hasD3SessionVersionOrCapabilityKeysQJson(const QJsonObject &obj) {
+    return obj.contains(QStringLiteral("major")) ||
+           obj.contains(QStringLiteral("minor")) ||
+           obj.contains(QStringLiteral("capabilities")) ||
+           obj.contains(QStringLiteral("requiredCapabilities"));
+}
+
+bool isD3SessionEnvelopeCompatible(const cohavora::wire::Json &obj) {
+    if (!obj.is_object()) return false;
+    if (!hasD3SessionVersionOrCapabilityKeys(obj)) {
+        return true;
+    }
+    if (cohavora::wire::Negotiate(obj, 1, "major", false) != cohavora::wire::Compatibility::Supported) {
+        return false;
+    }
+    if (const auto it = obj.find("minor"); it != obj.end()) {
+        if (!it->is_number_unsigned() &&
+            !(it->is_number_integer() && it->get<std::int64_t>() >= 0)) {
+            return false;
+        }
+    }
+    if (const auto it = obj.find("capabilities"); it != obj.end()) {
+        for (const auto &cap : *it) {
+            if (QString::fromStdString(cap.get_ref<const std::string &>()).trimmed().isEmpty()) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool isD3SessionEnvelopeCompatibleQJson(const QJsonObject &obj) {
+    if (!hasD3SessionVersionOrCapabilityKeysQJson(obj)) {
+        return true;
+    }
+    const QJsonValue majorVal = obj.value(QStringLiteral("major"));
+    if (!majorVal.isDouble()) return false;
+    const double majorD = majorVal.toDouble();
+    if (!std::isfinite(majorD) || std::trunc(majorD) != majorD || majorD != 1.0) {
+        return false;
+    }
+    if (obj.contains(QStringLiteral("minor"))) {
+        const QJsonValue minorVal = obj.value(QStringLiteral("minor"));
+        if (!minorVal.isDouble()) return false;
+        const double minorD = minorVal.toDouble();
+        if (!std::isfinite(minorD) || std::trunc(minorD) != minorD ||
+            minorD < 0.0 || minorD > static_cast<double>((std::numeric_limits<std::uint32_t>::max)())) {
+            return false;
+        }
+    }
+    if (obj.contains(QStringLiteral("capabilities"))) {
+        const QJsonValue capsVal = obj.value(QStringLiteral("capabilities"));
+        if (!capsVal.isArray()) return false;
+        for (const auto &item : capsVal.toArray()) {
+            if (!item.isString() || item.toString().trimmed().isEmpty()) {
+                return false;
+            }
+        }
+    }
+    if (obj.contains(QStringLiteral("requiredCapabilities"))) {
+        const QJsonValue reqVal = obj.value(QStringLiteral("requiredCapabilities"));
+        if (!reqVal.isArray()) return false;
+        if (!reqVal.toArray().isEmpty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 std::optional<ParsedEventFrame> parseEventStreamFrame(const QString &jsonText) {
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonText.toUtf8());
+    const QByteArray utf8 = jsonText.toUtf8();
+    const auto envelope = cohavora::wire::ParseEnvelope(
+        std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())));
+    if (!envelope.is_object()) return std::nullopt;
+    const QJsonDocument doc = QJsonDocument::fromJson(utf8);
     if (!doc.isObject()) return std::nullopt;
     const QJsonObject root = doc.object();
     const QString type = root.value(QStringLiteral("type")).toString().trimmed();
@@ -59,6 +145,29 @@ std::optional<ParsedEventFrame> parseEventStreamFrame(const QString &jsonText) {
     frame.timestampMs = readFrameInt64(root, QStringLiteral("timestampMs"));
     if (root.value(QStringLiteral("payload")).isObject()) {
         frame.payload = root.value(QStringLiteral("payload")).toObject();
+    }
+    if (isSessionContractEventType(frame.type)) {
+        frame.sessionContractValid = isD3SessionEnvelopeCompatible(envelope);
+    } else if (frame.type == QStringLiteral("hello_ok")) {
+        const auto payloadIt = envelope.find("payload");
+        if (payloadIt != envelope.end() && payloadIt->is_object()) {
+            const auto missedIt = payloadIt->find("missedEvents");
+            if (missedIt != payloadIt->end() && missedIt->is_array()) {
+                for (const auto &item : *missedIt) {
+                    if (!item.is_object()) continue;
+                    bool valid = true;
+                    const auto typeIt = item.find("type");
+                    if (typeIt != item.end() && typeIt->is_string()) {
+                        const QString subType = QString::fromStdString(
+                            typeIt->get_ref<const std::string &>()).trimmed();
+                        if (isSessionContractEventType(subType)) {
+                            valid = isD3SessionEnvelopeCompatible(item);
+                        }
+                    }
+                    frame.missedSessionContractValid.push_back(valid);
+                }
+            }
+        }
     }
     return frame;
 }
@@ -685,12 +794,19 @@ void UserEventStreamClient::dispatchSingleEvent(const ParsedEventFrame &frame, q
         emit helloReceived(hello);
         if (!current()) return;
         if (!hello.syncResetRequired) {
-            for (const auto &missedObj : hello.missedEvents) {
+            for (size_t i = 0; i < hello.missedEvents.size(); ++i) {
+                const auto &missedObj = hello.missedEvents[i];
                 ParsedEventFrame sub;
-                sub.type = missedObj.value(QStringLiteral("type")).toString();
+                sub.type = missedObj.value(QStringLiteral("type")).toString().trimmed();
                 sub.seq = readFrameInt64(missedObj, QStringLiteral("seq"));
                 sub.timestampMs = readFrameInt64(missedObj, QStringLiteral("timestampMs"));
                 sub.payload = missedObj.value(QStringLiteral("payload")).toObject();
+                if (isSessionContractEventType(sub.type)) {
+                    sub.sessionContractValid =
+                        (i >= frame.missedSessionContractValid.size() ||
+                         frame.missedSessionContractValid[i]) &&
+                        isD3SessionEnvelopeCompatibleQJson(missedObj);
+                }
                 if (!sub.type.isEmpty() && sub.type != QStringLiteral("hello_ok")) {
                     dispatchSingleEvent(sub, authGen);
                     if (!current()) return;
@@ -707,6 +823,9 @@ void UserEventStreamClient::dispatchSingleEvent(const ParsedEventFrame &frame, q
         confirm(hello.syncResetRequired ? hello.latestSeq : std::max(frame.seq, hello.latestSeq));
         return;
     }
+    if (isSessionContractEventType(frame.type) && !frame.sessionContractValid) {
+        return;
+    }
     if (frame.seq > 0 && frame.seq <= _lastSeq) return;
     deliverEvent(frame);
     confirm(frame.seq);
@@ -714,6 +833,9 @@ void UserEventStreamClient::dispatchSingleEvent(const ParsedEventFrame &frame, q
 
 void UserEventStreamClient::deliverEvent(const ParsedEventFrame &frame) {
     const QString &t = frame.type;
+    if (isSessionContractEventType(t) && !frame.sessionContractValid) {
+        return;
+    }
     if (t == QStringLiteral("pong")) {
         if (frame.payload.value(QStringLiteral("selfPresence")).isObject()) {
             emit presenceBatchReceived({parseUserPresence(frame.payload.value(QStringLiteral("selfPresence")).toObject())});
@@ -726,21 +848,23 @@ void UserEventStreamClient::deliverEvent(const ParsedEventFrame &frame) {
         return;
     }
     if (t == QStringLiteral("session.devices_changed")) {
-        const auto arrVal = frame.payload.contains(QStringLiteral("sessions"))
-            ? frame.payload.value(QStringLiteral("sessions"))
-            : frame.payload.value(QStringLiteral("activeSessions"));
+        const auto arrVal = frame.payload.value(QStringLiteral("activeSessions"));
+        if (!arrVal.isArray()) {
+            return;
+        }
         QList<ActiveSessionInfo> list;
         const auto arr = arrVal.toArray();
         list.reserve(arr.size());
         const QString currentSid = _session.currentSessionId();
         for (const auto &v : arr) {
-            if (v.isObject()) {
-                auto info = ActiveSessionInfo::fromJson(v.toObject());
-                if (!currentSid.isEmpty() && !info.sessionId.isEmpty()) {
-                    info.isCurrent = (info.sessionId == currentSid);
-                }
-                list.append(std::move(info));
+            if (!v.isObject()) {
+                return;
             }
+            auto info = ActiveSessionInfo::fromJson(v.toObject());
+            if (!currentSid.isEmpty() && !info.sessionId.isEmpty()) {
+                info.isCurrent = (info.sessionId == currentSid);
+            }
+            list.append(std::move(info));
         }
         _session.setActiveSessions(list);
         emit sessionDevicesChanged(list);

@@ -26,27 +26,31 @@ LiveKitAuthInfo parseLiveKitCredentials(const QJsonObject &obj, const QString &f
 } // namespace
 
 QString callModeToWire(CallMode mode) {
+    if (mode == CallMode::Unknown) return {};
     return mode == CallMode::MeetingInvite
         ? QStringLiteral("meeting_invite")
         : QStringLiteral("direct");
 }
 
 CallMode callModeFromWire(const QString &wire) {
-    return wire.trimmed().toLower() == QStringLiteral("meeting_invite")
-        ? CallMode::MeetingInvite
-        : CallMode::Direct;
+    const QString normalized = wire.trimmed().toLower();
+    if (normalized == QStringLiteral("meeting_invite")) return CallMode::MeetingInvite;
+    if (normalized == QStringLiteral("direct")) return CallMode::Direct;
+    return CallMode::Unknown;
 }
 
 QString callMediaTypeToWire(CallMediaType type) {
+    if (type == CallMediaType::Unknown) return {};
     return type == CallMediaType::Audio
         ? QStringLiteral("audio")
         : QStringLiteral("video");
 }
 
 CallMediaType callMediaTypeFromWire(const QString &wire) {
-    return wire.trimmed().toLower() == QStringLiteral("audio")
-        ? CallMediaType::Audio
-        : CallMediaType::Video;
+    const QString normalized = wire.trimmed().toLower();
+    if (normalized == QStringLiteral("audio")) return CallMediaType::Audio;
+    if (normalized == QStringLiteral("video")) return CallMediaType::Video;
+    return CallMediaType::Unknown;
 }
 
 CallSessionState callSessionStateFromWire(const QString &wire) {
@@ -95,11 +99,7 @@ AcceptCallResponse parseAcceptCallResponse(const QJsonObject &obj) {
 
 CallAcceptedEvent parseCallAcceptedEvent(const QJsonObject &obj) {
     CallAcceptedEvent evt;
-    if (obj.value(QStringLiteral("session")).isObject()) {
-        evt.session = parseCallSession(obj.value(QStringLiteral("session")).toObject());
-    } else if (obj.contains(QStringLiteral("callID"))) {
-        evt.session = parseCallSession(obj);
-    }
+    evt.session = parseCallSession(obj.value(QStringLiteral("session")).toObject());
     if (obj.value(QStringLiteral("liveKit")).isObject()) {
         evt.liveKit = parseLiveKitCredentials(obj.value(QStringLiteral("liveKit")).toObject(), evt.session.meetingId);
     }

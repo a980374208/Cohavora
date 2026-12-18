@@ -70,7 +70,7 @@ inline void CopyParticipantState(const livekit::ParticipantStateSnapshot &state,
     bool video_paused = false;
     for (const auto &publication : state.publications) {
         if (!publication.track ||
-            publication.stream_state != livekit::TrackPublication::StreamState::Paused) {
+            publication.stream_state == livekit::TrackPublication::StreamState::Active) {
             continue;
         }
         if (publication.kind == livekit::TrackKind::Audio &&

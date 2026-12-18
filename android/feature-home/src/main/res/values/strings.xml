@@ -142,4 +142,6 @@
     <string name="home_sessions_meta">%1$s · %2$s · Last active %3$s</string>
     <string name="home_sessions_unknown_device">Unknown Device</string>
     <string name="home_combo_custom">Custom</string>
+    <string name="home_meeting_status_unsupported">Unsupported</string>
+    <string name="home_meeting_status_completed">Completed</string>
 </resources>

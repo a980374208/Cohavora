@@ -142,4 +142,6 @@
     <string name="home_sessions_meta">%1$s · %2$s · 最近活跃 %3$s</string>
     <string name="home_sessions_unknown_device">未知设备</string>
     <string name="home_combo_custom">自定义</string>
+    <string name="home_meeting_status_unsupported">不支持</string>
+    <string name="home_meeting_status_completed">已结束</string>
 </resources>

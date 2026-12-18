@@ -1209,7 +1209,8 @@ fun HomeScreen(
                             val normCode = normalizeMeetingId(detail.meetingCode)
                             val isLocalActive = (normActiveId.isNotEmpty() && (normId == normActiveId || normCode == normActiveId)) ||
                                 (normActiveCode.isNotEmpty() && (normId == normActiveCode || normCode == normActiveCode))
-                            val canManage = currentUserId.isNotBlank() &&
+                            val actionable = detail.status == ScheduleStatus.Live || detail.status == ScheduleStatus.Upcoming || detail.status == ScheduleStatus.Scheduled
+                            val canManage = actionable && currentUserId.isNotBlank() &&
                                 (currentUserId == detail.creatorUserId || currentUserId == detail.hostUserId)
                             val repeatOpt = MeetingRepeatOption.fromWire(detail.repeatType)
                             val confirmingCancel = cancelConfirmMeetingId == detail.id
@@ -1226,11 +1227,15 @@ fun HomeScreen(
                                                 ScheduleStatus.Live -> tr(S.home_meeting_status_live)
                                                 ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
                                                 ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
+                                                ScheduleStatus.Unknown -> tr(S.home_meeting_status_unsupported)
+                                                ScheduleStatus.Completed -> tr(S.home_meeting_status_completed)
                                             },
                                             tone = when (detail.status) {
                                                 ScheduleStatus.Live -> BadgeTone.Success
                                                 ScheduleStatus.Upcoming -> BadgeTone.Accent
                                                 ScheduleStatus.Scheduled -> BadgeTone.Warning
+                                                ScheduleStatus.Unknown -> BadgeTone.Warning
+                                                ScheduleStatus.Completed -> BadgeTone.Warning
                                             }
                                         )
                                         if (detail.e2eeState == E2eePolicyState.ENABLED) {
@@ -1300,7 +1305,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            CohavoraPrimaryButton(
+                            if (actionable) CohavoraPrimaryButton(
                                 text = when {
                                     isLocalActive -> tr(S.home_detail_return_meeting)
                                     detail.status == ScheduleStatus.Live -> tr(S.home_btn_join_now)
@@ -1893,11 +1898,15 @@ private fun UpcomingMeetingCard(
         ScheduleStatus.Live -> BadgeTone.Success
         ScheduleStatus.Upcoming -> BadgeTone.Accent
         ScheduleStatus.Scheduled -> BadgeTone.Warning
+        ScheduleStatus.Unknown -> BadgeTone.Warning
+        ScheduleStatus.Completed -> BadgeTone.Warning
     }
     val statusText = when (meeting.status) {
         ScheduleStatus.Live -> tr(S.home_meeting_status_live)
         ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
         ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
+        ScheduleStatus.Unknown -> tr(S.home_meeting_status_unsupported)
+        ScheduleStatus.Completed -> tr(S.home_meeting_status_completed)
     }
     val normItemId = normalizeMeetingId(meeting.id)
     val normItemCode = normalizeMeetingId(meeting.meetingCode)
@@ -1906,7 +1915,9 @@ private fun UpcomingMeetingCard(
     val isLocalActive = (normActiveId.isNotEmpty() && (normItemId == normActiveId || normItemCode == normActiveId)) ||
         (normActiveCode.isNotEmpty() && (normItemId == normActiveCode || normItemCode == normActiveCode))
     val targetJoinId = meeting.id.ifBlank { meeting.meetingCode }
-    val canClickEntry = isLocalActive || !actionBusy
+    val actionable = meeting.status == ScheduleStatus.Live || meeting.status == ScheduleStatus.Upcoming || meeting.status == ScheduleStatus.Scheduled
+    val showLocalActive = actionable && isLocalActive
+    val canClickEntry = actionable && (isLocalActive || !actionBusy)
     val triggerEntry: () -> Unit = {
         if (canClickEntry) {
             onJoin(targetJoinId)
@@ -1916,7 +1927,7 @@ private fun UpcomingMeetingCard(
         modifier = Modifier.fillMaxWidth(),
         containerColor = p.scheduleGlass,
         cornerRadius = 18.dp,
-        onClick = onInspect,
+        onClick = if (actionable) onInspect else null,
         contentPadding = PaddingValues(13.dp)
     ) {
         Row(
@@ -1953,17 +1964,18 @@ private fun UpcomingMeetingCard(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (isLocalActive || meeting.status == ScheduleStatus.Live) p.accent else p.accentSoft)
+                    .background(if (showLocalActive || meeting.status == ScheduleStatus.Live) p.accent else p.accentSoft)
                     .clickable(enabled = canClickEntry, onClick = triggerEntry)
                     .padding(horizontal = 13.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = when {
+                        !actionable -> if (meeting.status == ScheduleStatus.Unknown) tr(S.home_meeting_status_unsupported) else tr(S.home_meeting_status_completed)
                         isLocalActive -> tr(S.home_btn_return_meeting)
                         meeting.status == ScheduleStatus.Live -> tr(S.home_btn_join_now)
                         else -> tr(S.home_btn_enter)
                     },
-                    color = if (isLocalActive || meeting.status == ScheduleStatus.Live) p.onAccent else p.accent,
+                    color = if (showLocalActive || meeting.status == ScheduleStatus.Live) p.onAccent else p.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )

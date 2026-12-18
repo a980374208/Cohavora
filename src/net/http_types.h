@@ -112,9 +112,6 @@ struct RefreshTokenResult {
     static RefreshTokenResult fromJson(const QJsonObject &obj) {
         RefreshTokenResult res;
         res.accessToken = obj.value(QStringLiteral("accessToken")).toString();
-        if (res.accessToken.isEmpty()) {
-            res.accessToken = obj.value(QStringLiteral("token")).toString();
-        }
         res.refreshToken = obj.value(QStringLiteral("refreshToken")).toString();
         res.sessionId = obj.value(QStringLiteral("sessionID")).toString();
         res.tokenVersion = static_cast<qint64>(obj.value(QStringLiteral("tokenVersion")).toDouble(0));
@@ -141,9 +138,6 @@ struct UserInfo {
     static UserInfo fromJson(const QJsonObject &obj) {
         UserInfo info;
         info.token = obj.value(QStringLiteral("accessToken")).toString();
-        if (info.token.isEmpty()) {
-            info.token = obj.value(QStringLiteral("token")).toString();
-        }
         info.refreshToken = obj.value(QStringLiteral("refreshToken")).toString();
         info.sessionId = obj.value(QStringLiteral("sessionID")).toString();
         info.userId = obj.value(QStringLiteral("userID")).toString();

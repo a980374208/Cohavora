@@ -86,18 +86,27 @@ Json CapabilitiesJson(const E2eCapabilities& capabilities) {
     };
 }
 
+std::uint32_t ParseUint32(const Json& value) {
+    if (!value.is_number_unsigned() ||
+        value.get<std::uint64_t>() > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::invalid_argument("uint32_range");
+    }
+    return value.get<std::uint32_t>();
+}
+
+std::uint32_t ParseVersion(const Json& value) {
+    return ParseUint32(value);
+}
+
 E2eCapabilities ParseCapabilities(const Json& value) {
-    if (!value.is_object() || value.size() != 4 ||
+    if (!value.is_object() ||
         !value.at("versions").is_array() ||
         value.at("versions").size() > 8) {
         throw std::invalid_argument("capabilities_shape");
     }
     E2eCapabilities result;
     for (const auto& version : value.at("versions")) {
-        if (!version.is_number_unsigned()) {
-            throw std::invalid_argument("capability_version_type");
-        }
-        result.protocol_versions.push_back(version.get<std::uint32_t>());
+        result.protocol_versions.push_back(ParseVersion(version));
     }
     result.clock_sync = value.at("clockSync").get<bool>();
     result.media_ack = value.at("mediaAck").get<bool>();
@@ -305,8 +314,8 @@ std::optional<E2eMessage> DecodeE2eMessage(
             if (depth > 8) throw std::invalid_argument("depth");
             return true;
         });
-        if (!value.is_object() || value.size() > 15 ||
-            value.at("wireVersion").get<std::uint32_t>() !=
+        if (!value.is_object() || !value.at("wireVersion").is_number_unsigned() ||
+            value.at("wireVersion") !=
                 kE2eMeasurementWireVersion) {
             return std::nullopt;
         }
@@ -329,12 +338,10 @@ std::optional<E2eMessage> DecodeE2eMessage(
 
         switch (result.kind) {
         case E2eMessageKind::Capabilities:
-            if (value.size() != 7) return std::nullopt;
             result.capabilities = ParseCapabilities(value.at("capabilities"));
             break;
         case E2eMessageKind::ClockRequest:
-            if (value.size() != 9) return std::nullopt;
-            result.protocol_version = value.at("protocolVersion").get<std::uint32_t>();
+            result.protocol_version = ParseVersion(value.at("protocolVersion"));
             result.nonce = value.at("nonce").get<std::string>();
             result.t0_local_send_us =
                 ParseInteger<std::int64_t>(value.at("t0Us"), false);
@@ -343,8 +350,7 @@ std::optional<E2eMessage> DecodeE2eMessage(
             }
             break;
         case E2eMessageKind::ClockResponse:
-            if (value.size() != 11) return std::nullopt;
-            result.protocol_version = value.at("protocolVersion").get<std::uint32_t>();
+            result.protocol_version = ParseVersion(value.at("protocolVersion"));
             result.nonce = value.at("nonce").get<std::string>();
             result.t0_local_send_us =
                 ParseInteger<std::int64_t>(value.at("t0Us"), false);
@@ -358,8 +364,7 @@ std::optional<E2eMessage> DecodeE2eMessage(
             }
             break;
         case E2eMessageKind::MediaProbe:
-            if (value.size() != 10) return std::nullopt;
-            result.protocol_version = value.at("protocolVersion").get<std::uint32_t>();
+            result.protocol_version = ParseVersion(value.at("protocolVersion"));
             result.nonce = value.at("nonce").get<std::string>();
             result.track_id = value.at("track").get<std::string>();
             result.probe_id = ParseInteger<std::uint64_t>(
@@ -367,8 +372,7 @@ std::optional<E2eMessage> DecodeE2eMessage(
             if (!ValidMediaIdentity(result)) return std::nullopt;
             break;
         case E2eMessageKind::MediaAck:
-            if (value.size() != 13 && value.size() != 15) return std::nullopt;
-            result.protocol_version = value.at("protocolVersion").get<std::uint32_t>();
+            result.protocol_version = ParseVersion(value.at("protocolVersion"));
             result.nonce = value.at("nonce").get<std::string>();
             result.track_id = value.at("track").get<std::string>();
             result.probe_id = ParseInteger<std::uint64_t>(
@@ -384,9 +388,9 @@ std::optional<E2eMessage> DecodeE2eMessage(
             }
             if (value.contains("frameWidth")) {
                 result.remote_frame_width =
-                    value.at("frameWidth").get<std::uint32_t>();
+                    ParseUint32(value.at("frameWidth"));
                 result.remote_frame_height =
-                    value.at("frameHeight").get<std::uint32_t>();
+                    ParseUint32(value.at("frameHeight"));
                 if (result.remote_frame_width == 0 ||
                     result.remote_frame_height == 0) {
                     return std::nullopt;

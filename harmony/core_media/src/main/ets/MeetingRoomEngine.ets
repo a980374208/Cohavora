@@ -26,6 +26,7 @@ import {
   NativeParticipantIdentityKey,
   NativePlatform3aDirective,
   NativePublishAudioOptions,
+  KernelSenderOrigin,
   NativeRoomCallbacks,
   NativeViewportMediaPlan,
   NativeWhiteboardProjection,
@@ -140,7 +141,7 @@ import { WhiteboardSnapshotParser } from './WhiteboardSnapshotParser';
 const TOPIC_CHAT: string = TOPIC_CHAT_DATA;
 const LOG_TAG: string = 'MeetingRoomEngine';
 
-export type MeetingStateListener = (state: MeetingUiState) => void;
+export type MeetingStateListener = (state: MeetingUiState, moderationNotice?: string) => void;
 export type WhiteboardSceneListener = (scene: WhiteboardScene) => void;
 export type QosUpdateListener = (qos: QosMetricsSnapshot) => void;
 export type AudioLevelListener = (identity: string, audioLevel: number, isSpeaking: boolean) => void;
@@ -1572,7 +1573,8 @@ export class MeetingRoomEngine {
     this.notifyState();
   }
 
-  public async toggleMicrophone(micPermissionGranted: boolean = true): Promise<MediaIntentOutcome> {
+  public async toggleMicrophone(micPermissionGranted: boolean = true, closeOnly: boolean = false): Promise<MediaIntentOutcome> {
+    const requestedGeneration: number = this.currentRoomGeneration;
     let resultOutcome: MediaIntentOutcome = {
       allowed: false,
       effectiveValue: this.state.micEnabled,
@@ -1581,7 +1583,8 @@ export class MeetingRoomEngine {
       requiresPermissionPrompt: false
     };
     const nextRun: Promise<void> = this.micToggleChain.then(async (): Promise<void> => {
-      const desired: boolean = !this.state.micEnabled;
+      if (requestedGeneration !== this.currentRoomGeneration || (closeOnly && !this.state.micEnabled)) return;
+      const desired: boolean = !closeOnly && !this.state.micEnabled;
       const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
         MediaIntentAction.TOGGLE_MICROPHONE,
         desired,
@@ -1662,7 +1665,8 @@ export class MeetingRoomEngine {
     return resultOutcome;
   }
 
-  public async toggleCamera(cameraPermissionGranted: boolean = true): Promise<MediaIntentOutcome> {
+  public async toggleCamera(cameraPermissionGranted: boolean = true, closeOnly: boolean = false): Promise<MediaIntentOutcome> {
+    const requestedGeneration: number = this.currentRoomGeneration;
     let resultOutcome: MediaIntentOutcome = {
       allowed: false,
       effectiveValue: this.state.cameraEnabled,
@@ -1671,7 +1675,8 @@ export class MeetingRoomEngine {
       requiresPermissionPrompt: false
     };
     const nextRun: Promise<void> = this.camToggleChain.then(async (): Promise<void> => {
-      const desired: boolean = !this.state.cameraEnabled;
+      if (requestedGeneration !== this.currentRoomGeneration || (closeOnly && !this.state.cameraEnabled)) return;
+      const desired: boolean = !closeOnly && !this.state.cameraEnabled;
       const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
         MediaIntentAction.TOGGLE_CAMERA,
         desired,
@@ -3583,8 +3588,11 @@ export class MeetingRoomEngine {
         }
       },
 
-      onDataPacket: (senderIdentity: string, topic: string, payload: ArrayBuffer): void => {
+      onDataPacket: (senderIdentity: string, topic: string, payload: ArrayBuffer,
+        _reliable: boolean, origin: KernelSenderOrigin): void => {
         if (gen !== this.currentRoomGeneration) return;
+        if ((topic === TOPIC_ANNOTATION_V2 || topic === TOPIC_MODERATION || topic === TOPIC_REMOTE_CONTROL_V2) &&
+          (origin !== KernelSenderOrigin.REMOTE || senderIdentity.length === 0)) return;
         if (topic === TOPIC_ANNOTATION_V2) {
           this.annotationBus.handleRemotePacket(
             senderIdentity,
@@ -3592,13 +3600,16 @@ export class MeetingRoomEngine {
             topic
           );
         } else if (topic === TOPIC_CONTROL || topic === 'system') {
+          const fromServer: boolean = origin === KernelSenderOrigin.SERVER && senderIdentity.length === 0;
+          if (topic === 'system' && !fromServer) return;
+          if (topic === TOPIC_CONTROL && (origin !== KernelSenderOrigin.REMOTE || senderIdentity.length === 0)) return;
           const bytes: Uint8Array = new Uint8Array(payload);
           const ctrlEv: StreamOperateEvent | null = MeetingModerationCodec.decodeStreamOperate(
             bytes,
             this.state.localIdentity
           );
           if (ctrlEv !== null) {
-            this.handleControlEvent(ctrlEv, senderIdentity);
+            this.handleControlEvent(ctrlEv, senderIdentity, fromServer);
           } else if (topic === TOPIC_CONTROL && senderIdentity.length > 0 && senderIdentity !== this.state.localIdentity) {
             const text: string = this.decoder.decodeToString(bytes);
             const handVal: boolean | null = MeetingModerationCodec.decodeHandControl(text);
@@ -3627,7 +3638,7 @@ export class MeetingRoomEngine {
           if (this.remoteControlSession !== null) {
             this.remoteControlSession.onRemoteControlPacket(senderIdentity, payload);
           }
-        } else if (topic.length === 0) {
+        } else if (topic.trim().length === 0) {
           const bytes: Uint8Array = new Uint8Array(payload);
           if (bytes.byteLength > 0 && bytes[0] !== 0x7b) {
             const ctrlEv: StreamOperateEvent | null = MeetingModerationCodec.decodeStreamOperate(
@@ -3635,7 +3646,10 @@ export class MeetingRoomEngine {
               this.state.localIdentity
             );
             if (ctrlEv !== null) {
-              this.handleControlEvent(ctrlEv, senderIdentity);
+              const server: boolean = origin === KernelSenderOrigin.SERVER && senderIdentity.length === 0;
+              if (server || (origin === KernelSenderOrigin.REMOTE && senderIdentity.length > 0)) {
+                this.handleControlEvent(ctrlEv, senderIdentity, server);
+              }
               return;
             }
           }
@@ -3643,8 +3657,7 @@ export class MeetingRoomEngine {
           this.handleIncomingChatText(senderIdentity, text);
         } else if (
           topic === TOPIC_CHAT ||
-          topic === 'lk.chat' ||
-          topic === 'lk-chat-topic'
+          topic === 'lk.chat'
         ) {
           const text: string = this.decoder.decodeToString(new Uint8Array(payload));
           this.handleIncomingChatText(senderIdentity, text);
@@ -3656,7 +3669,6 @@ export class MeetingRoomEngine {
         if (
           topic === TOPIC_CHAT ||
           topic === 'lk.chat' ||
-          topic === 'lk-chat-topic' ||
           topic.length === 0
         ) {
           this.handleIncomingChatText(senderIdentity, text);
@@ -4548,25 +4560,43 @@ export class MeetingRoomEngine {
     return false;
   }
 
-  private handleControlEvent(ev: StreamOperateEvent, sender: string): void {
-    const effectiveSender: string = sender.length > 0 ? sender : ev.operatorUserId;
-    if (!this.isHostIdentity(effectiveSender)) {
-      return;
-    }
+  private handleControlEvent(ev: StreamOperateEvent, sender: string, fromServer: boolean = false): void {
+    if (!fromServer && (sender.length === 0 || !this.isHostIdentity(sender))) return;
+    if (!fromServer && this.state.localRole !== ParticipantRole.ATTENDEE) return;
+    const notSelf: boolean = ev.operatorUserId !== this.state.localIdentity;
+    const notices: Array<string> = [];
     if (ev.hasMicrophoneOnEntry) {
       this.state.allMutedByHost = !ev.microphoneOnEntry;
-      if (!ev.microphoneOnEntry && this.state.localRole === ParticipantRole.ATTENDEE && this.state.micEnabled) {
-        this.toggleMicrophone(true).catch((err: Object) => {
+      if (!ev.microphoneOnEntry) {
+        const wasMicOn: boolean = this.state.micEnabled;
+        this.toggleMicrophone(true, true).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'controlMuteMic', err);
         });
+        if (wasMicOn && notSelf) {
+          notices.push(AppStrings.get('media_mod_host_muted_mic'));
+        }
+      } else if (!this.state.micEnabled && notSelf) {
+        notices.push(AppStrings.get('media_mod_host_requested_mic'));
       }
     }
-    if (ev.hasCameraOnEntry && !ev.cameraOnEntry && this.state.localRole === ParticipantRole.ATTENDEE && this.state.cameraEnabled) {
-      this.toggleCamera(true).catch((err: Object) => {
-        CohavoraLogger.warn(LOG_TAG, 'controlDisableCamera', err);
-      });
+    if (ev.hasCameraOnEntry) {
+      if (!ev.cameraOnEntry) {
+        const wasCamOn: boolean = this.state.cameraEnabled;
+        this.toggleCamera(true, true).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'controlDisableCamera', err);
+        });
+        if (wasCamOn && notSelf) {
+          notices.push(AppStrings.get('media_mod_host_disabled_cam'));
+        }
+      } else if (!this.state.cameraEnabled && notSelf) {
+        notices.push(AppStrings.get('media_mod_host_requested_cam'));
+      }
     }
-    this.notifyState();
+    if (notices.length > 0) {
+      this.notifyState(notices.join(' '));
+    } else {
+      this.notifyState();
+    }
   }
 
   private handleModerationPacket(packet: ModerationPacket, sender: string): void {
@@ -4575,7 +4605,7 @@ export class MeetingRoomEngine {
       if (!senderIsHost) return;
       this.state.allMutedByHost = true;
       if (this.state.localRole === ParticipantRole.ATTENDEE && this.state.micEnabled) {
-        this.toggleMicrophone(true).catch((err: Object) => {
+        this.toggleMicrophone(true, true).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'moderationMuteAll', err);
         });
       }
@@ -4588,7 +4618,7 @@ export class MeetingRoomEngine {
     ) {
       if (!senderIsHost) return;
       if (this.state.micEnabled) {
-        this.toggleMicrophone(true).catch((err: Object) => {
+        this.toggleMicrophone(true, true).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'moderationMuteSelf', err);
         });
       }
@@ -4908,10 +4938,10 @@ export class MeetingRoomEngine {
     }
   }
 
-  private notifyState(): void {
+  private notifyState(notice: string = ''): void {
     const snapshot: MeetingUiState = cloneMeetingUiState(this.state, this.getSharedChatSnapshot());
     for (let i: number = 0; i < this.stateListeners.length; i++) {
-      this.stateListeners[i](snapshot);
+      this.stateListeners[i](snapshot, notice);
     }
   }
 

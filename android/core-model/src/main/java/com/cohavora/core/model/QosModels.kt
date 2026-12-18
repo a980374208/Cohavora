@@ -86,7 +86,7 @@ data class MeetingQosMetrics(
     val retransmittedPacketsSent: Long = 0L,
     val peerConnectionCount: Int = 0,
     val history: List<QosHistorySample> = emptyList(),
-    val pipelineLatency: List<PipelineLatencySample> = emptyList(),
+    val pipelineLatencyV2: List<PipelineLatencySample> = emptyList(),
     val audioPlayoutMs: Double = -1.0,
     val audioPlayoutStage: PipelineStageMetric? = null,
     val windowReady: Boolean = false,

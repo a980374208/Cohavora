@@ -379,7 +379,7 @@ std::vector<QStringList> PipelineLatencyTableRows(const QVariantMap &projection)
         if (enabled.type() != QVariant::Bool || !enabled.toBool() || projection.value("invalid").toBool()) break;
         const auto sample = entry.toMap();
         const auto metrics = sample.value("metrics").toMap();
-        if (!sample.contains("metrics")) { notice(PipelineText("Not recorded in this version")); continue; }
+        if (!sample.contains("metrics")) { notice(PipelineText("Unsupported")); continue; }
         const auto room = sample.value("kind") == "room_audio";
         const auto index = PipelineNumber(sample.value("trackIndex"));
         const auto revision = PipelineNumber(sample.value("revision"));
@@ -1360,15 +1360,11 @@ QDialog *OpenTelemetryDetailsDialog(
 			current.data(TelemetryReportListModel::CreatedUtcMsRole).toLongLong(), Qt::UTC);
 		rangeEnd->setDateTime(end);
 		rangeStart->setDateTime(end.addSecs(-3600));
-		const auto legacy = current.data(TelemetryReportListModel::RecordIdRole).toString()
-			.startsWith(QStringLiteral("cohavora-telemetry-v1-"));
 		selectionStatus->setText(QCoreApplication::translate(
 			"MeetingUI", "Estimated %1 KiB; %2").arg(
 			QString::number(current.data(TelemetryReportListModel::SizeBytesRole)
 				.toULongLong() / 1024),
-			legacy ? QCoreApplication::translate("MeetingUI",
-				"Legacy report: run identity unavailable")
-				: QCoreApplication::translate("MeetingUI",
+				QCoreApplication::translate("MeetingUI",
 				"Includes metrics, events and available stability evidence")));
 	};
 	if (auto *sm = reports->selectionModel()) {

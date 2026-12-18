@@ -317,9 +317,6 @@ signals:
     void accessTokenRefreshed(const QString &newToken);
     void activeSessionsChanged(const QList<ActiveSessionInfo> &sessions);
     void sessionInvalidated(SessionInvalidationReason reason);
-    // Kept for backward compatibility with existing TokenExpired/TokenInvalid UI subscribers; new code should prefer
-    // sessionInvalidated to handle business invalidation reasons such as duplicate login.
-    void sessionExpired();
     void preferencesChanged(const MediaPreferences &prefs);
     void meetingSecurityPreferencesChanged();
     // A single Qt-owner projection for saved/remember/auto-login/status/pending.

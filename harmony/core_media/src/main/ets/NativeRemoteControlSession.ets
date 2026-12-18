@@ -11,7 +11,6 @@ import {
   NativeRemoteControlGrant
 } from 'core_kernel';
 import {
-  ControlInputEvent,
   RemoteControlPhase,
   RemoteControlRole,
   RemoteControlSessionState,
@@ -611,46 +610,6 @@ export class NativeRemoteControlSession {
         this.callbacks.onStateChanged(this.state, notice);
       }
     }
-  }
-
-  /** Legacy compatibility helper retained for incremental shell migration (W3B-OH). */
-  public applyGrant(
-    granted: boolean,
-    _controllerIdentity: string,
-    _controllerName: string,
-    _targetIdentity: string,
-    _localIdentity: string,
-    _expiresAtMs: number,
-    _allowAnnotation: boolean
-  ): RemoteControlSessionState {
-    if (!granted) {
-      this.stop(null);
-    }
-    return this.state;
-  }
-
-  /** Legacy helper retained for binary encode tests; v2 control sends via rcRuntimeInput. */
-  public encodeInput(event: ControlInputEvent): ArrayBuffer {
-    const evtCopy: ControlInputEvent = {
-      eventType: event.eventType,
-      normalizedX: event.normalizedX,
-      normalizedY: event.normalizedY,
-      deltaX: event.deltaX,
-      deltaY: event.deltaY,
-      keyCode: event.keyCode,
-      text: event.text,
-      timestampMs: event.timestampMs
-    };
-    return BusinessNativeBridge.remoteControlEncodeInputEvent({
-      eventType: evtCopy.eventType,
-      normalizedX: evtCopy.normalizedX,
-      normalizedY: evtCopy.normalizedY,
-      deltaX: evtCopy.deltaX,
-      deltaY: evtCopy.deltaY,
-      keyCode: evtCopy.keyCode,
-      text: evtCopy.text,
-      timestampMs: evtCopy.timestampMs
-    });
   }
 
   public close(): void {

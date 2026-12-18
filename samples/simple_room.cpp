@@ -164,7 +164,7 @@ public:
         std::cout << "==================================================" << std::endl;
     }
 
-    void OnDisconnected(const std::string& reason) override {
+    void OnDisconnected(livekit::RoomDisconnectReason, const std::string& reason) override {
         RetireAllAudio();
         std::cout << "\n[INFO] SimpleRoom::OnDisconnected - Reason: "
                   << (reason.empty() ? "Normal Disconnect"

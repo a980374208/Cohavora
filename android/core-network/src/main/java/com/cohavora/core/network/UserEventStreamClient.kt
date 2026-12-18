@@ -553,6 +553,41 @@ class UserEventStreamClient internal constructor(
         }
     }
 
+    private fun isSupportedSessionEventFrame(root: JSONObject): Boolean {
+        if (root.has("major")) {
+            val major = when (val raw = root.opt("major")) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> return false
+            }
+            if (major != 1L) return false
+        }
+        if (root.has("minor")) {
+            val minor = when (val raw = root.opt("minor")) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> return false
+            }
+            if (minor !in 0L..0xffffffffL) return false
+        }
+        if (root.has("capabilities")) {
+            val caps = root.opt("capabilities") as? JSONArray ?: return false
+            for (i in 0 until caps.length()) {
+                val cap = caps.opt(i) as? String ?: return false
+                if (cap.isBlank()) return false
+            }
+        }
+        if (root.has("requiredCapabilities")) {
+            val req = root.opt("requiredCapabilities") as? JSONArray ?: return false
+            for (i in 0 until req.length()) {
+                val cap = req.opt(i) as? String ?: return false
+                if (cap.isBlank()) return false
+            }
+            if (req.length() > 0) return false
+        }
+        return true
+    }
+
     private fun dispatchSingleFrame(root: JSONObject, serial: Long, authGen: Long) {
         if (serial != connectionSerial.get() || authGen != activeAuthGen) return
         val type = root.safeString("type").trim()
@@ -598,6 +633,7 @@ class UserEventStreamClient internal constructor(
             }
 
             "session.kicked" -> {
+                if (!isSupportedSessionEventFrame(root)) return
                 val reason = payload.safeString("reason", "duplicated_login")
                 synchronized(this@UserEventStreamClient) {
                     if (serial == connectionSerial.get() && authGen == activeAuthGen) {
@@ -614,7 +650,8 @@ class UserEventStreamClient internal constructor(
             }
 
             "session.devices_changed" -> {
-                val arr = payload.optJSONArray("sessions") ?: payload.optJSONArray("activeSessions")
+                if (!isSupportedSessionEventFrame(root)) return
+                val arr = payload.optJSONArray("activeSessions") ?: return
                 deliverFrame(UserStreamEvent.SessionDevicesChanged(OpenMeetingJsonParsers.parseActiveSessionArray(arr)))
             }
 

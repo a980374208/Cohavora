@@ -424,7 +424,6 @@ bool Room::PublishData(const std::vector<uint8_t>& payload, bool reliable,
     user_packet->set_topic(topic);
     user_packet->set_payload(payload.data(), payload.size());
     for (const auto& dest : destination_identities) {
-        user_packet->add_destination_identities(dest);
         packet.add_destination_identities(dest);
     }
 
@@ -1980,8 +1979,7 @@ void Room::OnIncomingDataPacketAt(
                     auto timeout = attrs.find("lk.rpc_request_response_timeout_ms");
                     auto version = attrs.find("lk.rpc_request_version");
                     if (id == attrs.end() || id->second.empty() || method == attrs.end() ||
-                        method->second.empty() || timeout == attrs.end() || version == attrs.end() ||
-                        version->second != "2") return;
+                        method->second.empty() || timeout == attrs.end() || sender_identity.empty()) return;
                     RpcPacket rpc;
                     rpc.wire_format = RpcWireFormat::StreamV2; rpc.version = 2;
                     rpc.request_id = id->second; rpc.method = method->second;
@@ -1992,6 +1990,13 @@ void Room::OnIncomingDataPacketAt(
                         if (consumed != timeout->second.size() || ms > 300000) return;
                         rpc.timeout_sec = ms / 1000.0;
                     } catch (...) { return; }
+                    if (version == attrs.end() || version->second != "2") {
+                        // Reject before opening a reader, using normal sender and encryption admission.
+                        rpc.type = RpcPacketType::Request;
+                        rpc.version = 0;
+                        OnIncomingRpcPacket(rpc, generation, receive_policy, packet_sender, receive_policy_revision);
+                        return;
+                    }
                     stream_rpc = std::move(rpc);
                 } else {
                     auto id = attrs.find("lk.rpc_request_id");
@@ -2730,6 +2735,17 @@ void Room::OnIncomingDataPacketAt(
             real_sender_sid = std::move(assembled->sender_sid);
         } else if (data_pkt.has_user()) {
             const auto& user_pkt = data_pkt.user();
+            // Legacy user packets carried sender metadata inside the payload.
+            // Keep decryption and reliable sequence tracking bound to the envelope.
+            // A partial envelope that already resolves must keep that participant.
+            if (real_sender_sid.empty() && !user_pkt.participant_sid().empty() &&
+                (!packet_participant || packet_sender.key.sid == user_pkt.participant_sid())) {
+                real_sender_sid = user_pkt.participant_sid();
+            }
+            if (sender_identity.empty() && !user_pkt.participant_identity().empty() &&
+                (!packet_participant || packet_sender.key.identity == user_pkt.participant_identity())) {
+                sender_identity = user_pkt.participant_identity();
+            }
             const std::string& p_bytes = user_pkt.payload();
             real_payload.assign(p_bytes.begin(), p_bytes.end());
             real_topic = user_pkt.topic();
@@ -2838,6 +2854,11 @@ void Room::OnIncomingDataPacketAt(
         if (!can_commit()) return;
         sender_context = ResolveSenderContextLocked(
             real_sender_sid, sender_identity, &resolved_participant);
+        if (parsed && data_pkt.has_user()) {
+            // Validate the merged pair and keep its membership ticket until commit.
+            if (!IsSenderInstanceActive(sender_context)) return;
+            packet_sender = sender_context;
+        }
         remote_p = std::dynamic_pointer_cast<RemoteParticipant>(resolved_participant);
         local_p = std::dynamic_pointer_cast<LocalParticipant>(resolved_participant);
     }
@@ -2870,7 +2891,7 @@ void Room::OnIncomingDataPacketAt(
             });
         }
         chat_dispatched = true;
-    } else if (real_topic == "lk.chat" || real_topic == "lk-chat-topic" || real_topic.empty()) {
+    } else if (real_topic == "lk.chat" || real_topic.empty()) {
         std::string text_payload(real_payload.begin(), real_payload.end());
         auto chat_opt = ChatMessage::Decode(text_payload, !sender_identity.empty() ? sender_identity : real_sender_sid);
         if (chat_opt.has_value()) {
@@ -2885,7 +2906,7 @@ void Room::OnIncomingDataPacketAt(
     }
 
     // 3. Dispatch raw OnDataReceived event to RoomListener
-    if (!chat_dispatched && real_topic != "lk.chat" && real_topic != "lk-chat-topic" && real_topic != "lk.rpc") {
+    if (!chat_dispatched && real_topic != "lk.chat" && real_topic != "lk.rpc") {
         {
             std::lock_guard lock(room_mutex_);
             if (!can_commit()) return;
@@ -2901,6 +2922,9 @@ void Room::OnIncomingDataPacketAt(
             event.topic = real_topic;
             EnqueueParticipantEventLocked(std::move(event), receive_policy, receive_policy_revision);
         }
+        // The legacy callback represents a server packet with a null participant.
+        // Never collapse an unresolved or local sender into a system notification.
+        if (real_topic == "system" && sender_context.origin != SenderOrigin::Server) return;
         for (const auto& listener : listeners_snapshot) {
             if (sender_context.origin == SenderOrigin::Server && real_topic.empty()) {
                 if (auto *control = dynamic_cast<detail::ServerControlListener*>(listener.get())) {
@@ -2909,7 +2933,11 @@ void Room::OnIncomingDataPacketAt(
                 }
             }
             DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision}, listener, [&](RoomListener& target) {
-                target.OnDataReceived(real_payload, remote_p, real_topic);
+                if (auto* typed = dynamic_cast<detail::DataOriginListener*>(&target)) {
+                    typed->OnDataWithOrigin(sender_context, real_payload, remote_p, real_topic);
+                } else {
+                    target.OnDataReceived(real_payload, remote_p, real_topic);
+                }
             }, true);
         }
     }

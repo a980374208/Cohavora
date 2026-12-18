@@ -55,21 +55,6 @@ std::string telemetry::PipelineLatencyJson(const PipelineLatencyWindow& window) 
     return pipeline::ProjectRows(window).dump();
 }
 
-std::string Room::PipelineLatencySnapshotJson() const {
-    telemetry::PipelineWindowPtr window;
-    std::vector<std::string> sids;
-    {
-        std::lock_guard room_lock(room_mutex_);
-        std::lock_guard stats_lock(pipeline_latency_mutex_);
-        if (!pipeline_window_ || connection_state_ != ConnectionState::Connected ||
-            pipeline_latency_generation_ != session_generation_.load(std::memory_order_acquire) ||
-            Clock::now() - pipeline_sample_at_ > kPipelineLifetime) return "[]";
-        window = pipeline_window_;
-        sids = pipeline_sids_;
-    }
-    return ProjectRows(*window, &sids, Clock::now()).dump();
-}
-
 std::string Room::PipelineLatencyStructuredJson() const {
     telemetry::PipelineWindowPtr window;
     {
@@ -135,7 +120,7 @@ void Room::ReceivePipelineLatency(std::shared_ptr<RemoteParticipant> sender,
                                  const std::vector<uint8_t>& payload, uint64_t generation) {
     if (!sender || payload.empty() || payload.size() > kMaxPacketBytes) return;
     const auto packet = Json::parse(payload.begin(), payload.end(), nullptr, false);
-    if (!packet.is_array() || packet.size() != 6 || !packet[0].is_string() ||
+    if (!packet.is_array() || packet.size() < 6 || !packet[0].is_string() ||
         !packet[1].is_number_unsigned()) return;
     const auto sid = packet[0].get<std::string>();
     if (!TrackSidValid(sid)) return;

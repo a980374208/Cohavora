@@ -259,7 +259,6 @@ public:
         RemoteAudioFrameCallback callback,
         bool includeScreenShareAudio = false);
     void removeRemoteAudioFrameObserver(RemoteAudioObserverId observerId);
-    void setRemoteAudioFrameCallback(RemoteAudioFrameCallback callback);
     bool isMeetingReady() const {
         return _sessionRuntime && _sessionRunning && _startupCommitted &&
             !_startupReconnectPending && _state == MeetingState::InMeeting;
@@ -651,9 +650,6 @@ private:
                                    const QString &title,
                                    const QString &detail);
     void syncLifecycleFlagsOnUiThread();
-    void ensureLifecycleInitializedForCurrentSessionOnUiThread();
-    void syncSessionLifecycleForInspection(
-        bool connected, bool committed, bool reconnecting, bool listenOnly = false);
     void parseRoomMetadata(const std::string &metadata);
     void handleDuplicateIdentityKickOff(const QString &detail);
     void handleSessionInvalidated(SessionInvalidationReason reason);
@@ -902,7 +898,6 @@ private:
         std::make_shared<RemoteAudioObserverRegistry>();
     std::vector<RemoteAudioObserverEntry> _remoteAudioObserverList;
     RemoteAudioObserverId _nextRemoteAudioObserverId = 1;
-    RemoteAudioObserverId _legacyRemoteAudioObserverId = 0;
     std::map<QString, RemoteAudioTrackEntry> _remoteAudioTracks;
 
     // Domain A: Video Effects & Plugin Host

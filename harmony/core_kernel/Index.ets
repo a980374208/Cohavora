@@ -18,6 +18,7 @@ export {
   NativeKernelInitConfig,
   NativeCapabilities,
   NativeVideoEncoderCapabilities,
+  KernelSenderOrigin,
   NativeRoomCallbacks,
   NativeConnectOptions,
   NativeCpuVideoPlane,

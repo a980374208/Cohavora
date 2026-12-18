@@ -18,11 +18,13 @@ constexpr int kCallPermissionDeniedCode = 310004;
 enum class CallMode {
     Direct = 0,
     MeetingInvite = 1,
+    Unknown = 2,
 };
 
 enum class CallMediaType {
     Audio = 0,
     Video = 1,
+    Unknown = 2,
 };
 
 enum class CallSessionState {
@@ -35,6 +37,7 @@ enum class CallSessionState {
 };
 
 struct CallSession {
+    bool supported() const { return mode != CallMode::Unknown && mediaType != CallMediaType::Unknown; }
     QString callId;
     CallMode mode = CallMode::Direct;
     CallMediaType mediaType = CallMediaType::Video;

@@ -101,16 +101,6 @@ std::unique_ptr<QSettings> makeApplicationSettings() {
     return settings;
 }
 
-QString desktopPlatformName() {
-#if defined(Q_OS_WIN)
-    return QStringLiteral("windows");
-#elif defined(Q_OS_MACOS)
-    return QStringLiteral("macos");
-#else
-    return QStringLiteral("linux");
-#endif
-}
-
 QString desktopDeviceName() {
     const QString host = QSysInfo::machineHostName().trimmed();
     return host.isEmpty() ? QStringLiteral("Cohavora Desktop") : host.left(128);
@@ -140,6 +130,11 @@ SessionInvalidationReason mapRejectionToInvalidationReason(cohavora::auth::Crede
     default:
         return SessionInvalidationReason::TokenInvalid;
     }
+}
+
+bool hasStoredSessionTokens(const StoredSession &session) {
+    return (!session.sessionId.isEmpty() || !session.user.sessionId.isEmpty()) &&
+           (!session.refreshToken.isEmpty() || !session.user.refreshToken.isEmpty());
 }
 } // namespace
 
@@ -768,7 +763,7 @@ void SessionManager::requestAccessTokenRefresh(
     const auto generation = _authGeneration;
     const auto requestId = ++_refreshRequestId;
     const QPointer<SessionManager> self(this);
-    httpClient().refreshToken(_refreshToken, _deviceId, desktopPlatformName(),
+    httpClient().refreshToken(_refreshToken, _deviceId, LoginClientMetadata::desktopPlatformName(),
         [self, generation, requestId](bool ok, const RefreshTokenResult &res, const HttpError &err) {
             if (!self) return;
             if (self->_authGeneration != generation || self->_refreshRequestId != requestId) {
@@ -900,7 +895,8 @@ bool SessionManager::resumeSavedSession(bool automatic, std::optional<bool> auto
     _credentialStatus = loaded.status;
     const auto decision = cohavora::account::EvaluateSavedSession(
         loaded.status == CredentialStatus::Ready && loaded.session.service == _serverBaseUrl &&
-            loaded.session.account == _savedAccount && !loaded.session.user.userId.isEmpty(),
+            loaded.session.account == _savedAccount && !loaded.session.user.userId.isEmpty() &&
+            hasStoredSessionTokens(loaded.session),
         !loaded.session.user.token.isEmpty(), automatic, loaded.session.autoLogin);
     if (decision == cohavora::account::SavedSessionDecision::ManualOnly) {
         _savedSession = std::move(loaded.session);
@@ -908,6 +904,9 @@ bool SessionManager::resumeSavedSession(bool automatic, std::optional<bool> auto
         return false;
     }
     if (decision == cohavora::account::SavedSessionDecision::Invalid) {
+        if (loaded.status == CredentialStatus::Ready) {
+            _credentialStatus = CredentialStatus::InvalidRecord;
+        }
         _savedSession.reset();
         _rememberSession = _autoLogin = false;
         return false;
@@ -987,7 +986,7 @@ void SessionManager::restoreSavedSessionAsync(std::function<void()> completion) 
         self->_credentialStatus = loaded.status;
         if (loaded.status == CredentialStatus::Ready && loaded.session.service == service &&
             loaded.session.account == account && !loaded.session.user.token.isEmpty() &&
-            !loaded.session.user.userId.isEmpty()) {
+            !loaded.session.user.userId.isEmpty() && hasStoredSessionTokens(loaded.session)) {
             self->_savedSession = std::move(loaded.session);
             self->_rememberSession = true;
             self->_autoLogin = self->_savedSession->autoLogin;
@@ -1041,7 +1040,8 @@ void SessionManager::resumeSavedSessionAsync(bool automatic, std::optional<bool>
             self->_credentialStatus = loaded.status;
             const auto decision = cohavora::account::EvaluateSavedSession(
                 loaded.status == CredentialStatus::Ready && loaded.session.service == service &&
-                    loaded.session.account == account && !loaded.session.user.userId.isEmpty(),
+                    loaded.session.account == account && !loaded.session.user.userId.isEmpty() &&
+                    hasStoredSessionTokens(loaded.session),
                 !loaded.session.user.token.isEmpty(), automatic, loaded.session.autoLogin);
             if (decision != cohavora::account::SavedSessionDecision::Restore) {
                 self->_loginPending = false;
@@ -1237,7 +1237,7 @@ void SessionManager::loginWithPassword(const QString &account,
     const auto httpRevision = httpClient().authRevision();
     LoginClientMetadata metadata;
     metadata.deviceId = _deviceId;
-    metadata.platform = desktopPlatformName();
+    metadata.platform = LoginClientMetadata::desktopPlatformName();
     metadata.deviceName = desktopDeviceName();
     metadata.appVersion = desktopAppVersion();
     httpClient().requestLogin(account, password, metadata,
@@ -1417,12 +1417,6 @@ void SessionManager::invalidateSession(SessionInvalidationReason reason) {
     logout(false);
     if (!self || self->_authGeneration != invalidatedGeneration) return;
     emit sessionInvalidated(reason);
-    if (!self || self->_authGeneration != invalidatedGeneration) return;
-
-    if (reason == SessionInvalidationReason::TokenExpired ||
-        reason == SessionInvalidationReason::TokenInvalid) {
-        emit sessionExpired();
-    }
 }
 
 void SessionManager::loadFromSettings() {
@@ -1581,10 +1575,12 @@ void SessionManager::loadFromSettings() {
     if (canPersistSession()) {
         auto loaded = _credentials->load(_serverBaseUrl, _savedAccount);
         _credentialStatus = loaded.status;
-        if (loaded.status == CredentialStatus::Ready) {
+        if (loaded.status == CredentialStatus::Ready && hasStoredSessionTokens(loaded.session)) {
             _savedSession = std::move(loaded.session);
             _rememberSession = true;
             _autoLogin = _savedSession->autoLogin;
+        } else if (loaded.status == CredentialStatus::Ready) {
+            _credentialStatus = CredentialStatus::InvalidRecord;
         }
     } else {
         _credentialStatus = CredentialStatus::Empty;

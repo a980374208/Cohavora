@@ -16,6 +16,11 @@ namespace livekit {
 
 namespace {
 
+// Future oneof alternatives parse as MESSAGE_NOT_SET. Keep known events bounded.
+bool ShouldBufferBeforeReady(const proto::SignalResponse& msg) {
+    return msg.message_case() != proto::SignalResponse::MESSAGE_NOT_SET && !msg.has_pong_resp();
+}
+
 bool IsRetryableSignalConnectError(const std::error_code& error) {
     if (!error) return false;
     if (WebSocketHttpStatus(error).has_value()) return false;
@@ -507,7 +512,7 @@ void SignalClient::EnqueueOrDispatchSignalMessage(std::shared_ptr<proto::SignalR
     {
         std::lock_guard<std::mutex> lock(event_buffer_mutex_);
         if (event_phase_ != EventDeliveryPhase::Ready) {
-            if (!msg->has_pong_resp() && !msg->has_pong()) {
+            if (ShouldBufferBeforeReady(*msg)) {
                 if (buffered_events_.size() >= kMaxPreReadyBufferedEvents) {
                     std::vector<std::shared_ptr<proto::SignalResponse>>{}.swap(buffered_events_);
                     overflow = true;
@@ -879,8 +884,6 @@ void SignalClient::HandleIncomingMessage(std::shared_ptr<proto::SignalResponse> 
             std::chrono::system_clock::now().time_since_epoch()).count();
         int64_t rtt = now_ms - msg->pong_resp().last_ping_timestamp();
         last_rtt_.store(rtt, std::memory_order_release);
-    } else if (msg->has_pong()) {
-        return;
     }
 
     EnqueueOrDispatchSignalMessage(std::move(msg));
@@ -1091,7 +1094,7 @@ asio::awaitable<std::shared_ptr<proto::ReconnectResponse>> SignalClient::Reconne
             if (msg->has_refresh_token()) {
                 UpdateToken(msg->refresh_token());
             }
-            if (!msg->has_pong_resp() && !msg->has_pong()) {
+            if (ShouldBufferBeforeReady(*msg)) {
                 bool overflow = false;
                 {
                     std::lock_guard lock(wait_state->mutex);
@@ -1205,7 +1208,7 @@ asio::awaitable<std::shared_ptr<proto::JoinResponse>> SignalClient::TryConnectIn
             if (msg->has_refresh_token()) {
                 UpdateToken(msg->refresh_token());
             }
-            if (!msg->has_pong_resp() && !msg->has_pong()) {
+            if (ShouldBufferBeforeReady(*msg)) {
                 bool overflow = false;
                 {
                     std::lock_guard lock(wait_state->mutex);

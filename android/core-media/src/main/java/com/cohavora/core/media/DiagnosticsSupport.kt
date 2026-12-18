@@ -293,8 +293,8 @@ object AndroidDiagnosticsExporter {
                         stage.sampleCount?.let { put("sampleCount", it) }
                     })
                 }
-                put("pipelineLatency", JSONArray().apply {
-                    for (row in q.pipelineLatency) {
+                put("pipelineLatencyV2", JSONArray().apply {
+                    for (row in q.pipelineLatencyV2) {
                         put(JSONObject().apply {
                             if (row.trackIndex > 0L) {
                                 put("trackIndex", row.trackIndex)
@@ -321,20 +321,6 @@ object AndroidDiagnosticsExporter {
                                     })
                                 }
                                 put("metrics", stagesJson)
-                            } else {
-                                fun putStageVal(k: String, v: Double) {
-                                    if (v.isFinite() && v >= 0.0) put(k, v)
-                                }
-                                putStageVal("captureMs", row.captureMs)
-                                putStageVal("encodeMs", row.encodeMs)
-                                putStageVal("sendQueueMs", row.sendQueueMs)
-                                putStageVal("linkRttMs", row.linkRttMs)
-                                putStageVal("networkRttEstimateMs", row.networkRttEstimateMs)
-                                putStageVal("assemblyMs", row.assemblyMs)
-                                putStageVal("jitterBufferMs", row.jitterBufferMs)
-                                putStageVal("decodeMs", row.decodeMs)
-                                putStageVal("renderMs", row.renderMs)
-                                putStageVal("renderDrawMs", row.renderDrawMs)
                             }
                         })
                     }

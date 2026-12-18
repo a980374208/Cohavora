@@ -1109,7 +1109,6 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			AgentToolRisk::ReadOnly,
 			AgentToolScope::ClientGlobal,
 		};
-		t.legacyToolDefinitions = false;
 		t.isAvailable = [](const AgentToolViewContext &ctx) {
 			return ctx.sessionManager != nullptr || ctx.meeting != nullptr;
 		};
@@ -1168,7 +1167,6 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			AgentToolRisk::RequiresConfirmation,
 			AgentToolScope::ClientGlobal,
 		};
-		t.legacyToolDefinitions = false;
 		t.isAvailable = [](const AgentToolViewContext &ctx) {
 			return ctx.sessionManager != nullptr || ctx.meeting != nullptr;
 		};

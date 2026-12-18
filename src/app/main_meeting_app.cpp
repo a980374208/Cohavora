@@ -529,8 +529,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 	bool probeCapacityNumberValid = false;
 	const auto probeCapacityBytes = probeCapacityMaximum.toULongLong(&probeCapacityNumberValid);
 	if (debugLogin.debugEnabled && (!probeCapacityContract.isEmpty() || !probeCapacityMaximum.isEmpty()) &&
-		((probeCapacityContract != QStringLiteral("b14_native_probe_evidence_capacity_v1") &&
-		  probeCapacityContract != QStringLiteral("b14_native_probe_evidence_capacity_v2")) ||
+		(probeCapacityContract != QStringLiteral("b14_native_probe_evidence_capacity_v2") ||
 		 !probeCapacityNumberValid || probeCapacityBytes <= 131072 || probeCapacityBytes > 8589934592ull ||
 		 pilotPath.isEmpty())) {
 		qCritical() << "Automated probe evidence capacity configuration is invalid.";

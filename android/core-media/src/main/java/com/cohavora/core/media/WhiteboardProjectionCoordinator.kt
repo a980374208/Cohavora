@@ -45,8 +45,7 @@ internal class WhiteboardProjectionCoordinator(
     private var lastParsedWbPages: List<WhiteboardPageProjection>? = null
 
     fun isTrustedModerationSender(participant: String): Boolean =
-        participant.isEmpty() ||
-            (trustedWhiteboardAuthority.isNotEmpty() && participant == trustedWhiteboardAuthority)
+        trustedWhiteboardAuthority.isNotEmpty() && participant == trustedWhiteboardAuthority
 
     fun seedTrustedAuthorityIfBlank(metaJson: String?) {
         if (trustedWhiteboardAuthority.isBlank()) {

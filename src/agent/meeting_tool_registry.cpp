@@ -65,26 +65,6 @@ QVector<AgentToolDefinition> MeetingToolRegistry::toolDefinitions(
 	return result;
 }
 
-QVector<AgentToolDefinition> MeetingToolRegistry::toolDefinitions(
-		bool includeMeetingTools,
-		bool includeCatalogTools,
-		bool includeClientPreferenceTools) const {
-	QVector<AgentToolDefinition> result;
-	for (const QString &name : _toolOrder) {
-		const auto it = _registry.constFind(name);
-		if (it == _registry.constEnd() || !it->exposedInToolDefinitions || !it->legacyToolDefinitions) {
-			continue;
-		}
-		const auto scope = it->definition.scope;
-		if ((scope == AgentToolScope::AccountCatalog && includeCatalogTools) ||
-			(scope == AgentToolScope::ClientGlobal && includeClientPreferenceTools) ||
-			((scope == AgentToolScope::ActiveMeeting || scope == AgentToolScope::MeetingHost) && includeMeetingTools)) {
-			result.push_back(it->definition);
-		}
-	}
-	return result;
-}
-
 std::optional<AgentToolDefinition> MeetingToolRegistry::findTool(const QString &name) const {
 	const auto it = _registry.constFind(name);
 	if (it == _registry.constEnd()) {

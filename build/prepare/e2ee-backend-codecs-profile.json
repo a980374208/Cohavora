@@ -1,5 +1,7 @@
 {
   "schema": 1,
+  "platform": "windows-x64",
+  "admission_status": "verified",
   "package_id": "cohavora-e2ee-backend-7f7e8b6-v5",
   "sdk_package_id": "webrtc-7f7e8b6-cohavora-bssl-dual-v5",
   "upstream_commit": "7f7e8b66d86db9c4cca0f3d2f2709597c2f3e34c",

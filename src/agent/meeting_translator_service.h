@@ -202,6 +202,7 @@ private:
 	StreamingAsrFactory _streamingAsrFactory;
 
 	std::shared_ptr<livekit::AudioSource> _localAudioSource;
+	uint64_t _remoteObserverId = 0;
 	std::shared_ptr<livekit::AudioSource::Subscription> _localMicSubscription;
 	std::shared_ptr<QtCallbackGate<MeetingTranslatorService>> _callbackGate;
 

@@ -6174,26 +6174,57 @@ class MeetingRoomEngine internal constructor(
             }
         }
 
-        override fun onPacket(participant: String, topic: String, payload: ByteArray) = forEpoch(epoch) {
+        private fun applyStreamOperateModeration(op: MeetingModerationCodec.StreamOperateEvent) {
+            val st = mutableUiState.value
+            val notSelf = op.operatorUserId != localIdentity
+            val notices = ArrayList<String>(2)
+            if (op.microphoneOnEntry == false) {
+                val wasActive = st.micEnabled || st.micBusy
+                setMicrophoneLocked(false, generation, fromStartup = false)
+                if (wasActive && notSelf) {
+                    notices.add(AppStrings.get(S.media_mod_host_muted_mic))
+                }
+            } else if (op.microphoneOnEntry == true && !st.micEnabled && notSelf) {
+                notices.add(AppStrings.get(S.media_mod_host_requested_mic))
+            }
+            if (op.cameraOnEntry == false) {
+                val wasActive = st.camEnabled || st.camBusy
+                setCameraLocked(false, generation, fromStartup = false)
+                if (wasActive && notSelf) {
+                    notices.add(AppStrings.get(S.media_mod_host_disabled_cam))
+                }
+            } else if (op.cameraOnEntry == true && !st.camEnabled && notSelf) {
+                notices.add(AppStrings.get(S.media_mod_host_requested_cam))
+            }
+            if (notices.isNotEmpty()) {
+                mutableUiState.update { it.copy(bannerMessage = notices.joinToString(" ")) }
+            }
+        }
+
+        override fun onPacket(origin: Int, participant: String, topic: String, payload: ByteArray) = forEpoch(epoch) {
             val cleanTopic = topic.trim()
-            if (cleanTopic.isEmpty()) {
-                if (!whiteboardCoordinator.isTrustedModerationSender(participant)) return@forEpoch
+            if (topic == "system") {
+                val server = origin == KernelV1.Events.SENDER_SERVER && participant.isEmpty()
+                if (!server) return@forEpoch
                 val op = MeetingModerationCodec.decodeStreamOperateForLocal(payload, localIdentity) ?: return@forEpoch
-                val st = mutableUiState.value
-                if (op.microphoneOnEntry == false && st.micEnabled && !st.micBusy) {
-                    setMicrophoneLocked(false, generation, fromStartup = false)
-                    mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_mod_host_muted_mic)) }
-                } else if (op.microphoneOnEntry == true && !st.micEnabled) {
-                    mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_mod_host_requested_mic)) }
-                }
-                if (op.cameraOnEntry == false && st.camEnabled && !st.camBusy) {
-                    setCameraLocked(false, generation, fromStartup = false)
-                    mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_mod_host_disabled_cam)) }
-                } else if (op.cameraOnEntry == true && !st.camEnabled) {
-                    mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_mod_host_requested_cam)) }
-                }
+                applyStreamOperateModeration(op)
                 return@forEpoch
             }
+            if (cleanTopic.isEmpty()) {
+                val op = MeetingModerationCodec.decodeStreamOperateForLocal(payload, localIdentity)
+                if (op != null) {
+                    val server = origin == KernelV1.Events.SENDER_SERVER && participant.isEmpty()
+                    val host = origin == KernelV1.Events.SENDER_REMOTE &&
+                        participant.isNotEmpty() && whiteboardCoordinator.isTrustedModerationSender(participant)
+                    if (server || host) {
+                        applyStreamOperateModeration(op)
+                    }
+                    return@forEpoch
+                }
+            }
+            if ((cleanTopic == CONTROL_TOPIC || cleanTopic == MODERATION_TOPIC ||
+                    cleanTopic == AnnotationPacketCodec.SCOPED_TOPIC || cleanTopic == RemoteControlProtocol.TOPIC) &&
+                (origin != KernelV1.Events.SENDER_REMOTE || participant.isBlank())) return@forEpoch
             if (cleanTopic == CONTROL_TOPIC) {
                 val obj = runCatchingLogged(E2E_LOG_TAG, "parse_control_packet") { JSONObject(payload.toString(Charsets.UTF_8)) }.getOrNull() ?: return@forEpoch
                 if (obj.optString("type") == "hand") {
@@ -7093,7 +7124,7 @@ class MeetingRoomEngine internal constructor(
         const val CONTROL_TOPIC = "cohavora.control"
         const val MODERATION_TOPIC = "cohavora.moderation"
 
-        private val CHAT_TOPICS = setOf("lk.chat", "lk-chat-topic", "")
+        private val CHAT_TOPICS = setOf("lk.chat", "")
         private val AVATAR_ACCENTS = longArrayOf(
             0xFF0969DA,
             0xFF7C3AED,

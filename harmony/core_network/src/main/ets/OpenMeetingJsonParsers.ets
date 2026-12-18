@@ -158,20 +158,23 @@ export class JsonFieldReader {
 }
 
 export class OpenMeetingJsonParsers {
+  private static sessionField(data: Record<string, Object>, name: string): string {
+    const value: Object | undefined = data[name];
+    return typeof value === 'string' && value.trim().length > 0 ? value : '';
+  }
+
   public static parseAuthSession(
     data: Record<string, Object>,
     serverBaseUrl: string,
     allowHttpCleartext: boolean,
     accountFallback: string = ''
   ): AuthSession | null {
-    const accessToken: string = JsonFieldReader.str(
-      data,
-      'accessToken',
-      JsonFieldReader.str(data, 'token', JsonFieldReader.str(data, 'imToken'))
-    );
+    const accessToken: string = OpenMeetingJsonParsers.sessionField(data, 'accessToken');
+    const refreshToken: string = OpenMeetingJsonParsers.sessionField(data, 'refreshToken');
+    const sessionId: string = OpenMeetingJsonParsers.sessionField(data, 'sessionID');
     const chatToken: string = JsonFieldReader.str(data, 'chatToken', accessToken);
-    const userId: string = JsonFieldReader.str(data, 'userID', JsonFieldReader.str(data, 'userId'));
-    if (accessToken.length === 0 || userId.length === 0) {
+    const userId: string = OpenMeetingJsonParsers.sessionField(data, 'userID');
+    if (!accessToken || !refreshToken || !sessionId || !userId) {
       return null;
     }
     const nowMs: number = Date.now();
@@ -191,11 +194,11 @@ export class OpenMeetingJsonParsers {
       imToken: accessToken,
       chatToken: chatToken,
       nickname: JsonFieldReader.str(data, 'nickname', userId),
-      faceUrl: JsonFieldReader.str(data, 'faceURL', JsonFieldReader.str(data, 'faceUrl')),
+      faceUrl: JsonFieldReader.str(data, 'faceURL'),
       expiresAtMs: accessExpMs,
       allowHttpCleartext: allowHttpCleartext,
-      refreshToken: JsonFieldReader.str(data, 'refreshToken'),
-      sessionId: JsonFieldReader.str(data, 'sessionID', JsonFieldReader.str(data, 'sessionId')),
+      refreshToken: refreshToken,
+      sessionId: sessionId,
       tokenVersion: JsonFieldReader.num(data, 'tokenVersion', 0),
       accessIssuedAtMs: serverTimeMs > 0 ? serverTimeMs : nowMs,
       accessTokenExpiresAtMs: accessExpMs,
@@ -208,8 +211,8 @@ export class OpenMeetingJsonParsers {
   public static parseActiveSessionInfo(rec: Record<string, Object>): ActiveSessionInfo {
     const parsedOnline: boolean | null = JsonFieldReader.optBool(rec, 'online');
     return {
-      sessionId: JsonFieldReader.str(rec, 'sessionID', JsonFieldReader.str(rec, 'sessionId')),
-      deviceId: JsonFieldReader.str(rec, 'deviceID', JsonFieldReader.str(rec, 'deviceId')),
+      sessionId: OpenMeetingJsonParsers.sessionField(rec, 'sessionID'),
+      deviceId: OpenMeetingJsonParsers.sessionField(rec, 'deviceID'),
       deviceName: JsonFieldReader.str(rec, 'deviceName'),
       appVersion: JsonFieldReader.str(rec, 'appVersion'),
       platform: JsonFieldReader.str(rec, 'platform'),
@@ -236,18 +239,16 @@ export class OpenMeetingJsonParsers {
   }
 
   public static parseRefreshTokenResult(data: Record<string, Object>): RefreshTokenResult | null {
-    const accessToken: string = JsonFieldReader.str(
-      data,
-      'accessToken',
-      JsonFieldReader.str(data, 'token')
-    );
-    if (accessToken.length === 0) {
+    const accessToken: string = OpenMeetingJsonParsers.sessionField(data, 'accessToken');
+    const refreshToken: string = OpenMeetingJsonParsers.sessionField(data, 'refreshToken');
+    const sessionId: string = OpenMeetingJsonParsers.sessionField(data, 'sessionID');
+    if (!accessToken || !refreshToken || !sessionId) {
       return null;
     }
     return {
       accessToken: accessToken,
-      refreshToken: JsonFieldReader.str(data, 'refreshToken'),
-      sessionId: JsonFieldReader.str(data, 'sessionID', JsonFieldReader.str(data, 'sessionId')),
+      refreshToken: refreshToken,
+      sessionId: sessionId,
       tokenVersion: JsonFieldReader.num(data, 'tokenVersion', 0),
       accessTokenExpiresAtMs: JsonFieldReader.num(data, 'accessTokenExpiresAtMs', 0),
       refreshTokenExpiresAtMs: JsonFieldReader.num(data, 'refreshTokenExpiresAtMs', 0),
@@ -257,20 +258,20 @@ export class OpenMeetingJsonParsers {
 
   public static parseUserProfile(data: Record<string, Object>): UserProfile {
     const userObj: Record<string, Object> =
-      JsonFieldReader.obj(data, 'profile') ?? JsonFieldReader.obj(data, 'user') ?? data;
+      JsonFieldReader.obj(data, 'profile') ?? {};
     const deptNames: Array<string> = JsonFieldReader.strList(userObj, 'departmentNames');
     const deptFallback: string = deptNames.length > 0 ? deptNames[0] : '';
     return {
-      userId: JsonFieldReader.str(userObj, 'userID', JsonFieldReader.str(userObj, 'userId')),
+      userId: JsonFieldReader.str(userObj, 'userID'),
       account: JsonFieldReader.str(userObj, 'account'),
       nickname: JsonFieldReader.str(userObj, 'nickname'),
-      faceUrl: JsonFieldReader.str(userObj, 'faceURL', JsonFieldReader.str(userObj, 'faceUrl')),
-      phoneNumber: JsonFieldReader.str(userObj, 'phone', JsonFieldReader.str(userObj, 'phoneNumber')),
+      faceUrl: JsonFieldReader.str(userObj, 'avatarURL'),
+      phoneNumber: JsonFieldReader.str(userObj, 'phone'),
       email: JsonFieldReader.str(userObj, 'email'),
-      departmentName: JsonFieldReader.str(userObj, 'departmentName', deptFallback),
-      position: JsonFieldReader.str(userObj, 'jobTitle', JsonFieldReader.str(userObj, 'position')),
+      departmentName: deptFallback,
+      position: JsonFieldReader.str(userObj, 'jobTitle'),
       signature: JsonFieldReader.str(userObj, 'signature'),
-      personalMeetingId: JsonFieldReader.str(userObj, 'personalMeetingID', JsonFieldReader.str(userObj, 'personalMeetingId'))
+      personalMeetingId: JsonFieldReader.str(userObj, 'personalMeetingID')
     };
   }
 
@@ -278,51 +279,30 @@ export class OpenMeetingJsonParsers {
     data: Record<string, Object>,
     fallbackMeetingId: string = ''
   ): LiveKitJoinCredentials {
-    const lk: Record<string, Object> = JsonFieldReader.obj(data, 'liveKit') ?? data;
+    const lk: Record<string, Object> = JsonFieldReader.obj(data, 'liveKit') ?? {};
     const detailObj: Record<string, Object> | null = JsonFieldReader.obj(data, 'detail');
     const infoObj: Record<string, Object> | null =
-      detailObj !== null ? JsonFieldReader.obj(detailObj, 'info') : JsonFieldReader.obj(data, 'info');
+      detailObj !== null ? JsonFieldReader.obj(detailObj, 'info') : null;
     const sysGen: Record<string, Object> | null =
       infoObj !== null ? JsonFieldReader.obj(infoObj, 'systemGenerated') : null;
     const creatorDef: Record<string, Object> | null =
       infoObj !== null ? JsonFieldReader.obj(infoObj, 'creatorDefinedMeeting') : null;
 
-    let meetingId: string = JsonFieldReader.str(data, 'meetingID');
-    if (meetingId.length === 0 && sysGen !== null) {
-      meetingId = JsonFieldReader.str(sysGen, 'meetingID');
+    let meetingId: string = sysGen !== null ? JsonFieldReader.str(sysGen, 'meetingID').trim() : '';
+    if (meetingId.length === 0) {
+      meetingId = JsonFieldReader.str(data, 'meetingID').trim();
     }
-    if (meetingId.length === 0 && infoObj !== null) {
-      meetingId = JsonFieldReader.str(infoObj, 'meetingID');
+    if (meetingId.length === 0) {
+      meetingId = JsonFieldReader.str(lk, 'meetingID').trim();
     }
     if (meetingId.length === 0) {
       meetingId = fallbackMeetingId;
     }
-
-    let meetingNumber: string = JsonFieldReader.str(data, 'meetingNumber');
-    if (meetingNumber.length === 0 && infoObj !== null) {
-      meetingNumber = JsonFieldReader.str(infoObj, 'meetingNumber');
-    }
-    if (meetingNumber.length === 0) {
-      meetingNumber = meetingId;
-    }
-
-    let title: string = creatorDef !== null ? JsonFieldReader.str(creatorDef, 'title') : '';
-    if (title.length === 0 && infoObj !== null) {
-      title = JsonFieldReader.str(infoObj, 'title');
-    }
-    if (title.length === 0) {
-      title = JsonFieldReader.str(data, 'title');
-    }
-
+    const meetingNumber: string = meetingId;
+    const title: string = creatorDef !== null ? JsonFieldReader.str(creatorDef, 'title') : '';
     let hostUserId: string = creatorDef !== null ? JsonFieldReader.str(creatorDef, 'hostUserID') : '';
     if (hostUserId.length === 0 && sysGen !== null) {
       hostUserId = JsonFieldReader.str(sysGen, 'creatorUserID');
-    }
-    if (hostUserId.length === 0 && infoObj !== null) {
-      hostUserId = JsonFieldReader.str(infoObj, 'hostUserID');
-    }
-    if (hostUserId.length === 0) {
-      hostUserId = JsonFieldReader.str(data, 'hostUserID');
     }
 
     const callSession = JsonFieldReader.obj(data, 'session');
@@ -344,8 +324,8 @@ export class OpenMeetingJsonParsers {
       meetingId: meetingId,
       meetingNumber: meetingNumber,
       title: title,
-      livekitUrl: JsonFieldReader.str(lk, 'url', JsonFieldReader.str(data, 'livekitUrl')),
-      livekitToken: JsonFieldReader.str(lk, 'token', JsonFieldReader.str(data, 'livekitToken')),
+      livekitUrl: JsonFieldReader.str(lk, 'url'),
+      livekitToken: JsonFieldReader.str(lk, 'token'),
       hostUserId: hostUserId,
       e2eeRequired: e2eeConfirmed === true,
       e2eeRequiredConfirmed: e2eeConfirmed
@@ -359,74 +339,30 @@ export class OpenMeetingJsonParsers {
     const sysGen: Record<string, Object> | null =
       infoObj !== null ? JsonFieldReader.obj(infoObj, 'systemGenerated') : null;
 
-    const rawStatus: string = (
-      sysGen !== null
-        ? JsonFieldReader.str(sysGen, 'status', 'scheduled')
-        : JsonFieldReader.str(item, 'status', 'scheduled')
-    ).toLowerCase();
-    let status: MeetingRecordStatus = MeetingRecordStatus.SCHEDULED;
-    if (
-      rawStatus === 'in-progress' ||
-      rawStatus === 'in_progress' ||
-      rawStatus === 'started' ||
-      rawStatus === 'ongoing'
-    ) {
+    const rawStatus: string = sysGen !== null ? JsonFieldReader.str(sysGen, 'status') : '';
+    let status: MeetingRecordStatus = MeetingRecordStatus.UNKNOWN;
+    if (rawStatus === 'Scheduled') {
+      status = MeetingRecordStatus.SCHEDULED;
+    } else if (rawStatus === 'In-Progress') {
       status = MeetingRecordStatus.IN_PROGRESS;
-    } else if (rawStatus === 'ended' || rawStatus === 'completed') {
+    } else if (rawStatus === 'Completed') {
       status = MeetingRecordStatus.ENDED;
-    } else if (rawStatus === 'cancelled' || rawStatus === 'canceled') {
-      status = MeetingRecordStatus.CANCELLED;
     }
-
-    const meetingId: string = sysGen !== null
-      ? JsonFieldReader.str(sysGen, 'meetingID', JsonFieldReader.str(item, 'meetingID'))
-      : JsonFieldReader.str(item, 'meetingID', JsonFieldReader.str(item, 'meetingId'));
-    const title: string = creatorDef !== null
-      ? JsonFieldReader.str(creatorDef, 'title', 'Cohavora Meeting')
-      : JsonFieldReader.str(item, 'title', 'Cohavora Meeting');
-    const hostUserId: string = creatorDef !== null
-      ? JsonFieldReader.str(
-          creatorDef,
-          'hostUserID',
-          sysGen !== null ? JsonFieldReader.str(sysGen, 'creatorUserID') : ''
-        )
-      : JsonFieldReader.str(item, 'hostUserID', JsonFieldReader.str(item, 'creatorUserID'));
-    const hostName: string = sysGen !== null
-      ? JsonFieldReader.str(sysGen, 'creatorNickname', JsonFieldReader.str(item, 'hostName'))
-      : JsonFieldReader.str(item, 'hostNickname', JsonFieldReader.str(item, 'hostName'));
-
-    let startTimeMs: number = JsonFieldReader.num(item, 'scheduledStartTime', JsonFieldReader.num(item, 'startTimeMs'));
-    if (startTimeMs <= 0 && creatorDef !== null) {
-      const schedSec: number = JsonFieldReader.num(creatorDef, 'scheduledTime', 0);
-      if (schedSec > 0) {
-        startTimeMs = schedSec < 100000000000 ? schedSec * 1000 : schedSec;
-      }
-    }
-    if (startTimeMs <= 0 && sysGen !== null) {
-      const startSec: number = JsonFieldReader.num(sysGen, 'startTime', 0);
-      if (startSec > 0) {
-        startTimeMs = startSec < 100000000000 ? startSec * 1000 : startSec;
-      }
-    }
-
-    let durationMin: number = JsonFieldReader.num(item, 'durationMinutes', 0);
-    if (durationMin <= 0 && creatorDef !== null) {
-      const durSec: number = JsonFieldReader.num(creatorDef, 'meetingDuration', 0);
-      if (durSec > 0) {
-        durationMin = Math.max(1, Math.round(durSec / 60));
-      }
-    }
-    if (durationMin <= 0) {
-      durationMin = 60;
-    }
-
-    const pwd: string = creatorDef !== null
-      ? JsonFieldReader.str(creatorDef, 'password')
-      : JsonFieldReader.str(item, 'password');
+    const meetingId: string = sysGen !== null ? JsonFieldReader.str(sysGen, 'meetingID').trim() : '';
+    const title: string = creatorDef !== null ? JsonFieldReader.str(creatorDef, 'title', 'Cohavora Meeting') : '';
+    const creatorId: string = sysGen !== null ? JsonFieldReader.str(sysGen, 'creatorUserID') : '';
+    const hostUserId: string = creatorDef !== null ? JsonFieldReader.str(creatorDef, 'hostUserID', creatorId) : creatorId;
+    const hostName: string = sysGen !== null ? JsonFieldReader.str(sysGen, 'creatorNickname') : '';
+    const start: number = sysGen !== null ? JsonFieldReader.num(sysGen, 'startTime') : 0;
+    const scheduled: number = creatorDef !== null ? JsonFieldReader.num(creatorDef, 'scheduledTime') : 0;
+    const startTimeMs: number = (start > 0 ? start : scheduled) * 1000;
+    const duration: number = creatorDef !== null ? JsonFieldReader.num(creatorDef, 'meetingDuration') : 0;
+    const durationMin: number = duration > 0 ? Math.max(1, Math.round(duration / 60)) : 60;
+    const pwd: string = creatorDef !== null ? JsonFieldReader.str(creatorDef, 'password') : '';
     const repeatObj: Record<string, Object> | null = JsonFieldReader.obj(item, 'repeatInfo');
     const repeatType: string = repeatObj !== null
       ? JsonFieldReader.str(repeatObj, 'repeatType', 'None')
-      : JsonFieldReader.str(item, 'repeatType', 'None');
+      : 'None';
     let e2eeConfirmed: boolean | null = JsonFieldReader.optBool(item, 'e2eeRequired');
     if (e2eeConfirmed === null && infoObj !== null) {
       e2eeConfirmed = JsonFieldReader.optBool(infoObj, 'e2eeRequired');
@@ -439,7 +375,7 @@ export class OpenMeetingJsonParsers {
 
     return {
       meetingId: meetingId,
-      meetingNumber: JsonFieldReader.str(item, 'meetingNumber', meetingId),
+      meetingNumber: meetingId,
       title: title,
       hostUserId: hostUserId,
       hostName: hostName,
@@ -449,7 +385,7 @@ export class OpenMeetingJsonParsers {
       hasPassword: pwd.length > 0 || JsonFieldReader.bool(item, 'hasPassword', false),
       participantIds: JsonFieldReader.strList(item, 'participantUserIDs'),
       canJoin: status === MeetingRecordStatus.SCHEDULED || status === MeetingRecordStatus.IN_PROGRESS,
-      canCancel: JsonFieldReader.bool(item, 'canCancel', true),
+      canCancel: status === MeetingRecordStatus.SCHEDULED && JsonFieldReader.bool(item, 'canCancel', true),
       isInstant: startTimeMs <= 0 || JsonFieldReader.bool(item, 'isInstant', false),
       repeatType: repeatType.length > 0 ? repeatType : 'None',
       password: pwd,
@@ -465,15 +401,14 @@ export class OpenMeetingJsonParsers {
     const recent: Array<ScheduledMeetingItem> = [];
     const records: Array<MeetingRecordItem> = [];
 
-    const detailItems: Array<Object> = JsonFieldReader.arr(data, 'meetingDetails');
-    const rawMeetings: Array<Object> =
-      detailItems.length > 0 ? detailItems : JsonFieldReader.arr(data, 'meetings');
+    const rawMeetings: Array<Object> = JsonFieldReader.arr(data, 'meetingDetails');
     for (let i: number = 0; i < rawMeetings.length; i++) {
       const rec: Record<string, Object> | null = JsonFieldReader.asRecord(rawMeetings[i]);
       if (rec === null) {
         continue;
       }
       const parsed: ScheduledMeetingItem = OpenMeetingJsonParsers.parseScheduledMeeting(rec);
+      if (parsed.meetingId.length === 0) continue;
       if (parsed.status === MeetingRecordStatus.ENDED || parsed.status === MeetingRecordStatus.CANCELLED) {
         recent.push(parsed);
       } else {
@@ -488,8 +423,8 @@ export class OpenMeetingJsonParsers {
         continue;
       }
       records.push({
-        recordId: JsonFieldReader.str(rec, 'recordID', JsonFieldReader.str(rec, 'recordId')),
-        meetingId: JsonFieldReader.str(rec, 'meetingID', JsonFieldReader.str(rec, 'meetingId')),
+        recordId: JsonFieldReader.str(rec, 'recordID'),
+        meetingId: JsonFieldReader.str(rec, 'meetingID'),
         title: JsonFieldReader.str(rec, 'title'),
         startTimeMs: JsonFieldReader.num(rec, 'startTimeMs'),
         endTimeMs: JsonFieldReader.num(rec, 'endTimeMs'),
@@ -513,66 +448,32 @@ export class OpenMeetingJsonParsers {
     const requests: Array<FriendRequestItem> = [];
     const groups: Array<GroupInfo> = [];
 
-    const contactItems: Array<Object> = JsonFieldReader.arr(data, 'contacts');
-    const rawFriends: Array<Object> =
-      contactItems.length > 0 ? contactItems : JsonFieldReader.arr(data, 'friends');
+    const rawFriends: Array<Object> = JsonFieldReader.arr(data, 'contacts');
     for (let i: number = 0; i < rawFriends.length; i++) {
       const f: Record<string, Object> | null = JsonFieldReader.asRecord(rawFriends[i]);
       if (f === null) {
         continue;
       }
       const prof: Record<string, Object> | null = JsonFieldReader.obj(f, 'profile');
-      const src: Record<string, Object> = prof !== null ? prof : f;
-      const uid: string = JsonFieldReader.str(
-        f,
-        'targetUserID',
-        JsonFieldReader.str(src, 'userID', JsonFieldReader.str(src, 'userId'))
-      );
+      const src: Record<string, Object> = prof ?? {};
+      const uid: string = JsonFieldReader.str(f, 'targetUserID');
+      if (uid.length === 0) continue;
       const deptNames: Array<string> = JsonFieldReader.strList(src, 'departmentNames');
       friends.push({
         userId: uid,
         nickname: JsonFieldReader.str(src, 'nickname'),
         remark: JsonFieldReader.str(f, 'remark'),
-        faceUrl: JsonFieldReader.str(src, 'faceURL', JsonFieldReader.str(src, 'faceUrl')),
-        phoneNumber: JsonFieldReader.str(src, 'phone', JsonFieldReader.str(src, 'phoneNumber')),
+        faceUrl: JsonFieldReader.str(src, 'avatarURL'),
+        phoneNumber: JsonFieldReader.str(src, 'phone'),
         email: JsonFieldReader.str(src, 'email'),
-        departmentId: JsonFieldReader.str(f, 'departmentID'),
-        departmentName: JsonFieldReader.str(src, 'departmentName', deptNames.length > 0 ? deptNames[0] : ''),
-        position: JsonFieldReader.str(src, 'jobTitle', JsonFieldReader.str(src, 'position')),
+        departmentId: JsonFieldReader.strList(src, 'primaryDeptIDs')[0] ?? '',
+        departmentName: deptNames.length > 0 ? deptNames[0] : '',
+        position: JsonFieldReader.str(src, 'jobTitle'),
         isFriend: true,
         signature: JsonFieldReader.str(src, 'signature'),
-        personalMeetingId: JsonFieldReader.str(src, 'personalMeetingID', JsonFieldReader.str(src, 'personalMeetingId')),
+        personalMeetingId: JsonFieldReader.str(src, 'personalMeetingID'),
         groupIds: JsonFieldReader.strList(f, 'groupIDs'),
         isBlocked: JsonFieldReader.bool(f, 'isBlocked', false)
-      });
-    }
-
-    const rawRequests: Array<Object> = JsonFieldReader.arr(data, 'friendRequests');
-    for (let i: number = 0; i < rawRequests.length; i++) {
-      const r: Record<string, Object> | null = JsonFieldReader.asRecord(rawRequests[i]);
-      if (r === null) {
-        continue;
-      }
-      const handleCode: number = JsonFieldReader.num(r, 'handleResult', 0);
-      let status: FriendRequestStatus = FriendRequestStatus.PENDING;
-      if (handleCode === 1) {
-        status = FriendRequestStatus.ACCEPTED;
-      } else if (handleCode === -1) {
-        status = FriendRequestStatus.REJECTED;
-      }
-      const fromProf: Record<string, Object> | null = JsonFieldReader.obj(r, 'fromProfile');
-      const fromId: string = JsonFieldReader.str(r, 'fromUserID');
-      const profNickname: string = fromProf !== null ? JsonFieldReader.str(fromProf, 'nickname', JsonFieldReader.str(fromProf, 'account')) : '';
-      const profFaceUrl: string = fromProf !== null ? JsonFieldReader.str(fromProf, 'faceURL', JsonFieldReader.str(fromProf, 'faceUrl')) : '';
-      requests.push({
-        requestId: JsonFieldReader.str(r, 'requestID', fromId),
-        fromUserId: fromId,
-        fromNickname: JsonFieldReader.str(r, 'fromNickname', profNickname.length > 0 ? profNickname : fromId),
-        fromFaceUrl: JsonFieldReader.str(r, 'fromFaceURL', profFaceUrl),
-        toUserId: JsonFieldReader.str(r, 'toUserID'),
-        reqMsg: JsonFieldReader.str(r, 'reqMsg', JsonFieldReader.str(r, 'greeting')),
-        handleResult: status,
-        createdAtMs: JsonFieldReader.num(r, 'createTime', JsonFieldReader.num(r, 'createdAtMs', 0))
       });
     }
 
@@ -584,7 +485,7 @@ export class OpenMeetingJsonParsers {
       }
       groups.push({
         groupId: JsonFieldReader.str(g, 'groupID'),
-        groupName: JsonFieldReader.str(g, 'name', JsonFieldReader.str(g, 'groupName')),
+        groupName: JsonFieldReader.str(g, 'name'),
         faceUrl: JsonFieldReader.str(g, 'faceURL'),
         ownerUserId: JsonFieldReader.str(g, 'ownerUserID'),
         memberCount: JsonFieldReader.num(g, 'memberCount'),
@@ -603,21 +504,7 @@ export class OpenMeetingJsonParsers {
 
   public static parseOrgTree(data: Record<string, Object>): OrgTreeModel {
     const rawDepts: Array<Object> = JsonFieldReader.arr(data, 'departments');
-    if (rawDepts.length === 0) {
-      const rootObj: Record<string, Object> | null = JsonFieldReader.obj(data, 'root');
-      if (rootObj === null) {
-        return createEmptyOrgTree();
-      }
-      const rootDept: OrgDepartment = OpenMeetingJsonParsers.parseDepartment(rootObj);
-      return {
-        rootDepartmentId: rootDept.departmentId,
-        organizationName: JsonFieldReader.str(data, 'organizationName', rootDept.name),
-        departments: [rootDept],
-        totalMembers: JsonFieldReader.num(data, 'totalMembers', rootDept.memberCount),
-        syncedAtMs: Date.now()
-      };
-    }
-
+    if (rawDepts.length === 0) return createEmptyOrgTree();
     const flatDepts: Array<OrgDepartment> = [];
     const byId: Map<string, OrgDepartment> = new Map<string, OrgDepartment>();
     let memberTotal: number = 0;
@@ -626,6 +513,7 @@ export class OpenMeetingJsonParsers {
       const rec: Record<string, Object> | null = JsonFieldReader.asRecord(rawDepts[i]);
       if (rec !== null) {
         const parsed: OrgDepartment = OpenMeetingJsonParsers.parseDepartment(rec);
+        if (parsed.departmentId.length === 0) continue;
         flatDepts.push(parsed);
         if (parsed.departmentId.length > 0) {
           byId.set(parsed.departmentId, parsed);
@@ -672,11 +560,7 @@ export class OpenMeetingJsonParsers {
 
     const members: Array<OrgMember> = [];
     const rawMembers: Array<Object> = JsonFieldReader.arr(rec, 'members');
-    const deptId: string = JsonFieldReader.str(
-      rec,
-      'deptID',
-      JsonFieldReader.str(rec, 'departmentID', JsonFieldReader.str(rec, 'departmentId'))
-    );
+    const deptId: string = JsonFieldReader.str(rec, 'deptID');
     const deptName: string = JsonFieldReader.str(rec, 'name');
     for (let i: number = 0; i < rawMembers.length; i++) {
       const m: Record<string, Object> | null = JsonFieldReader.asRecord(rawMembers[i]);
@@ -684,25 +568,25 @@ export class OpenMeetingJsonParsers {
         const prof: Record<string, Object> | null = JsonFieldReader.obj(m, 'profile');
         const src: Record<string, Object> = prof !== null ? prof : m;
         members.push({
-          userId: JsonFieldReader.str(src, 'userID', JsonFieldReader.str(src, 'userId')),
+          userId: JsonFieldReader.str(src, 'userID'),
           account: JsonFieldReader.str(src, 'account'),
           nickname: JsonFieldReader.str(src, 'nickname'),
-          faceUrl: JsonFieldReader.str(src, 'faceURL', JsonFieldReader.str(src, 'faceUrl')),
-          departmentId: JsonFieldReader.str(m, 'deptID', JsonFieldReader.str(src, 'departmentID', deptId)),
-          departmentName: JsonFieldReader.str(src, 'departmentName', deptName),
-          position: JsonFieldReader.str(src, 'jobTitle', JsonFieldReader.str(src, 'position')),
+          faceUrl: JsonFieldReader.str(src, 'avatarURL'),
+          departmentId: JsonFieldReader.str(m, 'deptID', deptId),
+          departmentName: deptName,
+          position: JsonFieldReader.str(src, 'jobTitle'),
           email: JsonFieldReader.str(src, 'email'),
-          phoneNumber: JsonFieldReader.str(src, 'phone', JsonFieldReader.str(src, 'phoneNumber')),
-          order: JsonFieldReader.num(m, 'sortOrder', JsonFieldReader.num(m, 'order', i))
+          phoneNumber: JsonFieldReader.str(src, 'phone'),
+          order: JsonFieldReader.num(m, 'sortOrder')
         });
       }
     }
 
     return {
       departmentId: deptId,
-      parentDepartmentId: JsonFieldReader.str(rec, 'parentID', JsonFieldReader.str(rec, 'parentDepartmentID')),
+      parentDepartmentId: JsonFieldReader.str(rec, 'parentID'),
       name: deptName,
-      order: JsonFieldReader.num(rec, 'sortOrder', JsonFieldReader.num(rec, 'order', 0)),
+      order: JsonFieldReader.num(rec, 'sortOrder'),
       memberCount: JsonFieldReader.num(rec, 'memberCount', members.length),
       childDepartments: childDepts,
       members: members
@@ -714,15 +598,15 @@ export class OpenMeetingJsonParsers {
     let status: UserPresenceStatus = UserPresenceStatus.OFFLINE;
     if (rawStatus === 'online') {
       status = UserPresenceStatus.ONLINE;
-    } else if (rawStatus === 'in_meeting' || rawStatus === 'inmeeting') {
+    } else if (rawStatus === 'in_meeting') {
       status = UserPresenceStatus.IN_MEETING;
-    } else if (rawStatus === 'busy' || rawStatus === 'away') {
+    } else if (rawStatus === 'away') {
       status = UserPresenceStatus.BUSY;
     }
     return {
-      userId: JsonFieldReader.str(rec, 'userID', JsonFieldReader.str(rec, 'userId')),
+      userId: JsonFieldReader.str(rec, 'userID'),
       status: status,
-      inMeetingId: JsonFieldReader.str(rec, 'inMeetingID', JsonFieldReader.str(rec, 'meetingID')),
+      inMeetingId: JsonFieldReader.str(rec, 'meetingID'),
       platform: JsonFieldReader.str(rec, 'platform'),
       updatedAtMs: JsonFieldReader.num(rec, 'updatedAtMs', Date.now())
     };
@@ -730,37 +614,21 @@ export class OpenMeetingJsonParsers {
 
   public static parseCallInviteMessage(rec: Record<string, Object>): CallInviteMessage | null {
     const sessObj: Record<string, Object> = JsonFieldReader.obj(rec, 'session') ?? rec;
-    const callId: string = JsonFieldReader.str(
-      sessObj,
-      'callID',
-      JsonFieldReader.str(sessObj, 'callId', JsonFieldReader.str(rec, 'callID', JsonFieldReader.str(rec, 'callId')))
-    );
-    if (callId.length === 0) {
-      return null;
+    const callId: string = JsonFieldReader.str(sessObj, 'callID');
+    if (callId.length === 0) return null;
+    const mode: string = JsonFieldReader.str(sessObj, 'mode');
+    const mediaRaw: string = JsonFieldReader.str(sessObj, 'mediaType');
+    let kind: CallType = CallType.UNKNOWN;
+    if (mode === 'direct' || mode === 'meeting_invite') {
+      if (mediaRaw === 'audio') kind = CallType.AUDIO;
+      if (mediaRaw === 'video') kind = CallType.VIDEO;
     }
-    const mediaRaw: string = JsonFieldReader.str(
-      sessObj,
-      'mediaType',
-      JsonFieldReader.str(sessObj, 'callType', JsonFieldReader.str(rec, 'mediaType', 'video'))
-    ).toLowerCase();
-    const lk: Record<string, Object> | null =
-      JsonFieldReader.obj(rec, 'liveKit') ?? JsonFieldReader.obj(sessObj, 'liveKit');
-    const lkMeetingId: string = lk !== null ? JsonFieldReader.str(lk, 'meetingID') : '';
-    const roomName: string = JsonFieldReader.str(
-      sessObj,
-      'roomName',
-      JsonFieldReader.str(
-        sessObj,
-        'meetingID',
-        JsonFieldReader.str(rec, 'roomName', JsonFieldReader.str(rec, 'meetingID', lkMeetingId))
-      )
-    );
-    const livekitUrl: string = lk !== null
-      ? JsonFieldReader.str(lk, 'url', JsonFieldReader.str(rec, 'livekitUrl', JsonFieldReader.str(sessObj, 'livekitUrl')))
-      : JsonFieldReader.str(rec, 'livekitUrl', JsonFieldReader.str(sessObj, 'livekitUrl'));
-    const livekitToken: string = lk !== null
-      ? JsonFieldReader.str(lk, 'token', JsonFieldReader.str(rec, 'livekitToken', JsonFieldReader.str(sessObj, 'livekitToken')))
-      : JsonFieldReader.str(rec, 'livekitToken', JsonFieldReader.str(sessObj, 'livekitToken'));
+    const lk: Record<string, Object> | null = JsonFieldReader.obj(rec, 'liveKit');
+    const roomName: string = JsonFieldReader.str(sessObj, 'meetingID') || (lk !== null ? JsonFieldReader.str(lk, 'meetingID') : '');
+    const livekitUrl: string = lk !== null ? JsonFieldReader.str(lk, 'url') : '';
+    const livekitToken: string = lk !== null ? JsonFieldReader.str(lk, 'token') : '';
+    const created: number = JsonFieldReader.num(sessObj, 'createdAtMs');
+    const expires: number = JsonFieldReader.num(sessObj, 'expiresAtMs');
     return {
       callId: callId,
       roomName: roomName,
@@ -769,49 +637,20 @@ export class OpenMeetingJsonParsers {
       e2eeRequired: JsonFieldReader.bool(sessObj, 'e2eeRequired', false) ||
         JsonFieldReader.bool(rec, 'e2eeRequired', false) ||
         (lk !== null && JsonFieldReader.bool(lk, 'e2eeRequired', false)),
-      callerUserId: JsonFieldReader.str(sessObj, 'callerUserID', JsonFieldReader.str(rec, 'callerUserID')),
-      callerNickname: JsonFieldReader.str(sessObj, 'callerNickname', JsonFieldReader.str(rec, 'callerNickname')),
-      callerFaceUrl: JsonFieldReader.str(sessObj, 'callerFaceURL', JsonFieldReader.str(rec, 'callerFaceURL')),
-      calleeUserId: JsonFieldReader.str(sessObj, 'calleeUserID', JsonFieldReader.str(rec, 'calleeUserID')),
-      calleeNickname: JsonFieldReader.str(sessObj, 'calleeNickname', JsonFieldReader.str(rec, 'calleeNickname')),
-      callType: mediaRaw === 'audio' ? CallType.AUDIO : CallType.VIDEO,
-      createdAtMs: JsonFieldReader.num(sessObj, 'createdAtMs', JsonFieldReader.num(rec, 'createdAtMs', Date.now())),
-      timeoutSeconds: JsonFieldReader.num(
-        sessObj,
-        'timeoutSeconds',
-        JsonFieldReader.num(
-          sessObj,
-          'timeoutSec',
-          JsonFieldReader.num(rec, 'timeoutSeconds', JsonFieldReader.num(rec, 'timeoutSec', 35))
-        )
-      ),
-      endReason: JsonFieldReader.str(
-        rec,
-        'reason',
-        JsonFieldReader.str(
-          sessObj,
-          'reason',
-          JsonFieldReader.str(sessObj, 'state', JsonFieldReader.str(rec, 'state'))
-        )
-      ),
-      isMeetingInvite: JsonFieldReader.bool(sessObj, 'isMeetingInvite', false) ||
-        JsonFieldReader.str(sessObj, 'mode', JsonFieldReader.str(rec, 'mode')).trim().toLowerCase() === 'meeting_invite',
-      meetingTitle: JsonFieldReader.str(
-        sessObj,
-        'meetingTitle',
-        JsonFieldReader.str(rec, 'meetingTitle', JsonFieldReader.str(sessObj, 'title'))
-      ),
-      keyOffer: JsonFieldReader.str(sessObj, 'keyOffer', JsonFieldReader.str(rec, 'keyOffer')),
-      keyRoomSid: JsonFieldReader.str(
-        sessObj,
-        'keyRoomSID',
-        JsonFieldReader.str(
-          sessObj,
-          'keyRoomSid',
-          JsonFieldReader.str(rec, 'keyRoomSID', JsonFieldReader.str(rec, 'keyRoomSid'))
-        )
-      ),
-      expiresAtMs: JsonFieldReader.num(sessObj, 'expiresAtMs', JsonFieldReader.num(rec, 'expiresAtMs', 0))
+      callerUserId: JsonFieldReader.str(sessObj, 'callerUserID'),
+      callerNickname: JsonFieldReader.str(sessObj, 'callerNickname'),
+      callerFaceUrl: '',
+      calleeUserId: JsonFieldReader.str(sessObj, 'calleeUserID'),
+      calleeNickname: JsonFieldReader.str(sessObj, 'calleeNickname'),
+      callType: kind,
+      createdAtMs: created,
+      timeoutSeconds: expires > created && created > 0 ? Math.ceil((expires - created) / 1000) : 35,
+      endReason: JsonFieldReader.str(rec, 'reason', JsonFieldReader.str(sessObj, 'state')),
+      isMeetingInvite: mode === 'meeting_invite',
+      meetingTitle: JsonFieldReader.str(sessObj, 'meetingTitle'),
+      keyOffer: JsonFieldReader.str(sessObj, 'keyOffer'),
+      keyRoomSid: JsonFieldReader.str(sessObj, 'keyRoomSID'),
+      expiresAtMs: expires
     };
   }
 
@@ -822,27 +661,23 @@ export class OpenMeetingJsonParsers {
     fallbackDeptId: string = '',
     fallbackDeptName: string = ''
   ): ContactUser {
-    const uid: string = JsonFieldReader.str(profile, 'userID', JsonFieldReader.str(profile, 'userId'));
+    const uid: string = JsonFieldReader.str(profile, 'userID');
     const deptNames: Array<string> = JsonFieldReader.strList(profile, 'departmentNames');
-    const deptName: string = JsonFieldReader.str(
-      profile,
-      'departmentName',
-      deptNames.length > 0 ? deptNames[0] : fallbackDeptName
-    );
+    const deptName: string = deptNames.length > 0 ? deptNames[0] : fallbackDeptName;
     return {
       userId: uid,
       account: JsonFieldReader.str(profile, 'account'),
       nickname: JsonFieldReader.str(profile, 'nickname', JsonFieldReader.str(profile, 'account', uid)),
       remark: remark,
-      faceUrl: JsonFieldReader.str(profile, 'faceURL', JsonFieldReader.str(profile, 'faceUrl')),
-      phoneNumber: JsonFieldReader.str(profile, 'phone', JsonFieldReader.str(profile, 'phoneNumber')),
+      faceUrl: JsonFieldReader.str(profile, 'avatarURL'),
+      phoneNumber: JsonFieldReader.str(profile, 'phone'),
       email: JsonFieldReader.str(profile, 'email'),
-      departmentId: JsonFieldReader.str(profile, 'deptID', JsonFieldReader.str(profile, 'departmentID', fallbackDeptId)),
+      departmentId: JsonFieldReader.strList(profile, 'primaryDeptIDs')[0] ?? fallbackDeptId,
       departmentName: deptName,
-      position: JsonFieldReader.str(profile, 'jobTitle', JsonFieldReader.str(profile, 'position')),
+      position: JsonFieldReader.str(profile, 'jobTitle'),
       isFriend: isFriend,
       signature: JsonFieldReader.str(profile, 'signature'),
-      personalMeetingId: JsonFieldReader.str(profile, 'personalMeetingID', JsonFieldReader.str(profile, 'personalMeetingId')),
+      personalMeetingId: JsonFieldReader.str(profile, 'personalMeetingID'),
       groupIds: JsonFieldReader.strList(profile, 'groupIDs'),
       isBlocked: false
     };
@@ -860,8 +695,7 @@ export class OpenMeetingJsonParsers {
       if (reqId.length === 0) {
         continue;
       }
-      const statusInt: number = JsonFieldReader.num(r, 'status', JsonFieldReader.num(r, 'handleResult', 0));
-      if (statusInt !== 0) {
+      if (r['status'] !== 0) {
         continue;
       }
       const fromId: string = JsonFieldReader.str(r, 'fromUserID');
@@ -870,17 +704,17 @@ export class OpenMeetingJsonParsers {
         ? JsonFieldReader.str(fromProf, 'nickname', JsonFieldReader.str(fromProf, 'account'))
         : '';
       const profFace: string = fromProf !== null
-        ? JsonFieldReader.str(fromProf, 'faceURL', JsonFieldReader.str(fromProf, 'faceUrl'))
+        ? JsonFieldReader.str(fromProf, 'avatarURL')
         : '';
       out.push({
         requestId: reqId,
         fromUserId: fromId,
-        fromNickname: JsonFieldReader.str(r, 'fromNickname', profName.length > 0 ? profName : fromId),
-        fromFaceUrl: JsonFieldReader.str(r, 'fromFaceURL', profFace),
+        fromNickname: profName.length > 0 ? profName : fromId,
+        fromFaceUrl: profFace,
         toUserId: JsonFieldReader.str(r, 'toUserID'),
-        reqMsg: JsonFieldReader.str(r, 'greeting', JsonFieldReader.str(r, 'reqMsg')),
+        reqMsg: JsonFieldReader.str(r, 'greeting'),
         handleResult: FriendRequestStatus.PENDING,
-        createdAtMs: JsonFieldReader.num(r, 'createdAtMs', JsonFieldReader.num(r, 'createTime', 0))
+        createdAtMs: JsonFieldReader.num(r, 'createdAtMs')
       });
     }
     return out;
@@ -951,15 +785,7 @@ export class OpenMeetingJsonParsers {
     if (hostFromDef.length > 0) {
       return hostFromDef;
     }
-    const hostFromInfo: string = JsonFieldReader.str(infoObj, 'hostUserID').trim();
-    if (hostFromInfo.length > 0) {
-      return hostFromInfo;
-    }
-    const creatorFromSysGen: string = sysGen !== null ? JsonFieldReader.str(sysGen, 'creatorUserID').trim() : '';
-    if (creatorFromSysGen.length > 0) {
-      return creatorFromSysGen;
-    }
-    return JsonFieldReader.str(infoObj, 'creatorUserID').trim();
+    return sysGen !== null ? JsonFieldReader.str(sysGen, 'creatorUserID').trim() : '';
   }
 
   public static parseAgentToken(data: Record<string, Object>, expectedMeetingId: string): AgentTokenResult {

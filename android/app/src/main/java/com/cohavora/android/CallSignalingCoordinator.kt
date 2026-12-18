@@ -36,7 +36,8 @@ internal fun resolveCallJoinMediaDefaults(
     defaultCamOn: Boolean,
 ): Pair<Boolean, Boolean> = when (mode) {
     CallMode.MeetingInvite -> defaultMicOn to defaultCamOn
-    CallMode.Direct -> true to (mediaType != CallMediaType.Audio)
+    CallMode.Unknown -> false to false
+    CallMode.Direct -> true to (mediaType == null || mediaType == CallMediaType.Video)
     null -> defaultMicOn to (if (mediaType == CallMediaType.Audio) false else defaultCamOn)
 }
 
@@ -95,6 +96,12 @@ internal class CallSignalingCoordinator(
         displayNameOverride: String? = null,
         onOutcome: ((Boolean, String) -> Unit)? = null,
     ) {
+        if (mediaType == CallMediaType.Unknown) {
+            val message = AppStrings.get(S.app_unsupported_call)
+            updateUiState { it.copy(statusMessage = message, statusIsError = true) }
+            onOutcome?.invoke(false, message)
+            return
+        }
         val cleanCalleeId = calleeUserId.trim()
         val st = uiStateProvider()
         val callee = st.contacts.firstOrNull { it.userId == cleanCalleeId }
@@ -141,6 +148,15 @@ internal class CallSignalingCoordinator(
                 is ApiResult.Success -> {
                     val session = res.data.let { raw ->
                         if (raw.calleeNickname.isBlank()) raw.copy(calleeNickname = calleeName) else raw
+                    }
+                    if (session.mode == CallMode.Unknown || session.mediaType == CallMediaType.Unknown) {
+                        val failed = callCoordinator.onOutgoingStarted(authRev, callGen, false, null, System.currentTimeMillis())
+                        if (!failed.ignoredStale) {
+                            updateUiState { it.copy(outgoingCall = null) }
+                            unsupportedCall(session)
+                            onOutcome?.invoke(false, AppStrings.get(S.app_unsupported_call))
+                        }
+                        return@launch
                     }
                     val startedPlan = callCoordinator.onOutgoingStarted(
                         authGen = authRev,
@@ -269,6 +285,13 @@ internal class CallSignalingCoordinator(
                 when (res) {
                     is ApiResult.Success -> {
                         val accepted = res.data
+                        if (accepted.session.mode == CallMode.Unknown || accepted.session.mediaType == CallMediaType.Unknown) {
+                            if (!callCoordinator.onIncomingAccepted(authRev, callGen, false, null).ignoredStale) {
+                                updateUiState { it.copy(incomingCall = null) }
+                                unsupportedCall(accepted.session)
+                            }
+                            return@launch
+                        }
                         val donePlan = callCoordinator.onIncomingAccepted(authRev, callGen, true, accepted)
                         if (donePlan.ignoredStale || !donePlan.emitAcceptedHandoff) {
                             CohavoraLog.i(TAG, "call_accept_stale", "callId=${call.callId}")
@@ -376,6 +399,7 @@ internal class CallSignalingCoordinator(
         localInMeeting: Boolean,
     ) {
         incoming ?: return
+        if (unsupportedCall(incoming)) return
         val plan = callCoordinator.applyStreamEvent(
             authGen = authRev,
             kind = CallInviteNative.EVENT_INCOMING,
@@ -397,12 +421,19 @@ internal class CallSignalingCoordinator(
         }
     }
 
+    private fun unsupportedCall(session: CallSessionUi): Boolean {
+        if (session.mode != CallMode.Unknown && session.mediaType != CallMediaType.Unknown) return false
+        updateUiState { it.copy(statusMessage = AppStrings.get(S.app_unsupported_call), statusIsError = true) }
+        return true
+    }
+
     fun handleCallIncoming(
         authRev: Long,
         session: CallSessionUi,
         nowMs: Long,
         localInMeeting: Boolean,
     ) {
+        if (unsupportedCall(session)) return
         CohavoraLog.i(TAG, "call_incoming", "callId=${session.callId} from=${session.callerUserId} state=${session.state}")
         val plan = callCoordinator.applyStreamEvent(
             authGen = authRev,
@@ -431,6 +462,27 @@ internal class CallSignalingCoordinator(
         nowMs: Long,
         localInMeeting: Boolean,
     ) {
+        if (unsupportedCall(payload.session)) {
+            val curOutgoing = uiStateProvider().outgoingCall
+            val acceptedCallId = payload.session.callId
+            if (curOutgoing != null && (acceptedCallId.isBlank() || curOutgoing.callId == acceptedCallId)) {
+                callTimeoutJob?.cancel()
+                callTimeoutJob = null
+                earlyAcceptedPayloads.remove(curOutgoing.callId)
+                if (acceptedCallId.isNotBlank()) {
+                    earlyAcceptedPayloads.remove(acceptedCallId)
+                }
+                callCoordinator.setAuthGeneration(authRev)
+                updateUiState {
+                    it.copy(
+                        outgoingCall = null,
+                        statusMessage = AppStrings.get(S.app_unsupported_call),
+                        statusIsError = true,
+                    )
+                }
+            }
+            return
+        }
         CohavoraLog.i(
             TAG,
             "call_accepted",
@@ -554,6 +606,7 @@ internal class CallSignalingCoordinator(
                     }
                     val localInMeeting = st.activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting
                     if (activeSession != null) {
+                        if (unsupportedCall(activeSession)) return@withContext false
                         val plan = callCoordinator.applyStreamEvent(
                             authGen = authRev,
                             kind = CallInviteNative.EVENT_INCOMING,
@@ -642,6 +695,10 @@ internal class CallSignalingCoordinator(
         val targetId = args.optString("target_user_id").trim()
         val displayName = args.optString("display_name").ifBlank { targetId }
         val mediaType = CallMediaType.fromWire(args.optString("media_type", "video"))
+        if (mediaType == CallMediaType.Unknown) {
+            complete(false, AppStrings.get(S.app_unsupported_call))
+            return
+        }
         if (!inMeeting) {
             if (targetId.isEmpty()) {
                 complete(false, AppStrings.get(S.app_assistant_user_not_found))
@@ -681,6 +738,10 @@ internal class CallSignalingCoordinator(
             if (authRev != httpClient.currentAuthRevision() || !isCurrent()) return
             when (res) {
                 is ApiResult.Success -> {
+                    if (unsupportedCall(res.data)) {
+                        complete(false, AppStrings.get(S.app_unsupported_call))
+                        return
+                    }
                     complete(true, AppStrings.get(S.app_assistant_meeting_invite_sent, displayName))
                     if (exchange != 0L) confirmOutgoingKey(res.data, exchange, authRev)
                 }

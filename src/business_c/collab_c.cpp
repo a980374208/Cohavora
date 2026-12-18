@@ -470,7 +470,7 @@ cohavora_business_status cohavora_moderation_decode_notify_pb(
                 ? decoded->meeting_host.operator_nickname.c_str()
                 : decoded->kick_off.nickname.c_str();
             view.host_type = decoded->meeting_host.host_type.c_str();
-            view.reason_code = decoded->kick_off.reason_code;
+            view.reason_code = decoded->kick_off.reason_code.value_or(0);
             view.reason = decoded->kick_off.reason.c_str();
             visitor(&view, user_data);
         }

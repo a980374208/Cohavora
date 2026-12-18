@@ -5,6 +5,7 @@
 #include "src/business_c/business_c_common.h"
 #include "src/core/local_meeting_recorder.h"
 #include "core/data_stream.h"
+#include "core/detail/server_control_listener.h"
 #include "core/data_track.h"
 #include "core/detail/bounded_idle_worker_pool.h"
 #include "core/local_audio_track.h"
@@ -334,6 +335,28 @@ std::string ExtractCodecShortName(const std::vector<livekit::CodecStats>& codecs
         }
     }
     return {};
+}
+
+int32_t MapParticipantKind(livekit::ParticipantKind kind) noexcept {
+    switch (kind) {
+    case livekit::ParticipantKind::Standard:
+        return COHAVORA_PARTICIPANT_KIND_STANDARD;
+    case livekit::ParticipantKind::Ingress:
+        return COHAVORA_PARTICIPANT_KIND_INGRESS;
+    case livekit::ParticipantKind::Egress:
+        return COHAVORA_PARTICIPANT_KIND_EGRESS;
+    case livekit::ParticipantKind::Sip:
+        return COHAVORA_PARTICIPANT_KIND_SIP;
+    case livekit::ParticipantKind::Agent:
+        return COHAVORA_PARTICIPANT_KIND_AGENT;
+    case livekit::ParticipantKind::Connector:
+        return COHAVORA_PARTICIPANT_KIND_CONNECTOR;
+    case livekit::ParticipantKind::Bridge:
+        return COHAVORA_PARTICIPANT_KIND_BRIDGE;
+    case livekit::ParticipantKind::Unknown:
+        return COHAVORA_PARTICIPANT_KIND_UNKNOWN;
+    }
+    return COHAVORA_PARTICIPANT_KIND_UNKNOWN;
 }
 
 int32_t MapTrackKind(livekit::TrackKind kind) noexcept {
@@ -1151,7 +1174,7 @@ std::string ResolveCurrentLocalTrackSidLocked(const RoomState& state, const std:
     return (it != state.republished_track_sids.end() && !it->second.empty()) ? it->second : sid;
 }
 
-class CAbiRoomListener final : public livekit::RoomListener {
+class CAbiRoomListener final : public livekit::detail::DataOriginListener {
 public:
     explicit CAbiRoomListener(std::weak_ptr<RoomState> state) : state_(std::move(state)) {}
 
@@ -1351,7 +1374,8 @@ public:
         }
     }
 
-    void OnDataReceived(
+    void OnDataWithOrigin(
+        const livekit::SenderContext& sender,
         const std::vector<uint8_t>& payload,
         std::shared_ptr<livekit::RemoteParticipant> participant,
         const std::string& topic) override {
@@ -1361,18 +1385,31 @@ public:
         if (!ticket) return;
 
         cohavora_room_data_callbacks cb{};
+        cohavora_data_received_v2_fn typed = nullptr;
         {
             std::lock_guard lock(owner->data_mutex);
             cb = owner->data_callbacks;
+            typed = owner->data_received_v2;
         }
-        if (cb.on_data_received) {
-            const std::string p_id = participant ? participant->identity() : std::string{};
-            cb.on_data_received(
-                p_id.c_str(),
-                topic.c_str(),
-                payload.empty() ? nullptr : payload.data(),
-                payload.size(),
-                cb.user_data);
+        if (!typed && !cb.on_data_received) return;
+        // Do not let a C string conversion change a topic or identity.
+        if (topic.find('\0') != std::string::npos) return;
+        const auto* bytes = payload.empty() ? nullptr : payload.data();
+        if (typed) {
+            uint32_t origin = COHAVORA_SENDER_UNKNOWN;
+            switch (sender.origin) {
+            case livekit::SenderOrigin::Server: origin = COHAVORA_SENDER_SERVER; break;
+            case livekit::SenderOrigin::Remote: origin = COHAVORA_SENDER_REMOTE; break;
+            case livekit::SenderOrigin::Local: origin = COHAVORA_SENDER_LOCAL; break;
+            case livekit::SenderOrigin::Unresolved: origin = COHAVORA_SENDER_UNRESOLVED; break;
+            }
+            const auto& id = sender.key.identity.empty() ? sender.transport_identity : sender.key.identity;
+            if (id.find('\0') != std::string::npos) return;
+            typed(origin, id.c_str(), id.size(), topic.c_str(), topic.size(), bytes, payload.size(), cb.user_data);
+        } else {
+            const std::string id = participant ? participant->identity() : std::string{};
+            if (id.find('\0') != std::string::npos) return;
+            cb.on_data_received(id.c_str(), topic.c_str(), bytes, payload.size(), cb.user_data);
         }
     }
 
@@ -2217,6 +2254,7 @@ void CloseAndDrainTextReaders(RoomState& state) {
         readers = std::move(state.active_text_readers);
         state.active_text_readers.clear();
         state.data_callbacks = {};
+        state.data_received_v2 = nullptr;
         pool = std::move(state.text_reader_pool);
     }
     for (const auto& reader : readers) {
@@ -3040,17 +3078,6 @@ cohavora_status cohavora_room_disconnect_async(
     }
 }
 
-cohavora_status cohavora_room_visit_participants_v2(
-    const cohavora_room* room, cohavora_participant_visitor_v2_fn visit, void* user_data) {
-    if (!visit) return COHAVORA_STATUS_INVALID_ARGUMENT;
-    struct Legacy { cohavora_participant_visitor_v2_fn visit; void* data; } legacy{visit, user_data};
-    return cohavora_room_visit_participants_v3(room,
-        [](const char* identity, const char* name, uint8_t local, int32_t kind, const char*, void* ctx) {
-            auto& target = *static_cast<Legacy*>(ctx);
-            target.visit(identity, name, local, kind, target.data);
-        }, &legacy);
-}
-
 cohavora_status cohavora_room_visit_participants_v3(
     const cohavora_room* room, cohavora_participant_visitor_v3_fn visit, void* user_data) {
     try {
@@ -3070,7 +3097,7 @@ cohavora_status cohavora_room_visit_participants_v3(
             if (!participant) return;
             const auto snapshot = participant->SnapshotState();
             const auto name = livekit::ResolveParticipantDisplayName(snapshot);
-            const auto kind = static_cast<int32_t>(snapshot.kind);
+            const auto kind = MapParticipantKind(snapshot.kind);
             if (!snapshot.identity.empty()) {
                 visit(snapshot.identity.c_str(), name.c_str(), is_local ? 1u : 0u, kind, snapshot.sid.c_str(), user_data);
             }
@@ -4272,41 +4299,6 @@ void PopulateRoomStatsSnapshotV2(
 
 } // namespace
 
-cohavora_status cohavora_room_get_stats_snapshot(
-    const cohavora_room* room,
-    cohavora_room_stats_snapshot* out_stats) {
-    try {
-        if (!room || !room->state || !HasValidStructSize(out_stats)) {
-            return COHAVORA_STATUS_INVALID_ARGUMENT;
-        }
-        const auto state = room->state;
-        std::shared_ptr<livekit::Room> native;
-        {
-            std::lock_guard lock(state->state_mutex);
-            if (state->destroyed || state->disconnect_in_flight) {
-                return COHAVORA_STATUS_INVALID_STATE;
-            }
-            native = state->native_room;
-        }
-        auto ticket = state->gate->TryEnter();
-        if (!native || !ticket) {
-            return COHAVORA_STATUS_INVALID_STATE;
-        }
-
-        const auto report = native->GetStatsSync();
-        if (report.reports.empty() ||
-            report.successful_peer_connection_count != report.actual_peer_connection_count) {
-            return report.timed_out_peer_connection_count > 0
-                ? COHAVORA_STATUS_TIMEOUT : COHAVORA_STATUS_INVALID_STATE;
-        }
-
-        (void)FillBaseRoomStatsSnapshot(report, *out_stats);
-        return COHAVORA_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_STATUS_INTERNAL_ERROR;
-    }
-}
-
 cohavora_status cohavora_room_get_stats_snapshot_v2(
     const cohavora_room* room,
     cohavora_room_stats_snapshot_v2* out_stats) {
@@ -4339,29 +4331,6 @@ cohavora_status cohavora_room_get_stats_snapshot_v2(
 
         PopulateRoomStatsSnapshotV2(
             *state, gen_before, report, std::chrono::steady_clock::now(), *out_stats);
-        return COHAVORA_STATUS_OK;
-    } catch (...) {
-        return COHAVORA_STATUS_INTERNAL_ERROR;
-    }
-}
-
-cohavora_status cohavora_room_get_pipeline_latency_snapshot_v1(
-    const cohavora_room* room, char* out_json, size_t out_capacity) {
-    try {
-        if (!room || !room->state || !out_json || !out_capacity) return COHAVORA_STATUS_INVALID_ARGUMENT;
-        const auto state = room->state;
-        auto ticket = state->gate->TryEnter();
-        if (!ticket) return COHAVORA_STATUS_INVALID_STATE;
-        std::shared_ptr<livekit::Room> native;
-        {
-            std::lock_guard lock(state->state_mutex);
-            if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
-            native = state->native_room;
-        }
-        if (!native) return COHAVORA_STATUS_INVALID_STATE;
-        const auto json = native->PipelineLatencySnapshotJson();
-        if (json.size() >= out_capacity) return COHAVORA_STATUS_BUFFER_TOO_SMALL;
-        std::memcpy(out_json, json.c_str(), json.size() + 1);
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -5297,8 +5266,7 @@ static cohavora_status SetLocalTrackMutedAsync(
                 state->native_room->retired()) return COHAVORA_STATUS_INVALID_STATE;
             native = state->native_room;
         }
-        const auto executor = native->executor();
-        asio::post(executor, [weak = std::weak_ptr<RoomState>(state), room_ref = std::weak_ptr<livekit::Room>(native),
+        if (!native->Post([weak = std::weak_ptr<RoomState>(state), room_ref = std::weak_ptr<livekit::Room>(native),
                               sid = std::move(sid), audio_source = std::move(audio_source),
                               video_source = std::move(video_source), muted, on_complete, user_data] {
             auto owner = weak.lock();
@@ -5364,7 +5332,7 @@ static cohavora_status SetLocalTrackMutedAsync(
                 detail = "mute_failed";
             }
             if (on_complete) on_complete(status, detail, user_data);
-        });
+        })) return COHAVORA_STATUS_INVALID_STATE;
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
@@ -5500,9 +5468,9 @@ static_assert(offsetof(cohavora_room_data_callbacks, struct_size) == 0u,
 static_assert(sizeof(void*) != 8u || sizeof(cohavora_room_data_callbacks) == 64u,
               "cohavora_room_data_callbacks 64-bit sizeof must remain ABI-frozen");
 
-cohavora_status cohavora_room_set_data_callbacks(
-    cohavora_room* room,
-    const cohavora_room_data_callbacks* callbacks) {
+static cohavora_status SetDataCallbacks(
+    cohavora_room* room, const cohavora_room_data_callbacks* callbacks,
+    cohavora_data_received_v2_fn typed) {
     try {
         if (!room || !room->state) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
@@ -5515,11 +5483,25 @@ cohavora_status cohavora_room_set_data_callbacks(
             return COHAVORA_STATUS_INVALID_STATE;
         }
         std::lock_guard data_lock(room->state->data_mutex);
+        room->state->data_received_v2 = typed;
         room->state->data_callbacks = callbacks ? *callbacks : cohavora_room_data_callbacks{};
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
     }
+}
+
+cohavora_status cohavora_room_set_data_callbacks(
+    cohavora_room* room, const cohavora_room_data_callbacks* callbacks) {
+    return SetDataCallbacks(room, callbacks, nullptr);
+}
+
+cohavora_status cohavora_room_set_data_callbacks_v2(
+    cohavora_room* room, const cohavora_room_data_callbacks_v2* callbacks) {
+    if (!callbacks) return SetDataCallbacks(room, nullptr, nullptr);
+    if (!HasValidStructSize(callbacks) || !HasValidStructSize(&callbacks->common) ||
+        callbacks->common.on_data_received) return COHAVORA_STATUS_INVALID_ARGUMENT;
+    return SetDataCallbacks(room, &callbacks->common, callbacks->on_data_received);
 }
 
 cohavora_status cohavora_room_get_reliable_buffered_amount(cohavora_room* room, uint64_t* bytes) {

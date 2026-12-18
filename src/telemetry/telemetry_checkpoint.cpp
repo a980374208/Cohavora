@@ -397,9 +397,8 @@ std::optional<std::uint64_t> OwnedBytes(const std::filesystem::path& root) {
             continue;
         }
         const bool v2 = name.starts_with("cohavora-telemetry-v2-");
-        const bool v1 = name.starts_with("cohavora-telemetry-v1-") ||
-            (name.starts_with(".cohavora-telemetry-tmp-") &&
-             IsOpaqueId(std::string_view(name).substr(24)));
+        const bool v1 = IsRetiredTelemetryDirectory(name) ||
+            (name.starts_with(".cohavora-telemetry-tmp-") && IsOpaqueId(std::string_view(name).substr(24)));
         if (!v1 && !v2) continue;
         if (it->is_symlink(error) || error || !it->is_directory(error) || error ||
             ++directories > 4096) return std::nullopt;
@@ -693,6 +692,15 @@ private:
 };
 
 } // namespace
+
+bool IsRetiredTelemetryDirectory(std::string_view name) noexcept {
+    constexpr std::string_view prefix = "cohavora-telemetry-v1-";
+    if (!name.starts_with(prefix)) return false;
+    name.remove_prefix(prefix.size());
+    const auto dash = name.find('-');
+    return dash > 0 && dash <= 19 && IsOpaqueId(name.substr(dash + 1)) &&
+        std::all_of(name.begin(), name.begin() + dash, [](char c) { return c >= '0' && c <= '9'; });
+}
 
 TelemetryCheckpointReadLease::TelemetryCheckpointReadLease(
     const std::filesystem::path& directory) {

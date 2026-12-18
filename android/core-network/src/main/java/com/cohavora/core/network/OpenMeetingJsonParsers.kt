@@ -99,13 +99,15 @@ object OpenMeetingJsonParsers {
         return out
     }
 
+    private fun JSONObject.sessionField(name: String): String? =
+        (opt(name) as? String)?.takeIf { it.isNotBlank() }
+
     fun parseRefreshTokenResult(data: JSONObject): RefreshTokenResult? {
-        val accessToken = data.safeString("accessToken").ifEmpty { data.safeString("token") }
-        if (accessToken.isEmpty()) return null
+        val accessToken = data.sessionField("accessToken") ?: return null
         return RefreshTokenResult(
             accessToken = accessToken,
-            refreshToken = data.safeString("refreshToken"),
-            sessionId = data.safeString("sessionID"),
+            refreshToken = data.sessionField("refreshToken") ?: return null,
+            sessionId = data.sessionField("sessionID") ?: return null,
             tokenVersion = data.safeLong("tokenVersion", 0L),
             accessTokenExpiresAtMs = data.safeLong("accessTokenExpiresAtMs", 0L),
             refreshTokenExpiresAtMs = data.safeLong("refreshTokenExpiresAtMs", 0L),
@@ -120,9 +122,8 @@ object OpenMeetingJsonParsers {
         registrationBaseUrl: String,
         allowInsecureHttp: Boolean
     ): AuthUserSession? {
-        val token = data.safeString("accessToken").ifEmpty { data.safeString("token") }
-        val userId = data.safeString("userID")
-        if (token.isEmpty() || userId.isEmpty()) return null
+        val token = data.sessionField("accessToken") ?: return null
+        val userId = data.sessionField("userID") ?: return null
         val nowMs = System.currentTimeMillis()
         val serverTimeMs = data.safeLong("serverTimeMs", 0L)
         val clockOffsetMs = if (serverTimeMs > 0L) serverTimeMs - nowMs else 0L
@@ -136,8 +137,8 @@ object OpenMeetingJsonParsers {
             serverBaseUrl = serverBaseUrl,
             registrationBaseUrl = registrationBaseUrl.ifBlank { serverBaseUrl },
             allowInsecureHttp = allowInsecureHttp,
-            refreshToken = data.safeString("refreshToken"),
-            sessionId = data.safeString("sessionID"),
+            refreshToken = data.sessionField("refreshToken") ?: return null,
+            sessionId = data.sessionField("sessionID") ?: return null,
             tokenVersion = data.safeLong("tokenVersion", 0L),
             accessIssuedAtMs = issuedAtMs,
             accessTokenExpiresAtMs = data.safeLong("accessTokenExpiresAtMs", 0L),
@@ -148,16 +149,13 @@ object OpenMeetingJsonParsers {
     }
 
     fun parseLiveKitCredentials(data: JSONObject, fallbackMeetingId: String = ""): LiveKitAuthCredentials {
-        val lk = data.optJSONObject("liveKit") ?: data
+        val lk = data.optJSONObject("liveKit") ?: JSONObject()
         val detail = data.optJSONObject("detail")
-        val info = detail?.optJSONObject("info") ?: data.optJSONObject("info")
-        var meetingId = data.safeString("meetingID")
-        if (meetingId.isEmpty()) {
-            val sysGen = info?.optJSONObject("systemGenerated")
-            meetingId = sysGen?.safeString("meetingID").orEmpty()
-        }
-        if (meetingId.isEmpty()) meetingId = lk.safeString("meetingID")
-        if (meetingId.isEmpty()) meetingId = fallbackMeetingId
+        val info = detail?.optJSONObject("info")
+        val meetingId = info?.optJSONObject("systemGenerated")?.safeString("meetingID").orEmpty()
+            .ifBlank { data.safeString("meetingID") }
+            .ifBlank { lk.safeString("meetingID") }
+            .ifBlank { fallbackMeetingId }
         val e2eeRequired =
             (lk.opt("e2eeRequired") as? Boolean)
                 ?: (data.optJSONObject("session")?.opt("e2eeRequired") as? Boolean)
@@ -186,7 +184,8 @@ object OpenMeetingJsonParsers {
         val status = when (rawStatus) {
             "In-Progress" -> ScheduleStatus.Live
             "Scheduled" -> ScheduleStatus.Upcoming
-            else -> ScheduleStatus.Scheduled
+            "Completed" -> ScheduleStatus.Completed
+            else -> ScheduleStatus.Unknown
         }
 
         val scheduledSec = creator.safeLong("scheduledTime", 0L)
@@ -286,7 +285,7 @@ object OpenMeetingJsonParsers {
     }
 
     fun parseUserProfileDetail(data: JSONObject): UserProfileDetail {
-        val prof = data.optJSONObject("profile") ?: data
+        val prof = data.optJSONObject("profile") ?: JSONObject()
         return UserProfileDetail(
             userId = prof.safeString("userID"),
             account = prof.safeString("account"),
@@ -383,8 +382,8 @@ object OpenMeetingJsonParsers {
             val dept = fromProf?.safeStringList("departmentNames")?.firstOrNull().orEmpty()
             val title = fromProf?.safeString("jobTitle").orEmpty()
             val deptAndTitle = listOf(dept, title).filter { it.isNotBlank() }.joinToString(" · ")
-            val statusInt = obj.optInt("status", 0)
-            if (statusInt == 0) {
+            val status = obj.opt("status") as? Number
+            if (status?.toDouble() == 0.0) {
                 out.add(
                     ContactRequestUi(
                         requestId = reqId,
@@ -474,10 +473,10 @@ object OpenMeetingJsonParsers {
     )
 
     fun parseAcceptCallResponse(data: JSONObject): CallAcceptedPayload {
-        val sessObj = data.optJSONObject("session") ?: data
+        val sessObj = data.optJSONObject("session") ?: JSONObject()
         val session = parseCallSession(sessObj)
         val lkObj = data.optJSONObject("liveKit")
-        val liveKit = lkObj?.let { parseLiveKitCredentials(it, session.meetingId) }
+        val liveKit = lkObj?.let { parseLiveKitCredentials(data, session.meetingId.ifBlank { it.safeString("meetingID") }) }
         return CallAcceptedPayload(session = session, liveKit = liveKit)
     }
 

@@ -563,12 +563,6 @@ inline void MarkEnvDestroying(napi_env env) noexcept {
     }
 }
 
-inline void SetEnvDestroying(bool destroying) noexcept {
-    auto& state = GetEnvLifecycleState();
-    std::lock_guard<std::mutex> lock(state.mutex);
-    state.legacy_destroying = destroying;
-}
-
 inline bool IsEnvDestroying() noexcept {
     auto& state = GetEnvLifecycleState();
     std::lock_guard<std::mutex> lock(state.mutex);

@@ -50,6 +50,7 @@ HttpError inviteKeyFailure() {
 
 cohavora::call::CallSessionMeta toCoreSession(const CallSession &s) {
     cohavora::call::CallSessionMeta out;
+    if (!s.supported()) return out;
     out.call_id = s.callId.toStdString();
     out.meeting_id = s.meetingId.toStdString();
     out.meeting_title = s.meetingTitle.toStdString();
@@ -165,6 +166,10 @@ int CallInviteController::remainingSeconds() const {
 }
 
 bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMediaType mediaType) {
+    if (mediaType == CallMediaType::Unknown) {
+        emit errorMessage(QCoreApplication::translate("MeetingUI", "Unsupported"));
+        return false;
+    }
     const QString calleeId = calleeUserId.trimmed();
     if (!_session.isLoggedIn() || calleeId.isEmpty() || calleeId == _session.userId()) {
         return false;
@@ -228,21 +233,24 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
 
     _backend.startCall(req, [self, authGen, callGen](bool ok, const CallSession &sess, const HttpError &err) {
         if (!self) return;
+        const bool validSess = ok && sess.supported() && !sess.callId.isEmpty();
         const auto startRes = self->_coordinator.OnOutgoingStarted(
             authGen,
             callGen,
-            ok && !sess.callId.isEmpty(),
+            validSess,
             toCoreSession(sess),
             QDateTime::currentMSecsSinceEpoch(),
             err.message.toStdString());
         if (startRes.ignored_stale) return;
-        if (!ok || sess.callId.isEmpty()) {
+        if (!validSess) {
             if (self->_state == CallControllerState::Cancelling) {
                 self->transitionToIdle({}, CallEndReason::Dismissed);
                 return;
             }
             QString msg;
-            if (err.businessCode == kCallBusyCode || err.code == kCallBusyCode) {
+            if (ok && !sess.supported()) {
+                msg = QCoreApplication::translate("MeetingUI", "Unsupported");
+            } else if (err.businessCode == kCallBusyCode || err.code == kCallBusyCode) {
                 msg = QCoreApplication::translate("MeetingUI", "The contact is currently busy or in another meeting.");
             } else if (err.businessCode == kContactBlockedCode || err.code == kContactBlockedCode) {
                 msg = QCoreApplication::translate("MeetingUI", "Unable to reach this user right now.");
@@ -472,7 +480,7 @@ bool CallInviteController::acceptIncomingCall() {
     const QPointer<CallInviteController> self(this);
     auto completed = [self, authGen, callGen, callId, confirmedKey](bool ok, const AcceptCallResponse &resp, const HttpError &err) {
         if (!self) return;
-        const bool validResp = ok && !resp.liveKit.url.isEmpty() && !resp.liveKit.token.isEmpty();
+        const bool validResp = ok && resp.session.supported() && !resp.liveKit.url.isEmpty() && !resp.liveKit.token.isEmpty();
         const auto doneRes = self->_coordinator.OnIncomingAccepted(
             authGen,
             callGen,
@@ -483,7 +491,9 @@ bool CallInviteController::acceptIncomingCall() {
         if (doneRes.ignored_stale) return;
         if (!validResp) {
             if (confirmedKey && self->_backend.rejectCall) self->_backend.rejectCall(callId, QStringLiteral("rejected"), {});
-            const QString msg = (err.businessCode == kCallAlreadyEndedCode || err.code == kCallAlreadyEndedCode)
+            const QString msg = ok && !resp.session.supported()
+                ? QCoreApplication::translate("MeetingUI", "Unsupported")
+                : (err.businessCode == kCallAlreadyEndedCode || err.code == kCallAlreadyEndedCode)
                 ? QCoreApplication::translate("MeetingUI", "The caller cancelled or the call timed out.")
                 : OpenMeeting::localizedServerErrorMessage(
                     err, QCoreApplication::translate("MeetingUI", "Unable to accept call."));
@@ -574,6 +584,10 @@ void CallInviteController::finishOutgoingCancellation(const QString &callId, qui
 void CallInviteController::handleIncomingCallEvent(const CallSession &session) {
     if (!_session.isLoggedIn() || session.callId.isEmpty()) return;
     if (session.calleeUserId != _session.userId()) return;
+    if (!session.supported()) {
+        emit errorMessage(QCoreApplication::translate("MeetingUI", "Unsupported"));
+        return;
+    }
     if (_coordinator.authGeneration() != _session.authGeneration()) {
         _coordinator.SetAuthGeneration(_session.authGeneration());
     }
@@ -621,6 +635,10 @@ void CallInviteController::handleIncomingCallEvent(const CallSession &session) {
 }
 
 void CallInviteController::handleCallAcceptedEvent(const CallAcceptedEvent &event) {
+    if (!event.session.supported()) {
+        emit errorMessage(QCoreApplication::translate("MeetingUI", "Unsupported"));
+        return;
+    }
     if (_state == CallControllerState::OutgoingStarting) {
         rememberEarlyTerminalEvent(event.session, event);
         return;

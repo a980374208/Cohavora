@@ -621,12 +621,6 @@ void OpenMeetingHttpClient::login(const QString &account, const QString &passwor
             if (callback) callback(false, UserInfo{}, err);
             return;
         }
-        if (user.token.isEmpty() || user.userId.isEmpty()) {
-            auto error = parseError(err, QCoreApplication::translate(
-                "MeetingUI", "The sign-in response is missing required credentials."));
-            if (callback) callback(false, UserInfo{}, error);
-            return;
-        }
         self->setCurrentUser(user);
         const auto committedRevision = self->_authRevision;
         emit self->userLoggedIn(user);
@@ -650,8 +644,13 @@ void OpenMeetingHttpClient::requestLogin(const QString &account,
     QJsonObject body;
     body["account"] = account;
     body["password"] = password;
-    if (!metadata.deviceId.isEmpty()) body["deviceID"] = metadata.deviceId;
-    if (!metadata.platform.isEmpty()) body["platform"] = metadata.platform;
+    // SessionManager supplies the persistent identity. Standalone HTTP clients own an ephemeral one.
+    if (metadata.deviceId.trimmed().isEmpty() && _standaloneDeviceId.isEmpty()) {
+        _standaloneDeviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+    body["deviceID"] = metadata.deviceId.trimmed().isEmpty() ? _standaloneDeviceId : metadata.deviceId;
+    body["platform"] = metadata.platform.trimmed().isEmpty()
+        ? LoginClientMetadata::desktopPlatformName() : metadata.platform;
     if (!metadata.deviceName.isEmpty()) body["deviceName"] = metadata.deviceName;
     if (!metadata.appVersion.isEmpty()) body["appVersion"] = metadata.appVersion;
 
@@ -666,7 +665,13 @@ void OpenMeetingHttpClient::requestLogin(const QString &account,
             if (callback) callback(false, UserInfo{}, error);
             return;
         }
-        UserInfo user = UserInfo::fromJson(data.toObject());
+        const auto user = UserInfo::fromJson(data.toObject());
+        if (user.token.trimmed().isEmpty() || user.userId.trimmed().isEmpty() ||
+            user.refreshToken.trimmed().isEmpty() || user.sessionId.trimmed().isEmpty()) {
+            if (callback) callback(false, UserInfo{}, parseError(err, QCoreApplication::translate(
+                "MeetingUI", "The sign-in response is missing required credentials.")));
+            return;
+        }
         if (callback) callback(true, user, err);
     }, false);
 }
@@ -737,13 +742,15 @@ void OpenMeetingHttpClient::refreshToken(const QString &refreshToken,
                 if (callback) callback(false, RefreshTokenResult{}, err);
                 return;
             }
-            if (!data.isObject()) {
+            const auto result = RefreshTokenResult::fromJson(data.toObject());
+            if (result.accessToken.trimmed().isEmpty() || result.refreshToken.trimmed().isEmpty() ||
+                result.sessionId.trimmed().isEmpty()) {
                 auto error = parseError(err, QCoreApplication::translate(
                     "MeetingUI", "The token refresh response contains invalid data."));
                 if (callback) callback(false, RefreshTokenResult{}, error);
                 return;
             }
-            if (callback) callback(true, RefreshTokenResult::fromJson(data.toObject()), err);
+            if (callback) callback(true, result, err);
         }, false);
 }
 
@@ -822,7 +829,8 @@ void OpenMeetingHttpClient::createImmediateMeeting(
         QJsonObject sysGenObj = infoObj.value("systemGenerated").toObject();
         auth.meetingId = sysGenObj.value("meetingID").toString();
         if (auth.meetingId.isEmpty()) {
-            auth.meetingId = root.value("meetingID").toString();
+            if (callback) callback(false, LiveKitAuthInfo{}, parseError(err, QStringLiteral("Missing meeting ID")));
+            return;
         }
 
         if (callback) callback(true, auth, err);
@@ -1209,8 +1217,7 @@ void OpenMeetingHttpClient::updateUserProfile(const std::optional<QString> &nick
                 return;
             }
             const auto root = data.toObject();
-            const auto profObj = root.value(QStringLiteral("profile")).isObject()
-                ? root.value(QStringLiteral("profile")).toObject() : root;
+            const auto profObj = root.value(QStringLiteral("profile")).toObject();
             if (callback) callback(true, parseUserProfile(profObj), err);
         });
 }
@@ -1331,8 +1338,7 @@ void OpenMeetingHttpClient::upsertContactRelation(const UpsertContactRelationReq
                 return;
             }
             const auto root = data.toObject();
-            const auto relObj = root.value(QStringLiteral("relation")).isObject()
-                ? root.value(QStringLiteral("relation")).toObject() : root;
+            const auto relObj = root.value(QStringLiteral("relation")).toObject();
             if (callback) callback(true, parseContactRelation(relObj), err);
         });
 }
@@ -1423,10 +1429,12 @@ void OpenMeetingHttpClient::startCall(const StartCallRequest &request, ResultCal
                 if (callback) callback(false, CallSession{}, err);
                 return;
             }
-            const auto root = data.toObject();
-            const auto sessObj = root.value(QStringLiteral("session")).isObject()
-                ? root.value(QStringLiteral("session")).toObject() : root;
-            if (callback) callback(true, parseCallSession(sessObj), err);
+            const auto session = parseCallSession(data.toObject().value(QStringLiteral("session")).toObject());
+            if (!session.supported()) {
+                if (callback) callback(false, {}, parseError(err, QCoreApplication::translate("MeetingUI", "Unsupported")));
+                return;
+            }
+            if (callback) callback(true, session, err);
         });
 }
 

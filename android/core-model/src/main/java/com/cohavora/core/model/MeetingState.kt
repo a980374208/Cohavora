@@ -33,7 +33,9 @@ enum class MeetingLayoutMode {
 enum class ScheduleStatus {
     Live,
     Upcoming,
-    Scheduled
+    Scheduled,
+    Completed,
+    Unknown
 }
 
 enum class E2eePolicyState {
@@ -145,14 +147,15 @@ enum class ParticipantKind(val nativeValue: Int) {
     Sip(3),
     Agent(4),
     Connector(7),
-    Bridge(8);
+    Bridge(8),
+    Unknown(-1);
 
     val isSip: Boolean
         get() = this == Sip
 
     companion object {
         fun fromNative(raw: Int): ParticipantKind =
-            entries.firstOrNull { it.nativeValue == raw } ?: Standard
+            entries.firstOrNull { it.nativeValue == raw } ?: Unknown
     }
 }
 

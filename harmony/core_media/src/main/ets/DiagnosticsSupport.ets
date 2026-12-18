@@ -135,7 +135,7 @@ export class DiagnosticsSupport {
     out['successfulPeerConnectionCount'] = qos.successfulPeerConnectionCount ?? 0;
 
     const rowsOut: Array<Record<string, Object>> = [];
-    const pipeline: Array<PipelineLatencySample> = qos.pipelineLatency ?? [];
+    const pipeline: Array<PipelineLatencySample> = qos.pipelineLatencyV2 ?? [];
     for (let i: number = 0; i < pipeline.length; i++) {
       const row: PipelineLatencySample = pipeline[i];
       const rec: Record<string, Object> = {};
@@ -168,24 +168,10 @@ export class DiagnosticsSupport {
           metricsObj[key] = smObj;
         }
         rec['metrics'] = metricsObj;
-      } else {
-        const putLegacy = (key: string, val: number): void => {
-          if (Number.isFinite(val) && val >= 0) rec[key] = val;
-        };
-        putLegacy('captureMs', row.captureMs);
-        putLegacy('encodeMs', row.encodeMs);
-        putLegacy('sendQueueMs', row.sendQueueMs);
-        putLegacy('linkRttMs', row.linkRttMs);
-        putLegacy('networkRttEstimateMs', row.networkRttEstimateMs);
-        putLegacy('assemblyMs', row.assemblyMs);
-        putLegacy('jitterBufferMs', row.jitterBufferMs);
-        putLegacy('decodeMs', row.decodeMs);
-        putLegacy('renderMs', row.renderMs);
-        putLegacy('renderDrawMs', row.renderDrawMs);
       }
       rowsOut.push(rec);
     }
-    out['pipelineLatency'] = rowsOut;
+    out['pipelineLatencyV2'] = rowsOut;
     return out;
   }
 

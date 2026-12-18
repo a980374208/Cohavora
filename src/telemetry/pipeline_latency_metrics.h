@@ -148,15 +148,10 @@ inline Json Project(const PipelineLatencyWindow& window, Stage stage,
         {"windowEndUs", window_known ? Json(frames ? window.end_us : window.request_end_us) : Json(nullptr)}};
 }
 
-inline Json ProjectRows(const PipelineLatencyWindow& window,
-                        const std::vector<std::string>* legacy_sids = nullptr,
-                        std::chrono::steady_clock::time_point observed_at = {}) {
+inline Json ProjectRows(const PipelineLatencyWindow& window) {
     Json rows = Json::array();
-    // Both JNI and Harmony v1 have a fixed 32 KiB buffer for all 32 tracks.
-    const auto audio = legacy_sids ? Json(nullptr) : Project(window, Stage::AudioPlayout, window.audio_playout, true);
+    const auto audio = Project(window, Stage::AudioPlayout, window.audio_playout, true);
     const auto common = [&](Json& row) {
-        row["audioPlayoutMs"] = window.audio_playout.ms;
-        if (legacy_sids) return;
         row["version"] = 1;
         row["revision"] = window.revision;
         row["roomGeneration"] = window.room_generation;
@@ -164,7 +159,7 @@ inline Json ProjectRows(const PipelineLatencyWindow& window,
         row["windowEndUs"] = window.end_us;
         row["metrics"]["audioPlayoutMs"] = audio;
     };
-    if (window.rows.empty() && (!legacy_sids || window.audio_playout.ms >= 0)) {
+    if (window.rows.empty()) {
         Json row = {{"kind", "room_audio"}};
         common(row);
         rows.push_back(std::move(row));
@@ -172,29 +167,17 @@ inline Json ProjectRows(const PipelineLatencyWindow& window,
     for (const auto& track : window.rows) {
         if (rows.size() >= kMaxPipelineTracks) break;
         Json row = {{"local", track.local}};
-        if (legacy_sids) {
-            if (rows.size() >= legacy_sids->size()) break;
-            row["trackSid"] = (*legacy_sids)[rows.size()];
-        } else {
-            row["trackIndex"] = track.track_index;
-            if (track.local) row["captureOverwrittenTotal"] = track.capture_overwritten_total;
-            else {
-                row["remoteAgeMs"] = track.remote_age_ms >= 0 ? Json(track.remote_age_ms) : Json(nullptr);
-                row["remoteWindowKnown"] = false;
-            }
+        row["trackIndex"] = track.track_index;
+        if (track.local) row["captureOverwrittenTotal"] = track.capture_overwritten_total;
+        else {
+            row["remoteAgeMs"] = track.remote_age_ms >= 0 ? Json(track.remote_age_ms) : Json(nullptr);
+            row["remoteWindowKnown"] = false;
         }
-        const bool expired = legacy_sids && !track.local && track.remote_age_ms >= 0 &&
-            observed_at > window.sampled_at && observed_at - window.sampled_at +
-                std::chrono::milliseconds(track.remote_age_ms) > kPipelineLifetime;
         common(row);
         for (std::size_t i = 0; i < track.metrics.size(); ++i) {
             const auto* name = kDefinitions[i].name;
             const auto stage = static_cast<Stage>(i);
-            if (legacy_sids)
-                row[name] = expired && (stage <= Stage::SendQueue || stage == Stage::NetworkEstimate)
-                    ? -1.0 : Metric(track.metrics[i].ms);
-            else
-                row["metrics"][name] = Project(window, stage, track.metrics[i], track.local);
+            row["metrics"][name] = Project(window, stage, track.metrics[i], track.local);
         }
         rows.push_back(std::move(row));
     }

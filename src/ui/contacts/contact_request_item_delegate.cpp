@@ -135,6 +135,8 @@ void ContactRequestItemDelegate::paint(
             statusText = QCoreApplication::translate("MeetingUI", "Accepted");
         } else if (status == OpenMeeting::ContactRequestStatus::Rejected) {
             statusText = QCoreApplication::translate("MeetingUI", "Declined");
+        } else if (status == OpenMeeting::ContactRequestStatus::Unknown) {
+            statusText = QCoreApplication::translate("MeetingUI", "Unsupported");
         } else {
             statusText = QCoreApplication::translate("MeetingUI", "Pending");
         }

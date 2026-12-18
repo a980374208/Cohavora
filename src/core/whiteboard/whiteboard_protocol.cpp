@@ -1,7 +1,7 @@
 #include "whiteboard_protocol.h"
 #include "whiteboard_asset.h"
 
-#include <nlohmann/json.hpp>
+#include "../wire_compatibility.h"
 #include <openssl/evp.h>
 
 #include <algorithm>
@@ -277,11 +277,9 @@ std::optional<std::string> encodeMessage(const Message &message) {
 std::optional<Message> decodeMessage(std::string_view topic, std::string_view bytes) {
     if (!isWhiteboardTopic(topic) || bytes.empty() || bytes.size() > MaxWireBytes) return std::nullopt;
     try {
-        const auto value = Json::parse(bytes, [](int depth, Json::parse_event_t, Json &) {
-            if (depth > 16) throw std::invalid_argument("depth");
-            return true;
-        });
-        if (!value.is_object() || value.size() > 24 || value.at("v") != 1) return std::nullopt;
+        const auto value = cohavora::wire::ParseEnvelope(bytes, 16);
+        if (!value.is_object() || value.size() > 24 ||
+            cohavora::wire::Negotiate(value, 1) == cohavora::wire::Compatibility::Unsupported) return std::nullopt;
         const auto name = value.at("kind").get<std::string>();
         const auto found = std::find(names, names + std::size(names), name);
         if (found == names + std::size(names)) return std::nullopt;

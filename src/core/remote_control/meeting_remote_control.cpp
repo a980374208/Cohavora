@@ -81,7 +81,6 @@ void MeetingCoordinator::configureRemoteControlRuntimeOnUiThread() {
             auto* user = packet.mutable_user();
             user->set_topic(rc::Topic.data(),rc::Topic.size());
             user->set_payload(wire.data(),wire.size());
-            user->add_destination_identities(identity.data(),identity.size());
             packet.add_destination_identities(identity.data(),identity.size());
             return room->PublishDataPacket(packet,true);
         };

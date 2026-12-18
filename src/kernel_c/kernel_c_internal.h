@@ -345,6 +345,7 @@ struct RoomState final : public std::enable_shared_from_this<RoomState> {
 
     std::mutex data_mutex;
     cohavora_room_data_callbacks data_callbacks{};
+    cohavora_data_received_v2_fn data_received_v2 = nullptr;
     std::vector<std::shared_ptr<livekit::TextStreamReader>> active_text_readers;
     std::unique_ptr<livekit::detail::BoundedIdleWorkerPool> text_reader_pool;
     std::unordered_map<std::string, std::shared_ptr<livekit::RemoteDataTrack>> remote_data_tracks;

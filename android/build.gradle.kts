@@ -78,7 +78,7 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
     val androidRoot = rootProject.projectDir
     inputs.files(
         fileTree(androidRoot) {
-            include("*/src/main/**/*.kt")
+            include("*/src/main/**/*.kt", "*/src/main/**/*.java")
         }
     )
     doLast {
@@ -90,6 +90,8 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
         )
         val linkageRegex = Regex("""\b(LinkageError|UnsatisfiedLinkError)\b""")
         val forbiddenPatterns = listOf(
+            "legacy pipeline telemetry" to Regex("""\bpipelineLatency\b"""),
+            "local QoS fallback" to Regex("""\b(hasNativeV2|prevBytesSent|prevBytesReceived|prevPacketsLost|prevAudioConcealed|lastValidUpKbps|lastValidDownKbps)\b"""),
             "jvm-fallback" to Regex("""jvm-fallback"""),
             "JvmFallback" to Regex("""\bJvmFallback\w*\b"""),
             "JvmSessionLifecycleDriver" to Regex("""\bJvmSessionLifecycleDriver\b"""),
@@ -98,11 +100,15 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
         )
         val violations = mutableListOf<String>()
         fileTree(androidRoot) {
-            include("*/src/main/**/*.kt")
+            include("*/src/main/**/*.kt", "*/src/main/**/*.java")
         }.files.sortedBy { it.absolutePath }.forEach { ktFile ->
             val relPath = ktFile.relativeTo(androidRoot).invariantSeparatorsPath
             val text = ktFile.readText(Charsets.UTF_8)
-            val linkageCount = linkageRegex.findAll(text).count()
+            // A Java ABI check that throws immediately is not a fallback.
+            val linkageText = if (ktFile.extension == "java") {
+                text.replace(Regex("""\bthrow\s+new\s+UnsatisfiedLinkError\s*\("""), "")
+            } else text
+            val linkageCount = linkageRegex.findAll(linkageText).count()
             val maxAllowed = linkageAllowlist[relPath] ?: 0
             if (linkageCount > maxAllowed) {
                 violations += "$relPath: found $linkageCount LinkageError/UnsatisfiedLinkError references (allowed <= $maxAllowed)"

@@ -13,10 +13,8 @@
 #include <system_error>
 
 namespace product_probe_capacity {
-inline constexpr auto legacy_contract = "b14_native_probe_evidence_capacity_v1";
 inline constexpr auto contract = "b14_native_probe_evidence_capacity_v2";
 inline constexpr std::uint64_t reserve = 65536;
-inline constexpr std::uint64_t legacy_row_limit = 131072;
 // Keep all per-track metrics and raw nodes. This is an enforced write ceiling,
 // not a predicted Formal size; three complete rows still fit the 1 MiB tail.
 inline constexpr std::uint64_t row_limit = 262144;
@@ -27,8 +25,8 @@ public:
     Writer(const std::filesystem::path& path, std::uint64_t maximum, std::string run,
            std::string version = contract)
         : root_(path.parent_path()), maximum_(maximum), run_(std::move(run)), contract_(std::move(version)) {
-        if (contract_ != contract && contract_ != legacy_contract) fail(ERROR_INVALID_PARAMETER);
-        row_limit_ = contract_ == legacy_contract ? legacy_row_limit : row_limit;
+        if (contract_ != contract) fail(ERROR_INVALID_PARAMETER);
+        row_limit_ = row_limit;
         if (maximum <= 2 * reserve || maximum > 8ull * 1024 * 1024 * 1024
             || !path.is_absolute() || path.filename() != L"process-probe.jsonl"
             || run_.size() != 32 || run_.find_first_not_of("0123456789abcdef") != std::string::npos)

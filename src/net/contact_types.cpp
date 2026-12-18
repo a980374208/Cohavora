@@ -204,10 +204,10 @@ ContactRequest parseContactRequest(const QJsonObject &obj) {
     req.fromUserId = obj.value(QStringLiteral("fromUserID")).toString();
     req.toUserId = obj.value(QStringLiteral("toUserID")).toString();
     req.greeting = obj.value(QStringLiteral("greeting")).toString();
-    const int st = obj.value(QStringLiteral("status")).toInt(0);
+    const int st = obj.value(QStringLiteral("status")).toInt(-1);
     if (st == 1) req.status = ContactRequestStatus::Accepted;
     else if (st == 2) req.status = ContactRequestStatus::Rejected;
-    else req.status = ContactRequestStatus::Pending;
+    else req.status = st == 0 ? ContactRequestStatus::Pending : ContactRequestStatus::Unknown;
     req.createdAtMs = readInt64(obj, QStringLiteral("createdAtMs"));
     req.handledAtMs = readInt64(obj, QStringLiteral("handledAtMs"));
     if (obj.value(QStringLiteral("fromProfile")).isObject()) {

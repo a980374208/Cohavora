@@ -449,6 +449,10 @@ export class CallVoipCoordinator {
   }
 
   public async startDirectCall(targetUserId: string, targetName: string, callType: CallType): Promise<boolean> {
+    if (callType === CallType.UNKNOWN) {
+      this.host.patchCallState({ statusBannerText: AppStrings.get('call_unsupported') });
+      return false;
+    }
     const session: AuthSession | null = this.host.getSession();
     const cleanTarget: string = targetUserId.trim();
     if (session === null || session.imToken.length === 0 || cleanTarget.length === 0) {
@@ -509,7 +513,10 @@ export class CallVoipCoordinator {
       callBody,
       (rec: Record<string, Object>) => rec
     );
-    if (!res.ok || res.data === null) {
+    const sessObj: Record<string, Object> | null = res.data === null ? null : JsonFieldReader.obj(res.data, 'session');
+    const parsedCall: CallInviteMessage | null = sessObj === null ? null : OpenMeetingJsonParsers.parseCallInviteMessage(sessObj);
+    const unsupported: boolean = res.ok && (parsedCall === null || parsedCall.callType === CallType.UNKNOWN);
+    if (!res.ok || res.data === null || sessObj === null || parsedCall === null || unsupported) {
       if (this.callCoordinator !== null) {
         try {
           const failEvt: Record<string, Object> = {};
@@ -530,16 +537,15 @@ export class CallVoipCoordinator {
         }
       }
       this.host.patchCallState({
-        statusBannerText: res.errMsg.trim().length > 0 ? res.errMsg : EntryStrings.callStartFailed()
+        statusBannerText: unsupported ? AppStrings.get('call_unsupported') : (res.errMsg.trim().length > 0 ? res.errMsg : EntryStrings.callStartFailed())
       });
       return false;
     }
 
-    const sessObj: Record<string, Object> = JsonFieldReader.obj(res.data, 'session') ?? res.data;
-    const callId: string = JsonFieldReader.str(sessObj, 'callID', `call_${Date.now()}`);
+    const callId: string = parsedCall.callId;
     const roomName: string = JsonFieldReader.str(sessObj, 'meetingID', callId);
     const lkObj: Record<string, Object> | null =
-      JsonFieldReader.obj(res.data, 'liveKit') ?? JsonFieldReader.obj(res.data, 'livekit');
+      JsonFieldReader.obj(res.data, 'liveKit');
     let lkUrl: string = lkObj !== null ? JsonFieldReader.str(lkObj, 'url') : '';
     let lkTok: string = lkObj !== null ? JsonFieldReader.str(lkObj, 'token') : '';
     let e2eeReq: boolean =
@@ -898,7 +904,10 @@ export class CallVoipCoordinator {
       body,
       (rec: Record<string, Object>) => rec
     );
-    if (!res.ok || res.data === null) {
+    const sessObj: Record<string, Object> | null = res.data === null ? null : JsonFieldReader.obj(res.data, 'session');
+    const parsedCall: CallInviteMessage | null = sessObj === null ? null : OpenMeetingJsonParsers.parseCallInviteMessage(sessObj);
+    const unsupported: boolean = res.ok && (parsedCall === null || parsedCall.callType === CallType.UNKNOWN);
+    if (!res.ok || res.data === null || sessObj === null || parsedCall === null || unsupported) {
       if (this.callCoordinator !== null && callGen > 0) {
         try {
           const failObj: Record<string, Object> = {};
@@ -932,12 +941,11 @@ export class CallVoipCoordinator {
       });
       this.host.patchCallState({
         incomingBanner: null,
-        statusBannerText: res.errMsg.trim().length > 0 ? res.errMsg : EntryStrings.callAcceptFailed()
+        statusBannerText: unsupported ? AppStrings.get('call_unsupported') : (res.errMsg.trim().length > 0 ? res.errMsg : EntryStrings.callAcceptFailed())
       });
       this.host.syncMeetingAndCallPlatformState();
       return;
     }
-    const sessObj: Record<string, Object> = JsonFieldReader.obj(res.data, 'session') ?? res.data;
     const creds = OpenMeetingJsonParsers.parseLiveKitCredentials(
       res.data,
       JsonFieldReader.str(sessObj, 'meetingID')
@@ -976,7 +984,7 @@ export class CallVoipCoordinator {
     }
     this.completeCallHandoff();
 
-    const callType: CallType = banner !== null ? banner.callType : CallType.VIDEO;
+    const callType: CallType = parsedCall.callType;
     const peerId: string = banner !== null ? banner.callerUserId : JsonFieldReader.str(sessObj, 'callerUserID');
     const peerName: string = banner !== null ? banner.callerName : JsonFieldReader.str(sessObj, 'callerNickname', peerId);
     const invMode: string = JsonFieldReader.str(sessObj, 'mode').trim().toLowerCase();
@@ -1375,6 +1383,53 @@ export class CallVoipCoordinator {
     }
 
     if (evt.kind === UserStreamEventKind.CALL_ACCEPTED && evt.callInvite !== null) {
+      if (evt.callInvite.callType === CallType.UNKNOWN) {
+        const current: CallSession | null = this.host.getCallSession();
+        const acceptedId: string = evt.callInvite.callId;
+        const matchesOutgoing: boolean =
+          current !== null &&
+          !current.isIncoming &&
+          current.phase === CallPhase.OUTGOING_RINGING &&
+          (acceptedId.length === 0 || current.callId === acceptedId);
+        if (matchesOutgoing && current !== null) {
+          this.ringtonePlayer.stop().catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'callAcceptedUnsupported.stopRing', err);
+          });
+          this.callNotification.cancel().catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'callAcceptedUnsupported.cancelNotif', err);
+          });
+          if (this.systemVoipUiCallId === current.callId) {
+            this.systemVoipUiCallId = '';
+          }
+          if (current.callId.length > 0) {
+            PushRegistrationStore.reportCallState(
+              current.callId,
+              voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED
+            ).catch((err: Object) => {
+              CohavoraLogger.warn(LOG_TAG, 'callAcceptedUnsupported.reportState', err);
+            });
+          }
+          this.activeCallId = '';
+          this.lastReportedCallActiveId = '';
+          this.lastReportedCallAudioMicOn = null;
+          this.lastReportedCallAudioSpeakerOn = null;
+          this.resetCallCoordinatorToIdle();
+          this.host.patchCallState({
+            callSession: null,
+            callRoomHandle: 0,
+            statusBannerText: AppStrings.get('call_unsupported')
+          });
+          if (!this.host.isInMeeting()) {
+            this.continuousTask.stop().catch((err: Object) => {
+              CohavoraLogger.warn(LOG_TAG, 'callAcceptedUnsupported.stopTask', err);
+            });
+          }
+          this.host.syncMeetingAndCallPlatformState();
+        } else {
+          this.host.patchCallState({ statusBannerText: AppStrings.get('call_unsupported') });
+        }
+        return true;
+      }
       if (this.callCoordinator !== null) {
         try {
           const accJson: string = this.buildCallCoordinatorEventJson(
@@ -1536,6 +1591,10 @@ export class CallVoipCoordinator {
   }
 
   public presentIncomingCallInvite(inv: CallInviteMessage, rawJson: string = ''): void {
+    if (inv.callType === CallType.UNKNOWN) {
+      this.host.patchCallState({ statusBannerText: AppStrings.get('call_unsupported') });
+      return;
+    }
     const curCallSession: CallSession | null = this.host.getCallSession();
     if (curCallSession !== null && curCallSession.callId === inv.callId) {
       return;
@@ -1731,44 +1790,7 @@ export class CallVoipCoordinator {
       OpenMeetingEndpoints.CALL_ACTIVE,
       body,
       (rec: Record<string, Object>): CallInviteMessage | null => {
-        const parsed: CallInviteMessage | null = OpenMeetingJsonParsers.parseActiveCallSession(rec);
-        if (parsed === null) {
-          return null;
-        }
-        const sessObj: Record<string, Object> = JsonFieldReader.obj(rec, 'session') ?? rec;
-        const mode: string = JsonFieldReader.str(sessObj, 'mode', JsonFieldReader.str(rec, 'mode')).trim().toLowerCase();
-        const mTitle: string = JsonFieldReader.str(
-          sessObj,
-          'meetingTitle',
-          JsonFieldReader.str(rec, 'meetingTitle', JsonFieldReader.str(sessObj, 'title'))
-        );
-        return {
-          callId: parsed.callId,
-          roomName: parsed.roomName,
-          livekitUrl: parsed.livekitUrl,
-          livekitToken: parsed.livekitToken,
-          e2eeRequired: parsed.e2eeRequired,
-          callerUserId: parsed.callerUserId,
-          callerNickname: parsed.callerNickname,
-          callerFaceUrl: parsed.callerFaceUrl,
-          calleeUserId: parsed.calleeUserId,
-          calleeNickname: parsed.calleeNickname,
-          callType: parsed.callType,
-          createdAtMs: parsed.createdAtMs,
-          timeoutSeconds: parsed.timeoutSeconds,
-          endReason: parsed.endReason,
-          isMeetingInvite: parsed.isMeetingInvite === true || mode === 'meeting_invite' || JsonFieldReader.bool(sessObj, 'isMeetingInvite', false),
-          meetingTitle: parsed.meetingTitle !== undefined && parsed.meetingTitle.length > 0 ? parsed.meetingTitle : mTitle,
-          keyOffer: parsed.keyOffer !== undefined && parsed.keyOffer.length > 0
-            ? parsed.keyOffer
-            : JsonFieldReader.str(sessObj, 'keyOffer', JsonFieldReader.str(rec, 'keyOffer')),
-          keyRoomSid: parsed.keyRoomSid !== undefined && parsed.keyRoomSid.length > 0
-            ? parsed.keyRoomSid
-            : JsonFieldReader.str(sessObj, 'keyRoomSID', JsonFieldReader.str(sessObj, 'keyRoomSid')),
-          expiresAtMs: (parsed.expiresAtMs ?? 0) > 0
-            ? parsed.expiresAtMs
-            : JsonFieldReader.num(sessObj, 'expiresAtMs', JsonFieldReader.num(rec, 'expiresAtMs', 0))
-        };
+        return OpenMeetingJsonParsers.parseActiveCallSession(rec);
       }
     );
     if (rev !== this.host.getAuthRevision() || !res.ok) {

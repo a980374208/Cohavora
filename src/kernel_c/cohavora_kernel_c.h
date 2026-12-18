@@ -21,11 +21,13 @@
 #endif
 
 /*
- * cohavora_kernel_c ABI v1 (frozen stable release).
+ * cohavora_kernel_c ABI v3 (tag "v2").
+ * Removes 3 legacy exported symbols (cohavora_room_visit_participants_v2,
+ * cohavora_room_get_stats_snapshot, cohavora_room_get_pipeline_latency_snapshot_v1).
  * Verified across desktop, Android JNI, OHOS NAPI, and dual LLP64/LP64 static layout assertions.
  */
-#define COHAVORA_KERNEL_C_ABI_VERSION UINT32_C(2)
-#define COHAVORA_KERNEL_C_ABI_TAG "v1"
+#define COHAVORA_KERNEL_C_ABI_VERSION UINT32_C(3)
+#define COHAVORA_KERNEL_C_ABI_TAG "v2"
 
 #define COHAVORA_CAP_E2EE_CONTROLLED_RECOVERY (UINT64_C(1) << 0)
 #define COHAVORA_CAP_VIEWPORT_MEDIA_PLAN      (UINT64_C(1) << 1)
@@ -207,6 +209,17 @@ typedef enum cohavora_control_rejection_reason {
     COHAVORA_CONTROL_REJECTION_STALE_RECOVERY = 9
 } cohavora_control_rejection_reason;
 
+typedef enum cohavora_participant_kind {
+    COHAVORA_PARTICIPANT_KIND_UNKNOWN = -1,
+    COHAVORA_PARTICIPANT_KIND_STANDARD = 0,
+    COHAVORA_PARTICIPANT_KIND_INGRESS = 1,
+    COHAVORA_PARTICIPANT_KIND_EGRESS = 2,
+    COHAVORA_PARTICIPANT_KIND_SIP = 3,
+    COHAVORA_PARTICIPANT_KIND_AGENT = 4,
+    COHAVORA_PARTICIPANT_KIND_CONNECTOR = 7,
+    COHAVORA_PARTICIPANT_KIND_BRIDGE = 8
+} cohavora_participant_kind;
+
 typedef struct cohavora_track_target {
     const char* participant_identity;
     const char* publication_sid;
@@ -356,12 +369,9 @@ typedef void (*cohavora_completion_fn)(
     void* user_data);
 
 /* Participant strings are borrowed for the duration of the callback. */
-typedef void (*cohavora_participant_visitor_v2_fn)(
-    const char* identity, const char* name, uint8_t is_local, int32_t kind, void* user_data);
-
-/* V3 adds the borrowed participant SID without changing the V2 callback layout. */
 typedef void (*cohavora_participant_visitor_v3_fn)(
-    const char* identity, const char* name, uint8_t is_local, int32_t kind,
+    const char* identity, const char* name, uint8_t is_local,
+    int32_t kind /* cohavora_participant_kind */,
     const char* sid, void* user_data);
 
 typedef enum cohavora_ice_transport_type {
@@ -809,6 +819,29 @@ typedef struct cohavora_room_data_callbacks {
         void* user_data);
 } cohavora_room_data_callbacks;
 
+/* Stable wire values, independent of the internal C++ enum. Unknown never grants authority. */
+enum {
+    COHAVORA_SENDER_UNKNOWN = 0,
+    COHAVORA_SENDER_SERVER = 1,
+    COHAVORA_SENDER_REMOTE = 2,
+    COHAVORA_SENDER_LOCAL = 3,
+    COHAVORA_SENDER_UNRESOLVED = 4
+};
+
+/* All buffers are borrowed until return. Text lengths are UTF-8 byte counts. */
+typedef void (*cohavora_data_received_v2_fn)(
+    uint32_t origin, const char* identity, size_t identity_len,
+    const char* topic, size_t topic_len, const uint8_t* payload, size_t payload_len,
+    void* user_data);
+
+typedef struct cohavora_room_data_callbacks_v2 {
+    uint32_t struct_size;
+    /* Common callbacks and user_data. Set common.struct_size and leave
+       common.on_data_received NULL. Both sizes must match exactly. */
+    cohavora_room_data_callbacks common;
+    cohavora_data_received_v2_fn on_data_received;
+} cohavora_room_data_callbacks_v2;
+
 /* LiveKit RPC */
 typedef struct cohavora_rpc_invocation {
     uint32_t struct_size;
@@ -949,6 +982,10 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_probe_video_encoder_capabi
 COHAVORA_KERNEL_C_API cohavora_status cohavora_kernel_get_frame_budget_snapshot(
     cohavora_frame_budget_snapshot* out_snapshot);
 
+/* ABI evolution (D4): struct_size must equal sizeof the exact declared type,
+ * including nested versioned records. Reject both shorter and longer records.
+ * Freeze published layouts. Add fields only in a new versioned type and entry point. */
+
 /* Room lifecycle and async connect/disconnect */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_create(
     cohavora_kernel_runtime* runtime,
@@ -970,8 +1007,6 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_disconnect_async(
     void* user_data);
 COHAVORA_KERNEL_C_API cohavora_connection_state cohavora_room_connection_state(
     const cohavora_room* room);
-COHAVORA_KERNEL_C_API cohavora_status cohavora_room_visit_participants_v2(
-    const cohavora_room* room, cohavora_participant_visitor_v2_fn visit, void* user_data);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_visit_participants_v3(
     const cohavora_room* room, cohavora_participant_visitor_v3_fn visit, void* user_data);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_sid(
@@ -1039,19 +1074,10 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_remote_media_plan_status
     const cohavora_room* room,
     cohavora_remote_media_plan_result* out_result);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_reliable_buffered_amount(cohavora_room* room, uint64_t* bytes);
-COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_stats_snapshot(
-    const cohavora_room* room,
-    cohavora_room_stats_snapshot* out_stats);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_stats_snapshot_v2(
     const cohavora_room* room,
     cohavora_room_stats_snapshot_v2* out_stats);
 
-/* Video frame ref-counting & explicit ownership release */
-/* Cached v1 pipeline samples as a UTF-8 JSON array. Use the normal room stats
- * sampler before reading. Negative measurements indicate unavailable stages.
- * With no video tracks, a room_audio entry carries audioPlayoutMs without a trackSid. */
-COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_pipeline_latency_snapshot_v1(
-    const cohavora_room* room, char* out_json, size_t out_capacity);
 /* Structured v2 pipeline samples (anonymized trackIndex, per-stage reason/availability/count/resolutionUs).
  * Writes needed byte count (including NUL) to *out_required_bytes when non-NULL. */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_pipeline_latency_snapshot_v2(
@@ -1240,6 +1266,9 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_is_audio_output_muted(
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_data_callbacks(
     cohavora_room* room,
     const cohavora_room_data_callbacks* callbacks);
+/* Replaces either registration atomically. NULL clears both. Extend by new versions only. */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_data_callbacks_v2(
+    cohavora_room* room, const cohavora_room_data_callbacks_v2* callbacks);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_publish_data(
     cohavora_room* room,
     const cohavora_data_publish_options* options,
