@@ -753,6 +753,10 @@ export class MeetingStrings {
       : '各阶段分位数值独立统计，请勿相加，亦勿与滚动窗口平均值混算。';
   }
 
+  public static qosUnavailable(): string {
+    return MeetingStrings.isEn() ? 'Unavailable' : '不可用';
+  }
+
   public static ftKindText(kind: string, hasSamples: boolean): string {
     if (!hasSamples) {
       return MeetingStrings.isEn() ? 'Unavailable' : '不可用';

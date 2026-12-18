@@ -626,9 +626,6 @@ export class AiSessionHistoryStore {
       streaming: false
     };
 
-    if (msg.pendingAction !== undefined) {
-      normalized.pendingAction = this.clonePendingAction(msg.pendingAction);
-    }
     if (msg.pendingActions !== undefined && msg.pendingActions.length > 0) {
       const clonedActions: Array<CopilotPendingActionUi> = [];
       for (let i: number = 0; i < msg.pendingActions.length; i++) {
@@ -694,9 +691,6 @@ export class AiSessionHistoryStore {
     obj['createdAtMs'] = clean.createdAtMs;
     obj['streaming'] = false;
 
-    if (clean.pendingAction !== undefined) {
-      obj['pendingAction'] = this.pendingActionToRecord(clean.pendingAction);
-    }
     if (clean.pendingActions !== undefined && clean.pendingActions.length > 0) {
       const arr: Array<Record<string, Object>> = [];
       for (let i: number = 0; i < clean.pendingActions.length; i++) {
@@ -755,11 +749,6 @@ export class AiSessionHistoryStore {
       createdAtMs: this.readNum(rec, 'createdAtMs', 0),
       streaming: false
     };
-
-    const paRec: Record<string, Object> | null = this.asRecord(rec['pendingAction']);
-    if (paRec !== null) {
-      msg.pendingAction = this.recordToPendingAction(paRec);
-    }
 
     const paList: Array<Object> = this.readArr(rec, 'pendingActions');
     if (paList.length > 0) {

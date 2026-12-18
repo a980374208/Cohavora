@@ -24,8 +24,7 @@ bool IsDanmakuTopic(std::string_view topic) noexcept {
 
 bool IsChatTopic(std::string_view topic) noexcept {
     return topic == "chat" ||
-           topic == "lk.chat" ||
-           topic == "lk-chat-topic";
+           topic == "lk.chat";
 }
 
 bool IsDanmakuRelevantTopic(std::string_view topic) noexcept {
@@ -78,7 +77,6 @@ bool SendViaRoom(
     user->set_payload(payload.data(), payload.size());
     for (const auto& dest : destinations) {
         if (!dest.empty()) {
-            user->add_destination_identities(dest);
             packet.add_destination_identities(dest);
         }
     }

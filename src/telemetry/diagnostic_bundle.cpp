@@ -38,23 +38,13 @@ bool IsId(std::string_view value) {
             (ch >= 'a' && ch <= 'f'); });
 }
 
-std::string SessionFromReportId(std::string_view id, bool& legacy) {
+std::string SessionFromReportId(std::string_view id) {
     constexpr std::string_view v2 = "cohavora-telemetry-v2-";
-    constexpr std::string_view v1 = "cohavora-telemetry-v1-";
-    legacy = false;
     if (id.starts_with(v2)) {
         const auto session = id.substr(v2.size());
         return IsId(session) ? std::string(session) : std::string{};
     }
-    if (!id.starts_with(v1)) return {};
-    const auto suffix = id.substr(v1.size());
-    const auto dash = suffix.find('-');
-    if (dash == std::string_view::npos || dash == 0 ||
-        !std::all_of(suffix.begin(), suffix.begin() + dash,
-            [](char ch) { return ch >= '0' && ch <= '9'; }) ||
-        !IsId(suffix.substr(dash + 1))) return {};
-    legacy = true;
-    return std::string(suffix.substr(dash + 1));
+    return {};
 }
 
 bool SafeFile(const std::filesystem::path& path, std::uint64_t maximum) {
@@ -63,37 +53,6 @@ bool SafeFile(const std::filesystem::path& path, std::uint64_t maximum) {
         std::filesystem::is_regular_file(path, error) && !error &&
         std::filesystem::file_size(path, error) <= maximum && !error;
 }
-
-class LegacyReportReadLease final {
-public:
-    explicit LegacyReportReadLease(const std::filesystem::path& manifest) {
-#if defined(_WIN32)
-        handle_ = CreateFileW(manifest.c_str(), GENERIC_READ,
-            FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-            nullptr);
-#else
-        acquired_ = SafeFile(manifest, 1024 * 1024);
-#endif
-    }
-    ~LegacyReportReadLease() {
-#if defined(_WIN32)
-        if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
-#endif
-    }
-    bool acquired() const noexcept {
-#if defined(_WIN32)
-        return handle_ != INVALID_HANDLE_VALUE;
-#else
-        return acquired_;
-#endif
-    }
-private:
-#if defined(_WIN32)
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-#else
-    bool acquired_ = false;
-#endif
-};
 
 Json ReadStability(const std::filesystem::path& report_root,
                    std::string_view run_id, std::string_view build_id) {
@@ -295,8 +254,11 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
     std::string_view frame_trace_snapshot_json) {
     TelemetryExportResult result;
     result.reason = "invalid_report_id";
-    bool legacy = false;
-    const auto session_id = SessionFromReportId(report.record_id, legacy);
+    if (report.record_id.starts_with("cohavora-telemetry-v1-")) {
+        result.reason = "unsupported_report_version";
+        return result;
+    }
+    const auto session_id = SessionFromReportId(report.record_id);
     if (session_id.empty()) return result;
     if (range.first_utc_ms < 0 || range.last_utc_ms < 0 ||
         (range.first_utc_ms && range.last_utc_ms &&
@@ -323,29 +285,16 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
             result.reason = "source_path_invalid";
             return result;
         }
-        std::unique_ptr<TelemetryCheckpointReadLease> reader;
-        std::unique_ptr<LegacyReportReadLease> legacy_reader;
-        TelemetryCheckpointStatus checkpoint;
-        if (!legacy) {
-            reader = std::make_unique<TelemetryCheckpointReadLease>(source);
-            if (!reader->acquired()) {
-                result.reason = "report_busy";
-                return result;
-            }
-            checkpoint = InspectTelemetryCheckpoint(source);
-            if (!checkpoint.valid ||
-                checkpoint.anonymous_session_id != session_id) {
-                result.reason = checkpoint.reason;
-                return result;
-            }
+        TelemetryCheckpointReadLease reader(source);
+        if (!reader.acquired()) {
+            result.reason = "report_busy";
+            return result;
         }
-        if (legacy) {
-            legacy_reader = std::make_unique<LegacyReportReadLease>(
-                source / "manifest.json");
-            if (!legacy_reader->acquired()) {
-                result.reason = "report_busy";
-                return result;
-            }
+    const auto checkpoint = InspectTelemetryCheckpoint(source);
+        if (!checkpoint.valid ||
+            checkpoint.anonymous_session_id != session_id) {
+            result.reason = checkpoint.reason;
+            return result;
         }
         if (!SafeFile(source / "manifest.json", 1024 * 1024)) {
             result.reason = "manifest_unreadable";
@@ -358,40 +307,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
             result.reason = "manifest_unreadable";
             return result;
         }
-        if (legacy) {
-            if (index.value("schema", std::string{}) !=
-                    kTelemetryReportSchema ||
-                index.value("schema_version", 0u) !=
-                    kTelemetryReportSchemaVersion ||
-                index.value("anonymous_session_id", std::string{}) != session_id ||
-                index.value("integrity", Json::object()).value(
-                    "status", std::string{}) != "complete" ||
-                !SafeFile(source / "metrics.jsonl", 100ull * 1024 * 1024)) {
-                result.reason = "legacy_report_invalid";
-                return result;
-            }
-            checkpoint.valid = true;
-            checkpoint.anonymous_session_id = session_id;
-            checkpoint.session_complete = index.value("session_complete", false);
-            checkpoint.record_count = index.value("record_count", std::uint64_t{0});
-            checkpoint.first_retained_source_utc_ms =
-                index.value("first_sample_utc_ms", std::int64_t{0});
-            checkpoint.last_retained_source_utc_ms =
-                index.value("last_sample_utc_ms", std::int64_t{0});
-            checkpoint.size_bytes = std::filesystem::file_size(
-                source / "manifest.json", error);
-            if (error) {
-                result.reason = "legacy_report_invalid";
-                return result;
-            }
-            checkpoint.size_bytes += std::filesystem::file_size(
-                source / "metrics.jsonl", error);
-            if (error || checkpoint.size_bytes > 100ull * 1024 * 1024) {
-                result.reason = "legacy_report_oversized";
-                return result;
-            }
-            index["segments"] = Json::array({{{"file", "metrics.jsonl"}}});
-        } else if (!index.contains("segments") ||
+        if (!index.contains("segments") ||
                    !index["segments"].is_array()) {
             result.reason = "manifest_unreadable";
             return result;
@@ -453,7 +369,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
         }
         for (const auto& segment : index["segments"]) {
             const auto name = segment.at("file").get<std::string>();
-            if (legacy ? name != "metrics.jsonl" : !IsSegment(name)) {
+            if (!IsSegment(name)) {
                 result.reason = "segment_index_invalid";
                 break;
             }
@@ -491,9 +407,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                 }
                 const auto row = Json::parse(std::string_view(
                     line_buffer.data(), length));
-                const auto source_time = legacy
-                    ? row.at("captured_utc_ms").get<std::int64_t>()
-                    : row.at("source_utc_ms").get<std::int64_t>();
+                const auto source_time = row.at("source_utc_ms").get<std::int64_t>();
                 const auto key = row.at("key").get<std::string>();
                 const bool pipeline_flag = key == "pipeline.v1.enabled";
                 const bool pipeline_row = !pipeline_flag && key.starts_with(pipeline::kHistoryPrefix);
@@ -515,7 +429,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                 const auto availability = row.value("availability", std::string{});
                 Json safe{
                     {"source_utc_ms", source_time},
-                    {"source_monotonic_us", legacy ? Json(nullptr) : Json(
+                    {"source_monotonic_us", Json(
                         row.at("source_monotonic_us").get<std::uint64_t>())},
                     {"session_generation", row.at("session_generation").get<std::uint64_t>()},
                     {"revision", row.at("revision").get<std::uint64_t>()},
@@ -699,8 +613,8 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
             {"pipeline_status", !pipeline_version_seen ? "not_recorded_in_version" :
                 pipeline_rows ? "recorded" : pipeline_enabled ? "no_window_in_range" :
                 omitted_by_range ? "no_data_in_range" : "sampling_disabled"},
-            {"source_format", legacy ? "v1" : "v2"},
-            {"source_integrity", legacy ? "legacy_unverified" : "sha256_verified"},
+            {"source_format", "v2"},
+            {"source_integrity", "sha256_verified"},
         };
         if (!WriteJson(session / "telemetry" / "checkpoint.json", checkpoint_summary) ||
             !WriteJson(session / "stability.json", stability_summary) ||
@@ -793,7 +707,6 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
             missing.push_back("confirmed_crash_metadata");
         if (losses.value("availability", std::string{}) != "valid")
             missing.push_back("persistent_loss_summary");
-        if (legacy) missing.push_back("legacy_source_integrity_and_run_identity");
         if (frame_trace_invalid) missing.push_back("frame_trace_invalid");
         const bool has_reconnect = std::any_of(
             timeline.entries.begin(), timeline.entries.end(),
@@ -835,7 +748,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                 {"process_run_id", checkpoint.process_run_id},
                 {"selected_first_utc_ms", range.first_utc_ms},
                 {"selected_last_utc_ms", range.last_utc_ms},
-                {"source_format", legacy ? "v1" : "v2"},
+                {"source_format", "v2"},
                 {"omitted_metrics_by_selected_range", omitted_by_range},
                 {"omitted_events_by_selected_range", omitted_events_by_range},
                 {"session_complete", checkpoint.session_complete},

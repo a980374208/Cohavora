@@ -29,6 +29,7 @@ enum class ContactSourceType {
 };
 
 enum class ContactRequestStatus {
+    Unknown = -1,
     Pending = 0,
     Accepted = 1,
     Rejected = 2,

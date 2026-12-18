@@ -301,7 +301,10 @@ CredentialLoadResult deserializeStoredSessionJson(
     StoredSession record;
     record.service = object.value("service").toString();
     record.account = object.value("account").toString();
-    record.user = UserInfo::fromJson(object.value("user").toObject());
+    // Version 3 stores the access credential as user.token, independently of the HTTP schema.
+    const auto storedUser = object.value("user").toObject();
+    record.user = UserInfo::fromJson(storedUser);
+    record.user.token = storedUser.value("token").toString();
     record.autoLogin = object.value("autoLogin").toBool();
     record.sessionId = object.value("sessionId").toString();
     record.deviceId = object.value("deviceId").toString();
@@ -313,11 +316,14 @@ CredentialLoadResult deserializeStoredSessionJson(
     record.serverClockOffsetMs = static_cast<qint64>(object.value("serverClockOffsetMs").toDouble(0));
     if (record.user.sessionId.isEmpty()) record.user.sessionId = record.sessionId;
     if (record.user.refreshToken.isEmpty()) record.user.refreshToken = record.refreshToken;
+    if (record.sessionId.isEmpty()) record.sessionId = record.user.sessionId;
+    if (record.refreshToken.isEmpty()) record.refreshToken = record.user.refreshToken;
     if (record.user.tokenVersion <= 0) record.user.tokenVersion = record.tokenVersion;
     if (record.user.accessTokenExpiresAtMs <= 0) record.user.accessTokenExpiresAtMs = record.accessTokenExpiresAtMs;
     if (record.user.refreshTokenExpiresAtMs <= 0) record.user.refreshTokenExpiresAtMs = record.refreshTokenExpiresAtMs;
     if (service.isEmpty() || record.service != service || record.account != account ||
-        record.account.isEmpty() || record.user.token.isEmpty() || record.user.userId.isEmpty()) {
+        record.account.isEmpty() || record.user.token.isEmpty() || record.user.userId.isEmpty() ||
+        record.user.sessionId.isEmpty() || record.user.refreshToken.isEmpty()) {
         return {CredentialStatus::InvalidRecord, {}};
     }
     return {CredentialStatus::Ready, std::move(record)};

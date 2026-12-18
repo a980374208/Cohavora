@@ -77,6 +77,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnServerControlAccepted(
     openmeeting::meeting::NotifyMeetingData notify;
     if (!notify.ParseFromArray(payload.data(), static_cast<int>(payload.size())) ||
         !notify.has_kickoffmeetingdata() ||
+        !notify.kickoffmeetingdata().has_reasoncode() ||
         notify.kickoffmeetingdata().reasoncode() != openmeeting::meeting::KickOffReason::DuplicatedLogin) return;
 
     // Reuse the Qt gate and its target/auth/session checks. A later queued copy
@@ -219,7 +220,6 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
             return;
         }
         if (owner->_state != MeetingState::Leaving) {
-            owner->ensureLifecycleInitializedForCurrentSessionOnUiThread();
             owner->_sessionLifecycle.OnDisconnected(generation);
             owner->syncLifecycleFlagsOnUiThread();
             owner->_screenShareSnapshot = {};
@@ -302,7 +302,6 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnecting() {
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
             owner->_nativeRoomGeneration != nativeGeneration ||
             owner->_state == MeetingState::Leaving || owner->_state == MeetingState::Idle) return;
-        owner->ensureLifecycleInitializedForCurrentSessionOnUiThread();
         const auto tr = owner->_sessionLifecycle.OnReconnecting(generation);
         if (!tr.accepted) {
             return;
@@ -353,7 +352,6 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
                 return;
             }
         }
-        owner->ensureLifecycleInitializedForCurrentSessionOnUiThread();
         const auto tr = owner->_sessionLifecycle.OnReconnected(generation, nativeGeneration);
         if (!tr.accepted) {
             return;
@@ -489,7 +487,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackStreamStateChanged(
     const QString identity = QString::fromStdString(participant->identity());
     const QString trackSid = QString::fromStdString(publication->sid());
     const bool isVideo = publication->track()->kind() == livekit::TrackKind::Video;
-    const bool paused = state == livekit::TrackPublication::StreamState::Paused;
+    const bool paused = state != livekit::TrackPublication::StreamState::Active;
 
     // A participant may have multiple tracks of the same kind. Snapshot
     // their aggregate paused state on the native callback thread so the
@@ -498,7 +496,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackStreamStateChanged(
     bool videoPaused = false;
     for (const auto &[sid, candidate] : participant->tracks()) {
         if (!candidate || !candidate->track() ||
-            candidate->stream_state() != livekit::TrackPublication::StreamState::Paused) {
+            candidate->stream_state() == livekit::TrackPublication::StreamState::Active) {
             continue;
         }
         if (candidate->track()->kind() == livekit::TrackKind::Audio &&
@@ -856,6 +854,7 @@ bool MeetingCoordinator::applyAccountNotificationOnUiThread(uint64_t sessionGene
     openmeeting::meeting::NotifyMeetingData notify;
     if (!notify.ParseFromArray(event.data.data(), static_cast<int>(event.data.size())) ||
         !notify.has_kickoffmeetingdata() ||
+        !notify.kickoffmeetingdata().has_reasoncode() ||
         notify.kickoffmeetingdata().reasoncode() != openmeeting::meeting::KickOffReason::DuplicatedLogin) return false;
 
     // Account state belongs to this Qt owner. Do not send an accepted account
@@ -1389,7 +1388,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                     info.hasScreenShareAudio = true;
                     info.isScreenShareAudioMuted = info.isScreenShareAudioMuted && publication.muted;
                     info.isScreenShareAudioStreamPaused = info.isScreenShareAudioStreamPaused ||
-                        publication.stream_state == livekit::TrackPublication::StreamState::Paused;
+                        publication.stream_state != livekit::TrackPublication::StreamState::Active;
                 }
             } else if (publication.track && publication.kind == livekit::TrackKind::Video) {
                 if (!info.isLocal) info.isVideoEnabled = !publication.muted;
@@ -1398,7 +1397,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                     const auto video = participantTracks->second.find(QString::fromStdString(publication.sid));
                     if (video != participantTracks->second.end() &&
                         video->second.key.participant == key && video->second.track == publication.track) {
-                        const bool paused = publication.stream_state == livekit::TrackPublication::StreamState::Paused;
+                        const bool paused = publication.stream_state != livekit::TrackPublication::StreamState::Active;
                         if (video->second.muted != publication.muted || video->second.paused != paused) {
                             video->second.muted = publication.muted;
                             video->second.paused = paused;
@@ -1443,8 +1442,8 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                 identity,
                 QString::fromStdString(event.track_key.publication_sid),
                 event.publication.kind == livekit::TrackKind::Video,
-                event.publication.stream_state ==
-                    livekit::TrackPublication::StreamState::Paused);
+                event.publication.stream_state !=
+                    livekit::TrackPublication::StreamState::Active);
         } else if (event.kind == livekit::ParticipantEventKind::TrackSubscriptionPermission) {
             emit trackSubscriptionPermissionChanged(
                 identity,
@@ -1517,7 +1516,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
             event.media_binding_ticket,
             event.publication.track,
             event.publication.muted,
-            event.publication.stream_state == livekit::TrackPublication::StreamState::Paused};
+            event.publication.stream_state != livekit::TrackPublication::StreamState::Active};
         ++_remoteVideoTracksRevision;
         emit remoteVideoTrackAvailable(identity, event.publication.track);
     }

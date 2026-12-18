@@ -1789,6 +1789,7 @@ void MeetingToolRegistry::registerContactTools() {
 				QString statusWire = QStringLiteral("pending");
 				if (r.status == ContactRequestStatus::Accepted) statusWire = QStringLiteral("accepted");
 				else if (r.status == ContactRequestStatus::Rejected) statusWire = QStringLiteral("rejected");
+				else if (r.status == ContactRequestStatus::Unknown) statusWire = QStringLiteral("unsupported");
 				if (statusFilter != QStringLiteral("all") && !statusFilter.isEmpty() && statusFilter != statusWire) {
 					continue;
 				}
@@ -2672,8 +2673,13 @@ void MeetingToolRegistry::registerContactTools() {
 					return false;
 				}
 			}
-			const QString media = args.value(QStringLiteral("media_type")).toString(QStringLiteral("video")).trimmed().toLower();
-			const QString normalizedMedia = (media == QStringLiteral("audio")) ? QStringLiteral("audio") : QStringLiteral("video");
+			const auto mediaArg = args.value(QStringLiteral("media_type"));
+			const QString normalizedMedia = mediaArg.isUndefined()
+				? QStringLiteral("video") : mediaArg.toString().trimmed().toLower();
+			if (callMediaTypeFromWire(normalizedMedia) == CallMediaType::Unknown) {
+				outError = QCoreApplication::translate("MeetingUI", "Unsupported");
+				return false;
+			}
 			const QString displayName = ctx.contacts ? ctx.contacts->displayNameForUser(targetId) : targetId;
 			const bool inMeeting = (ctx.meeting && ctx.meeting->isMeetingReady());
 			out.title = inMeeting
@@ -2704,6 +2710,12 @@ void MeetingToolRegistry::registerContactTools() {
 				? (ctx.contacts ? ctx.contacts->displayNameForUser(targetId) : targetId)
 				: args.value(QStringLiteral("display_name")).toString().trimmed();
 			const QString requestedMode = args.value(QStringLiteral("mode")).toString().trimmed().toLower();
+			if ((!requestedMode.isEmpty() && requestedMode != QStringLiteral("direct_call") &&
+					requestedMode != QStringLiteral("meeting_invite")) ||
+				(args.contains(QStringLiteral("media_type")) &&
+					callMediaTypeFromWire(args.value(QStringLiteral("media_type")).toString()) == CallMediaType::Unknown)) {
+				return makeSimpleOutcome(makeErrorResult(name, QCoreApplication::translate("MeetingUI", "Unsupported")));
+			}
 			const bool inMeetingNow = (ctx.meeting && ctx.meeting->isMeetingReady());
 			const bool inviteMode = (requestedMode == QStringLiteral("meeting_invite")) ||
 				(requestedMode.isEmpty() && inMeetingNow);

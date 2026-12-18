@@ -6,7 +6,7 @@ import { voipCall } from '@kit.CallServiceKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { image } from '@kit.ImageKit';
 import { pushCommon, pushService } from '@kit.PushKit';
-import { CallType } from 'core_model';
+import { CallType, parseCallTypeWire } from 'core_model';
 import { JsonFieldReader, OpenMeetingEndpoints, OpenMeetingHttpClient } from 'core_network';
 
 const PUSH_PREFS_NAME: string = 'cohavora_push_store';
@@ -242,7 +242,10 @@ export class PushRegistrationStore {
           const mediaRaw: string = parsed !== null
             ? JsonFieldReader.str(parsed, 'mediaType', 'video')
             : 'video';
-          onVoipWake(signal.callId, callerUserId, callerName, mediaRaw === 'audio' ? CallType.AUDIO : CallType.VIDEO);
+          const callType: CallType = parseCallTypeWire(mediaRaw);
+          if (callType !== CallType.UNKNOWN) {
+            onVoipWake(signal.callId, callerUserId, callerName, callType);
+          }
         }
       });
     } catch (_err) {

@@ -25,7 +25,7 @@ public:
         user->set_topic(topic.data(), topic.size());
         user->set_payload(payload.data(), payload.size());
         for (const auto &identity : destinationIdentities) {
-            if (!identity.empty()) user->add_destination_identities(identity);
+            if (!identity.empty()) packet.add_destination_identities(identity);
         }
         return room->PublishDataPacket(packet, true);
     }

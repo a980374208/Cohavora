@@ -40,6 +40,8 @@ struct ParsedEventFrame {
     qint64 seq = 0;
     qint64 timestampMs = 0;
     QJsonObject payload;
+    bool sessionContractValid = true;
+    std::vector<bool> missedSessionContractValid;
 };
 
 // Pure parser exposed for deterministic unit tests.

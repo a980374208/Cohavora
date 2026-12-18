@@ -1,6 +1,6 @@
 #include "remote_control.h"
 #include "usb_hid_keymap.h"
-#include <nlohmann/json.hpp>
+#include "../wire_compatibility.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -45,8 +45,9 @@ std::string Encode(const Message& m) {
 std::optional<Message> Decode(std::string_view wire) {
     if (wire.empty() || wire.size() > MaxWireBytes) return {};
     try {
-        const auto j = nlohmann::json::parse(wire);
-        if (!j.is_object() || j.size() > 15 || j.at("v") != 2) return {};
+        const auto j = cohavora::wire::ParseEnvelope(wire);
+        if (!j.is_object() || j.size() > 32 ||
+            cohavora::wire::Negotiate(j, 2) == cohavora::wire::Compatibility::Unsupported) return {};
         const auto integer = [](const nlohmann::json& v, int low, int high) {
             if (!v.is_number_integer()) throw 0;
             const auto n = v.get<int64_t>();

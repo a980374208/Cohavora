@@ -1,6 +1,6 @@
 #include "src/core/danmaku/danmaku_protocol.h"
 
-#include <nlohmann/json.hpp>
+#include "../wire_compatibility.h"
 
 #include <array>
 #include <limits>
@@ -317,13 +317,12 @@ std::optional<DanmakuFirePacket> DecodeDanmakuFire(std::string_view raw_json) {
     if (raw_json.empty() || raw_json.size() > kMaxFirePacketBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return std::nullopt;
     }
 
-    std::int32_t version = 0;
-    if (!ReadInt32Field(obj, "v", version) || version != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
         return std::nullopt;
     }
 
@@ -376,7 +375,7 @@ std::optional<DanmakuFirePacket> DecodeDanmakuFire(std::string_view raw_json) {
     }
 
     DanmakuFirePacket out;
-    out.version = version;
+    out.version = kProtocolVersion;
     out.id = id;
     out.seq = seq;
     out.ts_ms = ts_ms;
@@ -412,18 +411,17 @@ std::optional<DanmakuPolicyPacket> DecodeDanmakuPolicy(std::string_view raw_json
     if (raw_json.empty() || raw_json.size() > kMaxPolicyPacketBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return std::nullopt;
     }
 
-    std::int32_t version = 0;
-    if (!ReadInt32Field(obj, "v", version) || version != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
         return std::nullopt;
     }
 
     DanmakuPolicyPacket out;
-    out.version = version;
+    out.version = kProtocolVersion;
 
     const auto disc_it = obj.find("discover");
     if (disc_it != obj.end()) {

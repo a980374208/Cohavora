@@ -975,7 +975,7 @@ export class AiMeetingMinutes {
     return out;
   }
 
-  private static formatStructuredActions(items: Array<CopilotActionItemUi>): Array<string> {
+  public static formatStructuredActions(items: Array<CopilotActionItemUi>): Array<string> {
     const out: Array<string> = [];
     for (let i: number = 0; i < items.length; i++) {
       const owner: string = items[i].owner.trim();
@@ -1323,7 +1323,6 @@ export class MeetingMinutesHistoryStore {
           continue;
         }
         const sourceRaw: string = JsonFieldReader.str(rec, 'source');
-        const legacyActions: Array<string> = JsonFieldReader.strList(rec, 'actionItems');
         const rawStructured: Array<Object> = JsonFieldReader.arr(rec, 'actionItemsStructured');
         const parsedStructured: Array<CopilotActionItemUi> = [];
         for (let j: number = 0; j < rawStructured.length; j++) {
@@ -1338,9 +1337,6 @@ export class MeetingMinutesHistoryStore {
           const owner: string = JsonFieldReader.str(itemRec, 'owner').trim();
           parsedStructured.push({ owner: owner, task: task });
         }
-        const finalStructured: Array<CopilotActionItemUi> = parsedStructured.length > 0
-          ? parsedStructured
-          : AiMeetingMinutes.parseActionItemsFromStrings(legacyActions);
         const minutesSourceRaw: string = JsonFieldReader.str(rec, 'minutesSource');
         let resolvedMinutesSource: MeetingMinutesSource;
         if (minutesSourceRaw === MeetingMinutesSource.AI_GENERATED) {
@@ -1362,8 +1358,8 @@ export class MeetingMinutesHistoryStore {
           summary: JsonFieldReader.str(rec, 'summary'),
           keyPoints: JsonFieldReader.strList(rec, 'keyPoints'),
           decisions: JsonFieldReader.strList(rec, 'decisions'),
-          actionItems: legacyActions,
-          actionItemsStructured: finalStructured,
+          actionItems: AiMeetingMinutes.formatStructuredActions(parsedStructured),
+          actionItemsStructured: parsedStructured,
           markdown: JsonFieldReader.str(rec, 'markdown'),
           source: sourceRaw === 'llm_enhanced' ? 'llm_enhanced' : 'native_c_extractor',
           minutesSource: resolvedMinutesSource

@@ -582,6 +582,41 @@ export class UserEventStreamClient {
     }
   }
 
+  private isSupportedSessionEventFrame(root: Record<string, Object>): boolean {
+    if (root['major'] !== undefined) {
+      const major: Object = root['major'];
+      if (typeof major !== 'number' || !Number.isInteger(major) || major !== 1) {
+        return false;
+      }
+    }
+    if (root['minor'] !== undefined) {
+      const minor: Object = root['minor'];
+      if (typeof minor !== 'number' || !Number.isInteger(minor) || minor < 0 || minor > 0xffffffff) {
+        return false;
+      }
+    }
+    if (root['capabilities'] !== undefined) {
+      const caps: Object = root['capabilities'];
+      if (!Array.isArray(caps)) {
+        return false;
+      }
+      const capArr: Array<Object> = caps as Array<Object>;
+      for (let i: number = 0; i < capArr.length; i++) {
+        const cap: Object | null | undefined = capArr[i];
+        if (typeof cap !== 'string' || cap.trim().length === 0) {
+          return false;
+        }
+      }
+    }
+    if (root['requiredCapabilities'] !== undefined) {
+      const req: Object = root['requiredCapabilities'];
+      if (!Array.isArray(req) || (req as Array<Object>).length > 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private dispatchFrame(root: Record<string, Object>, serial: number, authGen: number): void {
     if (serial !== this.connectionSerial || authGen !== this.activeAuthGen) {
       return;
@@ -664,10 +699,16 @@ export class UserEventStreamClient {
     }
 
     if (frameType === 'session.devices_changed') {
-      const rawArr: Array<Object> = payload['sessions'] !== undefined
-        ? JsonFieldReader.arr(payload, 'sessions')
-        : JsonFieldReader.arr(payload, 'activeSessions');
-      const sessions: Array<ActiveSessionInfo> = OpenMeetingJsonParsers.parseActiveSessionArray(rawArr);
+      if (!this.isSupportedSessionEventFrame(root)) {
+        return;
+      }
+      const rawActive: Object | undefined = payload['activeSessions'];
+      if (!Array.isArray(rawActive)) {
+        return;
+      }
+      const sessions: Array<ActiveSessionInfo> = OpenMeetingJsonParsers.parseActiveSessionArray(
+        rawActive as Array<Object>
+      );
       this.emitEvent({
         kind: UserStreamEventKind.SESSION_DEVICES_CHANGED,
         seq: seq,
@@ -694,14 +735,17 @@ export class UserEventStreamClient {
         presenceItems: [],
         callInvite: null,
         rawPayloadJson: '',
-        handledCallId: JsonFieldReader.str(payload, 'callID', JsonFieldReader.str(payload, 'callId')),
+        handledCallId: JsonFieldReader.str(payload, 'callID'),
         handledAction: JsonFieldReader.str(payload, 'action'),
-        handledSessionId: JsonFieldReader.str(payload, 'handledSessionID', JsonFieldReader.str(payload, 'handledSessionId'))
+        handledSessionId: JsonFieldReader.str(payload, 'handledSessionID')
       });
       return;
     }
 
     if (frameType === 'session.kicked') {
+      if (!this.isSupportedSessionEventFrame(root)) {
+        return;
+      }
       this.connectionSerial += 1;
       this.stop();
       this.emitEvent({

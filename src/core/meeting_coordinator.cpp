@@ -1593,35 +1593,7 @@ static ParsedOpenMeetingMetadata ParseOpenMeetingMetadata(const std::string &met
         return result;
     }
 
-    // Older clients and fixtures used a flat detail.info shape. Preserve that
-    // input while preferring the server's nested protobuf JSON structure.
-    QString legacyString;
-    int64_t legacyTime = 0;
-    if (parsed.meetingId.isEmpty()) {
-        legacyString.clear();
-        if (!ReadOptionalString(info, "meetingID", &legacyString)) return result;
-        parsed.meetingId = legacyString;
-    }
-    if (parsed.meetingName.isEmpty()) {
-        legacyString.clear();
-        if (!ReadOptionalString(info, "meetingName", &legacyString)) return result;
-        parsed.meetingName = legacyString;
-    }
-    if (parsed.creatorUserId.isEmpty()) {
-        legacyString.clear();
-        if (!ReadOptionalString(info, "creatorUserID", &legacyString)) return result;
-        parsed.creatorUserId = legacyString;
-    }
-    if (parsed.hostUserId.isEmpty()) {
-        legacyString.clear();
-        if (!ReadOptionalString(info, "hostUserID", &legacyString)) return result;
-        parsed.hostUserId = legacyString;
-    }
-    if (parsed.startTime == 0) {
-        if (!ReadOptionalInt64(info, "startTime", &legacyTime)) return result;
-        parsed.startTime = legacyTime != 0 ? legacyTime : scheduledTime;
-    }
-    if (!ReadOptionalInt64(info, "endTime", &parsed.endTime)) return result;
+    if (parsed.startTime == 0) parsed.startTime = scheduledTime;
     if (parsed.endTime == 0 && parsed.startTime > 0 && duration > 0 &&
         duration <= std::numeric_limits<int64_t>::max() - parsed.startTime) {
         parsed.endTime = parsed.startTime + duration;
@@ -1859,7 +1831,6 @@ MeetingCoordinator::~MeetingCoordinator() {
     _uiGate->Revoke();
     _sessionUiGate->Revoke();
     _remoteAudioObserverList.clear();
-    _legacyRemoteAudioObserverId = 0;
     if (_remoteAudioObservers) {
         std::lock_guard<std::mutex> lock(_remoteAudioObservers->mutex);
         _remoteAudioObservers->snapshot.reset();
@@ -2739,82 +2710,6 @@ void MeetingCoordinator::syncLifecycleFlagsOnUiThread() {
     _startupListenOnly = snap.listen_only && snap.startup_committed;
 }
 
-void MeetingCoordinator::ensureLifecycleInitializedForCurrentSessionOnUiThread() {
-    if (!_sessionRuntime || !_sessionRunning || _nextSessionGeneration == 0) {
-        return;
-    }
-    if (_sessionLifecycle.snapshot().session_generation == _nextSessionGeneration) {
-        return;
-    }
-    cohavora::session::SessionStartConfig cfg;
-    cfg.session_generation = _nextSessionGeneration;
-    cfg.startup_mode = cohavora::session::StartupMode::BatchAllOrNothing;
-    cfg.reconnect_policy = cohavora::session::ReconnectMediaPolicy::PreserveIntent;
-    cfg.encryption_required =
-        (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
-    cfg.audio_requirement = cohavora::session::TrackStartupRequirement::Optional;
-    cfg.video_requirement = cohavora::session::TrackStartupRequirement::Optional;
-
-    cohavora::session::SessionPhase phase = cohavora::session::SessionPhase::Idle;
-    switch (_state) {
-    case MeetingState::Idle: phase = cohavora::session::SessionPhase::Idle; break;
-    case MeetingState::ConnectingRoom: phase = cohavora::session::SessionPhase::ConnectingRoom; break;
-    case MeetingState::InMeeting:
-        phase = _startupCommitted
-            ? cohavora::session::SessionPhase::InMeeting
-            : cohavora::session::SessionPhase::StartingLocalMedia;
-        break;
-    case MeetingState::Reconnecting: phase = cohavora::session::SessionPhase::Reconnecting; break;
-    case MeetingState::Leaving: phase = cohavora::session::SessionPhase::Leaving; break;
-    case MeetingState::Failed: phase = cohavora::session::SessionPhase::Failed; break;
-    }
-    const auto outcome = _startupCommitted
-        ? (_startupListenOnly
-            ? cohavora::session::StartupOutcome::DegradedListenOnly
-            : cohavora::session::StartupOutcome::Committed)
-        : cohavora::session::StartupOutcome::Pending;
-    _sessionLifecycle.ForceSyncForHostTest(
-        cfg, phase, outcome, _startupReconnectPending, _startupListenOnly);
-}
-
-void MeetingCoordinator::syncSessionLifecycleForInspection(
-    bool connected,
-    bool committed,
-    bool reconnecting,
-    bool listenOnly) {
-    if (_nextSessionGeneration == 0) {
-        _sessionLifecycle.Reset();
-        return;
-    }
-    cohavora::session::SessionStartConfig cfg;
-    cfg.session_generation = _nextSessionGeneration;
-    cfg.startup_mode = cohavora::session::StartupMode::BatchAllOrNothing;
-    cfg.reconnect_policy = cohavora::session::ReconnectMediaPolicy::PreserveIntent;
-    cfg.encryption_required =
-        (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
-    cfg.audio_requirement = cohavora::session::TrackStartupRequirement::Optional;
-    cfg.video_requirement = cohavora::session::TrackStartupRequirement::Optional;
-
-    cohavora::session::SessionPhase phase = cohavora::session::SessionPhase::ConnectingRoom;
-    if (connected) {
-        if (reconnecting) {
-            phase = cohavora::session::SessionPhase::Reconnecting;
-        } else {
-            phase = committed
-                ? cohavora::session::SessionPhase::InMeeting
-                : cohavora::session::SessionPhase::StartingLocalMedia;
-        }
-    }
-    const auto outcome = committed
-        ? (listenOnly
-            ? cohavora::session::StartupOutcome::DegradedListenOnly
-            : cohavora::session::StartupOutcome::Committed)
-        : cohavora::session::StartupOutcome::Pending;
-    _sessionLifecycle.ForceSyncForHostTest(
-        cfg, phase, outcome, _startupReconnectPending, listenOnly);
-    syncLifecycleFlagsOnUiThread();
-}
-
 void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
     // DeleteRoom can deliver OnDisconnected before the HTTP end response.
     // Preserve the admission generation owned by that cleanup continuation;
@@ -3444,7 +3339,6 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                         if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
                             return;
                         }
-                        self->ensureLifecycleInitializedForCurrentSessionOnUiThread();
                         const auto tr = self->_sessionLifecycle.OnRoomConnected(
                             sessionGeneration, self->_nativeRoomGeneration);
                         if (!tr.accepted) {
@@ -3583,7 +3477,6 @@ void MeetingCoordinator::completeRoomStartupOnUiThread(
     if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
         return;
     }
-    ensureLifecycleInitializedForCurrentSessionOnUiThread();
     const auto lifecycleResult = _sessionLifecycle.OnBatchMediaPublished(sessionGeneration);
     if (!lifecycleResult.accepted) {
         return;
@@ -3658,7 +3551,6 @@ void MeetingCoordinator::completeRoomStartupDegradedOnUiThread(
     if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
         return;
     }
-    ensureLifecycleInitializedForCurrentSessionOnUiThread();
     const auto lifecycleResult = _sessionLifecycle.OnBatchMediaFailed(sessionGeneration);
     if (!lifecycleResult.accepted ||
         (lifecycleResult.actions & cohavora::session::kActionNotifyDegraded) == 0u) {
@@ -3739,7 +3631,6 @@ void MeetingCoordinator::failRoomStartupOnUiThread(
         return;
     }
 
-    ensureLifecycleInitializedForCurrentSessionOnUiThread();
     if (_sessionLifecycle.snapshot().phase == cohavora::session::SessionPhase::ConnectingRoom) {
         _sessionLifecycle.OnConnectFailed(sessionGeneration);
     } else {
@@ -3783,7 +3674,6 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     finishStartupTelemetry(livekit::telemetry::OperationOutcome::Cancelled);
     ++_screenSourceRequest;
     _screenShareSnapshot = {};
-    ensureLifecycleInitializedForCurrentSessionOnUiThread();
     _sessionLifecycle.OnCancelOrLeave(_nextSessionGeneration);
     syncLifecycleFlagsOnUiThread();
     _startupCommitted = false;
@@ -4471,9 +4361,9 @@ void MeetingCoordinator::requestParticipantMute(const QString &targetUserId, boo
     auto *op = streamOp->add_operation();
     op->set_userid(targetUserId.toStdString());
     if (isVideo) {
-        op->set_cameraonentry(!mute);
+        op->mutable_cameraonentry()->set_value(!mute);
     } else {
-        op->set_microphoneonentry(!mute);
+        op->mutable_microphoneonentry()->set_value(!mute);
     }
 
     sendNotifyData(notify, true);
@@ -4497,7 +4387,7 @@ void MeetingCoordinator::muteAllParticipants(bool muteMic, bool /*allowSelfUnmut
         if (!info.isLocal) {
             auto *op = streamOp->add_operation();
             op->set_userid(uid.toStdString());
-            op->set_microphoneonentry(!muteMic);
+            op->mutable_microphoneonentry()->set_value(!muteMic);
         }
     }
 
@@ -5467,37 +5357,6 @@ void MeetingCoordinator::removeRemoteAudioFrameObserver(RemoteAudioObserverId ob
         return;
     }
     _remoteAudioObserverList.erase(it, _remoteAudioObserverList.end());
-    if (_legacyRemoteAudioObserverId == observerId) {
-        _legacyRemoteAudioObserverId = 0;
-    }
-    refreshRemoteAudioTrackSubscriptions();
-}
-
-void MeetingCoordinator::setRemoteAudioFrameCallback(RemoteAudioFrameCallback callback) {
-    if (_legacyRemoteAudioObserverId != 0) {
-        const RemoteAudioObserverId oldId = _legacyRemoteAudioObserverId;
-        _legacyRemoteAudioObserverId = 0;
-        _remoteAudioObserverList.erase(
-            std::remove_if(
-                _remoteAudioObserverList.begin(),
-                _remoteAudioObserverList.end(),
-                [oldId](const RemoteAudioObserverEntry &entry) {
-                    return entry.id == oldId;
-                }),
-            _remoteAudioObserverList.end());
-    }
-    if (callback) {
-        RemoteAudioObserverId id = _nextRemoteAudioObserverId++;
-        if (id == 0) {
-            id = _nextRemoteAudioObserverId++;
-        }
-        _legacyRemoteAudioObserverId = id;
-        _remoteAudioObserverList.push_back(RemoteAudioObserverEntry{
-            id,
-            false,
-            std::move(callback),
-        });
-    }
     refreshRemoteAudioTrackSubscriptions();
 }
 

@@ -68,7 +68,8 @@ import {
   createIdleVoiceInputState,
   frameTraceModeWireName,
   createInitialMeetingUiState,
-  isScheduledMeetingE2eeEnabled
+  isScheduledMeetingE2eeEnabled,
+  parseCallTypeWire
 } from 'core_model';
 import {
   BusinessNativeBridge,
@@ -476,7 +477,6 @@ export class AppSessionController
   private cachedLoginCallbacks: LoginCallbacks | null = null;
   private cachedHomeCallbacks: HomeCallbacks | null = null;
   private cachedContactsCallbacks: ContactsCallbacks | null = null;
-  private cachedSettingsCallbacks: SettingsCallbacks | null = null;
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -1752,29 +1752,34 @@ export class AppSessionController
       }
     }
     if (cmd.voipPushCallId.length > 0) {
-      this.callCoord.presentIncomingCallInvite({
-        callId: cmd.voipPushCallId,
-        roomName: '',
-        livekitUrl: '',
-        livekitToken: '',
-        e2eeRequired: false,
-        callerUserId: cmd.voipPushCallerUserId ?? '',
-        callerNickname: cmd.voipPushCallerName.length > 0 ? cmd.voipPushCallerName : 'Incoming Call',
-        callerFaceUrl: '',
-        calleeUserId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
-        calleeNickname: '',
-        callType: cmd.voipPushCallType === 'audio' ? CallType.AUDIO : CallType.VIDEO,
-        createdAtMs: Date.now(),
-        timeoutSeconds: 45,
-        endReason: ''
-      });
-      this.httpClient.evictIdleConnections();
-      if (this.snapshot.session !== null && this.snapshot.session.imToken.length > 0) {
-        this.eventStream.reconnectNow(true);
+      const pushCallType: CallType = parseCallTypeWire(cmd.voipPushCallType);
+      if (pushCallType === CallType.UNKNOWN) {
+        this.patchSnapshot({ statusBannerText: AppStrings.get('call_unsupported') });
+      } else {
+        this.callCoord.presentIncomingCallInvite({
+          callId: cmd.voipPushCallId,
+          roomName: '',
+          livekitUrl: '',
+          livekitToken: '',
+          e2eeRequired: false,
+          callerUserId: cmd.voipPushCallerUserId ?? '',
+          callerNickname: cmd.voipPushCallerName.length > 0 ? cmd.voipPushCallerName : 'Incoming Call',
+          callerFaceUrl: '',
+          calleeUserId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
+          calleeNickname: '',
+          callType: pushCallType,
+          createdAtMs: Date.now(),
+          timeoutSeconds: 45,
+          endReason: ''
+        });
+        this.httpClient.evictIdleConnections();
+        if (this.snapshot.session !== null && this.snapshot.session.imToken.length > 0) {
+          this.eventStream.reconnectNow(true);
+        }
+        this.callCoord.checkActiveIncomingCall().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'want.checkActiveCall', err);
+        });
       }
-      this.callCoord.checkActiveIncomingCall().catch((err: Object) => {
-        CohavoraLogger.warn(LOG_TAG, 'want.checkActiveCall', err);
-      });
     }
     if (cmd.automationPort > 0 && cmd.automationSecret.length > 0) {
       this.startAutomationWs(cmd.automationPort, cmd.automationSecret, cmd.automationReadyFile);
@@ -1799,22 +1804,29 @@ export class AppSessionController
         CohavoraLogger.warn(LOG_TAG, 'want.declineCall', err);
       });
     } else if (cmd.debugIncomingCallId.length > 0) {
-      this.callCoord.presentIncomingCallInvite({
-        callId: cmd.debugIncomingCallId,
-        roomName: '',
-        livekitUrl: '',
-        livekitToken: '',
-        e2eeRequired: false,
-        callerUserId: cmd.debugCallerName.length > 0 ? cmd.debugCallerName : 'debug_caller',
-        callerNickname: cmd.debugCallerName.length > 0 ? cmd.debugCallerName : 'Debug Caller',
-        callerFaceUrl: '',
-        calleeUserId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
-        calleeNickname: '',
-        callType: cmd.debugCallType === 'audio' ? CallType.AUDIO : CallType.VIDEO,
-        createdAtMs: Date.now(),
-        timeoutSeconds: 45,
-        endReason: ''
-      });
+      const dbgCallType: CallType = cmd.debugCallType.length > 0
+        ? parseCallTypeWire(cmd.debugCallType)
+        : CallType.VIDEO;
+      if (dbgCallType === CallType.UNKNOWN) {
+        this.patchSnapshot({ statusBannerText: AppStrings.get('call_unsupported') });
+      } else {
+        this.callCoord.presentIncomingCallInvite({
+          callId: cmd.debugIncomingCallId,
+          roomName: '',
+          livekitUrl: '',
+          livekitToken: '',
+          e2eeRequired: false,
+          callerUserId: cmd.debugCallerName.length > 0 ? cmd.debugCallerName : 'debug_caller',
+          callerNickname: cmd.debugCallerName.length > 0 ? cmd.debugCallerName : 'Debug Caller',
+          callerFaceUrl: '',
+          calleeUserId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
+          calleeNickname: '',
+          callType: dbgCallType,
+          createdAtMs: Date.now(),
+          timeoutSeconds: 45,
+          endReason: ''
+        });
+      }
     } else if (cmd.shareAction === 'stop') {
       this.meetingEngine.stopScreenShare().catch((err: Object) => {
         CohavoraLogger.warn(LOG_TAG, 'want.stopShare', err);
@@ -3182,6 +3194,10 @@ export class AppSessionController
       );
       ok = response.ok;
       result = response.data;
+      if (ok && path === OpenMeetingEndpoints.BOOK_MEETING) {
+        const detail: Record<string, Object> | null = result === null ? null : JsonFieldReader.obj(result, 'detail');
+        ok = detail !== null && OpenMeetingJsonParsers.parseScheduledMeeting(detail).meetingId.length > 0;
+      }
     } finally {
       if (rev === this.authRevision && bridge === this.catalogCoordinator) {
         const done = bridge.completeWrite(ticket.writeId, ok);
@@ -3430,6 +3446,10 @@ export class AppSessionController
       this.meetingJoinOpGen += 1;
       opGen = this.meetingJoinOpGen;
     }
+    if (creds.meetingId.trim().length === 0 || creds.livekitUrl.trim().length === 0 || creds.livekitToken.trim().length === 0) {
+      this.patchSnapshot({ statusBannerText: AppStrings.get('meeting_credentials_incomplete') });
+      return false;
+    }
     if ((creds.e2eeRequired || e2eeEnabled) && !e2eePassphrase && this.snapshot.settings.presetE2eeKey.trim().length > 0) {
       e2eePassphrase = this.snapshot.settings.presetE2eeKey.trim();
     }
@@ -3660,10 +3680,11 @@ export class AppSessionController
       OpenMeetingEndpoints.GET_MEETING,
       body,
       (rec: Record<string, Object>) => {
-        const detailObj: Record<string, Object> =
-          JsonFieldReader.obj(rec, 'meetingDetail') ?? JsonFieldReader.obj(rec, 'detail') ?? rec;
+        const detailObj: Record<string, Object> | null = JsonFieldReader.obj(rec, 'meetingDetail');
+        if (detailObj === null) return null;
         const parsed: ScheduledMeetingItem = OpenMeetingJsonParsers.parseScheduledMeeting(detailObj);
-        if (parsed.e2eeConfirmed === null && detailObj !== rec) {
+        if (parsed.meetingId.length === 0) return null;
+        if (parsed.e2eeConfirmed === null) {
           const topConfirmed: boolean | null = JsonFieldReader.optBool(rec, 'e2eeRequired');
           if (topConfirmed !== null) {
             parsed.e2eeConfirmed = topConfirmed;
@@ -4045,7 +4066,12 @@ export class AppSessionController
     if (!this.snapshot.inMeeting || meetingId.length === 0 || cleanTarget.length === 0) {
       return false;
     }
-    const cleanMedia: string = mediaType.trim().toLowerCase() === 'audio' ? 'audio' : 'video';
+    const parsedMedia: CallType = parseCallTypeWire(mediaType);
+    if (parsedMedia === CallType.UNKNOWN) {
+      this.patchSnapshot({ statusBannerText: AppStrings.get('call_unsupported') });
+      return false;
+    }
+    const cleanMedia: string = parsedMedia === CallType.AUDIO ? 'audio' : 'video';
     const encrypted: boolean = this.snapshot.meetingState.e2eeEnabled;
     const authRev: number = this.authRevision;
     let exchange: number = encrypted ? KernelNativeBridge.createInviteKey(this.meetingEngine.getRoomHandle(), null) : 0;
@@ -4080,15 +4106,21 @@ export class AppSessionController
       if (!res.ok || res.data === null) {
         return false;
       }
+      const sessObj: Record<string, Object> | null = JsonFieldReader.obj(res.data, 'session');
+      if (sessObj === null) {
+        this.patchSnapshot({ statusBannerText: AppStrings.get('call_unsupported') });
+        return false;
+      }
+      const respMode: string = JsonFieldReader.str(sessObj, 'mode');
+      const respMedia: CallType = parseCallTypeWire(JsonFieldReader.str(sessObj, 'mediaType'));
+      if ((respMode !== 'direct' && respMode !== 'meeting_invite') || respMedia === CallType.UNKNOWN) {
+        this.patchSnapshot({ statusBannerText: AppStrings.get('call_unsupported') });
+        return false;
+      }
       if (exchange > 0) {
-        const sessObj: Record<string, Object> = JsonFieldReader.obj(res.data, 'session') ?? res.data;
-        const callId: string = JsonFieldReader.str(sessObj, 'callID', JsonFieldReader.str(sessObj, 'callId'));
+        const callId: string = JsonFieldReader.str(sessObj, 'callID');
         const respMeetingId: string = JsonFieldReader.str(sessObj, 'meetingID', meetingId);
-        const respKeyRoomSid: string = JsonFieldReader.str(
-          sessObj,
-          'keyRoomSID',
-          JsonFieldReader.str(sessObj, 'keyRoomSid', keyRoomSid)
-        );
+        const respKeyRoomSid: string = JsonFieldReader.str(sessObj, 'keyRoomSID', keyRoomSid);
         const callerId: string = JsonFieldReader.str(
           sessObj,
           'callerUserID',
@@ -4233,11 +4265,40 @@ export class AppSessionController
 
   // --- Settings & Diagnostics & Update ---
 
-  public getSettingsCallbacks(): SettingsCallbacks {
-    if (this.cachedSettingsCallbacks !== null) {
-      return this.cachedSettingsCallbacks;
-    }
-    this.cachedSettingsCallbacks = {
+  public createSettingsCallbacks(onOpenVideoEffects: () => void): SettingsCallbacks {
+    return {
+      onOpenVideoEffects: onOpenVideoEffects,
+      onToggleBiometric: (enabled: boolean): void => {
+        this.toggleBiometricProtection(enabled).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'toggleBiometricProtection', err);
+        });
+      },
+      onLogoutWithChoice: (choice: number): void => {
+        this.logoutWithChoice(choice).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'logoutWithChoice', err);
+        });
+      },
+      onSelectDenoiseMode: (mode: string): void => {
+        this.selectAudioDenoiseMode(mode);
+      },
+      onImportChvpack: (sandboxPath: string, requireE2eeSignature: boolean): void => {
+        this.importMediaChvpack(sandboxPath, requireE2eeSignature);
+      },
+      onRefreshMediaPluginCatalog: (): void => {
+        this.refreshMediaPluginCatalog();
+      },
+      onSetMediaPluginActive: (pluginId: string, active: boolean): void => {
+        this.setMediaPluginActive(pluginId, active);
+      },
+      onRefreshAudioDiagnostics: (): void => {
+        this.refreshAudioDiagnostics();
+      },
+      onBackHandlerRegister: (fn: () => boolean): void => {
+        this.registerSettingsBackHandler(fn);
+      },
+      onSubPageChanged: (inSubPage: boolean): void => {
+        this.setSettingsInSubPage(inSubPage);
+      },
       onUpdateSettings: (next: UserSettings) => {
         this.handleUpdateSettings(next).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'settingsCb.updateSettings', err);
@@ -4376,7 +4437,6 @@ export class AppSessionController
         this.consumeSettingsNavRequest();
       }
     };
-    return this.cachedSettingsCallbacks;
   }
 
   private async handleUpdateSettings(next: UserSettings): Promise<void> {
@@ -5051,7 +5111,7 @@ export class AppSessionController
         JsonFieldReader.bool(args, 'e2eeEnabled', JsonFieldReader.bool(args, 'e2eeRequired', false))
       );
       const detail = response === null ? null :
-        JsonFieldReader.obj(response, 'meetingDetail') ?? JsonFieldReader.obj(response, 'detail') ?? response;
+        JsonFieldReader.obj(response, 'detail');
       const booked: ScheduledMeetingItem | null = detail === null ? null :
         OpenMeetingJsonParsers.parseScheduledMeeting(detail);
       const id: string = booked?.meetingId ?? '';

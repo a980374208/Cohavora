@@ -86,6 +86,7 @@ class OpenMeetingHttpClient internal constructor(
         .build()
 
     private val authRevisionCounter = AtomicLong(0L)
+    private val standaloneDeviceId by lazy { java.util.UUID.randomUUID().toString() }
     private var credentialRejectedRevision = -1L
 
     @Volatile
@@ -172,7 +173,7 @@ class OpenMeetingHttpClient internal constructor(
             .put("account", trimmedAccount)
             .put("password", password)
             .put("platform", "android")
-        if (deviceId.isNotBlank()) body.put("deviceID", deviceId)
+            .put("deviceID", deviceId.ifBlank { standaloneDeviceId })
         if (deviceName.isNotBlank()) body.put("deviceName", deviceName)
         if (appVersion.isNotBlank()) body.put("appVersion", appVersion)
 
@@ -348,7 +349,7 @@ class OpenMeetingHttpClient internal constructor(
             is ApiResult.Failure -> res
             is ApiResult.Success -> {
                 val creds = OpenMeetingJsonParsers.parseLiveKitCredentials(res.data)
-                if (creds.url.isEmpty() || creds.token.isEmpty()) {
+                if (creds.meetingId.isBlank() || creds.url.isBlank() || creds.token.isBlank()) {
                     ApiResult.Failure(ApiError(OpenMeetingErrorCodes.PARSE_ERROR, AppStrings.get(S.net_err_instant_meeting_missing_livekit), layer = ApiFailureLayer.Parse))
                 } else {
                     ApiResult.Success(creds)
@@ -390,7 +391,7 @@ class OpenMeetingHttpClient internal constructor(
             is ApiResult.Failure -> tokRes
             is ApiResult.Success -> {
                 val creds = OpenMeetingJsonParsers.parseLiveKitCredentials(tokRes.data, cleanId)
-                if (creds.url.isEmpty() || creds.token.isEmpty()) {
+                if (creds.meetingId.isBlank() || creds.url.isBlank() || creds.token.isBlank()) {
                     ApiResult.Failure(ApiError(OpenMeetingErrorCodes.PARSE_ERROR, AppStrings.get(S.net_err_parse_room_credentials), layer = ApiFailureLayer.Parse))
                 } else {
                     ApiResult.Success(creds.copy(e2eeRequired = mergeEncryptionRequirement(joinedPolicy, creds.e2eeRequired)))
@@ -461,9 +462,7 @@ class OpenMeetingHttpClient internal constructor(
         return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GET_MEETING, body, sessionSnapshot = session)) {
             is ApiResult.Failure -> res
             is ApiResult.Success -> {
-                val detailObj = res.data.optJSONObject("meetingDetail")
-                    ?: res.data.optJSONObject("detail")
-                    ?: res.data
+                val detailObj = res.data.optJSONObject("meetingDetail") ?: JSONObject()
                 val parsed = OpenMeetingJsonParsers.parseMeetingDetail(detailObj)
                     ?: return ApiResult.Failure(ApiError(OpenMeetingErrorCodes.PARSE_ERROR, AppStrings.get(S.net_err_parse_meeting_detail), layer = ApiFailureLayer.Parse))
                 val resolvedState = if (parsed.e2eeState != E2eePolicyState.UNKNOWN) {
@@ -539,7 +538,7 @@ class OpenMeetingHttpClient internal constructor(
         )) {
             is ApiResult.Failure -> res
             is ApiResult.Success -> {
-                val detailObj = res.data.optJSONObject("detail") ?: res.data
+                val detailObj = res.data.optJSONObject("detail") ?: JSONObject()
                 val parsed = OpenMeetingJsonParsers.parseMeetingDetail(detailObj)
                     ?: return ApiResult.Failure(ApiError(OpenMeetingErrorCodes.PARSE_ERROR, AppStrings.get(S.net_err_parse_booking_response), layer = ApiFailureLayer.Parse))
                 val resolvedState = if (parsed.e2eeState != E2eePolicyState.UNKNOWN) {
@@ -906,7 +905,7 @@ class OpenMeetingHttpClient internal constructor(
         return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CALL_START, body, sessionSnapshot = session)) {
             is ApiResult.Failure -> res
             is ApiResult.Success -> {
-                val sessObj = res.data.optJSONObject("session") ?: res.data
+                val sessObj = res.data.optJSONObject("session") ?: JSONObject()
                 ApiResult.Success(OpenMeetingJsonParsers.parseCallSession(sessObj))
             }
         }

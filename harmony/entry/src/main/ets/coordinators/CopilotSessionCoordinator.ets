@@ -41,6 +41,7 @@ import {
   createDefaultAiAgentProfile,
   createDefaultAiSpeechProfile,
   normalizeVideoCodecPreference,
+  parseCallTypeWire,
   resolveSpeechProfileForRuntime
 } from 'core_model';
 import { CohavoraLogger } from 'core_kernel';
@@ -2075,17 +2076,23 @@ export class CopilotSessionCoordinator {
           return JSON.stringify({ ok: false, error: AppStrings.get('tool_err_call_blocked_contact') });
         }
       }
-      const mediaRaw: string = JsonFieldReader.str(args, 'media_type', 'video').trim().toLowerCase();
+      const mediaRaw: string = JsonFieldReader.str(args, 'media_type', 'video');
+      const callType: CallType = parseCallTypeWire(mediaRaw);
+      if (callType === CallType.UNKNOWN) {
+        return JSON.stringify({ ok: false, error: AppStrings.get('call_unsupported') });
+      }
       if (this.host.isInMeeting()) {
-        const invited: boolean = await this.host.inviteContactToCurrentMeeting(targetId, mediaRaw);
+        const invited: boolean = await this.host.inviteContactToCurrentMeeting(
+          targetId,
+          callType === CallType.AUDIO ? 'audio' : 'video'
+        );
         return JSON.stringify({
           ok: invited,
           mode: 'meeting_invite',
-          mediaType: mediaRaw === 'audio' ? 'audio' : 'video',
+          mediaType: callType === CallType.AUDIO ? 'audio' : 'video',
           targetUserId: targetId
         });
       }
-      const callType: CallType = mediaRaw === 'audio' ? CallType.AUDIO : CallType.VIDEO;
       const rawDisplay: string = JsonFieldReader.str(args, 'display_name').trim();
       const resolvedName: string = rawDisplay.length > 0
         ? rawDisplay

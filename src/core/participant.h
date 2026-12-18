@@ -46,6 +46,7 @@ enum class ParticipantKind {
     Agent = 4,
     Connector = 7,
     Bridge = 8,
+    Unknown = -1,
 };
 
 // Client-facing disconnect semantics. Keep this independent of the protobuf

@@ -1082,8 +1082,9 @@ export struct MeetingScreen {
       this.qosHistorySnapshot = this.meetingEngine.getQosHistory().slice(0);
       this.qosHistoryCount = this.qosHistorySnapshot.length;
       this.syncAudioRoutes();
-      const sListener: MeetingStateListener = (nextState) => {
+      const sListener: MeetingStateListener = (nextState: MeetingUiState, moderationNotice?: string) => {
         this.applyEngineState(nextState);
+        if (moderationNotice) this.showTempToast(moderationNotice, 4200);
       };
       this.stateListener = sListener;
       this.meetingEngine.addStateListener(sListener);

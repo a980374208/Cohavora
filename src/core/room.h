@@ -159,13 +159,7 @@ public:
     virtual ~RoomListener() = default;
 
     virtual void OnConnected() {}
-    // New typed callback. The legacy overload remains so existing SDK callers
-    // that only consume a textual detail stay source-compatible.
-    virtual void OnDisconnected(RoomDisconnectReason reason, const std::string& detail) {
-        (void)reason;
-        OnDisconnected(detail);
-    }
-    virtual void OnDisconnected(const std::string& reason) {}
+    virtual void OnDisconnected(RoomDisconnectReason, const std::string&) {}
     virtual void OnReconnecting() {}
     virtual void OnReconnected() {}
     virtual void OnConnectionStateChanged(ConnectionState state) {
@@ -374,11 +368,11 @@ public:
     void SetRemoteMediaRecoveryHandler(RemoteMediaRecoveryHandler handler);
     std::optional<RemoteMediaRecoveryRequest> remote_media_recovery_request() const;
 
-    // Compatibility borrow: callers must retain Room for the entire executor
-    // use and must not initiate work after Retire. Never owns the context alone.
-    asio::any_io_executor executor() const {
-        if (retired()) throw std::logic_error("room is retired");
-        return executor_;
+    // Dispatch work without exposing the executor beyond the room lifetime.
+    bool Post(std::function<void()> task) {
+        if (retired()) return false;
+        asio::post(executor_, std::move(task));
+        return true;
     }
 
     // === Simulate Scenario (aligned with Flutter sendSimulateScenario) ===
@@ -443,7 +437,6 @@ public:
     asio::awaitable<RoomStatsReport> GetStats(
         std::function<void()> late_completion = {});
     RoomStatsReport GetStatsSync();
-    std::string PipelineLatencySnapshotJson() const;
     std::string PipelineLatencyStructuredJson() const;
     // Live UI only. Never include names in snapshots, history or exports.
     struct PipelineDisplayInfo {

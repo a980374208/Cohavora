@@ -1,6 +1,6 @@
 #include "src/core/poll/poll_protocol.h"
 
-#include <nlohmann/json.hpp>
+#include "../wire_compatibility.h"
 #include <openssl/evp.h>
 
 #include <algorithm>
@@ -659,7 +659,7 @@ std::optional<PollCreateSpec> ParsePollCreateSpecJson(
         if (out_error) *out_error = "invalid_json_size";
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         if (out_error) *out_error = "invalid_json";
         return std::nullopt;
@@ -728,19 +728,25 @@ std::optional<std::string> EncodeCastRpcRequest(const PollCastRpcRequest& req) {
 }
 
 std::optional<PollCastRpcRequest> DecodeCastRpcRequest(std::string_view raw_json) {
+    bool unsupported = false;
+    return DecodeCastRpcRequest(raw_json, unsupported);
+}
+
+std::optional<PollCastRpcRequest> DecodeCastRpcRequest(std::string_view raw_json, bool& unsupported) {
+    unsupported = false;
     if (raw_json.empty() || raw_json.size() > kMaxCastRpcBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return std::nullopt;
     }
-    std::int32_t v = 0;
-    if (!ReadInt32(obj, "v", v) || v != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
+        unsupported = true;
         return std::nullopt;
     }
     PollCastRpcRequest req;
-    req.version = v;
+    req.version = kProtocolVersion;
     req.poll_id = ReadStringOr(obj, "poll_id");
     req.req_id = ReadStringOr(obj, "req_id");
     if (req.poll_id.empty() || req.poll_id.size() > 64 || req.req_id.size() > 64) {
@@ -780,8 +786,9 @@ std::optional<PollCastRpcResponse> DecodeCastRpcResponse(std::string_view raw_js
     if (raw_json.empty() || raw_json.size() > kMaxCastRpcBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
-    if (obj.is_discarded() || !obj.is_object()) {
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion, "v", true) ==
+        cohavora::wire::Compatibility::Unsupported) {
         return std::nullopt;
     }
     PollCastRpcResponse resp;
@@ -829,19 +836,25 @@ std::optional<std::string> EncodeManageRpcRequest(const PollManageRpcRequest& re
 }
 
 std::optional<PollManageRpcRequest> DecodeManageRpcRequest(std::string_view raw_json) {
+    bool unsupported = false;
+    return DecodeManageRpcRequest(raw_json, unsupported);
+}
+
+std::optional<PollManageRpcRequest> DecodeManageRpcRequest(std::string_view raw_json, bool& unsupported) {
+    unsupported = false;
     if (raw_json.empty() || raw_json.size() > kMaxHandoverSnapshotBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return std::nullopt;
     }
-    std::int32_t v = 0;
-    if (!ReadInt32(obj, "v", v) || v != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
+        unsupported = true;
         return std::nullopt;
     }
     PollManageRpcRequest req;
-    req.version = v;
+    req.version = kProtocolVersion;
     req.action = ReadStringOr(obj, "action");
     req.poll_id = ReadStringOr(obj, "poll_id");
     if (req.action.empty()) {
@@ -880,8 +893,9 @@ std::optional<PollManageRpcResponse> DecodeManageRpcResponse(std::string_view ra
     if (raw_json.empty() || raw_json.size() > kMaxManageRpcBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
-    if (obj.is_discarded() || !obj.is_object()) {
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion, "v", true) ==
+        cohavora::wire::Compatibility::Unsupported) {
         return std::nullopt;
     }
     PollManageRpcResponse resp;
@@ -911,19 +925,25 @@ std::optional<std::string> EncodeSyncRpcRequest(const PollSyncRpcRequest& req) {
 }
 
 std::optional<PollSyncRpcRequest> DecodeSyncRpcRequest(std::string_view raw_json) {
+    bool unsupported = false;
+    return DecodeSyncRpcRequest(raw_json, unsupported);
+}
+
+std::optional<PollSyncRpcRequest> DecodeSyncRpcRequest(std::string_view raw_json, bool& unsupported) {
+    unsupported = false;
     if (raw_json.empty() || raw_json.size() > kMaxSyncRpcBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return std::nullopt;
     }
-    std::int32_t v = 0;
-    if (!ReadInt32(obj, "v", v) || v != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
+        unsupported = true;
         return std::nullopt;
     }
     PollSyncRpcRequest req;
-    req.version = v;
+    req.version = kProtocolVersion;
     (void)ReadUInt64(obj, "known_rev", req.known_rev);
     req.detail_poll_id = ReadStringOr(obj, "detail_poll_id");
     if (!req.detail_poll_id.empty()) {
@@ -974,8 +994,9 @@ std::optional<PollSyncRpcResponse> DecodeSyncRpcResponse(std::string_view raw_js
     if (raw_json.empty() || raw_json.size() > kMaxSyncRpcBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
-    if (obj.is_discarded() || !obj.is_object()) {
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion, "v", true) ==
+        cohavora::wire::Compatibility::Unsupported) {
         return std::nullopt;
     }
     PollSyncRpcResponse resp;
@@ -1091,16 +1112,15 @@ std::optional<PollStatePacket> DecodeStateTopicPacket(std::string_view raw_json)
     if (raw_json.empty() || raw_json.size() > kMaxStatePacketBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return std::nullopt;
     }
-    std::int32_t v = 0;
-    if (!ReadInt32(obj, "v", v) || v != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
         return std::nullopt;
     }
     PollStatePacket pkt;
-    pkt.version = v;
+    pkt.version = kProtocolVersion;
     if (!ReadUInt64(obj, "epoch", pkt.authority_epoch) ||
         !ReadUInt64(obj, "room_rev", pkt.room_rev)) {
         return std::nullopt;
@@ -1130,12 +1150,11 @@ bool DecodeDiscoverPacket(std::string_view raw_json) {
     if (raw_json.empty() || raw_json.size() > kMaxDiscoverPacketBytes) {
         return false;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return false;
     }
-    std::int32_t v = 0;
-    if (!ReadInt32(obj, "v", v) || v != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
         return false;
     }
     return ReadBoolOr(obj, "discover", false);
@@ -1190,16 +1209,15 @@ std::optional<PollHandoverSnapshot> DecodeHandoverSnapshotJson(std::string_view 
     if (raw_json.empty() || raw_json.size() > kMaxHandoverSnapshotBytes) {
         return std::nullopt;
     }
-    Json obj = Json::parse(raw_json, nullptr, false);
+    Json obj = cohavora::wire::ParseEnvelope(raw_json);
     if (obj.is_discarded() || !obj.is_object()) {
         return std::nullopt;
     }
-    std::int32_t v = 0;
-    if (!ReadInt32(obj, "v", v) || v != kProtocolVersion) {
+    if (cohavora::wire::Negotiate(obj, kProtocolVersion) == cohavora::wire::Compatibility::Unsupported) {
         return std::nullopt;
     }
     PollHandoverSnapshot snap;
-    snap.version = v;
+    snap.version = kProtocolVersion;
     if (!ReadUInt64(obj, "epoch", snap.authority_epoch) ||
         !ReadUInt64(obj, "room_rev", snap.room_rev)) {
         return std::nullopt;

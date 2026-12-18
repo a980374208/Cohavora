@@ -72,7 +72,8 @@ ParticipantKind ParticipantKindFromProto(proto::ParticipantInfo::Kind kind) {
     case proto::ParticipantInfo::CONNECTOR: return ParticipantKind::Connector;
     case proto::ParticipantInfo::BRIDGE: return ParticipantKind::Bridge;
     case proto::ParticipantInfo::STANDARD:
-    default: return ParticipantKind::Standard;
+        return ParticipantKind::Standard;
+    default: return ParticipantKind::Unknown;
     }
 }
 
@@ -146,8 +147,9 @@ TrackPublication::StreamState StreamStateFromProto(proto::StreamState state) {
     case proto::StreamState::PAUSED:
         return TrackPublication::StreamState::Paused;
     case proto::StreamState::ACTIVE:
-    default:
         return TrackPublication::StreamState::Active;
+    default:
+        return TrackPublication::StreamState::Unknown;
     }
 }
 
@@ -2554,7 +2556,6 @@ void Room::Disconnect(RoomDisconnectReason reason) {
     if (signal && signal->is_connected()) {
         proto::SignalRequest request;
         auto* leave = request.mutable_leave();
-        leave->set_can_reconnect(false);
         leave->set_reason(ToProtoDisconnectReason(reason));
         leave->set_action(proto::LeaveRequest_Action_DISCONNECT);
 
@@ -2726,7 +2727,6 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
     if (signal && signal->is_connected()) {
         proto::SignalRequest request;
         auto* leave = request.mutable_leave();
-        leave->set_can_reconnect(false);
         leave->set_reason(ToProtoDisconnectReason(reason));
         leave->set_action(proto::LeaveRequest_Action_DISCONNECT);
         auto sent = std::make_shared<AwaitableState<void>>(executor_);
@@ -3684,7 +3684,7 @@ void Room::HandleSignalMessage(
         msg->has_trickle() || msg->has_track_published() ||
         msg->has_media_sections_requirement() || msg->has_reconnect() ||
         msg->has_leave() ||
-        msg->has_pong() || msg->has_pong_resp() ||
+        msg->has_pong_resp() ||
         msg->has_publish_data_track_response() ||
         msg->has_unpublish_data_track_response() ||
         msg->has_data_track_subscriber_handles() ||
@@ -3730,12 +3730,12 @@ void Room::HandleSignalMessage(
         else if (msg->has_data_track_subscriber_handles()) type_tag = "DATA_TRACK_SUB_HANDLES";
         else if (msg->has_track_subscribed())        type_tag = "TRACK_SUBSCRIBED";
         else if (msg->has_media_sections_requirement()) type_tag = "MEDIA_SECTIONS_REQ";
-        else if (msg->has_pong() || msg->has_pong_resp()) type_tag = "PONG";
+        else if (msg->has_pong_resp()) type_tag = "PONG";
         else if (msg->has_refresh_token())           type_tag = "REFRESH_TOKEN";
         else if (msg->has_room_moved())              type_tag = "ROOM_MOVED";
 
         const auto category =
-            msg->has_pong() || msg->has_pong_resp() ||
+            msg->has_pong_resp() ||
             msg->has_speakers_changed() || msg->has_connection_quality() ||
             msg->has_stream_state_update()
                 ? diagnostic::SignalCategory::Periodic
@@ -3788,13 +3788,21 @@ void Room::HandleSignalMessage(
         // DUPLICATE_IDENTITY is an explicit, terminal server decision. Do not
         // wait for the websocket to close and accidentally enter the network
         // reconnect path. Other explicit DISCONNECT actions are terminal too;
-        // legacy servers may set can_reconnect instead of action.
+        // Actions this client cannot interpret are ignored below.
         const bool server_requests_disconnect =
-            leave.action() == proto::LeaveRequest_Action_DISCONNECT &&
-            !leave.can_reconnect();
+            leave.action() == proto::LeaveRequest_Action_DISCONNECT;
+        const bool known_action = server_requests_disconnect ||
+            leave.action() == proto::LeaveRequest_Action_RESUME ||
+            leave.action() == proto::LeaveRequest_Action_RECONNECT;
         if (reason == RoomDisconnectReason::DuplicateIdentity ||
             server_requests_disconnect) {
             BeginServerDisconnect(reason, detail, event_generation);
+        } else if (!known_action) {
+            // A newer server may introduce actions this client cannot interpret.
+            // Do not apply its region override or force a reconnect; a transport
+            // close, if any, is handled by the normal signal-close path.
+            Log("SIGNAL", "LEAVE_ACTION_UNSUPPORTED",
+                "[Room] Ignoring unsupported " + detail);
         } else {
             if (leave.has_regions() && leave.regions().regions_size() > 0) {
                 std::vector<proto::RegionInfo> sorted_regions(
@@ -7326,7 +7334,7 @@ void Room::UpdateTrackStreamStates(
                     change.participant->sid(), change.publication->sid(),
                     IsRemoteMediaExpected(
                         snapshot, IsRemotePublicationSubscribed(change.publication)),
-                    change.state == TrackPublication::StreamState::Paused
+                    change.state != TrackPublication::StreamState::Active
                         ? telemetry::MediaExpectationReason::StreamPaused
                         : telemetry::MediaExpectationReason::StreamActive);
             }

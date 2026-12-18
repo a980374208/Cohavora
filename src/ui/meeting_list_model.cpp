@@ -195,9 +195,9 @@ QString MeetingListModel::statusText(OpenMeeting::MeetingStatus status) {
 	case OpenMeeting::MeetingStatus::Completed:
 		return QCoreApplication::translate("MeetingUI", "Ended");
 	case OpenMeeting::MeetingStatus::Unknown:
-		return QCoreApplication::translate("MeetingUI", "Unknown Status");
+		return QCoreApplication::translate("MeetingUI", "Unsupported");
 	}
-	return QCoreApplication::translate("MeetingUI", "Unknown Status");
+	return QCoreApplication::translate("MeetingUI", "Unsupported");
 }
 
 QString MeetingListModel::repeatText(

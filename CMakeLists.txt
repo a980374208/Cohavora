@@ -198,6 +198,7 @@ set(PROTO_FILES
     ${PROTO_DIR}/livekit_metrics.proto
     ${PROTO_DIR}/livekit_models.proto
     ${PROTO_DIR}/livekit_rtc.proto
+    ${PROTO_DIR}/wrapperspb/wrapperspb.proto
     ${PROTO_DIR}/openmeeting_meeting.proto
 )
 
@@ -266,6 +267,7 @@ set(PROTO_SRCS
     ${GEN_DIR}/livekit_metrics.pb.cc
     ${GEN_DIR}/livekit_models.pb.cc
     ${GEN_DIR}/livekit_rtc.pb.cc
+    ${GEN_DIR}/wrapperspb/wrapperspb.pb.cc
     ${GEN_DIR}/openmeeting_meeting.pb.cc
 )
 set(PROTO_HDRS
@@ -273,6 +275,7 @@ set(PROTO_HDRS
     ${GEN_DIR}/livekit_metrics.pb.h
     ${GEN_DIR}/livekit_models.pb.h
     ${GEN_DIR}/livekit_rtc.pb.h
+    ${GEN_DIR}/wrapperspb/wrapperspb.pb.h
     ${GEN_DIR}/openmeeting_meeting.pb.h
 )
 

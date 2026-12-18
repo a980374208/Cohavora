@@ -4,6 +4,15 @@
 
 namespace livekit::detail {
 
+// Optional extension: keep the public RoomListener vtable unchanged.
+class DataOriginListener : public RoomListener {
+public:
+    virtual void OnDataWithOrigin(const SenderContext& sender,
+                                  const std::vector<uint8_t>& payload,
+                                  std::shared_ptr<RemoteParticipant> participant,
+                                  const std::string& topic) = 0;
+};
+
 // An admitted server control can be followed immediately by a terminal Leave.
 // Offer it before participant queue retirement, without changing RoomListener ABI
 // or the ordered delivery of ordinary participant events.

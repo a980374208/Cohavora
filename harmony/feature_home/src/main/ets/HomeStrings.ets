@@ -29,6 +29,7 @@ addHomeStr('history_header', '最近会议与纪要 ({0})', 'Recent History & Mi
 addHomeStr('empty_history_title', '暂无历史会议记录', 'No Recent Meeting Records');
 addHomeStr('empty_history_hint', '参会结束并生成本地录制或 AI 纪要后将展示在这里', 'Completed meetings with recordings or AI minutes will appear here.');
 addHomeStr('status_live', '进行中', 'Live');
+addHomeStr('status_unsupported', '不支持', 'Unsupported');
 addHomeStr('status_scheduled', '已预约', 'Scheduled');
 addHomeStr('status_ended', '已结束', 'Ended');
 addHomeStr('status_cancelled', '已取消', 'Cancelled');

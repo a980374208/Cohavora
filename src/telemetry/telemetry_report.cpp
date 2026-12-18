@@ -418,34 +418,22 @@ Availability ProductChainAvailability(ProductChainStatus status) {
     return Availability::Unknown;
 }
 
-std::uint64_t DirectoryKnownSize(const std::filesystem::path& directory) {
-    std::uint64_t total = 0;
-    std::error_code error;
-    for (const auto* name : kReportFiles) {
-        const auto path = directory / name;
-        if (!std::filesystem::is_regular_file(path, error) || error) {
-            error.clear();
-            continue;
-        }
-        total += std::filesystem::file_size(path, error);
-        if (error) error.clear();
+bool RemoveKnownReport(const std::filesystem::path& directory,
+                       std::uint64_t* owned_bytes = nullptr) {
+#if defined(_WIN32)
+    for (const auto& path : {directory.parent_path(), directory}) {
+        const auto attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
     }
-    for (const auto* name : kReportTemporaryFiles) {
-        const auto path = directory / name;
-        if (!std::filesystem::is_regular_file(path, error) || error) {
-            error.clear();
-            continue;
-        }
-        total += std::filesystem::file_size(path, error);
-        if (error) error.clear();
-    }
-    return total;
-}
-
-bool RemoveKnownReport(const std::filesystem::path& directory) {
+#else
+    std::error_code sym_err;
+    if (std::filesystem::is_symlink(directory.parent_path(), sym_err) || sym_err ||
+        std::filesystem::is_symlink(directory, sym_err) || sym_err) return false;
+#endif
     std::error_code error;
     const bool recognized = std::filesystem::is_regular_file(
-        directory / "manifest.json", error) && !error;
+        std::filesystem::symlink_status(directory / "manifest.json", error)) && !error;
 #if defined(_WIN32)
     HANDLE handle = nullptr;
     if (recognized) {
@@ -458,14 +446,17 @@ bool RemoveKnownReport(const std::filesystem::path& directory) {
         handle, &CloseHandle);
 #endif
     error.clear();
-    for (const auto* name : kReportFiles) {
-        std::filesystem::remove(directory / name, error);
-        error.clear();
-    }
-    for (const auto* name : kReportTemporaryFiles) {
-        std::filesystem::remove(directory / name, error);
-        error.clear();
-    }
+    const auto remove_file = [&](const char* name) {
+        const auto path = directory / name;
+        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error))) return;
+        const auto size = std::filesystem::file_size(path, error);
+        if (error) return;
+        if (std::filesystem::remove(path, error) && owned_bytes) {
+            *owned_bytes -= (std::min)(*owned_bytes, static_cast<std::uint64_t>(size));
+        }
+    };
+    for (const auto* name : kReportFiles) remove_file(name);
+    for (const auto* name : kReportTemporaryFiles) remove_file(name);
 #if defined(_WIN32)
     close.reset();
 #endif
@@ -473,7 +464,9 @@ bool RemoveKnownReport(const std::filesystem::path& directory) {
     error.clear();
     const auto known_files_gone = std::all_of(
         kReportFiles.begin(), kReportFiles.end(), [&](const char* name) {
-            return !std::filesystem::exists(directory / name);
+            std::error_code ec;
+            const bool present = std::filesystem::exists(directory / name, ec);
+            return !ec && !present;
         });
     return recognized && known_files_gone;
 }
@@ -2110,7 +2103,6 @@ TelemetryDirectoryPublication PublishTelemetryDirectory(
 TelemetryExportResult WriteTelemetryReportAtomically(
     const std::vector<SafeTelemetryRecordPtr>& records,
     const std::filesystem::path& destination_root,
-    bool managed_history,
     const std::shared_ptr<std::atomic_bool>& cancelled) {
     TelemetryExportResult result;
     result.reason = "no_records";
@@ -2145,17 +2137,14 @@ TelemetryExportResult WriteTelemetryReportAtomically(
         return result;
     }
     const auto& final_record = expected;
-    const auto prefix = managed_history
-        ? "cohavora-telemetry-v1-" : "cohavora-telemetry-export-v1-";
+    constexpr auto prefix = "cohavora-telemetry-export-v1-";
     const auto name = prefix + std::to_string(final_record.captured_utc_ms) + "-" +
         final_record.anonymous_session_id;
     auto final_directory = destination_root / name;
     // The UI selects a parent directory, not the report's generated name.
     // Exporting an unchanged live snapshot twice must never replace evidence.
-    if (!managed_history) {
-        for (unsigned copy = 2; copy <= 16 && std::filesystem::exists(final_directory, error); ++copy)
-            final_directory = destination_root / (name + "-" + std::to_string(copy));
-    }
+    for (unsigned copy = 2; copy <= 16 && std::filesystem::exists(final_directory, error); ++copy)
+        final_directory = destination_root / (name + "-" + std::to_string(copy));
     const auto temporary = destination_root /
         (".cohavora-telemetry-tmp-" + final_record.anonymous_session_id);
     if (std::filesystem::exists(final_directory, error) ||
@@ -2709,21 +2698,8 @@ bool TelemetryHistoryStore::WorkerContext::ExportReport(
     std::int64_t last_utc_ms,
     std::string frame_trace_snapshot_json) {
     constexpr std::string_view v2 = "cohavora-telemetry-v2-";
-    constexpr std::string_view v1 = "cohavora-telemetry-v1-";
-    const auto suffix = record_id.starts_with(v2)
-        ? std::string_view(record_id).substr(v2.size())
-        : record_id.starts_with(v1)
-            ? std::string_view(record_id).substr(v1.size())
-            : std::string_view{};
-    const auto legacy_dash = suffix.find('-');
-    const bool valid_v1 = record_id.starts_with(v1) &&
-        legacy_dash != std::string_view::npos && legacy_dash > 0 &&
-        std::all_of(suffix.begin(), suffix.begin() + legacy_dash,
-            [](char ch) { return ch >= '0' && ch <= '9'; }) &&
-        suffix.size() == legacy_dash + 1 + 32;
-    const auto session = valid_v1
-        ? suffix.substr(legacy_dash + 1) : suffix;
-    if ((!record_id.starts_with(v2) && !valid_v1) ||
+    const auto session = std::string_view(record_id).substr((std::min)(record_id.size(), v2.size()));
+    if (!record_id.starts_with(v2) ||
         session.size() != 32 ||
         !std::all_of(session.begin(), session.end(),
             [](char ch) { return (ch >= '0' && ch <= '9') ||
@@ -2967,9 +2943,43 @@ void TelemetryHistoryStore::WorkerContext::RunLoop() {
                 if (!job.enabled) {
                     bool removed = true;
                     for (const auto& id : report_ids) {
-                        removed &= id.starts_with("cohavora-telemetry-v2-")
-                            ? RemoveTelemetryCheckpoint(root_ / id)
-                            : RemoveKnownReport(root_ / id);
+                    removed &= RemoveTelemetryCheckpoint(root_ / id);
+                    }
+                    std::error_code scan_err;
+                    if (std::filesystem::exists(root_, scan_err)) {
+                        if (scan_err || std::filesystem::is_symlink(root_, scan_err) || scan_err ||
+                            !std::filesystem::is_directory(root_, scan_err) || scan_err) {
+                            removed = false;
+                        } else {
+                            for (std::filesystem::directory_iterator it(root_, scan_err), end;
+                                 !scan_err && it != end; it.increment(scan_err)) {
+                                std::error_code entry_err;
+                                if (it->is_symlink(entry_err) || entry_err ||
+                                    !it->is_directory(entry_err) || entry_err) {
+                                    continue;
+                                }
+                                const auto name = it->path().filename().string();
+                                if (!IsRetiredTelemetryDirectory(name)) continue;
+                                if (!RemoveKnownReport(it->path())) {
+                                    const auto still_present = [&](const char* file) {
+                                        std::error_code file_err;
+                                        const auto status = std::filesystem::symlink_status(
+                                            it->path() / file, file_err);
+                                        if (status.type() == std::filesystem::file_type::not_found) {
+                                            return false;
+                                        }
+                                        return static_cast<bool>(file_err) || std::filesystem::exists(status);
+                                    };
+                                    if (std::any_of(kReportFiles.begin(), kReportFiles.end(), still_present) ||
+                                        std::any_of(kReportTemporaryFiles.begin(), kReportTemporaryFiles.end(), still_present)) {
+                                        removed = false;
+                                    }
+                                }
+                            }
+                            if (scan_err) removed = false;
+                        }
+                    } else if (scan_err) {
+                        removed = false;
                     }
                     if (!ClearTelemetryLossSummary(root_) || !removed) {
                         cleanup_failed = true;
@@ -3504,7 +3514,7 @@ void TelemetryHistoryStore::WorkerContext::HandleExport(Job job) {
                     records.push_back(item.record);
             }
             result = WriteTelemetryReportAtomically(
-                records, job.destination, false, job.cancelled);
+                records, job.destination, job.cancelled);
         }
     } catch (...) {
         result.reason = "export_exception";
@@ -3545,9 +3555,7 @@ void TelemetryHistoryStore::WorkerContext::HandleClear(Job job) {
                 [&](const auto& entry) { return entry.record_id == job.record_id; });
         }
         if (indexed) {
-            removed = job.record_id.starts_with("cohavora-telemetry-v2-")
-                ? RemoveTelemetryCheckpoint(root_ / job.record_id)
-                : RemoveKnownReport(root_ / job.record_id);
+                removed = RemoveTelemetryCheckpoint(root_ / job.record_id);
             if (removed) {
                 verified_checkpoints_.erase(job.record_id);
                 reason = "report_cleared";
@@ -3603,13 +3611,14 @@ void TelemetryHistoryStore::WorkerContext::RefreshAndPruneReports(
         std::uint64_t bytes = 0;
         std::filesystem::file_time_type modified{};
     };
-    struct LegacyTemporary {
+    struct CleanupCandidate {
         std::filesystem::path path;
         std::filesystem::file_time_type modified{};
     };
     std::vector<Candidate> candidates;
     std::vector<CorruptCandidate> corrupt_candidates;
-    std::vector<LegacyTemporary> legacy_temporary;
+    std::vector<CleanupCandidate> legacy_temporary;
+    std::vector<CleanupCandidate> retired_reports;
     std::uint64_t corrupt = 0;
     std::uint64_t unsupported = 0;
     std::uint64_t corrupt_bytes = 0;
@@ -3722,33 +3731,11 @@ void TelemetryHistoryStore::WorkerContext::RefreshAndPruneReports(
                 candidates.push_back({std::move(entry), it->path(), active_run});
                 continue;
             }
-            if (!id.starts_with("cohavora-telemetry-v1-")) continue;
-            try {
-                const auto manifest_path = it->path() / "manifest.json";
-                if (!std::filesystem::is_regular_file(manifest_path) ||
-                    std::filesystem::file_size(manifest_path) > 1024 * 1024) {
-                    ++corrupt;
-                    continue;
-                }
-                std::ifstream input(manifest_path, std::ios::binary);
-                Json manifest;
-                input >> manifest;
-                if (!input || manifest.value("schema", std::string{}) != kTelemetryReportSchema ||
-                    manifest.value("schema_version", 0u) != kTelemetryReportSchemaVersion ||
-                    manifest.value("integrity", Json::object()).value(
-                        "status", std::string{}) != "complete") {
-                    ++corrupt;
-                    continue;
-                }
-                TelemetryReportEntry entry;
-                entry.record_id = id;
-                entry.created_utc_ms = manifest.value("created_utc_ms", std::int64_t{0});
-                entry.record_count = manifest.value("record_count", std::uint64_t{0});
-                entry.complete = manifest.value("session_complete", false);
-                entry.size_bytes = DirectoryKnownSize(it->path());
-                candidates.push_back({std::move(entry), it->path()});
-            } catch (...) {
-                ++corrupt;
+            if (IsRetiredTelemetryDirectory(id)) {
+                ++unsupported;
+                const auto modified = it->last_write_time(error);
+                if (!error) retired_reports.push_back({it->path(), modified});
+                error.clear();
             }
         }
     }
@@ -3778,6 +3765,20 @@ void TelemetryHistoryStore::WorkerContext::RefreshAndPruneReports(
     const auto owned_bytes = TelemetryHistoryOwnedBytes(root_);
     std::uint64_t total = owned_bytes.value_or(0);
     bool accounting_failed = !owned_bytes;
+    // Only reclaim retired reports under quota pressure. Never parse or index their contents.
+    std::sort(retired_reports.begin(), retired_reports.end(),
+        [](const auto& a, const auto& b) { return a.modified < b.modified; });
+    for (const auto& item : retired_reports) {
+        if (Stopped()) return;
+        if (accounting_failed || (total <= maximum_bytes_ && reserve_bytes <= maximum_bytes_ - total)) break;
+        std::error_code item_error;
+        if (std::filesystem::is_symlink(item.path, item_error) || item_error) continue;
+        if (RemoveKnownReport(item.path, &total) &&
+            !std::filesystem::exists(item.path, item_error) && !item_error &&
+            unsupported > 0) {
+            --unsupported;
+        }
+    }
     const auto cutoff = UtcNowMs() -
         std::chrono::duration_cast<std::chrono::milliseconds>(retention_).count();
     for (auto& item : candidates) {
@@ -3794,9 +3795,7 @@ void TelemetryHistoryStore::WorkerContext::RefreshAndPruneReports(
         if (item.entry.created_utc_ms >= cutoff &&
             total <= maximum_bytes_ &&
             reserve_bytes <= maximum_bytes_ - total) continue;
-        const bool removed = item.entry.record_id.starts_with("cohavora-telemetry-v2-")
-            ? RemoveTelemetryCheckpoint(item.path)
-            : RemoveKnownReport(item.path);
+        const bool removed = RemoveTelemetryCheckpoint(item.path);
         if (removed) {
             verified_checkpoints_.erase(item.path.filename().string());
             // Other runs may have written since the scan, and the index size

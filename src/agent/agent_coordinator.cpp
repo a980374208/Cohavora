@@ -21,7 +21,6 @@
 namespace OpenMeeting {
 namespace {
 
-constexpr auto kProfilePrefix = "agent/profile/";
 constexpr auto kProfilesRootPrefix = "agent/profiles/";
 constexpr auto kProfilesIdsKey = "agent/profiles/ids";
 constexpr auto kProfilesActiveIdKey = "agent/profiles/activeId";
@@ -228,48 +227,6 @@ void saveSingleSpeechProfileToPrefix(QSettings &settings, const QString &prefix,
 	settings.setValue(prefix + QStringLiteral("resourceId"),
 		prof.resourceId.trimmed().isEmpty() ? QLatin1String(kDefaultSpeechResourceId) : prof.resourceId.trimmed());
 	settings.setValue(prefix + QStringLiteral("workspaceId"), prof.workspaceId.trimmed());
-}
-
-QString inferLegacySpeechProfileName(const QString &url, AgentSpeechProtocolMode proto) {
-	const QString cleanUrl = url.trimmed();
-	const QUrl parsed = QUrl::fromUserInput(cleanUrl);
-	const QString host = parsed.host().trimmed().toLower();
-	if (isElevenLabsAgentHost(parsed) || proto == AgentSpeechProtocolMode::ElevenLabsScribeWs) {
-		return QStringLiteral("ElevenLabs");
-	}
-	if (host.contains(QStringLiteral("deepgram.com")) || proto == AgentSpeechProtocolMode::DeepgramWs) {
-		return QStringLiteral("Deepgram");
-	}
-	if (host.contains(QStringLiteral("assemblyai.com")) || proto == AgentSpeechProtocolMode::AssemblyAiV3Ws) {
-		return QStringLiteral("AssemblyAI");
-	}
-	if (isGroqAgentHost(host)) {
-		return QStringLiteral("Groq");
-	}
-	if (host.contains(QStringLiteral("bytedance.com")) ||
-		host.contains(QStringLiteral("volces.com")) ||
-		proto == AgentSpeechProtocolMode::VolcengineBigModelWs) {
-		return QCoreApplication::translate("MeetingUI", "Volcengine SAUC");
-	}
-	if (isDashScopeAgentHost(parsed) ||
-		proto == AgentSpeechProtocolMode::DashScopeInferenceWs ||
-		proto == AgentSpeechProtocolMode::DashScopeQwenRealtimeWs ||
-		proto == AgentSpeechProtocolMode::DashScopeMultimodal) {
-		return QStringLiteral("DashScope");
-	}
-	if (host.contains(QStringLiteral("openai.com")) || proto == AgentSpeechProtocolMode::OpenAiRealtimeWs) {
-		return QStringLiteral("OpenAI");
-	}
-	if (isXaiAgentHost(parsed) || proto == AgentSpeechProtocolMode::XaiSttWs) {
-		return QStringLiteral("xAI");
-	}
-	if (isGoogleGeminiAgentHost(parsed) || proto == AgentSpeechProtocolMode::GeminiLiveWs) {
-		return QStringLiteral("Google Gemini Live");
-	}
-	if (!host.isEmpty()) {
-		return host;
-	}
-	return QCoreApplication::translate("MeetingUI", "Default Speech");
 }
 
 QString extractToolResultSummary(const QString &jsonText, int maxLen = 120) {
@@ -667,8 +624,11 @@ void AgentCoordinator::loadProfileFromSettings() {
 		_profiles.push_back(loadSingleProfileFromPrefix(*_settings, profileSettingsPrefix(cleanId), cleanId));
 	}
 	if (_profiles.isEmpty()) {
-		_profiles.push_back(loadSingleProfileFromPrefix(
-			*_settings, QLatin1String(kProfilePrefix), QStringLiteral("default")));
+		AgentProfile defaultProfile;
+		defaultProfile.id = QStringLiteral("default");
+		defaultProfile.name = QStringLiteral("Custom Agent");
+		defaultProfile.systemPrompt = defaultSystemPrompt();
+		_profiles.push_back(std::move(defaultProfile));
 	}
 	const QString activeId = _settings->value(QLatin1String(kProfilesActiveIdKey)).toString().trimmed();
 	_profile = _profiles.front();
@@ -704,52 +664,14 @@ void AgentCoordinator::loadProfileFromSettings() {
 			*_settings, speechProfileSettingsPrefix(cleanId), cleanId));
 	}
 	if (_speechProfiles.isEmpty()) {
-		const QString legacyUrl = _settings->value(QStringLiteral("agent/dictationSttBaseUrl")).toString().trimmed();
-		const AgentSpeechProtocolMode legacyProto = agentSpeechProtocolModeFromInt(
-			_settings->value(
-				QStringLiteral("agent/dictationSpeechProtocol"),
-				static_cast<int>(AgentSpeechProtocolMode::Auto)).toInt());
-		const QString legacyModel = _settings->value(QStringLiteral("agent/dictationSttModel")).toString().trimmed();
-		QString legacyResourceId = _settings->value(
-			QStringLiteral("agent/dictationSttResourceId"),
-			QLatin1String(kDefaultSpeechResourceId)).toString().trimmed();
-		if (legacyResourceId.isEmpty()) {
-			legacyResourceId = QLatin1String(kDefaultSpeechResourceId);
-		}
-		const QString legacyWorkspace = _settings->value(QStringLiteral("agent/dictationSttWorkspace")).toString().trimmed();
-
-		const bool hasCustomUrl = !legacyUrl.isEmpty();
-		const bool hasLegacySttKey = _secretStore.hasApiKey(
-			QStringLiteral("default_stt"), KeyStoragePolicy::EncryptedStore);
-		const bool hasLegacyAppKey = _secretStore.hasApiKey(
-			QStringLiteral("default_stt_app"), KeyStoragePolicy::EncryptedStore);
-		const bool isDedicatedThirdParty =
-			legacyProto == AgentSpeechProtocolMode::DeepgramWs ||
-			legacyProto == AgentSpeechProtocolMode::AssemblyAiV3Ws ||
-			legacyProto == AgentSpeechProtocolMode::VolcengineBigModelWs ||
-			legacyProto == AgentSpeechProtocolMode::ElevenLabsScribeWs;
-
 		AgentSpeechProfile initial;
 		initial.id = QStringLiteral("default_stt");
-		initial.resourceId = legacyResourceId;
-		initial.workspaceId = legacyWorkspace;
-		if (hasCustomUrl || hasLegacySttKey || hasLegacyAppKey || isDedicatedThirdParty) {
-			_speechSourceMode = AgentSpeechSourceMode::CustomProfile;
-			initial.name = inferLegacySpeechProfileName(legacyUrl, legacyProto);
-			initial.protocol = legacyProto;
-			initial.baseUrl = legacyUrl;
-			initial.model = legacyModel;
-			_followChatSpeechProtocol = AgentSpeechProtocolMode::Auto;
-			_followChatSpeechModel.clear();
-		} else {
-			_speechSourceMode = AgentSpeechSourceMode::FollowChat;
-			initial.name = QCoreApplication::translate("MeetingUI", "Default Speech");
-			initial.protocol = AgentSpeechProtocolMode::Auto;
-			initial.baseUrl.clear();
-			initial.model.clear();
-			_followChatSpeechProtocol = legacyProto;
-			_followChatSpeechModel = legacyModel;
-		}
+		initial.resourceId = QLatin1String(kDefaultSpeechResourceId);
+		_speechSourceMode = AgentSpeechSourceMode::FollowChat;
+		initial.name = QCoreApplication::translate("MeetingUI", "Default Speech");
+		initial.protocol = AgentSpeechProtocolMode::Auto;
+		_followChatSpeechProtocol = AgentSpeechProtocolMode::Auto;
+		_followChatSpeechModel.clear();
 		initial = normalizeSpeechProfileValues(initial, QStringLiteral("default_stt"));
 		_speechProfiles.push_back(initial);
 		_speechProfile = initial;
@@ -794,7 +716,6 @@ void AgentCoordinator::saveProfileToSettings() const {
 	}
 	_settings->setValue(QLatin1String(kProfilesIdsKey), ids);
 	_settings->setValue(QLatin1String(kProfilesActiveIdKey), _profile.id);
-	saveSingleProfileToPrefix(*_settings, QLatin1String(kProfilePrefix), _profile);
 	_settings->sync();
 }
 

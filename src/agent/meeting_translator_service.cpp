@@ -189,19 +189,23 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 	_lastError.clear();
 	_consecutiveFailures = 0;
 
-	if (!_meetingCoordinator || _meetingCoordinator->state() != MeetingState::InMeeting) {
-		_lastError = QCoreApplication::translate(
-			"MeetingUI", "Join a meeting before starting live translation.");
+	const auto failStart = [this](const QString &message) {
+		if (_remoteObserverId != 0) {
+			unbindAudioSources();
+		}
+		_lastError = message;
 		setState(MeetingTranslatorState::Error);
 		emit errorOccurred(_lastError);
 		return false;
+	};
+
+	if (!_meetingCoordinator || _meetingCoordinator->state() != MeetingState::InMeeting) {
+		return failStart(QCoreApplication::translate(
+			"MeetingUI", "Join a meeting before starting live translation."));
 	}
 	if (!_agentCoordinator) {
-		_lastError = QCoreApplication::translate(
-			"MeetingUI", "Copilot coordinator is unavailable.");
-		setState(MeetingTranslatorState::Error);
-		emit errorOccurred(_lastError);
-		return false;
+		return failStart(QCoreApplication::translate(
+			"MeetingUI", "Copilot coordinator is unavailable."));
 	}
 
 	const AgentSpeechProtocolMode effectiveProto = _agentCoordinator->effectiveDictationSpeechProtocol();
@@ -211,40 +215,28 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 		QString cfgErr;
 		(void)_agentCoordinator->buildStreamingAsrConfig(&cfgErr);
 		if (!cfgErr.isEmpty()) {
-			_lastError = cfgErr;
-			setState(MeetingTranslatorState::Error);
-			emit errorOccurred(_lastError);
-			return false;
+			return failStart(cfgErr);
 		}
 	} else {
 		QString sttKeyErr;
 		(void)_agentCoordinator->loadApiKeyForSpeech(&sttKeyErr);
 		if (!sttKeyErr.isEmpty()) {
-			_lastError = sttKeyErr;
-			setState(MeetingTranslatorState::Error);
-			emit errorOccurred(_lastError);
-			return false;
+			return failStart(sttKeyErr);
 		}
 		const QString sttUrl = _agentCoordinator->dictationSttBaseUrl().trimmed().isEmpty()
 			? _agentCoordinator->profile().baseUrl.trimmed()
 			: _agentCoordinator->dictationSttBaseUrl().trimmed();
 		if (sttUrl.isEmpty()) {
-			_lastError = QCoreApplication::translate(
-				"MeetingUI", "Configure a Speech-to-Text (STT) or Copilot endpoint in Settings before starting live translation.");
-			setState(MeetingTranslatorState::Error);
-			emit errorOccurred(_lastError);
-			return false;
+			return failStart(QCoreApplication::translate(
+				"MeetingUI", "Configure a Speech-to-Text (STT) or Copilot endpoint in Settings before starting live translation."));
 		}
 	}
 
 	if (_config.translateEnabled && !_config.targetLanguage.trimmed().isEmpty()) {
 		if (!_agentCoordinator->isTranslationTargetConfigured(
 				_config.translationProfileId, _config.translationModelOverride)) {
-			_lastError = QCoreApplication::translate(
-				"MeetingUI", "Configure Copilot Base URL and Model in Settings to enable translation.");
-			setState(MeetingTranslatorState::Error);
-			emit errorOccurred(_lastError);
-			return false;
+			return failStart(QCoreApplication::translate(
+				"MeetingUI", "Configure Copilot Base URL and Model in Settings to enable translation."));
 		}
 	}
 
@@ -273,8 +265,9 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 	_sttQueue.clear();
 	_translateQueue.clear();
 
+	unbindAudioSources();
 	const auto gate = _callbackGate;
-	_meetingCoordinator->setRemoteAudioFrameCallback(
+	_remoteObserverId = _meetingCoordinator->addRemoteAudioFrameObserver(
 		[this, gate, gen](
 				const QString &speakerIdentity,
 				const QString &speakerName,
@@ -300,6 +293,7 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 void MeetingTranslatorService::stop() {
 	if (_state == MeetingTranslatorState::Stopped &&
 		!_localMicSubscription &&
+		_remoteObserverId == 0 &&
 		_inFlightStt.isEmpty() &&
 		_inFlightTranslate.isEmpty() &&
 		_speakerPool.empty() &&
@@ -386,9 +380,10 @@ void MeetingTranslatorService::unbindAudioSources() {
 		_localMicSubscription->disconnect();
 		_localMicSubscription.reset();
 	}
-	if (_meetingCoordinator) {
-		_meetingCoordinator->setRemoteAudioFrameCallback(nullptr);
+	if (_meetingCoordinator && _remoteObserverId) {
+		_meetingCoordinator->removeRemoteAudioFrameObserver(_remoteObserverId);
 	}
+	_remoteObserverId = 0;
 }
 
 std::vector<int16_t> MeetingTranslatorService::resampleTo16kMono(

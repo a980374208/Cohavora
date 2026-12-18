@@ -19,6 +19,16 @@
 namespace OpenMeeting {
 
 struct LoginClientMetadata {
+    static QString desktopPlatformName() {
+#if defined(Q_OS_WIN)
+        return QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+        return QStringLiteral("macos");
+#else
+        return QStringLiteral("linux");
+#endif
+    }
+
     QString deviceId;
     QString platform;
     QString deviceName;
@@ -206,6 +216,7 @@ private:
                          int attempt);
 
     QString _baseUrl;
+    QString _standaloneDeviceId;
     QString _token;
     UserInfo _currentUser;
     quint64 _authRevision = 0;

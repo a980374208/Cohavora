@@ -32,6 +32,8 @@ reg('error_encrypted_join', '加密会议需要可用的加密后端和本次会
 reg('invite_key_confirmation_failed', '端到端加密会议密钥确认失败，无法接受邀请。', 'Encrypted meeting key confirmation failed.');
 reg('error_media_join', '会议媒体初始化失败。', 'Meeting media initialization failed.');
 reg('error_share_capture', '屏幕共享未启动或已被系统停止。', 'Screen capture did not start or was stopped by the system.');
+reg('meeting_credentials_incomplete', '会议 ID 或入会凭据缺失', 'Missing meeting ID or join credentials');
+reg('call_unsupported', '不支持的通话类型', 'Unsupported call type');
 reg('error_share_emulator_unsupported', '当前鸿蒙模拟器缺少系统录屏授权服务（screenrecorder），无法启动屏幕共享，请使用鸿蒙真机测试。', 'HarmonyOS Emulator does not include the system screen-capture consent service (screenrecorder). Please test screen sharing on a real HarmonyOS device.');
 reg('error_share_consent_canceled', '已取消屏幕共享授权。', 'Screen sharing authorization was canceled.');
 reg('error_share_consent_timeout', '等待系统录屏授权超时，请确认设备支持屏幕录制并重试。', 'Timed out waiting for system screen-capture consent. Ensure this device supports screen capture and retry.');
@@ -96,6 +98,10 @@ reg('disconnect_generic', '通话已断开：{0}', 'Call disconnected: {0}');
 // Media & Hardware Diagnostics
 reg('media_mic_permission_required', '需要麦克风权限才能开启语音', 'Microphone permission is required for audio.');
 reg('media_camera_permission_required', '需要摄像头权限才能开启视频', 'Camera permission is required for video.');
+reg('media_mod_host_muted_mic', '主持人已将你静音', 'The host muted your microphone.');
+reg('media_mod_host_requested_mic', '主持人邀请你开启麦克风', 'The host asks you to turn on your microphone.');
+reg('media_mod_host_disabled_cam', '主持人已关闭你的摄像头', 'The host turned off your camera.');
+reg('media_mod_host_requested_cam', '主持人邀请你开启摄像头', 'The host asks you to turn on your camera.');
 reg('media_mic_publish_failed', '麦克风音频发布失败，已关闭麦克风，请重试', 'Failed to publish microphone audio. Microphone has been turned off; please retry.');
 reg('media_camera_publish_failed', '摄像头视频发布失败，已关闭摄像头，请重试', 'Failed to publish camera video. Camera has been turned off; please retry.');
 reg('media_screen_share_permission_required', '需要录屏授权才能共享屏幕', 'Screen capture consent is required to share screen.');

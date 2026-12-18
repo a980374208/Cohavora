@@ -141,18 +141,6 @@ public:
     void Reset();
     const SessionLifecycleSnapshot& snapshot() const { return _snapshot; }
 
-    /**
-     * Synchronizes lifecycle state for legacy host inspection test fixtures
-     * that synthesize partial coordinator state directly. Production paths must
-     * drive transitions exclusively via lifecycle events.
-     */
-    void ForceSyncForHostTest(
-        const SessionStartConfig& config,
-        SessionPhase phase,
-        StartupOutcome outcome,
-        bool reconnect_pending,
-        bool listen_only);
-
 private:
     TransitionResult RejectStale(std::uint32_t actions = kActionNone);
     TransitionResult RejectIdempotent();

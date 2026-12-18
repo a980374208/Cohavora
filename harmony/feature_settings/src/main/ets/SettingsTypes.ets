@@ -83,6 +83,16 @@ export class SettingsNavRequest {
 }
 
 export interface SettingsCallbacks {
+  onBackHandlerRegister?: (fn: () => boolean) => void;
+  onSubPageChanged?: (inSubPage: boolean) => void;
+  onToggleBiometric?: (enabled: boolean) => void;
+  onLogoutWithChoice?: (choice: number) => void;
+  onSelectDenoiseMode?: (mode: string) => void;
+  onImportChvpack?: (sandboxPath: string, requireE2eeSignature: boolean) => void;
+  onRefreshMediaPluginCatalog?: () => void;
+  onSetMediaPluginActive?: (pluginId: string, active: boolean) => void;
+  onRefreshAudioDiagnostics?: () => void;
+  onOpenVideoEffects?: () => void;
   onUpdateSettings: (next: UserSettings) => void;
   onSelectAppearance: (mode: AppearanceMode) => void;
   onSelectLanguage: (lang: AppLanguage) => void;

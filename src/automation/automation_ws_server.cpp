@@ -1,4 +1,5 @@
 #include "src/automation/automation_ws_server.h"
+#include "src/core/wire_compatibility.h"
 #include "src/telemetry/live_resources.h"
 #if defined(__ANDROID__)
 #include "src/rtc/android/media_resource_probe.h"
@@ -385,18 +386,39 @@ private:
     }
 
     void HandleTextMessage(const std::string& payload) {
-        nlohmann::json doc = nlohmann::json::parse(payload, nullptr, false);
+        nlohmann::json doc = cohavora::wire::ParseEnvelope(payload);
         if (doc.is_discarded() || !doc.is_object()) {
             CloseWithCode(kWsCloseProtocolError, "Expected JSON object.");
             return;
         }
-        if (!doc.contains("op") || !doc["op"].is_number_integer()) {
+        if (!doc.contains("op") || !doc["op"].is_number_unsigned() ||
+            doc["op"].get<std::uint64_t>() > 255) {
             CloseWithCode(kWsCloseProtocolError, "Missing integer op field.");
             return;
         }
         const int op = doc["op"].get<int>();
         const nlohmann::json data =
             (doc.contains("d") && doc["d"].is_object()) ? doc["d"] : nlohmann::json::object();
+
+        // Validate the entire batch before dispatching even the first request.
+        const auto supported = [](const nlohmann::json& obj, bool inherited) {
+            return cohavora::wire::Negotiate(obj, kProtocolRpcVersion, "rpcVersion", inherited) ==
+                   cohavora::wire::Compatibility::Supported;
+        };
+        const bool identify = op == static_cast<int>(OpCode::Identify);
+        if (!supported(doc, true) || !supported(data, !identify)) {
+            CloseWithCode(kObsCloseUnsupportedRpc, "Unsupported RPC contract.");
+            return;
+        }
+        if (op == static_cast<int>(OpCode::RequestBatch) && data.contains("requests") &&
+            data["requests"].is_array()) {
+            for (const auto& item : data["requests"]) {
+                if (item.is_object() && !supported(item, true)) {
+                    CloseWithCode(kObsCloseUnsupportedRpc, "Unsupported batch contract.");
+                    return;
+                }
+            }
+        }
 
         switch (op) {
         case static_cast<int>(OpCode::Identify):
@@ -420,11 +442,6 @@ private:
     void HandleIdentify(const nlohmann::json& data) {
         if (identified_.load(std::memory_order_acquire)) {
             CloseWithCode(kObsCloseAlreadyIdentified, "Client already identified.");
-            return;
-        }
-        if (!data.contains("rpcVersion") || !data["rpcVersion"].is_number_integer() ||
-            data["rpcVersion"].get<int>() != kProtocolRpcVersion) {
-            CloseWithCode(kObsCloseUnsupportedRpc, "Unsupported rpcVersion.");
             return;
         }
         if (!data.contains("authentication") || !data["authentication"].is_string()) {

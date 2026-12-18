@@ -2444,7 +2444,9 @@ fun MeetingScreen(
                     .cohavoraSemanticsRoot()
                     .then(
                         when (sheet) {
-                            MeetingSheet.More -> Modifier.testTag(CohavoraTestTags.MEETING_MORE_SHEET)
+                            MeetingSheet.More -> Modifier
+                                .testTag(CohavoraTestTags.MEETING_MORE_SHEET)
+                                .verticalScroll(rememberScrollState())
                             MeetingSheet.AudioOutputPicker -> Modifier.testTag(CohavoraTestTags.MEETING_AUDIO_ROUTE_SHEET)
                             MeetingSheet.LeaveConfirm -> Modifier.testTag(CohavoraTestTags.MEETING_LEAVE_CONFIRM_SHEET)
                             MeetingSheet.DtmfKeypad -> Modifier.testTag(CohavoraTestTags.MEETING_DTMF_SHEET)
@@ -4267,10 +4269,10 @@ private fun TelemetrySheetContent(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QosStatMiniCard("RTT", if (qos.rttMs >= 0.0) "${qos.rttMs.toInt()} ms" else "-", Modifier.weight(1f))
             QosStatMiniCard(tr(S.meeting_telemetry_jitter), if (qos.jitterMs >= 0.0) String.format(Locale.US, "%.1f ms", qos.jitterMs) else "-", Modifier.weight(1f))
-            QosStatMiniCard(tr(S.meeting_telemetry_loss), if (qos.packetLossPercent >= 0.0) String.format(Locale.US, "%.1f%%", qos.packetLossPercent) else "-", Modifier.weight(1f))
+            QosStatMiniCard(tr(S.meeting_telemetry_loss), if (qos.packetLossPercent >= 0.0) String.format(Locale.US, "%.1f%%", qos.packetLossPercent) else tr(S.meeting_ft_kind_unavailable), Modifier.weight(1f))
             QosStatMiniCard(
                 tr(S.meeting_telemetry_throughput),
-                if (qos.available && qos.uplinkKbps >= 0 && qos.downlinkKbps >= 0) "${qos.uplinkKbps}/${qos.downlinkKbps}k" else "—",
+                if (qos.available && qos.uplinkKbps >= 0 && qos.downlinkKbps >= 0) "${qos.uplinkKbps}/${qos.downlinkKbps}k" else tr(S.meeting_ft_kind_unavailable),
                 Modifier.weight(1f)
             )
         }
@@ -4293,7 +4295,7 @@ private fun TelemetrySheetContent(
                     Text(
                         if (qos.available && qos.uplinkKbps >= 0 && qos.downlinkKbps >= 0) {
                             tr(S.meeting_telemetry_bitrate_legend, qos.uplinkKbps, qos.downlinkKbps)
-                        } else "—",
+                        } else tr(S.meeting_ft_kind_unavailable),
                         color = p.textSub,
                         fontSize = 10.5.sp
                     )
@@ -4321,10 +4323,10 @@ private fun TelemetrySheetContent(
 
             TelemetryTab.Video -> {
                 Text(tr(S.meeting_pipeline_title), color = p.text, fontWeight = FontWeight.Bold)
-                if (qos.pipelineLatency.isEmpty()) {
+                if (qos.pipelineLatencyV2.isEmpty()) {
                     Text(tr(S.meeting_pipeline_waiting), color = p.textSub)
                 }
-                qos.pipelineLatency.forEach { row ->
+                qos.pipelineLatencyV2.forEach { row ->
                     val rowTitle = when {
                         row.trackIndex > 0L -> tr(
                             if (row.local) S.meeting_pipeline_local_indexed else S.meeting_pipeline_remote_indexed,
@@ -4434,11 +4436,11 @@ private fun TelemetrySheetContent(
                     QosKeyValueRow(tr(S.meeting_telemetry_audio_codec), qos.audioCodec.ifBlank { "opus" })
                     QosKeyValueRow(
                         tr(S.meeting_telemetry_jitter_buffer),
-                        if (qos.audioJitterBufferMs >= 0.0) String.format(Locale.US, "%.1f ms", qos.audioJitterBufferMs) else "-"
+                        if (qos.audioJitterBufferMs >= 0.0) String.format(Locale.US, "%.1f ms", qos.audioJitterBufferMs) else tr(S.meeting_ft_kind_unavailable)
                     )
                     QosKeyValueRow(
                         tr(S.meeting_telemetry_plc_rate),
-                        if (qos.audioConcealmentPercent >= 0.0) String.format(Locale.US, "%.2f%%", qos.audioConcealmentPercent) else "-"
+                        if (qos.audioConcealmentPercent >= 0.0) String.format(Locale.US, "%.2f%%", qos.audioConcealmentPercent) else tr(S.meeting_ft_kind_unavailable)
                     )
                     QosKeyValueRow(
                         tr(S.meeting_telemetry_plc_samples),

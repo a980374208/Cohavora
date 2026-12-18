@@ -85,7 +85,6 @@ struct ToolInvocationPresentation {
 struct RegisteredTool {
 	AgentToolDefinition definition;
 	bool exposedInToolDefinitions = true;
-	bool legacyToolDefinitions = true;
 	std::function<bool(const AgentToolViewContext &ctx)> isAvailable;
 	std::function<AgentToolResult(const QJsonObject &args, const AgentToolViewContext &ctx)> executeReadOnly;
 	std::function<bool(
@@ -109,12 +108,6 @@ public:
 
 	[[nodiscard]] QVector<AgentToolDefinition> toolDefinitions(
 		const AgentToolViewContext &ctx) const;
-
-	// Legacy scope-filter overload retained for existing callers/tests.
-	[[nodiscard]] QVector<AgentToolDefinition> toolDefinitions(
-		bool includeMeetingTools,
-		bool includeCatalogTools = false,
-		bool includeClientPreferenceTools = false) const;
 
 	[[nodiscard]] std::optional<AgentToolDefinition> findTool(const QString &name) const;
 	[[nodiscard]] bool isToolAvailable(const QString &name, const AgentToolViewContext &ctx) const;

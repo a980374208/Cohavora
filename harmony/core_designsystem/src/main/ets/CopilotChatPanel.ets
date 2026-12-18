@@ -251,9 +251,6 @@ function collectPendingActions(msg: CopilotMessageUi): Array<CopilotPendingActio
       }
     }
   }
-  if (msg.pendingAction !== undefined && !seen.has(msg.pendingAction.id)) {
-    out.push(msg.pendingAction);
-  }
   return out;
 }
 

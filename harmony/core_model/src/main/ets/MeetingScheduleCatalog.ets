@@ -1,4 +1,5 @@
 export enum MeetingRecordStatus {
+  UNKNOWN = 'unknown',
   SCHEDULED = 'scheduled',
   IN_PROGRESS = 'in_progress',
   ENDED = 'ended',

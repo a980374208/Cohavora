@@ -245,16 +245,19 @@ struct PollHandoverSnapshot {
 
 [[nodiscard]] std::optional<std::string> EncodeCastRpcRequest(const PollCastRpcRequest& req);
 [[nodiscard]] std::optional<PollCastRpcRequest> DecodeCastRpcRequest(std::string_view raw_json);
+[[nodiscard]] std::optional<PollCastRpcRequest> DecodeCastRpcRequest(std::string_view raw_json, bool& unsupported);
 [[nodiscard]] std::string EncodeCastRpcResponse(const PollCastRpcResponse& resp);
 [[nodiscard]] std::optional<PollCastRpcResponse> DecodeCastRpcResponse(std::string_view raw_json);
 
 [[nodiscard]] std::optional<std::string> EncodeManageRpcRequest(const PollManageRpcRequest& req);
 [[nodiscard]] std::optional<PollManageRpcRequest> DecodeManageRpcRequest(std::string_view raw_json);
+[[nodiscard]] std::optional<PollManageRpcRequest> DecodeManageRpcRequest(std::string_view raw_json, bool& unsupported);
 [[nodiscard]] std::string EncodeManageRpcResponse(const PollManageRpcResponse& resp);
 [[nodiscard]] std::optional<PollManageRpcResponse> DecodeManageRpcResponse(std::string_view raw_json);
 
 [[nodiscard]] std::optional<std::string> EncodeSyncRpcRequest(const PollSyncRpcRequest& req);
 [[nodiscard]] std::optional<PollSyncRpcRequest> DecodeSyncRpcRequest(std::string_view raw_json);
+[[nodiscard]] std::optional<PollSyncRpcRequest> DecodeSyncRpcRequest(std::string_view raw_json, bool& unsupported);
 [[nodiscard]] std::optional<std::string> EncodeSyncRpcResponse(const PollSyncRpcResponse& resp);
 [[nodiscard]] std::optional<PollSyncRpcResponse> DecodeSyncRpcResponse(std::string_view raw_json);
 

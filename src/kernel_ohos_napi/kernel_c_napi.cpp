@@ -1017,13 +1017,14 @@ void CallRemoteAudioFrameJs(napi_env env, napi_value js_cb, void*, void* data) {
 
 void CallDataReceivedJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
-    if (!env || !js_cb || !p) return;
-    napi_value argv[3] = {
-        MakeString(env, p->s1.c_str()),
-        MakeString(env, p->s2.c_str()),
+    if (!env || !js_cb || !p || IsEnvDestroying(env)) return;
+    napi_value argv[4] = {
+        MakeStringView(env, p->s1),
+        MakeStringView(env, p->s2),
         MakeUint8Array(env, p->bytes.data(), p->bytes.size()),
+        MakeInt32(env, p->i1),
     };
-    CallSafe(env, js_cb, 3, argv);
+    CallSafe(env, js_cb, 4, argv);
 }
 
 void CallDataTrackPubJs(napi_env env, napi_value js_cb, void*, void* data) {
@@ -1531,11 +1532,12 @@ void OnRemoteAudioFrame(const char* pid, const char* sid,
     FireTsfn(box, &RoomBox::on_remote_audio, std::move(p));
 }
 
-void OnDataReceived(const char* pid, const char* topic,
-                    const uint8_t* payload, size_t len, void* ud) {
+void OnDataReceived(uint32_t origin, const char* pid, size_t pid_len,
+                    const char* topic, size_t topic_len, const uint8_t* payload, size_t len, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
-    p->s1 = pid ? pid : "";
-    p->s2 = topic ? topic : "";
+    p->i1 = static_cast<int32_t>(origin);
+    p->s1.assign(pid ? pid : "", pid ? pid_len : 0);
+    p->s2.assign(topic ? topic : "", topic ? topic_len : 0);
     if (payload && len > 0) p->bytes.assign(payload, payload + len);
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_data_received, std::move(p));
 }
@@ -2228,7 +2230,6 @@ napi_value MakeStatsResult(napi_env env,
                            cohavora_status st,
                            const cohavora_room_stats_snapshot_v2& v2,
                            uint64_t remote_dt_dropped_frames = 0,
-                           const std::string& pipeline_latency = "[]",
                            const std::string& pipeline_latency_v2 = "[]") {
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
@@ -2286,7 +2287,6 @@ napi_value MakeStatsResult(napi_env env,
         SetProp(env, stats, "qualityLimitationReason", MakeString(env, s.quality_limitation_reason));
         SetProp(env, stats, "transportProtocol", MakeString(env, s.transport_protocol));
         SetProp(env, stats, "remoteDataTrackDroppedFrames", MakeUint64Number(env, remote_dt_dropped_frames));
-        SetProp(env, stats, "pipelineLatencyJson", MakeString(env, pipeline_latency.c_str()));
         SetProp(env, stats, "pipelineLatencyV2Json", MakeString(env, pipeline_latency_v2.c_str()));
         SetProp(env, obj, "stats", stats);
     } else {
@@ -2302,7 +2302,6 @@ struct RoomStatsRequest {
     cohavora_status status = COHAVORA_STATUS_INVALID_STATE;
     cohavora_room_stats_snapshot_v2 snapshot{};
     uint64_t remote_data_track_dropped_frames = 0;
-    std::string pipeline_latency = "[]";
     std::string pipeline_latency_v2 = "[]";
 };
 
@@ -2320,11 +2319,6 @@ napi_value NapiRoomGetStatsSnapshot(napi_env env, napi_callback_info info) {
         if (!req->box->destroyed.load(std::memory_order_acquire)) {
             req->status = cohavora_room_get_stats_snapshot_v2(req->box->room, &req->snapshot);
             if (req->status == COHAVORA_STATUS_OK) {
-                char pipeline[32768]{};
-                if (cohavora_room_get_pipeline_latency_snapshot_v1(req->box->room, pipeline, sizeof(pipeline)) ==
-                        COHAVORA_STATUS_OK) {
-                    req->pipeline_latency = pipeline;
-                }
                 req->pipeline_latency_v2 = ReadPipelineLatencyV2Json(req->box->room);
             }
             if (req->box->remote_data_track_dropped_frames) {
@@ -2340,7 +2334,6 @@ napi_value NapiRoomGetStatsSnapshot(napi_env env, napi_callback_info info) {
                 status == napi_ok ? req->status : COHAVORA_STATUS_INTERNAL_ERROR,
                 req->snapshot,
                 req->remote_data_track_dropped_frames,
-                req->pipeline_latency,
                 req->pipeline_latency_v2));
             napi_delete_async_work(env, req->work);
         }
@@ -3556,11 +3549,13 @@ napi_value NapiRoomSetDataCallbacks(napi_env env, napi_callback_info info) {
         box->ReleaseDataCallbacks();
     }
     if (argc < 2 || IsNullOrUndefined(env, argv[1])) {
-        return MakeInt32(env, cohavora_room_set_data_callbacks(box->room, nullptr));
+        return MakeInt32(env, cohavora_room_set_data_callbacks_v2(box->room, nullptr));
     }
 
     napi_value cbs = argv[1];
-    cohavora_room_data_callbacks cb{};
+    cohavora_room_data_callbacks_v2 data{};
+    data.struct_size = sizeof(data);
+    auto& cb = data.common;
     cb.struct_size = sizeof(cb);
     cb.user_data = box;
     {
@@ -3568,7 +3563,7 @@ napi_value NapiRoomSetDataCallbacks(napi_env env, napi_callback_info info) {
         if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onDataReceived"),
                                      "lk_data_rx", &CallDataReceivedJs, nullptr,
                                      &box->on_data_received)) {
-            cb.on_data_received = &OnDataReceived;
+            data.on_data_received = &OnDataReceived;
         }
         if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onRemoteDataTrackPublished"),
                                      "lk_dt_pub", &CallDataTrackPubJs, nullptr,
@@ -3596,7 +3591,7 @@ napi_value NapiRoomSetDataCallbacks(napi_env env, napi_callback_info info) {
             cb.on_sip_dtmf_received = &OnSipDtmf;
         }
     }
-    return MakeInt32(env, cohavora_room_set_data_callbacks(box->room, &cb));
+    return MakeInt32(env, cohavora_room_set_data_callbacks_v2(box->room, &data));
 }
 
 napi_value NapiRoomPublishDtmf(napi_env env, napi_callback_info info) {

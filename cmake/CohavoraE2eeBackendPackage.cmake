@@ -4,7 +4,7 @@
 if(COHAVORA_E2EE_BACKEND_PROFILE)
     set(e2ee_profile_path "${COHAVORA_E2EE_BACKEND_PROFILE}")
 else()
-    set(e2ee_profile_path "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/e2ee-backend-profile.json")
+    set(e2ee_profile_path "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/e2ee-backend-codecs-profile.json")
 endif()
 file(READ "${e2ee_profile_path}" e2ee_profile)
 file(READ "${COHAVORA_E2EE_BACKEND_PACKAGE_DIR}/package.json" e2ee_package)
@@ -66,9 +66,7 @@ endif()
 string(JSON e2ee_profile_platform ERROR_VARIABLE e2ee_platform_missing
     GET "${e2ee_profile}" platform)
 if(e2ee_platform_missing OR e2ee_profile_platform STREQUAL "")
-    # Reviewed legacy desktop profiles predate explicit platform metadata and
-    # apply strictly to windows-x64.
-    set(e2ee_profile_platform "windows-x64")
+    message(FATAL_ERROR "E2EE backend profile requires platform")
 endif()
 if(NOT e2ee_profile_platform STREQUAL cohavora_e2ee_target_platform)
     message(FATAL_ERROR
@@ -78,11 +76,7 @@ endif()
 string(JSON e2ee_admission_status ERROR_VARIABLE e2ee_admission_missing
     GET "${e2ee_profile}" admission_status)
 if(e2ee_admission_missing OR e2ee_admission_status STREQUAL "")
-    if(e2ee_profile_platform STREQUAL "windows-x64")
-        set(e2ee_admission_status "verified")
-    else()
-        set(e2ee_admission_status "unverified")
-    endif()
+    message(FATAL_ERROR "E2EE backend profile requires admission_status")
 endif()
 if(NOT e2ee_admission_status STREQUAL "verified")
     if(COHAVORA_ALLOW_UNVERIFIED_E2EE_PLATFORM)

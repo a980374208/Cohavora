@@ -219,7 +219,6 @@ std::string SerializeSafeTelemetryCheckpointRecord(
 TelemetryExportResult WriteTelemetryReportAtomically(
     const std::vector<SafeTelemetryRecordPtr>& records,
     const std::filesystem::path& destination_root,
-    bool managed_history,
     const std::shared_ptr<std::atomic_bool>& cancelled = {});
 
 enum class TelemetryCloseState { Completed, Failed, TimedOut };

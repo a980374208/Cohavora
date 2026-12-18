@@ -460,48 +460,16 @@ export struct SettingsScreen {
   @Prop shareConfig: SettingsShareProtectionConfig = createDefaultSettingsShareConfig();
   @Prop updateState: AppUpdateUiState = createIdleAppUpdateUiState();
   callbacks: SettingsCallbacks = createDefaultSettingsCallbacks();
-  onBackHandlerRegister?: (fn: () => boolean) => void;
-  onSubPageChanged?: (inSubPage: boolean) => void;
-  onConsumeNavRequest?: () => void;
 
-  // Backward-compatible AI Settings Props & Callbacks
   @Prop hasChatSecret: boolean = false;
   @Prop hasSpeechSecret: boolean = false;
   @Prop savedChatKeyMismatch: AiKeyEndpointMismatch | null = null;
-  onSaveProfileSecret?: (
-    scope: AiSettingsProfileScope,
-    profileId: string,
-    secret: string,
-    policy: AiSecretStoragePolicy
-  ) => void;
-  onClearProfileSecret?: (scope: AiSettingsProfileScope, profileId: string) => void;
-  onChangeSecretPolicy?: (
-    scope: AiSettingsProfileScope,
-    profileId: string,
-    policy: AiSecretStoragePolicy
-  ) => void;
-  onSelectProfile?: (scope: AiSettingsProfileScope, id: string) => void;
-  onCreateProfile?: (scope: AiSettingsProfileScope) => void;
-  onDuplicateProfile?: (scope: AiSettingsProfileScope, id: string) => void;
-  onDeleteProfile?: (scope: AiSettingsProfileScope, id: string) => void;
   @Prop chatProbeResult: CopilotProbeResultUi = createIdleCopilotProbeResult();
   @Prop speechProbeResult: CopilotProbeResultUi = createIdleCopilotProbeResult();
-  onProbeChat?: (profile: AiAgentProfile, draftKey?: string) => void;
-  onProbeSpeech?: (endpointUrl: string, model: string, draftKey?: string) => void;
-  onClearAiHistory?: () => boolean;
   @Prop @Watch('onReturnToCallerPropChanged') returnToCallerOnBack: boolean = false;
-  onNavigateBackToCaller?: () => void;
   @Prop biometricAvailable: boolean = false;
   @Prop biometricProtected: boolean = false;
   @Prop biometricBusy: boolean = false;
-  onToggleBiometric?: (enabled: boolean) => void;
-  onLogoutWithChoice?: (choice: number) => void;
-  onSelectDenoiseMode?: (mode: string) => void;
-  onImportChvpack?: (sandboxPath: string, requireE2eeSignature: boolean) => void;
-  onRefreshMediaPluginCatalog?: () => void;
-  onSetMediaPluginActive?: (pluginId: string, active: boolean) => void;
-  onRefreshAudioDiagnostics?: () => void;
-  onOpenVideoEffects?: () => void;
 
   @State currentPage: SettingsPage = SettingsPage.Root;
   @State avSubTabIndex: number = 0; // 0: Video, 1: Audio
@@ -709,8 +677,8 @@ export struct SettingsScreen {
     }
     this.applyIncomingNavRequest();
 
-    if (this.onBackHandlerRegister !== undefined) {
-      this.onBackHandlerRegister((): boolean => {
+    if (this.callbacks.onBackHandlerRegister !== undefined) {
+      this.callbacks.onBackHandlerRegister((): boolean => {
         if (this.infoDialogTitle.length > 0) {
           this.closeAiInfoDialog();
           return true;
@@ -739,8 +707,8 @@ export struct SettingsScreen {
       this.fallbackRouteController.stop();
       this.fallbackRouteController = null;
     }
-    if (this.onBackHandlerRegister !== undefined) {
-      this.onBackHandlerRegister((): boolean => false);
+    if (this.callbacks.onBackHandlerRegister !== undefined) {
+      this.callbacks.onBackHandlerRegister((): boolean => false);
     }
     if (this.searchListener !== null) {
       this.searchResultsDataSource.unregisterDataChangeListener(this.searchListener);
@@ -939,9 +907,7 @@ export struct SettingsScreen {
       targetAiSubTab,
       highlightId
     );
-    if (this.onConsumeNavRequest !== undefined) {
-      this.onConsumeNavRequest();
-    } else if (this.callbacks.onConsumeNavRequest !== undefined) {
+    if (this.callbacks.onConsumeNavRequest !== undefined) {
       this.callbacks.onConsumeNavRequest();
     }
   }
@@ -1041,8 +1007,8 @@ export struct SettingsScreen {
 
   private notifySubPageState(targetPage?: SettingsPage): void {
     const effectivePage: SettingsPage = targetPage !== undefined ? targetPage : this.currentPage;
-    if (this.onSubPageChanged !== undefined) {
-      this.onSubPageChanged(!this.isWideLayout && effectivePage !== SettingsPage.Root);
+    if (this.callbacks.onSubPageChanged !== undefined) {
+      this.callbacks.onSubPageChanged(!this.isWideLayout && effectivePage !== SettingsPage.Root);
     }
   }
 
@@ -1129,9 +1095,7 @@ export struct SettingsScreen {
     }
     if (this.currentPage === SettingsPage.AiAssistant && this.isReturningToCaller()) {
       const handler: (() => void) | undefined =
-        this.onNavigateBackToCaller !== undefined
-          ? this.onNavigateBackToCaller
-          : this.callbacks.onNavigateBackToCaller;
+        this.callbacks.onNavigateBackToCaller;
       this.localReturnToCaller = false;
       this.currentPage = SettingsPage.Root;
       this.searchQuery = '';
@@ -1310,7 +1274,7 @@ export struct SettingsScreen {
   }
 
   private usesExternalSecretStore(): boolean {
-    return this.onSaveProfileSecret !== undefined || this.callbacks.onSaveProfileSecret !== undefined;
+    return this.callbacks.onSaveProfileSecret !== undefined;
   }
 
   private effectiveHasChatSecret(): boolean {
@@ -1395,9 +1359,7 @@ export struct SettingsScreen {
     const policy: AiSecretStoragePolicy =
       scope === 'chat' ? this.currentChatProfile().secretPolicy : this.currentSpeechProfile().secretPolicy;
 
-    const extSave = this.onSaveProfileSecret !== undefined
-      ? this.onSaveProfileSecret
-      : this.callbacks.onSaveProfileSecret;
+    const extSave = this.callbacks.onSaveProfileSecret;
     if (extSave !== undefined) {
       extSave(scope, profileId, validKey, policy);
     } else if (scope === 'chat') {
@@ -1492,14 +1454,14 @@ export struct SettingsScreen {
   }
 
   private effectiveChatProbeResult(): CopilotProbeResultUi {
-    if (this.onProbeChat !== undefined || this.callbacks.onProbeChat !== undefined) {
+    if (this.callbacks.onProbeChat !== undefined) {
       return this.chatProbeResult;
     }
     return this.localChatProbeResult;
   }
 
   private effectiveSpeechProbeResult(): CopilotProbeResultUi {
-    if (this.onProbeSpeech !== undefined || this.callbacks.onProbeSpeech !== undefined) {
+    if (this.callbacks.onProbeSpeech !== undefined) {
       return this.speechProbeResult;
     }
     return this.localSpeechProbeResult;
@@ -1840,9 +1802,7 @@ export struct SettingsScreen {
 
   private clearSavedSecret(scope: AiSettingsProfileScope): void {
     const profileId: string = scope === 'chat' ? this.currentChatProfile().id : this.currentSpeechProfile().id;
-    const extClear = this.onClearProfileSecret !== undefined
-      ? this.onClearProfileSecret
-      : this.callbacks.onClearProfileSecret;
+    const extClear = this.callbacks.onClearProfileSecret;
     if (extClear !== undefined) {
       extClear(scope, profileId);
     } else if (scope === 'chat') {
@@ -1866,9 +1826,7 @@ export struct SettingsScreen {
 
   private changeSecretPolicy(scope: AiSettingsProfileScope, policy: AiSecretStoragePolicy): void {
     const profileId: string = scope === 'chat' ? this.currentChatProfile().id : this.currentSpeechProfile().id;
-    const extChange = this.onChangeSecretPolicy !== undefined
-      ? this.onChangeSecretPolicy
-      : this.callbacks.onChangeSecretPolicy;
+    const extChange = this.callbacks.onChangeSecretPolicy;
     if (extChange !== undefined) {
       extChange(scope, profileId, policy);
       return;
@@ -1898,9 +1856,7 @@ export struct SettingsScreen {
 
   private selectProfileById(scope: AiSettingsProfileScope, profileId: string): void {
     this.commitAllPendingAiApiKeys();
-    const extSelect = this.onSelectProfile !== undefined
-      ? this.onSelectProfile
-      : this.callbacks.onSelectProfile;
+    const extSelect = this.callbacks.onSelectProfile;
     if (extSelect !== undefined) {
       extSelect(scope, profileId);
     } else {
@@ -1944,9 +1900,7 @@ export struct SettingsScreen {
       this.showToastMsg(this.t('ai_profile_limit_toast'));
       return;
     }
-    const extCreate = this.onCreateProfile !== undefined
-      ? this.onCreateProfile
-      : this.callbacks.onCreateProfile;
+    const extCreate = this.callbacks.onCreateProfile;
     if (extCreate !== undefined) {
       extCreate(scope);
       return;
@@ -1987,9 +1941,7 @@ export struct SettingsScreen {
       return;
     }
     const activeId: string = scope === 'chat' ? this.currentChatProfile().id : this.currentSpeechProfile().id;
-    const extDup = this.onDuplicateProfile !== undefined
-      ? this.onDuplicateProfile
-      : this.callbacks.onDuplicateProfile;
+    const extDup = this.callbacks.onDuplicateProfile;
     if (extDup !== undefined) {
       extDup(scope, activeId);
       return;
@@ -2022,9 +1974,7 @@ export struct SettingsScreen {
   }
 
   private confirmDeleteProfile(scope: AiSettingsProfileScope, profileId: string): void {
-    const extDel = this.onDeleteProfile !== undefined
-      ? this.onDeleteProfile
-      : this.callbacks.onDeleteProfile;
+    const extDel = this.callbacks.onDeleteProfile;
     if (extDel !== undefined) {
       extDel(scope, profileId);
       return;
@@ -2059,7 +2009,7 @@ export struct SettingsScreen {
     const profile: AiAgentProfile = this.currentChatProfile();
     const committedKey: string | null = this.commitPendingApiKey('chat');
     const draftKey: string = committedKey !== null ? committedKey : this.chatApiKeyDraft.trim();
-    const extProbe = this.onProbeChat !== undefined ? this.onProbeChat : this.callbacks.onProbeChat;
+    const extProbe = this.callbacks.onProbeChat;
     if (extProbe !== undefined) {
       extProbe(profile, draftKey.length > 0 ? draftKey : undefined);
       return;
@@ -2137,7 +2087,7 @@ export struct SettingsScreen {
       ? committedKey
       : (isFollow ? this.chatApiKeyDraft.trim() : this.speechApiKeyDraft.trim());
 
-    const extProbe = this.onProbeSpeech !== undefined ? this.onProbeSpeech : this.callbacks.onProbeSpeech;
+    const extProbe = this.callbacks.onProbeSpeech;
     if (extProbe !== undefined) {
       extProbe(ep, model, rawOverride.length > 0 ? rawOverride : undefined);
       return;
@@ -3132,8 +3082,8 @@ export struct SettingsScreen {
       this.openAiSheet('logout_choice');
       return;
     }
-    if (this.onLogoutWithChoice !== undefined) {
-      this.onLogoutWithChoice(1);
+    if (this.callbacks.onLogoutWithChoice !== undefined) {
+      this.callbacks.onLogoutWithChoice(1);
     } else {
       this.callbacks.onLogout();
     }
@@ -3145,9 +3095,7 @@ export struct SettingsScreen {
   }
 
   private triggerClearAiHistory(): void {
-    const extClear = this.onClearAiHistory !== undefined
-      ? this.onClearAiHistory
-      : this.callbacks.onClearAiHistory;
+    const extClear = this.callbacks.onClearAiHistory;
     const cleared: boolean = extClear !== undefined && extClear();
     this.showToastMsg(this.t(cleared ? 'ai_clear_history_done' : 'ai_clear_history_failed'));
     this.closeAiSheet();
@@ -4137,7 +4085,7 @@ export struct SettingsScreen {
                   this.flipPreviewCamera();
                 })
 
-              if (this.onOpenVideoEffects !== undefined) {
+              if (this.callbacks.onOpenVideoEffects !== undefined) {
                 Button(this.t('camera_beauty_btn'))
                   .height(34)
                   .borderRadius(999)
@@ -4164,7 +4112,7 @@ export struct SettingsScreen {
                       : this.palette().accentSoft
                   )
                   .onClick(() => {
-                    this.onOpenVideoEffects?.();
+                    this.callbacks.onOpenVideoEffects?.();
                   })
               }
 
@@ -4594,8 +4542,8 @@ export struct SettingsScreen {
             statusMessage: this.fxStatusMessage,
             strings: SettingsStrings.mediaEffectsSettingsStrings(this.appLangCode),
             onSelectDenoiseMode: (mode: string) => {
-              if (this.onSelectDenoiseMode !== undefined) {
-                this.onSelectDenoiseMode(mode);
+              if (this.callbacks.onSelectDenoiseMode !== undefined) {
+                this.callbacks.onSelectDenoiseMode(mode);
               } else if (this.meetingEngine !== undefined) {
                 this.meetingEngine.ensureMediaEffectsRuntimeBound();
                 this.meetingEngine.getMediaEffectsController().setAudioDenoiseMode(
@@ -4604,8 +4552,8 @@ export struct SettingsScreen {
               }
             },
             onImportChvpack: (sandboxPath: string, requireE2eeSignature: boolean) => {
-              if (this.onImportChvpack !== undefined) {
-                this.onImportChvpack(sandboxPath, requireE2eeSignature);
+              if (this.callbacks.onImportChvpack !== undefined) {
+                this.callbacks.onImportChvpack(sandboxPath, requireE2eeSignature);
               } else if (this.meetingEngine !== undefined) {
                 this.meetingEngine.ensureMediaEffectsRuntimeBound();
                 this.meetingEngine.getMediaEffectsController().importChvpack(
@@ -4615,24 +4563,24 @@ export struct SettingsScreen {
               }
             },
             onRefreshCatalog: () => {
-              if (this.onRefreshMediaPluginCatalog !== undefined) {
-                this.onRefreshMediaPluginCatalog();
+              if (this.callbacks.onRefreshMediaPluginCatalog !== undefined) {
+                this.callbacks.onRefreshMediaPluginCatalog();
               } else if (this.meetingEngine !== undefined) {
                 this.meetingEngine.ensureMediaEffectsRuntimeBound();
                 this.meetingEngine.getMediaEffectsController().refreshCatalog();
               }
             },
             onSetPluginActive: (pluginId: string, active: boolean) => {
-              if (this.onSetMediaPluginActive !== undefined) {
-                this.onSetMediaPluginActive(pluginId, active);
+              if (this.callbacks.onSetMediaPluginActive !== undefined) {
+                this.callbacks.onSetMediaPluginActive(pluginId, active);
               } else if (this.meetingEngine !== undefined) {
                 this.meetingEngine.ensureMediaEffectsRuntimeBound();
                 this.meetingEngine.getMediaEffectsController().setPluginActive(pluginId, active);
               }
             },
             onRefreshDiagnostics: () => {
-              if (this.onRefreshAudioDiagnostics !== undefined) {
-                this.onRefreshAudioDiagnostics();
+              if (this.callbacks.onRefreshAudioDiagnostics !== undefined) {
+                this.callbacks.onRefreshAudioDiagnostics();
               } else if (this.meetingEngine !== undefined) {
                 this.meetingEngine.getMediaEffectsController().refreshAudioDiagnostics();
               }
@@ -4904,7 +4852,7 @@ export struct SettingsScreen {
                   this.showToastMsg(this.t('sec_biometric_sub_unavail'));
                   return;
                 }
-                this.onToggleBiometric?.(v);
+                this.callbacks.onToggleBiometric?.(v);
               }
             })
           }
@@ -5523,7 +5471,7 @@ export struct SettingsScreen {
                 .backgroundColor(this.palette().accentSoft)
                 .borderRadius(999)
                 .onClick(() => {
-                  if (this.onCreateProfile !== undefined || this.callbacks.onCreateProfile !== undefined) {
+                  if (this.callbacks.onCreateProfile !== undefined) {
                     this.createProfileWithOptionalName('chat');
                   } else {
                     this.newProfileNameDraft = '';
@@ -6745,7 +6693,7 @@ export struct SettingsScreen {
                   .backgroundColor(this.palette().accentSoft)
                   .borderRadius(999)
                   .onClick(() => {
-                    if (this.onCreateProfile !== undefined || this.callbacks.onCreateProfile !== undefined) {
+                    if (this.callbacks.onCreateProfile !== undefined) {
                       this.createProfileWithOptionalName('speech');
                     } else {
                       this.newProfileNameDraft = '';
@@ -8292,7 +8240,7 @@ export struct SettingsScreen {
           btnTag: 'cohavora_settings_logout_keep_bio_btn',
           onAction: () => {
             this.closeAiSheet();
-            this.onLogoutWithChoice?.(0);
+            this.callbacks.onLogoutWithChoice?.(0);
           }
         })
         CohavoraOutlineButton({
@@ -8301,8 +8249,8 @@ export struct SettingsScreen {
           btnTag: 'cohavora_settings_logout_wipe_btn',
           onAction: () => {
             this.closeAiSheet();
-            if (this.onLogoutWithChoice !== undefined) {
-              this.onLogoutWithChoice(1);
+            if (this.callbacks.onLogoutWithChoice !== undefined) {
+              this.callbacks.onLogoutWithChoice(1);
             } else {
               this.callbacks.onLogout();
             }

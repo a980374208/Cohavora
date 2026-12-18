@@ -45,6 +45,7 @@
 #include "src/telemetry/telemetry_report.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include <QtGui/QKeyEvent>
+#include <QtGui/QTextDocument>
 #include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDateTimeEdit>
@@ -6888,7 +6889,9 @@ void MeetingRoomWindow::onRemoteMuteRequested(bool isVideo, bool mute, const QSt
 		if (mute) {
 			requestLocalCamera(false);
 			updateVideoLayout();
-			LogToConsole(LogCategory::Media, "VIDEO", QCoreApplication::translate("MeetingUI", "Host [%1] turned off your camera").arg(operatorName));
+			const auto notice = QCoreApplication::translate("MeetingUI", "Host [%1] turned off your camera").arg(operatorName);
+			LogToConsole(LogCategory::Media, "VIDEO", notice);
+			QToolTip::showText(mapToGlobal(QPoint(width() / 2, 48)), Qt::convertFromPlainText(notice), this, rect(), 4500);
 		} else {
 			if (auto *existing = findChild<QMessageBox *>(QStringLiteral("remoteCameraEnablePrompt"))) {
 				existing->raise();
@@ -6913,7 +6916,9 @@ void MeetingRoomWindow::onRemoteMuteRequested(bool isVideo, bool mute, const QSt
 	} else {
 		if (mute) {
 			requestLocalMicrophone(true);
-			LogToConsole(LogCategory::Media, "AUDIO", QCoreApplication::translate("MeetingUI", "Host [%1] muted you").arg(operatorName));
+			const auto notice = QCoreApplication::translate("MeetingUI", "Host [%1] muted you").arg(operatorName);
+			LogToConsole(LogCategory::Media, "AUDIO", notice);
+			QToolTip::showText(mapToGlobal(QPoint(width() / 2, 48)), Qt::convertFromPlainText(notice), this, rect(), 4500);
 		} else {
 			if (auto *existing = findChild<QMessageBox *>(QStringLiteral("remoteMicUnmutePrompt"))) {
 				existing->raise();

@@ -260,14 +260,17 @@ void audio(const char *who, const char *sid, const cohavora_audio_frame_view *f,
         e->CallVoidMethod(listener, m, participant, track, pcm, f->sample_rate, f->num_channels);
     });
 }
-void packet(const char *who, const char *topic, const uint8_t *data, size_t len, void *ctx) {
+void packet(uint32_t origin, const char *who, size_t who_len, const char *topic, size_t topic_len,
+            const uint8_t *data, size_t len, void *ctx) {
     invoke(ctx, &EventMethodCache::on_packet, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto channel = SafeNewStringUtf(e, topic);
+        const std::string who_str(who ? who : "", who ? who_len : 0);
+        const std::string topic_str(topic ? topic : "", topic ? topic_len : 0);
+        auto participant = SafeNewStringUtf(e, who_str);
+        auto channel = SafeNewStringUtf(e, topic_str);
         auto payload = bytes(e, data, len);
-        if ((who && !participant) || (topic && !channel) || (len && data && !payload) || e->ExceptionCheck())
+        if (!participant || !channel || (len && data && !payload) || e->ExceptionCheck())
             return;
-        e->CallVoidMethod(listener, m, participant, channel, payload);
+        e->CallVoidMethod(listener, m, static_cast<jint>(origin), participant, channel, payload);
     });
 }
 void textStream(const char *who, const char *topic, const char *id, const char *data, size_t len, void *ctx) {
@@ -928,7 +931,7 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
             resolve("onUnsubscribed", "(" STR STR "I)V", cache.on_unsubscribed) &&
             resolve("onVideo", "(" STR STR "J)V", cache.on_video) &&
             resolve("onAudio", "(" STR STR "[SII)V", cache.on_audio) &&
-            resolve("onPacket", "(" STR STR "[B)V", cache.on_packet) &&
+            resolve("onPacket", "(I" STR STR "[B)V", cache.on_packet) &&
             resolve("onText", "(" STR STR STR "[B)V", cache.on_text) &&
             resolve("onTranscription", "(" STR STR STR STR STR "JZZ)V", cache.on_transcription) &&
             resolve("onSipDtmf", "(" STR "I" STR ")V", cache.on_sip_dtmf) &&
@@ -956,18 +959,20 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
         owner->event_methods = cache;
         owner->events = events_ref;
         cohavora_room_media_callbacks media{sizeof(media), owner, subscribed, unsubscribed, video, audio};
-        cohavora_room_data_callbacks data{sizeof(data), owner, packet, dataTrack, removed, textStream, transcription, sipDtmf};
+        cohavora_room_data_callbacks_v2 data{sizeof(data),
+            {sizeof(cohavora_room_data_callbacks), owner, nullptr, dataTrack, removed, textStream, transcription, sipDtmf},
+            packet};
         cohavora_room_e2ee_callbacks crypto{sizeof(crypto), owner, encryption};
         auto status = cohavora_room_set_media_callbacks(r, &media);
         if (status == COHAVORA_STATUS_OK) {
-            status = cohavora_room_set_data_callbacks(r, &data);
+            status = cohavora_room_set_data_callbacks_v2(r, &data);
             if (status != COHAVORA_STATUS_OK)
                 cohavora_room_set_media_callbacks(r, nullptr);
         }
         if (status == COHAVORA_STATUS_OK) {
             status = cohavora_room_set_e2ee_callbacks(r, &crypto);
             if (status != COHAVORA_STATUS_OK) {
-                cohavora_room_set_data_callbacks(r, nullptr);
+                cohavora_room_set_data_callbacks_v2(r, nullptr);
                 cohavora_room_set_media_callbacks(r, nullptr);
             }
         }
@@ -1210,11 +1215,6 @@ ENTRY(jstring, roomStatsJson)(JNIEnv *e, jclass, jlong h) {
         AppendJsonEscaped(os, snap.quality_limitation_reason);
         os << ",\"transportProtocol\":";
         AppendJsonEscaped(os, snap.transport_protocol);
-        char pipeline[32768]{};
-        if (cohavora_room_get_pipeline_latency_snapshot_v1(r, pipeline, sizeof(pipeline)) == COHAVORA_STATUS_OK &&
-            pipeline[0] == '[') {
-            os << ",\"pipelineLatency\":" << pipeline;
-        }
         std::string pipelineV2;
         if (ReadPipelineLatencyV2Json(r, pipelineV2) && !pipelineV2.empty() && pipelineV2.front() == '[') {
             os << ",\"pipelineLatencyV2\":" << pipelineV2;

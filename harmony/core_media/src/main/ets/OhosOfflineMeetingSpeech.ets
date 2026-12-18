@@ -8,7 +8,6 @@ const LOG_TAG: string = 'OhosOfflineSpeech';
 const ASR_MODEL_ASSET_DIR: string = 'meeting-asr';
 const ASR_MODEL_SUBDIR: string = 'model';
 const ASR_NO_BACKUP_DIR: string = 'no_backup';
-const ASR_LEGACY_STORAGE_SUBDIR: string = 'cohavora_asr';
 const ASR_READY_MARKER: string = '.cohavora_asr.ok';
 const ASR_VERSION_MARKER: string = '.installed_version';
 const ASR_VERSION_ID_REGEX: RegExp = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -72,13 +71,6 @@ export class OhosOfflineMeetingSpeech {
       const baseRoot: string = `${context.filesDir}/${ASR_NO_BACKUP_DIR}/${ASR_MODEL_ASSET_DIR}`;
 
       if (version.length === 0) {
-        // No bundled version id asset; allow already-provisioned sideloaded models if present.
-        const legacyDir: string = `${context.filesDir}/${ASR_LEGACY_STORAGE_SUBDIR}/${ASR_MODEL_ASSET_DIR}`;
-        if (await OhosOfflineMeetingSpeech.hasReadyMarkerAsync(legacyDir)) {
-          this.cachedModelDir = legacyDir;
-          this.cachedVersion = '';
-          return legacyDir;
-        }
         return '';
       }
 

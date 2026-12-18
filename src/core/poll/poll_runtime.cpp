@@ -618,9 +618,10 @@ std::string PollRuntime::handleCastRpc(
         resp.error_code = "not_authority";
         return EncodeCastRpcResponse(resp);
     }
-    const auto req = DecodeCastRpcRequest(raw_json);
+    bool unsupported = false;
+    const auto req = DecodeCastRpcRequest(raw_json, unsupported);
     if (!req.has_value()) {
-        resp.error_code = "invalid_request";
+        resp.error_code = unsupported ? "unsupported" : "invalid_request";
         return EncodeCastRpcResponse(resp);
     }
     const PollActionResult res =
@@ -639,9 +640,10 @@ std::string PollRuntime::handleManageRpc(
     std::string_view raw_json,
     std::int64_t now_ms) {
     PollManageRpcResponse resp;
-    auto req = DecodeManageRpcRequest(raw_json);
+    bool unsupported = false;
+    auto req = DecodeManageRpcRequest(raw_json, unsupported);
     if (!req.has_value()) {
-        resp.error_code = "invalid_request";
+        resp.error_code = unsupported ? "unsupported" : "invalid_request";
         return EncodeManageRpcResponse(resp);
     }
 
@@ -723,11 +725,12 @@ std::optional<std::string> PollRuntime::handleSyncRpc(
     if (retired_ || !config_.local_is_host || caller_identity.empty()) {
         return std::nullopt;
     }
-    const auto req = DecodeSyncRpcRequest(raw_json);
+    bool unsupported = false;
+    const auto req = DecodeSyncRpcRequest(raw_json, unsupported);
     if (!req.has_value()) {
         PollSyncRpcResponse err;
         err.ok = false;
-        err.error_code = "invalid_request";
+        err.error_code = unsupported ? "unsupported" : "invalid_request";
         return EncodeSyncRpcResponse(err);
     }
 

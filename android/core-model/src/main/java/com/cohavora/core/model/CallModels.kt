@@ -2,21 +2,23 @@ package com.cohavora.core.model
 
 enum class CallMode(val wire: String) {
     Direct("direct"),
-    MeetingInvite("meeting_invite");
+    MeetingInvite("meeting_invite"),
+    Unknown("");
 
     companion object {
         fun fromWire(value: String?): CallMode =
-            if (value?.trim()?.lowercase() == MeetingInvite.wire) MeetingInvite else Direct
+            entries.firstOrNull { it.wire == value } ?: Unknown
     }
 }
 
 enum class CallMediaType(val wire: String) {
     Audio("audio"),
-    Video("video");
+    Video("video"),
+    Unknown("");
 
     companion object {
         fun fromWire(value: String?): CallMediaType =
-            if (value?.trim()?.lowercase() == Audio.wire) Audio else Video
+            entries.firstOrNull { it.wire == value } ?: Unknown
     }
 }
 

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import zipfile
 
-PROFILE = Path(__file__).with_name('e2ee-backend-profile.json')
+PROFILE = Path(__file__).with_name('e2ee-backend-codecs-profile.json')
 
 
 def assemble(patched, guard, bsd_license, apache_license):

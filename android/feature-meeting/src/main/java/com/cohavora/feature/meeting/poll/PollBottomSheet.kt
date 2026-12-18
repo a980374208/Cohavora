@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.HowToVote
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -86,6 +87,7 @@ import com.cohavora.core.designsystem.CohavoraSwitchRow
 import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
+import com.cohavora.core.designsystem.hasCompactImeViewport
 import com.cohavora.core.media.PollChoiceModeUi
 import com.cohavora.core.media.PollCreateInput
 import com.cohavora.core.media.PollDetailUi
@@ -412,9 +414,11 @@ fun PollBottomSheet(
         }
     }
 
+    val compactEditor = mode == PollSheetMode.Create && hasCompactImeViewport()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = if (compactEditor) null else { { BottomSheetDefaults.DragHandle() } },
         windowInsets = WindowInsets.statusBars,
         containerColor = p.surface,
         contentColor = p.text
@@ -428,8 +432,8 @@ fun PollBottomSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top bar
-            Row(
+            // In a short IME viewport the fixed toolbar would leave less than one input row.
+            if (!compactEditor) Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -485,7 +489,7 @@ fun PollBottomSheet(
                 }
             }
 
-            pollState.lastActionDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+            pollState.lastActionDetail?.takeIf { !compactEditor && it.isNotBlank() }?.let { detail ->
                 StatusBadgePill(
                     text = detail,
                     tone = if (pollState.lastActionError) BadgeTone.Danger else BadgeTone.Success

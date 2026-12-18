@@ -623,7 +623,7 @@ export struct MeetingQosDrawerSheetV2 {
   }
 
   private remoteDiagnosticTracks(): Array<PipelineLatencySample> {
-    return (this.qosLatest.pipelineLatency ?? []).filter((row: PipelineLatencySample): boolean => !row.local);
+    return (this.qosLatest.pipelineLatencyV2 ?? []).filter((row: PipelineLatencySample): boolean => !row.local);
   }
 
   @Builder
@@ -748,14 +748,14 @@ export struct MeetingQosDrawerSheetV2 {
           themeMode: this.themeMode,
           label: MeetingStrings.qosMetricLabel('Packet Loss'),
           value: this.qosLatest.timestampMs > 0 && this.qosLatest.packetLossPct >= 0
-            ? `${this.qosLatest.packetLossPct.toFixed(1)}%` : '—'
+            ? `${this.qosLatest.packetLossPct.toFixed(1)}%` : MeetingStrings.qosUnavailable()
         })
         QosKpiCardV2({
           themeMode: this.themeMode,
           label: MeetingStrings.qosMetricLabel('Up / Down'),
           value: this.qosLatest.timestampMs > 0 && this.qosLatest.outboundBitrateKbps >= 0 &&
             this.qosLatest.inboundBitrateKbps >= 0
-            ? `${Math.round(this.qosLatest.outboundBitrateKbps)} / ${Math.round(this.qosLatest.inboundBitrateKbps)} kbps` : '—'
+            ? `${Math.round(this.qosLatest.outboundBitrateKbps)} / ${Math.round(this.qosLatest.inboundBitrateKbps)} kbps` : MeetingStrings.qosUnavailable()
         })
       }
       .width('100%')
@@ -802,7 +802,8 @@ export struct MeetingQosDrawerSheetV2 {
               Text(this.qosLatest.timestampMs > 0 && this.qosLatest.outboundBitrateKbps >= 0 &&
                 this.qosLatest.inboundBitrateKbps >= 0
                 ? MeetingStrings.qosBitrateLegend(
-                  Math.round(this.qosLatest.outboundBitrateKbps), Math.round(this.qosLatest.inboundBitrateKbps)) : '—')
+                  Math.round(this.qosLatest.outboundBitrateKbps), Math.round(this.qosLatest.inboundBitrateKbps))
+                : MeetingStrings.qosUnavailable())
                 .fontSize(11)
                 .fontColor(paletteForMode(this.themeMode).textSub)
             }
@@ -875,11 +876,11 @@ export struct MeetingQosDrawerSheetV2 {
             Text(MeetingStrings.qosMetricLabel('Video pipeline latency'))
               .fontWeight(FontWeight.Medium)
               .fontColor(paletteForMode(this.themeMode).text)
-            if ((this.qosLatest.pipelineLatency?.length ?? 0) === 0) {
+            if ((this.qosLatest.pipelineLatencyV2?.length ?? 0) === 0) {
               Text(MeetingStrings.qosMetricLabel('Waiting for video samples'))
                 .fontColor(paletteForMode(this.themeMode).textSub)
             } else {
-              Repeat<PipelineLatencySample>(this.qosLatest.pipelineLatency ?? [])
+              Repeat<PipelineLatencySample>(this.qosLatest.pipelineLatencyV2 ?? [])
                 .each((item: RepeatItem<PipelineLatencySample>) => {
                   PipelineTrackCardV2({
                     themeMode: this.themeMode,
@@ -954,13 +955,13 @@ export struct MeetingQosDrawerSheetV2 {
                 themeMode: this.themeMode,
                 label: MeetingStrings.qosMetricLabel('Jitter Buffer'),
                 val: this.qosLatest.timestampMs > 0 && (this.qosLatest.audioJitterBufferDelayMs ?? -1) >= 0
-                  ? `${(this.qosLatest.audioJitterBufferDelayMs ?? -1).toFixed(1)} ms` : '—'
+                  ? `${(this.qosLatest.audioJitterBufferDelayMs ?? -1).toFixed(1)} ms` : MeetingStrings.qosUnavailable()
               })
               QosMetricRowV2({
                 themeMode: this.themeMode,
                 label: MeetingStrings.qosMetricLabel('PLC Concealment Rate'),
                 val: this.qosLatest.timestampMs > 0 && (this.qosLatest.audioConcealmentPct ?? -1) >= 0
-                  ? `${(this.qosLatest.audioConcealmentPct ?? -1).toFixed(2)}%` : '—'
+                  ? `${(this.qosLatest.audioConcealmentPct ?? -1).toFixed(2)}%` : MeetingStrings.qosUnavailable()
               })
               QosMetricRowV2({
                 themeMode: this.themeMode,

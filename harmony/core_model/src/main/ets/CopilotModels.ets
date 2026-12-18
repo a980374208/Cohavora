@@ -399,7 +399,6 @@ export interface CopilotMessageUi {
   content: string;
   createdAtMs: number;
   images?: Array<CopilotImageAttachment>;
-  pendingAction?: CopilotPendingActionUi;
   pendingActions?: Array<CopilotPendingActionUi>;
   thinking?: string;
   thinkingDurationMs?: number;
