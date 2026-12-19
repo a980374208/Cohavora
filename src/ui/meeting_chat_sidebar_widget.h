@@ -8,6 +8,7 @@
 
 #include <QtCore/QByteArray>
 #include <QtCore/QMimeData>
+#include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QTimer>
@@ -19,8 +20,8 @@
 #include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QShowEvent>
+#include "src/ui/window/app_dialog.h"
 #include <QtWidgets/QComboBox>
-#include <QtWidgets/QDialog>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListView>
@@ -29,6 +30,10 @@
 #include <QtWidgets/QWidget>
 
 #include <vector>
+
+namespace MeetingUI::Window {
+class AppSurfaceHost;
+}
 
 namespace OpenMeeting {
 
@@ -59,7 +64,7 @@ protected:
 // ----------------------------------------------------
 // SendConfirmDialog: Confirmation dialog before sending dragged files/images
 // ----------------------------------------------------
-class SendConfirmDialog : public QDialog {
+class SendConfirmDialog : public MeetingUI::Window::AppDialog {
     Q_OBJECT
 public:
     explicit SendConfirmDialog(const QStringList &filePaths, QWidget *parent = nullptr);
@@ -138,6 +143,7 @@ protected:
     void paintEvent(QPaintEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
     void showEvent(QShowEvent *e) override;
+    void changeEvent(QEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *e) override;
     void dragMoveEvent(QDragMoveEvent *e) override;
@@ -157,6 +163,7 @@ private slots:
 
 private:
     void setupUi();
+    void syncStandaloneSurfaceHost();
     void refreshHeaderTitle();
     void syncThemeVisuals();
     void syncLeftEdgeShadowStrip();
@@ -184,7 +191,9 @@ private:
     MeetingChatItemDelegate *_delegate = nullptr;
     QLabel *_emptyStateLabel = nullptr;
     QPushButton *_scrollToBottomBtn = nullptr;
+    QWidget *_glassTint = nullptr;
     QWidget *_leftEdgeShadowStrip = nullptr;
+    QPointer<MeetingUI::Window::AppSurfaceHost> _standaloneSurfaceHost;
 
     QWidget *_inputContainer = nullptr;
     QComboBox *_recipientCombo = nullptr;

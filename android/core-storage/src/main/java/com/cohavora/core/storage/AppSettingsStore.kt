@@ -103,6 +103,7 @@ class AppSettingsStore internal constructor(
 
         return AppSettingsState(
             visualEffectMode = VisualEffectMode.fromKey(prefs.getString(KEY_EFFECT, null)),
+            backgroundIdlePowerSave = prefs.getBoolean(KEY_BG_IDLE_POWER_SAVE, true),
             appearanceMode = AppearanceMode.fromKey(prefs.getString(KEY_APPEARANCE, AppearanceMode.Obsidian.key)),
             appLanguage = AppLanguage.fromId(prefs.getString(KEY_APP_LANGUAGE, AppLanguage.System.id)),
             autoMicOnJoin = prefs.getBoolean("auto_mic", false),
@@ -198,6 +199,14 @@ class AppSettingsStore internal constructor(
         }
     }
 
+    fun setBackgroundIdlePowerSave(enabled: Boolean) {
+        synchronized(this) {
+            if (mutableState.value.backgroundIdlePowerSave == enabled) return
+            prefs.edit().putBoolean(KEY_BG_IDLE_POWER_SAVE, enabled).apply()
+            mutableState.update { it.copy(backgroundIdlePowerSave = enabled) }
+        }
+    }
+
     fun setAppearanceMode(mode: AppearanceMode) {
         synchronized(this) {
             prefs.edit().putString(KEY_APPEARANCE, mode.key).apply()
@@ -225,6 +234,7 @@ class AppSettingsStore internal constructor(
                 )
                 val editor = prefs.edit()
                     .putString(KEY_EFFECT, next.visualEffectMode.key)
+                    .putBoolean(KEY_BG_IDLE_POWER_SAVE, next.backgroundIdlePowerSave)
                     .putString(KEY_APPEARANCE, next.appearanceMode.key)
                     .putString(KEY_APP_LANGUAGE, next.appLanguage.id)
                     .putBoolean("auto_mic", next.autoMicOnJoin)
@@ -1120,6 +1130,7 @@ class AppSettingsStore internal constructor(
         const val LOG_TAG = "AppSettingsStore"
         const val PREFS_NAME = "cohavora_app_settings"
         const val KEY_EFFECT = "visual_effect_mode"
+        const val KEY_BG_IDLE_POWER_SAVE = "background_idle_power_save"
         const val KEY_APPEARANCE = "appearance_mode"
         const val KEY_APP_LANGUAGE = "ui_language"
         const val KEY_PREFER_FRONT_CAMERA = "prefer_front_camera"

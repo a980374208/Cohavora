@@ -7,6 +7,8 @@
 #include "src/platform/annotation_window_support.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QSaveFile>
 #include <QtCore/QSignalBlocker>
@@ -15,6 +17,7 @@
 #include <QtGui/QContextMenuEvent>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QPainter>
 #include <QtGui/QResizeEvent>
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
@@ -57,8 +60,34 @@ QString normalizedDisplayName(QString name) {
     return name;
 }
 
+class AnnotationCapsuleFrame final : public QFrame {
+public:
+    explicit AnnotationCapsuleFrame(QWidget *parent = nullptr) : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Toolbar);
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0,
+            gp.toolbar, gp.border, gp.highlightInner);
+    }
+};
+
+class AnnotationDividerLine final : public QFrame {
+public:
+    explicit AnnotationDividerLine(QWidget *parent = nullptr) : QFrame(parent) {}
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.fillRect(rect(), AppTheme::color(AppTheme::ColorRole::Border));
+    }
+};
+
 QFrame *toolbarDivider(QWidget *parent) {
-    auto *line = new QFrame(parent);
+    auto *line = new AnnotationDividerLine(parent);
     line->setProperty("wbDivider", true);
     line->setFixedSize(1, 18);
     return line;
@@ -68,6 +97,8 @@ QPushButton *toolButton(QHBoxLayout *layout, const QString &tooltip, const char 
     auto *button = new QPushButton(parent);
     button->setObjectName(QString::fromLatin1(name));
     button->setProperty("wbIconBtn", true);
+    Style::setControlRole(*button, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*button, Style::SizeVariant::Compact);
     button->setFixedSize(28, 28);
     button->setIconSize({15, 15});
     button->setCursor(Qt::PointingHandCursor);
@@ -158,10 +189,9 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
 
-    toolbarCapsule_ = new QFrame(toolbar_);
+    toolbarCapsule_ = new AnnotationCapsuleFrame(toolbar_);
     toolbarCapsule_->setObjectName(QStringLiteral("annotationToolbarCapsule"));
     toolbarCapsule_->setProperty("wbCapsule", true);
-    toolbarCapsule_->setAttribute(Qt::WA_StyledBackground);
     outer->addWidget(toolbarCapsule_);
 
     auto *row = new QHBoxLayout(toolbarCapsule_);
@@ -215,6 +245,8 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
     controls->addWidget(toolbarDivider(toolbarControls_));
 
     auto *width = new QSpinBox(toolbarControls_);
+    Style::setSurfaceRole(*width, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*width, Style::SizeVariant::Compact);
     width->setRange(1, 32);
     width->setValue(4);
     width->setFixedWidth(54);
@@ -225,6 +257,8 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
     connect(width, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setInkWidth);
 
     auto *font = new QSpinBox(toolbarControls_);
+    Style::setSurfaceRole(*font, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*font, Style::SizeVariant::Compact);
     font->setRange(8, 96);
     font->setValue(28);
     font->setFixedWidth(56);
@@ -240,6 +274,7 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
     redo_ = toolButton(controls, tr("Redo"), "annotationRedo", toolbarControls_);
     clear_ = toolButton(controls, tr("Clear"), "annotationClear", toolbarControls_);
     clear_->setProperty("wbDangerBtn", true);
+    Style::setSemanticState(*clear_, Style::SemanticState::Danger);
     connect(undo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Undo); });
     connect(redo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Redo); });
     connect(clear_, &QPushButton::clicked, this, [this] {
@@ -259,6 +294,8 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
 
     status_ = new QLabel(toolbarCapsule_);
     status_->setObjectName(QStringLiteral("annotationStatus"));
+    Style::setTypographyRole(*status_, Style::TypographyRole::Caption);
+    Style::setSemanticState(*status_, Style::SemanticState::Muted);
     row->addWidget(status_);
 
     collapse_ = toolButton(row, tr("Collapse toolbar"), "annotationCollapse", toolbarCapsule_);
@@ -266,6 +303,7 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
 
     close_ = toolButton(row, tr("Close annotations"), "annotationClose", toolbarCapsule_);
     close_->setProperty("wbDangerBtn", true);
+    Style::setSemanticState(*close_, Style::SemanticState::Danger);
     connect(close_, &QPushButton::clicked, this, [this] {
         closeOverlay();
         emit closeRequested();
@@ -276,7 +314,6 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
     dragHandle_->installEventFilter(this);
 
     AppTheme::setTone(*toolbar_, AppTheme::Tone::Light);
-    AppTheme::setStyleVariant(*toolbar_, "whiteboard-panel");
     AppTheme::styleChoiceControls(*toolbar_, AppTheme::Tone::Light);
     updateToolbarIcons();
     AppTheme::observeChanges(*toolbar_, [this] {

@@ -93,6 +93,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -111,6 +112,11 @@ import com.cohavora.core.designsystem.CohavoraHeroCard
 import com.cohavora.core.designsystem.EffectBox
 import com.cohavora.core.designsystem.EffectScene
 import com.cohavora.core.designsystem.EffectState
+import com.cohavora.core.designsystem.LocalVisualEffectMode
+import com.cohavora.core.designsystem.cardAltGlass
+import com.cohavora.core.designsystem.cardGlass
+import com.cohavora.core.designsystem.controlPillGlass
+import com.cohavora.core.designsystem.headerGlass
 import com.cohavora.core.designsystem.scheduleGlass
 import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
@@ -126,6 +132,7 @@ import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.model.ActiveSessionInfo
 import com.cohavora.core.model.AiChatMode
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.ContactUi
 import com.cohavora.core.model.CopilotContextChipKind
@@ -440,30 +447,44 @@ fun HomeScreen(
         }
     }
 
-    Column(
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
+    EffectBox(
+        scene = EffectScene.FullWindow,
         modifier = modifier
             .fillMaxSize()
             .testTag(CohavoraTestTags.HOME_SCREEN)
-            .background(p.bg)
+            .background(p.bg),
+        renderBackground = activeMeetingId == null,
+        state = if (activeSheet != null) EffectState.Suspended else EffectState.Idle
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(p.surface.copy(alpha = 0.88f))
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isSimpleFx) Modifier.background(p.surface)
+                        else Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    p.headerGlass,
+                                    p.headerGlass.copy(alpha = p.headerGlass.alpha * 0.5f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = openProfileSheet)
+                    modifier = Modifier.clickable(onClick = openProfileSheet)
                 ) {
                     AvatarCircle(userInitials, p.accent, size = 38.dp, status = PresenceStatus.Online)
                 }
@@ -491,7 +512,11 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(p.surfaceAlt)
+                            .background(p.cardAltGlass)
+                            .then(
+                                if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, RoundedCornerShape(999.dp))
+                                else Modifier
+                            )
                             .clickable {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("ID", userMeetingCode))
@@ -582,12 +607,7 @@ fun HomeScreen(
             onJoinMeeting(targetJoinId, "", null, null, null, null)
         }
 
-        EffectBox(
-            scene = EffectScene.Home,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            renderBackground = activeMeetingId == null,
-            state = if (activeSheet != null) EffectState.Suspended else EffectState.Idle
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             if (isWide) {
                 Row(
                     modifier = Modifier
@@ -681,6 +701,7 @@ fun HomeScreen(
                     )
                 }
             }
+        }
         }
     }
 
@@ -1780,24 +1801,42 @@ private fun LazyListScope.upcomingScheduleSection(
 ) {
     item {
         val p = CohavoraThemeTokens.palette
+        val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
+        val pillShape = RoundedCornerShape(999.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .clip(pillShape)
+                    .background(p.controlPillGlass)
+                    .then(if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, pillShape) else Modifier)
+                    .padding(horizontal = if (isSimpleFx) 0.dp else 10.dp, vertical = if (isSimpleFx) 0.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(tr(S.home_upcoming_schedule_count, meetings.size), color = p.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (meetingsLoading && meetings.isNotEmpty()) {
                     CircularProgressIndicator(color = p.accent, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
             }
-            Text(
-                tr(S.home_new_schedule_link),
-                color = p.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(onClick = onNewSchedule)
-            )
+            Box(
+                modifier = Modifier
+                    .clip(pillShape)
+                    .background(p.controlPillGlass)
+                    .then(if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, pillShape) else Modifier)
+                    .clickable(onClick = onNewSchedule)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    tr(S.home_new_schedule_link),
+                    color = p.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 
@@ -2023,14 +2062,15 @@ private fun formatSessionPlatformName(platform: String, platformGroup: String): 
 @Composable
 private fun CircleActionIcon(icon: ImageVector, desc: String, onClick: () -> Unit) {
     val p = CohavoraThemeTokens.palette
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
     Surface(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         shape = CircleShape,
-        color = p.surfaceAlt,
-        border = BorderStroke(1.dp, p.border)
+        color = p.cardAltGlass,
+        border = BorderStroke(1.dp, if (isSimpleFx) p.border else p.glassBorder)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(icon, contentDescription = desc, tint = p.text, modifier = Modifier.size(17.dp))
@@ -2046,13 +2086,14 @@ private fun HomeActionPill(
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(999.dp),
-        color = p.surface,
-        border = BorderStroke(1.dp, p.border)
+        color = p.cardGlass,
+        border = BorderStroke(1.dp, if (isSimpleFx) p.border else p.glassBorder)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),

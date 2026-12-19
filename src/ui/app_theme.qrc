@@ -12,8 +12,4 @@
     <file alias="radio-dot-light.svg">icons/radio-dot-light.svg</file>
     <file alias="radio-dot-dark.svg">icons/radio-dot-dark.svg</file>
   </qresource>
-  <qresource prefix="/meeting-ui/styles">
-    <file alias="application.qss">styles/application.qss</file>
-    <file alias="widgets.qss">styles/widgets.qss</file>
-  </qresource>
 </RCC>

@@ -8,6 +8,7 @@
 #include "meeting_layout_controls.h"
 #include "src/platform/share_overlay_support.h"
 #include "src/platform/uia_window_cleanup.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QSettings>
@@ -239,6 +240,8 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
     , _gpu(gpu)
     , _persistPreferences(persistPreferences) {
     setObjectName(QStringLiteral("floatingMemberListWindow"));
+    AppTheme::markStyleMigrated(*this);
+    Style::setSurfaceRole(*this, Style::SurfaceRole::WindowRoot);
     setMinimumSize(kMinWindowWidth, kMinExpandedHeight);
     setMaximumWidth(kMaxWindowWidth);
     resize(kDefaultWindowWidth, kDefaultWindowHeight);
@@ -256,6 +259,7 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
 
     _titleBar = new QWidget(this);
     _titleBar->setObjectName(QStringLiteral("floatingMemberListTitleBar"));
+    Style::setSurfaceRole(*_titleBar, Style::SurfaceRole::HeaderBar);
     _titleBar->installEventFilter(this);
     auto* bar = new QHBoxLayout(_titleBar);
     bar->setContentsMargins(8, 2, 4, 2);
@@ -268,6 +272,7 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
 
     _titleLabel = new QLabel(_titleBar);
     _titleLabel->setObjectName(QStringLiteral("floatingMemberListTitle"));
+    Style::setTypographyRole(*_titleLabel, Style::TypographyRole::BodyMedium);
     _titleLabel->setTextFormat(Qt::PlainText);
     _titleLabel->setMinimumWidth(0);
     _titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -277,6 +282,8 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
     const auto makeHeaderButton = [this](const char* name) {
         auto* btn = new QToolButton(_titleBar);
         btn->setObjectName(QString::fromLatin1(name));
+        Style::setControlRole(*btn, Style::ControlRole::IconButton);
+        Style::setSizeVariant(*btn, Style::SizeVariant::Compact);
         btn->setFixedSize(26, 26);
         btn->setIconSize(QSize(14, 14));
         btn->setCursor(Qt::PointingHandCursor);
@@ -321,10 +328,13 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
     bar->addWidget(_dockButton);
 
     _viewport = new FloatingListViewport(this);
+    Style::setSurfaceRole(*_viewport, Style::SurfaceRole::MediaCanvasExcluded);
     _viewport->installEventFilter(this);
 
     _emptyLabel = new QLabel(_viewport);
     _emptyLabel->setObjectName(QStringLiteral("floatingMemberListEmpty"));
+    Style::setTypographyRole(*_emptyLabel, Style::TypographyRole::Body);
+    Style::setSemanticState(*_emptyLabel, Style::SemanticState::Muted);
     _emptyLabel->setAlignment(Qt::AlignCenter);
     _emptyLabel->setWordWrap(true);
     _emptyLabel->setTextFormat(Qt::PlainText);
@@ -337,7 +347,6 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
         emit pageRequested(page);
     };
 
-    AppTheme::setStyleVariant(*this, "floating-member-list-window");
     AppTheme::observeChanges(*this, [this] { refreshTheme(); });
 
     const auto observeScreen = [this](QScreen* target) {
@@ -376,6 +385,7 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
     if (_gpu) {
         _canvas = livekit::render::CreateVideoCanvas(_viewport);
         if (_canvas) {
+            Style::setSurfaceRole(*_canvas, Style::SurfaceRole::MediaCanvasExcluded);
             _canvas->setStageOverlay(_emptyLabel);
             _canvas->installEventFilter(this);
             connect(_canvas, &livekit::render::VideoCanvas::rendererUnavailable,

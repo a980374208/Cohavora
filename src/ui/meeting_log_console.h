@@ -4,7 +4,7 @@
 #pragma once
 
 #include <QtWidgets/QWidget>
-#include <QtWidgets/QDialog>
+#include "src/ui/window/app_dialog.h"
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QLabel>
@@ -37,7 +37,7 @@ enum class LogCategory {
 	Error
 };
 
-class MeetingLogConsoleWindow : public QDialog {
+class MeetingLogConsoleWindow : public MeetingUI::Window::AppDialog {
 	Q_OBJECT
 public:
 	static MeetingLogConsoleWindow& Instance();

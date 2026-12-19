@@ -5,7 +5,7 @@
 
 #include <QtCore/QSet>
 #include <QtCore/QStringList>
-#include <QtWidgets/QDialog>
+#include "src/ui/window/app_dialog.h"
 
 class QLabel;
 class QLineEdit;
@@ -25,7 +25,7 @@ class ContactListModel;
 class OrgTreeModel;
 
 // Reusable multi-select or single-select contact picker for MeetingBookingDialog and InMeetingInviteDialog.
-class ContactPickerDialog final : public QDialog {
+class ContactPickerDialog final : public MeetingUI::Window::AppDialog {
     Q_OBJECT
 public:
     ContactPickerDialog(

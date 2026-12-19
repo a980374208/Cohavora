@@ -7,10 +7,10 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/camera_device_discovery.h"
 #include "src/ui/effects/video_effects_panel_widget.h"
+#include "src/ui/window/app_dialog.h"
 
 #include <QtCore/QPointer>
 #include <QtCore/QString>
-#include <QtWidgets/QDialog>
 
 #include <cstdint>
 #include <memory>
@@ -43,7 +43,7 @@ void syncVideoEffectPipelineBackground(
     cohavora::plugin::VideoEffectPipeline *pipeline,
     const cohavora::plugin::VideoEffectConfig &config);
 
-class VideoEffectsDialog final : public QDialog {
+class VideoEffectsDialog final : public MeetingUI::Window::AppDialog {
     Q_OBJECT
 public:
     explicit VideoEffectsDialog(
@@ -100,11 +100,11 @@ protected:
     void changeEvent(QEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void retranslateUi() override;
 
 private:
     void buildUi();
     void applyThemeVisuals();
-    void retranslateUi();
     void updateActiveSummaryBadge();
     void syncPipelinesBackground();
 
@@ -115,11 +115,8 @@ private:
 
     AppTheme::Tone _tone = AppTheme::Tone::Light;
 
-    QWidget *_titleBar = nullptr;
     QLabel *_headerIconLabel = nullptr;
-    QLabel *_titleLabel = nullptr;
     QLabel *_activeBadgeLabel = nullptr;
-    QToolButton *_closeButton = nullptr;
 
     QFrame *_previewCard = nullptr;
     EffectsLivePreviewSurface *_previewSurface = nullptr;

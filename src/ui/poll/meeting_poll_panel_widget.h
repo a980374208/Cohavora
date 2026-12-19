@@ -93,6 +93,7 @@ signals:
     void closeRequested();
 
 protected:
+    void paintEvent(QPaintEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -146,6 +147,7 @@ private:
 
     ExportSnapshotFn _exportProvider;
 
+    QWidget *_glassTint = nullptr;
     QWidget *_leftEdgeShadowStrip = nullptr;
     QWidget *_headerBar = nullptr;
     QToolButton *_backBtn = nullptr;

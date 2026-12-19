@@ -4,9 +4,9 @@
 #pragma once
 
 #include "src/net/call_types.h"
+#include "src/ui/window/app_dialog.h"
 
 #include <QtCore/QElapsedTimer>
-#include <QtWidgets/QDialog>
 
 class QLabel;
 class QPushButton;
@@ -14,7 +14,7 @@ class QTimer;
 
 namespace MeetingUI {
 
-class OutgoingCallOverlay final : public QDialog {
+class OutgoingCallOverlay final : public MeetingUI::Window::AppDialog {
     Q_OBJECT
 public:
     explicit OutgoingCallOverlay(QWidget *parent = nullptr);

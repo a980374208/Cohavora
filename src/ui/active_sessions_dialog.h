@@ -4,10 +4,10 @@
 #pragma once
 
 #include "src/net/http_types.h"
+#include "src/ui/window/app_dialog.h"
 
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QList>
-#include <QtWidgets/QDialog>
 #include <QtWidgets/QStyledItemDelegate>
 
 class QLabel;
@@ -70,12 +70,13 @@ private:
     int _hoveredRow = -1;
 };
 
-class ActiveSessionsDialog final : public QDialog {
+class ActiveSessionsDialog final : public MeetingUI::Window::AppDialog {
     Q_OBJECT
 public:
     explicit ActiveSessionsDialog(OpenMeeting::SessionManager &session, QWidget *parent = nullptr);
 
 protected:
+    void retranslateUi() override;
     void changeEvent(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
@@ -86,7 +87,6 @@ private:
     void revokeSelectedSession();
     void updateRevokeSelectedButtonState();
     void applyTheme();
-    void retranslateUi();
 
     OpenMeeting::SessionManager &_session;
     ActiveSessionsModel *_model = nullptr;

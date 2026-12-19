@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en" data-tone="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cohavora Theme Designer — WebGL Shader &amp; Bake-on-Export Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="src/styles.css">
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-brand">
+        <button type="button" id="btn-toggle-left" class="icon-toggle-btn" aria-label="Toggle left sidebar" title="Toggle left sidebar" aria-pressed="true" data-i18n-aria="topbar.toggleLeftAria" data-i18n-title="topbar.toggleLeftAria">◧</button>
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-title" data-i18n="topbar.brand">Cohavora Theme Designer</span>
+        <span id="engine-badge" class="badge badge-info" data-i18n="badge.initial">WebGL · Standalone</span>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="ctrl-inline" title="Built-in shader mode (0, 1, 3..8; 2 reserved)" data-i18n-title="topbar.modeTitle">
+          <span class="ctrl-label" data-i18n="topbar.mode">Mode</span>
+          <select id="mode-select" aria-label="Visual Effect Mode" data-i18n-aria="topbar.modeAria">
+            <option value="0" data-i18n="mode.0">0 · Simple</option>
+            <option value="1" data-i18n="mode.1">1 · Nebula</option>
+            <option value="3" data-i18n="mode.3">3 · Tide</option>
+            <option value="4" data-i18n="mode.4">4 · Aurora</option>
+            <option value="5" data-i18n="mode.5">5 · Orbit</option>
+            <option value="6" data-i18n="mode.6">6 · Bokeh</option>
+            <option value="7" data-i18n="mode.7">7 · Contours</option>
+            <option value="8" data-i18n="mode.8" selected>8 · Custom (Layers)</option>
+          </select>
+        </label>
+
+        <div class="segmented" role="group" aria-label="UI Surface Tone" data-i18n-aria="tone.groupAria">
+          <button type="button" class="seg-btn" data-tone-btn="light" data-i18n="tone.light">Light</button>
+          <button type="button" class="seg-btn active" data-tone-btn="dark" data-i18n="tone.dark">Dark</button>
+          <button type="button" class="seg-btn" data-tone-btn="teal" data-i18n="tone.teal">Teal</button>
+        </div>
+
+        <label class="ctrl-inline" title="Preview UI overlay mockup" data-i18n-title="topbar.overlayTitle">
+          <span class="ctrl-label" data-i18n="topbar.overlay">Preview</span>
+          <select id="overlay-select" aria-label="UI Mockup Overlay" data-i18n-aria="topbar.overlayAria">
+            <option value="none" data-i18n="overlay.none">Pure Canvas</option>
+            <option value="login" data-i18n="overlay.login">Login</option>
+            <option value="home" data-i18n="overlay.home" selected>Home</option>
+            <option value="contacts" data-i18n="overlay.contacts">Contacts</option>
+            <option value="settings" data-i18n="overlay.settings">Settings</option>
+            <option value="meeting" data-i18n="overlay.meeting">Meeting</option>
+          </select>
+        </label>
+
+        <div class="segmented" role="group" aria-label="Device Preview Budget" data-i18n-aria="device.groupAria">
+          <button type="button" class="seg-btn active" data-device-btn="desktop" data-i18n="device.desktop">Desktop</button>
+          <button type="button" class="seg-btn" data-device-btn="mobile" data-i18n="device.mobile">Mobile</button>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="btn-import" class="btn btn-secondary" data-i18n="action.import">Import</button>
+        <button type="button" id="btn-share-code" class="btn btn-secondary" data-i18n="action.shareCode">cohatheme1:</button>
+        <button type="button" id="btn-export-zip" class="btn btn-primary" data-i18n="action.exportZip">Export .cohatheme</button>
+        <select id="lang-select" class="lang-select" aria-label="Language" title="Interface language" data-i18n-aria="lang.aria" data-i18n-title="lang.title">
+          <option value="auto" data-i18n="lang.auto">Auto (System)</option>
+          <option value="zh-CN" data-i18n="lang.zhCN">简体中文</option>
+          <option value="en" data-i18n="lang.en">English</option>
+        </select>
+        <button type="button" id="btn-toggle-right" class="icon-toggle-btn" aria-label="Toggle right inspector" title="Toggle right inspector" aria-pressed="true" data-i18n-aria="topbar.toggleRightAria" data-i18n-title="topbar.toggleRightAria">◨</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Studio Workspace -->
+    <main class="workspace">
+      <!-- Left Sidebar: Theme Metadata, Wallpaper Bake, Templates & Layer Stack -->
+      <aside class="panel panel-left" aria-label="Layers and Theme Settings" data-i18n-aria="sidebar.leftAria">
+        <div class="draft-strip">
+          <span id="draft-status" role="status" data-i18n="studio.local">Local draft</span>
+          <button type="button" id="draft-clear" class="btn-link" data-i18n="studio.clear">Clear</button>
+        </div>
+        <section class="panel-section panel-layers-section">
+          <div class="section-header">
+            <h2><span data-i18n="layers.heading">Layers</span> <span id="layer-count-pill" class="pill">0 / 8</span></h2>
+            <div class="layer-history">
+              <button type="button" id="undo-layer" class="btn btn-xs btn-secondary" data-i18n="layers.undo" aria-keyshortcuts="Control+Z Meta+Z" disabled>Undo</button>
+              <button type="button" id="redo-layer" class="btn btn-xs btn-secondary" data-i18n="layers.redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" disabled>Redo</button>
+            </div>
+          </div>
+          <div class="layer-add-wrap">
+            <select id="add-layer-type" aria-label="New layer type" data-i18n-aria="layers.addAria">
+              <option value="particles" data-i18n="layerType.particles">Particles</option>
+              <option value="gradient" data-i18n="layerType.gradient">Gradient</option>
+              <option value="image" data-i18n="layerType.image">Image</option>
+              <option value="aurora" data-i18n="layerType.aurora">Aurora</option>
+              <option value="nebula" data-i18n="layerType.nebula">Nebula</option>
+              <option value="tide" data-i18n="layerType.tide">Tide</option>
+              <option value="orbit" data-i18n="layerType.orbit">Orbit</option>
+              <option value="bokeh" data-i18n="layerType.bokeh">Bokeh</option>
+              <option value="contours" data-i18n="layerType.contours">Contours</option>
+              <option value="ribbon" data-i18n="layerType.ribbon">Ribbon</option>
+              <option value="path" data-i18n="layerType.path">Path (Bezier)</option>
+            </select>
+            <button type="button" id="btn-add-layer" class="btn btn-sm btn-primary" data-i18n="layers.addBtn">+ Add</button>
+          </div>
+
+          <div class="layer-template-io">
+            <button type="button" id="btn-import-layer" class="btn btn-xs btn-secondary" data-i18n="layers.importBtn">Import .cohalayer.json</button>
+            <button type="button" id="btn-export-layer" class="btn btn-xs btn-secondary" data-i18n="layers.exportBtn">Export Layer</button>
+            <input id="layer-file-input" type="file" accept=".json,.cohalayer.json" hidden>
+          </div>
+
+          <div class="multi-tools">
+            <button class="btn btn-xs" id="select-all" data-i18n="edit.all">All</button>
+            <button class="btn btn-xs" id="group-create" data-i18n="edit.group">Group</button>
+            <button class="btn btn-xs" id="group-release" data-i18n="edit.release">Ungroup</button>
+            <button class="btn btn-xs" id="multi-visible" data-i18n="edit.hide">Hide</button>
+            <button class="btn btn-xs" id="solo" aria-pressed="false" data-i18n="edit.solo">Solo</button>
+          </div>
+          <div id="group-list"></div>
+          <div id="selection-hint" class="edit-hint" aria-live="polite"></div>
+          <ul id="layer-list" aria-multiselectable="true" class="layer-list" role="listbox" aria-label="Composable Theme Layers" data-i18n-aria="layers.listAria"></ul>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 data-i18n="theme.heading">Theme Package</h2>
+            <button type="button" id="btn-reset-theme" class="btn-link" data-i18n="theme.reset">Reset</button>
+          </div>
+          <div class="form-grid-2">
+            <label class="field">
+              <span data-i18n="theme.name">Name</span>
+              <input id="meta-name" type="text" maxlength="128" value="Aurora Custom">
+            </label>
+            <label class="field">
+              <span data-i18n="theme.id">ID</span>
+              <input id="meta-id" type="text" maxlength="128" value="aurora-custom">
+            </label>
+            <label class="field">
+              <span data-i18n="theme.author">Author</span>
+              <input id="meta-author" type="text" maxlength="128" value="Cohavora Studio">
+            </label>
+            <label class="field">
+              <span data-i18n="theme.tonePolicy">Tone Policy</span>
+              <select id="meta-tone-policy">
+                <option value="auto" data-i18n="tonePolicy.auto">Auto</option>
+                <option value="forceLight" data-i18n="tonePolicy.forceLight">Force Light</option>
+                <option value="forceDark" data-i18n="tonePolicy.forceDark">Force Dark</option>
+                <option value="forceTeal" data-i18n="tonePolicy.forceTeal">Force Teal</option>
+              </select>
+            </label>
+          </div>
+          <div class="color-row">
+            <span class="field-label" data-i18n="theme.bg">Background</span>
+            <div class="color-picker-wrap">
+              <input id="meta-bg-color" type="color" value="#051326" aria-label="Background color picker" data-i18n-aria="theme.bgPickerAria">
+              <input id="meta-bg-hex" type="text" value="#051326" maxlength="9" aria-label="Background hex" data-i18n-aria="theme.bgHexAria">
+            </div>
+          </div>
+
+          <details class="collapsible">
+            <summary data-i18n="theme.glassOverrides">Glass Overrides (Optional)</summary>
+            <div id="glass-overrides-grid" class="glass-grid"></div>
+          </details>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 data-i18n="wallpaper.heading">Wallpaper &amp; Bake</h2>
+            <button type="button" id="btn-clear-wallpaper" class="btn-link" data-i18n="wallpaper.clear" hidden>Clear</button>
+          </div>
+          <div id="wallpaper-dropzone" class="dropzone" tabindex="0">
+            <input id="wallpaper-file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+            <span id="wallpaper-drop-label"><span data-i18n="wallpaper.dropBefore">Drop wallpaper or </span><u data-i18n="wallpaper.dropBrowse">browse</u><span data-i18n="wallpaper.dropAfter"> (PNG/JPG/WebP)</span></span>
+          </div>
+          <div class="bake-controls">
+            <label class="slider-field">
+              <span><span data-i18n="wallpaper.preBlur">Pre-Blur</span> <strong id="val-bake-blur">0 px</strong></span>
+              <input id="bake-blur" type="range" min="0" max="32" step="1" value="0">
+            </label>
+            <label class="slider-field">
+              <span><span data-i18n="wallpaper.brightness">Brightness</span> <strong id="val-bake-bright">100%</strong></span>
+              <input id="bake-bright" type="range" min="20" max="150" step="1" value="100">
+            </label>
+          </div>
+          <div id="luminance-readout" class="luminance-readout">
+            <span><span data-i18n="wallpaper.luma">Luma:</span> <strong id="lum-mean">—</strong></span>
+            <span><span data-i18n="wallpaper.var">Var:</span> <strong id="lum-var">—</strong></span>
+            <span><span data-i18n="wallpaper.minScrim">Min Scrim:</span> <strong id="lum-scrim">—</strong></span>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 data-i18n="scenePresets.heading">Scene Presets</h2>
+          </div>
+          <div class="preset-chips">
+            <button type="button" class="preset-btn" data-preset="auroraNight" aria-pressed="false">
+              <span class="preset-swatch" style="--sw1:#041120;--sw2:#33F5C7;--sw3:#C88AFF" aria-hidden="true"></span>
+              <span data-i18n="scenePreset.auroraNight">Aurora Night</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="fireflyNight" aria-pressed="false">
+              <span class="preset-swatch" style="--sw1:#051022;--sw2:#65FFBF;--sw3:#FFE27B" aria-hidden="true"></span>
+              <span data-i18n="scenePreset.fireflyNight">Firefly Night</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="goldenTide" aria-pressed="false">
+              <span class="preset-swatch" style="--sw1:#06252E;--sw2:#28D2BD;--sw3:#F7CA84" aria-hidden="true"></span>
+              <span data-i18n="scenePreset.goldenTide">Golden Tide</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="dreamGlow" aria-pressed="false">
+              <span class="preset-swatch" style="--sw1:#1B122B;--sw2:#FF947C;--sw3:#9881FF" aria-hidden="true"></span>
+              <span data-i18n="scenePreset.dreamGlow">Dream Glow</span>
+            </button>
+            <button type="button" class="preset-btn preset-btn-wide" data-preset="lightAurora" aria-pressed="false">
+              <span class="preset-swatch" style="--sw1:#F1F7FF;--sw2:#197DDD;--sw3:#8769DB" aria-hidden="true"></span>
+              <span data-i18n="scenePreset.lightAurora">Light Aurora</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 data-i18n="templates.heading">Effect Templates</h2>
+          </div>
+          <div class="template-chips">
+            <button type="button" class="chip-btn" data-template="fireflies" data-i18n="template.fireflies">Fireflies</button>
+            <button type="button" class="chip-btn" data-template="meteor" data-i18n="template.meteor">Meteor</button>
+            <button type="button" class="chip-btn" data-template="snow" data-i18n="template.snow">Snow</button>
+            <button type="button" class="chip-btn" data-template="galaxy" data-i18n="template.galaxy">Galaxy</button>
+          </div>
+        </section>
+
+        <!-- GPU Budget Meter -->
+        <section class="budget-meter" aria-label="Real-time GPU Budget Meter" data-i18n-aria="budget.aria">
+          <div class="budget-header">
+            <span data-i18n="budget.heading">GPU Budget</span>
+            <span id="budget-fps" class="mono">60 FPS</span>
+          </div>
+          <div class="budget-row">
+            <div class="budget-label"><span data-i18n="budget.layers">Layers</span><span id="budget-layers-val" class="mono">0 / 8</span></div>
+            <div class="meter-track"><div id="budget-layers-bar" class="meter-fill"></div></div>
+          </div>
+          <div class="budget-row">
+            <div class="budget-label"><span data-i18n="budget.desktopParticles">Desktop Particles</span><span id="budget-desk-val" class="mono">0 / 4000</span></div>
+            <div class="meter-track"><div id="budget-desk-bar" class="meter-fill"></div></div>
+          </div>
+          <div class="budget-row">
+            <div class="budget-label"><span data-i18n="budget.mobileParticles">Mobile Particles</span><span id="budget-mob-val" class="mono">0 / 600</span></div>
+            <div class="meter-track"><div id="budget-mob-bar" class="meter-fill"></div></div>
+          </div>
+          <div class="budget-row">
+            <div class="budget-label"><span data-i18n="budget.decodedPixels">Decoded Pixels</span><span id="budget-px-val" class="mono">0.00 / 8.00 MP</span></div>
+            <div class="meter-track"><div id="budget-px-bar" class="meter-fill"></div></div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Stage: WebGL Canvas + Interactive Bezier SVG + UI Mockup Overlays -->
+      <section class="stage-column canvas-stage" aria-label="Live WebGL Preview Stage" data-i18n-aria="stage.aria">
+        <div class="canvas-tools">
+          <span id="canvas-layer"></span>
+          <span class="mono" id="canvas-size"></span>
+          <div class="zoom-bank">
+            <button class="btn btn-xs" id="zoom-out" data-i18n-aria="edit.out">−</button>
+            <button class="btn btn-xs" id="zoom-reset" data-i18n-title="edit.fit">100%</button>
+            <button class="btn btn-xs" id="zoom-in" data-i18n-aria="edit.in">+</button>
+          </div>
+          <button class="btn btn-xs" id="pan-tool" aria-pressed="false" data-i18n="edit.pan" data-i18n-title="edit.panHint">Pan</button>
+          <button class="btn btn-xs" id="baseline" data-i18n="edit.pin" data-i18n-title="edit.pinHint">Set before</button>
+          <button class="btn btn-xs" id="compare" data-i18n="edit.compare" aria-pressed="false">Compare</button>
+          <button id="focus-layers" class="btn btn-sm" data-i18n="layers.heading">Layers</button>
+          <button id="focus-inspector" class="btn btn-sm" data-i18n="inspector.heading">Inspector</button>
+          <button id="focus-toggle" class="btn btn-sm" aria-pressed="false"><span aria-hidden="true">⛶</span><span data-i18n="studio.full">Full screen</span></button>
+        </div>
+        <div class="studio-bar" id="studio">
+          <button id="transform-tool" aria-pressed="false">变换</button>
+          <button id="behavior-tool" aria-expanded="false">交互行为</button>
+          <button id="scene-tool" aria-expanded="false">场景预览</button>
+          <output id="studio-note" aria-live="polite"></output>
+        </div>
+        <div class="studio-bar" id="behavior-panel" hidden>
+          <select id="trigger" aria-label="触发条件"><option value="">关闭</option><option value="move">指针靠近</option><option value="click">点击</option><option value="idle">静置 2 秒</option></select>
+          <select id="action" aria-label="响应方式"><option value="away">避让</option><option value="pull">吸引</option><option value="zoom">放大</option><option value="dim">淡出</option><option value="light">增强发光</option></select>
+          <label>强度 <input type="range" id="power" min="0" max="100"></label>
+          <label>半径 <input type="range" id="reach" min="5" max="150"></label>
+          <button id="try-act">试播</button>
+        </div>
+        <div class="studio-bar" id="scene-panel" hidden></div>
+        <div id="stage-frame" class="stage-frame">
+          <div id="canvas-world">
+            <div id="guides" hidden aria-hidden="true"></div>
+          <canvas id="fx-canvas" aria-label="Cohavora WebGL Theme Canvas" data-i18n-aria="stage.canvasAria"></canvas>
+
+          <!-- Interactive SVG Overlay for Bezier Path Control Points (P0..P3) -->
+          <svg id="bezier-overlay" class="bezier-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" hidden>
+            <line id="bezier-tan-1" class="bezier-tangent" x1="5" y1="78" x2="28" y2="6" />
+            <line id="bezier-tan-2" class="bezier-tangent" x1="95" y1="19" x2="68" y2="94" />
+            <path id="bezier-curve" class="bezier-curve" d="M 5 78 C 28 6, 68 94, 95 19" />
+            <g class="bezier-handle" data-pt="0"><circle r="1.7" /><text y="-2.6">P0</text></g>
+            <g class="bezier-handle ctrl" data-pt="1"><circle r="1.5" /><text y="-2.6">P1</text></g>
+            <g class="bezier-handle ctrl" data-pt="2"><circle r="1.5" /><text y="-2.6">P2</text></g>
+            <g class="bezier-handle" data-pt="3"><circle r="1.7" /><text y="-2.6">P3</text></g>
+          </svg>
+
+          <!-- 5 UI Mockup Overlays (decorative space stays pointer-events: none; interactive controls stay clickable) -->
+          <div id="gizmo" hidden></div>
+          <div id="mockup-container" class="mockup-container"></div>
+          </div>
+          <div id="wipe" hidden>
+            <span data-i18n="edit.before">Before</span>
+            <span data-i18n="edit.after">After</span>
+            <div id="divider" tabindex="0" role="separator" aria-orientation="vertical" aria-valuemin="2" aria-valuemax="98" aria-valuenow="50" data-i18n-aria="edit.compare"></div>
+          </div>
+        </div>
+
+        <div id="timeline" hidden>
+          <div class="time-actions">
+            <button id="play-track" class="btn btn-xs" data-i18n="anim.play">Play</button>
+            <output id="time-output">0.00s</output>
+            <label><span data-i18n="anim.duration">Duration</span> <input id="seconds" type="number" min="1" max="60" value="8"> s</label>
+            <label><input type="checkbox" id="loop-track" checked><span data-i18n="anim.loop">Loop</span></label>
+            <button id="key-add" class="btn btn-xs" data-i18n="anim.add">Add key</button>
+            <button id="key-remove" class="btn btn-xs" data-i18n="anim.remove">Delete key</button>
+            <select id="ease" data-i18n-aria="anim.ease">
+              <option value="linear" data-i18n="anim.linear">Linear</option>
+              <option value="smooth" data-i18n="anim.smooth">Smooth</option>
+              <option hidden disabled value="custom">自定义曲线</option><option value="hold" data-i18n="anim.hold">Hold</option>
+            </select>
+          </div>
+          <div class="time-row"><small data-i18n="anim.seek">Playhead</small><input id="scrub" data-i18n-aria="anim.seek" type="range" min="0" max="1000" value="0"></div>
+          <div class="studio-bar">
+            <button id="channels" aria-pressed="false">属性轨道</button>
+            <button id="curve-tool" aria-expanded="false">缓动曲线</button>
+            <button id="all-keys">全选帧</button><button id="copy-keys">复制</button><button id="paste-keys">粘贴</button><button id="del-keys">删除所选</button>
+            <output id="key-count"></output>
+          </div>
+          <div id="curve-panel" class="studio-bar" hidden>
+            <svg id="graph" viewBox="-6 -6 112 112" aria-label="缓动曲线"></svg>
+            <div><select id="preset-ease" aria-label="曲线预设"><option>自定义</option><option>缓入</option><option>缓出</option><option>缓入缓出</option><option>快速启动</option></select>
+            <div id="coords"></div></div>
+            <small>选择起始帧，拖动控制点</small>
+          </div>
+          <div id="tracks"></div>
+          <div class="edit-hint" data-i18n="anim.hint">Add a key, then scrub and edit to animate.</div>
+        </div>
+        <!-- Floating Stage HUD -->
+        <div class="stage-hud">
+          <label class="hud-ctrl">
+            <span data-i18n="hud.intensity">Intensity</span>
+            <input id="hud-intensity" type="range" min="0" max="2" step="0.05" value="1">
+          </label>
+          <label class="hud-ctrl">
+            <span data-i18n="hud.reach">Trail Reach</span>
+            <input id="hud-reach" type="range" min="0.25" max="2.5" step="0.05" value="1">
+          </label>
+          <label class="hud-check">
+            <input id="hud-show-bezier" type="checkbox">
+            <span data-i18n="hud.pathHandles">Path Handles</span>
+          </label>
+          <button type="button" class="btn btn-xs" id="timeline-toggle" aria-expanded="false" data-i18n="anim.timeline">Timeline</button>
+          <label class="hud-check"><input type="checkbox" id="show-guides"><span data-i18n="anim.guides">Guides</span></label>
+          <label class="hud-check" data-i18n-title="anim.bypass"><input type="checkbox" id="snap-guides"><span data-i18n="anim.snap">Snap</span></label>
+          <span id="hud-cursor-hint" class="hud-hint" data-i18n="hud.cursorHint">Move cursor on stage to test uTrail[24]</span>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Layer Inspector -->
+      <aside class="panel panel-right" aria-label="Layer Inspector" data-i18n-aria="inspector.aria">
+        <div class="section-header">
+          <h2 id="inspector-title" data-i18n="inspector.heading">Layer Inspector</h2>
+          <button type="button" id="btn-toggle-lock-inspector" class="btn btn-xs btn-secondary" data-i18n="inspector.lock">Lock</button>
+        </div>
+
+        <div id="inspector-empty" class="inspector-empty" data-i18n="inspector.empty" hidden>
+          Select or add a layer to inspect its parameters.
+        </div>
+
+        <div id="inspector-body" class="inspector-body">
+          <div id="inspector-locked-banner" class="locked-banner" data-i18n="inspector.lockedBanner" hidden>
+            Layer is locked. Unlock to edit properties.
+          </div>
+
+          <fieldset id="inspector-fieldset" class="inspector-fieldset">
+            <details class="fold" open><summary data-i18n="studio.basic">Layer settings</summary>
+            <div class="form-grid-2">
+              <label class="field">
+                <span data-i18n="inspector.title">Title</span>
+                <input id="inp-title" type="text" maxlength="128" placeholder="Layer name" data-i18n-placeholder="inspector.titlePlaceholder">
+              </label>
+              <label class="field">
+                <span data-i18n="inspector.type">Type</span>
+                <select id="inp-type">
+                  <option value="gradient" data-i18n="layerType.gradient">Gradient</option>
+                  <option value="image" data-i18n="layerType.image">Image</option>
+                  <option value="nebula" data-i18n="layerType.nebula">Nebula</option>
+                  <option value="tide" data-i18n="layerType.tide">Tide</option>
+                  <option value="aurora" data-i18n="layerType.aurora">Aurora</option>
+                  <option value="orbit" data-i18n="layerType.orbit">Orbit</option>
+                  <option value="bokeh" data-i18n="layerType.bokeh">Bokeh</option>
+                  <option value="contours" data-i18n="layerType.contours">Contours</option>
+                  <option value="particles" data-i18n="layerType.particles">Particles</option>
+                  <option value="ribbon" data-i18n="layerType.ribbon">Ribbon</option>
+                  <option value="path" data-i18n="layerType.path">Path (Bezier)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span data-i18n="inspector.blend">Blend Mode</span>
+                <select id="inp-blend">
+                  <option value="normal" data-i18n="blend.normal">Normal</option>
+                  <option value="additive" data-i18n="blend.additive">Additive</option>
+                  <option value="screen" data-i18n="blend.screen">Screen</option>
+                  <option value="multiply" data-i18n="blend.multiply">Multiply</option>
+                </select>
+              </label>
+              <label class="field field-check">
+                <span data-i18n="inspector.visible">Visible</span>
+                <input id="inp-visible" type="checkbox" checked>
+              </label>
+            </div>
+
+            </details>
+            <details id="gradient-box" class="fold" open hidden>
+              <summary data-i18n="anim.stops">Gradient stops</summary>
+              <div id="ramp"></div>
+              <div class="stop-tools">
+                <input type="color" id="stop-color" data-i18n-aria="anim.color">
+                <input type="number" min="1" max="99" id="stop-at" data-i18n-aria="anim.at"> %
+                <button type="button" class="btn btn-xs" id="stop-add" data-i18n-aria="anim.insert">＋</button>
+                <button type="button" class="btn btn-xs" id="stop-del" data-i18n-aria="anim.drop">−</button>
+              </div>
+              <div class="edit-hint" data-i18n="anim.stopHint">Double-click to add a stop.</div>
+            </details>
+            <details class="fold" open><summary data-i18n="studio.visual">Color &amp; transform</summary>
+            <div class="color-row">
+              <span class="field-label" data-i18n="inspector.colorStart">Color Start</span>
+              <div class="color-picker-wrap">
+                <input id="inp-cstart" type="color" value="#08172E">
+                <input id="inp-cstart-hex" type="text" value="#08172E" maxlength="9">
+              </div>
+            </div>
+            <div class="color-row">
+              <span class="field-label" data-i18n="inspector.colorEnd">Color End</span>
+              <div class="color-picker-wrap">
+                <input id="inp-cend" type="color" value="#283363">
+                <input id="inp-cend-hex" type="text" value="#283363" maxlength="9">
+              </div>
+            </div>
+
+            <div class="sliders-stack">
+              <label class="slider-field">
+                <span><span data-i18n="inspector.opacity">Opacity</span> <strong id="val-opacity">1.00</strong></span>
+                <input id="inp-opacity" type="range" min="0" max="1" step="0.01" value="1">
+              </label>
+              <label class="slider-field">
+                <span><span data-i18n="inspector.speed">Speed</span> <strong id="val-speed">1.00</strong></span>
+                <input id="inp-speed" type="range" min="0" max="5" step="0.05" value="1">
+              </label>
+              <label class="slider-field">
+                <span><span data-i18n="inspector.angle">Angle</span> <strong id="val-angle">130°</strong></span>
+                <input id="inp-angle" type="range" min="-360" max="360" step="1" value="130">
+              </label>
+              <label class="slider-field">
+                <span><span data-i18n="inspector.scale">Scale</span> <strong id="val-scale">1.00</strong></span>
+                <input id="inp-scale" type="range" min="0.05" max="10" step="0.05" value="1">
+              </label>
+              <div class="form-grid-2">
+                <label class="slider-field">
+                  <span><span data-i18n="inspector.offsetX">Offset X</span> <strong id="val-ox">0.50</strong></span>
+                  <input id="inp-ox" type="range" min="-2" max="2" step="0.01" value="0.5">
+                </label>
+                <label class="slider-field">
+                  <span><span data-i18n="inspector.offsetY">Offset Y</span> <strong id="val-oy">0.50</strong></span>
+                  <input id="inp-oy" type="range" min="-2" max="2" step="0.01" value="0.5">
+                </label>
+              </div>
+              <label class="slider-field">
+                <span><span data-i18n="inspector.blur">Layer Blur</span> <strong id="val-blur">0 px</strong></span>
+                <input id="inp-blur" type="range" min="0" max="64" step="0.5" value="0">
+              </label>
+            </div>
+
+            </details>
+            <div id="inspector-particles-group">
+              <details class="fold" open><summary data-i18n="inspector.sectionParticles">Particles &amp; Motion</summary>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span data-i18n="inspector.shape">Shape</span>
+                  <select id="inp-shape">
+                    <option value="dot" data-i18n="shape.dot">Dot</option>
+                    <option value="star" data-i18n="shape.star">Star</option>
+                    <option value="snowflake" data-i18n="shape.snowflake">Snowflake</option>
+                    <option value="streak" data-i18n="shape.streak">Streak</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="inspector.motion">Motion</span>
+                  <select id="inp-motion">
+                    <option value="float" data-i18n="motion.float">Float</option>
+                    <option value="meteor" data-i18n="motion.meteor">Meteor</option>
+                    <option value="snow" data-i18n="motion.snow">Snow</option>
+                    <option value="galaxy" data-i18n="motion.galaxy">Galaxy</option>
+                    <option value="alongPath" data-i18n="motion.alongPath">Along Path</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="sliders-stack">
+                <label class="slider-field">
+                  <span><span data-i18n="inspector.count">Count</span> <strong id="val-count">550</strong></span>
+                  <input id="inp-count" type="range" min="0" max="4000" step="10" value="550">
+                </label>
+                <label class="slider-field">
+                  <span><span data-i18n="inspector.size">Size</span> <strong id="val-size">3.0</strong></span>
+                  <input id="inp-size" type="range" min="0.5" max="64" step="0.5" value="3">
+                </label>
+                <label class="slider-field">
+                  <span><span data-i18n="inspector.glow">Glow</span> <strong id="val-glow">0.65</strong></span>
+                  <input id="inp-glow" type="range" min="0" max="2" step="0.05" value="0.65">
+                </label>
+                <div class="form-grid-2">
+                  <label class="slider-field">
+                    <span><span data-i18n="inspector.spread">Spread</span> <strong id="val-spread">0.25</strong></span>
+                    <input id="inp-spread" type="range" min="0" max="2" step="0.05" value="0.25">
+                  </label>
+                  <label class="slider-field">
+                    <span><span data-i18n="inspector.density">Density</span> <strong id="val-density">1.00</strong></span>
+                    <input id="inp-density" type="range" min="0" max="4" step="0.05" value="1">
+                  </label>
+                </div>
+              </div>
+            </details>
+            </div>
+
+            <details class="fold" open><summary data-i18n="inspector.sectionTrail">Pointer Trail Reaction</summary>
+            <div class="form-grid-2">
+              <label class="field">
+                <span data-i18n="inspector.reaction">Reaction</span>
+                <select id="inp-reaction">
+                  <option value="none" data-i18n="reaction.none">None</option>
+                  <option value="repel" data-i18n="reaction.repel">Repel</option>
+                  <option value="attract" data-i18n="reaction.attract">Attract</option>
+                  <option value="follow" data-i18n="reaction.follow">Follow</option>
+                </select>
+              </label>
+              <label class="field">
+                <span data-i18n="inspector.rebound">Rebound (ms)</span>
+                <input id="inp-rebound" type="number" min="50" max="5000" step="50" value="750">
+              </label>
+            </div>
+            <div class="sliders-stack">
+              <label class="slider-field">
+                <span><span data-i18n="inspector.radius">Radius</span> <strong id="val-radius">156 px</strong></span>
+                <input id="inp-radius" type="range" min="0" max="1000" step="4" value="156">
+              </label>
+              <label class="slider-field">
+                <span><span data-i18n="inspector.strength">Strength</span> <strong id="val-strength">0.80</strong></span>
+                <input id="inp-strength" type="range" min="0" max="2" step="0.05" value="0.8">
+              </label>
+            </div>
+
+            </details>
+            <div id="inspector-bezier-group">
+              <details class="fold" open>
+                <summary data-i18n="inspector.bezierHeading">Bezier Path (0..100%)</summary>
+                <button type="button" id="btn-reset-bezier" class="btn-link" data-i18n="inspector.bezierReset">Reset</button>
+              <div id="bezier-inputs" class="bezier-grid">
+                <label class="field"><span>P0.x</span><input data-bp="0" type="number" min="-50" max="150" step="1"></label>
+                <label class="field"><span>P0.y</span><input data-bp="1" type="number" min="-50" max="150" step="1"></label>
+                <label class="field"><span>P1.x</span><input data-bp="2" type="number" min="-50" max="150" step="1"></label>
+                <label class="field"><span>P1.y</span><input data-bp="3" type="number" min="-50" max="150" step="1"></label>
+                <label class="field"><span>P2.x</span><input data-bp="4" type="number" min="-50" max="150" step="1"></label>
+                <label class="field"><span>P2.y</span><input data-bp="5" type="number" min="-50" max="150" step="1"></label>
+                <label class="field"><span>P3.x</span><input data-bp="6" type="number" min="-50" max="150" step="1"></label>
+                <label class="field"><span>P3.y</span><input data-bp="7" type="number" min="-50" max="150" step="1"></label>
+              </div>
+              <p class="mock-muted bezier-hint" data-i18n="inspector.bezierHint">Enable "Path Handles" below or select a Path / Along-Path layer to drag P0–P3 on canvas.</p>
+              </details>
+            </div>
+
+            <div id="asset-path-row" class="asset-path-row" hidden>
+              <span data-i18n="inspector.assetPath">Asset Path:</span>
+              <code id="inp-asset-path">assets/bg_desktop.webp</code>
+            </div>
+          </fieldset>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Import / Export / Share Modal -->
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header">
+        <h3 id="modal-title" data-i18n="modal.defaultTitle">Export / Import Theme</h3>
+        <button type="button" id="modal-close" class="btn btn-xs btn-secondary" aria-label="Close dialog" data-i18n-aria="modal.closeAria">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script defer src="src/generated_shaders.js"></script>
+  <script defer src="src/zip_bake.js"></script>
+  <script defer src="src/webgl_engine.js"></script>
+  <script defer src="src/i18n.js"></script>
+  <script defer src="src/studio.js"></script>
+  <script defer src="src/motion_editor.js"></script>
+  <script defer src="src/app.js"></script>
+</body>
+</html>

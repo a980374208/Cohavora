@@ -6,6 +6,7 @@
 #include "src/core/meeting_transcript_types.h"
 #include "src/net/session_manager.h"
 
+#include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtWidgets/QComboBox>
@@ -17,6 +18,10 @@
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QTextBrowser>
 #include <QtWidgets/QWidget>
+
+namespace MeetingUI::Window {
+class AppSurfaceHost;
+}
 
 namespace OpenMeeting {
 
@@ -67,9 +72,12 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     void setupUi();
+    void syncStandaloneSurfaceHost();
+    [[nodiscard]] MeetingUI::Window::AppSurfaceHost *resolveActiveSurfaceHost() const;
     void syncSpeakerCombo();
     void syncThemeVisuals();
     void syncLeftEdgeShadowStrip();
@@ -112,7 +120,9 @@ private:
     QPushButton *_generateMinutesBtn = nullptr;
     QPushButton *_exportTranscriptBtn = nullptr;
     QTimer *_relayoutTimer = nullptr;
+    QWidget *_glassTint = nullptr;
     QWidget *_leftEdgeShadowStrip = nullptr;
+    QPointer<MeetingUI::Window::AppSurfaceHost> _standaloneSurfaceHost;
 
     // Page 1: Structured Minutes
     QLabel *_minutesMetaLabel = nullptr;
