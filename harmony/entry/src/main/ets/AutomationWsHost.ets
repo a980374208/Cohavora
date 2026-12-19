@@ -1,4 +1,5 @@
 import { AutomationWsBridge } from 'core_kernel';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { JSON } from '@kit.ArkTS';
 
 export const AUTOMATION_SUB_GENERAL: number = 1;
@@ -82,6 +83,43 @@ export class AutomationWsHost {
     }
   }
 
+  private formatCommandError(err: Object | string | undefined): string {
+    if (err === undefined || err === null) {
+      return 'empty error';
+    }
+    if (typeof err === 'string') {
+      return err.trim().length > 0 ? err.trim() : 'empty error';
+    }
+    if (err instanceof Error) {
+      const name: string = err.name.trim();
+      const msg: string = err.message.trim();
+      if (name.length > 0 && msg.length > 0) {
+        return `${name}: ${msg}`;
+      }
+      return msg.length > 0 ? msg : (name.length > 0 ? name : 'Error');
+    }
+    if (typeof err === 'object') {
+      const bErr: BusinessError = err as BusinessError;
+      const hasCode: boolean = typeof bErr.code === 'number';
+      const hasMsg: boolean = typeof bErr.message === 'string' && bErr.message.trim().length > 0;
+      if (hasCode && hasMsg) {
+        return `code=${bErr.code} ${bErr.message.trim()}`;
+      }
+      if (hasCode) {
+        return `code=${bErr.code}`;
+      }
+      if (hasMsg) {
+        return bErr.message.trim();
+      }
+    }
+    try {
+      const text: string = String(err);
+      return text === '[object Object]' ? 'unstructured error object' : text;
+    } catch (_strErr) {
+      return 'unstructured error object';
+    }
+  }
+
   private async handleCommand(
     bridge: AutomationWsBridge,
     requestId: string,
@@ -94,7 +132,7 @@ export class AutomationWsHost {
       bridge.completeRequest(requestId, true, resultJson.length > 0 ? resultJson : '{}');
     } catch (err) {
       const errObj: Record<string, Object> = {};
-      errObj['error'] = String(err);
+      errObj['error'] = this.formatCommandError(err as Object);
       bridge.completeRequest(requestId, false, JSON.stringify(errObj));
     }
   }

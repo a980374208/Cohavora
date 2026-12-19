@@ -27,6 +27,10 @@ const ASSET_ERR_NOT_FOUND: number = 24000002;
 const ASSET_ERR_DUPLICATED: number = 24000003;
 const ASSET_ERR_ACCESS_DENIED: number = 24000004;
 const ASSET_ERR_UNSUPPORTED: number = 24000017;
+const ASSET_MAX_SECRET_BYTES: number = 1024;
+const ASSET_CHUNK_PREFIX: string = 'cohavora_asset_chunks_2:';
+const ASSET_CHUNK_MAX_COUNT: number = 8;
+const MAX_ERROR_DETAIL_LEN: number = 240;
 
 export interface LoginPrefs {
   rememberAccount: boolean;
@@ -136,15 +140,76 @@ export class CredentialStore {
     return String(this.prefs.getSync(ACTIVE_SCOPE_KEY, ''));
   }
 
-  public static async writeAssetBytes(
+  public static formatErrorDetail(err: Object | string | undefined): string {
+    if (err === undefined || err === null) {
+      return 'empty error';
+    }
+    let detail: string = '';
+    if (typeof err === 'string') {
+      detail = err.trim();
+    } else if (err instanceof Error) {
+      const errName: string = err.name.trim();
+      const errMsg: string = err.message.trim();
+      if (errName.length > 0 && errMsg.length > 0) {
+        detail = `${errName}: ${errMsg}`;
+      } else {
+        detail = errMsg.length > 0 ? errMsg : errName;
+      }
+    }
+    if (detail.length === 0 && typeof err === 'object') {
+      const bErr: BusinessError = err as BusinessError;
+      const hasCode: boolean = typeof bErr.code === 'number';
+      const hasMsg: boolean = typeof bErr.message === 'string' && bErr.message.trim().length > 0;
+      if (hasCode && hasMsg) {
+        detail = `code=${bErr.code} ${bErr.message.trim()}`;
+      } else if (hasCode) {
+        detail = `code=${bErr.code}`;
+      } else if (hasMsg) {
+        detail = bErr.message.trim();
+      } else {
+        try {
+          const text: string = String(err);
+          detail = text === '[object Object]' ? 'unstructured error object' : text.trim();
+        } catch (_strErr) {
+          detail = 'unstructured error object';
+        }
+      }
+    }
+    if (detail.length === 0) {
+      return 'unknown error';
+    }
+    return detail.length > MAX_ERROR_DETAIL_LEN ? detail.slice(0, MAX_ERROR_DETAIL_LEN) : detail;
+  }
+
+  private static wrapOperationError(op: string, err: Object | string | undefined): Error {
+    return new Error(`${op} failed: ${CredentialStore.formatErrorDetail(err)}`);
+  }
+
+  private static parseChunkCount(secretBytes: Uint8Array): number {
+    if (secretBytes.byteLength <= ASSET_CHUNK_PREFIX.length || secretBytes.byteLength > 64) {
+      return 0;
+    }
+    const text: string = util.TextDecoder.create('utf-8').decodeToString(secretBytes);
+    if (!text.startsWith(ASSET_CHUNK_PREFIX)) {
+      return 0;
+    }
+    const countStr: string = text.slice(ASSET_CHUNK_PREFIX.length).trim();
+    if (!/^[1-9][0-9]*$/.test(countStr)) {
+      return 0;
+    }
+    const count: number = Number(countStr);
+    return count >= 1 && count <= ASSET_CHUNK_MAX_COUNT ? count : 0;
+  }
+
+  private static async writeSingleAssetSlot(
     alias: string,
-    plainBytes: Uint8Array,
+    slotBytes: Uint8Array,
     requireBiometricAuth: boolean
   ): Promise<void> {
     const aliasBytes: Uint8Array = CredentialStore.sharedEncoder.encodeInto(alias);
     const attrs: asset.AssetMap = new Map<asset.Tag, asset.Value>();
     attrs.set(asset.Tag.ALIAS, aliasBytes);
-    attrs.set(asset.Tag.SECRET, plainBytes);
+    attrs.set(asset.Tag.SECRET, slotBytes);
     if (requireBiometricAuth) {
       attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED);
       attrs.set(asset.Tag.REQUIRE_PASSWORD_SET, true);
@@ -161,24 +226,114 @@ export class CredentialStore {
     } catch (err) {
       const code: number = (err as BusinessError).code;
       if (code === ASSET_ERR_DUPLICATED) {
-        await CredentialStore.removeAssetBytes(alias);
-        await asset.add(attrs);
+        try {
+          await CredentialStore.removeSingleAssetSlot(alias);
+          await asset.add(attrs);
+        } catch (retryErr) {
+          throw CredentialStore.wrapOperationError('asset.add', retryErr as Object);
+        }
       } else {
-        throw err as Error;
+        throw CredentialStore.wrapOperationError('asset.add', err as Object);
       }
     }
   }
 
-  public static async removeAssetBytes(alias: string): Promise<void> {
+  private static async removeSingleAssetSlot(alias: string): Promise<void> {
     const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
     query.set(asset.Tag.ALIAS, CredentialStore.sharedEncoder.encodeInto(alias));
     try {
       await asset.remove(query);
     } catch (err) {
       if ((err as BusinessError).code !== ASSET_ERR_NOT_FOUND) {
-        throw err as Error;
+        throw CredentialStore.wrapOperationError('asset.remove', err as Object);
       }
     }
+  }
+
+  private static async querySingleAssetSlot(alias: string): Promise<Uint8Array | null> {
+    const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+    query.set(asset.Tag.ALIAS, CredentialStore.sharedEncoder.encodeInto(alias));
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+    const rows: Array<asset.AssetMap> = await asset.query(query);
+    const secret: asset.Value | undefined = rows.length > 0 ? rows[0].get(asset.Tag.SECRET) : undefined;
+    return secret instanceof Uint8Array ? secret : null;
+  }
+
+  private static async readExistingChunkCount(alias: string): Promise<number> {
+    try {
+      const existing: Uint8Array | null = await CredentialStore.querySingleAssetSlot(alias);
+      return existing !== null ? CredentialStore.parseChunkCount(existing) : 0;
+    } catch (_err) {
+      return 0;
+    }
+  }
+
+  public static async readAssetBytes(alias: string): Promise<Uint8Array | null> {
+    const primary: Uint8Array | null = await CredentialStore.querySingleAssetSlot(alias);
+    if (primary === null) {
+      return null;
+    }
+    const chunkCount: number = CredentialStore.parseChunkCount(primary);
+    if (chunkCount <= 0) {
+      return primary;
+    }
+    const parts: Array<Uint8Array> = [];
+    let totalLen: number = 0;
+    for (let i: number = 0; i < chunkCount; i++) {
+      const part: Uint8Array | null = await CredentialStore.querySingleAssetSlot(`${alias}.p${i}`);
+      if (part === null || part.byteLength === 0) {
+        throw new Error(`asset.query missing chunk ${i}/${chunkCount}`);
+      }
+      parts.push(part);
+      totalLen += part.byteLength;
+    }
+    const combined: Uint8Array = new Uint8Array(totalLen);
+    let offset: number = 0;
+    for (let i: number = 0; i < parts.length; i++) {
+      combined.set(parts[i], offset);
+      offset += parts[i].byteLength;
+    }
+    return combined;
+  }
+
+  public static async writeAssetBytes(
+    alias: string,
+    plainBytes: Uint8Array,
+    requireBiometricAuth: boolean
+  ): Promise<void> {
+    const prevChunkCount: number = await CredentialStore.readExistingChunkCount(alias);
+    if (plainBytes.byteLength <= ASSET_MAX_SECRET_BYTES) {
+      await CredentialStore.writeSingleAssetSlot(alias, plainBytes, requireBiometricAuth);
+      for (let i: number = 0; i < prevChunkCount; i++) {
+        await CredentialStore.removeSingleAssetSlot(`${alias}.p${i}`);
+      }
+      return;
+    }
+    if (requireBiometricAuth) {
+      throw new Error(`asset.add biometric payload exceeds ${ASSET_MAX_SECRET_BYTES} bytes (${plainBytes.byteLength})`);
+    }
+    const chunkCount: number = Math.ceil(plainBytes.byteLength / ASSET_MAX_SECRET_BYTES);
+    if (chunkCount > ASSET_CHUNK_MAX_COUNT) {
+      throw new Error(`asset.add payload exceeds max chunk count (${plainBytes.byteLength} bytes)`);
+    }
+    for (let i: number = 0; i < chunkCount; i++) {
+      const start: number = i * ASSET_MAX_SECRET_BYTES;
+      const end: number = Math.min(plainBytes.byteLength, start + ASSET_MAX_SECRET_BYTES);
+      await CredentialStore.writeSingleAssetSlot(`${alias}.p${i}`, plainBytes.slice(start, end), false);
+    }
+    const manifestBytes: Uint8Array = CredentialStore.sharedEncoder.encodeInto(`${ASSET_CHUNK_PREFIX}${chunkCount}`);
+    await CredentialStore.writeSingleAssetSlot(alias, manifestBytes, false);
+    for (let i: number = chunkCount; i < prevChunkCount; i++) {
+      await CredentialStore.removeSingleAssetSlot(`${alias}.p${i}`);
+    }
+  }
+
+  public static async removeAssetBytes(alias: string): Promise<void> {
+    const prevChunkCount: number = await CredentialStore.readExistingChunkCount(alias);
+    for (let i: number = 0; i < prevChunkCount; i++) {
+      await CredentialStore.removeSingleAssetSlot(`${alias}.p${i}`);
+    }
+    await CredentialStore.removeSingleAssetSlot(alias);
   }
 
   public static async writeSecretWithHuksFallback(
@@ -222,13 +377,9 @@ export class CredentialStore {
     huksKeyAlias: string,
     alias: string
   ): Promise<Uint8Array | null> {
-    const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
-    query.set(asset.Tag.ALIAS, CredentialStore.sharedEncoder.encodeInto(alias));
-    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
     try {
-      const rows: Array<asset.AssetMap> = await asset.query(query);
-      const secret: asset.Value | undefined = rows.length > 0 ? rows[0].get(asset.Tag.SECRET) : undefined;
-      if (secret instanceof Uint8Array) {
+      const secret: Uint8Array | null = await CredentialStore.readAssetBytes(alias);
+      if (secret !== null) {
         return secret;
       }
     } catch (err) {
@@ -325,12 +476,20 @@ export class CredentialStore {
     payloadObj['version'] = 3;
     payloadObj['serverBaseUrl'] = session.serverBaseUrl;
     payloadObj['userId'] = session.userId;
-    payloadObj['account'] = session.account ?? '';
+    if (session.account !== undefined && session.account.length > 0) {
+      payloadObj['account'] = session.account;
+    }
     payloadObj['imToken'] = session.imToken;
-    payloadObj['chatToken'] = session.chatToken;
+    if (session.chatToken.length > 0 && session.chatToken !== session.imToken) {
+      payloadObj['chatToken'] = session.chatToken;
+    }
     payloadObj['nickname'] = session.nickname;
-    payloadObj['faceUrl'] = session.faceUrl;
-    payloadObj['expiresAtMs'] = session.expiresAtMs;
+    if (session.faceUrl.length > 0) {
+      payloadObj['faceUrl'] = session.faceUrl;
+    }
+    if (session.expiresAtMs > 0 && session.expiresAtMs !== (session.accessTokenExpiresAtMs ?? 0)) {
+      payloadObj['expiresAtMs'] = session.expiresAtMs;
+    }
     payloadObj['allowHttpCleartext'] = session.allowHttpCleartext;
     if (session.refreshToken !== undefined && session.refreshToken.length > 0) {
       payloadObj['refreshToken'] = session.refreshToken;
@@ -358,11 +517,13 @@ export class CredentialStore {
 
     let assetSaved: boolean = false;
     let storedWithBiometric: boolean = false;
+    let assetErrDetail: string = '';
     try {
       await this.writeAssetAsync(alias, plainBytes, protectWithBiometric);
       assetSaved = true;
       storedWithBiometric = protectWithBiometric;
     } catch (bioErr) {
+      assetErrDetail = CredentialStore.formatErrorDetail(bioErr as Object);
       CohavoraLogger.warn('CredentialStore', 'saveSessionAssetFallback', bioErr as Object);
       assetSaved = false;
     }
@@ -396,9 +557,16 @@ export class CredentialStore {
           return;
         }
       } else {
-        const wrappedEnvelope: string = await this.encryptWithHuks(scope.scopeKey, plainBytes);
-        this.prefs.putSync(alias, wrappedEnvelope);
-        storedWithBiometric = false;
+        try {
+          const wrappedEnvelope: string = await this.encryptWithHuks(scope.scopeKey, plainBytes);
+          this.prefs.putSync(alias, wrappedEnvelope);
+          storedWithBiometric = false;
+        } catch (huksErr) {
+          CohavoraLogger.warn('CredentialStore', 'saveSessionHuksError', huksErr as Object);
+          throw new Error(
+            `saveSession failed (asset=${assetErrDetail}; huks=${CredentialStore.formatErrorDetail(huksErr as Object)})`
+          );
+        }
       }
     } else if (this.prefs.hasSync(alias)) {
       this.prefs.deleteSync(alias);
@@ -568,16 +736,10 @@ export class CredentialStore {
   private async loadSessionByScopeKey(scopeKey: string): Promise<AuthSession | null> {
     const alias: string = `${ASSET_ALIAS_PREFIX}${scopeKey}`;
     try {
-      const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
-      query.set(asset.Tag.ALIAS, this.encoder.encodeInto(alias));
-      query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
-      const results: Array<asset.AssetMap> = await asset.query(query);
-      if (results.length > 0) {
-        const secretVal: asset.Value | undefined = results[0].get(asset.Tag.SECRET);
-        if (secretVal instanceof Uint8Array) {
-          const decodedText: string = this.decoder.decodeToString(secretVal);
-          return this.parseAuthSession(decodedText);
-        }
+      const secretVal: Uint8Array | null = await CredentialStore.readAssetBytes(alias);
+      if (secretVal !== null) {
+        const decodedText: string = this.decoder.decodeToString(secretVal);
+        return this.parseAuthSession(decodedText);
       }
     } catch (err) {
       if ((err as BusinessError).code === ASSET_ERR_ACCESS_DENIED) {
@@ -618,23 +780,30 @@ export class CredentialStore {
       if (userId.length === 0 || serverBaseUrl.length === 0) {
         return null;
       }
+      const imToken: string = String(record['imToken'] ?? '');
+      const rawChatToken: string = typeof record['chatToken'] === 'string' ? String(record['chatToken']) : '';
+      const chatToken: string = rawChatToken.length > 0 ? rawChatToken : imToken;
+      const accessTokenExpiresAtMs: number = typeof record['accessTokenExpiresAtMs'] === 'number'
+        ? Number(record['accessTokenExpiresAtMs'])
+        : Number(record['expiresAtMs'] ?? 0);
+      const expiresAtMs: number = typeof record['expiresAtMs'] === 'number'
+        ? Number(record['expiresAtMs'])
+        : accessTokenExpiresAtMs;
       return {
         serverBaseUrl: serverBaseUrl,
         userId: userId,
         account: String(record['account'] ?? ''),
-        imToken: String(record['imToken'] ?? ''),
-        chatToken: String(record['chatToken'] ?? ''),
+        imToken: imToken,
+        chatToken: chatToken,
         nickname: String(record['nickname'] ?? ''),
         faceUrl: String(record['faceUrl'] ?? ''),
-        expiresAtMs: Number(record['expiresAtMs'] ?? 0),
+        expiresAtMs: expiresAtMs,
         allowHttpCleartext: Boolean(record['allowHttpCleartext'] ?? true),
         refreshToken: typeof record['refreshToken'] === 'string' ? String(record['refreshToken']) : '',
         sessionId: typeof record['sessionId'] === 'string' ? String(record['sessionId']) : '',
         tokenVersion: typeof record['tokenVersion'] === 'number' ? Number(record['tokenVersion']) : 0,
         accessIssuedAtMs: typeof record['accessIssuedAtMs'] === 'number' ? Number(record['accessIssuedAtMs']) : 0,
-        accessTokenExpiresAtMs: typeof record['accessTokenExpiresAtMs'] === 'number'
-          ? Number(record['accessTokenExpiresAtMs'])
-          : Number(record['expiresAtMs'] ?? 0),
+        accessTokenExpiresAtMs: accessTokenExpiresAtMs,
         refreshTokenExpiresAtMs: typeof record['refreshTokenExpiresAtMs'] === 'number'
           ? Number(record['refreshTokenExpiresAtMs'])
           : 0,
@@ -680,7 +849,7 @@ export class CredentialStore {
       await huks.generateKeyItem(keyAlias, genOpts);
     } catch (genErr) {
       if ((genErr as BusinessError).code !== HUKS_ERR_ALREADY_EXISTS) {
-        throw genErr as Error;
+        throw CredentialStore.wrapOperationError('huks.generateKeyItem', genErr as Object);
       }
     }
   }
@@ -706,7 +875,12 @@ export class CredentialStore {
       { tag: huks.HuksTag.HUKS_TAG_ASSOCIATED_DATA, value: aad }
     ];
     const initOpts: huks.HuksOptions = { properties: props };
-    const handleRes: huks.HuksSessionHandle = await huks.initSession(keyAlias, initOpts);
+    let handleRes: huks.HuksSessionHandle;
+    try {
+      handleRes = await huks.initSession(keyAlias, initOpts);
+    } catch (initErr) {
+      throw CredentialStore.wrapOperationError('huks.encryptInitSession', initErr as Object);
+    }
     let sessionFinished: boolean = false;
     try {
       const finishOpts: huks.HuksOptions = { properties: props, inData: plain };
@@ -717,6 +891,8 @@ export class CredentialStore {
       const nonceB64: string = CredentialStore.sharedBase64.encodeToStringSync(nonce);
       const cipherB64: string = CredentialStore.sharedBase64.encodeToStringSync(cipherBytes);
       return `v1:${nonceB64}:${cipherB64}`;
+    } catch (finishErr) {
+      throw CredentialStore.wrapOperationError('huks.encryptFinishSession', finishErr as Object);
     } finally {
       if (!sessionFinished) {
         try {
@@ -751,13 +927,20 @@ export class CredentialStore {
       { tag: huks.HuksTag.HUKS_TAG_ASSOCIATED_DATA, value: aad }
     ];
     const initOpts: huks.HuksOptions = { properties: props };
-    const handleRes: huks.HuksSessionHandle = await huks.initSession(keyAlias, initOpts);
+    let handleRes: huks.HuksSessionHandle;
+    try {
+      handleRes = await huks.initSession(keyAlias, initOpts);
+    } catch (initErr) {
+      throw CredentialStore.wrapOperationError('huks.decryptInitSession', initErr as Object);
+    }
     let sessionFinished: boolean = false;
     try {
       const finishOpts: huks.HuksOptions = { properties: props, inData: cipherAndTag };
       const plainRes: huks.HuksReturnResult = await huks.finishSession(handleRes.handle, finishOpts);
       sessionFinished = true;
       return plainRes.outData !== undefined ? plainRes.outData : new Uint8Array(0);
+    } catch (finishErr) {
+      throw CredentialStore.wrapOperationError('huks.decryptFinishSession', finishErr as Object);
     } finally {
       if (!sessionFinished) {
         try {
@@ -805,7 +988,7 @@ export class CredentialStore {
       await huks.generateKeyItem(keyAlias, { properties: genProps });
     } catch (genErr) {
       if ((genErr as BusinessError).code !== HUKS_ERR_ALREADY_EXISTS) {
-        throw genErr as Error;
+        throw CredentialStore.wrapOperationError('huks.generateBiometricKeyItem', genErr as Object);
       }
     }
   }
@@ -829,7 +1012,12 @@ export class CredentialStore {
       { tag: huks.HuksTag.HUKS_TAG_NONCE, value: nonce },
       { tag: huks.HuksTag.HUKS_TAG_ASSOCIATED_DATA, value: aad }
     ];
-    const handleRes: huks.HuksSessionHandle = await huks.initSession(keyAlias, { properties: props });
+    let handleRes: huks.HuksSessionHandle;
+    try {
+      handleRes = await huks.initSession(keyAlias, { properties: props });
+    } catch (initErr) {
+      throw CredentialStore.wrapOperationError('huks.bioEncryptInitSession', initErr as Object);
+    }
     let sessionFinished: boolean = false;
     try {
       const cipherRes: huks.HuksReturnResult = await huks.finishSession(
@@ -841,6 +1029,8 @@ export class CredentialStore {
       const nonceB64: string = CredentialStore.sharedBase64.encodeToStringSync(nonce);
       const cipherB64: string = CredentialStore.sharedBase64.encodeToStringSync(cipherBytes);
       return `v2-bio:${nonceB64}:${cipherB64}`;
+    } catch (finishErr) {
+      throw CredentialStore.wrapOperationError('huks.bioEncryptFinishSession', finishErr as Object);
     } finally {
       if (!sessionFinished) {
         try {
@@ -876,7 +1066,12 @@ export class CredentialStore {
       { tag: huks.HuksTag.HUKS_TAG_NONCE, value: nonce },
       { tag: huks.HuksTag.HUKS_TAG_ASSOCIATED_DATA, value: aad }
     ];
-    const handleRes: huks.HuksSessionHandle = await huks.initSession(keyAlias, { properties: props });
+    let handleRes: huks.HuksSessionHandle;
+    try {
+      handleRes = await huks.initSession(keyAlias, { properties: props });
+    } catch (initErr) {
+      throw CredentialStore.wrapOperationError('huks.bioDecryptInitSession', initErr as Object);
+    }
     let sessionFinished: boolean = false;
     try {
       const challenge: Uint8Array | undefined = handleRes.challenge;
@@ -894,6 +1089,11 @@ export class CredentialStore {
       );
       sessionFinished = true;
       return plainRes.outData !== undefined ? plainRes.outData : new Uint8Array(0);
+    } catch (finishErr) {
+      if (finishErr instanceof Error) {
+        throw finishErr;
+      }
+      throw CredentialStore.wrapOperationError('huks.bioDecryptFinishSession', finishErr as Object);
     } finally {
       if (!sessionFinished) {
         try {
